@@ -323,7 +323,7 @@ export default function ConsolePage({ initialView = "overview" }: { initialView?
         setRoiByProvider(snap?.roi_by_timeline?.[timeline]?.roi_by_provider || []);
         setCombinedRoi(snap?.roi_by_timeline?.[timeline]?.combined_roi || null);
         setSnapshotLoaded(Boolean(snap));
-        if (snap) publishWidgetSnapshot(snap.generated_at, snap.activity_heatmap, snap.quota || [], allSessions);
+        if (snap) publishWidgetSnapshot(snap.generated_at, snap.activity_heatmap, snap.quota || [], allSessions, snap.timelines?.today || snap.timeline);
         // Sessions carry the desktop's own home_group; desktops that predate it fall back to their reported count.
         const grouped = allSessions.some((session: SessionItem) => session.home_group);
         setActiveCount(grouped ? allSessions.filter((session: SessionItem) => session.home_group === "needs_you" || session.home_group === "running").length : snap?.ongoing_count ?? snap?.active_count ?? null);

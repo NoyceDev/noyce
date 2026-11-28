@@ -74,6 +74,11 @@ final class WidgetData {
         return String.valueOf(n);
     }
 
+    /** "$3.40", or "$3.40 EST" when the cost is not exact. */
+    static String money(double usd, String basis) {
+        return String.format(Locale.US, "$%.2f", usd) + ("exact".equals(basis) ? "" : " EST");
+    }
+
     static String resetLabel(String iso) {
         if (iso == null || iso.isEmpty() || "null".equals(iso)) return "";
         try {
@@ -93,9 +98,9 @@ final class WidgetData {
     }
 
     /** Heatmap grid, one column per week, Monday on top. Days arrive oldest first with a 0-4 level. */
-    static Bitmap heatmap(JSONArray days, int weeks, float density) {
-        int cell = Math.round(9 * density);
-        int gap = Math.round(2 * density);
+    static Bitmap heatmap(JSONArray days, int weeks, float pitchDp, float density) {
+        int cell = Math.round(pitchDp * 0.8f * density);
+        int gap = Math.max(1, Math.round(pitchDp * 0.2f * density));
         Bitmap bmp = Bitmap.createBitmap(weeks * (cell + gap), 7 * (cell + gap), Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(bmp);
         Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);

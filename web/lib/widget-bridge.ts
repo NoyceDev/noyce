@@ -4,6 +4,7 @@
 type Day = { date: string; level: number };
 type Heatmap = { days?: Day[]; stats?: { total_tokens?: number; current_streak?: number } } | null | undefined;
 type Quota = { provider: string; used_pct: number; resets_at: string | null; basis: string };
+type Today = { total_tokens?: number; total_cost_usd?: number; cost_basis?: string } | null | undefined;
 type Session = { agent?: string; project_name?: string; home_group?: string | null };
 
 type Bridge = { setSnapshot(options: { json: string }): Promise<void> };
@@ -14,7 +15,7 @@ function bridge(): Bridge | undefined {
 }
 
 /** Builds the widget payload; exported for tests. */
-export function widgetSnapshot(generatedAt: string, heatmap: Heatmap, quota: Quota[], sessions: Session[]) {
+export function widgetSnapshot(generatedAt: string, heatmap: Heatmap, quota: Quota[], sessions: Session[], today?: Today) {
   const headline = new Map<string, Quota>();
   for (const q of quota) {
     const seen = headline.get(q.provider);
@@ -22,9 +23,10 @@ export function widgetSnapshot(generatedAt: string, heatmap: Heatmap, quota: Quo
   }
   return {
     generated_at: generatedAt,
+    today: today ? { tokens: today.total_tokens ?? 0, cost_usd: today.total_cost_usd ?? 0, basis: today.cost_basis || 'estimated' } : null,
     heatmap: heatmap
       ? {
-          days: (heatmap.days || []).slice(-17 * 7).map((d) => ({ date: d.date, level: d.level })),
+          days: (heatmap.days || []).slice(-40 * 7).map((d) => ({ date: d.date, level: d.level })),
           stats: { total_tokens: heatmap.stats?.total_tokens ?? 0, current_streak: heatmap.stats?.current_streak ?? 0 },
         }
       : null,
@@ -37,8 +39,8 @@ export function widgetSnapshot(generatedAt: string, heatmap: Heatmap, quota: Quo
 }
 
 /** Sends the snapshot to the widgets when running in the Android app. Fails silently. */
-export function publishWidgetSnapshot(generatedAt: string | null | undefined, heatmap: Heatmap, quota: Quota[], sessions: Session[]): void {
+export function publishWidgetSnapshot(generatedAt: string | null | undefined, heatmap: Heatmap, quota: Quota[], sessions: Session[], today?: Today): void {
   const target = bridge();
   if (!target || !generatedAt) return;
-  target.setSnapshot({ json: JSON.stringify(widgetSnapshot(generatedAt, heatmap, quota, sessions)) }).catch(() => undefined);
+  target.setSnapshot({ json: JSON.stringify(widgetSnapshot(generatedAt, heatmap, quota, sessions, today)) }).catch(() => undefined);
 }
