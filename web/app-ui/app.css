@@ -444,3 +444,12 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
 .pills { flex-wrap: wrap; justify-content: center; }
 .pill { max-width: 100%; min-width: 0; }
 .pill .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The folder name shrinks so its hover actions never push the list sideways. */
+.folder-row .folder { width: auto; flex: 1; min-width: 0; }
+.folder-actions { flex-shrink: 0; }
+.tree { overflow-x: hidden; }
+@media (max-width: 760px) {
+  /* Touch targets: 44 px minimum on phones (Apple HIG). */
+  .ov-row, .ov-file, .menu-item, .chat-row, .nav-row, .folder, .chip, .model-btn { min-height: 44px; }
+  .icon-btn { min-width: 44px; min-height: 44px; }
+}

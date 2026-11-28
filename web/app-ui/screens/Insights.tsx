@@ -30,7 +30,7 @@ export function Insights({ source }: { source: Source }) {
           <Segmented label="Period" value={range} options={RANGES} onChange={setRange} />
         </div>
         {error && <p className="error">Insights could not load. They come back when the desktop is reachable.</p>}
-        {!data && !error && <div className="skeleton" style={{ height: 120 }} />}
+        {!data && !error && <><div className="skeleton" style={{ height: 120 }} /><p className="set-desc" role="status">Adding up your usage{range === 'all' ? '. All time can take a few seconds.' : '.'}</p></>}
         {data && (
           <>
             <p className="summary">

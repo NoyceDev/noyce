@@ -9,10 +9,10 @@ function token(): string {
   }
 }
 
-async function get<T>(path: string): Promise<T> {
+async function get<T>(path: string, timeoutMs = 15000): Promise<T> {
   const response = await fetch(path, {
     headers: token() ? { Authorization: `Bearer ${token()}` } : {},
-    signal: AbortSignal.timeout(15000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   if (!response.ok) throw new Error(`Request failed (${response.status})`);
   return (await response.json()) as T;
@@ -160,7 +160,7 @@ export class LocalSource implements Source {
     };
     type Heat = { days: { date: string; total_tokens: number; level: number }[]; stats: { active_days: number; current_streak: number } };
     const [report, heat, projects] = await Promise.all([
-      get<Report>(`/api/v1/report?range=${range}`),
+      get<Report>(`/api/v1/report?range=${range}`, 60000),
       get<Heat>('/api/v1/activity/heatmap').catch(() => null),
       get<{ name: string; sessions: number; total_tokens?: number | null; cost_usd?: number | null }[]>(`/api/v1/projects?range=${range}`).catch(() => []),
     ]);
@@ -189,9 +189,20 @@ export class LocalSource implements Source {
   }
 
   async chats(): Promise<Chat[]> {
-    const data = await get<{ sessions?: RawSession[] }>('/api/v1/sessions?page=1&limit=200');
+    const [data, hosted] = await Promise.all([
+      get<{ sessions?: RawSession[] }>('/api/v1/sessions?page=1&limit=200'),
+      get<{ sessions?: { session_id: string; agent: string; repo_path: string; started_at: string; title?: string }[] }>('/api/v1/sessions/hosted').catch(() => ({ sessions: [] })),
+    ]);
     // Subagents are listed under their parent chat, never as chats of their own.
-    return (data.sessions || []).filter((s) => !s.parent_session_id).map(chatFromRow);
+    const chats = (data.sessions || []).filter((s) => !s.parent_session_id).map(chatFromRow);
+    // A chat Gnomcode just started has no history yet; list it so it opens right away
+    // (the same rule the Remote session list uses).
+    for (const h of hosted.sessions || []) {
+      if (chats.some((c) => c.id === h.session_id) || !['claude', 'claude-code', 'codex', 'antigravity', 'agy'].includes(h.agent)) continue;
+      const project = h.repo_path.split(/[\\/]/).filter(Boolean).pop() || 'No project';
+      chats.unshift({ id: h.session_id, title: h.title || project, agent: (h.agent === 'claude' ? 'claude-code' : h.agent === 'agy' ? 'antigravity' : h.agent) as Agent, project, state: 'running', lastAt: h.started_at, subagents: [] });
+    }
+    return chats;
   }
 
   async limits(): Promise<ProviderLimits[]> {
