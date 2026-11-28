@@ -7,6 +7,7 @@ import { Icon, Mark } from '../ui/Icon';
 import { Resizer, useStoredWidth } from '../ui/Resizer';
 import { Home } from '../screens/Home';
 import { Chat } from '../screens/Chat';
+import { Settings } from '../screens/Settings';
 import { Sidebar } from './Sidebar';
 
 type Route = { view: 'home' | 'chat' | 'insights' | 'automations'; chatId: string | null };
@@ -32,6 +33,7 @@ export function App({ source }: { source: Source }) {
   const [agent, setAgent] = useState('claude-code');
   const [sidebarWidth, setSidebarWidth] = useStoredWidth('gnomcode-app-sidebar', 300, 220, 460);
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [panelOpen, setPanelOpen] = useState(() => {
     try { return localStorage.getItem('gnomcode-app-panel') !== 'closed'; } catch { return true; }
   });
@@ -79,7 +81,7 @@ export function App({ source }: { source: Source }) {
       <div className="body">
         {sidebarOpen && (
           <>
-            <Sidebar chats={chats} width={sidebarWidth} view={route.view} chatId={route.chatId} onNavigate={(v) => go(v)} onOpenChat={(id) => go('chat', id)} onSettings={() => undefined} />
+            <Sidebar chats={chats} width={sidebarWidth} view={route.view} chatId={route.chatId} onNavigate={(v) => go(v)} onOpenChat={(id) => go('chat', id)} onSettings={() => setSettingsOpen(true)} />
             <Resizer width={sidebarWidth} onChange={setSidebarWidth} side="left" label="Resize sidebar" />
           </>
         )}
@@ -99,8 +101,9 @@ export function App({ source }: { source: Source }) {
         <button type="button" className="tab" aria-current={route.view === 'home' ? 'page' : undefined} onClick={() => go('home')}><Icon name="home" size={21} />Home</button>
         <button type="button" className="tab" aria-current={route.view === 'chat' ? 'page' : undefined} onClick={() => go('home')}><Icon name="chats" size={21} />Chats</button>
         <button type="button" className="tab" aria-current={route.view === 'insights' ? 'page' : undefined} onClick={() => go('insights')}><Icon name="insights" size={21} />Insights</button>
-        <button type="button" className="tab"><Icon name="settings" size={21} />Settings</button>
+        <button type="button" className="tab" aria-current={settingsOpen ? 'page' : undefined} onClick={() => setSettingsOpen(true)}><Icon name="settings" size={21} />Settings</button>
       </nav>
+      {settingsOpen && <Settings source={source} onClose={() => setSettingsOpen(false)} />}
     </div>
   );
 }

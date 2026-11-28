@@ -70,8 +70,13 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen }: {
   const agentLimits = limits?.find((p) => p.provider === chat.agent) || null;
   const runsOut = agentLimits?.headline?.runsOutAt ? Date.parse(agentLimits.headline.runsOutAt) : NaN;
   const soon = Number.isFinite(runsOut) && runsOut - Date.now() < 30 * 60000 && runsOut > Date.now();
-  // The next agent with the most left is the suggestion until the fallback order lands in Rust.
-  const next = soon ? (limits || []).filter((p) => p.provider !== chat.agent && (p.headline?.leftPct ?? 0) > 20).sort((a, b) => (b.headline?.leftPct ?? 0) - (a.headline?.leftPct ?? 0))[0] : undefined;
+  // Rust picks the suggestion from the user's fallback order.
+  const [suggested, setSuggested] = useState<string | null>(null);
+  useEffect(() => {
+    if (!soon) return;
+    source.suggestion(chat.agent).then(setSuggested).catch(() => setSuggested(null));
+  }, [soon, source, chat.agent]);
+  const next = soon && suggested ? (limits || []).find((p) => p.provider === suggested) : undefined;
 
   const act = (fn: () => Promise<void>) => {
     setError('');

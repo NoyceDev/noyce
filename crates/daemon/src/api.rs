@@ -133,6 +133,7 @@ pub fn build_router(state: AppState) -> Router {
             }),
         )
         .route("/console-react.js", get(console_react::handler))
+        .route("/api/v1/limits/{provider}", post(limits_toggle_handler))
         .route("/app", get(app_ui::page_handler))
         .route("/app/app.js", get(app_ui::script_handler))
         .route("/app/app.css", get(app_ui::style_handler))

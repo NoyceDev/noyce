@@ -76,6 +76,15 @@ export interface Project {
   folder: string;
 }
 
+/** The desktop's settings API. Local on the desktop; relayed over encrypted Remote elsewhere. */
+export interface DesktopApi {
+  get<T>(path: string): Promise<T>;
+  post<T>(path: string, body?: unknown): Promise<T>;
+  del<T>(path: string, body?: unknown): Promise<T>;
+  /** Raw file download (for exports). */
+  file(path: string): Promise<Blob>;
+}
+
 export interface Source {
   /** "local" on the desktop, "account" on the website and phone. */
   readonly kind: 'local' | 'account';
@@ -100,6 +109,10 @@ export interface Source {
   chooseFolder(): Promise<string | null>;
   /** Recent projects with their folders, most recent first. */
   projects(): Promise<Project[]>;
+  /** Which agent to suggest if `current` runs out, from the user's fallback order (Rust). */
+  suggestion(current: Agent): Promise<Agent | null>;
+  /** Null when the desktop is not reachable from here. */
+  desktop: DesktopApi | null;
 }
 
 const NOT_A_PROJECT = /^(scratch-|agent-a[0-9a-f]{6,}|Temporary folders$|Codex chats$|unknown$)/i;

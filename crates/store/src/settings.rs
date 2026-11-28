@@ -115,6 +115,36 @@ impl Database {
         })
     }
 
+    /// The user's fallback order of providers, most preferred first (empty when unset).
+    ///
+    /// # Errors
+    /// Returns [`Error`] on SQLite query failure.
+    pub fn get_fallback_order(&self) -> Result<Vec<String>, Error> {
+        let raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM desktop_preferences WHERE key = 'fallback_order'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(raw
+            .and_then(|v| serde_json::from_str(&v).ok())
+            .unwrap_or_default())
+    }
+
+    /// Saves the fallback order of providers.
+    ///
+    /// # Errors
+    /// Returns [`Error`] on SQLite write failure.
+    pub fn save_fallback_order(&self, order: &[String]) -> Result<(), Error> {
+        self.conn.execute(
+            "INSERT INTO desktop_preferences(key,value) VALUES ('fallback_order',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [serde_json::to_string(order)?],
+        )?;
+        Ok(())
+    }
+
     /// Sets and saves the global routing and failover policy.
     ///
     /// # Errors

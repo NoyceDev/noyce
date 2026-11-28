@@ -124,6 +124,22 @@ function window_(raw: RawWindow): LimitWindow {
 export class LocalSource implements Source {
   readonly kind = 'local' as const;
 
+  readonly desktop = {
+    get: <T,>(path: string) => get<T>(`/api/v1/${path}`),
+    post: <T,>(path: string, body?: unknown) => send<T>(`/api/v1/${path}`, 'POST', body ?? {}),
+    del: <T,>(path: string, body?: unknown) => send<T>(`/api/v1/${path}`, 'DELETE', body),
+    file: async (path: string) => {
+      const response = await fetch(`/api/v1/${path}`, { headers: token() ? { Authorization: `Bearer ${token()}` } : {} });
+      if (!response.ok) throw new Error(`Request failed (${response.status})`);
+      return response.blob();
+    },
+  };
+
+  async suggestion(current: Agent): Promise<Agent | null> {
+    const data = await get<{ suggestion?: string | null }>(`/api/v1/routing/policy?current=${enc(current)}`);
+    return data.suggestion ?? null;
+  }
+
   async chats(): Promise<Chat[]> {
     const data = await get<{ sessions?: RawSession[] }>('/api/v1/sessions?page=1&limit=200');
     // Subagents are listed under their parent chat, never as chats of their own.
