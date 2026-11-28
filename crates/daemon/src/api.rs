@@ -26,6 +26,7 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 
 mod account;
+mod app_ui;
 mod approvals;
 mod automation;
 mod console_react;
@@ -132,6 +133,9 @@ pub fn build_router(state: AppState) -> Router {
             }),
         )
         .route("/console-react.js", get(console_react::handler))
+        .route("/app", get(app_ui::page_handler))
+        .route("/app/app.js", get(app_ui::script_handler))
+        .route("/app/app.css", get(app_ui::style_handler))
         .route("/markdown-it.mjs", get(markdown_handler))
         .route("/gnomcode-tokens.css", get(tokens_handler))
         .route("/gnomcode-console.css", get(console_styles_handler))
