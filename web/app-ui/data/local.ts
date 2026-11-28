@@ -1,5 +1,5 @@
 // LocalSource: reads the desktop daemon's API on this computer (Electron and the local console).
-import { isHiddenProject, type Agent, type Approval, type Change, type Chat, type ChatState, type LimitWindow, type Message, type Model, type Project, type ProviderLimits, type Source, type Today, type Trust } from './source';
+import { isHiddenProject, type Agent, type Approval, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Source, type Today, type Trust } from './source';
 
 function token(): string {
   try {
@@ -134,6 +134,36 @@ export class LocalSource implements Source {
       return response.blob();
     },
   };
+
+  async insights(range: Range): Promise<Insights> {
+    type Report = {
+      timeline?: { total_tokens?: number; total_cost_usd?: number; cost_basis?: string; total_cache_savings_usd?: number; providers?: { provider: string; total_cost_usd: number }[] };
+      roi_by_provider?: { provider: string; spend_usd: number; plan_usd: number; multiplier: number }[];
+    };
+    type Heat = { days: { date: string; total_tokens: number; level: number }[]; stats: { active_days: number; current_streak: number } };
+    const [report, heat, projects] = await Promise.all([
+      get<Report>(`/api/v1/report?range=${range}`),
+      get<Heat>('/api/v1/activity/heatmap').catch(() => null),
+      get<{ name: string; sessions: number; total_tokens?: number | null; cost_usd?: number | null }[]>(`/api/v1/projects?range=${range}`).catch(() => []),
+    ]);
+    const t = report.timeline || {};
+    const basis = (t.cost_basis || 'estimated') as Trust;
+    const roi = new Map((report.roi_by_provider || []).map((r) => [r.provider, r]));
+    return {
+      tokens: t.total_tokens ?? 0,
+      costUsd: t.total_cost_usd ?? 0,
+      basis,
+      cacheSavedUsd: t.total_cache_savings_usd ?? 0,
+      days: (heat?.days || []).slice(-26 * 7).map((d) => ({ date: d.date, tokens: d.total_tokens, level: d.level })),
+      activeDays: heat?.stats.active_days ?? 0,
+      streak: heat?.stats.current_streak ?? 0,
+      agents: (t.providers || []).map((p) => {
+        const r = roi.get(p.provider);
+        return { name: p.provider, costUsd: p.total_cost_usd, basis, planUsd: r?.plan_usd ?? 0, multiplier: r && r.plan_usd > 0 ? r.multiplier : null };
+      }),
+      projects: projects.filter((p) => !isHiddenProject(p.name)).slice(0, 12).map((p) => ({ name: p.name, chats: p.sessions, tokens: p.total_tokens ?? 0, costUsd: p.cost_usd ?? 0 })),
+    };
+  }
 
   async suggestion(current: Agent): Promise<Agent | null> {
     const data = await get<{ suggestion?: string | null }>(`/api/v1/routing/policy?current=${enc(current)}`);

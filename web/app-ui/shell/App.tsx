@@ -8,6 +8,8 @@ import { Resizer, useStoredWidth } from '../ui/Resizer';
 import { Home } from '../screens/Home';
 import { Chat } from '../screens/Chat';
 import { Settings } from '../screens/Settings';
+import { Insights } from '../screens/Insights';
+import { Automations } from '../screens/Automations';
 import { Sidebar } from './Sidebar';
 
 type Route = { view: 'home' | 'chat' | 'insights' | 'automations'; chatId: string | null };
@@ -92,9 +94,8 @@ export function App({ source }: { source: Source }) {
         {route.view === 'chat' && !current && (
           <main className="panel empty" style={{ flex: 1 }}>{chats === null ? 'Loading...' : 'This chat is not on this computer.'}</main>
         )}
-        {(route.view === 'insights' || route.view === 'automations') && (
-          <main className="panel empty" style={{ flex: 1 }}>Coming next in the rebuild.</main>
-        )}
+        {route.view === 'insights' && <Insights source={source} />}
+        {route.view === 'automations' && <Automations source={source} />}
       </div>
 
       <nav className="tabs" aria-label="Main">

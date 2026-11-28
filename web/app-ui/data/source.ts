@@ -76,6 +76,20 @@ export interface Project {
   folder: string;
 }
 
+export type Range = 'today' | '7d' | '30d' | 'all';
+
+export interface Insights {
+  tokens: number;
+  costUsd: number;
+  basis: Trust;
+  cacheSavedUsd: number;
+  days: { date: string; tokens: number; level: number }[];
+  activeDays: number;
+  streak: number;
+  agents: { name: string; costUsd: number; basis: Trust; planUsd: number; multiplier: number | null }[];
+  projects: { name: string; chats: number; tokens: number; costUsd: number }[];
+}
+
 /** The desktop's settings API. Local on the desktop; relayed over encrypted Remote elsewhere. */
 export interface DesktopApi {
   get<T>(path: string): Promise<T>;
@@ -111,6 +125,7 @@ export interface Source {
   projects(): Promise<Project[]>;
   /** Which agent to suggest if `current` runs out, from the user's fallback order (Rust). */
   suggestion(current: Agent): Promise<Agent | null>;
+  insights(range: Range): Promise<Insights>;
   /** Null when the desktop is not reachable from here. */
   desktop: DesktopApi | null;
 }
