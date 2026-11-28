@@ -22,6 +22,9 @@ export function isNotificationSupported(): boolean {
 
 /** Current permission status */
 export function getNotificationPermission(): NotificationStatus {
+  if (nativePush()) {
+    try { return localStorage.getItem(NATIVE_PUSH_KEY) === 'granted' ? 'granted' : 'default'; } catch { return 'default'; }
+  }
   if (!isNotificationSupported()) return 'unsupported';
   return window.Notification.permission;
 }
@@ -36,6 +39,12 @@ export function isStandalonePWA(): boolean {
 
 /** Request notification permission from user */
 export async function requestNotificationPermission(): Promise<boolean> {
+  const push = nativePush();
+  if (push) {
+    const granted = (await push.requestPermissions().catch(() => ({ receive: 'denied' }))).receive === 'granted';
+    try { localStorage.setItem(NATIVE_PUSH_KEY, granted ? 'granted' : 'denied'); } catch { /* storage unavailable */ }
+    return granted;
+  }
   if (!isNotificationSupported()) return false;
   try {
     const permission = await window.Notification.requestPermission();
@@ -176,8 +185,50 @@ export interface PushSubscriptionResult {
   error?: string;
 }
 
-/** Subscribe mobile PWA or browser to VAPID Web Push server */
+type NativePush = {
+  requestPermissions(): Promise<{ receive: string }>;
+  register(): Promise<void>;
+  addListener(event: string, handler: (value: { value?: string; error?: string; notification?: { data?: { url?: string } } }) => void): Promise<unknown>;
+};
+
+function nativePush(): NativePush | undefined {
+  const cap = (globalThis as { Capacitor?: { isNativePlatform?: () => boolean; Plugins?: { PushNotifications?: NativePush } } }).Capacitor;
+  return cap?.isNativePlatform?.() ? cap.Plugins?.PushNotifications : undefined;
+}
+
+let nativeListeners = false;
+const NATIVE_PUSH_KEY = 'gnomcode-native-push';
+
+/** Android app: registers this phone with Firebase and saves its token to the account. */
+async function subscribeNativePush(push: NativePush): Promise<PushSubscriptionResult> {
+  const { receive } = await push.requestPermissions();
+  if (receive !== 'granted') return { ok: false, error: 'Notification permission was denied.' };
+  const token = await new Promise<string>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Notification setup timed out. Try again.')), 15000);
+    void push.addListener('registration', (value) => { clearTimeout(timer); if (value.value) resolve(value.value); });
+    void push.addListener('registrationError', (value) => { clearTimeout(timer); reject(new Error(value.error || 'Notification setup failed.')); });
+    void push.register();
+  });
+  if (!nativeListeners) {
+    nativeListeners = true;
+    void push.addListener('pushNotificationActionPerformed', (action) => {
+      const url = action.notification?.data?.url;
+      if (url && url.startsWith('/')) window.location.assign(url);
+    });
+  }
+  const { data: { session } } = await supabase.auth.getSession();
+  if (!session) return { ok: false, error: 'Sign in before enabling background notifications.' };
+  const saved = await fetch('/api/push/subscription', { method: 'POST', signal: AbortSignal.timeout(15000), headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` }, body: JSON.stringify({ fcm_token: token }) });
+  return saved.ok ? { ok: true } : { ok: false, error: 'Could not save background notification setup. Try again when connected.' };
+}
+
+/** Subscribe mobile PWA or browser to VAPID Web Push server; the Android app uses Firebase. */
 export async function subscribeToPushServer(): Promise<PushSubscriptionResult> {
+  const push = nativePush();
+  if (push) {
+    try { return await subscribeNativePush(push); }
+    catch (err: unknown) { return { ok: false, error: err instanceof Error ? err.message : 'Notification setup failed.' }; }
+  }
   if (!isNotificationSupported() || !('serviceWorker' in navigator)) {
     return { ok: false, error: 'Push notifications are not supported on this browser.' };
   }
