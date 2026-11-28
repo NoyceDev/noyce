@@ -1,7 +1,7 @@
 // The app frame shared by desktop, web and phone. Navigation lives in the URL hash so
 // Back/Forward and reloads keep your place.
 import { useCallback, useEffect, useState } from 'react';
-import type { Chat as ChatItem, ProviderLimits, Source, Today } from '../data/source';
+import type { Chat as ChatItem, Project, ProviderLimits, Source, Today } from '../data/source';
 import { money, compact } from '../ui/format';
 import { Icon, Mark } from '../ui/Icon';
 import { Resizer, useStoredWidth } from '../ui/Resizer';
@@ -26,7 +26,17 @@ function go(view: string, id?: string) {
   window.location.hash = id ? `#/${view}/${encodeURIComponent(id)}` : `#/${view}`;
 }
 
+const LINK_TEXT: Record<string, string> = {
+  finding: 'Finding your desktop...',
+  approving: 'Waiting for your desktop to accept this device. Keep Gnomcode open on it.',
+  connecting: 'Connecting to your desktop...',
+  offline: 'Your desktop is offline. Showing the last numbers it shared.',
+  'no-desktop': 'No desktop is shared with this account yet. On your desktop, open Settings, Devices and phone.',
+};
+
 export function App({ source }: { source: Source }) {
+  const [link, setLink] = useState(source.connection?.state ?? 'ready');
+  useEffect(() => source.connection?.onChange(() => setLink(source.connection!.state)), [source]);
   const [route, setRoute] = useState<Route>(readRoute);
   const [chats, setChats] = useState<ChatItem[] | null>(null);
   const [limits, setLimits] = useState<ProviderLimits[] | null>(null);
@@ -36,6 +46,9 @@ export function App({ source }: { source: Source }) {
   const [sidebarWidth, setSidebarWidth] = useStoredWidth('gnomcode-app-sidebar', 300, 220, 460);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [startIn, setStartIn] = useState<Project | null>(null);
+  const [toast, setToast] = useState('');
   const [panelOpen, setPanelOpen] = useState(() => {
     try { return localStorage.getItem('gnomcode-app-panel') !== 'closed'; } catch { return true; }
   });
@@ -44,10 +57,12 @@ export function App({ source }: { source: Source }) {
   }, [panelOpen]);
 
   const refresh = useCallback(() => {
+    if (link === 'signed-out') return;
     source.chats().then(setChats).catch(() => setChats((c) => c ?? []));
     source.limits().then(setLimits).catch(() => setLimits((l) => l ?? []));
     source.today().then(setToday).catch(() => undefined);
-  }, [source]);
+    source.projects().then(setProjects).catch(() => undefined);
+  }, [source, link]);
 
   useEffect(() => {
     refresh();
@@ -63,6 +78,17 @@ export function App({ source }: { source: Source }) {
 
   // A subagent opens like any chat; it is found inside its parent.
   const current = route.chatId ? (chats || []).flatMap((c) => [c, ...c.subagents]).find((c) => c.id === route.chatId) : null;
+
+  if (link === 'signed-out') {
+    return (
+      <div className="app signin-screen">
+        <Mark size={48} />
+        <h1>Sign in to reach your desktop</h1>
+        <p className="set-desc">Use the same account you signed in with on your computer.</p>
+        <a className="btn primary lg" href="/auth">Sign in</a>
+      </div>
+    );
+  }
 
   return (
     <div className="app">
@@ -80,15 +106,19 @@ export function App({ source }: { source: Source }) {
         )}
       </header>
 
+      {link !== 'ready' && LINK_TEXT[link] && <div className="link-bar" role="status">{LINK_TEXT[link]}</div>}
       <div className="body">
         {sidebarOpen && (
           <>
-            <Sidebar chats={chats} width={sidebarWidth} view={route.view} chatId={route.chatId} onNavigate={(v) => go(v)} onOpenChat={(id) => go('chat', id)} onSettings={() => setSettingsOpen(true)} />
+            <Sidebar chats={chats} projects={projects} width={sidebarWidth}
+              onNewChatIn={(p) => { setStartIn(p); go('home'); }}
+              onArchive={(p, archived) => source.archiveProject(p.id, archived).then(refresh).then(() => setToast(archived ? `${p.name} archived. Its usage still counts in Insights.` : `${p.name} restored.`)).catch((e: Error) => setToast(e.message))}
+              onDeleteChats={(list) => Promise.all(list.map((c) => source.deleteChat(c.id))).then(refresh).then(() => setToast(`${list.length} ${list.length === 1 ? 'chat' : 'chats'} deleted. Usage totals are unchanged.`)).catch((e: Error) => setToast(e.message))} view={route.view} chatId={route.chatId} onNavigate={(v) => go(v)} onOpenChat={(id) => go('chat', id)} onSettings={() => setSettingsOpen(true)} />
             <Resizer width={sidebarWidth} onChange={setSidebarWidth} side="left" label="Resize sidebar" />
           </>
         )}
         {route.view === 'home' && (
-          <Home source={source} name={name} chats={chats} limits={limits} agent={agent} onAgent={setAgent} onOpenChat={(id) => go('chat', id)} onLaunched={(id) => { refresh(); go('chat', id); }} />
+          <Home key={startIn?.folder || 'home'} startIn={startIn} source={source} name={name} chats={chats} limits={limits} agent={agent} onAgent={setAgent} onOpenChat={(id) => go('chat', id)} onLaunched={(id) => { refresh(); go('chat', id); }} />
         )}
         {route.view === 'chat' && current && <Chat key={current.id} source={source} chat={current} limits={limits} onOpenChat={(id) => go('chat', id)} panelOpen={panelOpen} />}
         {route.view === 'chat' && !current && (
@@ -105,6 +135,7 @@ export function App({ source }: { source: Source }) {
         <button type="button" className="tab" aria-current={settingsOpen ? 'page' : undefined} onClick={() => setSettingsOpen(true)}><Icon name="settings" size={21} />Settings</button>
       </nav>
       {settingsOpen && <Settings source={source} onClose={() => setSettingsOpen(false)} />}
+      {toast && <div className="toast" role="status" onAnimationEnd={() => setToast('')}>{toast}</div>}
     </div>
   );
 }

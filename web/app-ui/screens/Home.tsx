@@ -4,8 +4,9 @@ import type { Chat, Project, ProviderLimits, Source } from '../data/source';
 import { Mark } from '../ui/Icon';
 import { Composer } from '../shell/Composer';
 
-export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, onLaunched }: {
+export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, onLaunched, startIn = null }: {
   source: Source;
+  startIn?: Project | null;
   name: string | null;
   chats: Chat[] | null;
   limits: ProviderLimits[] | null;
@@ -15,14 +16,14 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
   onLaunched: (id: string) => void;
 }) {
   const [projects, setProjects] = useState<Project[]>([]);
-  const [folder, setFolder] = useState<Project | null>(null);
+  const [folder, setFolder] = useState<Project | null>(startIn);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const canPick = source.kind === 'local' && typeof window !== 'undefined' && Boolean(window.gnomcodeDesktop?.chooseWorkspace);
+  const canPick = source.kind === 'local' && typeof window !== 'undefined' && Boolean((window as unknown as { gnomcodeDesktop?: { chooseWorkspace?: unknown } }).gnomcodeDesktop?.chooseWorkspace);
 
   useEffect(() => {
     source.projects().then((list) => {
-      setProjects(list);
+      setProjects(list.filter((p) => !p.archived));
       setFolder((f) => f ?? list[0] ?? null);
     }).catch(() => undefined);
   }, [source]);
@@ -80,7 +81,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
           onProject={setFolder}
           onChooseFolder={canPick ? () => {
             source.chooseFolder().then((path) => {
-              if (path) setFolder({ name: path.split(/[\\/]/).filter(Boolean).pop() || path, folder: path });
+              if (path) setFolder({ id: path, name: path.split(/[\\/]/).filter(Boolean).pop() || path, folder: path, archived: false });
             }).catch(() => undefined);
           } : undefined}
           busy={busy}

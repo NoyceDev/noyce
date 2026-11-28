@@ -69,11 +69,15 @@ export interface Change {
   file: string;
   added: number;
   removed: number;
+  /** Unified diff hunks for this file. */
+  patch: string;
 }
 
 export interface Project {
+  id: string;
   name: string;
   folder: string;
+  archived: boolean;
 }
 
 export type Range = 'today' | '7d' | '30d' | 'all';
@@ -97,6 +101,13 @@ export interface DesktopApi {
   del<T>(path: string, body?: unknown): Promise<T>;
   /** Raw file download (for exports). */
   file(path: string): Promise<Blob>;
+}
+
+/** How the account source reaches the desktop; absent for the local source. */
+export interface Connection {
+  readonly state: 'signed-out' | 'finding' | 'no-desktop' | 'approving' | 'connecting' | 'ready' | 'offline';
+  readonly desktopName: string;
+  onChange(fn: () => void): () => void;
 }
 
 export interface Source {
@@ -123,9 +134,14 @@ export interface Source {
   chooseFolder(): Promise<string | null>;
   /** Recent projects with their folders, most recent first. */
   projects(): Promise<Project[]>;
+  /** Hides a project from lists; its usage still counts. */
+  archiveProject(id: string, archived: boolean): Promise<void>;
+  /** Deletes chats from Gnomcode. Usage records stay, so totals never change. */
+  deleteChat(id: string): Promise<void>;
   /** Which agent to suggest if `current` runs out, from the user's fallback order (Rust). */
   suggestion(current: Agent): Promise<Agent | null>;
   insights(range: Range): Promise<Insights>;
+  connection?: Connection;
   /** Null when the desktop is not reachable from here. */
   desktop: DesktopApi | null;
 }

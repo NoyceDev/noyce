@@ -2,6 +2,34 @@
 
 use super::*;
 
+/// Archives (`{"archived": true}`) or restores a project. Hides it from lists only.
+pub(super) async fn project_archive_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    axum::extract::Path(project_id): axum::extract::Path<String>,
+    Json(payload): Json<Value>,
+) -> Result<impl IntoResponse, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    if project_id.is_empty()
+        || project_id.len() > 64
+        || !project_id.bytes().all(|b| b.is_ascii_alphanumeric())
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let archived = payload["archived"]
+        .as_bool()
+        .ok_or(StatusCode::BAD_REQUEST)?;
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        db.blocking_lock()
+            .set_project_archived(&project_id, archived)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(json!({ "ok": true, "archived": archived })))
+}
+
 pub(super) async fn projects_handler(
     headers: HeaderMap,
     State(state): State<AppState>,

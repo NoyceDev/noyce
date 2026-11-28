@@ -46,6 +46,8 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen }: {
   const [error, setError] = useState('');
   const [panelWidth, setPanelWidth] = useStoredWidth('gnomcode-app-panel-width', 340, 260, 560);
   const scroller = useRef<HTMLDivElement>(null);
+  const [openDiff, setOpenDiff] = useState<Change | null>(null);
+  const [diffWidth, setDiffWidth] = useStoredWidth('gnomcode-app-diff-width', 560, 320, 1100);
   const atBottom = useRef(true);
 
   const load = useCallback(() => {
@@ -141,13 +143,38 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen }: {
         </div>
       </section>
 
+      {openDiff && (
+        <>
+          <Resizer width={diffWidth} onChange={setDiffWidth} side="right" label="Resize diff view" />
+          <DiffView change={openDiff} width={diffWidth} onClose={() => setOpenDiff(null)} />
+        </>
+      )}
       {panelOpen && (
         <>
           <Resizer width={panelWidth} onChange={setPanelWidth} side="right" label="Resize overview panel" />
-          <Overview source={source} chat={chat} width={panelWidth} onOpenChat={onOpenChat} />
+          <Overview source={source} chat={chat} width={panelWidth} onOpenChat={onOpenChat} openFile={openDiff?.file ?? null} onOpenFile={setOpenDiff} />
         </>
       )}
     </div>
+  );
+}
+
+/** One file's changes, with added and removed lines tinted. */
+function DiffView({ change, width, onClose }: { change: Change; width: number; onClose: () => void }) {
+  const lines = change.patch.replace(/\n$/, '').split('\n');
+  return (
+    <section className="panel diff-pane" style={{ width }} aria-label={`Changes in ${change.file}`}>
+      <header className="diff-head">
+        <span className="grow ellipsis" title={change.file}><b>{change.file.split('/').pop()}</b> <span className="faint">{change.file}</span></span>
+        <span className="add">+{change.added}</span><span className="del">-{change.removed}</span>
+        <button type="button" className="icon-btn" aria-label="Close diff" onClick={onClose}><Icon name="close" size={16} /></button>
+      </header>
+      <pre className="diff-body">
+        {lines.map((l, i) => (
+          <span key={i} className={l.startsWith('@@') ? 'hunk' : l.startsWith('+') ? 'ins' : l.startsWith('-') ? 'rem' : ''}>{l || ' '}{'\n'}</span>
+        ))}
+      </pre>
+    </section>
   );
 }
 
@@ -170,7 +197,7 @@ function SwitchButton({ source, chat, target, name, onDone, onError }: { source:
   );
 }
 
-function Overview({ source, chat, width, onOpenChat }: { source: Source; chat: ChatT; width: number; onOpenChat: (id: string) => void }) {
+function Overview({ source, chat, width, onOpenChat, openFile, onOpenFile }: { source: Source; chat: ChatT; width: number; onOpenChat: (id: string) => void; openFile: string | null; onOpenFile: (c: Change) => void }) {
   const [changes, setChanges] = useState<Change[] | null>(null);
   const [queue, setQueue] = useState<{ id: string; text: string }[]>([]);
   const [showFiles, setShowFiles] = useState(false);
@@ -192,9 +219,9 @@ function Overview({ source, chat, width, onOpenChat }: { source: Source; chat: C
         {changes === null ? <span className="meta">...</span> : changes.length === 0 ? <span className="meta">None</span> : <><span className="add">+{added}</span><span className="del">-{removed}</span></>}
       </button>
       {showFiles && (changes || []).map((c) => (
-        <div key={c.file} className="ov-file" title={c.file}>
-          <span className="grow">{c.file.split('/').pop()}</span><span className="add">+{c.added}</span><span className="del">-{c.removed}</span>
-        </div>
+        <button key={c.file} type="button" className="ov-file" title={c.file} aria-current={openFile === c.file ? 'true' : undefined} onClick={() => onOpenFile(c)}>
+          <span className="grow ellipsis">{c.file.split('/').pop()}</span><span className="add">+{c.added}</span><span className="del">-{c.removed}</span>
+        </button>
       ))}
 
       <div className="ov-sep" />

@@ -37,21 +37,24 @@ export function diffStats(diff: string): Change[] {
   for (const line of diff.split('\n')) {
     const head = /^diff --git a\/(.+?) b\//.exec(line);
     if (head) {
-      current = { file: head[1], added: 0, removed: 0 };
+      current = { file: head[1], added: 0, removed: 0, patch: '' };
       out.push(current);
-    } else if (current && line.startsWith('+') && !line.startsWith('+++')) current.added++;
-    else if (current && line.startsWith('-') && !line.startsWith('---')) current.removed++;
+      continue;
+    }
+    if (!current) continue;
+    if (line.startsWith('@@') || current.patch) current.patch += `${line}\n`;
+    if (line.startsWith('+') && !line.startsWith('+++')) current.added++;
+    else if (line.startsWith('-') && !line.startsWith('---')) current.removed++;
   }
   return out;
 }
 
-declare global {
-  interface Window {
-    gnomcodeDesktop?: { chooseWorkspace?: () => Promise<string | null> };
-  }
+/** The Electron bridge, when running in the desktop app. */
+function bridge(): { chooseWorkspace?: () => Promise<string | null> } | undefined {
+  return (window as unknown as { gnomcodeDesktop?: { chooseWorkspace?: () => Promise<string | null> } }).gnomcodeDesktop;
 }
 
-type RawSession = {
+export type RawSession = {
   id: string;
   agent?: string;
   title?: string | null;
@@ -68,7 +71,7 @@ type RawSession = {
   parent_session_id?: string | null;
 };
 
-type RawWindow = {
+export type RawWindow = {
   label?: string;
   window_label?: string;
   remaining_pct?: number | null;
@@ -79,7 +82,7 @@ type RawWindow = {
   pace?: { runs_out_at?: string | null; stale?: boolean } | null;
 };
 
-type RawProvider = {
+export type RawProvider = {
   provider: string;
   display_name: string;
   plan: string | null;
@@ -94,7 +97,7 @@ function state(raw: RawSession): ChatState {
   return 'idle';
 }
 
-function chat(raw: RawSession): Chat {
+export function chatFromRow(raw: RawSession): Chat {
   return {
     id: raw.id,
     title: raw.name?.trim() || raw.title?.trim() || 'Untitled chat',
@@ -103,7 +106,7 @@ function chat(raw: RawSession): Chat {
     project: raw.project_name || 'No project',
     state: state(raw),
     lastAt: raw.last_event_at || '',
-    subagents: (raw.subagents || []).map(chat),
+    subagents: (raw.subagents || []).map(chatFromRow),
     costUsd: raw.total_cost_usd,
     costBasis: (raw.cost_basis || 'unknown') as Trust,
   };
@@ -119,6 +122,21 @@ function window_(raw: RawWindow): LimitWindow {
     basis: (raw.basis || 'unknown') as Trust,
     stale: Boolean(raw.stale),
   };
+}
+
+/** Provider overview rows (daemon or snapshot) to the app's limits. */
+export function limitsFromViews(rows: RawProvider[]): ProviderLimits[] {
+  return rows.map((p) => {
+    const windows = p.windows.map(window_);
+    return {
+      provider: p.provider,
+      name: p.display_name,
+      plan: p.plan,
+      windows,
+      headline: p.headline_window == null ? null : windows[p.headline_window] ?? null,
+      note: windows.length ? null : p.enable_hint ? 'Limits are off' : 'No reading yet',
+    };
+  });
 }
 
 export class LocalSource implements Source {
@@ -154,7 +172,7 @@ export class LocalSource implements Source {
       costUsd: t.total_cost_usd ?? 0,
       basis,
       cacheSavedUsd: t.total_cache_savings_usd ?? 0,
-      days: (heat?.days || []).slice(-26 * 7).map((d) => ({ date: d.date, tokens: d.total_tokens, level: d.level })),
+      days: (heat?.days || []).slice(-53 * 7).map((d) => ({ date: d.date, tokens: d.total_tokens, level: d.level })),
       activeDays: heat?.stats.active_days ?? 0,
       streak: heat?.stats.current_streak ?? 0,
       agents: (t.providers || []).map((p) => {
@@ -173,22 +191,11 @@ export class LocalSource implements Source {
   async chats(): Promise<Chat[]> {
     const data = await get<{ sessions?: RawSession[] }>('/api/v1/sessions?page=1&limit=200');
     // Subagents are listed under their parent chat, never as chats of their own.
-    return (data.sessions || []).filter((s) => !s.parent_session_id).map(chat);
+    return (data.sessions || []).filter((s) => !s.parent_session_id).map(chatFromRow);
   }
 
   async limits(): Promise<ProviderLimits[]> {
-    const data = await get<RawProvider[]>('/api/v1/providers/overview');
-    return data.map((p) => {
-      const windows = p.windows.map(window_);
-      return {
-        provider: p.provider,
-        name: p.display_name,
-        plan: p.plan,
-        windows,
-        headline: p.headline_window == null ? null : windows[p.headline_window] ?? null,
-        note: windows.length ? null : p.enable_hint ? 'Limits are off' : 'No reading yet',
-      };
-    });
+    return limitsFromViews(await get<RawProvider[]>('/api/v1/providers/overview'));
   }
 
   async today(): Promise<Today> {
@@ -260,14 +267,22 @@ export class LocalSource implements Source {
   }
 
   async projects(): Promise<Project[]> {
-    const data = await get<{ name: string; repo_root?: string; last_active?: string | null }[]>('/api/v1/projects?range=30d');
+    const data = await get<{ id: string; name: string; repo_root?: string; last_active?: string | null; archived?: boolean }[]>('/api/v1/projects?range=all');
     return data
       .filter((p) => p.repo_root && !isHiddenProject(p.name))
       .sort((a, b) => (Date.parse(b.last_active || '') || 0) - (Date.parse(a.last_active || '') || 0))
-      .map((p) => ({ name: p.name, folder: p.repo_root as string }));
+      .map((p) => ({ id: p.id, name: p.name, folder: p.repo_root as string, archived: Boolean(p.archived) }));
+  }
+
+  async archiveProject(id: string, archived: boolean): Promise<void> {
+    await send(`/api/v1/projects/${enc(id)}/archive`, 'POST', { archived });
+  }
+
+  async deleteChat(id: string): Promise<void> {
+    await send(`/api/v1/sessions/${enc(id)}`, 'DELETE');
   }
 
   async chooseFolder(): Promise<string | null> {
-    return (await window.gnomcodeDesktop?.chooseWorkspace?.()) ?? null;
+    return (await bridge()?.chooseWorkspace?.()) ?? null;
   }
 }

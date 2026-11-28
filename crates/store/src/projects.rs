@@ -32,6 +32,9 @@ pub struct ProjectUsage {
     /// Agent identifiers with recorded usage in the selected period.
     #[serde(default)]
     pub agents: Vec<String>,
+    /// Hidden from project lists by the user; its usage still counts everywhere.
+    #[serde(default)]
+    pub archived: bool,
 }
 
 pub(crate) fn antigravity_workspace(root: &std::path::Path, conv_id: &str) -> Option<String> {
@@ -305,6 +308,38 @@ impl Database {
         antigravity_workspace(&root, conv_id)
     }
 
+    /// Ids of projects the user archived.
+    ///
+    /// # Errors
+    /// Returns an error if the query fails.
+    pub fn archived_projects(&self) -> Result<std::collections::HashSet<String>, Error> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT project_id FROM archived_project")?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        rows.collect::<Result<_, _>>().map_err(Error::from)
+    }
+
+    /// Archives or restores a project. Archiving only hides it from lists: sessions, chats
+    /// and usage stay, so totals never change.
+    ///
+    /// # Errors
+    /// Returns an error if the write fails.
+    pub fn set_project_archived(&self, project_id: &str, archived: bool) -> Result<(), Error> {
+        if archived {
+            self.conn.execute(
+                "INSERT OR IGNORE INTO archived_project(project_id, archived_at) VALUES (?1, datetime('now'))",
+                [project_id],
+            )?;
+        } else {
+            self.conn.execute(
+                "DELETE FROM archived_project WHERE project_id = ?1",
+                [project_id],
+            )?;
+        }
+        Ok(())
+    }
+
     /// Returns local project rollups using the same time bounds as the timeline report.
     ///
     /// # Errors
@@ -355,14 +390,30 @@ impl Database {
                     } else {
                         TrustLevel::Estimated
                     },
+                    archived: false,
                 })
             })?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(Error::from)
+        let mut rows = rows.collect::<Result<Vec<_>, _>>().map_err(Error::from)?;
+        let archived = self.archived_projects()?;
+        for row in &mut rows {
+            row.archived = archived.contains(&row.id);
+        }
+        Ok(rows)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn archiving_a_project_keeps_its_usage_and_restores() {
+        let db = crate::Database::open_in_memory().expect("db");
+        db.set_project_archived("abc", true).expect("archive");
+        db.set_project_archived("abc", true).expect("archive twice");
+        assert!(db.archived_projects().expect("list").contains("abc"));
+        db.set_project_archived("abc", false).expect("restore");
+        assert!(db.archived_projects().expect("list").is_empty());
+    }
+
     use super::*;
     use gnomcode_core::Project;
 

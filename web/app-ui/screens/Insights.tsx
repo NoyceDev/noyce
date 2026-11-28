@@ -40,7 +40,7 @@ export function Insights({ source }: { source: Source }) {
 
             {data.days.length > 0 && (
               <section aria-label="Activity" className="heat-wrap">
-                <div className="heat" role="img" aria-label={`Activity over ${data.days.length} days`}>
+                <div className="heat" role="img" aria-label={`Activity over ${data.days.length} days`} style={{ ['--weeks' as string]: Math.ceil(data.days.length / 7) }}>
                   {data.days.map((d) => <span key={d.date} className={`cell l${d.level}`} title={`${d.date}: ${compact(d.tokens)} tokens`} />)}
                 </div>
                 <div className="heat-foot"><span>{data.activeDays} active days · {data.streak} day streak</span><span className="legend" aria-hidden="true">Less <i className="cell l0" /><i className="cell l1" /><i className="cell l2" /><i className="cell l3" /><i className="cell l4" /> More</span></div>

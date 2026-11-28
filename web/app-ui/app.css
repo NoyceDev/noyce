@@ -122,6 +122,8 @@ body {
   font-variant-numeric: tabular-nums;
 }
 #gnomcode-app { height: 100%; }
+/* On the website the app covers the page layout. */
+.gc-app-host { position: fixed; inset: 0; z-index: 30; background: var(--canvas); color: var(--text); font: 400 var(--t-body) / 1.45 var(--font); }
 ::selection { background: color-mix(in srgb, var(--accent) 35%, transparent); }
 input, textarea { caret-color: var(--accent); }
 * { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
@@ -143,6 +145,11 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
 .titlebar .today { color: var(--muted); font-size: var(--t-small); margin-right: var(--s3); }
 .body { flex: 1; min-height: 0; display: flex; padding: 0 var(--s3) var(--s3) 0; }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; min-width: 0; }
+
+.link-bar { margin: 0 var(--s3) var(--s2) var(--s3); padding: 8px 14px; border-radius: var(--r-sm); background: var(--raised); border: 1px solid var(--line); color: var(--muted); font-size: var(--t-small); }
+.signin-screen { align-items: center; justify-content: center; gap: var(--s3); text-align: center; padding: var(--s5); }
+.signin-screen h1 { margin: var(--s3) 0 0; font-size: var(--t-title); font-weight: 600; }
+.signin-screen .btn { text-decoration: none; margin-top: var(--s3); }
 
 /* Buttons */
 .icon-btn { width: var(--h-sm); height: var(--h-sm); display: grid; place-items: center; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--muted); }
@@ -168,6 +175,21 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
 .tree { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 1px; padding-bottom: var(--s2); }
 .folder { height: 34px; width: 100%; display: flex; align-items: center; gap: 10px; padding: 0 14px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text-2); text-align: left; }
 .folder:hover { background: var(--hover); }
+.folder-row { position: relative; display: flex; align-items: center; border-radius: var(--r-sm); }
+.folder-row:hover { background: var(--hover); }
+.folder-row .folder:hover { background: transparent; }
+.folder-actions { display: flex; gap: 2px; padding-right: 4px; opacity: 0; }
+.folder-row:hover .folder-actions, .folder-row:focus-within .folder-actions { opacity: 1; }
+.folder-actions .icon-btn { width: 28px; height: 28px; }
+.menu-item.danger { color: var(--danger); }
+.confirm { width: 100%; max-width: 440px; padding: var(--s5); display: flex; flex-direction: column; gap: var(--s3); }
+.confirm h2 { margin: 0; font-size: 17px; font-weight: 600; }
+.confirm p { margin: 0; color: var(--muted); line-height: 1.5; }
+.confirm-actions { display: flex; justify-content: flex-end; gap: var(--s2); margin-top: var(--s2); flex-wrap: wrap; }
+.btn.danger-solid { background: var(--danger); color: #fff; font-weight: 500; }
+.toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 60; max-width: calc(100% - 32px); padding: 10px 16px; border-radius: var(--r-md); background: var(--raised); border: 1px solid var(--line-strong); box-shadow: var(--shadow); animation: toast 4.5s ease-out forwards; }
+@keyframes toast { 0% { opacity: 0; transform: translate(-50%, 8px); } 6%, 85% { opacity: 1; transform: translate(-50%, 0); } 100% { opacity: 0; } }
+@media (hover: none) { .folder-actions { opacity: 1; } }
 .chat-row { height: 34px; width: 100%; display: flex; align-items: center; gap: var(--s2); padding: 0 14px 0 40px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text-2); text-align: left; }
 .chat-row:hover { background: var(--hover); color: var(--text); }
 .chat-row[aria-current='page'] { background: var(--selected); color: var(--text); }
@@ -229,7 +251,8 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
 .menu .foot { padding: 6px 12px 2px; color: var(--faint); font-size: 12.5px; }
 
 /* Chat */
-.chat { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+/* The chat never gets narrower than a readable column; side panes give way first. */
+.chat { flex: 1 1 420px; min-width: 420px; display: flex; flex-direction: column; overflow: hidden; }
 .chat-scroll { flex: 1; overflow-y: auto; padding: 28px var(--s5) var(--s3); }
 .chat-column { max-width: 780px; margin: 0 auto; display: flex; flex-direction: column; gap: 18px; }
 .bubble { align-self: flex-end; max-width: 80%; background: var(--selected); border-radius: var(--r-lg); padding: 10px var(--s4); white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -258,11 +281,19 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
 .stop-square { width: 11px; height: 11px; border-radius: 2px; background: var(--panel); }
 
 /* Overview panel */
-.overview { flex-shrink: 0; padding: var(--s3); display: flex; flex-direction: column; gap: 2px; overflow-y: auto; margin-left: var(--s3); }
+.overview { flex-shrink: 1; min-width: 220px; padding: var(--s3); display: flex; flex-direction: column; gap: 2px; overflow-y: auto; margin-left: var(--s3); }
 .ov-label { padding: 6px 10px; color: var(--faint); font-size: var(--t-small); }
 .ov-row { min-height: 36px; width: 100%; display: flex; align-items: center; gap: 10px; padding: 0 10px; border: 0; border-radius: var(--r-sm); background: transparent; text-align: left; }
 .ov-row:hover { background: var(--hover); }
-.ov-file { display: flex; gap: var(--s2); padding: 4px 10px 4px 36px; font-size: var(--t-small); color: var(--muted); }
+.ov-file { width: 100%; min-height: 30px; display: flex; align-items: center; gap: var(--s2); padding: 0 10px 0 36px; border: 0; border-radius: var(--r-sm); background: transparent; font-size: var(--t-small); color: var(--muted); text-align: left; }
+.ov-file:hover, .ov-file[aria-current='true'] { background: var(--hover); color: var(--text); }
+.diff-pane { flex-shrink: 1; min-width: 280px; margin-left: var(--s3); display: flex; flex-direction: column; overflow: hidden; }
+.diff-head { display: flex; align-items: center; gap: var(--s2); padding: 10px var(--s3); border-bottom: 1px solid var(--line); }
+.diff-body { flex: 1; margin: 0; overflow: auto; padding: var(--s2) 0; font: 12.5px/1.6 var(--mono); color: var(--text-2); }
+.diff-body span { display: block; padding: 0 var(--s3); white-space: pre; }
+.diff-body .ins { background: color-mix(in srgb, var(--ok) 14%, transparent); }
+.diff-body .rem { background: color-mix(in srgb, var(--danger) 14%, transparent); }
+.diff-body .hunk { color: var(--faint); background: var(--hover); margin-top: 6px; }
 .ov-sep { height: 1px; background: var(--line); margin: var(--s2) 4px; }
 .ov-empty { margin: 0; padding: 2px 10px 6px; color: var(--faint); font-size: var(--t-small); }
 .ov-queued { margin: 0; padding: 6px 10px; color: var(--text-2); }
@@ -316,7 +347,9 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
 .summary { margin: 0; font-size: 17px; line-height: 1.6; color: var(--text-2); max-width: 68ch; }
 .summary b { color: var(--text); font-weight: 600; }
 .heat-wrap { display: flex; flex-direction: column; gap: 10px; }
-.heat { display: grid; grid-auto-flow: column; grid-template-rows: repeat(7, 12px); grid-auto-columns: 12px; gap: 3px; overflow-x: auto; padding-bottom: 2px; }
+/* Fills the page width: one column per week, square cells that scale with it. */
+.heat { display: grid; grid-auto-flow: column; grid-template-rows: repeat(7, auto); grid-template-columns: repeat(var(--weeks, 53), minmax(0, 1fr)); gap: 3px; width: 100%; }
+.heat .cell { width: 100%; height: auto; aspect-ratio: 1; border-radius: 2px; }
 .cell { display: inline-block; width: 12px; height: 12px; border-radius: 3px; background: var(--hover); }
 .cell.l1 { background: color-mix(in srgb, var(--accent) 30%, var(--hover)); }
 .cell.l2 { background: color-mix(in srgb, var(--accent) 52%, var(--hover)); }
@@ -350,7 +383,8 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
   .tab { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; border: 0; background: transparent; color: var(--faint); font-size: 11.5px; }
   .tab[aria-current='page'] { color: var(--text); }
   .home h1 { font-size: var(--t-title); }
-  .overview { display: none; }
+  .overview, .diff-pane { display: none; }
+  .chat { min-width: 0; }
   .modal-backdrop { padding: 0; }
   .settings { max-width: none; height: 100%; border-radius: 0; flex-direction: column; }
   .set-nav { width: auto; flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); padding: var(--s2); }
