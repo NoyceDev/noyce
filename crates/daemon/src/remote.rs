@@ -1547,6 +1547,41 @@ fn external_surface(surface: &str) -> bool {
     matches!(surface, "desktop_app" | "ide")
 }
 
+/// Gives subagents with no recorded name the first line of the task their parent gave them,
+/// so lists show "Check the redirect URLs" instead of "Subagent 3".
+fn name_subagents_by_task(db: &Database, rows: &mut [Value]) {
+    let unnamed: Vec<String> = rows
+        .iter()
+        .filter(|row| row["parent_session_id"].is_string())
+        .filter(|row| {
+            gnomcode_core::subagent::subagent_name(row["title"].as_str(), 0) == "Subagent 0"
+        })
+        .filter_map(|row| row["id"].as_str().map(str::to_owned))
+        .collect();
+    if unnamed.is_empty() {
+        return;
+    }
+    let Ok(prompts) = db.first_user_prompts(&unnamed) else {
+        return;
+    };
+    for row in rows.iter_mut() {
+        if let Some(prompt) = row["id"].as_str().and_then(|id| prompts.get(id)) {
+            let line = prompt
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or("");
+            let mut name: String = line.chars().take(80).collect();
+            if line.chars().count() > 80 {
+                name.push_str("...");
+            }
+            if !name.is_empty() {
+                row["title"] = json!(name);
+            }
+        }
+    }
+}
+
 pub(crate) fn conversation_sessions(
     db: &Database,
     sessions: &[Session],
@@ -1798,6 +1833,7 @@ pub(crate) fn conversation_sessions(
             visible.push(row);
         }
     }
+    name_subagents_by_task(db, &mut visible);
     Ok(visible)
 }
 

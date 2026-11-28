@@ -138,6 +138,30 @@ impl Database {
         Ok(())
     }
 
+    /// First user prompt of each session (redacted local chat), keyed by session id. Used to
+    /// name subagents by the task they were given.
+    ///
+    /// # Errors
+    /// Returns an error if the query fails.
+    pub fn first_user_prompts(
+        &self,
+        ids: &[String],
+    ) -> Result<std::collections::HashMap<String, String>, Error> {
+        let mut out = std::collections::HashMap::new();
+        let mut statement = self.conn.prepare_cached(
+            "SELECT content FROM chat_event WHERE session_id = ?1 AND role = 'user' AND trim(content) <> '' ORDER BY turn_index LIMIT 1",
+        )?;
+        for id in ids {
+            if let Some(content) = statement
+                .query_row([id], |row| row.get::<_, String>(0))
+                .optional()?
+            {
+                out.insert(id.clone(), content);
+            }
+        }
+        Ok(out)
+    }
+
     /// Inserts a local redacted structured chat event.
     ///
     /// # Errors

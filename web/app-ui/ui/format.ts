@@ -7,7 +7,7 @@ export function ago(iso: string, now = Date.now()): string {
   const min = Math.max(0, Math.round((now - t) / 60000));
   if (min < 2) return 'now';
   if (min < 60) return `${min}m`;
-  if (min < 48 * 60) return `${Math.round(min / 60)}h`;
+  if (min < 24 * 60) return `${Math.round(min / 60)}h`;
   return `${Math.round(min / 1440)}d`;
 }
 

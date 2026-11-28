@@ -1,5 +1,5 @@
 // LocalSource: reads the desktop daemon's API on this computer (Electron and the local console).
-import type { Agent, Chat, ChatState, LimitWindow, ProviderLimits, Source, Today, Trust } from './source';
+import { isHiddenProject, type Agent, type Approval, type Change, type Chat, type ChatState, type LimitWindow, type Message, type Model, type Project, type ProviderLimits, type Source, type Today, type Trust } from './source';
 
 function token(): string {
   try {
@@ -18,10 +18,45 @@ async function get<T>(path: string): Promise<T> {
   return (await response.json()) as T;
 }
 
+async function send<T>(path: string, method: string, body?: unknown): Promise<T> {
+  const headers: Record<string, string> = token() ? { Authorization: `Bearer ${token()}` } : {};
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const response = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(60000) });
+  const text = await response.text();
+  const data = text ? JSON.parse(text) : {};
+  if (!response.ok) throw new Error(typeof data?.message === 'string' ? data.message : `Request failed (${response.status})`);
+  return data as T;
+}
+
+const enc = encodeURIComponent;
+
+/** Counts added and removed lines per file in a unified diff. */
+export function diffStats(diff: string): Change[] {
+  const out: Change[] = [];
+  let current: Change | null = null;
+  for (const line of diff.split('\n')) {
+    const head = /^diff --git a\/(.+?) b\//.exec(line);
+    if (head) {
+      current = { file: head[1], added: 0, removed: 0 };
+      out.push(current);
+    } else if (current && line.startsWith('+') && !line.startsWith('+++')) current.added++;
+    else if (current && line.startsWith('-') && !line.startsWith('---')) current.removed++;
+  }
+  return out;
+}
+
+declare global {
+  interface Window {
+    gnomcodeDesktop?: { chooseWorkspace?: () => Promise<string | null> };
+  }
+}
+
 type RawSession = {
   id: string;
   agent?: string;
   title?: string | null;
+  /** Rust-derived display name of a nested subagent. */
+  name?: string | null;
   model?: string | null;
   project_name?: string;
   home_group?: string | null;
@@ -62,7 +97,7 @@ function state(raw: RawSession): ChatState {
 function chat(raw: RawSession): Chat {
   return {
     id: raw.id,
-    title: raw.title?.trim() || 'Untitled chat',
+    title: raw.name?.trim() || raw.title?.trim() || 'Untitled chat',
     agent: (raw.agent || 'unknown') as Agent,
     model: raw.model || undefined,
     project: raw.project_name || 'No project',
@@ -124,5 +159,69 @@ export class LocalSource implements Source {
     const name = data?.display_name?.trim();
     // The daemon's placeholder is not a real name.
     return name && name !== 'Local Developer' ? name.split(' ')[0] : null;
+  }
+
+  async messages(chatId: string): Promise<Message[]> {
+    const data = await get<{ event_id: string; role: string; content: string; tool_name: string | null; created_at: string }[]>(`/api/v1/sessions/${enc(chatId)}/chat`);
+    return data.map((e) => ({
+      id: e.event_id,
+      role: (['user', 'assistant', 'tool'].includes(e.role) ? e.role : 'system') as Message['role'],
+      text: e.content || '',
+      tool: e.tool_name,
+      at: e.created_at,
+    }));
+  }
+
+  async send(chatId: string, text: string): Promise<void> {
+    await send(`/api/v1/sessions/${enc(chatId)}/prompt`, 'POST', { text, queue_if_busy: true });
+  }
+
+  async interrupt(chatId: string): Promise<void> {
+    await send(`/api/v1/sessions/${enc(chatId)}/interrupt`, 'POST', { request_id: `ui-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}` });
+  }
+
+  async switchModel(chatId: string, agent: Agent, model: string): Promise<void> {
+    await send(`/api/v1/sessions/${enc(chatId)}/switch`, 'POST', { target_model: model, agent });
+  }
+
+  async models(): Promise<Model[]> {
+    const data = await get<{ providers?: { agent: string; models?: { model: string; display_name: string }[] }[] }>('/api/v1/model-catalog');
+    return (data.providers || []).flatMap((p) => (p.models || []).map((m) => ({ agent: p.agent, id: m.model, name: m.display_name })));
+  }
+
+  async changes(chatId: string): Promise<Change[]> {
+    const data = await get<{ diff?: string }>(`/api/v1/sessions/${enc(chatId)}/changes`).catch(() => ({ diff: '' }));
+    return diffStats(data.diff || '');
+  }
+
+  async queue(chatId: string): Promise<{ id: string; text: string }[]> {
+    const data = await get<{ items?: { id: string; text: string }[] }>(`/api/v1/sessions/${enc(chatId)}/queue`).catch(() => ({ items: [] }));
+    return data.items || [];
+  }
+
+  async approvals(): Promise<Approval[]> {
+    const data = await get<{ items?: { id: string; session_id: string; summary?: string; tool?: string }[] }>('/api/v1/approvals');
+    return (data.items || []).map((i) => ({ id: i.id, chatId: i.session_id, summary: i.summary || i.tool || 'The agent wants to continue' }));
+  }
+
+  async decide(id: string, allow: boolean, always: boolean): Promise<void> {
+    await send(`/api/v1/approvals/${enc(id)}/decision`, 'POST', { decision: allow ? 'allow' : 'deny', scope: allow && always ? 'session' : 'once' });
+  }
+
+  async launch(agent: Agent, folder: string, model?: string): Promise<string> {
+    const data = await send<{ session_id?: string; id?: string }>('/api/v1/sessions/launch', 'POST', { agent, repo_path: folder, model, worktree: false });
+    return data.session_id || data.id || '';
+  }
+
+  async projects(): Promise<Project[]> {
+    const data = await get<{ name: string; repo_root?: string; last_active?: string | null }[]>('/api/v1/projects?range=30d');
+    return data
+      .filter((p) => p.repo_root && !isHiddenProject(p.name))
+      .sort((a, b) => (Date.parse(b.last_active || '') || 0) - (Date.parse(a.last_active || '') || 0))
+      .map((p) => ({ name: p.name, folder: p.repo_root as string }));
+  }
+
+  async chooseFolder(): Promise<string | null> {
+    return (await window.gnomcodeDesktop?.chooseWorkspace?.()) ?? null;
   }
 }

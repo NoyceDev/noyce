@@ -45,6 +45,37 @@ export interface Today {
   basis: Trust;
 }
 
+export interface Message {
+  id: string;
+  role: 'user' | 'assistant' | 'tool' | 'system';
+  text: string;
+  tool: string | null;
+  at: string;
+}
+
+export interface Approval {
+  id: string;
+  chatId: string;
+  summary: string;
+}
+
+export interface Model {
+  agent: Agent;
+  id: string;
+  name: string;
+}
+
+export interface Change {
+  file: string;
+  added: number;
+  removed: number;
+}
+
+export interface Project {
+  name: string;
+  folder: string;
+}
+
 export interface Source {
   /** "local" on the desktop, "account" on the website and phone. */
   readonly kind: 'local' | 'account';
@@ -53,6 +84,22 @@ export interface Source {
   today(): Promise<Today>;
   /** Display name for the greeting, or null when unknown. */
   userName(): Promise<string | null>;
+  messages(chatId: string): Promise<Message[]>;
+  send(chatId: string, text: string): Promise<void>;
+  interrupt(chatId: string): Promise<void>;
+  /** Moves the conversation to another model, carrying it over. */
+  switchModel(chatId: string, agent: Agent, model: string): Promise<void>;
+  models(): Promise<Model[]>;
+  changes(chatId: string): Promise<Change[]>;
+  queue(chatId: string): Promise<{ id: string; text: string }[]>;
+  approvals(): Promise<Approval[]>;
+  decide(id: string, allow: boolean, always: boolean): Promise<void>;
+  /** Starts a new chat in a folder; returns its id. */
+  launch(agent: Agent, folder: string, model?: string): Promise<string>;
+  /** Asks the desktop for a folder; null when cancelled or not available here. */
+  chooseFolder(): Promise<string | null>;
+  /** Recent projects with their folders, most recent first. */
+  projects(): Promise<Project[]>;
 }
 
 const NOT_A_PROJECT = /^(scratch-|agent-a[0-9a-f]{6,}|Temporary folders$|Codex chats$|unknown$)/i;
