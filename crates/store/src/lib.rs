@@ -18,7 +18,6 @@ use std::path::Path;
 use thiserror::Error;
 
 mod automation;
-mod branches;
 
 mod conversation;
 

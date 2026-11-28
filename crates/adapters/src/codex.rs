@@ -245,11 +245,6 @@ impl SourceAdapter for CodexAdapter {
                 };
 
                 let session_id = Session::compose_id(AgentId::Codex, raw_sid);
-                if let Some(branch) = branch.filter(|b| !b.trim().is_empty()) {
-                    batch
-                        .session_branches
-                        .push((session_id.clone(), branch.to_owned(), Some(ts)));
-                }
                 current_session = Some(Session {
                     id: session_id,
                     agent: AgentId::Codex,

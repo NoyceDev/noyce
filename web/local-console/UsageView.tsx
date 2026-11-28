@@ -16,7 +16,6 @@ import {
   type HandoffEvalReport,
 } from '../lib/eval-presentation.mjs';
 import { ActivityGrid } from './ActivityGrid';
-import { BranchCosts } from './BranchCosts';
 import {
   fetchLocalJson,
   localAuthHeaders,
@@ -74,7 +73,6 @@ export function UsageView() {
   const providersRef = useRef<HTMLDivElement | null>(null);
   const valueRef = useRef<HTMLElement | null>(null);
   const projectsRef = useRef<HTMLDivElement | null>(null);
-  const [projectList, setProjectList] = useState<{ id: string; name: string }[]>([]);
   const evalsRef = useRef<HTMLDivElement | null>(null);
 
   const rangeRef = useRef(range);
@@ -175,7 +173,6 @@ export function UsageView() {
         buildRangeUrl('/api/v1/projects', targetRange),
       );
       if (targetRange !== rangeRef.current) return;
-      setProjectList(projects.map((p) => ({ id: p.id, name: p.name })));
       if (projectsRef.current) {
         mountProjectList(projectsRef.current, projects, {
           heading: false,
@@ -367,12 +364,6 @@ export function UsageView() {
           <h2>Projects</h2>
         </header>
         <div ref={projectsRef}>Loading project usage...</div>
-      </section>
-      <section className="sp-section" aria-label="Cost per pull request">
-        <header className="sp-section-head">
-          <h2>Cost per pull request</h2>
-        </header>
-        <BranchCosts projects={projectList} />
       </section>
       <details className="sp-section sp-eval-report" aria-label="Handoff quality evals">
         <summary className="sp-section-head">

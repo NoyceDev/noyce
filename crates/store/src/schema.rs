@@ -349,8 +349,6 @@ impl Database {
             )?;
         }
         self.conn.execute_batch("CREATE TABLE IF NOT EXISTS desktop_preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL);")?;
-        // Branches each session ran on (cost per branch and pull request).
-        self.conn.execute_batch("CREATE TABLE IF NOT EXISTS session_branch_event (session_id TEXT NOT NULL, at TEXT NOT NULL, git_branch TEXT NOT NULL, PRIMARY KEY (session_id, at));")?;
         // Older builds dated Antigravity turns with no recorded time at the Unix epoch, which
         // showed "All Time" as starting in 1970. Date them by their session instead. Safe to
         // repeat: it only touches rows still at the epoch.

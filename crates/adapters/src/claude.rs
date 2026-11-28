@@ -23,8 +23,6 @@ pub struct ClaudeAdapter {
     subagent_title: Option<String>,
     last_cwd: Option<String>,
     last_git_branch: Option<String>,
-    /// Branch last reported per session, so only changes are emitted.
-    emitted_branch: std::collections::HashMap<String, String>,
 }
 
 impl ClaudeAdapter {
@@ -167,15 +165,6 @@ impl SourceAdapter for ClaudeAdapter {
                         .then_some(Surface::DesktopApp)
                 });
 
-            if let Some(branch) = git_branch
-                && self.emitted_branch.get(&session_id).map(String::as_str) != Some(branch)
-            {
-                self.emitted_branch
-                    .insert(session_id.clone(), branch.to_owned());
-                batch
-                    .session_branches
-                    .push((session_id.clone(), branch.to_owned(), parsed_ts));
-            }
             let project = Project::from_origin(None, cwd, git_branch);
             if !batch.projects.iter().any(|p| p.id == project.id) {
                 batch.projects.push(project.clone());
