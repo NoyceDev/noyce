@@ -2,6 +2,66 @@
 
 use super::*;
 
+/// Recent commits of a project with the agent usage charged to each (cost per commit).
+/// Commit subjects come from git on request and are never stored.
+pub(super) async fn project_commits_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    axum::extract::Path(project_id): axum::extract::Path<String>,
+) -> Result<impl IntoResponse, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    if project_id.len() > 64 || !project_id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let db = state.db.clone();
+    let lookup = project_id.clone();
+    let root = tokio::task::spawn_blocking(move || db.blocking_lock().list_projects())
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .into_iter()
+        .find(|p| p.id == lookup)
+        .map(|p| std::path::PathBuf::from(p.repo_root))
+        .ok_or(StatusCode::NOT_FOUND)?;
+    if !root.is_dir() {
+        return Ok(Json(
+            json!({"commits": [], "reason": "Project folder is not on this computer."}),
+        ));
+    }
+    let Ok((log, _)) = crate::session_changes::run_git_readonly(
+        &root,
+        &["log", "-n", "30", "--no-merges", "--format=%H%x1f%cI%x1f%s"],
+    )
+    .await
+    else {
+        return Ok(Json(
+            json!({"commits": [], "reason": "Not a git repository."}),
+        ));
+    };
+    let commits = gnomcode_core::commit_cost::parse_git_log(&log);
+    let (Some(oldest), Some(newest)) = (
+        commits.iter().map(|c| c.committed_at).min(),
+        commits.iter().map(|c| c.committed_at).max(),
+    ) else {
+        return Ok(Json(json!({"commits": []})));
+    };
+    let from = (oldest
+        - chrono::Duration::hours(gnomcode_core::commit_cost::FIRST_COMMIT_LOOKBACK_HOURS))
+    .to_rfc3339();
+    let to = newest.to_rfc3339();
+    let db = state.db.clone();
+    let ticks = tokio::task::spawn_blocking(move || {
+        db.blocking_lock()
+            .project_usage_ticks(&project_id, &from, &to)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(json!({
+        "commits": gnomcode_core::commit_cost::attribute_commit_costs(commits, &ticks)
+    })))
+}
+
 pub(super) async fn projects_handler(
     headers: HeaderMap,
     State(state): State<AppState>,

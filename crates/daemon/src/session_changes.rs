@@ -31,7 +31,7 @@ pub(crate) struct ChangesQuery {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ChangesError {
+pub(crate) enum ChangesError {
     NotGitRepo,
     TooLarge,
     Timeout,
@@ -61,7 +61,10 @@ impl ChangesError {
     }
 }
 
-async fn run_git_readonly(repo: &Path, args: &[&str]) -> Result<(String, bool), ChangesError> {
+pub(crate) async fn run_git_readonly(
+    repo: &Path,
+    args: &[&str],
+) -> Result<(String, bool), ChangesError> {
     use tokio::io::AsyncReadExt as _;
     let mut command = tokio::process::Command::new("git");
     command

@@ -305,6 +305,50 @@ impl Database {
         antigravity_workspace(&root, conv_id)
     }
 
+    /// Usage turns of one project between two RFC 3339 instants, oldest first (cost per commit).
+    ///
+    /// # Errors
+    /// Returns an error if the query fails.
+    pub fn project_usage_ticks(
+        &self,
+        project_id: &str,
+        from: &str,
+        to: &str,
+    ) -> Result<Vec<gnomcode_core::commit_cost::UsageTick>, Error> {
+        let mut statement = self.conn.prepare(
+            r#"
+            SELECT u.timestamp,
+                u.input_tokens + u.output_tokens + CASE WHEN s.agent IN ('codex', 'gemini-cli') THEN 0
+                    ELSE u.cache_read_tokens + u.cache_write_5m_tokens + u.cache_write_1h_tokens END,
+                u.cost_usd, u.cost_basis <> 'unknown'
+            FROM usage_record u JOIN session s ON s.id = u.session_id
+            WHERE s.project_id = ?1 AND s.surface <> 'cloud'
+              AND julianday(u.timestamp) > julianday(?2) AND julianday(u.timestamp) <= julianday(?3)
+            ORDER BY u.timestamp
+            LIMIT 200000
+        "#,
+        )?;
+        let rows = statement.query_map(params![project_id, from, to], |row| {
+            let at: String = row.get(0)?;
+            let tokens: i64 = row.get(1)?;
+            Ok((at, tokens, row.get::<_, f64>(2)?, row.get::<_, bool>(3)?))
+        })?;
+        let mut ticks = Vec::new();
+        for row in rows {
+            let (at, tokens, cost_usd, priced) = row?;
+            // Rows with an unparseable timestamp are skipped rather than failing the list.
+            if let Ok(at) = chrono::DateTime::parse_from_rfc3339(&at) {
+                ticks.push(gnomcode_core::commit_cost::UsageTick {
+                    at: at.with_timezone(&chrono::Utc),
+                    tokens: tokens.max(0) as u64,
+                    cost_usd,
+                    priced,
+                });
+            }
+        }
+        Ok(ticks)
+    }
+
     /// Returns local project rollups using the same time bounds as the timeline report.
     ///
     /// # Errors
