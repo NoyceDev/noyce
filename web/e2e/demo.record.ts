@@ -38,7 +38,7 @@ function demoLimits(cards: Card[]): Card[] {
   });
 }
 
-test('record README demo frames', async ({ page, openConsole }) => {
+test('record README demo frames', async ({ page, openApp }) => {
   await mkdir(out, { recursive: true });
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.route('**/api/v1/providers/overview*', async (route) => {
@@ -53,13 +53,13 @@ test('record README demo frames', async ({ page, openConsole }) => {
     await page.waitForTimeout(900);
     await page.screenshot({ path: path.join(out, `frame-${String(n++).padStart(2, '0')}.png`) });
   };
-  await openConsole('#overview');
+  await openApp();
   await shot();
-  await openConsole('#usage');
+  await openApp('#/insights');
   await shot();
-  await openConsole('#sessions');
-  await page.locator('.ide-session', { hasText: 'Add retry with exponential' }).first().click();
+  await openApp();
+  await page.locator('.chat-row', { hasText: 'Add retry with exponential' }).first().click();
   await shot();
-  await page.locator('.ide-session', { hasText: 'settings screen flicker' }).first().click();
+  await page.locator('.chat-row', { hasText: 'settings screen flicker' }).first().click();
   await shot();
 });

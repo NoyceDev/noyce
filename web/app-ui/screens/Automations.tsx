@@ -20,7 +20,7 @@ function AutomationsBody({ api }: { api: DesktopApi }) {
   const [rules, setRules] = useState<Rule[] | null>(null);
   const [agent, setAgent] = useState('');
   const [spend, setSpend] = useState('');
-  const [action, setAction] = useState('warn');
+  const [action, setAction] = useState('Warn');
   const [error, setError] = useState('');
 
   const load = useCallback(() => {
@@ -67,7 +67,7 @@ function AutomationsBody({ api }: { api: DesktopApi }) {
             <div className="set-card" style={{ marginTop: 12 }}>
               {rules.map((r) => (
                 <div key={r.id} className="set-row">
-                  <div className="grow"><div>{AGENTS.find(([v]) => v === (r.agent || ''))?.[1] || r.agent} over ${r.max_spend_usd ?? '-'}</div><div className="set-desc">{r.action === 'stop' ? 'Stops the chat' : 'Warns you'}</div></div>
+                  <div className="grow"><div>{AGENTS.find(([v]) => v === (r.agent || ''))?.[1] || r.agent} over ${r.max_spend_usd ?? '-'}</div><div className="set-desc">{r.action === 'HardStop' ? 'Stops the chat' : 'Warns you'}</div></div>
                   <button type="button" className="btn outline danger" onClick={() => run(() => api.del(`rules/${encodeURIComponent(r.id)}`))}>Delete</button>
                 </div>
               ))}
@@ -79,7 +79,7 @@ function AutomationsBody({ api }: { api: DesktopApi }) {
             <label className="sr" htmlFor="rule-spend">Spend limit in dollars</label>
             <span className="money-input">$<input id="rule-spend" type="number" min="1" step="1" placeholder="25" value={spend} onChange={(e) => setSpend(e.target.value)} /></span>
             <label className="sr" htmlFor="rule-action">Then</label>
-            <select id="rule-action" value={action} onChange={(e) => setAction(e.target.value)}><option value="warn">Warn me</option><option value="stop">Stop the chat</option></select>
+            <select id="rule-action" value={action} onChange={(e) => setAction(e.target.value)}><option value="Warn">Warn me</option><option value="HardStop">Stop the chat</option></select>
             <button type="submit" className="btn primary" disabled={!spend}>Add rule</button>
           </form>
         </section>

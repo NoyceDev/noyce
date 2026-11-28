@@ -377,13 +377,14 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
 @media (max-width: 760px) {
   .titlebar .crumb, .titlebar .today { display: none; }
   .body { padding: 0; }
-  .sidebar, .resizer { display: none; }
+  .resizer { display: none; }
+  .sidebar, .overview, .diff-pane { position: fixed; top: 52px; bottom: calc(64px + env(safe-area-inset-bottom)); left: 0; right: 0; width: auto !important; max-width: none; margin: 0; z-index: 30; border-radius: 0; background: var(--canvas); }
+  .diff-pane { z-index: 31; }
   .panel { border-radius: 0; border-width: 0; }
   .tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); height: 64px; border-top: 1px solid var(--line); flex-shrink: 0; padding-bottom: env(safe-area-inset-bottom); }
   .tab { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; border: 0; background: transparent; color: var(--faint); font-size: 11.5px; }
   .tab[aria-current='page'] { color: var(--text); }
   .home h1 { font-size: var(--t-title); }
-  .overview, .diff-pane { display: none; }
   .chat { min-width: 0; }
   .modal-backdrop { padding: 0; }
   .settings { max-width: none; height: 100%; border-radius: 0; flex-direction: column; }
@@ -392,7 +393,9 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
   .set-nav .nav-row { width: auto; flex-shrink: 0; }
   .set-body { padding: var(--s4); }
   .page-inner { padding: var(--s5) var(--s4) 40px; }
-  .table td, .table th { padding: 8px 6px; }
+  .table td, .table th { padding: 8px 6px; overflow-wrap: break-word; }
+  .table td:not(:first-child) { white-space: nowrap; }
+  .table { table-layout: auto; width: 100%; }
   .chat-scroll { padding: var(--s4) var(--s4) var(--s2); }
   .chat-composer { padding: var(--s2) var(--s3) var(--s3); }
   .composer-wrap { padding: 0 var(--s3) var(--s3); }

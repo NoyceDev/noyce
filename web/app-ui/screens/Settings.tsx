@@ -3,8 +3,11 @@
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import type { DesktopApi, Source } from '../data/source';
 import { Icon } from '../ui/Icon';
+import { applyThemeMode, readThemeMode, type ThemeMode } from '../../lib/theme';
+import { AppLockSettings } from '../../components/AppLockGate';
+import { disableDeviceNotifications, getNotificationPermission, requestNotificationPermission, triggerServerPushTest } from '../../lib/notifications';
 
-const SECTIONS = ['General', 'Agents', 'Notifications', 'Devices and phone', 'Account', 'Appearance', 'Advanced', 'Diagnostics', 'About'] as const;
+const SECTIONS = ['General', 'Agents', 'Notifications', 'Devices and phone', 'Account', 'Appearance', 'Security', 'Advanced', 'Diagnostics', 'About'] as const;
 type Section = (typeof SECTIONS)[number];
 
 export function Row({ title, desc, children }: { title: string; desc?: ReactNode; children?: ReactNode }) {
@@ -88,7 +91,9 @@ export function Settings({ source, onClose, initial = 'General' }: { source: Sou
             <h1 id="settings-title">{section}</h1>
             <button type="button" className="icon-btn" aria-label="Close settings" onClick={onClose}><Icon name="close" size={18} /></button>
           </div>
-          {!api && section !== 'Appearance' ? (
+          {section === 'Notifications' && source.kind === 'account' && <DevicePush />}
+          {section === 'Security' && (source.kind === 'account' ? <Group title="Lock this device"><div className="set-row"><AppLockSettings /></div></Group> : <p className="set-desc">Your desktop is protected by your computer's sign-in. App lock is available in the phone app and website.</p>)}
+          {section === 'Security' ? null : !api && section !== 'Appearance' && !(section === 'Notifications' && source.kind === 'account') ? (
             <p className="set-desc">Open Gnomcode on your desktop, or connect to it, to change this.</p>
           ) : (
             <>
@@ -203,6 +208,37 @@ const NOTIFY: [string, string, string][] = [
   ['limit_reset', 'A limit reset', 'When you can use that agent again.'],
 ];
 
+/** Background notifications for this browser or phone (web push or the Android app). */
+function DevicePush() {
+  const [on, setOn] = useState(() => getNotificationPermission() === 'granted');
+  const [note, setNote] = useState('');
+  const unsupported = getNotificationPermission() === 'unsupported';
+  return (
+    <Group title="This device">
+      <Row title="Notifications on this device" desc={unsupported ? 'This browser cannot show notifications. Install the app or use another browser.' : 'Get alerts here when an agent needs you or a limit runs out.'}>
+        <Switch label="Notifications on this device" disabled={unsupported} on={on} onChange={async (next) => {
+          setNote('');
+          if (next) {
+            const granted = await requestNotificationPermission();
+            if (!granted) { setNote('Notifications were not allowed. Allow them in your browser or phone settings.'); return; }
+            const result = await triggerServerPushTest();
+            setOn(result.ok);
+            setNote(result.message);
+          } else {
+            setOn(!(await disableDeviceNotifications()));
+          }
+        }} />
+      </Row>
+      {on && (
+        <Row title="Send a test" desc="Checks that alerts reach this device.">
+          <button type="button" className="btn outline" onClick={() => triggerServerPushTest().then((r) => setNote(r.message))}>Send test</button>
+        </Row>
+      )}
+      {note && <Row title={note} />}
+    </Group>
+  );
+}
+
 function Notifications({ api }: { api: DesktopApi }) {
   const n = useSetting<Record<string, boolean | number>>(api, 'settings/notifications');
   const set = (patch: Record<string, boolean | number>) => n.save(() => api.post('settings/notifications', { ...n.value, ...patch }));
@@ -316,14 +352,10 @@ function Account({ api }: { api: DesktopApi }) {
 }
 
 function Appearance() {
-  const [mode, setMode] = useState<'system' | 'light' | 'dark'>(() => {
-    try { const v = localStorage.getItem('gnomcode-theme'); return v === 'light' || v === 'dark' ? v : 'system'; } catch { return 'system'; }
-  });
-  const apply = (m: 'system' | 'light' | 'dark') => {
+  const [mode, setMode] = useState<ThemeMode>(readThemeMode);
+  const apply = (m: ThemeMode) => {
     setMode(m);
-    if (m === 'system') delete document.documentElement.dataset.theme;
-    else document.documentElement.dataset.theme = m;
-    try { if (m === 'system') localStorage.removeItem('gnomcode-theme'); else localStorage.setItem('gnomcode-theme', m); } catch { /* storage unavailable */ }
+    applyThemeMode(m);
   };
   return (
     <Group>

@@ -14,6 +14,20 @@ import { Sidebar } from './Sidebar';
 
 type Route = { view: 'home' | 'chat' | 'insights' | 'automations'; chatId: string | null };
 
+/** Links from the tray, notifications and the old console still land in the right place. */
+function legacy(): { route?: string; settings?: boolean; folder?: string } {
+  const raw = window.location.hash.replace(/^#/, '');
+  if (raw.startsWith('/')) return {};
+  const [name, query] = raw.split('?');
+  if (name === 'usage' || name === 'limits' || name === 'projects') return { route: '#/insights' };
+  if (name === 'settings' || name.startsWith('settings-') || name === 'auth') return { route: '#/home', settings: true };
+  if (name === 'sessions' || name === 'chat' || name === 'overview') {
+    const folder = new URLSearchParams(query || '').get('folder') || undefined;
+    return { route: '#/home', folder };
+  }
+  return {};
+}
+
 function readRoute(): Route {
   const hash = window.location.hash.replace(/^#\/?/, '');
   const [view, id] = hash.split('/');
@@ -44,12 +58,30 @@ export function App({ source }: { source: Source }) {
   const [name, setName] = useState<string | null>(null);
   const [agent, setAgent] = useState('claude-code');
   const [sidebarWidth, setSidebarWidth] = useStoredWidth('gnomcode-app-sidebar', 300, 220, 460);
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  // On a phone the sidebar and overview are full-screen sheets, closed until asked for.
+  const phone = () => typeof matchMedia === 'function' && matchMedia('(max-width: 760px)').matches;
+  const [sidebarOpen, setSidebarOpen] = useState(() => !phone());
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [projects, setProjects] = useState<Project[]>([]);
   const [startIn, setStartIn] = useState<Project | null>(null);
+  // Translate an old-style link once, then keep the URL in the new form.
+  useEffect(() => {
+    const apply = () => {
+      const old = legacy();
+      if (old.settings) setSettingsOpen(true);
+      if (old.folder) setStartIn({ id: old.folder, name: old.folder.split(/[\\/]/).filter(Boolean).pop() || old.folder, folder: old.folder, archived: false });
+      if (old.route) window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}${old.route}`);
+      if (old.route) setRoute(readRoute());
+    };
+    apply();
+    window.addEventListener('hashchange', apply);
+    return () => window.removeEventListener('hashchange', apply);
+  }, []);
   const [toast, setToast] = useState('');
+  // Any navigation closes the phone sidebar sheet.
+  useEffect(() => { if (phone()) setSidebarOpen(false); }, [route.view, route.chatId]);
   const [panelOpen, setPanelOpen] = useState(() => {
+    if (phone()) return false;
     try { return localStorage.getItem('gnomcode-app-panel') !== 'closed'; } catch { return true; }
   });
   useEffect(() => {
@@ -129,9 +161,9 @@ export function App({ source }: { source: Source }) {
       </div>
 
       <nav className="tabs" aria-label="Main">
-        <button type="button" className="tab" aria-current={route.view === 'home' ? 'page' : undefined} onClick={() => go('home')}><Icon name="home" size={21} />Home</button>
-        <button type="button" className="tab" aria-current={route.view === 'chat' ? 'page' : undefined} onClick={() => go('home')}><Icon name="chats" size={21} />Chats</button>
-        <button type="button" className="tab" aria-current={route.view === 'insights' ? 'page' : undefined} onClick={() => go('insights')}><Icon name="insights" size={21} />Insights</button>
+        <button type="button" className="tab" aria-current={route.view === 'home' && !sidebarOpen ? 'page' : undefined} onClick={() => go('home')}><Icon name="home" size={21} />Home</button>
+        <button type="button" className="tab" aria-current={route.view === 'chat' || sidebarOpen ? 'page' : undefined} onClick={() => setSidebarOpen(true)}><Icon name="chats" size={21} />Chats</button>
+        <button type="button" className="tab" aria-current={route.view === 'insights' && !sidebarOpen ? 'page' : undefined} onClick={() => go('insights')}><Icon name="insights" size={21} />Insights</button>
         <button type="button" className="tab" aria-current={settingsOpen ? 'page' : undefined} onClick={() => setSettingsOpen(true)}><Icon name="settings" size={21} />Settings</button>
       </nav>
       {settingsOpen && <Settings source={source} onClose={() => setSettingsOpen(false)} />}

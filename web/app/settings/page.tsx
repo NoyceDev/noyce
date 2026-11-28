@@ -1,4 +1,6 @@
-import { appMetadata } from "../../lib/seo";
-import Client from "./Client";
-export const metadata = appMetadata("/settings", "Gnomcode Settings", "Open your Gnomcode profile, appearance and device settings.");
-export default function Page() { return <Client />; }
+import { redirect } from "next/navigation";
+
+// Settings live inside the app now; old links open it there.
+export default function Page() {
+  redirect("/console#settings");
+}

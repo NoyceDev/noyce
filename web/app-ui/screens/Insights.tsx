@@ -53,7 +53,7 @@ export function Insights({ source }: { source: Source }) {
                 <thead><tr><th scope="col">Agent</th><th scope="col">Spend at API prices</th><th scope="col">Your plan</th><th scope="col">Value</th></tr></thead>
                 <tbody>
                   {data.agents.map((a) => (
-                    <tr key={a.name}><td>{a.name}</td><td>{money(a.costUsd, a.basis)}</td><td>{a.planUsd ? `$${a.planUsd}/mo` : 'Not set'}</td><td>{a.multiplier ? `${Math.round(a.multiplier)}x your plan` : '-'}</td></tr>
+                    <tr key={a.name}><td>{a.name}</td><td>{money(a.costUsd, a.basis)}</td><td>{a.planUsd ? `$${Math.round(a.planUsd)}/mo` : 'Not set'}</td><td>{a.multiplier ? `${Math.round(a.multiplier)}x your plan` : '-'}</td></tr>
                   ))}
                 </tbody>
               </table>

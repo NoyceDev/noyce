@@ -1,6 +1,7 @@
 // AccountSource: the website and phone app. Live over the encrypted Remote channel while the
 // desktop is reachable; otherwise the last snapshot the desktop published to the account.
 import { supabase } from '../../lib/supabase';
+import { publishWidgetSnapshot } from '../../lib/widget-bridge';
 import { RemoteLink } from './remote';
 import { chatFromRow, limitsFromViews, type RawProvider, type RawSession, type RawWindow } from './local';
 import { isHiddenProject, type Agent, type Approval, type Change, type Chat, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Source, type Today, type Trust } from './source';
@@ -42,6 +43,9 @@ export class AccountSource implements Source {
     if (error) throw new Error('Your account could not be reached.');
     this.snapshot = (data?.[0]?.live_snapshot as Snapshot) || {};
     this.snapshotAt = Date.now();
+    // The Android home-screen widgets read this copy (a no-op outside the app).
+    const s = this.snapshot;
+    publishWidgetSnapshot(s.generated_at, s.activity_heatmap as Parameters<typeof publishWidgetSnapshot>[1], (s.quota || []) as unknown as Parameters<typeof publishWidgetSnapshot>[2], (s.sessions || []) as Parameters<typeof publishWidgetSnapshot>[3], s.timelines?.today);
     return this.snapshot;
   }
 

@@ -10,11 +10,11 @@ const require = createRequire(import.meta.url);
 const { webpack } = require(path.join(root, 'web/node_modules/next/dist/compiled/webpack/bundle5'))();
 const terser = require(path.join(root, 'web/node_modules/next/dist/compiled/terser'));
 
-// `--app` builds the rebuilt shared app (web/app-ui) that desktop, web and phone all load.
-const app = process.argv.includes('--app');
-const entry = path.join(root, app ? 'web/app-ui/main.tsx' : 'web/local-console/main.tsx');
+// Builds the shared app (web/app-ui) that desktop, web and phone all load. `--app` is accepted
+// for older scripts and changes nothing.
+const entry = path.join(root, 'web/app-ui/main.tsx');
 const outDir = path.join(root, 'crates/daemon/src');
-const outFile = app ? 'app-ui.js' : 'console-react.js';
+const outFile = 'app-ui.js';
 const outPath = path.join(outDir, outFile);
 const loaderPath = path.join(root, 'scripts/local-console-loader.cjs');
 
@@ -108,7 +108,7 @@ assert.doesNotMatch(normalized, /sourceMappingURL/i, 'Built bundle must never co
 
 if (process.argv.includes('--check')) {
   const existing = (await readFile(outPath, 'utf8')).replace(/\r\n/g, '\n');
-  assert.equal(existing, normalized, `Stale crates/daemon/src/${outFile}; run node scripts/build-local-console.mjs${app ? ' --app' : ''}`);
+  assert.equal(existing, normalized, `Stale crates/daemon/src/${outFile}; run node scripts/build-local-console.mjs`);
   console.log(`PASS: local console React bundle matches crates/daemon/src/${outFile}`);
 } else {
   await writeFile(outPath, normalized, 'utf8');
