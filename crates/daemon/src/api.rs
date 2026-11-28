@@ -203,8 +203,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/activity/heatmap", get(activity_heatmap_handler))
         .route("/api/v1/projects", get(projects_handler))
         .route(
-            "/api/v1/projects/{id}/commits",
-            get(project_commits_handler),
+            "/api/v1/projects/{id}/branches",
+            get(project_branches_handler),
         )
         .route("/api/v1/quota", get(quota_handler))
         .route(

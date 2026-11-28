@@ -16,7 +16,7 @@ import {
   type HandoffEvalReport,
 } from '../lib/eval-presentation.mjs';
 import { ActivityGrid } from './ActivityGrid';
-import { CommitCosts } from './CommitCosts';
+import { BranchCosts } from './BranchCosts';
 import {
   fetchLocalJson,
   localAuthHeaders,
@@ -368,11 +368,11 @@ export function UsageView() {
         </header>
         <div ref={projectsRef}>Loading project usage...</div>
       </section>
-      <section className="sp-section" aria-label="Cost per commit">
+      <section className="sp-section" aria-label="Cost per pull request">
         <header className="sp-section-head">
-          <h2>Cost per commit</h2>
+          <h2>Cost per pull request</h2>
         </header>
-        <CommitCosts projects={projectList} />
+        <BranchCosts projects={projectList} />
       </section>
       <details className="sp-section sp-eval-report" aria-label="Handoff quality evals">
         <summary className="sp-section-head">

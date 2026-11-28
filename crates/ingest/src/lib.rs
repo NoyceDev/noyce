@@ -289,6 +289,9 @@ pub fn ingest_all(db: &mut Database) -> Result<u64, Error> {
     let discovered = scan_log_files(&roots);
     let repair_chat_format = db.chat_format_needs_repair()?;
     let total = ingest_files(db, &roots, &discovered, repair_chat_format)?;
+    if db.session_branches_need_backfill()? && backfill_session_branches(db, &discovered) {
+        db.finish_session_branch_backfill()?;
+    }
     ingest_claude_status_limits(
         db,
         &gnomcode_platform::gnomcode_home().join(CLAUDE_LIMITS_FILE),
@@ -329,6 +332,36 @@ fn ingest_claude_status_limits(db: &mut Database, path: &Path) -> Result<(), Err
         },
     )?;
     Ok(())
+}
+
+/// Re-reads Claude Code and Codex logs from the start and stores only their branches, once, so
+/// sessions recorded before branch tracking can be charged to a branch. Usage is never touched.
+/// Returns true when every file was read.
+fn backfill_session_branches(db: &Database, discovered: &[DiscoveredFile]) -> bool {
+    let mut complete = true;
+    for file in discovered {
+        let mut adapter: Box<dyn SourceAdapter> = match file.agent {
+            AgentId::ClaudeCode => Box::new(ClaudeAdapter::new()),
+            AgentId::Codex if !is_archived_codex_rollout(&file.path) => {
+                Box::new(CodexAdapter::new())
+            }
+            _ => continue,
+        };
+        let Ok(read) = read_from_offset(&file.path, 0) else {
+            complete = false;
+            continue;
+        };
+        let len = complete_jsonl_prefix_len(&read.bytes);
+        let ctx = FileCtx {
+            source_path: file.path.to_string_lossy().into_owned(),
+            ..FileCtx::default()
+        };
+        let batch = adapter.parse(&ctx, &read.bytes[..len]);
+        if db.record_session_branches(&batch.session_branches).is_err() {
+            complete = false;
+        }
+    }
+    complete
 }
 
 fn ingest_files(
@@ -490,6 +523,9 @@ fn ingest_files(
             last_ingested_at: Utc::now(),
         };
 
+        if let Err(e) = db.record_session_branches(&batch.session_branches) {
+            tracing::warn!("failed to record session branches for {path_str}: {e}");
+        }
         if let Err(e) = db.commit_batch_with_chat(
             &batch.projects,
             &batch.sessions,

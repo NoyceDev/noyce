@@ -3320,7 +3320,7 @@ body.sp-native-console{margin:0;padding:0;max-width:none;height:100dvh;overflow:
  .gc-console .conversation-menu>div>button{min-height:44px}
 }
 @media(max-width:899px){.gc-console .timeline-bar :is(select,.btn-control),.sp-native-console .sp-export-menu>summary{min-height:44px}}
-/* Cost per commit (Usage) */
+/* Cost per pull request (Usage) */
 .sp-commit-costs{display:grid;gap:10px;min-width:0}
 .sp-commit-costs label{font-size:12px;color:var(--sp-text-2)}
 .sp-commit-costs select{max-width:320px}
@@ -3332,3 +3332,6 @@ body.sp-native-console{margin:0;padding:0;max-width:none;height:100dvh;overflow:
 .sp-commit-costs td code{font:12px var(--sp-font-mono);color:var(--sp-text-2);margin-right:6px}
 .sp-commit-costs .sp-trust{font:600 10px var(--sp-font-mono);color:var(--sp-text-2);margin-left:4px}
 @media (max-width:640px){.sp-commit-costs th:nth-child(2),.sp-commit-costs td:nth-child(2){display:none}}
+.sp-branch-controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.sp-branch-summary{font:500 14px var(--sp-font-sans);color:var(--sp-text)}
+.sp-commit-costs td em{color:var(--sp-text-2)}

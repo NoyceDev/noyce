@@ -49,6 +49,9 @@ pub struct ParsedBatch {
     pub quota_snapshots: Vec<QuotaSnapshot>,
     /// Count of malformed or unparseable lines/records skipped cleanly.
     pub parse_errors: u64,
+    /// `(session id, git branch, line time)` seen in this chunk, for cost per branch.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub session_branches: Vec<(String, String, Option<chrono::DateTime<chrono::Utc>>)>,
 }
 
 /// Pure, deterministic log parser for a single AI coding agent (`SPEC §4.2`).

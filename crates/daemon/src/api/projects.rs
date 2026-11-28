@@ -2,63 +2,91 @@
 
 use super::*;
 
-/// Recent commits of a project with the agent usage charged to each (cost per commit).
-/// Commit subjects come from git on request and are never stored.
-pub(super) async fn project_commits_handler(
+/// Query for cost per branch: look back `days` (default 90, max 365); `prs=1` asks `gh` for pull
+/// requests. GitHub is contacted only on that explicit request (invariant 4).
+#[derive(Deserialize)]
+pub(super) struct BranchCostQuery {
+    days: Option<i64>,
+    prs: Option<u8>,
+}
+
+/// Lists pull requests with the user's own `gh` login; `None` when `gh` is missing, signed out,
+/// slow or the folder has no GitHub remote.
+async fn gh_pull_requests(root: &std::path::Path) -> Option<String> {
+    let mut command = tokio::process::Command::new("gh");
+    command
+        .args([
+            "pr",
+            "list",
+            "--state",
+            "all",
+            "--limit",
+            "200",
+            "--json",
+            "number,title,state,url,headRefName",
+        ])
+        .current_dir(root)
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("NO_COLOR", "1")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000);
+    let output = tokio::time::timeout(std::time::Duration::from_secs(15), command.output())
+        .await
+        .ok()?
+        .ok()?;
+    (output.status.success() && output.stdout.len() < 4_000_000)
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Agent cost per git branch of a project, optionally with its pull requests (cost per PR).
+/// PR titles come from `gh` on request and are never stored.
+pub(super) async fn project_branches_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
     axum::extract::Path(project_id): axum::extract::Path<String>,
+    Query(query): Query<BranchCostQuery>,
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
     if project_id.len() > 64 || !project_id.bytes().all(|b| b.is_ascii_alphanumeric()) {
         return Err(StatusCode::BAD_REQUEST);
     }
+    let days = query.days.unwrap_or(90).clamp(1, 365);
+    let from = (chrono::Utc::now() - chrono::Duration::days(days)).to_rfc3339();
     let db = state.db.clone();
     let lookup = project_id.clone();
-    let root = tokio::task::spawn_blocking(move || db.blocking_lock().list_projects())
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .into_iter()
-        .find(|p| p.id == lookup)
-        .map(|p| std::path::PathBuf::from(p.repo_root))
-        .ok_or(StatusCode::NOT_FOUND)?;
-    if !root.is_dir() {
-        return Ok(Json(
-            json!({"commits": [], "reason": "Project folder is not on this computer."}),
-        ));
-    }
-    let Ok((log, _)) = crate::session_changes::run_git_readonly(
-        &root,
-        &["log", "-n", "30", "--no-merges", "--format=%H%x1f%cI%x1f%s"],
-    )
-    .await
-    else {
-        return Ok(Json(
-            json!({"commits": [], "reason": "Not a git repository."}),
-        ));
-    };
-    let commits = gnomcode_core::commit_cost::parse_git_log(&log);
-    let (Some(oldest), Some(newest)) = (
-        commits.iter().map(|c| c.committed_at).min(),
-        commits.iter().map(|c| c.committed_at).max(),
-    ) else {
-        return Ok(Json(json!({"commits": []})));
-    };
-    let from = (oldest
-        - chrono::Duration::hours(gnomcode_core::commit_cost::FIRST_COMMIT_LOOKBACK_HOURS))
-    .to_rfc3339();
-    let to = newest.to_rfc3339();
-    let db = state.db.clone();
-    let ticks = tokio::task::spawn_blocking(move || {
-        db.blocking_lock()
-            .project_usage_ticks(&project_id, &from, &to)
+    let (root, sessions) = tokio::task::spawn_blocking(move || {
+        let db = db.blocking_lock();
+        let root = db
+            .list_projects()?
+            .into_iter()
+            .find(|p| p.id == lookup)
+            .map(|p| std::path::PathBuf::from(p.repo_root));
+        Ok::<_, gnomcode_store::Error>((root, db.project_session_usage(&lookup, &from)?))
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let root = root.ok_or(StatusCode::NOT_FOUND)?;
+    let mut pr_status = "not_requested";
+    let mut pulls = Vec::new();
+    if query.prs == Some(1) {
+        pr_status = "unavailable";
+        if root.is_dir()
+            && let Some(json) = gh_pull_requests(&root).await
+        {
+            pulls = gnomcode_core::branch_cost::parse_pull_requests(&json);
+            pr_status = "ok";
+        }
+    }
+    let branches = gnomcode_core::branch_cost::group_by_branch(&sessions, &pulls);
     Ok(Json(json!({
-        "commits": gnomcode_core::commit_cost::attribute_commit_costs(commits, &ticks)
+        "days": days,
+        "pull_requests": pr_status,
+        "summary": gnomcode_core::branch_cost::merged_summary(&branches),
+        "branches": branches,
     })))
 }
 
