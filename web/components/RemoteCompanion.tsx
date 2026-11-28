@@ -16,7 +16,7 @@ import { formatWorktreeBadge, renderWorktreeDiffMarkup, type WorktreeDiffData } 
 import { disableDeviceNotifications, getNotificationPermission, requestNotificationPermission, sendAppNotification, subscribeToPushServer, triggerServerPushTest } from '../lib/notifications';
 
 type NotificationPreferences = { approval_waiting:boolean;turn_finished:boolean;turn_finished_min_minutes:number;limit_low:boolean;limit_reset:boolean;session_stopped:boolean;needs_attention:boolean;managed_only:boolean };
-const NOTIFICATION_CHOICES = [['managed_only','Only Gnomcode-managed conversations'],['approval_waiting','Needs approval'],['needs_attention','Agent errors'],['session_stopped','Session stopped'],['turn_finished','Turn finished after long work'],['limit_low','Provider limit low'],['limit_reset','Provider limit reset']] as const;
+const NOTIFICATION_CHOICES = [['managed_only','Only Gnomcode-managed conversations'],['approval_waiting','Needs approval'],['needs_attention','Agent errors'],['session_stopped','Session stopped'],['turn_finished','Turn finished after long work'],['limit_low','Provider limit low or running out'],['limit_reset','Provider limit reset']] as const;
 
 type Channel = Awaited<ReturnType<typeof createChannel>>;
 function timeAgo(iso: string): string {

@@ -26,6 +26,15 @@ test('carries today totals with their basis', () => {
   assert.deepEqual(snap.today, { tokens: 5000, cost_usd: 1.25, basis: 'estimated' });
 });
 
+test('passes the run-out forecast only when fresh', () => {
+  const q = [
+    { provider: 'codex', used_pct: 80, resets_at: null, basis: 'api', pace: { runs_out_at: '2026-11-28T16:10:00Z', stale: false } },
+    { provider: 'claude-code', used_pct: 80, resets_at: null, basis: 'api', pace: { runs_out_at: '2026-11-28T16:10:00Z', stale: true } },
+  ];
+  const snap = widgetSnapshot('2026-11-28T10:00:00Z', heatmap, q, []);
+  assert.deepEqual(snap.limits.map((l) => l.runs_out_at), ['2026-11-28T16:10:00Z', null]);
+});
+
 test('never carries titles, costs or other content', () => {
   const json = JSON.stringify(widgetSnapshot('2026-11-28T10:00:00Z', heatmap, quota, sessions));
   assert.ok(!json.includes('secret prompt'));

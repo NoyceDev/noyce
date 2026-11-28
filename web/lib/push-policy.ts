@@ -4,6 +4,7 @@ const EVENT_LABELS:Record<string,string>={
   approval_waiting:'Needs approval',
   turn_finished:'Turn finished',
   limit_low:'Limit low',
+  limit_running_out:'Runs out soon. Open Gnomcode to continue in another agent',
   limit_reset:'Limit reset',
   session_stopped:'Agent stopped',
   needs_attention:'Needs attention'

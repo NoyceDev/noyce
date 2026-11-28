@@ -79,6 +79,18 @@ final class WidgetData {
         return String.format(Locale.US, "$%.2f", usd) + ("exact".equals(basis) ? "" : " EST");
     }
 
+    /** Local "HH:mm" today, or "EEE HH:mm" on another day; empty when absent or malformed. */
+    static String timeLabel(String iso) {
+        if (iso == null || iso.isEmpty() || "null".equals(iso)) return "";
+        try {
+            java.time.ZonedDateTime at = Instant.parse(iso).atZone(ZoneId.systemDefault());
+            String pattern = at.toLocalDate().equals(LocalDate.now()) ? "HH:mm" : "EEE HH:mm";
+            return DateTimeFormatter.ofPattern(pattern, Locale.getDefault()).format(at);
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
     static String resetLabel(String iso) {
         if (iso == null || iso.isEmpty() || "null".equals(iso)) return "";
         try {
