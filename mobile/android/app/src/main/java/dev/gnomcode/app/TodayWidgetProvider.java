@@ -1,0 +1,37 @@
+package dev.gnomcode.app;
+
+import android.appwidget.AppWidgetManager;
+import android.appwidget.AppWidgetProvider;
+import android.content.Context;
+import android.widget.RemoteViews;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/** Today at a glance: cost, tokens and agents waiting. */
+public class TodayWidgetProvider extends AppWidgetProvider {
+    @Override
+    public void onUpdate(Context context, AppWidgetManager mgr, int[] ids) {
+        updateAll(context, mgr, ids);
+    }
+
+    static void updateAll(Context context, AppWidgetManager mgr, int[] ids) {
+        if (ids == null) return;
+        JSONObject snap = WidgetData.load(context);
+        JSONObject today = snap == null ? null : snap.optJSONObject("today");
+        JSONArray waiting = snap == null ? null : snap.optJSONArray("waiting");
+        int n = waiting == null ? 0 : waiting.length();
+        String cost = today == null ? "--" : WidgetData.money(today.optDouble("cost_usd", 0), today.optString("basis"));
+        String tokens = today == null ? (snap == null ? "Sign in to Gnomcode Remote" : "No usage yet today") : WidgetData.compact(today.optLong("tokens")) + " tokens";
+        String agents = snap == null ? "" : n == 0 ? "All agents idle" : n == 1 ? "1 agent needs you" : n + " agents need you";
+        for (int id : ids) {
+            RemoteViews v = new RemoteViews(context.getPackageName(), R.layout.widget_today);
+            v.setTextViewText(R.id.cost, cost);
+            v.setTextViewText(R.id.tokens, tokens);
+            v.setTextViewText(R.id.agents, agents);
+            v.setTextViewText(R.id.updated, WidgetData.updatedLabel(snap));
+            v.setOnClickPendingIntent(R.id.root, WidgetData.openApp(context));
+            mgr.updateAppWidget(id, v);
+        }
+    }
+}

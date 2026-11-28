@@ -45,6 +45,7 @@ final class WidgetData {
         AppWidgetManager mgr = AppWidgetManager.getInstance(context);
         ActivityWidgetProvider.updateAll(context, mgr, mgr.getAppWidgetIds(new ComponentName(context, ActivityWidgetProvider.class)));
         LimitsWidgetProvider.updateAll(context, mgr, mgr.getAppWidgetIds(new ComponentName(context, LimitsWidgetProvider.class)));
+        TodayWidgetProvider.updateAll(context, mgr, mgr.getAppWidgetIds(new ComponentName(context, TodayWidgetProvider.class)));
         WaitingWidgetProvider.updateAll(context, mgr, mgr.getAppWidgetIds(new ComponentName(context, WaitingWidgetProvider.class)));
     }
 
