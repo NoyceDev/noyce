@@ -7,6 +7,8 @@ import { ago, when } from '../ui/format';
 import { Icon } from '../ui/Icon';
 import { Resizer, useStoredWidth } from '../ui/Resizer';
 import { Composer } from '../shell/Composer';
+import { diffStats } from '../data/local';
+import { ActionsSection, ArtifactsSection, FilesSection, FileView, mentionFiles, QueueSection, SetupNotice, TerminalPane, useSetup, withAttachments, type Preview } from './ChatTools';
 
 // html: false escapes any HTML in agent output, so rendering it is safe.
 const md = new MarkdownIt({ html: false, linkify: true, breaks: false });
@@ -46,7 +48,16 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen }: {
   const [error, setError] = useState('');
   const [panelWidth, setPanelWidth] = useStoredWidth('gnomcode-app-panel-width', 340, 260, 560);
   const scroller = useRef<HTMLDivElement>(null);
-  const [openDiff, setOpenDiff] = useState<Change | null>(null);
+  const [openDiff, setOpenDiffState] = useState<Change | null>(null);
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const [terminal, setTerminal] = useState(false);
+  // One side pane at a time: a diff, a file, or the terminal.
+  const setOpenDiff = (c: Change | null) => { setOpenDiffState(c); if (c) { setPreview(null); setTerminal(false); } };
+  const openPreview = (p: Preview) => { setPreview(p); setOpenDiffState(null); setTerminal(false); };
+  const openTerminal = () => { setTerminal(true); setOpenDiffState(null); setPreview(null); };
+  const [setup, reloadSetup] = useSetup(source, chat);
+  const [toast, setToast] = useState('');
+  const mention = useMemo(() => mentionFiles(source, chat.id), [source, chat.id]);
   const [diffWidth, setDiffWidth] = useStoredWidth('gnomcode-app-diff-width', 560, 320, 1100);
   const atBottom = useRef(true);
 
@@ -124,25 +135,43 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen }: {
                 <SwitchButton source={source} chat={chat} target={next.provider} name={next.name} onDone={load} onError={setError} />
               </div>
             )}
+            {setup && <SetupNotice source={source} chat={chat} setup={setup} onDone={() => { reloadSetup(); load(); }} onTerminal={openTerminal} />}
+            {toast && <p className="notice" role="status"><span className="grow">{toast}</span></p>}
             {error && <p className="error" role="alert">{error}</p>}
           </div>
         </div>
 
         <div className="chat-composer">
           <Composer
+            source={source}
+            mention={mention}
+            canSchedule
             limits={limits}
             agent={chat.agent}
             onAgent={(provider) => provider !== chat.agent && act(() => firstModel(source, provider).then((m) => m ? source.switchModel(chat.id, provider, m.id) : Promise.reject(new Error('No model is available for that agent.'))))}
             project={chat.project}
             chips={false}
-            placeholder="Reply, @ to mention files, / for actions"
+            placeholder="Reply, @ to mention files, / for quick actions"
             running={chat.state === 'running'}
             onStop={() => act(() => source.interrupt(chat.id))}
-            onSend={(text) => act(() => source.send(chat.id, text))}
+            onSend={(text, { files, dueAt }) => act(async () => {
+              const message = await withAttachments(source, chat.id, text, files);
+              if (dueAt) {
+                await source.command({ type: 'schedule', session_id: chat.id, id: `s-${Date.now().toString(36)}`, text: message, due_at: dueAt }, 'schedule_ack');
+                setToast(`Scheduled for ${new Date(dueAt * 1000).toLocaleString()}.`);
+              } else await source.send(chat.id, message);
+            })}
           />
         </div>
       </section>
 
+      {terminal && <TerminalPane source={source} chat={chat} onClose={() => setTerminal(false)} />}
+      {preview && (
+        <>
+          <Resizer width={diffWidth} onChange={setDiffWidth} side="right" label="Resize file view" />
+          <FileView preview={preview} width={diffWidth} onClose={() => setPreview(null)} />
+        </>
+      )}
       {openDiff && (
         <>
           <Resizer width={diffWidth} onChange={setDiffWidth} side="right" label="Resize diff view" />
@@ -152,7 +181,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen }: {
       {panelOpen && (
         <>
           <Resizer width={panelWidth} onChange={setPanelWidth} side="right" label="Resize overview panel" />
-          <Overview source={source} chat={chat} width={panelWidth} onOpenChat={onOpenChat} openFile={openDiff?.file ?? null} onOpenFile={setOpenDiff} />
+          <Overview source={source} chat={chat} width={panelWidth} onOpenChat={onOpenChat} openFile={openDiff?.file ?? null} onOpenFile={setOpenDiff} onPreview={openPreview} onTerminal={openTerminal} terminalOpen={terminal} onToast={setToast} />
         </>
       )}
     </div>
@@ -197,15 +226,16 @@ function SwitchButton({ source, chat, target, name, onDone, onError }: { source:
   );
 }
 
-function Overview({ source, chat, width, onOpenChat, openFile, onOpenFile }: { source: Source; chat: ChatT; width: number; onOpenChat: (id: string) => void; openFile: string | null; onOpenFile: (c: Change) => void }) {
+function Overview({ source, chat, width, onOpenChat, openFile, onOpenFile, onPreview, onTerminal, terminalOpen, onToast }: { source: Source; chat: ChatT; width: number; onOpenChat: (id: string) => void; openFile: string | null; onOpenFile: (c: Change) => void; onPreview: (p: Preview) => void; onTerminal: () => void; terminalOpen: boolean; onToast: (m: string) => void }) {
   const [changes, setChanges] = useState<Change[] | null>(null);
-  const [queue, setQueue] = useState<{ id: string; text: string }[]>([]);
+  const [branch, setBranch] = useState<string | null>(null);
   const [showFiles, setShowFiles] = useState(false);
 
   useEffect(() => {
     setChanges(null);
-    source.changes(chat.id).then(setChanges).catch(() => setChanges([]));
-    source.queue(chat.id).then(setQueue).catch(() => setQueue([]));
+    source.command({ type: 'session_changes', session_id: chat.id }, 'session_changes', 30000)
+      .then((r) => { setChanges(diffStats(typeof r.diff === 'string' ? r.diff : '')); setBranch(typeof r.branch === 'string' ? r.branch : null); })
+      .catch(() => source.changes(chat.id).then(setChanges).catch(() => setChanges([])));
   }, [source, chat.id, chat.lastAt]);
 
   const added = (changes || []).reduce((n, c) => n + c.added, 0);
@@ -214,6 +244,7 @@ function Overview({ source, chat, width, onOpenChat, openFile, onOpenFile }: { s
   return (
     <aside className="panel overview" style={{ width }} aria-label="Overview">
       <div className="ov-label">Overview</div>
+      <button type="button" className="ov-row" aria-pressed={terminalOpen} onClick={onTerminal}><Icon name="terminal" /><span className="grow">Agent terminal</span></button>
       <button type="button" className="ov-row" aria-expanded={showFiles} onClick={() => setShowFiles((v) => !v)}>
         <Icon name="diff" /><span className="grow">Changes</span>
         {changes === null ? <span className="meta">...</span> : changes.length === 0 ? <span className="meta">None</span> : <><span className="add">+{added}</span><span className="del">-{removed}</span></>}
@@ -223,6 +254,8 @@ function Overview({ source, chat, width, onOpenChat, openFile, onOpenFile }: { s
           <span className="grow ellipsis">{c.file.split('/').pop()}</span><span className="add">+{c.added}</span><span className="del">-{c.removed}</span>
         </button>
       ))}
+      <FilesSection source={source} chat={chat} onOpen={onPreview} />
+      <ArtifactsSection source={source} chat={chat} onOpen={onPreview} />
 
       <div className="ov-sep" />
       <div className="ov-label">Subagents{chat.subagents.length ? ` · ${chat.subagents.length}` : ''}</div>
@@ -235,9 +268,10 @@ function Overview({ source, chat, width, onOpenChat, openFile, onOpenFile }: { s
       ))}
 
       <div className="ov-sep" />
-      <div className="ov-label">Queued</div>
-      {queue.length === 0 && <p className="ov-empty">Messages you send while the agent works wait here.</p>}
-      {queue.map((q) => <p key={q.id} className="ov-queued">{q.text}</p>)}
+      <QueueSection source={source} chat={chat} />
+
+      <div className="ov-sep" />
+      <ActionsSection source={source} chat={chat} branch={branch} onDone={onToast} />
     </aside>
   );
 }

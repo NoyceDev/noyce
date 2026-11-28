@@ -110,6 +110,9 @@ export interface Connection {
   onChange(fn: () => void): () => void;
 }
 
+/** A reply in the desktop command protocol. */
+export type Reply = Record<string, unknown> & { type: string };
+
 export interface Source {
   /** "local" on the desktop, "account" on the website and phone. */
   readonly kind: 'local' | 'account';
@@ -141,6 +144,13 @@ export interface Source {
   /** Which agent to suggest if `current` runs out, from the user's fallback order (Rust). */
   suggestion(current: Agent): Promise<Agent | null>;
   insights(range: Range): Promise<Insights>;
+  /**
+   * One request in the desktop's command protocol (the same one encrypted Remote speaks),
+   * resolved by the reply of type `reply`. Files, artifacts, the agent terminal, attachments,
+   * schedules, setup, resume and worktree actions all go through here, so every platform
+   * gets the same features. Rejects with the desktop's message on an error reply.
+   */
+  command(request: Record<string, unknown>, reply: string, timeoutMs?: number): Promise<Reply>;
   connection?: Connection;
   /** Null when the desktop is not reachable from here. */
   desktop: DesktopApi | null;

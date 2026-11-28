@@ -131,3 +131,57 @@ test('on a phone the chat list and overview open as full-width sheets', async ({
   expect(box?.x).toBe(0);
   expect(box?.width).toBe(390);
 });
+
+test('the overview browses files, previews one and lists the queue and actions', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  if (!(await overview.isVisible())) await page.getByRole('button', { name: 'Show overview' }).click();
+  await overview.getByRole('button', { name: 'Files' }).click();
+  // The fixture folders may not exist on this machine: a listing or a plain reason, never a spinner.
+  await expect(overview.locator('.ov-tree')).not.toContainText('Loading...');
+  await expect(overview.locator('.ov-tree .ov-file, .ov-tree .ov-empty').first()).toBeVisible();
+  await expect(overview.getByText('Queued')).toBeVisible();
+  await expect(overview.getByText('Actions')).toBeVisible();
+  await overview.getByRole('button', { name: 'Agent terminal' }).click();
+  await expect(page.getByRole('region', { name: 'Agent terminal' })).toBeVisible();
+});
+
+test('typing / offers quick actions and attachments show as chips', async ({ page, openApp }) => {
+  await openApp();
+  const box = page.getByRole('textbox', { name: 'Message' });
+  await box.fill('/');
+  const actions = page.getByRole('listbox', { name: 'Quick actions' });
+  await expect(actions).toBeVisible();
+  await actions.getByRole('option').first().click();
+  await expect(box).not.toHaveValue('/');
+  await page.locator('.composer input[type=file]').setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('hello') });
+  await expect(page.getByRole('list', { name: 'Attached files' })).toContainText('notes.txt');
+  await page.getByRole('button', { name: 'Remove notes.txt' }).click();
+  await expect(page.getByRole('list', { name: 'Attached files' })).toBeHidden();
+});
+
+test('the folder browser opens from the folder menu and lists folders', async ({ page, openApp }) => {
+  await openApp();
+  await page.locator('.chip').nth(1).click();
+  await page.getByRole('button', { name: 'Browse folders...' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Choose a folder' });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole('textbox', { name: 'Folder path' })).not.toHaveValue('');
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toBeHidden();
+});
+
+test('quick actions can be added and removed in Settings', async ({ page, openApp }) => {
+  await openApp('#settings');
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'Quick actions' }).click();
+  await dialog.getByLabel('Name').fill('Check docs');
+  await dialog.getByLabel('Message').fill('Check the docs are current.');
+  await dialog.getByRole('button', { name: 'Add quick action' }).click();
+  const row = dialog.locator('.set-row', { hasText: 'Check docs' });
+  await expect(row).toBeVisible();
+  await row.getByRole('button', { name: 'Delete' }).click();
+  await expect(row).toBeHidden();
+});

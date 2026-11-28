@@ -252,6 +252,7 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/rules/{id}",
             axum::routing::delete(rule_delete_handler),
         )
+        .route("/api/v1/command", post(projects::command_handler))
         .route("/api/v1/alerts", get(alerts_get_handler))
         .route("/api/v1/export", get(export_handler))
         .route("/api/v1/automation", post(automation_handler))

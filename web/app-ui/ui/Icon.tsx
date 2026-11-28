@@ -23,6 +23,12 @@ const PATHS: Record<string, string> = {
   copy: 'M8 8h12v12H8zM4 16V4h12',
   diff: 'M8 4v16M16 4v16M4 12h16',
   more: 'M12 5v.01M12 12v.01M12 19v.01',
+  file: 'M6 3h8l4 4v14H6zM14 3v4h4',
+  external: 'M14 4h6v6M20 4l-9 9M18 14v6H4V6h6',
+  trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13',
+  terminal: 'M4 5h16v14H4zM8 10l3 2-3 2M13 15h4',
+  attach: 'M20 12l-8 8a5 5 0 01-7-7l9-9a3 3 0 014 4l-9 9a1 1 0 01-2-2l8-8',
+  calendar: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4',
 };
 
 export function Icon({ name, size = 16 }: { name: keyof typeof PATHS | string; size?: number }) {

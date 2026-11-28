@@ -1,5 +1,5 @@
 // LocalSource: reads the desktop daemon's API on this computer (Electron and the local console).
-import { isHiddenProject, type Agent, type Approval, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Source, type Today, type Trust } from './source';
+import { isHiddenProject, type Agent, type Approval, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust } from './source';
 
 function token(): string {
   try {
@@ -280,6 +280,13 @@ export class LocalSource implements Source {
 
   async deleteChat(id: string): Promise<void> {
     await send(`/api/v1/sessions/${enc(id)}`, 'DELETE');
+  }
+
+  async command(request: Record<string, unknown>, reply: string): Promise<Reply> {
+    const answer = await send<Reply>('/api/v1/command', 'POST', request);
+    if (answer.type === 'error') throw new Error(typeof answer.message === 'string' ? answer.message : 'Your desktop refused that.');
+    if (answer.type !== reply) throw new Error('Your desktop answered unexpectedly. Update Gnomcode.');
+    return answer;
   }
 
   async chooseFolder(): Promise<string | null> {

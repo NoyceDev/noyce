@@ -1,0 +1,378 @@
+// Everything a chat can do beyond messages: the agent terminal, files, artifacts, the
+// queue and schedules, folder setup, resume and worktree actions. Every call goes through
+// source.command, the desktop's one protocol, so desktop, web and phone behave the same.
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { Chat, Reply, Source } from '../data/source';
+import { Confirm } from '../ui/Confirm';
+import { when } from '../ui/format';
+import { Icon } from '../ui/Icon';
+
+const str = (v: unknown, fallback = '') => (typeof v === 'string' ? v : fallback);
+
+/* ---------- Setup: trust the folder, finish sign-in, limit reached ---------- */
+
+export interface Setup {
+  blocker: 'trust_folder' | 'setup' | null;
+  folder: string;
+  agent: string;
+  limitMessage: string;
+}
+
+export function useSetup(source: Source, chat: Chat): [Setup | null, () => void] {
+  const [setup, setSetup] = useState<Setup | null>(null);
+  const load = useCallback(() => {
+    source.command({ type: 'setup', session_id: chat.id }, 'setup')
+      .then((r) => setSetup({ blocker: (r.blocker as Setup['blocker']) || null, folder: str(r.folder), agent: str(r.agent, 'The agent'), limitMessage: str(r.limit_message) }))
+      .catch(() => setSetup(null));
+  }, [source, chat.id]);
+  useEffect(() => {
+    load();
+    const t = window.setInterval(load, chat.state === 'idle' ? 15000 : 4000);
+    return () => window.clearInterval(t);
+  }, [load, chat.state]);
+  return [setup, load];
+}
+
+export function SetupNotice({ source, chat, setup, onDone, onTerminal }: { source: Source; chat: Chat; setup: Setup; onDone: () => void; onTerminal: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  if (setup.blocker === 'trust_folder') {
+    return (
+      <div className="notice" role="status">
+        <span className="grow">{setup.agent} needs you to trust <b>{setup.folder || 'this folder'}</b> before it can start.</span>
+        <button type="button" className="btn primary" disabled={busy} onClick={() => {
+          setBusy(true); setError('');
+          source.command({ type: 'trust_folder', session_id: chat.id }, 'trust_folder_ack').then(onDone).catch((e: Error) => setError(e.message)).finally(() => setBusy(false));
+        }}>{busy ? 'Trusting...' : 'Trust folder'}</button>
+        {error && <span className="error" role="alert">{error}</span>}
+      </div>
+    );
+  }
+  if (setup.blocker === 'setup') {
+    return (
+      <div className="notice" role="status">
+        <span className="grow">{setup.agent} needs a setup step answered in its terminal.</span>
+        <button type="button" className="btn primary" onClick={onTerminal}>Open terminal</button>
+      </div>
+    );
+  }
+  if (setup.limitMessage) return <div className="notice" role="status"><span className="grow">{setup.limitMessage}</span></div>;
+  return null;
+}
+
+/* ---------- Agent terminal ---------- */
+
+type XTerm = { open: (el: HTMLElement) => void; write: (d: Uint8Array | string) => void; reset: () => void; dispose: () => void; onData: (fn: (d: string) => void) => void; cols: number; rows: number; loadAddon: (a: unknown) => void };
+type XTermGlobal = { Terminal: new (o: Record<string, unknown>) => XTerm; FitAddon?: { FitAddon: new () => { fit: () => void } } };
+
+let xtermLoad: Promise<XTermGlobal> | null = null;
+/** xterm ships as a vendored file on both the daemon and the website; load it on first use. */
+function loadXterm(): Promise<XTermGlobal> {
+  xtermLoad ??= new Promise((resolve, reject) => {
+    const css = document.createElement('link');
+    css.rel = 'stylesheet';
+    css.href = '/vendor/xterm.css';
+    document.head.appendChild(css);
+    const add = (src: string) => new Promise<void>((ok, fail) => {
+      const s = document.createElement('script');
+      s.src = src; s.onload = () => ok(); s.onerror = () => fail(new Error('The terminal could not load.'));
+      document.head.appendChild(s);
+    });
+    add('/vendor/xterm.js').then(() => add('/vendor/xterm-addon-fit.js').catch(() => undefined)).then(() => resolve(window as unknown as XTermGlobal)).catch(reject);
+  });
+  return xtermLoad;
+}
+
+export function TerminalPane({ source, chat, onClose }: { source: Source; chat: Chat; onClose: () => void }) {
+  const host = useRef<HTMLDivElement>(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let alive = true;
+    let term: XTerm | null = null;
+    let cursor = 0;
+    let timer = 0;
+    let fit: { fit: () => void } | null = null;
+    const observer = new ResizeObserver(() => { try { fit?.fit(); } catch { /* not attached yet */ } });
+    loadXterm().then((x) => {
+      if (!alive || !host.current) return;
+      const dark = !document.documentElement.dataset.theme ? matchMedia('(prefers-color-scheme: dark)').matches : document.documentElement.dataset.theme === 'dark';
+      term = new x.Terminal({ fontSize: 13, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', cursorBlink: true, convertEol: false, theme: dark ? { background: '#0d0f12', foreground: '#e6e8eb' } : { background: '#fbfbf9', foreground: '#1c1d1f', cursor: '#1c1d1f' } });
+      if (x.FitAddon) { fit = new x.FitAddon.FitAddon(); term.loadAddon(fit); }
+      term.open(host.current);
+      try { fit?.fit(); } catch { /* sized on next frame */ }
+      observer.observe(host.current);
+      term.onData((text) => {
+        source.command({ type: 'terminal_input', session_id: chat.id, text, request_id: `t-${Date.now().toString(36)}` }, 'terminal_input_ack').catch((e: Error) => setError(e.message));
+      });
+      const poll = () => {
+        if (!alive || !term) return;
+        source.command({ type: 'terminal_screen', session_id: chat.id, after: cursor, cols: term.cols, rows: term.rows }, 'terminal_screen')
+          .then((r: Reply) => {
+            if (!term) return;
+            if (r.reset) term.reset();
+            if (Array.isArray(r.terminal_data) && r.terminal_data.length) term.write(new Uint8Array(r.terminal_data as number[]));
+            if (typeof r.cursor === 'number') cursor = r.cursor;
+            setError('');
+          })
+          .catch((e: Error) => setError(e.message))
+          .finally(() => { if (alive) timer = window.setTimeout(poll, document.hidden ? 2000 : 350); });
+      };
+      poll();
+    }).catch((e: Error) => setError(e.message));
+    return () => { alive = false; window.clearTimeout(timer); observer.disconnect(); term?.dispose(); };
+  }, [source, chat.id]);
+
+  return (
+    <section className="panel term-pane" aria-label="Agent terminal">
+      <header className="diff-head">
+        <span className="grow"><b>Terminal</b> <span className="faint">{chat.title}</span></span>
+        <button type="button" className="icon-btn" aria-label="Close terminal" onClick={onClose}><Icon name="close" size={16} /></button>
+      </header>
+      {error && <p className="term-note" role="status">{error}</p>}
+      <div ref={host} className="term-host" />
+    </section>
+  );
+}
+
+/* ---------- Files and artifacts ---------- */
+
+export interface Preview { path: string; name: string; kind: string; language: string; content?: string; dataUrl?: string; truncated: boolean }
+
+function toPreview(r: Reply): Preview {
+  return { path: str(r.path), name: str(r.name) || str(r.title) || str(r.path).split('/').pop() || '', kind: str(r.kind), language: str(r.language), content: typeof r.content === 'string' ? r.content : undefined, dataUrl: typeof r.data_url === 'string' ? r.data_url : undefined, truncated: Boolean(r.truncated) };
+}
+
+export function FileView({ preview, width, onClose }: { preview: Preview; width: number; onClose: () => void }) {
+  return (
+    <section className="panel diff-pane" style={{ width }} aria-label={`File ${preview.name}`}>
+      <header className="diff-head">
+        <span className="grow ellipsis" title={preview.path}><b>{preview.name}</b> <span className="faint">{preview.path}</span></span>
+        <button type="button" className="icon-btn" aria-label="Close file" onClick={onClose}><Icon name="close" size={16} /></button>
+      </header>
+      {preview.dataUrl && preview.kind === 'image' ? <div className="file-img"><img src={preview.dataUrl} alt={preview.name} /></div>
+        : preview.dataUrl && preview.kind === 'pdf' ? <iframe className="file-frame" title={preview.name} src={preview.dataUrl} sandbox="" />
+        : preview.kind === 'html' && preview.content != null ? <iframe className="file-frame" title={preview.name} srcDoc={preview.content} sandbox="" />
+        : preview.content != null ? <pre className="diff-body">{preview.content}</pre>
+        : <p className="ov-empty" style={{ padding: 16 }}>This file cannot be previewed here.</p>}
+      {preview.truncated && <p className="term-note">Showing the start of a large file.</p>}
+    </section>
+  );
+}
+
+type Entry = { name: string; path: string; kind: string };
+
+export function FilesSection({ source, chat, onOpen }: { source: Source; chat: Chat; onOpen: (p: Preview) => void }) {
+  const [open, setOpen] = useState(false);
+  const [path, setPath] = useState('');
+  const [entries, setEntries] = useState<Entry[] | null>(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    if (!open) return;
+    setEntries(null); setError('');
+    source.command({ type: 'repo_files', session_id: chat.id, path }, 'repo_files')
+      .then((r) => setEntries(((r.entries as Entry[]) || []).sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === 'dir' ? -1 : 1))))
+      .catch((e: Error) => { setEntries([]); setError(e.message); });
+  }, [open, path, source, chat.id]);
+  const read = (p: string) => source.command({ type: 'repo_file', session_id: chat.id, path: p }, 'repo_file').then((r) => onOpen(toPreview(r))).catch((e: Error) => setError(e.message));
+  return (
+    <>
+      <button type="button" className="ov-row" aria-expanded={open} onClick={() => setOpen((v) => !v)}><Icon name="folder" /><span className="grow">Files</span><Icon name={open ? 'chevronDown' : 'chevronRight'} size={14} /></button>
+      {open && (
+        <div className="ov-tree">
+          {path && <button type="button" className="ov-file" onClick={() => setPath(path.split('/').slice(0, -1).join('/'))}><Icon name="back" size={14} /><span className="grow ellipsis">{path}</span></button>}
+          {entries === null && <p className="ov-empty">Loading...</p>}
+          {error && <p className="ov-empty">{error}</p>}
+          {entries?.length === 0 && !error && <p className="ov-empty">This folder is empty.</p>}
+          {entries?.map((e) => (
+            <button key={e.path} type="button" className="ov-file" onClick={() => (e.kind === 'dir' ? setPath(e.path) : read(e.path))}>
+              <Icon name={e.kind === 'dir' ? 'folder' : 'file'} size={14} /><span className="grow ellipsis">{e.name}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </>
+  );
+}
+
+export function ArtifactsSection({ source, chat, onOpen }: { source: Source; chat: Chat; onOpen: (p: Preview) => void }) {
+  const [items, setItems] = useState<Reply[] | null>(null);
+  const [all, setAll] = useState(false);
+  useEffect(() => {
+    source.command({ type: 'artifacts', session_id: chat.id }, 'artifacts', 30000).then((r) => setItems((r.artifacts as Reply[]) || [])).catch(() => setItems([]));
+  }, [source, chat.id, chat.lastAt]);
+  if (!items || items.length === 0) return null;
+  return (
+    <>
+      <div className="ov-sep" />
+      <div className="ov-label">Artifacts · {items.length}</div>
+      {(all ? items : items.slice(0, 5)).map((a) => (
+        <button key={str(a.id) || str(a.path)} type="button" className="ov-file" title={str(a.path)} onClick={() => onOpen(toPreview(a))}>
+          <Icon name="file" size={14} /><span className="grow ellipsis">{str(a.title) || str(a.path)}</span>{str(a.kind) !== 'other' && <span className="meta">{str(a.kind)}</span>}
+        </button>
+      ))}
+      {items.length > 5 && <button type="button" className="ov-file" onClick={() => setAll((v) => !v)}><span className="grow">{all ? 'Show fewer' : `Show all ${items.length}`}</span></button>}
+    </>
+  );
+}
+
+/* ---------- Queue and scheduled messages ---------- */
+
+type Scheduled = { id: string; text: string; due_at: number; status: string };
+
+export function QueueSection({ source, chat }: { source: Source; chat: Chat }) {
+  const [items, setItems] = useState<Scheduled[]>([]);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [draft, setDraft] = useState('');
+  const [error, setError] = useState('');
+  const load = useCallback(() => {
+    source.command({ type: 'schedules', session_id: chat.id }, 'schedules').then((r) => setItems(((r.messages as Scheduled[]) || []).filter((m) => m.status === 'pending' || m.status === 'queued'))).catch(() => setItems([]));
+  }, [source, chat.id]);
+  useEffect(() => { load(); const t = window.setInterval(load, 5000); return () => window.clearInterval(t); }, [load, chat.lastAt]);
+  const run = (req: Record<string, unknown>, reply: string) => { setError(''); source.command(req, reply).then(() => { setEditing(null); load(); }).catch((e: Error) => setError(e.message)); };
+  return (
+    <>
+      <div className="ov-label">Queued</div>
+      {items.length === 0 && <p className="ov-empty">Messages you send while the agent works, or schedule for later, wait here.</p>}
+      {items.map((q) => editing === q.id ? (
+        <form key={q.id} className="ov-edit" onSubmit={(e) => { e.preventDefault(); run({ type: 'update_schedule', session_id: chat.id, id: q.id, text: draft }, 'update_schedule_ack'); }}>
+          <label className="sr" htmlFor={`q-${q.id}`}>Edit queued message</label>
+          <textarea id={`q-${q.id}`} value={draft} onChange={(e) => setDraft(e.target.value)} rows={3} />
+          <div className="row-actions"><button type="button" className="btn" onClick={() => setEditing(null)}>Cancel</button><button type="submit" className="btn primary" disabled={!draft.trim()}>Save</button></div>
+        </form>
+      ) : (
+        <div key={q.id} className="ov-queued">
+          <p>{q.text}</p>
+          <div className="row-actions">
+            <span className="meta grow">{q.due_at * 1000 > Date.now() + 60000 ? `Sends ${when(new Date(q.due_at * 1000).toISOString())}` : 'Next'}</span>
+            <button type="button" className="btn ghost sm" onClick={() => { setEditing(q.id); setDraft(q.text); }}>Edit</button>
+            <button type="button" className="btn ghost sm" onClick={() => run({ type: 'cancel_schedule', session_id: chat.id, id: q.id }, 'cancel_schedule_ack')}>Remove</button>
+          </div>
+        </div>
+      ))}
+      {error && <p className="ov-empty" role="alert">{error}</p>}
+    </>
+  );
+}
+
+/* ---------- Resume, continue here, worktree ---------- */
+
+export function ActionsSection({ source, chat, branch, onDone }: { source: Source; chat: Chat; branch: string | null; onDone: (message: string) => void }) {
+  const [busy, setBusy] = useState('');
+  const [confirm, setConfirm] = useState<'merge' | 'discard' | null>(null);
+  const run = (key: string, req: Record<string, unknown>, reply: string, done: (r: Reply) => string) => {
+    setBusy(key);
+    source.command(req, reply, 90000).then((r) => onDone(done(r))).catch((e: Error) => onDone(e.message)).finally(() => setBusy(''));
+  };
+  const idle = chat.state === 'idle';
+  return (
+    <>
+      <div className="ov-label">Actions</div>
+      {idle && (
+        <>
+          <button type="button" className="ov-row" disabled={!!busy} onClick={() => run('resume', { type: 'resume_session', session_id: chat.id }, 'resume_session_ack', () => 'Resumed. The agent is picking up where it stopped.')}>
+            <Icon name="send" /><span className="grow">{busy === 'resume' ? 'Resuming...' : 'Resume this chat'}</span>
+          </button>
+          <button type="button" className="ov-row" disabled={!!busy} onClick={() => run('here', { type: 'continue_here', session_id: chat.id }, 'continue_here_ack', () => 'This chat now runs in Gnomcode, so you can reply from anywhere.')}>
+            <Icon name="computer" /><span className="grow">{busy === 'here' ? 'Moving...' : 'Continue in Gnomcode'}</span>
+          </button>
+        </>
+      )}
+      {branch && (
+        <>
+          <p className="ov-empty">Working on branch <b>{branch}</b>.</p>
+          <button type="button" className="ov-row" disabled={!!busy} onClick={() => setConfirm('merge')}><Icon name="diff" /><span className="grow">Merge into the project</span></button>
+          <button type="button" className="ov-row" disabled={!!busy} onClick={() => run('pr', { type: 'worktree_open_pr', session_id: chat.id }, 'worktree_action_ack', (r) => str(r.message, 'Pull request opened.'))}><Icon name="external" /><span className="grow">{busy === 'pr' ? 'Opening...' : 'Open a pull request'}</span></button>
+          <button type="button" className="ov-row danger" disabled={!!busy} onClick={() => setConfirm('discard')}><Icon name="trash" /><span className="grow">Discard the branch</span></button>
+        </>
+      )}
+      {!idle && !branch && <p className="ov-empty">Resume and other actions appear when the agent is idle.</p>}
+      {confirm && (
+        <Confirm
+          title={confirm === 'merge' ? `Merge ${branch}?` : `Discard ${branch}?`}
+          body={confirm === 'merge' ? 'The changes on this branch are merged into your project folder.' : 'The branch and its changes are deleted. This cannot be undone.'}
+          action={confirm === 'merge' ? 'Merge' : 'Discard'}
+          onCancel={() => setConfirm(null)}
+          onConfirm={() => { const c = confirm; setConfirm(null); run(c, { type: c === 'merge' ? 'worktree_merge' : 'worktree_discard', session_id: chat.id }, 'worktree_action_ack', (r) => str(r.message, c === 'merge' ? 'Merged.' : 'Discarded.')); }}
+        />
+      )}
+    </>
+  );
+}
+
+/* ---------- Attachments ---------- */
+
+function base64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(',')[1] || '');
+    reader.onerror = () => reject(new Error(`${file.name} could not be read.`));
+    reader.readAsDataURL(file);
+  });
+}
+
+/** Copies files into the chat's folder on the desktop and returns the message to send. */
+export async function withAttachments(source: Source, chatId: string, text: string, files: File[]): Promise<string> {
+  if (files.length === 0) return text;
+  const paths: string[] = [];
+  for (const file of files) {
+    const reply = await source.command({ type: 'upload_attachment', session_id: chatId, request_id: `a-${Date.now().toString(36)}-${paths.length}`, filename: file.name, mime_type: file.type, size: file.size, data_base64: await base64(file) }, 'attachment_ack', 120000);
+    paths.push(str(reply.workspace_path, file.name));
+  }
+  const list = paths.map((p) => `- ${p}`).join('\n');
+  return `${text || 'Take a look at the attached files.'}\n\nAttached files:\n${list}`;
+}
+
+/** Lists files at the top of a chat's folder whose names match the query, for "@" mentions. */
+export function mentionFiles(source: Source, chatId: string): (query: string) => Promise<string[]> {
+  let cache: Entry[] | null = null;
+  return async (query) => {
+    cache ??= ((await source.command({ type: 'repo_files', session_id: chatId, path: '' }, 'repo_files')).entries as Entry[]) || [];
+    const q = query.toLowerCase();
+    return cache.filter((e) => e.name.toLowerCase().includes(q)).map((e) => (e.kind === 'dir' ? `${e.path}/` : e.path));
+  };
+}
+
+/* ---------- Folder browser (works from the phone too) ---------- */
+
+export function FolderBrowser({ source, start, onPick, onClose }: { source: Source; start?: string; onPick: (path: string) => void; onClose: () => void }) {
+  const [path, setPath] = useState<string | null>(start ?? null);
+  const [typed, setTyped] = useState('');
+  const [listing, setListing] = useState<{ path: string; parent: string | null; roots: string[]; folders: { path: string; name: string }[] } | null>(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    setError('');
+    source.command(path ? { type: 'workspaces', path } : { type: 'workspaces' }, 'workspaces')
+      .then((r) => { const l = { path: str(r.path), parent: typeof r.parent === 'string' ? r.parent : null, roots: (r.roots as string[]) || [], folders: ((r.folders as { path: string; name: string }[]) || []).sort((a, b) => Number(a.name.startsWith('.')) - Number(b.name.startsWith('.'))) }; setListing(l); setTyped(l.path); })
+      .catch((e: Error) => setError(e.message));
+  }, [path, source]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+  return (
+    <div className="modal-backdrop" onPointerDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="modal browser" role="dialog" aria-modal="true" aria-labelledby="browser-title">
+        <header className="diff-head"><h2 id="browser-title" className="grow">Choose a folder</h2><button type="button" className="icon-btn" aria-label="Close" onClick={onClose}><Icon name="close" size={16} /></button></header>
+        <form className="browser-path" onSubmit={(e) => { e.preventDefault(); if (typed.trim()) setPath(typed.trim()); }}>
+          <label htmlFor="browser-input" className="sr">Folder path</label>
+          <input id="browser-input" value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="Type a folder path" />
+          <button type="submit" className="btn outline">Go</button>
+        </form>
+        <div className="browser-list">
+          {listing?.parent && <button type="button" className="ov-file" onClick={() => setPath(listing.parent)}><Icon name="back" size={14} /><span className="grow">Up one folder</span></button>}
+          {!listing && !error && <p className="ov-empty">Loading...</p>}
+          {error && <p className="ov-empty" role="alert">{error}</p>}
+          {listing?.folders.map((f) => <button key={f.path} type="button" className="ov-file" onClick={() => setPath(f.path)}><Icon name="folder" size={14} /><span className="grow ellipsis">{f.name}</span></button>)}
+          {listing && listing.folders.length === 0 && <p className="ov-empty">No folders inside.</p>}
+          {listing && listing.roots.length > 1 && <div className="ov-label">Drives</div>}
+          {listing && listing.roots.length > 1 && listing.roots.map((r) => <button key={r} type="button" className="ov-file" onClick={() => setPath(r)}><Icon name="computer" size={14} /><span className="grow ellipsis">{r}</span></button>)}
+        </div>
+        <footer className="confirm-actions">
+          <button type="button" className="btn outline lg" onClick={onClose}>Cancel</button>
+          <button type="button" className="btn primary lg" disabled={!listing?.path} onClick={() => listing && onPick(listing.path)}>Use this folder</button>
+        </footer>
+      </div>
+    </div>
+  );
+}

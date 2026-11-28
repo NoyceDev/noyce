@@ -713,7 +713,7 @@ async fn remote_terminal(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
             "claude-code" | "claude" | "codex" | "antigravity" | "agy"
         )
     }) else {
-        return json!({"type":"error","message":"Agent terminal requires a live hosted agent. Workspace shells are unavailable over Remote."});
+        return json!({"type":"error","message":"The terminal is available while the agent runs in Gnomcode. Use Continue in Gnomcode to start it here."});
     };
     if request["type"] == "terminal_input" {
         let Some(input) = request
@@ -979,8 +979,8 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
             }
         }
         Some(
-            "schedule" | "schedules" | "cancel_schedule" | "notices" | "routing"
-            | "resume_on_reset",
+            "schedule" | "schedules" | "cancel_schedule" | "update_schedule" | "notices"
+            | "routing" | "resume_on_reset",
         ) => crate::automation::command(db, request.clone()).await,
         Some("approvals" | "approval") => crate::approvals::remote_command(&request),
         Some("repo_files" | "repo_file") => {

@@ -2,7 +2,19 @@
 import { useEffect, useState } from 'react';
 import type { Chat, Project, ProviderLimits, Source } from '../data/source';
 import { Mark } from '../ui/Icon';
-import { Composer } from '../shell/Composer';
+import { Composer, type SendOptions, type Target } from '../shell/Composer';
+import { FolderBrowser, withAttachments } from './ChatTools';
+
+/** A Linux path inside a WSL distribution, as the Windows share path the agent launcher takes. */
+function wslFolder(distro: string, path: string): string {
+  const clean = path.trim().replace(/\/+$/, '');
+  return clean.startsWith('/') ? `${wslRoot(distro)}${clean.slice(1).replace(/\//g, '\\')}` : clean;
+}
+
+/** The Windows share root of a WSL distribution. */
+function wslRoot(distro: string): string {
+  return `\\\\wsl.localhost\\${distro}\\`;
+}
 
 export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, onLaunched, startIn = null }: {
   source: Source;
@@ -19,7 +31,10 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
   const [folder, setFolder] = useState<Project | null>(startIn);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const canPick = source.kind === 'local' && typeof window !== 'undefined' && Boolean((window as unknown as { gnomcodeDesktop?: { chooseWorkspace?: unknown } }).gnomcodeDesktop?.chooseWorkspace);
+  const [target, setTarget] = useState<Target>({ distro: null, label: 'This computer' });
+  const [browsing, setBrowsing] = useState(false);
+  const nativePicker = source.kind === 'local' && typeof window !== 'undefined' && Boolean((window as unknown as { gnomcodeDesktop?: { chooseWorkspace?: unknown } }).gnomcodeDesktop?.chooseWorkspace);
+  const useFolder = (path: string) => setFolder({ id: path, name: path.split(/[\\/]/).filter(Boolean).pop() || path, folder: path, archived: false });
 
   useEffect(() => {
     source.projects().then((list) => {
@@ -31,7 +46,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
   const waiting = (chats || []).find((c) => c.state === 'waiting');
   const recent = (chats || []).filter((c) => c !== waiting).sort((a, b) => (Date.parse(b.lastAt) || 0) - (Date.parse(a.lastAt) || 0))[0];
 
-  const start = async (text: string) => {
+  const start = async (text: string, { files }: SendOptions) => {
     if (!folder) {
       setError('Choose a folder for the new chat first.');
       return;
@@ -39,9 +54,9 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
     setBusy(true);
     setError('');
     try {
-      const id = await source.launch(agent, folder.folder);
+      const id = await source.launch(agent, target.distro ? wslFolder(target.distro, folder.folder) : folder.folder);
       if (!id) throw new Error('The agent did not start. Check that it is installed and signed in.');
-      await source.send(id, text);
+      await source.send(id, await withAttachments(source, id, text, files));
       onLaunched(id);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'The chat could not start.');
@@ -73,21 +88,24 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
       <div className="composer-wrap">
         {error && <p className="error" role="alert" style={{ marginBottom: 10 }}>{error}</p>}
         <Composer
+          source={source}
+          target={target}
+          onTarget={(t) => { setTarget(t); if (t.distro) setFolder(null); }}
           limits={limits}
           agent={agent}
           onAgent={onAgent}
-          project={folder?.name ?? null}
-          projects={projects}
+          project={folder?.folder ?? null}
+          projects={target.distro ? [] : projects}
           onProject={setFolder}
-          onChooseFolder={canPick ? () => {
-            source.chooseFolder().then((path) => {
-              if (path) setFolder({ id: path, name: path.split(/[\\/]/).filter(Boolean).pop() || path, folder: path, archived: false });
-            }).catch(() => undefined);
-          } : undefined}
+          onBrowse={() => {
+            if (nativePicker && !target.distro) source.chooseFolder().then((path) => path && useFolder(path)).catch(() => undefined);
+            else setBrowsing(true);
+          }}
           busy={busy}
-          placeholder={busy ? 'Starting the agent...' : 'Ask anything, @ to mention files, / for actions'}
-          onSend={(text) => void start(text)}
+          placeholder={busy ? 'Starting the agent...' : 'Ask anything, / for quick actions'}
+          onSend={(text, options) => void start(text, options)}
         />
+        {browsing && <FolderBrowser source={source} start={target.distro ? wslRoot(target.distro) : undefined} onClose={() => setBrowsing(false)} onPick={(path) => { useFolder(path); setBrowsing(false); }} />}
       </div>
     </main>
   );

@@ -4,7 +4,7 @@ import { supabase } from '../../lib/supabase';
 import { publishWidgetSnapshot } from '../../lib/widget-bridge';
 import { RemoteLink } from './remote';
 import { chatFromRow, limitsFromViews, type RawProvider, type RawSession, type RawWindow } from './local';
-import { isHiddenProject, type Agent, type Approval, type Change, type Chat, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Source, type Today, type Trust } from './source';
+import { isHiddenProject, type Agent, type Approval, type Change, type Chat, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust } from './source';
 import { diffStats } from './local';
 
 type Snapshot = {
@@ -135,6 +135,11 @@ export class AccountSource implements Source {
   async launch(agent: Agent, folder: string, model?: string): Promise<string> {
     const reply = await this.link.request({ type: 'launch', agent, repo_path: folder, model }, 'launch_ack', undefined, 60000);
     return typeof reply.session_id === 'string' ? reply.session_id : '';
+  }
+
+  async command(request: Record<string, unknown>, reply: string, timeoutMs = 30000): Promise<Reply> {
+    const id = typeof request.session_id === 'string' ? request.session_id : null;
+    return (await this.link.request(request, reply, id ? (r) => r.session_id === undefined || r.session_id === id : undefined, timeoutMs)) as Reply;
   }
 
   async chooseFolder(): Promise<string | null> {

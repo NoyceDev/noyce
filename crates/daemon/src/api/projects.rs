@@ -75,6 +75,29 @@ pub(super) async fn workspaces_handler(
     Ok(Json(crate::remote::dispatch(&state.db, request).await))
 }
 
+/// `POST /api/v1/command`: runs one request through the same dispatcher encrypted Remote
+/// uses, so the desktop app and the phone speak one protocol. Device management stays
+/// Remote-only because it needs the pairing controller.
+pub(super) async fn command_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Json(request): Json<Value>,
+) -> Result<Json<Value>, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    let kind = request
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if kind.is_empty() || kind == "devices" {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let mut response = crate::remote::dispatch(&state.db, request.clone()).await;
+    if response.get("type").and_then(Value::as_str) == Some("error") {
+        response["request_type"] = json!(kind);
+    }
+    Ok(Json(response))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

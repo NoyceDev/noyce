@@ -7,7 +7,7 @@ import { applyThemeMode, readThemeMode, type ThemeMode } from '../../lib/theme';
 import { AppLockSettings } from '../../components/AppLockGate';
 import { disableDeviceNotifications, getNotificationPermission, requestNotificationPermission, triggerServerPushTest } from '../../lib/notifications';
 
-const SECTIONS = ['General', 'Agents', 'Notifications', 'Devices and phone', 'Account', 'Appearance', 'Security', 'Advanced', 'Diagnostics', 'About'] as const;
+const SECTIONS = ['General', 'Agents', 'Quick actions', 'Notifications', 'Devices and phone', 'Account', 'Appearance', 'Security', 'Advanced', 'Diagnostics', 'About'] as const;
 type Section = (typeof SECTIONS)[number];
 
 export function Row({ title, desc, children }: { title: string; desc?: ReactNode; children?: ReactNode }) {
@@ -93,13 +93,14 @@ export function Settings({ source, onClose, initial = 'General' }: { source: Sou
           </div>
           {section === 'Notifications' && source.kind === 'account' && <DevicePush />}
           {section === 'Security' && (source.kind === 'account' ? <Group title="Lock this device"><div className="set-row"><AppLockSettings /></div></Group> : <p className="set-desc">Your desktop is protected by your computer's sign-in. App lock is available in the phone app and website.</p>)}
-          {section === 'Security' ? null : !api && section !== 'Appearance' && !(section === 'Notifications' && source.kind === 'account') ? (
+          {section === 'Quick actions' && <QuickActions source={source} />}
+          {section === 'Notifications' && <Notifications source={source} />}
+          {['Security', 'Quick actions', 'Notifications'].includes(section) ? null : !api && section !== 'Appearance' ? (
             <p className="set-desc">Open Gnomcode on your desktop, or connect to it, to change this.</p>
           ) : (
             <>
               {section === 'General' && api && <General api={api} />}
               {section === 'Agents' && api && <Agents api={api} />}
-              {section === 'Notifications' && api && <Notifications api={api} />}
               {section === 'Devices and phone' && api && <Devices api={api} />}
               {section === 'Account' && api && <Account api={api} />}
               {section === 'Appearance' && <Appearance />}
@@ -239,9 +240,20 @@ function DevicePush() {
   );
 }
 
-function Notifications({ api }: { api: DesktopApi }) {
-  const n = useSetting<Record<string, boolean | number>>(api, 'settings/notifications');
-  const set = (patch: Record<string, boolean | number>) => n.save(() => api.post('settings/notifications', { ...n.value, ...patch }));
+/** What the desktop notifies about. Same command on every platform, so the phone can change it. */
+function Notifications({ source }: { source: Source }) {
+  const [value, setValue] = useState<Record<string, boolean | number> | null>(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    source.command({ type: 'notification_settings' }, 'notification_settings').then((r) => setValue((r.settings as Record<string, boolean | number>) || {})).catch((e: Error) => setError(e.message));
+  }, [source]);
+  const set = (patch: Record<string, boolean | number>) => {
+    const next = { ...value, ...patch };
+    setValue(next); setError('');
+    source.command({ type: 'notification_settings', settings: next }, 'notification_settings').then((r) => setValue((r.settings as Record<string, boolean | number>) || next)).catch((e: Error) => setError(e.message));
+  };
+  const n = { value, error };
+  if (!value && !error) return <p className="set-desc">Loading...</p>;
   return (
     <>
       <Group>
@@ -253,6 +265,47 @@ function Notifications({ api }: { api: DesktopApi }) {
         </Row>
       </Group>
       {n.error && <p className="error">{n.error}</p>}
+    </>
+  );
+}
+
+type QuickAction = { id: string; label: string; prompt: string };
+
+/** Saved prompts you insert by typing "/" in the message box. */
+function QuickActions({ source }: { source: Source }) {
+  const [list, setList] = useState<QuickAction[] | null>(null);
+  const [label, setLabel] = useState('');
+  const [prompt, setPrompt] = useState('');
+  const [error, setError] = useState('');
+  useEffect(() => {
+    source.command({ type: 'quick_actions', action: 'get' }, 'quick_actions').then((r) => setList((r.actions as QuickAction[]) || [])).catch((e: Error) => { setList([]); setError(e.message); });
+  }, [source]);
+  const save = (next: QuickAction[]) => {
+    setError('');
+    source.command({ type: 'quick_actions', action: 'set', actions: next }, 'quick_actions').then((r) => setList((r.actions as QuickAction[]) || next)).catch((e: Error) => setError(e.message));
+  };
+  return (
+    <>
+      <p className="set-desc">Type / in the message box to insert one of these.</p>
+      <Group>
+        {list === null && <Row title="Loading..." />}
+        {list?.length === 0 && <Row title="No quick actions yet" desc="Add one below, for example Review this change." />}
+        {list?.map((a) => (
+          <Row key={a.id} title={a.label} desc={a.prompt}>
+            <button type="button" className="btn outline danger" onClick={() => save(list.filter((x) => x.id !== a.id))}>Delete</button>
+          </Row>
+        ))}
+      </Group>
+      <Group title="Add a quick action">
+        <form className="set-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }} onSubmit={(e) => { e.preventDefault(); save([...(list || []), { id: `qa-${Date.now().toString(36)}`, label: label.trim(), prompt: prompt.trim() }]); setLabel(''); setPrompt(''); }}>
+          <label htmlFor="qa-label" className="set-desc">Name</label>
+          <input id="qa-label" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Review this change" />
+          <label htmlFor="qa-prompt" className="set-desc">Message</label>
+          <textarea id="qa-prompt" rows={3} value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder="Review the last change for bugs and explain any you find." />
+          <button type="submit" className="btn primary" style={{ alignSelf: 'flex-end' }} disabled={!label.trim() || !prompt.trim()}>Add quick action</button>
+        </form>
+      </Group>
+      {error && <p className="error" role="alert">{error}</p>}
     </>
   );
 }
