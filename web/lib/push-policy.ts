@@ -36,7 +36,7 @@ export function parsePushNotificationRequest(value:unknown):ParsedPushRequest | 
       title:'Gnomcode',
       body:'An agent needs your attention or finished its turn. Open Gnomcode for details.',
       tag:raw.event_id,
-      data:{url:'/remote'}
+      data:{url:'/console'}
     };
   }
   if(typeof raw.event!=='string' || !Object.prototype.hasOwnProperty.call(EVENT_LABELS,raw.event))return null;
@@ -50,7 +50,7 @@ export function parsePushNotificationRequest(value:unknown):ParsedPushRequest | 
     title:'Gnomcode',
     body:body.slice(0,240),
     tag:raw.event_id,
-    data:{url:'/remote',event:raw.event}
+    data:{url:'/console',event:raw.event}
   };
 }
 

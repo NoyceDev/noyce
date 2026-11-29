@@ -42,7 +42,7 @@ export function buildSoftwareAppJsonLd() {
     "@context": "https://schema.org",
     "@type": "SoftwareApplication",
     "name": "Gnomcode",
-    "operatingSystem": "Windows 10, Windows 11, macOS, Linux",
+    "operatingSystem": "Windows 10, Windows 11, macOS, Linux, Android 8+",
     "applicationCategory": "DeveloperApplication",
     "applicationSubCategory": "AI coding agent manager",
     "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
@@ -57,11 +57,17 @@ export function buildSoftwareAppJsonLd() {
     "description": "Local-first runtime, model handoff orchestrator, and encrypted remote control for AI coding agents including Claude Code, OpenAI Codex and Antigravity.",
     "url": branding.baseUrl,
     "softwareVersion": packageInfo.version,
+    "releaseNotes": `${branding.baseUrl}/changelog`,
+    "screenshot": `${branding.baseUrl}/og-image.png`,
+    "inLanguage": "en",
     "featureList": [
-      "Switch models mid-conversation across Claude Code, Codex and Antigravity",
-      "Control agents from your phone over an end-to-end encrypted channel",
-      "Local-first architecture with zero telemetry and fail-open guarantees",
-      "Unified token, cost and quota usage tracking with declared trust levels"
+      "Switch between Claude Code, Codex and Antigravity with a handoff when a usage limit runs out",
+      "See the agent's reasoning, tool steps and screenshots in every chat",
+      "Approve or deny agent prompts from your phone over end-to-end encryption",
+      "Run two agents on the same request in separate worktrees and keep the better result",
+      "Search every chat across all three agents locally",
+      "Track tokens, estimated cost and quota with declared trust levels",
+      "Local-first with no telemetry and fail-open hooks"
     ]
   };
 }
@@ -107,3 +113,29 @@ export function buildHowToJsonLd(name: string, description: string, steps: Array
   };
 }
 
+
+/** The site and its publisher, shared by every page that describes who is behind it. */
+export function buildOrganizationJsonLd() {
+  return {
+    "@context": "https://schema.org",
+    "@type": "Organization",
+    "name": "Gnomcode",
+    "url": branding.baseUrl,
+    "logo": `${branding.baseUrl}/icons/gnomcode-192.png`,
+    "sameAs": ["https://github.com/mwahaj36/gnomcode", "https://www.npmjs.com/package/gnomcode"]
+  };
+}
+
+/** Breadcrumb trail for a docs page: Home, Documentation, the page. */
+export function buildBreadcrumbJsonLd(trail: Array<{ name: string; path: string }>) {
+  return {
+    "@context": "https://schema.org",
+    "@type": "BreadcrumbList",
+    "itemListElement": trail.map((item, index) => ({
+      "@type": "ListItem",
+      "position": index + 1,
+      "name": item.name,
+      "item": `${branding.baseUrl}${item.path}`
+    }))
+  };
+}

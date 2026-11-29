@@ -1,0 +1,10 @@
+import DocPage from "../../../components/DocPage";
+import { pageMetadata } from "../../../lib/seo";
+export const metadata = pageMetadata("/docs/compare-ai-coding-agents", "Compare Two AI Coding Agents on the Same Task | Gnomcode", "Give Claude Code, Codex or Antigravity the same request in separate worktrees, compare their replies and changes, and keep the better result.");
+export default function Page() { return <DocPage path="/docs/compare-ai-coding-agents" title={"Compare Two AI Coding Agents on the Same Task"} answer={"Choose Compare with another agent on the new chat screen and Gnomcode gives both agents the same request, each working in its own copy of your project. A comparison screen shows each reply and the files each one changed, and you keep one result to merge while the other copy is discarded."}>
+<section><h2>{"How do I start a comparison?"}</h2><p>{"On the new chat screen, pick a folder, choose the first agent in the message box, then choose a second agent under Compare with. Write the request once and send. Both agents start at the same time."}</p></section>
+<section><h2>{"Why does it use separate worktrees?"}</h2><p>{"Each agent works in its own Git worktree on its own branch, so neither can touch your files or the other's work while they run. The project must be a Git repository for this reason."}</p></section>
+<section><h2>{"How do I choose a winner?"}</h2><p>{"The Compare screen updates as they work and shows each agent's latest reply and changed files with line counts. Open either chat for the full diff. Keep this one merges that branch into your project and discards the other copy. This cannot be undone, so Gnomcode asks you to confirm."}</p></section>
+<section><h2>{"Does it cost twice as much?"}</h2><p>{"Yes, you use both agents' limits for the task. Gnomcode shows each agent's remaining limit in the agent menu so you can choose a pair that has room."}</p></section>
+<section><h2>Related reading</h2><p><a href="/docs/claude-code-vs-codex">Claude Code vs Codex</a> · <a href="/docs/faq">Frequently asked questions</a></p></section>
+</DocPage>; }

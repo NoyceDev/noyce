@@ -1,42 +1,46 @@
-# Gnomcode — The Runtime for AI Coding Agents
+# Gnomcode
 
-> Gnomcode is a local-first runtime, model orchestrator, and encrypted remote control for AI coding agents. It is open source (Apache-2.0) with release builds for Windows x64, macOS (Apple Silicon and Intel) and Linux (x86_64, arm64, .deb), plus an npm package (`npm i -g gnomcode`).
+> Gnomcode is an open source (Apache-2.0) app for Claude Code, Codex and Antigravity. It runs on your own computer, shows all three agents' chats, limits and usage in one place, switches a task to another agent with a short handoff when a usage limit runs out, and lets you follow and approve agents from your phone over an end-to-end encrypted connection. It has no telemetry.
 
-## Core Capabilities
-- **Model Switching**: Switch mid-conversation between Claude Code, OpenAI Codex and Antigravity. Compiles objectives, changed files, and recent turns into a local handoff.
-- **Mobile Remote Companion**: Link your phone to your desktop to read conversations, send follow-up instructions and approve Claude Code permission prompts (Codex and Antigravity in opt-in protocol mode) over an end-to-end encrypted channel. Remote is a prototype.
-- **Usage and limits**: Unified tracking of tokens, estimated API-equivalent spend, and quota pools across the three supported agents with declared trust levels (exact, estimated, api, unknown).
-- **Fail-Open & Local-First**: The daemon runs on loopback (127.0.0.1). Redacted history remains local on your machine. Zero telemetry or phone-home.
+Gnomcode supports exactly three agents: Anthropic Claude Code, OpenAI Codex and Google Antigravity. It launches their official command-line tools and reads their own history; it does not read their sign-in tokens and never raises their permissions.
 
-## Supported Agents
-- Anthropic Claude Code (`claude`)
-- OpenAI Codex (`codex`)
-- Google Antigravity (`agy`)
+## What it does
 
-Gnomcode supports exactly these three agents.
+- **Switch when a limit runs out.** Warns before an agent's usage limit runs out and continues the task in another agent with a local briefing of the goal, changed files and recent activity. Modes: ask first, automatic, or never. The original chat is kept.
+- **See what the agent did.** Chats show the agent's reasoning, its tool steps (grouped, openable) and the screenshots its tools returned. Only a short redacted summary of each step is stored.
+- **Approve from your phone.** Pair the Android app or a phone browser to read chats, send instructions and approve or deny agent prompts. Encrypted end to end; approvals are never granted automatically.
+- **Compare two agents.** Give the same request to two agents in separate Git worktrees, compare replies and changed files, keep one and discard the other.
+- **Search every chat.** Local full-text search across Claude Code, Codex and Antigravity history.
+- **Usage, quota and cost.** Tokens, estimated API-equivalent spend and quota per agent, with each number labelled exact, estimated, api or unknown, and the monthly plan value.
 
-## Official Documentation & Guides
-- [Getting Started](https://gnomcode.vercel.app/docs/getting-started): Installation and initial setup.
-- [Supported Agents](https://gnomcode.vercel.app/docs/supported-agents): Full agent capability and observation matrix.
-- [Model Switching](https://gnomcode.vercel.app/docs/model-switching): How handoffs compile conversation context and file changes.
-- [Prompt from Phone](https://gnomcode.vercel.app/docs/prompt-from-phone): Linking mobile devices with Gnomcode Remote over an end-to-end encrypted relay.
-- [Model Pricing](https://gnomcode.vercel.app/docs/model-pricing): Cost calculations, rate limit resets, and trust levels.
-- [Claude Code vs Codex](https://gnomcode.vercel.app/docs/claude-code-vs-codex): Differences, limits and using both.
-- [Quota limits explained](https://gnomcode.vercel.app/docs/quota-limits-explained): How agent usage windows and resets work.
-- [Changelog](https://gnomcode.vercel.app/changelog): Release notes for every version.
-- [FAQ](https://gnomcode.vercel.app/docs/faq): Frequently asked questions on security, subscriptions, and integrations.
+## Platforms and install
 
-## Progressive Web App & Remote
-- Web Application: https://gnomcode.vercel.app/remote
-- Mobile PWA: Installable directly from browser on iOS and Android with background notifications for agent completion and approval requests.
+- Windows 10 and 11 (installer and zip), macOS (Apple Silicon and Intel), Linux (x86_64 and arm64, .deb), Android 8+ (signed APK), and `npm install -g gnomcode`.
+- Downloads and SHA-256 checksums: https://gnomcode.vercel.app/downloads
+- Source: https://github.com/mwahaj36/gnomcode
 
-## Downloads
+## Privacy
 
-- [Downloads](https://gnomcode.vercel.app/downloads): Current release installers and archives for Windows x64 (Setup.exe and ZIP), Windows ARM64 CLI, macOS Apple Silicon and Intel, and Linux x86_64/arm64 (tar.gz, .deb). Every release publishes versioned SHA-256 checksums. Windows installers are not Authenticode-signed and macOS apps are not notarized; Windows automatic updates verify an Ed25519 signature.
-- npm: `npm install -g gnomcode` installs the CLI for Windows, macOS and Linux (including musl).
+- Chats, search and history stay on your computer. No analytics, no phone-home.
+- Remote connects phone and desktop through a relay that only carries encrypted data.
+- Publishing usage numbers to your account is optional and never includes chat text.
 
-## Files and project trust
+## Guides
 
-The console browses workspace files, Git changes and referenced agent documents for Claude Code, Codex and Antigravity. File previews can expand and complete files can download. Desktop project trust remembers tool/folder approval for the exact workspace; permission and sandbox changes still ask. Remote attachment uploads support files up to 15 MiB and messages wait for saved-file confirmation. Old desktop listings can be removed from Devices without deleting local sessions.
+- [Getting started](https://gnomcode.vercel.app/docs/getting-started): install and start your first chat.
+- [What to do when Claude Code or Codex hits its limit](https://gnomcode.vercel.app/docs/switch-when-limit-reached): automatic and manual switching.
+- [Model switching](https://gnomcode.vercel.app/docs/model-switching): how the handoff is built and what carries over.
+- [Approve prompts from your phone](https://gnomcode.vercel.app/docs/approve-from-phone): pairing, notifications and approvals.
+- [Gnomcode for Android](https://gnomcode.vercel.app/docs/android-app): install and pair the app.
+- [Compare two agents](https://gnomcode.vercel.app/docs/compare-ai-coding-agents): same request, separate worktrees.
+- [Search your chats](https://gnomcode.vercel.app/docs/search-ai-coding-history): local search across all agents.
+- [Remote access](https://gnomcode.vercel.app/docs/remote-access) and [prompt from your phone](https://gnomcode.vercel.app/docs/prompt-from-phone): the encrypted connection.
+- [Supported agents](https://gnomcode.vercel.app/docs/supported-agents): what each agent supports.
+- [Claude Code vs Codex](https://gnomcode.vercel.app/docs/claude-code-vs-codex): differences, limits and using both.
+- [Quota and cost](https://gnomcode.vercel.app/docs/quota-and-cost), [quota limits explained](https://gnomcode.vercel.app/docs/quota-limits-explained) and [model pricing](https://gnomcode.vercel.app/docs/model-pricing).
+- [Automate multiple agents](https://gnomcode.vercel.app/docs/automate-multiple-agents).
+- [FAQ](https://gnomcode.vercel.app/docs/faq) and [changelog](https://gnomcode.vercel.app/changelog).
 
-Remote Agent terminal exposes the hosted agent screen and explicit text/keys over E2EE, with clickable login links and manual code entry. Arbitrary workspace shells remain local. Desktop localhost OAuth callbacks are not proxied. Limit rejections appear directly in the conversation; low-limit notifications are deduplicated until recovery or a confirmed new window, including across daemon restart.
+## Optional
+
+- Longer reference with design principles and invariants: https://gnomcode.vercel.app/llms-full.txt

@@ -89,7 +89,14 @@ function NotifyPrompt() {
     try { return getNotificationPermission() === 'default' && !localStorage.getItem(NOTIFY_ASKED); } catch { return false; }
   });
   const [note, setNote] = useState('');
-  const done = () => { try { localStorage.setItem(NOTIFY_ASKED, '1'); } catch { /* storage unavailable */ } setShow(false); };
+  const done = useCallback(() => { try { localStorage.setItem(NOTIFY_ASKED, '1'); } catch { /* storage unavailable */ } setShow(false); }, []);
+  // Allowed or blocked from the system settings or the browser's own prompt: nothing left to ask.
+  useEffect(() => {
+    const check = () => { if (getNotificationPermission() !== 'default') done(); };
+    window.addEventListener('focus', check);
+    document.addEventListener('visibilitychange', check);
+    return () => { window.removeEventListener('focus', check); document.removeEventListener('visibilitychange', check); };
+  }, [done]);
   if (!show) return null;
   return (
     <section className="onboard-card" aria-label="Notifications">
@@ -98,10 +105,11 @@ function NotifyPrompt() {
         <div className="set-desc">Approvals, finished tasks and limits running out reach this device, even when the app is closed.{note && <> {note}</>}</div>
       </div>
       <button type="button" className="btn primary" onClick={async () => {
-        if (!(await requestNotificationPermission())) { setNote('Not allowed. You can turn this on later in Settings, Notifications.'); window.setTimeout(done, 2500); return; }
-        const result = await triggerServerPushTest();
-        setNote(result.message);
-        window.setTimeout(done, 1500);
+        const granted = await requestNotificationPermission();
+        // Close at once either way; the test alert is a courtesy and must never keep the card open.
+        if (granted) void triggerServerPushTest().catch(() => undefined);
+        else setNote('Not allowed. You can turn this on later in Settings, Notifications.');
+        done();
       }}>Turn on</button>
       <button type="button" className="btn" onClick={done}>Not now</button>
     </section>

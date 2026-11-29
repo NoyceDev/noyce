@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { mkdir } from 'node:fs/promises';
 const { chromium } = createRequire(new URL('../web/package.json', import.meta.url))('playwright');
 const base = process.argv[2] || 'http://127.0.0.1:43915';
-const guides = ['getting-started', 'model-switching', 'remote-access', 'supported-agents', 'quota-and-cost', 'model-pricing', 'automate-multiple-agents', 'prompt-from-phone', 'faq', 'quota-limits-explained', 'privacy', 'claude-code-vs-codex'];
+const guides = ['getting-started', 'model-switching', 'remote-access', 'supported-agents', 'quota-and-cost', 'model-pricing', 'automate-multiple-agents', 'prompt-from-phone', 'faq', 'quota-limits-explained', 'privacy', 'claude-code-vs-codex', 'switch-when-limit-reached', 'approve-from-phone', 'search-ai-coding-history', 'compare-ai-coding-agents', 'android-app'];
 const routes = ['/', '/downloads', '/docs', '/changelog', '/privacy', '/terms', ...guides.map(slug => `/docs/${slug}`)];
 const browser = await chromium.launch({ headless: true, executablePath: process.env.GNOMCODE_TEST_BROWSER });
 const titles = new Set();
@@ -43,7 +43,7 @@ try {
   const imageResponse = await page.request.get(base + '/og-image.png');
   assert.ok(imageResponse.ok(), 'social preview image exists');
   assert.ok(imageResponse.headers()['content-type'].startsWith('image/png'));
-  for (const route of ['/auth', '/console', '/settings']) {
+  for (const route of ['/auth', '/console']) {
     const html = await (await page.request.get(base + route)).text();
     assert.match(html, /name="robots" content="noindex, nofollow[^"]*"/, `private route: ${route}`);
   }
@@ -52,6 +52,19 @@ try {
   assert.ok(!/\/console<|\/auth<|\/settings</.test(sitemap));
   const robots = await (await page.request.get(base + '/robots.txt')).text();
   for (const rule of ['Disallow: /api/', 'Disallow: /_next/', 'Disallow: /console', 'User-Agent: GPTBot', 'User-Agent: PerplexityBot', 'User-Agent: ClaudeBot']) assert.ok(robots.toLowerCase().includes(rule.toLowerCase()), rule);
+  // Old addresses redirect to the one app route, and every page carries the security headers.
+  for (const [from, to] of [['/remote', '/console'], ['/app', '/console'], ['/settings', '/console#settings']]) {
+    const moved = await page.request.get(base + from, { maxRedirects: 0 });
+    assert.equal(moved.status(), 308, `redirect: ${from}`);
+    assert.equal(moved.headers()['location'], to, `redirect target: ${from}`);
+  }
+  const headers = (await page.request.get(base + '/')).headers();
+  assert.match(headers['content-security-policy'] || '', /default-src 'self'/, 'content security policy');
+  assert.match(headers['content-security-policy'] || '', /frame-ancestors 'self'/, 'frame ancestors');
+  assert.equal(headers['x-content-type-options'], 'nosniff');
+  assert.ok(headers['referrer-policy'] && headers['permissions-policy'], 'referrer and permissions policy');
+  assert.ok(!headers['x-powered-by'], 'no framework banner');
+  assert.match((await page.request.get(base + '/console')).headers()['x-robots-tag'] || '', /noindex/, 'private app is noindex');
   await mkdir('.tmp/marketing-seo', { recursive: true });
   for (const width of [390, 1440]) for (const theme of ['dark', 'light']) {
     await page.setViewportSize({ width, height: 900 });
