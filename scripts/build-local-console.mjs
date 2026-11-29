@@ -10,9 +10,11 @@ const require = createRequire(import.meta.url);
 const { webpack } = require(path.join(root, 'web/node_modules/next/dist/compiled/webpack/bundle5'))();
 const terser = require(path.join(root, 'web/node_modules/next/dist/compiled/terser'));
 
-const entry = path.join(root, 'web/local-console/main.tsx');
+// Builds the shared app (web/app-ui) that desktop, web and phone all load. `--app` is accepted
+// for older scripts and changes nothing.
+const entry = path.join(root, 'web/app-ui/main.tsx');
 const outDir = path.join(root, 'crates/daemon/src');
-const outFile = 'console-react.js';
+const outFile = 'app-ui.js';
 const outPath = path.join(outDir, outFile);
 const loaderPath = path.join(root, 'scripts/local-console-loader.cjs');
 
@@ -24,6 +26,9 @@ const config = {
   plugins: [
     new webpack.DefinePlugin({
       'process.env.NODE_ENV': JSON.stringify('production'),
+      // web/lib/supabase reads these; empty falls back to its built-in public values.
+      'process.env.NEXT_PUBLIC_SUPABASE_URL': JSON.stringify(process.env.NEXT_PUBLIC_SUPABASE_URL || ''),
+      'process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY': JSON.stringify(process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || ''),
     }),
   ],
   output: {
@@ -90,14 +95,14 @@ await new Promise((resolve, reject) => {
 });
 
 const raw = memfs.get(path.resolve(outPath));
-assert.ok(raw && raw.length > 0, 'Compiled console-react.js must not be empty');
+assert.ok(raw && raw.length > 0, `Compiled ${outFile} must not be empty`);
 const minified = await terser.minify(raw, {
   compress: true,
   mangle: true,
   sourceMap: false,
   format: { ascii_only: true, comments: false },
 });
-assert.ok(minified.code && minified.code.length > 0, 'Minified console-react.js must not be empty');
+assert.ok(minified.code && minified.code.length > 0, `Minified ${outFile} must not be empty`);
 const normalized = minified.code.replace(/\r\n/g, '\n').replace(/^\s*\/\/# sourceMappingURL=.*$/gm, '').trimEnd() + '\n';
 assert.doesNotMatch(normalized, /sourceMappingURL/i, 'Built bundle must never contain sourceMappingURL');
 

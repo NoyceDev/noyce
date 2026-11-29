@@ -6,5 +6,6 @@
     <string name="custom_url_scheme">dev.gnomcode.app</string>
     <string name="widget_activity_desc">Token activity heatmap from your desktop</string>
     <string name="widget_limits_desc">Remaining limits for each agent</string>
+    <string name="widget_today_desc">Cost, tokens and agents waiting today</string>
     <string name="widget_waiting_desc">Agents waiting for you</string>
 </resources>

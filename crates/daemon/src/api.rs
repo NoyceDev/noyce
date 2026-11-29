@@ -26,9 +26,9 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 
 mod account;
+mod app_ui;
 mod approvals;
 mod automation;
-mod console_react;
 mod conversation;
 mod doctor;
 mod files;
@@ -87,10 +87,6 @@ pub struct HealthResponse {
     pub timestamp: String,
 }
 
-const CONSOLE_HTML: &str = include_str!("console.html");
-
-const GNOMCODE_TOKENS: &str = include_str!("../../../web/app/gnomcode-tokens.css");
-
 const FAVICON_ICO: &[u8] = include_bytes!("../../../scripts/gnomcode.ico");
 
 const GNOMCODE_MARK_SVG: &str = include_str!("../../../web/public/gnomcode-mark.svg");
@@ -98,8 +94,8 @@ const GNOMCODE_MARK_SVG: &str = include_str!("../../../web/public/gnomcode-mark.
 /// Builds the axum router for Gnomcode local API and embedded console.
 pub fn build_router(state: AppState) -> Router {
     Router::new()
-        .route("/", get(console_handler))
-        .route("/console", get(console_handler))
+        .route("/", get(app_ui::page_handler))
+        .route("/console", get(app_ui::page_handler))
         .route("/favicon.ico", get(favicon_handler))
         .route("/gnomcode.svg", get(svg_icon_handler))
         .route("/gnomcode-mark.svg", get(svg_icon_handler))
@@ -131,16 +127,10 @@ pub fn build_router(state: AppState) -> Router {
                 )
             }),
         )
-        .route("/console-react.js", get(console_react::handler))
-        .route("/markdown-it.mjs", get(markdown_handler))
-        .route("/gnomcode-tokens.css", get(tokens_handler))
-        .route("/gnomcode-console.css", get(console_styles_handler))
-        .route("/gnomcode-controls.css", get(controls_styles_handler))
-        .route(
-            "/console-presentation.js",
-            get(console_presentation_handler),
-        )
-        .route("/provider-logos.js", get(provider_logos_handler))
+        .route("/api/v1/limits/{provider}", post(limits_toggle_handler))
+        .route("/app", get(app_ui::page_handler))
+        .route("/app/app.js", get(app_ui::script_handler))
+        .route("/app/app.css", get(app_ui::style_handler))
         .route("/fonts/inter-variable.woff2", get(inter_font_handler))
         .route("/fonts/jetbrains-mono.woff2", get(mono_font_handler))
         .route("/auth/callback", get(auth_callback_handler))
@@ -202,6 +192,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/report", get(report_handler))
         .route("/api/v1/activity/heatmap", get(activity_heatmap_handler))
         .route("/api/v1/projects", get(projects_handler))
+        .route(
+            "/api/v1/projects/{id}/archive",
+            post(project_archive_handler),
+        )
         .route("/api/v1/quota", get(quota_handler))
         .route(
             "/api/v1/providers/overview",
@@ -258,6 +252,7 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/rules/{id}",
             axum::routing::delete(rule_delete_handler),
         )
+        .route("/api/v1/command", post(projects::command_handler))
         .route("/api/v1/alerts", get(alerts_get_handler))
         .route("/api/v1/export", get(export_handler))
         .route("/api/v1/automation", post(automation_handler))
@@ -369,66 +364,10 @@ pub fn build_router(state: AppState) -> Router {
         .with_state(state)
 }
 
-async fn console_handler() -> impl IntoResponse {
-    (
-        [(
-            header::CONTENT_SECURITY_POLICY,
-            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
-        )],
-        axum::response::Html(CONSOLE_HTML.replace(
-            "__GNOMCODE_BASE_URL__",
-            gnomcode_core::branding::branding().map_or("", |branding| branding.base_url.as_str()),
-        )),
-    )
-}
-
 async fn theme_init_handler() -> impl IntoResponse {
     (
         [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
         include_str!("theme-init.js"),
-    )
-}
-
-async fn tokens_handler() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
-        GNOMCODE_TOKENS,
-    )
-}
-
-async fn console_styles_handler() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
-        include_str!("../../../web/app/gnomcode-console.css"),
-    )
-}
-
-async fn controls_styles_handler() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
-        include_str!("../../../web/app/controls.css"),
-    )
-}
-
-async fn console_presentation_handler() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-        include_str!("../../../web/lib/console-presentation.js"),
-    )
-}
-
-/// Imported by `console-presentation.js`; without this route the whole console fails to load.
-async fn provider_logos_handler() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-        include_str!("../../../web/lib/provider-logos.js"),
-    )
-}
-
-async fn markdown_handler() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-        include_str!("../../../web/lib/markdown-it.mjs"),
     )
 }
 
@@ -569,19 +508,10 @@ mod tests {
             remote: Arc::new(crate::remote::RemoteManager::new()),
         });
         for (path, content_type, marker) in [
-            ("/", "text/html", "/console-react.js"),
+            ("/", "text/html", "/app/app.js"),
             ("/theme-init.js", "text/javascript", "gnomcode-theme"),
-            ("/console-react.js", "text/javascript", "Reporting period"),
-            ("/markdown-it.mjs", "text/javascript", "markdown-it"),
-            (
-                "/console-presentation.js",
-                "text/javascript",
-                "export function renderSummary",
-            ),
-            ("/provider-logos.js", "text/javascript", "PROVIDER_LOGOS"),
-            ("/gnomcode-console.css", "text/css", ".gc-console"),
-            ("/gnomcode-tokens.css", "text/css", "--sp-bg"),
-            ("/gnomcode-controls.css", "text/css", "--ctl-radius"),
+            ("/app/app.js", "text/javascript", "createRoot"),
+            ("/app/app.css", "text/css", "--canvas"),
         ] {
             let response = app
                 .clone()
@@ -612,18 +542,9 @@ mod tests {
     }
 
     #[test]
-    fn embedded_console_uses_the_compact_application_shell_and_plain_status() {
-        let html = include_str!("console.html");
-
-        assert!(html.contains("id=\"gnomcode-console-root\""));
-        assert!(!html.contains("<header class=\"app-header\""));
-        assert!(!html.contains("console-app.js"));
-        for wrapper in ["[RUN]", "[WAIT]", "[IDLE]", "[READY]", "[LOCAL]"] {
-            assert!(
-                !html.contains(wrapper),
-                "unexpected status wrapper: {wrapper}"
-            );
-        }
+    fn embedded_app_page_mounts_the_shared_app() {
+        let html = include_str!("app-ui.html");
+        assert!(html.contains("gnomcode-app"));
     }
 
     #[tokio::test]

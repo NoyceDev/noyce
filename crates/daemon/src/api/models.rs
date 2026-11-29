@@ -186,16 +186,40 @@ pub(super) async fn model_catalog_handler(
     ))
 }
 
+/// Query for the routing policy: `current` asks which agent to suggest if it runs out.
+#[derive(Debug, Deserialize)]
+pub struct RoutingPolicyQuery {
+    current: Option<String>,
+}
+
 pub(super) async fn routing_policy_get_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
+    Query(query): Query<RoutingPolicyQuery>,
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
     let db = state.db.lock().await;
     let policy = db
         .get_routing_policy()
         .unwrap_or(gnomcode_core::RoutingPolicy::AskFirst);
-    Ok(Json(json!({ "policy": policy.as_str() })))
+    let order = db.get_fallback_order().unwrap_or_default();
+    let suggestion = match query.current.as_deref() {
+        Some(current) => {
+            let now = chrono::Utc::now();
+            let mut left: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
+            for snap in db.get_latest_quota_snapshots().unwrap_or_default() {
+                if let Some(pct) = gnomcode_core::quota::remaining_pct(&snap, now) {
+                    let entry = left.entry(snap.provider.clone()).or_insert(pct);
+                    *entry = entry.min(pct);
+                }
+            }
+            gnomcode_core::quota::suggest_fallback(current, &order, &left)
+        }
+        None => None,
+    };
+    Ok(Json(
+        json!({ "policy": policy.as_str(), "fallback_order": order, "suggestion": suggestion }),
+    ))
 }
 
 /// Payload for updating global routing policy.
@@ -203,6 +227,36 @@ pub(super) async fn routing_policy_get_handler(
 pub struct UpdateRoutingPolicyRequest {
     /// Policy string: `ask_first`, `automatic`, `deny_cross_provider`.
     pub policy: String,
+    /// Providers to fall back to, most preferred first; unchanged when absent.
+    pub fallback_order: Option<Vec<String>>,
+}
+
+/// Turns the opt-in vendor limits reading on or off for `claude` or `antigravity`
+/// (what `gnomcode limits enable <provider>` does). Off by default (invariant 4).
+pub(super) async fn limits_toggle_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    axum::extract::Path(provider): axum::extract::Path<String>,
+    Json(payload): Json<Value>,
+) -> Result<impl IntoResponse, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    let provider = match provider.as_str() {
+        "claude" | "claude-code" => "claude",
+        "antigravity" | "agy" => "antigravity",
+        _ => return Err(StatusCode::BAD_REQUEST),
+    };
+    let on = payload["enabled"]
+        .as_bool()
+        .ok_or(StatusCode::BAD_REQUEST)?;
+    crate::vendor_limits::set_enabled(provider, on)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if on {
+        crate::vendor_limits::set_refresh_enabled(true)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    }
+    Ok(Json(
+        json!({ "ok": true, "provider": provider, "enabled": on }),
+    ))
 }
 
 pub(super) async fn routing_policy_post_handler(
@@ -219,6 +273,15 @@ pub(super) async fn routing_policy_post_handler(
     let db = state.db.lock().await;
     db.save_routing_policy(policy)
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if let Some(order) = payload.fallback_order {
+        let order: Vec<String> = order
+            .into_iter()
+            .filter(|p| matches!(p.as_str(), "claude-code" | "codex" | "antigravity"))
+            .take(8)
+            .collect();
+        db.save_fallback_order(&order)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    }
 
     Ok(Json(json!({ "ok": true, "policy": policy.as_str() })))
 }

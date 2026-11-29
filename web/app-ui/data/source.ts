@@ -1,0 +1,164 @@
+// The one data interface every screen uses. Two implementations read it:
+// LocalSource (desktop daemon: Electron and the local browser console) and
+// AccountSource (cloud snapshot plus encrypted Remote: website and phone app).
+// Screens never call an API directly, so desktop, web and phone cannot drift apart.
+
+export type Agent = 'claude-code' | 'codex' | 'antigravity' | string;
+export type ChatState = 'running' | 'waiting' | 'idle';
+export type Trust = 'exact' | 'api' | 'estimated' | 'unknown';
+
+export interface Chat {
+  id: string;
+  title: string;
+  agent: Agent;
+  model?: string;
+  project: string;
+  state: ChatState;
+  lastAt: string;
+  subagents: Chat[];
+  costUsd?: number;
+  costBasis?: Trust;
+}
+
+export interface LimitWindow {
+  label: string;
+  leftPct: number | null;
+  resetsAt: string | null;
+  runsOutAt: string | null;
+  basis: Trust;
+  stale: boolean;
+}
+
+export interface ProviderLimits {
+  provider: Agent;
+  name: string;
+  plan: string | null;
+  headline: LimitWindow | null;
+  windows: LimitWindow[];
+  /** Plain reason when limits are not tracked, e.g. "Limits are off". */
+  note: string | null;
+}
+
+export interface Today {
+  tokens: number;
+  costUsd: number;
+  basis: Trust;
+}
+
+export interface Message {
+  id: string;
+  role: 'user' | 'assistant' | 'tool' | 'system';
+  text: string;
+  tool: string | null;
+  at: string;
+}
+
+export interface Approval {
+  id: string;
+  chatId: string;
+  summary: string;
+}
+
+export interface Model {
+  agent: Agent;
+  id: string;
+  name: string;
+}
+
+export interface Change {
+  file: string;
+  added: number;
+  removed: number;
+  /** Unified diff hunks for this file. */
+  patch: string;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  folder: string;
+  archived: boolean;
+}
+
+export type Range = 'today' | '7d' | '30d' | 'all';
+
+export interface Insights {
+  tokens: number;
+  costUsd: number;
+  basis: Trust;
+  cacheSavedUsd: number;
+  days: { date: string; tokens: number; level: number }[];
+  activeDays: number;
+  streak: number;
+  agents: { name: string; costUsd: number; basis: Trust; planUsd: number; multiplier: number | null }[];
+  projects: { name: string; chats: number; tokens: number; costUsd: number }[];
+}
+
+/** The desktop's settings API. Local on the desktop; relayed over encrypted Remote elsewhere. */
+export interface DesktopApi {
+  get<T>(path: string): Promise<T>;
+  post<T>(path: string, body?: unknown): Promise<T>;
+  del<T>(path: string, body?: unknown): Promise<T>;
+  /** Raw file download (for exports). */
+  file(path: string): Promise<Blob>;
+}
+
+/** How the account source reaches the desktop; absent for the local source. */
+export interface Connection {
+  readonly state: 'signed-out' | 'finding' | 'no-desktop' | 'approving' | 'connecting' | 'ready' | 'offline';
+  readonly desktopName: string;
+  onChange(fn: () => void): () => void;
+}
+
+/** A reply in the desktop command protocol. */
+export type Reply = Record<string, unknown> & { type: string };
+
+export interface Source {
+  /** "local" on the desktop, "account" on the website and phone. */
+  readonly kind: 'local' | 'account';
+  chats(): Promise<Chat[]>;
+  limits(): Promise<ProviderLimits[]>;
+  today(): Promise<Today>;
+  /** Display name for the greeting, or null when unknown. */
+  userName(): Promise<string | null>;
+  messages(chatId: string): Promise<Message[]>;
+  send(chatId: string, text: string): Promise<void>;
+  interrupt(chatId: string): Promise<void>;
+  /** Moves the conversation to another model, carrying it over. */
+  switchModel(chatId: string, agent: Agent, model: string): Promise<void>;
+  models(): Promise<Model[]>;
+  changes(chatId: string): Promise<Change[]>;
+  queue(chatId: string): Promise<{ id: string; text: string }[]>;
+  approvals(): Promise<Approval[]>;
+  decide(id: string, allow: boolean, always: boolean): Promise<void>;
+  /** Starts a new chat in a folder; returns its id. */
+  launch(agent: Agent, folder: string, model?: string): Promise<string>;
+  /** Asks the desktop for a folder; null when cancelled or not available here. */
+  chooseFolder(): Promise<string | null>;
+  /** Recent projects with their folders, most recent first. */
+  projects(): Promise<Project[]>;
+  /** Hides a project from lists; its usage still counts. */
+  archiveProject(id: string, archived: boolean): Promise<void>;
+  /** Deletes chats from Gnomcode. Usage records stay, so totals never change. */
+  deleteChat(id: string): Promise<void>;
+  /** Which agent to suggest if `current` runs out, from the user's fallback order (Rust). */
+  suggestion(current: Agent): Promise<Agent | null>;
+  insights(range: Range): Promise<Insights>;
+  /**
+   * One request in the desktop's command protocol (the same one encrypted Remote speaks),
+   * resolved by the reply of type `reply`. Files, artifacts, the agent terminal, attachments,
+   * schedules, setup, resume and worktree actions all go through here, so every platform
+   * gets the same features. Rejects with the desktop's message on an error reply.
+   */
+  command(request: Record<string, unknown>, reply: string, timeoutMs?: number): Promise<Reply>;
+  connection?: Connection;
+  /** Null when the desktop is not reachable from here. */
+  desktop: DesktopApi | null;
+}
+
+const NOT_A_PROJECT = /^(scratch-|agent-a[0-9a-f]{6,}|Temporary folders$|Codex chats$|unknown$)/i;
+
+/** Scratch, temp and per-agent folders are hidden from the project tree by default. */
+export function isHiddenProject(name: string): boolean {
+  return NOT_A_PROJECT.test(name);
+}

@@ -1,6 +1,6 @@
 import { ProviderLogo } from "./ProviderLogo";
 
-const nav = ["Home", "Chats", "Usage", "Settings"];
+const nav = ["New chat", "Insights", "Automations"];
 const chats = [
   { title: "Build the checkout flow", meta: "storefront · Codex", group: "running", active: true },
   { title: "Fix flaky checkout test", meta: "storefront · Claude Code", group: "needs_you" },
@@ -13,8 +13,8 @@ export default function HeroWorkflow() {
     <div className="sp-workflow-desktop sp-hero-console">
       <aside className="sp-hero-side" aria-hidden="true">
         <div className="sp-hero-brand"><i className="sp-brand-mark" /> gnomcode</div>
-        <ul className="sp-hero-nav">{nav.map(item => <li key={item} className={item === "Chats" ? "is-active" : undefined}>{item}</li>)}</ul>
-        <div className="sp-hero-search">Search sessions</div>
+        <ul className="sp-hero-nav">{nav.map(item => <li key={item} className={undefined}>{item}</li>)}</ul>
+        <div className="sp-hero-search">storefront</div>
         <ul className="sp-hero-chats">{chats.map(chat => <li key={chat.title} className={chat.active ? "is-active" : undefined}>
           <span className={`sp-session-dot sp-session-dot--${chat.group}`} />
           <span><strong>{chat.title}</strong><small>{chat.wsl && <b className="sp-badge sp-wsl-badge">WSL: {chat.wsl}</b>}{chat.meta}</small></span>

@@ -11,14 +11,27 @@ import androidx.core.view.WindowInsetsCompat;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
+    private static final int DEFAULT_BACKGROUND = 0xFF0D1015;
     private static final String AUTH_PAGE = "https://gnomcode.vercel.app/auth";
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(WidgetBridgePlugin.class);
         super.onCreate(savedInstanceState);
+        paintSystemBars(this, DEFAULT_BACKGROUND, true);
         keepClearOfSystemBars();
         handleAuthReturn(getIntent());
+    }
+
+    /** Bar areas show the window background; match it to the page and pick readable icons. */
+    static void paintSystemBars(android.app.Activity activity, int color, boolean dark) {
+        android.view.Window window = activity.getWindow();
+        window.getDecorView().setBackgroundColor(color);
+        window.setStatusBarColor(color);
+        window.setNavigationBarColor(color);
+        androidx.core.view.WindowInsetsControllerCompat bars = androidx.core.view.WindowCompat.getInsetsController(window, window.getDecorView());
+        bars.setAppearanceLightStatusBars(!dark);
+        bars.setAppearanceLightNavigationBars(!dark);
     }
 
     /** Android 15+ draws edge to edge; keep the page out from under the status and navigation bars. */

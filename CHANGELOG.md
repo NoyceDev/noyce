@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.3.0 - 2026-11-29
+
+- A rebuilt app, the same on the desktop, in the browser, on the website and on Android: New chat, your projects and chats in one sidebar, Insights and Automations, with Settings in one window.
+- Chats gain an Overview with the agent terminal, changes, files, artifacts, subagents, queued messages you can edit, and actions to resume, continue in Gnomcode or merge, open a PR for or discard a worktree.
+- The composer picks the agent, folder and where it runs (including WSL), sends later, attaches files, mentions files with @ and runs quick actions with /.
+- Phones get full-screen sheets for chats, Overview, changes and the terminal, with larger touch targets.
+- The website has a live demo of the real app, and the Android app can be downloaded from the downloads page, which picks it automatically on Android.
+- Newly launched chats appear right away, and the agent name updates as soon as you switch.
+- The old consoles and Remote companion are retired.
+
 ## 1.2.3 - 2026-11-28
 
 - Remote's relay moved off Cloudflare Workers to Fly.io after the account's Durable Objects free-tier duration limit started cutting off every browser connection (seen as an endless "Connecting / Reconnecting" loop in Workspace and the PWA).

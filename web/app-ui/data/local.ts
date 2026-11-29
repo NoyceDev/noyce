@@ -1,0 +1,306 @@
+// LocalSource: reads the desktop daemon's API on this computer (Electron and the local console).
+import { isHiddenProject, type Agent, type Approval, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust } from './source';
+
+function token(): string {
+  try {
+    return new URLSearchParams(window.location.search).get('token') || '';
+  } catch {
+    return '';
+  }
+}
+
+async function get<T>(path: string, timeoutMs = 15000): Promise<T> {
+  const response = await fetch(path, {
+    headers: token() ? { Authorization: `Bearer ${token()}` } : {},
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!response.ok) throw new Error(`Request failed (${response.status})`);
+  return (await response.json()) as T;
+}
+
+async function send<T>(path: string, method: string, body?: unknown): Promise<T> {
+  const headers: Record<string, string> = token() ? { Authorization: `Bearer ${token()}` } : {};
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const response = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(60000) });
+  const text = await response.text();
+  const data = text ? JSON.parse(text) : {};
+  if (!response.ok) throw new Error(typeof data?.message === 'string' ? data.message : `Request failed (${response.status})`);
+  return data as T;
+}
+
+const enc = encodeURIComponent;
+
+/** Counts added and removed lines per file in a unified diff. */
+export function diffStats(diff: string): Change[] {
+  const out: Change[] = [];
+  let current: Change | null = null;
+  for (const line of diff.split('\n')) {
+    const head = /^diff --git a\/(.+?) b\//.exec(line);
+    if (head) {
+      current = { file: head[1], added: 0, removed: 0, patch: '' };
+      out.push(current);
+      continue;
+    }
+    if (!current) continue;
+    if (line.startsWith('@@') || current.patch) current.patch += `${line}\n`;
+    if (line.startsWith('+') && !line.startsWith('+++')) current.added++;
+    else if (line.startsWith('-') && !line.startsWith('---')) current.removed++;
+  }
+  return out;
+}
+
+/** The Electron bridge, when running in the desktop app. */
+function bridge(): { chooseWorkspace?: () => Promise<string | null> } | undefined {
+  return (window as unknown as { gnomcodeDesktop?: { chooseWorkspace?: () => Promise<string | null> } }).gnomcodeDesktop;
+}
+
+export type RawSession = {
+  id: string;
+  agent?: string;
+  title?: string | null;
+  /** Rust-derived display name of a nested subagent. */
+  name?: string | null;
+  model?: string | null;
+  project_name?: string;
+  home_group?: string | null;
+  live?: { state?: string };
+  last_event_at?: string;
+  total_cost_usd?: number;
+  cost_basis?: string;
+  subagents?: RawSession[];
+  parent_session_id?: string | null;
+};
+
+export type RawWindow = {
+  label?: string;
+  window_label?: string;
+  remaining_pct?: number | null;
+  resets_at?: string | null;
+  basis?: string;
+  stale?: boolean;
+  reset_passed?: boolean;
+  pace?: { runs_out_at?: string | null; stale?: boolean } | null;
+};
+
+export type RawProvider = {
+  provider: string;
+  display_name: string;
+  plan: string | null;
+  windows: RawWindow[];
+  headline_window: number | null;
+  enable_hint: string | null;
+};
+
+function state(raw: RawSession): ChatState {
+  if (raw.live?.state === 'waiting_for_you' || raw.home_group === 'needs_you') return 'waiting';
+  if (raw.live?.state === 'working') return 'running';
+  return 'idle';
+}
+
+export function chatFromRow(raw: RawSession): Chat {
+  return {
+    id: raw.id,
+    title: raw.name?.trim() || raw.title?.trim() || 'Untitled chat',
+    agent: (raw.agent || 'unknown') as Agent,
+    model: raw.model || undefined,
+    project: raw.project_name || 'No project',
+    state: state(raw),
+    lastAt: raw.last_event_at || '',
+    subagents: (raw.subagents || []).map(chatFromRow),
+    costUsd: raw.total_cost_usd,
+    costBasis: (raw.cost_basis || 'unknown') as Trust,
+  };
+}
+
+function window_(raw: RawWindow): LimitWindow {
+  return {
+    label: raw.window_label || raw.label || 'Limit',
+    // An assumed reset is not a fresh reading: show it as unknown rather than 100%.
+    leftPct: raw.reset_passed ? null : raw.remaining_pct ?? null,
+    resetsAt: raw.resets_at ?? null,
+    runsOutAt: raw.pace && !raw.pace.stale ? raw.pace.runs_out_at ?? null : null,
+    basis: (raw.basis || 'unknown') as Trust,
+    stale: Boolean(raw.stale),
+  };
+}
+
+/** Provider overview rows (daemon or snapshot) to the app's limits. */
+export function limitsFromViews(rows: RawProvider[]): ProviderLimits[] {
+  return rows.map((p) => {
+    const windows = p.windows.map(window_);
+    return {
+      provider: p.provider,
+      name: p.display_name,
+      plan: p.plan,
+      windows,
+      headline: p.headline_window == null ? null : windows[p.headline_window] ?? null,
+      note: windows.length ? null : p.enable_hint ? 'Limits are off' : 'No reading yet',
+    };
+  });
+}
+
+export class LocalSource implements Source {
+  readonly kind = 'local' as const;
+
+  readonly desktop = {
+    get: <T,>(path: string) => get<T>(`/api/v1/${path}`),
+    post: <T,>(path: string, body?: unknown) => send<T>(`/api/v1/${path}`, 'POST', body ?? {}),
+    del: <T,>(path: string, body?: unknown) => send<T>(`/api/v1/${path}`, 'DELETE', body),
+    file: async (path: string) => {
+      const response = await fetch(`/api/v1/${path}`, { headers: token() ? { Authorization: `Bearer ${token()}` } : {} });
+      if (!response.ok) throw new Error(`Request failed (${response.status})`);
+      return response.blob();
+    },
+  };
+
+  async insights(range: Range): Promise<Insights> {
+    type Report = {
+      timeline?: { total_tokens?: number; total_cost_usd?: number; cost_basis?: string; total_cache_savings_usd?: number; providers?: { provider: string; total_cost_usd: number }[] };
+      roi_by_provider?: { provider: string; spend_usd: number; plan_usd: number; multiplier: number }[];
+    };
+    type Heat = { days: { date: string; total_tokens: number; level: number }[]; stats: { active_days: number; current_streak: number } };
+    const [report, heat, projects] = await Promise.all([
+      get<Report>(`/api/v1/report?range=${range}`, 60000),
+      get<Heat>('/api/v1/activity/heatmap').catch(() => null),
+      get<{ name: string; sessions: number; total_tokens?: number | null; cost_usd?: number | null }[]>(`/api/v1/projects?range=${range}`).catch(() => []),
+    ]);
+    const t = report.timeline || {};
+    const basis = (t.cost_basis || 'estimated') as Trust;
+    const roi = new Map((report.roi_by_provider || []).map((r) => [r.provider, r]));
+    return {
+      tokens: t.total_tokens ?? 0,
+      costUsd: t.total_cost_usd ?? 0,
+      basis,
+      cacheSavedUsd: t.total_cache_savings_usd ?? 0,
+      days: (heat?.days || []).slice(-53 * 7).map((d) => ({ date: d.date, tokens: d.total_tokens, level: d.level })),
+      activeDays: heat?.stats.active_days ?? 0,
+      streak: heat?.stats.current_streak ?? 0,
+      agents: (t.providers || []).map((p) => {
+        const r = roi.get(p.provider);
+        return { name: p.provider, costUsd: p.total_cost_usd, basis, planUsd: r?.plan_usd ?? 0, multiplier: r && r.plan_usd > 0 ? r.multiplier : null };
+      }),
+      projects: projects.filter((p) => !isHiddenProject(p.name)).slice(0, 12).map((p) => ({ name: p.name, chats: p.sessions, tokens: p.total_tokens ?? 0, costUsd: p.cost_usd ?? 0 })),
+    };
+  }
+
+  async suggestion(current: Agent): Promise<Agent | null> {
+    const data = await get<{ suggestion?: string | null }>(`/api/v1/routing/policy?current=${enc(current)}`);
+    return data.suggestion ?? null;
+  }
+
+  async chats(): Promise<Chat[]> {
+    const [data, hosted] = await Promise.all([
+      get<{ sessions?: RawSession[] }>('/api/v1/sessions?page=1&limit=200'),
+      get<{ sessions?: { session_id: string; agent: string; repo_path: string; started_at: string; title?: string }[] }>('/api/v1/sessions/hosted').catch(() => ({ sessions: [] })),
+    ]);
+    // Subagents are listed under their parent chat, never as chats of their own.
+    const chats = (data.sessions || []).filter((s) => !s.parent_session_id).map(chatFromRow);
+    // A chat Gnomcode just started has no history yet; list it so it opens right away
+    // (the same rule the Remote session list uses).
+    for (const h of hosted.sessions || []) {
+      if (chats.some((c) => c.id === h.session_id) || !['claude', 'claude-code', 'codex', 'antigravity', 'agy'].includes(h.agent)) continue;
+      const project = h.repo_path.split(/[\\/]/).filter(Boolean).pop() || 'No project';
+      chats.unshift({ id: h.session_id, title: h.title || project, agent: (h.agent === 'claude' ? 'claude-code' : h.agent === 'agy' ? 'antigravity' : h.agent) as Agent, project, state: 'running', lastAt: h.started_at, subagents: [] });
+    }
+    return chats;
+  }
+
+  async limits(): Promise<ProviderLimits[]> {
+    return limitsFromViews(await get<RawProvider[]>('/api/v1/providers/overview'));
+  }
+
+  async today(): Promise<Today> {
+    const data = await get<{ timeline?: { total_tokens?: number; total_cost_usd?: number; cost_basis?: string } }>('/api/v1/report?range=today');
+    return {
+      tokens: data.timeline?.total_tokens ?? 0,
+      costUsd: data.timeline?.total_cost_usd ?? 0,
+      basis: (data.timeline?.cost_basis || 'estimated') as Trust,
+    };
+  }
+
+  async userName(): Promise<string | null> {
+    const data = await get<{ display_name?: string }>('/api/v1/user').catch(() => null);
+    const name = data?.display_name?.trim();
+    // The daemon's placeholder is not a real name.
+    return name && name !== 'Local Developer' ? name.split(' ')[0] : null;
+  }
+
+  async messages(chatId: string): Promise<Message[]> {
+    const data = await get<{ event_id: string; role: string; content: string; tool_name: string | null; created_at: string }[]>(`/api/v1/sessions/${enc(chatId)}/chat`);
+    return data.map((e) => ({
+      id: e.event_id,
+      role: (['user', 'assistant', 'tool'].includes(e.role) ? e.role : 'system') as Message['role'],
+      text: e.content || '',
+      tool: e.tool_name,
+      at: e.created_at,
+    }));
+  }
+
+  async send(chatId: string, text: string): Promise<void> {
+    await send(`/api/v1/sessions/${enc(chatId)}/prompt`, 'POST', { text, queue_if_busy: true });
+  }
+
+  async interrupt(chatId: string): Promise<void> {
+    await send(`/api/v1/sessions/${enc(chatId)}/interrupt`, 'POST', { request_id: `ui-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}` });
+  }
+
+  async switchModel(chatId: string, agent: Agent, model: string): Promise<void> {
+    await send(`/api/v1/sessions/${enc(chatId)}/switch`, 'POST', { target_model: model, agent });
+  }
+
+  async models(): Promise<Model[]> {
+    const data = await get<{ providers?: { agent: string; models?: { model: string; display_name: string }[] }[] }>('/api/v1/model-catalog');
+    return (data.providers || []).flatMap((p) => (p.models || []).map((m) => ({ agent: p.agent, id: m.model, name: m.display_name })));
+  }
+
+  async changes(chatId: string): Promise<Change[]> {
+    const data = await get<{ diff?: string }>(`/api/v1/sessions/${enc(chatId)}/changes`).catch(() => ({ diff: '' }));
+    return diffStats(data.diff || '');
+  }
+
+  async queue(chatId: string): Promise<{ id: string; text: string }[]> {
+    const data = await get<{ items?: { id: string; text: string }[] }>(`/api/v1/sessions/${enc(chatId)}/queue`).catch(() => ({ items: [] }));
+    return data.items || [];
+  }
+
+  async approvals(): Promise<Approval[]> {
+    const data = await get<{ items?: { id: string; session_id: string; summary?: string; tool?: string }[] }>('/api/v1/approvals');
+    return (data.items || []).map((i) => ({ id: i.id, chatId: i.session_id, summary: i.summary || i.tool || 'The agent wants to continue' }));
+  }
+
+  async decide(id: string, allow: boolean, always: boolean): Promise<void> {
+    await send(`/api/v1/approvals/${enc(id)}/decision`, 'POST', { decision: allow ? 'allow' : 'deny', scope: allow && always ? 'session' : 'once' });
+  }
+
+  async launch(agent: Agent, folder: string, model?: string): Promise<string> {
+    const data = await send<{ session_id?: string; id?: string }>('/api/v1/sessions/launch', 'POST', { agent, repo_path: folder, model, worktree: false });
+    return data.session_id || data.id || '';
+  }
+
+  async projects(): Promise<Project[]> {
+    const data = await get<{ id: string; name: string; repo_root?: string; last_active?: string | null; archived?: boolean }[]>('/api/v1/projects?range=all');
+    return data
+      .filter((p) => p.repo_root && !isHiddenProject(p.name))
+      .sort((a, b) => (Date.parse(b.last_active || '') || 0) - (Date.parse(a.last_active || '') || 0))
+      .map((p) => ({ id: p.id, name: p.name, folder: p.repo_root as string, archived: Boolean(p.archived) }));
+  }
+
+  async archiveProject(id: string, archived: boolean): Promise<void> {
+    await send(`/api/v1/projects/${enc(id)}/archive`, 'POST', { archived });
+  }
+
+  async deleteChat(id: string): Promise<void> {
+    await send(`/api/v1/sessions/${enc(id)}`, 'DELETE');
+  }
+
+  async command(request: Record<string, unknown>, reply: string): Promise<Reply> {
+    const answer = await send<Reply>('/api/v1/command', 'POST', request);
+    if (answer.type === 'error') throw new Error(typeof answer.message === 'string' ? answer.message : 'Your desktop refused that.');
+    if (answer.type !== reply) throw new Error('Your desktop answered unexpectedly. Update Gnomcode.');
+    return answer;
+  }
+
+  async chooseFolder(): Promise<string | null> {
+    return (await bridge()?.chooseWorkspace?.()) ?? null;
+  }
+}

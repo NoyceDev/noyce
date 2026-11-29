@@ -14,5 +14,14 @@
   "android": {
     "backgroundColor": "#0f1117",
     "adjustMarginsForEdgeToEdge": "disable"
+  },
+  "plugins": {
+    "PushNotifications": {
+      "presentationOptions": [
+        "badge",
+        "sound",
+        "alert"
+      ]
+    }
   }
 }

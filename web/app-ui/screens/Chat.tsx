@@ -1,0 +1,279 @@
+// A conversation: readable centred column, quiet tool activity, approvals and the
+// run-out switch inline, and the overview panel on the right.
+import MarkdownIt from 'markdown-it';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { Approval, Change, Chat as ChatT, Message, Model, ProviderLimits, Source } from '../data/source';
+import { ago, when } from '../ui/format';
+import { Icon } from '../ui/Icon';
+import { Resizer, useStoredWidth } from '../ui/Resizer';
+import { Composer } from '../shell/Composer';
+import { diffStats } from '../data/local';
+import { ActionsSection, ArtifactsSection, FilesSection, FileView, mentionFiles, QueueSection, SetupNotice, TerminalPane, useSetup, withAttachments, type Preview } from './ChatTools';
+
+// html: false escapes any HTML in agent output, so rendering it is safe.
+const md = new MarkdownIt({ html: false, linkify: true, breaks: false });
+
+type Block = { kind: 'message'; m: Message } | { kind: 'tools'; count: number; names: string[] };
+
+/** Tool calls between two messages collapse into one quiet line. */
+function blocks(messages: Message[]): Block[] {
+  const out: Block[] = [];
+  for (const m of messages) {
+    if (m.role === 'system' || (!m.text.trim() && m.role !== 'tool')) continue;
+    if (m.role === 'tool') {
+      const last = out[out.length - 1];
+      if (last?.kind === 'tools') {
+        last.count++;
+        if (m.tool && !last.names.includes(m.tool)) last.names.push(m.tool);
+      } else out.push({ kind: 'tools', count: 1, names: m.tool ? [m.tool] : [] });
+    } else out.push({ kind: 'message', m });
+  }
+  return out;
+}
+
+function toolLine(b: { count: number; names: string[] }): string {
+  const names = b.names.slice(0, 3).join(', ');
+  return `${b.count} ${b.count === 1 ? 'step' : 'steps'}${names ? ` · ${names}` : ''}${b.names.length > 3 ? ' and more' : ''}`;
+}
+
+export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }: {
+  source: Source;
+  chat: ChatT;
+  limits: ProviderLimits[] | null;
+  onOpenChat: (id: string) => void;
+  panelOpen: boolean;
+  /** Tells the shell to reload the chat list after an action (e.g. a switch changes the agent). */
+  onChanged?: () => void;
+}) {
+  const [messages, setMessages] = useState<Message[] | null>(null);
+  const [approvals, setApprovals] = useState<Approval[]>([]);
+  const [error, setError] = useState('');
+  const [panelWidth, setPanelWidth] = useStoredWidth('gnomcode-app-panel-width', 340, 260, 560);
+  const scroller = useRef<HTMLDivElement>(null);
+  const [openDiff, setOpenDiffState] = useState<Change | null>(null);
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const [terminal, setTerminal] = useState(false);
+  // One side pane at a time: a diff, a file, or the terminal.
+  const setOpenDiff = (c: Change | null) => { setOpenDiffState(c); if (c) { setPreview(null); setTerminal(false); } };
+  const openPreview = (p: Preview) => { setPreview(p); setOpenDiffState(null); setTerminal(false); };
+  const openTerminal = () => { setTerminal(true); setOpenDiffState(null); setPreview(null); };
+  const [setup, reloadSetup] = useSetup(source, chat);
+  const [toast, setToast] = useState('');
+  const mention = useMemo(() => mentionFiles(source, chat.id), [source, chat.id]);
+  const [diffWidth, setDiffWidth] = useStoredWidth('gnomcode-app-diff-width', 560, 320, 1100);
+  const atBottom = useRef(true);
+
+  const load = useCallback(() => {
+    source.messages(chat.id).then(setMessages).catch(() => setMessages((m) => m ?? []));
+    source.approvals().then((all) => setApprovals(all.filter((a) => a.chatId === chat.id))).catch(() => undefined);
+  }, [source, chat.id]);
+
+  useEffect(() => {
+    setMessages(null);
+    load();
+    const timer = window.setInterval(load, chat.state === 'idle' ? 10000 : 2500);
+    return () => window.clearInterval(timer);
+  }, [load, chat.state, chat.id]);
+
+  // Follow new output only when the reader is already at the bottom.
+  useEffect(() => {
+    const el = scroller.current;
+    if (el && atBottom.current) el.scrollTop = el.scrollHeight;
+  }, [messages]);
+
+  const view = useMemo(() => blocks(messages || []), [messages]);
+  const agentLimits = limits?.find((p) => p.provider === chat.agent) || null;
+  const runsOut = agentLimits?.headline?.runsOutAt ? Date.parse(agentLimits.headline.runsOutAt) : NaN;
+  const soon = Number.isFinite(runsOut) && runsOut - Date.now() < 30 * 60000 && runsOut > Date.now();
+  // Rust picks the suggestion from the user's fallback order.
+  const [suggested, setSuggested] = useState<string | null>(null);
+  useEffect(() => {
+    if (!soon) return;
+    source.suggestion(chat.agent).then(setSuggested).catch(() => setSuggested(null));
+  }, [soon, source, chat.agent]);
+  const next = soon && suggested ? (limits || []).find((p) => p.provider === suggested) : undefined;
+
+  const act = (fn: () => Promise<void>) => {
+    setError('');
+    fn().then(() => { load(); onChanged?.(); }).catch((e: Error) => setError(e.message || 'That did not work. Try again.'));
+  };
+
+  return (
+    <div style={{ flex: 1, minWidth: 0, display: 'flex', gap: 0 }}>
+      <section className="panel chat" aria-label="Conversation">
+        <div className="chat-scroll" ref={scroller} onScroll={(e) => {
+          const el = e.currentTarget;
+          atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+        }}>
+          <div className="chat-column">
+            {messages === null && Array.from({ length: 4 }, (_, i) => <div key={i} className="skeleton" style={{ height: 56 }} />)}
+            {messages !== null && view.length === 0 && <p className="empty">No messages yet. Say what you want to build.</p>}
+            {view.map((b, i) => b.kind === 'tools' ? (
+              <div key={`t${i}`} className="tool-line"><Icon name="chevronRight" size={14} />{toolLine(b)}</div>
+            ) : b.m.role === 'user' ? (
+              <div key={b.m.id} className="bubble">{b.m.text}</div>
+            ) : (
+              <div key={b.m.id} className="reply">
+                <div className="md" dangerouslySetInnerHTML={{ __html: md.render(b.m.text) }} />
+                <div className="reply-meta">
+                  <button type="button" className="icon-btn" aria-label="Copy reply" onClick={() => navigator.clipboard?.writeText(b.m.text)}><Icon name="copy" size={15} /></button>
+                  <span>{ago(b.m.at)}</span>
+                </div>
+              </div>
+            ))}
+
+            {approvals.map((a) => (
+              <div key={a.id} className="inline-ask" role="group" aria-label="The agent is asking">
+                <span className="grow">{a.summary}</span>
+                <button type="button" className="btn primary" onClick={() => act(() => source.decide(a.id, true, false))}>Allow</button>
+                <button type="button" className="btn" onClick={() => act(() => source.decide(a.id, false, false))}>Deny</button>
+                <button type="button" className="btn" onClick={() => act(() => source.decide(a.id, true, true))}>Always in this chat</button>
+              </div>
+            ))}
+
+            {next && (
+              <div className="notice" role="status">
+                <span className="grow">{agentLimits?.name} runs out around {when(agentLimits?.headline?.runsOutAt ?? null)} (est.). {next.name} has {Math.round(next.headline?.leftPct ?? 0)}% left.</span>
+                <SwitchButton source={source} chat={chat} target={next.provider} name={next.name} onDone={() => { load(); onChanged?.(); }} onError={setError} />
+              </div>
+            )}
+            {setup && <SetupNotice source={source} chat={chat} setup={setup} onDone={() => { reloadSetup(); load(); }} onTerminal={openTerminal} />}
+            {toast && <p className="notice" role="status"><span className="grow">{toast}</span></p>}
+            {error && <p className="error" role="alert">{error}</p>}
+          </div>
+        </div>
+
+        <div className="chat-composer">
+          <Composer
+            source={source}
+            mention={mention}
+            canSchedule
+            limits={limits}
+            agent={chat.agent}
+            onAgent={(provider) => provider !== chat.agent && act(() => firstModel(source, provider).then((m) => m ? source.switchModel(chat.id, provider, m.id) : Promise.reject(new Error('No model is available for that agent.'))))}
+            project={chat.project}
+            chips={false}
+            placeholder="Reply, @ to mention files, / for quick actions"
+            running={chat.state === 'running'}
+            onStop={() => act(() => source.interrupt(chat.id))}
+            onSend={(text, { files, dueAt }) => act(async () => {
+              const message = await withAttachments(source, chat.id, text, files);
+              if (dueAt) {
+                await source.command({ type: 'schedule', session_id: chat.id, id: `s-${Date.now().toString(36)}`, text: message, due_at: dueAt }, 'schedule_ack');
+                setToast(`Scheduled for ${new Date(dueAt * 1000).toLocaleString()}.`);
+              } else await source.send(chat.id, message);
+            })}
+          />
+        </div>
+      </section>
+
+      {terminal && <TerminalPane source={source} chat={chat} onClose={() => setTerminal(false)} />}
+      {preview && (
+        <>
+          <Resizer width={diffWidth} onChange={setDiffWidth} side="right" label="Resize file view" />
+          <FileView preview={preview} width={diffWidth} onClose={() => setPreview(null)} />
+        </>
+      )}
+      {openDiff && (
+        <>
+          <Resizer width={diffWidth} onChange={setDiffWidth} side="right" label="Resize diff view" />
+          <DiffView change={openDiff} width={diffWidth} onClose={() => setOpenDiff(null)} />
+        </>
+      )}
+      {panelOpen && (
+        <>
+          <Resizer width={panelWidth} onChange={setPanelWidth} side="right" label="Resize overview panel" />
+          <Overview source={source} chat={chat} width={panelWidth} onOpenChat={onOpenChat} openFile={openDiff?.file ?? null} onOpenFile={setOpenDiff} onPreview={openPreview} onTerminal={openTerminal} terminalOpen={terminal} onToast={setToast} />
+        </>
+      )}
+    </div>
+  );
+}
+
+/** One file's changes, with added and removed lines tinted. */
+function DiffView({ change, width, onClose }: { change: Change; width: number; onClose: () => void }) {
+  const lines = change.patch.replace(/\n$/, '').split('\n');
+  return (
+    <section className="panel diff-pane" style={{ width }} aria-label={`Changes in ${change.file}`}>
+      <header className="diff-head">
+        <span className="grow ellipsis" title={change.file}><b>{change.file.split('/').pop()}</b> <span className="faint">{change.file}</span></span>
+        <span className="add">+{change.added}</span><span className="del">-{change.removed}</span>
+        <button type="button" className="icon-btn" aria-label="Close diff" onClick={onClose}><Icon name="close" size={16} /></button>
+      </header>
+      <pre className="diff-body">
+        {lines.map((l, i) => (
+          <span key={i} className={l.startsWith('@@') ? 'hunk' : l.startsWith('+') ? 'ins' : l.startsWith('-') ? 'rem' : ''}>{l || ' '}{'\n'}</span>
+        ))}
+      </pre>
+    </section>
+  );
+}
+
+async function firstModel(source: Source, agent: string): Promise<Model | undefined> {
+  const models = await source.models();
+  return models.find((m) => m.agent === agent && m.id !== '@default') || models.find((m) => m.agent === agent);
+}
+
+function SwitchButton({ source, chat, target, name, onDone, onError }: { source: Source; chat: ChatT; target: string; name: string; onDone: () => void; onError: (e: string) => void }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <button type="button" className="btn primary" disabled={busy} onClick={() => {
+      setBusy(true);
+      firstModel(source, target)
+        .then((m) => m ? source.switchModel(chat.id, target, m.id) : Promise.reject(new Error(`${name} has no model available.`)))
+        .then(onDone)
+        .catch((e: Error) => onError(e.message))
+        .finally(() => setBusy(false));
+    }}>{busy ? 'Switching...' : `Switch to ${name}`}</button>
+  );
+}
+
+function Overview({ source, chat, width, onOpenChat, openFile, onOpenFile, onPreview, onTerminal, terminalOpen, onToast }: { source: Source; chat: ChatT; width: number; onOpenChat: (id: string) => void; openFile: string | null; onOpenFile: (c: Change) => void; onPreview: (p: Preview) => void; onTerminal: () => void; terminalOpen: boolean; onToast: (m: string) => void }) {
+  const [changes, setChanges] = useState<Change[] | null>(null);
+  const [branch, setBranch] = useState<string | null>(null);
+  const [showFiles, setShowFiles] = useState(false);
+
+  useEffect(() => {
+    setChanges(null);
+    source.command({ type: 'session_changes', session_id: chat.id }, 'session_changes', 30000)
+      .then((r) => { setChanges(diffStats(typeof r.diff === 'string' ? r.diff : '')); setBranch(typeof r.branch === 'string' ? r.branch : null); })
+      .catch(() => source.changes(chat.id).then(setChanges).catch(() => setChanges([])));
+  }, [source, chat.id, chat.lastAt]);
+
+  const added = (changes || []).reduce((n, c) => n + c.added, 0);
+  const removed = (changes || []).reduce((n, c) => n + c.removed, 0);
+
+  return (
+    <aside className="panel overview" style={{ width }} aria-label="Overview">
+      <div className="ov-label">Overview</div>
+      <button type="button" className="ov-row" aria-pressed={terminalOpen} onClick={onTerminal}><Icon name="terminal" /><span className="grow">Agent terminal</span></button>
+      <button type="button" className="ov-row" aria-expanded={showFiles} onClick={() => setShowFiles((v) => !v)}>
+        <Icon name="diff" /><span className="grow">Changes</span>
+        {changes === null ? <span className="meta">...</span> : changes.length === 0 ? <span className="meta">None</span> : <><span className="add">+{added}</span><span className="del">-{removed}</span></>}
+      </button>
+      {showFiles && (changes || []).map((c) => (
+        <button key={c.file} type="button" className="ov-file" title={c.file} aria-current={openFile === c.file ? 'true' : undefined} onClick={() => onOpenFile(c)}>
+          <span className="grow ellipsis">{c.file.split('/').pop()}</span><span className="add">+{c.added}</span><span className="del">-{c.removed}</span>
+        </button>
+      ))}
+      <FilesSection source={source} chat={chat} onOpen={onPreview} />
+      <ArtifactsSection source={source} chat={chat} onOpen={onPreview} />
+
+      <div className="ov-sep" />
+      <div className="ov-label">Subagents{chat.subagents.length ? ` · ${chat.subagents.length}` : ''}</div>
+      {chat.subagents.length === 0 && <p className="ov-empty">None in this chat.</p>}
+      {chat.subagents.map((s) => (
+        <button key={s.id} type="button" className="ov-row" onClick={() => onOpenChat(s.id)}>
+          <span className={`dot ${s.state === 'idle' ? 'none' : s.state}`} aria-hidden="true" />
+          <span className="grow ellipsis">{s.title}</span><span className="meta">{s.state === 'running' ? 'running' : ago(s.lastAt)}</span>
+        </button>
+      ))}
+
+      <div className="ov-sep" />
+      <QueueSection source={source} chat={chat} />
+
+      <div className="ov-sep" />
+      <ActionsSection source={source} chat={chat} branch={branch} onDone={onToast} />
+    </aside>
+  );
+}

@@ -1,5 +1,6 @@
 package dev.gnomcode.app;
 
+import android.graphics.Color;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
@@ -18,5 +19,20 @@ public class WidgetBridgePlugin extends Plugin {
         WidgetData.save(getContext(), json);
         WidgetData.refreshAll(getContext());
         call.resolve();
+    }
+
+    /** Paints the area behind the status and navigation bars with the page background. */
+    @PluginMethod
+    public void setSystemBars(PluginCall call) {
+        String color = call.getString("color", "");
+        boolean dark = Boolean.TRUE.equals(call.getBoolean("dark", true));
+        if (!color.matches("#[0-9a-fA-F]{6}")) {
+            call.reject("invalid color");
+            return;
+        }
+        getActivity().runOnUiThread(() -> {
+            MainActivity.paintSystemBars(getActivity(), Color.parseColor(color), dark);
+            call.resolve();
+        });
     }
 }

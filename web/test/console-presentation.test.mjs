@@ -51,7 +51,7 @@ test("partial pricing, independent provider coverage, local hourly labels and on
   updateSummary(element,{activeCount:1});assert.equal(writes,1,'unchanged polling must not rewrite markup');
   updateSummary(element,{activeCount:2});assert.equal(writes,2);assert.equal(values.filter(value=>value.changed).length,1,'only changed values animate');
 
-  const webConsole = await readFile(new URL('../app/console/Client.tsx', import.meta.url), 'utf8');
+  const webConsole = await readFile(new URL('../app-ui/data/account.ts', import.meta.url), 'utf8');
   assert.doesNotMatch(webConsole, /gnomcode_cloud_sessions_live/, 'retired hosted sessions must not be queried');
   assert.match(webConsole, /spawnt_desktops/, 'desktop summaries use per-desktop storage');
 

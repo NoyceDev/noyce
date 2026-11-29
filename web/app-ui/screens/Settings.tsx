@@ -1,0 +1,498 @@
+// Settings: a modal over the app on desktop and web, a pushed screen on phone. Each row is a
+// title, one line of description and one control. Risky actions sit at the end, never first.
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import type { DesktopApi, Source } from '../data/source';
+import { Icon } from '../ui/Icon';
+import { applyThemeMode, readThemeMode, type ThemeMode } from '../../lib/theme';
+import { AppLockSettings } from '../../components/AppLockGate';
+import { disableDeviceNotifications, getNotificationPermission, requestNotificationPermission, triggerServerPushTest } from '../../lib/notifications';
+
+const SECTIONS = ['General', 'Agents', 'Quick actions', 'Notifications', 'Devices and phone', 'Account', 'Appearance', 'Security', 'Advanced', 'Diagnostics', 'About'] as const;
+type Section = (typeof SECTIONS)[number];
+
+export function Row({ title, desc, children }: { title: string; desc?: ReactNode; children?: ReactNode }) {
+  return (
+    <div className="set-row">
+      <div className="grow"><div>{title}</div>{desc && <div className="set-desc">{desc}</div>}</div>
+      {children}
+    </div>
+  );
+}
+
+export function Switch({ on, label, onChange, disabled }: { on: boolean; label: string; onChange: (on: boolean) => void; disabled?: boolean }) {
+  return <button type="button" role="switch" aria-checked={on} aria-label={label} className="switch" disabled={disabled} onClick={() => onChange(!on)}><span /></button>;
+}
+
+export function Segmented<T extends string>({ value, options, label, onChange }: { value: T; options: [T, string][]; label: string; onChange: (v: T) => void }) {
+  return (
+    <div role="radiogroup" aria-label={label} className="segmented">
+      {options.map(([v, text]) => <button key={v} type="button" role="radio" aria-checked={value === v} onClick={() => onChange(v)}>{text}</button>)}
+    </div>
+  );
+}
+
+function Group({ title, children }: { title?: string; children: ReactNode }) {
+  return (
+    <section className="set-group">
+      {title && <h2>{title}</h2>}
+      <div className="set-card">{children}</div>
+    </section>
+  );
+}
+
+/** Loads a desktop setting and offers a save that reloads it; errors show inline. */
+function useSetting<T>(api: DesktopApi | null, path: string) {
+  const [value, setValue] = useState<T | null>(null);
+  const [error, setError] = useState('');
+  const load = useCallback(() => {
+    if (!api) return;
+    api.get<T>(path).then(setValue).catch(() => setError('Could not load this setting.'));
+  }, [api, path]);
+  useEffect(load, [load]);
+  const save = async (fn: () => Promise<unknown>) => {
+    setError('');
+    try {
+      await fn();
+      load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not save.');
+    }
+  };
+  return { value, setValue, error, save, reload: load };
+}
+
+export function Settings({ source, onClose, initial = 'General' }: { source: Source; onClose: () => void; initial?: Section }) {
+  const [section, setSection] = useState<Section>(initial);
+  const dialog = useRef<HTMLDivElement>(null);
+  const api = source.desktop;
+
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null;
+    dialog.current?.focus();
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      before?.focus();
+    };
+  }, [onClose]);
+
+  return (
+    <div className="modal-backdrop" onPointerDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="modal settings" role="dialog" aria-modal="true" aria-labelledby="settings-title" ref={dialog} tabIndex={-1}>
+        <nav className="set-nav" aria-label="Settings sections">
+          <div className="set-nav-label">Settings</div>
+          {SECTIONS.map((s) => (
+            <button key={s} type="button" className="nav-row" aria-current={s === section ? 'page' : undefined} onClick={() => setSection(s)}>{s}</button>
+          ))}
+        </nav>
+        <div className="set-body">
+          <div className="set-head">
+            <h1 id="settings-title">{section}</h1>
+            <button type="button" className="icon-btn" aria-label="Close settings" onClick={onClose}><Icon name="close" size={18} /></button>
+          </div>
+          {section === 'Notifications' && source.kind === 'account' && <DevicePush />}
+          {section === 'Security' && (source.kind === 'account' ? <Group title="Lock this device"><div className="set-row"><AppLockSettings /></div></Group> : <p className="set-desc">Your desktop is protected by your computer's sign-in. App lock is available in the phone app and website.</p>)}
+          {section === 'Quick actions' && <QuickActions source={source} />}
+          {section === 'Notifications' && <Notifications source={source} />}
+          {['Security', 'Quick actions', 'Notifications'].includes(section) ? null : !api && section !== 'Appearance' ? (
+            <p className="set-desc">Open Gnomcode on your desktop, or connect to it, to change this.</p>
+          ) : (
+            <>
+              {section === 'General' && api && <General api={api} />}
+              {section === 'Agents' && api && <Agents api={api} />}
+              {section === 'Devices and phone' && api && <Devices api={api} />}
+              {section === 'Account' && api && <Account api={api} />}
+              {section === 'Appearance' && <Appearance />}
+              {section === 'Advanced' && api && <Advanced api={api} />}
+              {section === 'Diagnostics' && api && <Diagnostics api={api} />}
+              {section === 'About' && api && <About api={api} />}
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const AGENT_NAMES: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' };
+
+function General({ api }: { api: DesktopApi }) {
+  const routing = useSetting<{ policy: string; fallback_order: string[] }>(api, 'routing/policy');
+  const notify = useSetting<Record<string, boolean | number>>(api, 'settings/notifications');
+  const [login, setLogin] = useState<boolean | null>(null);
+  const bridge = (window as { gnomcodeDesktop?: { getLoginItem?: () => Promise<boolean>; setLoginItem?: (on: boolean) => Promise<boolean> } }).gnomcodeDesktop;
+  useEffect(() => { bridge?.getLoginItem?.().then(setLogin).catch(() => undefined); }, [bridge]);
+
+  const order = routing.value?.fallback_order?.length ? routing.value.fallback_order : ['claude-code', 'codex', 'antigravity'];
+  const saveRouting = (policy: string, next: string[]) => routing.save(() => api.post('routing/policy', { policy, fallback_order: next }));
+  const move = (i: number, by: number) => {
+    const next = [...order];
+    const [item] = next.splice(i, 1);
+    next.splice(i + by, 0, item);
+    saveRouting(routing.value?.policy || 'ask_first', next);
+  };
+
+  return (
+    <>
+      <Group title="When a limit runs out">
+        <Row title="Switch to the next agent" desc="One press in the chat, or on its own. The conversation carries over.">
+          <Segmented label="Switch to the next agent" value={routing.value?.policy || 'ask_first'} options={[['ask_first', 'Ask me'], ['automatic', 'Automatically'], ['deny_cross_provider', 'Never']]} onChange={(p) => saveRouting(p, order)} />
+        </Row>
+        <Row title="Fallback order" desc="The first one with enough left is suggested.">
+          <ol className="order">
+            {order.map((p, i) => (
+              <li key={p}>
+                <span className="faint">{i + 1}</span><span className="grow">{AGENT_NAMES[p] || p}</span>
+                <button type="button" className="icon-btn" aria-label={`Move ${AGENT_NAMES[p] || p} up`} disabled={i === 0} onClick={() => move(i, -1)}><Icon name="chevronUp" size={14} /></button>
+                <button type="button" className="icon-btn" aria-label={`Move ${AGENT_NAMES[p] || p} down`} disabled={i === order.length - 1} onClick={() => move(i, 1)}><Icon name="chevronDown" size={14} /></button>
+              </li>
+            ))}
+          </ol>
+        </Row>
+        <Row title="Warn 30 minutes before" desc="Once per limit window, on desktop and phone.">
+          <Switch label="Warn 30 minutes before a limit runs out" on={Boolean(notify.value?.limit_low)} onChange={(on) => notify.save(() => api.post('settings/notifications', { ...notify.value, limit_low: on }))} />
+        </Row>
+      </Group>
+      {login !== null && (
+        <Group title="Desktop">
+          <Row title="Open at login" desc="Start Gnomcode when you sign in to this computer.">
+            <Switch label="Open at login" on={login} onChange={(on) => bridge?.setLoginItem?.(on).then(setLogin).catch(() => undefined)} />
+          </Row>
+        </Group>
+      )}
+      {(routing.error || notify.error) && <p className="error">{routing.error || notify.error}</p>}
+    </>
+  );
+}
+
+type Step = { id: string; label: string; note?: string; state: string; optional: boolean };
+type ProviderStatus = { name: string; provider: string; ready: boolean; account?: string | null; steps: Step[] };
+
+function Agents({ api }: { api: DesktopApi }) {
+  const status = useSetting<{ providers: ProviderStatus[] }>(api, 'onboarding/status');
+  const approvals = useSetting<{ projects: string[] }>(api, 'approvals');
+  return (
+    <>
+      {(status.value?.providers || []).map((p) => (
+        <Group key={p.provider} title={p.name}>
+          {p.steps.map((s) => (
+            <Row key={s.id} title={s.label} desc={s.note}>
+              {s.id === 'limits' && s.state !== 'done' ? (
+                <button type="button" className="btn outline" onClick={() => status.save(() => api.post(`limits/${p.provider}`, { enabled: true }))}>Turn on</button>
+              ) : (
+                <span className={`status ${s.state === 'done' ? 'ok' : s.optional ? '' : 'warn'}`}>{s.state === 'done' ? 'Done' : s.optional ? 'Optional' : 'Needed'}</span>
+              )}
+            </Row>
+          ))}
+        </Group>
+      ))}
+      <Group title="Trusted projects">
+        {(approvals.value?.projects || []).length === 0 && <Row title="No trusted projects" desc="Agents ask once the first time they work in a folder." />}
+        {(approvals.value?.projects || []).map((path) => (
+          <Row key={path} title={path.split(/[\\/]/).filter(Boolean).pop() || path} desc={path}>
+            <button type="button" className="btn outline" onClick={() => approvals.save(() => api.del('approvals/projects', { path }))}>Remove</button>
+          </Row>
+        ))}
+      </Group>
+      {status.error && <p className="error">{status.error}</p>}
+    </>
+  );
+}
+
+const NOTIFY: [string, string, string][] = [
+  ['approval_waiting', 'An agent needs your approval', 'Commands and edits the agent asks about.'],
+  ['needs_attention', 'An agent hit an error', 'When it stops and needs you.'],
+  ['turn_finished', 'Long work finished', 'When a turn that took a while is done.'],
+  ['session_stopped', 'An agent stopped', 'When a running chat ends.'],
+  ['limit_low', 'A limit is low or running out', 'Once per limit window.'],
+  ['limit_reset', 'A limit reset', 'When you can use that agent again.'],
+];
+
+/** Background notifications for this browser or phone (web push or the Android app). */
+function DevicePush() {
+  const [on, setOn] = useState(() => getNotificationPermission() === 'granted');
+  const [note, setNote] = useState('');
+  const unsupported = getNotificationPermission() === 'unsupported';
+  return (
+    <Group title="This device">
+      <Row title="Notifications on this device" desc={unsupported ? 'This browser cannot show notifications. Install the app or use another browser.' : 'Get alerts here when an agent needs you or a limit runs out.'}>
+        <Switch label="Notifications on this device" disabled={unsupported} on={on} onChange={async (next) => {
+          setNote('');
+          if (next) {
+            const granted = await requestNotificationPermission();
+            if (!granted) { setNote('Notifications were not allowed. Allow them in your browser or phone settings.'); return; }
+            const result = await triggerServerPushTest();
+            setOn(result.ok);
+            setNote(result.message);
+          } else {
+            setOn(!(await disableDeviceNotifications()));
+          }
+        }} />
+      </Row>
+      {on && (
+        <Row title="Send a test" desc="Checks that alerts reach this device.">
+          <button type="button" className="btn outline" onClick={() => triggerServerPushTest().then((r) => setNote(r.message))}>Send test</button>
+        </Row>
+      )}
+      {note && <Row title={note} />}
+    </Group>
+  );
+}
+
+/** What the desktop notifies about. Same command on every platform, so the phone can change it. */
+function Notifications({ source }: { source: Source }) {
+  const [value, setValue] = useState<Record<string, boolean | number> | null>(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    source.command({ type: 'notification_settings' }, 'notification_settings').then((r) => setValue((r.settings as Record<string, boolean | number>) || {})).catch((e: Error) => setError(e.message));
+  }, [source]);
+  const set = (patch: Record<string, boolean | number>) => {
+    const next = { ...value, ...patch };
+    setValue(next); setError('');
+    source.command({ type: 'notification_settings', settings: next }, 'notification_settings').then((r) => setValue((r.settings as Record<string, boolean | number>) || next)).catch((e: Error) => setError(e.message));
+  };
+  const n = { value, error };
+  if (!value && !error) return <p className="set-desc">Loading...</p>;
+  return (
+    <>
+      <Group>
+        {NOTIFY.map(([key, title, desc]) => (
+          <Row key={key} title={title} desc={desc}><Switch label={title} on={Boolean(n.value?.[key])} onChange={(on) => set({ [key]: on })} /></Row>
+        ))}
+        <Row title="Only chats started in Gnomcode" desc="Ignore chats you run directly in the agents' own apps.">
+          <Switch label="Only chats started in Gnomcode" on={Boolean(n.value?.managed_only)} onChange={(on) => set({ managed_only: on })} />
+        </Row>
+      </Group>
+      {n.error && <p className="error">{n.error}</p>}
+    </>
+  );
+}
+
+type QuickAction = { id: string; label: string; prompt: string };
+
+/** Saved prompts you insert by typing "/" in the message box. */
+function QuickActions({ source }: { source: Source }) {
+  const [list, setList] = useState<QuickAction[] | null>(null);
+  const [label, setLabel] = useState('');
+  const [prompt, setPrompt] = useState('');
+  const [error, setError] = useState('');
+  useEffect(() => {
+    source.command({ type: 'quick_actions', action: 'get' }, 'quick_actions').then((r) => setList((r.actions as QuickAction[]) || [])).catch((e: Error) => { setList([]); setError(e.message); });
+  }, [source]);
+  const save = (next: QuickAction[]) => {
+    setError('');
+    source.command({ type: 'quick_actions', action: 'set', actions: next }, 'quick_actions').then((r) => setList((r.actions as QuickAction[]) || next)).catch((e: Error) => setError(e.message));
+  };
+  return (
+    <>
+      <p className="set-desc">Type / in the message box to insert one of these.</p>
+      <Group>
+        {list === null && <Row title="Loading..." />}
+        {list?.length === 0 && <Row title="No quick actions yet" desc="Add one below, for example Review this change." />}
+        {list?.map((a) => (
+          <Row key={a.id} title={a.label} desc={a.prompt}>
+            <button type="button" className="btn outline danger" onClick={() => save(list.filter((x) => x.id !== a.id))}>Delete</button>
+          </Row>
+        ))}
+      </Group>
+      <Group title="Add a quick action">
+        <form className="set-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }} onSubmit={(e) => { e.preventDefault(); save([...(list || []), { id: `qa-${Date.now().toString(36)}`, label: label.trim(), prompt: prompt.trim() }]); setLabel(''); setPrompt(''); }}>
+          <label htmlFor="qa-label" className="set-desc">Name</label>
+          <input id="qa-label" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Review this change" />
+          <label htmlFor="qa-prompt" className="set-desc">Message</label>
+          <textarea id="qa-prompt" rows={3} value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder="Review the last change for bugs and explain any you find." />
+          <button type="submit" className="btn primary" style={{ alignSelf: 'flex-end' }} disabled={!label.trim() || !prompt.trim()}>Add quick action</button>
+        </form>
+      </Group>
+      {error && <p className="error" role="alert">{error}</p>}
+    </>
+  );
+}
+
+type Device = { id: string; label?: string; name?: string; kind?: string; last_seen_at?: string | null };
+
+function Devices({ api }: { api: DesktopApi }) {
+  const d = useSetting<{ account_access: boolean; devices: Device[] }>(api, 'remote/devices');
+  const account = useSetting<{ paired: boolean }>(api, 'auth/session');
+  return (
+    <>
+      <Group>
+        <Row title="Use this desktop from your phone" desc={account.value?.paired ? 'Any device signed in to your account can open its chats.' : 'Sign in under Account first.'}>
+          <Switch label="Use this desktop from your phone" disabled={!account.value?.paired} on={Boolean(d.value?.account_access)} onChange={(on) => d.save(() => api.post('remote/devices', { type: on ? 'enable_account_access' : 'disable_account_access', remote_access_confirmed: on }))} />
+        </Row>
+      </Group>
+      <Group title="Signed-in devices">
+        {(d.value?.devices || []).length === 0 && <Row title="No other devices yet" desc="Sign in on your phone with the same account." />}
+        {(d.value?.devices || []).map((dev) => (
+          <Row key={dev.id} title={dev.label || dev.name || 'Device'} desc={dev.last_seen_at ? `Last seen ${new Date(dev.last_seen_at).toLocaleString()}` : undefined}>
+            <button type="button" className="btn outline danger" onClick={() => d.save(() => api.post('remote/devices', { type: 'remove_device', device_id: dev.id }))}>Remove</button>
+          </Row>
+        ))}
+      </Group>
+      {d.error && <p className="error">{d.error}</p>}
+    </>
+  );
+}
+
+function Account({ api }: { api: DesktopApi }) {
+  const session = useSetting<{ paired: boolean; email: string | null }>(api, 'auth/session');
+  const features = useSetting<Record<string, boolean>>(api, 'settings/features');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [note, setNote] = useState('');
+  const setFeature = (key: string, on: boolean) => features.save(() => api.post('settings/features', { ...features.value, [key]: on }));
+
+  const github = async () => {
+    setNote('');
+    try {
+      const { url } = await api.post<{ url: string }>('auth/oauth/start', { provider: 'github', remote_access_confirmed: true });
+      window.open(url, '_blank', 'noopener');
+      setNote('Finish signing in with GitHub in your browser.');
+      const until = Date.now() + 10 * 60000;
+      while (Date.now() < until) {
+        await new Promise((r) => setTimeout(r, 3000));
+        const s = await api.get<{ paired: boolean }>('auth/session').catch(() => null);
+        if (s?.paired) { setNote(''); session.reload(); return; }
+      }
+      setNote('GitHub sign-in timed out. Try again.');
+    } catch {
+      setNote('GitHub sign-in could not start.');
+    }
+  };
+
+  if (session.value?.paired) {
+    return (
+      <>
+        <Group>
+          <Row title={session.value.email || 'Signed in'} desc="Your account on this desktop." >
+            <button type="button" className="btn outline" onClick={() => session.save(() => api.del('auth/session'))}>Sign out</button>
+          </Row>
+        </Group>
+        <Group title="What this desktop shares">
+          <Row title="Publish usage to your account" desc="Lets your phone show limits, spend and activity. Chat text is never sent.">
+            <Switch label="Publish usage to your account" on={Boolean(features.value?.account_sync_enabled)} onChange={(on) => setFeature('account_sync_enabled', on)} />
+          </Row>
+          <Row title="Back up usage history" desc="Restore your history on a new computer. Off by default.">
+            <Switch label="Back up usage history" on={Boolean(features.value?.usage_history_sync_enabled)} onChange={(on) => setFeature('usage_history_sync_enabled', on)} />
+          </Row>
+        </Group>
+      </>
+    );
+  }
+  return (
+    <>
+      <Group>
+        <Row title="Continue with GitHub" desc="Opens your browser, then comes back here.">
+          <button type="button" className="btn primary" onClick={() => void github()}>Continue with GitHub</button>
+        </Row>
+      </Group>
+      <Group title="Or use email">
+        <form className="set-form" onSubmit={(e) => {
+          e.preventDefault();
+          session.save(() => api.post('auth/signin', { email: email.trim(), password, remote_access_confirmed: true }).then(() => setPassword('')));
+        }}>
+          <label htmlFor="acc-email">Email</label>
+          <input id="acc-email" type="email" autoComplete="username" required value={email} onChange={(e) => setEmail(e.target.value)} />
+          <label htmlFor="acc-password">Password</label>
+          <input id="acc-password" type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
+          <button type="submit" className="btn primary lg">Sign in</button>
+        </form>
+      </Group>
+      {(note || session.error) && <p className={session.error ? 'error' : 'set-desc'}>{session.error || note}</p>}
+    </>
+  );
+}
+
+function Appearance() {
+  const [mode, setMode] = useState<ThemeMode>(readThemeMode);
+  const apply = (m: ThemeMode) => {
+    setMode(m);
+    applyThemeMode(m);
+  };
+  return (
+    <Group>
+      <Row title="Theme" desc="System follows your computer's setting.">
+        <Segmented label="Theme" value={mode} options={[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']]} onChange={apply} />
+      </Row>
+    </Group>
+  );
+}
+
+type User = { openai_plan_usd: number; claude_plan_usd: number; google_plan_usd: number; [k: string]: unknown };
+
+function Advanced({ api }: { api: DesktopApi }) {
+  const user = useSetting<User>(api, 'user');
+  const [busy, setBusy] = useState('');
+  const plan = (key: 'claude_plan_usd' | 'openai_plan_usd' | 'google_plan_usd', label: string) => (
+    <Row title={label} desc="Monthly price you pay, used for subscription value.">
+      <span className="money-input">$<input aria-label={`${label} monthly price`} type="number" min="0" step="1" value={user.value?.[key] ?? ''} onChange={(e) => user.setValue(user.value ? { ...user.value, [key]: Number(e.target.value) } : user.value)} onBlur={() => user.value && user.save(() => api.post('user', { ...user.value, updated_at: new Date().toISOString() }))} /></span>
+    </Row>
+  );
+  return (
+    <>
+      <Group title="Plans">
+        {plan('claude_plan_usd', 'Claude plan')}
+        {plan('openai_plan_usd', 'ChatGPT plan')}
+        {plan('google_plan_usd', 'Google AI plan')}
+      </Group>
+      <Group title="Data">
+        <Row title="Export usage" desc="All recorded usage as CSV.">
+          <button type="button" className="btn outline" onClick={async () => {
+            setBusy('export');
+            try {
+              const blob = await api.file('export?format=csv');
+              const a = document.createElement('a');
+              a.href = URL.createObjectURL(blob);
+              a.download = 'gnomcode-usage.csv';
+              a.click();
+              URL.revokeObjectURL(a.href);
+            } finally { setBusy(''); }
+          }}>{busy === 'export' ? 'Exporting...' : 'Export'}</button>
+        </Row>
+        <Row title="Re-read agent logs" desc="Use if numbers look stale.">
+          <button type="button" className="btn outline" disabled={busy === 'reconcile'} onClick={() => { setBusy('reconcile'); api.post('reconcile').finally(() => setBusy('')); }}>{busy === 'reconcile' ? 'Reading...' : 'Re-read'}</button>
+        </Row>
+      </Group>
+      {user.error && <p className="error">{user.error}</p>}
+    </>
+  );
+}
+
+function Diagnostics({ api }: { api: DesktopApi }) {
+  const doctor = useSetting<{ checks: { id: string; label: string; status: string; detail?: string; message?: string }[] }>(api, 'doctor');
+  const evals = useSetting<{ summary?: { passed?: number; total?: number } }>(api, 'evals/handoff');
+  return (
+    <>
+      <Group title="Checks">
+        {(doctor.value?.checks || []).map((c) => (
+          <Row key={c.id} title={c.label} desc={c.detail || c.message}><span className={`status ${c.status === 'ok' || c.status === 'pass' ? 'ok' : 'warn'}`}>{c.status === 'ok' || c.status === 'pass' ? 'OK' : c.status}</span></Row>
+        ))}
+      </Group>
+      {evals.value?.summary && (
+        <Group title="Handoff quality">
+          <Row title="Handoff evals" desc="How well context carries over between agents."><span className="faint">{evals.value.summary.passed ?? 0} of {evals.value.summary.total ?? 0} passed</span></Row>
+        </Group>
+      )}
+    </>
+  );
+}
+
+function About({ api }: { api: DesktopApi }) {
+  const u = useSetting<{ state: string; current_version: string; available_version: string | null; auto_update_enabled: boolean }>(api, 'update/status');
+  const bridge = (window as { gnomcodeDesktop?: { restartToUpdate?: () => void } }).gnomcodeDesktop;
+  return (
+    <Group>
+      <Row title={`Gnomcode ${u.value?.current_version || ''}`} desc={u.value?.available_version ? `Version ${u.value.available_version} is ready.` : 'You have the latest version.'}>
+        {u.value?.available_version && bridge?.restartToUpdate ? (
+          <button type="button" className="btn primary" onClick={() => bridge.restartToUpdate?.()}>Restart to update</button>
+        ) : (
+          <button type="button" className="btn outline" onClick={() => u.save(() => api.post('update/check'))}>Check now</button>
+        )}
+      </Row>
+      <Row title="Update automatically" desc="Downloads new versions in the background.">
+        <Switch label="Update automatically" on={Boolean(u.value?.auto_update_enabled)} onChange={(on) => u.save(() => api.post('settings/update', { enabled: on }))} />
+      </Row>
+    </Group>
+  );
+}

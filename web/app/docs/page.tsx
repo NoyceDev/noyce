@@ -207,7 +207,7 @@ export default function DocsPage() {
               <div className="bg-card border border-border rounded-lg p-4">
                 <CopyCommand command="gnomcode daemon" />
                 <div className="text-muted text-[11px] mb-2">
-                  Starts the local HTTP and WebSocket service on port 41738 for tray app and web console polling.
+                  Starts the local HTTP and WebSocket service on port 41738 that the desktop app and the local web app read from.
                 </div>
               </div>
 
@@ -352,14 +352,14 @@ export default function DocsPage() {
           {/* Bottom CTA */}
           <div className="sp-docs-cta">
             <p>
-              Ready to explore your live fleet?
+              Ready to see your agents in one place?
             </p>
             <div className="sp-docs-cta-actions">
               <Link
                 href="/console"
                 className="sp-docs-cta-primary"
               >
-                Launch Console &rarr;
+                Open the app &rarr;
               </Link>
               <Link
                 href="/downloads"

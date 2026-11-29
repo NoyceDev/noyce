@@ -10,7 +10,10 @@ use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::presence::{SessionPresence, classify_presence};
-use crate::quota::{QuotaState, quota_state, reset_passed};
+use crate::quota::{QuotaState, quota_pace, quota_state, reset_passed};
+
+/// Warn this many minutes before a quota is projected to run out (SPEC 3.9).
+pub const RUN_OUT_WARNING_MINUTES: i64 = 30;
 use crate::redact::redact_chat_content;
 use crate::{AgentId, QuotaSnapshot, QuotaWindow, Session, SessionState, TrustLevel};
 
@@ -39,6 +42,9 @@ pub enum NotificationEventKind {
     LimitLow,
     /// Provider quota reset (`reset_passed` followed by a fresh reading).
     LimitReset,
+    /// At the current pace a provider quota runs out within [`RUN_OUT_WARNING_MINUTES`], before it
+    /// resets. Shares the `limit_low` setting.
+    LimitRunningOut,
     /// A working or waiting session's process exited or the session ended.
     SessionStopped,
     /// A session hit an error that needs the user.
@@ -54,6 +60,7 @@ impl NotificationEventKind {
             Self::TurnFinished => "turn_finished",
             Self::LimitLow => "limit_low",
             Self::LimitReset => "limit_reset",
+            Self::LimitRunningOut => "limit_running_out",
             Self::SessionStopped => "session_stopped",
             Self::NeedsAttention => "needs_attention",
         }
@@ -67,6 +74,7 @@ impl NotificationEventKind {
             Self::TurnFinished => "Turn finished",
             Self::LimitLow => "Limit low",
             Self::LimitReset => "Limit reset",
+            Self::LimitRunningOut => "Runs out soon",
             Self::SessionStopped => "Agent stopped",
             Self::NeedsAttention => "Needs attention",
         }
@@ -117,7 +125,9 @@ impl NotificationSettings {
         match kind {
             NotificationEventKind::ApprovalWaiting => self.approval_waiting,
             NotificationEventKind::TurnFinished => self.turn_finished,
-            NotificationEventKind::LimitLow => self.limit_low,
+            NotificationEventKind::LimitLow | NotificationEventKind::LimitRunningOut => {
+                self.limit_low
+            }
             NotificationEventKind::LimitReset => self.limit_reset,
             // Conversation lifecycle events can be configured independently.
             NotificationEventKind::SessionStopped => self.session_stopped,
@@ -289,6 +299,9 @@ struct QuotaWatchState {
     last_resets_at: Option<DateTime<Utc>>,
     last_observed_at: DateTime<Utc>,
     last_low_cycle: Option<String>,
+    /// Reset time of the window already warned about running out; older checkpoints lack it.
+    #[serde(default)]
+    warned_run_out: Option<DateTime<Utc>>,
 }
 
 /// Pure stateful notification coordinator.
@@ -609,7 +622,7 @@ impl NotificationEngine {
                 }
             }
 
-            let mut low_cycle = prev.and_then(|p| p.last_low_cycle);
+            let mut low_cycle = prev.as_ref().and_then(|p| p.last_low_cycle.clone());
             if passed_since_prev && fresh_reading {
                 low_cycle = None;
             }
@@ -638,6 +651,34 @@ impl NotificationEngine {
                 low_cycle = None;
             }
 
+            // One warning per window: the projection only exists for fresh exact or API readings.
+            let mut warned_run_out = prev.as_ref().and_then(|p| p.warned_run_out);
+            if let (Some(eta), Some(resets_at)) = (
+                quota_pace(quota, now).and_then(|pace| pace.runs_out_at),
+                quota.resets_at,
+            ) && eta <= now + Duration::minutes(RUN_OUT_WARNING_MINUTES)
+                // Providers jitter the reset time between readings; minutes apart is the same window.
+                && !warned_run_out.is_some_and(|warned| (warned - resets_at).num_minutes().abs() < 15)
+            {
+                warned_run_out = Some(resets_at);
+                if settings.is_enabled(NotificationEventKind::LimitRunningOut) {
+                    let dedup_id = format!("quota-run-out:{key}:{}", resets_at.to_rfc3339());
+                    if let Some(decision) = self.try_accept_decision(
+                        &key,
+                        "",
+                        dedup_id,
+                        RedactedNotificationPayload {
+                            event: NotificationEventKind::LimitRunningOut,
+                            agent: agent_display_name(&quota.provider),
+                            session_title: quota_window_label(quota.window).to_owned(),
+                        },
+                        now,
+                    ) {
+                        out.push(decision);
+                    }
+                }
+            }
+
             next_quotas.insert(
                 key,
                 QuotaWatchState {
@@ -645,6 +686,7 @@ impl NotificationEngine {
                     last_resets_at: quota.resets_at,
                     last_observed_at: quota.observed_at,
                     last_low_cycle: low_cycle,
+                    warned_run_out,
                 },
             );
         }
@@ -1158,6 +1200,44 @@ mod tests {
             NotificationEventKind::LimitLow
         );
         assert_eq!(batch.decisions[0].payload.agent, "Claude Code");
+    }
+
+    #[test]
+    fn running_out_warns_once_per_window_before_reset() {
+        let mut engine = NotificationEngine::new();
+        let settings = NotificationSettings::default();
+        let t0 = base_time();
+        let reset = t0 + Duration::hours(2);
+        // 3 h into a 5 h window at 40%: in reserve, no warning.
+        let calm = make_quota("codex", 40.0, t0, Some(reset));
+        assert!(engine.evaluate(&[], &[calm], &settings, t0).is_none());
+        // At 90% the remaining 10% lasts about 20 minutes: well before the reset.
+        let hot = make_quota("codex", 90.0, t0 + Duration::seconds(30), Some(reset));
+        let batch = engine
+            .evaluate(&[], &[hot], &settings, t0 + Duration::seconds(35))
+            .expect("running out warns");
+        assert!(
+            batch
+                .decisions
+                .iter()
+                .any(|d| d.payload.event == NotificationEventKind::LimitRunningOut)
+        );
+        // Same window, reset time jittered by a few seconds, after a restart: still no repeat.
+        let checkpoint = engine.quota_checkpoint();
+        let mut engine = NotificationEngine::new();
+        engine.restore_quota_checkpoint(checkpoint);
+        let again = make_quota(
+            "codex",
+            93.0,
+            t0 + Duration::seconds(90),
+            Some(reset + Duration::seconds(4)),
+        );
+        let repeat = engine.evaluate(&[], &[again], &settings, t0 + Duration::seconds(95));
+        assert!(repeat.is_none_or(|b| {
+            b.decisions
+                .iter()
+                .all(|d| d.payload.event != NotificationEventKind::LimitRunningOut)
+        }));
     }
 
     #[test]
