@@ -6,6 +6,7 @@ pub mod approval;
 pub mod branding;
 pub mod chat_meta;
 pub mod file_preview;
+pub mod gitchanges;
 pub mod handoff_eval;
 pub mod notifications;
 pub mod presence;

@@ -73,8 +73,15 @@ server.on('upgrade', async (req, socket, head) => {
       socket.destroy();
       return;
     }
-    rooms.get(roomId)?.delete(old);
+    const current = rooms.get(roomId);
+    current?.delete(old);
     try { old.terminate(); } catch { /* already gone */ }
+    // The desktop still holds the encrypted session of the phone that went away and would ignore the
+    // returning phone's hello. Close it so it rejoins with a fresh session, as when a phone disconnects.
+    for (const [peer] of [...(current ?? [])]) {
+      current.delete(peer);
+      try { peer.close(1000, 'Peer disconnected'); } catch { /* already closed */ }
+    }
   }
   let room = rooms.get(roomId);
   if (!room) {

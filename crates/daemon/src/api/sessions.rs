@@ -484,6 +484,8 @@ pub(super) async fn list_hosted_sessions_handler(
                 "model_observed": pending.is_none() && observed.is_some(),
                 "started_at": r.started_at,
                 "child_pid": r.child_pid,
+                // The agent's own chat once it exists, so a list shows one row, not two.
+                "native_id": native.map(|session| session.id.clone()),
             })
         })
         .collect();
@@ -876,9 +878,18 @@ pub(super) async fn list_sessions_handler(
             s.device_name = Some(host.clone());
         }
     }
-    // Each row says whether Gnomcode can send to it, by the same rule the phone's rows use.
+    // Each row says whether Gnomcode can send to it, by the same rule the phone's rows use. A
+    // conversation that moved to another agent is one chat: only its current member is listed.
     let sessions: Vec<serde_json::Value> = sessions
         .into_iter()
+        .filter(|s| {
+            !db.conversation_target(&s.id)
+                .ok()
+                .flatten()
+                .is_some_and(|(host, native, _)| {
+                    host != s.id && native.as_deref() != Some(s.id.as_str())
+                })
+        })
         .map(|s| {
             let managed = crate::remote::chat_is_managed(
                 live_hosted.contains(&s.id),

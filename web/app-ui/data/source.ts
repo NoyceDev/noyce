@@ -86,6 +86,16 @@ export interface Change {
   pending?: boolean;
   /** For a pending file: what happened to it. */
   state?: 'changed' | 'new' | 'deleted' | 'renamed';
+  /** Git's view of the file, as a git client shows it. */
+  git?: { state: string; staged: boolean; unstaged: boolean; oldPath?: string; binary: boolean };
+}
+
+/** The checked-out branch of a chat's folder. */
+export interface GitBranch {
+  name: string | null;
+  upstream: string | null;
+  ahead: number;
+  behind: number;
 }
 
 export interface Project {
