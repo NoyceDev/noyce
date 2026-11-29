@@ -36,7 +36,7 @@ function readRoute(): Route {
   return { view: 'home', chatId: null };
 }
 
-function go(view: string, id?: string) {
+function hashGo(view: string, id?: string) {
   window.location.hash = id ? `#/${view}/${encodeURIComponent(id)}` : `#/${view}`;
 }
 
@@ -48,10 +48,18 @@ const LINK_TEXT: Record<string, string> = {
   'no-desktop': 'No desktop is shared with this account yet. On your desktop, open Settings, Devices and phone.',
 };
 
-export function App({ source }: { source: Source }) {
+/**
+ * `embedded` keeps navigation in memory instead of the page URL, for the live demo on the
+ * website's landing page.
+ */
+export function App({ source, embedded = false }: { source: Source; embedded?: boolean }) {
   const [link, setLink] = useState(source.connection?.state ?? 'ready');
   useEffect(() => source.connection?.onChange(() => setLink(source.connection!.state)), [source]);
-  const [route, setRoute] = useState<Route>(readRoute);
+  const [route, setRoute] = useState<Route>(() => (embedded ? { view: 'home', chatId: null } : readRoute()));
+  const go = (view: string, id?: string) => {
+    if (embedded) setRoute({ view: view as Route['view'], chatId: id ?? null });
+    else hashGo(view, id);
+  };
   const [chats, setChats] = useState<ChatItem[] | null>(null);
   const [limits, setLimits] = useState<ProviderLimits[] | null>(null);
   const [today, setToday] = useState<Today | null>(null);
@@ -66,6 +74,7 @@ export function App({ source }: { source: Source }) {
   const [startIn, setStartIn] = useState<Project | null>(null);
   // Translate an old-style link once, then keep the URL in the new form.
   useEffect(() => {
+    if (embedded) return;
     const apply = () => {
       const old = legacy();
       if (old.settings) setSettingsOpen(true);
@@ -76,7 +85,7 @@ export function App({ source }: { source: Source }) {
     apply();
     window.addEventListener('hashchange', apply);
     return () => window.removeEventListener('hashchange', apply);
-  }, []);
+  }, [embedded]);
   const [toast, setToast] = useState('');
   // Any navigation closes the phone sidebar sheet.
   useEffect(() => { if (phone()) setSidebarOpen(false); }, [route.view, route.chatId]);
@@ -100,13 +109,13 @@ export function App({ source }: { source: Source }) {
     refresh();
     source.userName().then(setName).catch(() => undefined);
     const timer = window.setInterval(refresh, 15000);
-    const onHash = () => setRoute(readRoute());
+    const onHash = () => { if (!embedded) setRoute(readRoute()); };
     window.addEventListener('hashchange', onHash);
     return () => {
       window.clearInterval(timer);
       window.removeEventListener('hashchange', onHash);
     };
-  }, [refresh, source]);
+  }, [refresh, source, embedded]);
 
   // A subagent opens like any chat; it is found inside its parent.
   const current = route.chatId ? (chats || []).flatMap((c) => [c, ...c.subagents]).find((c) => c.id === route.chatId) : null;
@@ -127,8 +136,8 @@ export function App({ source }: { source: Source }) {
       <header className="titlebar">
         <Mark />
         <button type="button" className="icon-btn" style={{ marginLeft: 12 }} aria-label={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'} aria-pressed={sidebarOpen} onClick={() => setSidebarOpen((v) => !v)}><Icon name="sidebar" size={18} /></button>
-        <button type="button" className="icon-btn" aria-label="Back" onClick={() => window.history.back()}><Icon name="back" size={18} /></button>
-        <button type="button" className="icon-btn" aria-label="Forward" onClick={() => window.history.forward()}><Icon name="forward" size={18} /></button>
+        <button type="button" className="icon-btn" aria-label="Back" onClick={() => (embedded ? go('home') : window.history.back())}><Icon name="back" size={18} /></button>
+        {!embedded && <button type="button" className="icon-btn" aria-label="Forward" onClick={() => window.history.forward()}><Icon name="forward" size={18} /></button>}
         <button type="button" className="icon-btn" aria-label="Search"><Icon name="search" size={18} /></button>
         {current && <div className="crumb"><span>{current.project}</span><span aria-hidden="true">/</span><b>{current.title}</b></div>}
         <span className="spacer" />
@@ -152,7 +161,7 @@ export function App({ source }: { source: Source }) {
         {route.view === 'home' && (
           <Home key={startIn?.folder || 'home'} startIn={startIn} source={source} name={name} chats={chats} limits={limits} agent={agent} onAgent={setAgent} onOpenChat={(id) => go('chat', id)} onLaunched={(id) => { refresh(); go('chat', id); }} />
         )}
-        {route.view === 'chat' && current && <Chat key={current.id} source={source} chat={current} limits={limits} onOpenChat={(id) => go('chat', id)} panelOpen={panelOpen} />}
+        {route.view === 'chat' && current && <Chat key={current.id} source={source} chat={current} limits={limits} onOpenChat={(id) => go('chat', id)} panelOpen={panelOpen} onChanged={refresh} />}
         {route.view === 'chat' && !current && (
           <main className="panel empty" style={{ flex: 1 }}>{chats === null ? 'Loading...' : 'This chat is not on this computer.'}</main>
         )}

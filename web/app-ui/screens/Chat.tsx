@@ -36,12 +36,14 @@ function toolLine(b: { count: number; names: string[] }): string {
   return `${b.count} ${b.count === 1 ? 'step' : 'steps'}${names ? ` · ${names}` : ''}${b.names.length > 3 ? ' and more' : ''}`;
 }
 
-export function Chat({ source, chat, limits, onOpenChat, panelOpen }: {
+export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }: {
   source: Source;
   chat: ChatT;
   limits: ProviderLimits[] | null;
   onOpenChat: (id: string) => void;
   panelOpen: boolean;
+  /** Tells the shell to reload the chat list after an action (e.g. a switch changes the agent). */
+  onChanged?: () => void;
 }) {
   const [messages, setMessages] = useState<Message[] | null>(null);
   const [approvals, setApprovals] = useState<Approval[]>([]);
@@ -93,7 +95,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen }: {
 
   const act = (fn: () => Promise<void>) => {
     setError('');
-    fn().then(load).catch((e: Error) => setError(e.message || 'That did not work. Try again.'));
+    fn().then(() => { load(); onChanged?.(); }).catch((e: Error) => setError(e.message || 'That did not work. Try again.'));
   };
 
   return (
@@ -132,7 +134,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen }: {
             {next && (
               <div className="notice" role="status">
                 <span className="grow">{agentLimits?.name} runs out around {when(agentLimits?.headline?.runsOutAt ?? null)} (est.). {next.name} has {Math.round(next.headline?.leftPct ?? 0)}% left.</span>
-                <SwitchButton source={source} chat={chat} target={next.provider} name={next.name} onDone={load} onError={setError} />
+                <SwitchButton source={source} chat={chat} target={next.provider} name={next.name} onDone={() => { load(); onChanged?.(); }} onError={setError} />
               </div>
             )}
             {setup && <SetupNotice source={source} chat={chat} setup={setup} onDone={() => { reloadSetup(); load(); }} onTerminal={openTerminal} />}

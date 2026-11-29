@@ -8,7 +8,6 @@ import "./controls.css";
 import ThemeControl from "../components/ThemeControl";
 import { PlatformDownloads, useDownloadLabel } from "./downloads/PlatformDownloads";
 import { landingFaq } from "../lib/landing-faq";
-import { ConsoleTourView } from "./components/ConsoleTourView";
 import HeroWorkflow from "./components/HeroWorkflow";
 import { ProviderLogo } from "./components/ProviderLogo";
 
@@ -17,11 +16,6 @@ const agents = [
   { name: "Codex", provider: "codex" },
   { name: "Antigravity", provider: "antigravity" },
 ] as const;
-const tours = [
-  { name: "Overview", title: "Everything happening now.", detail: "Home shows recent sessions beside each agent's remaining limits, with a year of activity underneath.", kind: "overview" },
-  { name: "Sessions", title: "Every run, in one place.", detail: "Conversations group by project with All, Active and Pinned filters. Subagents and WSL distros are labelled.", kind: "sessions" },
-  { name: "Usage", title: "Know where the tokens went.", detail: "Recorded tokens, estimated API-equivalent spend and cache savings. Every figure says whether it is exact or estimated.", kind: "usage" },
-];
 const features = [
   ["Hit a limit. Keep the task moving.", "Switch supported agents with a compact briefing of objectives and changed files. Keep the original history and continue with another model. Browse workspace files, diffs and agent documents in the same console."],
   ["Away from your desk. Still in control.", "Read the conversation, attach files up to 15 MiB, send the next instruction and answer approval prompts from your phone over an end-to-end encrypted channel. Claude Code approvals work through its hook; Codex and Antigravity approvals need protocol mode, which you turn on per agent."],
@@ -32,13 +26,7 @@ const features = [
 function Mark() { return <span className="sp-brand-mark sp-mark" aria-hidden="true" />; }
 
 export default function LandingPage() {
-  const [tab, setTab] = useState(0);
   const downloadLabel = useDownloadLabel();
-  const tourTabs = useRef<Array<HTMLButtonElement | null>>([]);
-  const selectTour = (index: number) => {
-    setTab(index);
-    document.getElementById('tour-title')?.closest('section')?.scrollIntoView({block:'start',behavior:'instant'});
-  };
 
   const headerRef = useRef<HTMLElement>(null);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -78,7 +66,7 @@ export default function LandingPage() {
           observer.unobserve(entry.target);
         }
       });
-    }, { threshold: 0.08, rootMargin: "0px 0px -32px 0px" });
+    }, { threshold: 0, rootMargin: "0px 0px 120px 0px" });
     sections.forEach((section) => {
       if (section.getBoundingClientRect().top > window.innerHeight) section.classList.add("reveal-pending");
       observer.observe(section);
@@ -106,7 +94,7 @@ export default function LandingPage() {
 
     <div id="content">
       <section className="sp-hero sp-width">
-        <div className="sp-hero-copy"><h1>Switch agents. Keep the task moving.</h1><p>Run Claude Code, Codex and Antigravity from one local workspace. When one hits a limit, Gnomcode carries a concise handoff so the next agent picks up the task.</p><div className="sp-actions"><Link className="sp-button-primary" href="/downloads">{downloadLabel} <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6" /></svg></Link><Link className="sp-button-outline" href="/docs">View docs <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M5 19 19 5M5 5h14v14" /></svg></Link></div><small>Open source under Apache-2.0. For Windows, macOS and Linux.</small></div>
+        <div className="sp-hero-copy"><h1>Switch agents. Keep the task moving.</h1><p>Run Claude Code, Codex and Antigravity from one local workspace. When one hits a limit, Gnomcode carries a concise handoff so the next agent picks up the task.</p><div className="sp-actions"><Link className="sp-button-primary" href="/downloads">{downloadLabel} <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6" /></svg></Link><a className="sp-button-outline" href="#demo">Try the live demo <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M12 5v14m-6-6 6 6 6-6" /></svg></a></div><small>Open source under Apache-2.0. For Windows, macOS and Linux.</small></div>
         <HeroWorkflow />
       </section>
 
@@ -116,23 +104,9 @@ export default function LandingPage() {
 
       <section className="sp-features sp-width" id="features" data-reveal><div className="sp-section-head"><h2>Keep working across agents.</h2></div><div className="sp-feature-grid">{features.map(([title, copy]) => <article key={title}><h3>{title}</h3><p>{copy}</p><span className="sp-feature-line" aria-hidden="true" /></article>)}</div></section>
 
-      <section className="sp-tour sp-width" aria-labelledby="tour-title">
-        <div className="sp-section-head"><div><h2 id="tour-title">A closer look at the console.</h2><p>Find what matters without opening every agent window.</p></div><span>Illustrative product tour</span></div>
-        <div className="sp-tour-tabs" role="tablist" aria-label="Console views">{tours.map((view, index) => <button type="button" role="tab" id={`tour-tab-${index}`} aria-controls="tour-panel" tabIndex={tab === index ? 0 : -1} ref={node => { tourTabs.current[index] = node; }} aria-selected={tab === index} key={view.name} onClick={() => selectTour(index)} onKeyDown={event => {
-          if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-          event.preventDefault();
-          const next = event.key === "Home" ? 0 : event.key === "End" ? tours.length - 1 : (index + (event.key === "ArrowRight" ? 1 : tours.length - 1)) % tours.length;
-          selectTour(next); tourTabs.current[next]?.focus();
-        }}>{view.name}</button>)}</div>
-        <div className="sp-tour-panel" role="tabpanel" id="tour-panel" aria-labelledby={`tour-tab-${tab}`} tabIndex={0} key={tab}>
-          <div className="sp-tour-copy"><h3>{tours[tab].title}</h3><p>{tours[tab].detail}</p><Link href="/auth">Open console <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6" /></svg></Link></div>
-          <div className="sp-tour-screen">
-            <div className="sp-tour-screen-head"><span><Mark /> gnomcode / {tours[tab].name.toLowerCase()}</span><span>Illustrative</span></div>
-            <div className="sp-tour-screen-body sp-native-console">
-              <ConsoleTourView kind={tours[tab].kind} />
-            </div>
-          </div>
-        </div>
+      <section className="sp-demo sp-width" id="demo" aria-labelledby="demo-title">
+        <div className="sp-section-head"><div><h2 id="demo-title">Try the real app.</h2><p>This is Gnomcode itself, running on made-up data. Open <b>Build the checkout flow</b>: Claude Code is almost out of its limit, so press <b>Switch to Codex</b>.</p></div><span>Live demo</span></div>
+        <div className="sp-demo-frame"><iframe src="/demo" title="Gnomcode live demo" loading="lazy" /></div>
       </section>
 
       <section className="sp-privacy" data-reveal><div className="sp-width"><div className="sp-section-head"><h2>Local by default. Encrypted when remote.</h2></div><div className="sp-privacy-grid">{[["Local history", "Keep redacted conversations on your desktop."], ["Encrypted Remote", "Conversations reach your paired device through E2EE."], ["No telemetry", "No product analytics or tracking. Open source and auditable."], ["Your choice", "Account metadata sync is optional and separately disclosed."]].map(([title, copy]) => <div key={title}><h3>{title}</h3><p>{copy}</p></div>)}</div></div></section>
