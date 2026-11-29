@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { Chat as ChatItem, Project, ProviderLimits, Source, Today } from '../data/source';
 import { money, compact } from '../ui/format';
 import { Icon, Mark } from '../ui/Icon';
+import { Search } from './Search';
 import { Resizer, useStoredWidth } from '../ui/Resizer';
 import { Home } from '../screens/Home';
 import { Chat } from '../screens/Chat';
@@ -70,6 +71,12 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
   const phone = () => typeof matchMedia === 'function' && matchMedia('(max-width: 760px)').matches;
   const [sidebarOpen, setSidebarOpen] = useState(() => !phone());
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setSearchOpen(true); } };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
   const [projects, setProjects] = useState<Project[]>([]);
   const [startIn, setStartIn] = useState<Project | null>(null);
   // Translate an old-style link once, then keep the URL in the new form.
@@ -138,7 +145,7 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
         <button type="button" className="icon-btn" style={{ marginLeft: 12 }} aria-label={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'} aria-pressed={sidebarOpen} onClick={() => setSidebarOpen((v) => !v)}><Icon name="sidebar" size={18} /></button>
         <button type="button" className="icon-btn" aria-label="Back" onClick={() => (embedded ? go('home') : window.history.back())}><Icon name="back" size={18} /></button>
         {!embedded && <button type="button" className="icon-btn" aria-label="Forward" onClick={() => window.history.forward()}><Icon name="forward" size={18} /></button>}
-        <button type="button" className="icon-btn" aria-label="Search"><Icon name="search" size={18} /></button>
+        <button type="button" className="icon-btn" aria-label="Search" aria-keyshortcuts="Control+K" title="Search (Ctrl+K)" onClick={() => setSearchOpen(true)}><Icon name="search" size={18} /></button>
         {current && <div className="crumb"><span>{current.project}</span><span aria-hidden="true">/</span><b>{current.title}</b></div>}
         <span className="spacer" />
         {today && <span className="today">Today {money(today.costUsd, today.basis)} · {compact(today.tokens)} tokens</span>}
@@ -147,6 +154,7 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
         )}
       </header>
 
+      {searchOpen && <Search chats={(chats || []).flatMap((c) => [c, ...c.subagents])} onOpen={(id) => go('chat', id)} onClose={() => setSearchOpen(false)} />}
       {link !== 'ready' && LINK_TEXT[link] && <div className="link-bar" role="status">{LINK_TEXT[link]}</div>}
       <div className="body">
         {sidebarOpen && (
@@ -165,7 +173,7 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
         {route.view === 'chat' && !current && (
           <main className="panel empty" style={{ flex: 1 }}>{chats === null ? 'Loading...' : 'This chat is not on this computer.'}</main>
         )}
-        {route.view === 'insights' && <Insights source={source} />}
+        {route.view === 'insights' && <Insights source={source} limits={limits} />}
         {route.view === 'automations' && <Automations source={source} />}
       </div>
 

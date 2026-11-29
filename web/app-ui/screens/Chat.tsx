@@ -150,7 +150,8 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
             canSchedule
             limits={limits}
             agent={chat.agent}
-            onAgent={(provider) => provider !== chat.agent && act(() => firstModel(source, provider).then((m) => m ? source.switchModel(chat.id, provider, m.id) : Promise.reject(new Error('No model is available for that agent.'))))}
+            model={chat.model ?? null}
+            onAgent={(provider, model) => (provider !== chat.agent || (model && model !== chat.model)) && act(() => (model ? Promise.resolve({ id: model }) : firstModel(source, provider)).then((m) => m ? source.switchModel(chat.id, provider, m.id) : Promise.reject(new Error('No model is available for that agent.'))))}
             project={chat.project}
             chips={false}
             placeholder="Reply, @ to mention files, / for quick actions"

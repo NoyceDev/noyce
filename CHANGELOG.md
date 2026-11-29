@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.3.1 - 2026-11-29
+
+- The agent menu lists each agent's models, so a new chat can start on a specific model and a chat can move to one.
+- Claude Code models were not matched to Claude Code, so moving a chat to Claude Code found no model; fixed.
+- Search in the title bar (and Ctrl/Cmd+K) finds chats by title or project.
+- Insights shows every agent's limits beside your usage, with run-out and reset times.
+- On Windows and Linux the window buttons no longer cover the top bar; on macOS the top bar leaves room for the window controls.
+- The hidden-folders note in the sidebar wraps instead of being cut off.
+- Settings no longer shows an empty Security page on the desktop.
+- Packaged smoke tests check for the new app.
+
 ## 1.3.0 - 2026-11-29
 
 - A rebuilt app, the same on the desktop, in the browser, on the website and on Android: New chat, your projects and chats in one sidebar, Insights and Automations, with Settings in one window.

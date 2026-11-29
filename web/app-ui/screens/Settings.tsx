@@ -82,7 +82,7 @@ export function Settings({ source, onClose, initial = 'General' }: { source: Sou
       <div className="modal settings" role="dialog" aria-modal="true" aria-labelledby="settings-title" ref={dialog} tabIndex={-1}>
         <nav className="set-nav" aria-label="Settings sections">
           <div className="set-nav-label">Settings</div>
-          {SECTIONS.map((s) => (
+          {SECTIONS.filter((s) => s !== 'Security' || source.kind === 'account').map((s) => (
             <button key={s} type="button" className="nav-row" aria-current={s === section ? 'page' : undefined} onClick={() => setSection(s)}>{s}</button>
           ))}
         </nav>
