@@ -71,7 +71,9 @@ function run(command, args, options = {}) {
     log('dry-run', `would run: ${label}`);
     return '';
   }
-  const result = spawnSync(command, args, { cwd: root, encoding: 'utf8', ...options });
+  // On Windows npm and npx are .cmd scripts, which only start through a shell.
+  const shell = process.platform === 'win32' && /^(npm|npx)$/.test(command);
+  const result = spawnSync(command, args, { cwd: root, encoding: 'utf8', shell, ...options });
   if (result.status !== 0) {
     throw new Error(`${label} failed (exit ${result.status}):\n${result.stderr || result.stdout}`);
   }
@@ -325,10 +327,10 @@ if (!dryRun) {
     for (const dir of readdirSync(path.join(npmDir, 'platform')).map((p) => `platform/${p}`).concat(['gnomcode'])) {
       const name = JSON.parse(readFileSync(path.join(npmDir, dir, 'package.json'), 'utf8')).name;
       let current = '0.0.0';
-      try { current = execFileSync('npm', ['view', name, 'version'], { encoding: 'utf8' }).trim(); } catch { /* unpublished */ }
+      try { current = execFileSync('npm', ['view', name, 'version'], { encoding: 'utf8', shell: process.platform === 'win32' }).trim(); } catch { /* unpublished */ }
       if (current === version) { log('publish', `${name}@${version} already published, skipping`); continue; }
       log('publish', `publishing ${name}@${version} (approve in your browser if npm asks)`);
-      execFileSync('npm', ['publish', `./${dir}`, '--access', 'public'], { cwd: npmDir, stdio: 'inherit' });
+      execFileSync('npm', ['publish', `./${dir}`, '--access', 'public'], { cwd: npmDir, stdio: 'inherit', shell: process.platform === 'win32' });
     }
     log('publish', 'all npm packages published');
   } else {
