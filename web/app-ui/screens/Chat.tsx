@@ -9,7 +9,7 @@ import { SkChat, SkInline } from '../ui/Skeleton';
 import { Resizer, useStoredWidth } from '../ui/Resizer';
 import { Composer } from '../shell/Composer';
 import { diffStats } from '../data/local';
-import { ActionsSection, ArtifactsSection, FilesSection, FileView, mentionFiles, QueueSection, SetupNotice, TerminalPane, useSetup, withAttachments, type Preview } from './ChatTools';
+import { Attachments, splitAttachments, ActionsSection, ArtifactsSection, FilesSection, FileView, mentionFiles, QueueSection, SetupNotice, TerminalPane, useSetup, withAttachments, type Preview } from './ChatTools';
 
 // html: false escapes any HTML in agent output, so rendering it is safe.
 const md = new MarkdownIt({ html: false, linkify: true, breaks: false });
@@ -37,7 +37,7 @@ function toolLine(b: { count: number; names: string[] }): string {
   return `${b.count} ${b.count === 1 ? 'step' : 'steps'}${names ? ` · ${names}` : ''}${b.names.length > 3 ? ' and more' : ''}`;
 }
 
-const VERBS = ['Thinking', 'Tinkering', 'Pondering', 'Noodling', 'Cooking', 'Wrangling', 'Untangling', 'Brewing', 'Scheming', 'Puzzling'];
+const VERBS = ['Thinking', 'Tinkering', 'Pondering', 'Noodling', 'Cooking', 'Wrangling', 'Untangling', 'Brewing', 'Scheming', 'Puzzling', 'Percolating', 'Mulling', 'Ruminating', 'Conjuring', 'Whittling', 'Fiddling', 'Sleuthing', 'Spelunking', 'Rummaging', 'Juggling', 'Weaving', 'Sculpting', 'Simmering', 'Marinating', 'Fermenting', 'Kneading', 'Distilling', 'Polishing', 'Tidying', 'Sorting', 'Assembling', 'Calibrating', 'Composing', 'Crafting', 'Deliberating', 'Hatching', 'Incubating', 'Musing', 'Plotting', 'Reckoning', 'Synthesizing', 'Tuning', 'Wondering', 'Doodling', 'Bamboozling', 'Combobulating', 'Discombobulating', 'Finagling', 'Flibbertigibbeting', 'Galumphing', 'Hornswoggling', 'Lollygagging', 'Moseying', 'Noodle-wrangling', 'Shenaniganing', 'Skedaddling', 'Smooshing', 'Snickerdoodling', 'Thingamajigging', 'Whatchamacalliting', 'Zigzagging', 'Booping', 'Beep-booping', 'Vibing', 'Yak-shaving', 'Rubber-ducking', 'Bit-flipping', 'Byte-munching', 'Bug-hunting', 'Refactoring', 'Compiling thoughts', 'Herding cats', 'Wrangling semicolons', 'Chasing pointers', 'Unrolling loops', 'Counting brackets', 'Consulting the docs', 'Squinting at logs', 'Reading the tea leaves', 'Summoning', 'Spinning plates', 'Connecting dots', 'Rearranging furniture', 'Shuffling bits', 'Polishing pixels', 'Sharpening pencils', 'Stirring the pot', 'Tightening bolts', 'Greasing gears', 'Untying knots', 'Pulling threads', 'Chewing on it', 'Sweating the details', 'Crunching', 'Grokking', 'Noodling harder', 'Almost there'];
 const STEP: [RegExp, string][] = [
   [/^(bash|shell|exec|run|command|terminal|powershell)/i, 'Running'],
   [/^(read|view|cat|open)/i, 'Reading'],
@@ -97,16 +97,68 @@ function AskRail({ scroller, asks }: { scroller: React.RefObject<HTMLDivElement 
   );
 }
 
+/** Your message, with files attached in Gnomcode shown under it. */
+function UserMessage({ source, chat, m, onOpen }: { source: Source; chat: ChatT; m: Message; onOpen: (p: Preview) => void }) {
+  const { body, files, images } = useMemo(() => {
+    const split = splitAttachments(m.text);
+    // "[Image]" lines stand for images pasted into the agent; they load from its own history.
+    const lines = split.body.split('\n');
+    let images = 0;
+    while (lines.length && lines[lines.length - 1].trim() === '[Image]') { lines.pop(); images++; }
+    return { ...split, body: lines.join('\n'), images };
+  }, [m.text]);
+  return (
+    <div className="bubble-wrap" data-ask={m.id}>
+      {images > 0 && <HistoryImages source={source} eventId={m.id} count={images} onOpen={onOpen} />}
+      {body.trim() && <div className="bubble">{body}</div>}
+      {files.length > 0 && <Attachments source={source} chat={chat} files={files} onOpen={onOpen} />}
+    </div>
+  );
+}
+
+function HistoryImages({ source, eventId, count, onOpen }: { source: Source; eventId: string; count: number; onOpen: (p: Preview) => void }) {
+  const [urls, setUrls] = useState<(string | null | undefined)[]>(() => Array(count).fill(undefined));
+  useEffect(() => {
+    let alive = true;
+    Array.from({ length: count }, (_, i) => source.command({ type: 'chat_image', event_id: eventId, index: i }, 'chat_image', 30000)
+      .then((r) => alive && setUrls((u) => u.map((v, j) => (j === i ? String(r.data_url) : v))))
+      .catch(() => alive && setUrls((u) => u.map((v, j) => (j === i ? null : v)))));
+    return () => { alive = false; };
+  }, [source, eventId, count]);
+  return (
+    <div className="attachments">
+      {urls.map((url, i) => url
+        ? <button key={i} type="button" className="attach-thumb" aria-label={`Image ${i + 1}`} onClick={() => onOpen({ path: `Image ${i + 1}`, name: `Image ${i + 1}`, kind: 'image', language: '', dataUrl: url, truncated: false })}><img src={url} alt={`Image ${i + 1}`} /></button>
+        : url === null ? <span key={i} className="attach-chip" title="The image is no longer in the agent's history">Image unavailable</span>
+        : <span key={i} className="attach-thumb sk" aria-label="Loading image" />)}
+    </div>
+  );
+}
+
 /** Shown while the agent works, so a quiet chat never looks stuck. */
-function Working({ messages }: { messages: Message[] }) {
+function Working({ source, chat, messages }: { source: Source; chat: ChatT; messages: Message[] }) {
   const [tick, setTick] = useState(0);
   useEffect(() => { const t = window.setInterval(() => setTick((n) => n + 1), 2800); return () => window.clearInterval(t); }, []);
-  const step = describeStep(messages);
+  // What the agent's terminal shows it doing right now (Rust reads the screen); the newest
+  // tool step from its history is the fallback for agents not running in Gnomcode.
+  const [live, setLive] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    const poll = () => source.command({ type: 'agent_activity', session_id: chat.hostedId || chat.id }, 'agent_activity', 5000)
+      .then((r) => { if (alive) setLive(typeof r.text === 'string' ? r.text : null); })
+      .catch(() => undefined);
+    poll();
+    const t = window.setInterval(poll, 2000);
+    return () => { alive = false; window.clearInterval(t); };
+  }, [source, chat.id, chat.hostedId]);
+  const step = live || describeStep(messages);
+  // A new verb every few seconds, picked at random.
+  const verb = useMemo(() => VERBS[(Math.floor(Math.random() * (VERBS.length - 1)) + 1 + tick * 7) % VERBS.length], [tick]);
   return (
     <div className="working" role="status" aria-live="polite">
       <span className="working-dots" aria-hidden="true"><i /><i /><i /></span>
       <div className="grow" style={{ minWidth: 0 }}>
-        <div className="working-verb" key={tick}>{VERBS[tick % VERBS.length]}...</div>
+        <div className="working-verb" key={tick}>{verb}...</div>
         {step && <div className="working-step ellipsis">{step}</div>}
       </div>
     </div>
@@ -190,7 +242,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
             {view.map((b, i) => b.kind === 'tools' ? (
               <div key={`t${i}`} className="tool-line"><Icon name="chevronRight" size={14} />{toolLine(b)}</div>
             ) : b.m.role === 'user' ? (
-              <div key={b.m.id} className="bubble" data-ask={b.m.id}>{b.m.text}</div>
+              <UserMessage key={b.m.id} source={source} chat={chat} m={b.m} onOpen={openPreview} />
             ) : (
               <div key={b.m.id} className="reply">
                 <div className="md" dangerouslySetInnerHTML={{ __html: md.render(b.m.text) }} />
@@ -201,7 +253,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
               </div>
             ))}
 
-            {chat.state === 'running' && approvals.length === 0 && messages !== null && <Working messages={messages} />}
+            {chat.state === 'running' && approvals.length === 0 && messages !== null && <Working source={source} chat={chat} messages={messages} />}
             {approvals.map((a) => (
               <div key={a.id} className="inline-ask" role="group" aria-label="The agent is asking">
                 <span className="grow">{a.summary}</span>
@@ -224,6 +276,13 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
         </div>
 
         <div className="chat-composer">
+          {chat.managed === false ? (
+            <div className="watch-bar" role="status">
+              <Icon name="external" size={16} />
+              <span className="grow">This chat runs in {chat.surface || 'another app'}. You can watch it here; to reply from Gnomcode, continue it here.</span>
+              <button type="button" className="btn primary" onClick={() => act(() => source.command({ type: 'continue_here', session_id: chat.id }, 'continue_here_ack', 90000).then(() => undefined))}>Continue in Gnomcode</button>
+            </div>
+          ) : (
           <Composer
             source={source}
             mention={mention}
@@ -245,6 +304,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
               } else await source.send(chat.id, message);
             })}
           />
+          )}
         </div>
       </section>
 

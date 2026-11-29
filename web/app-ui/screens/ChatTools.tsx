@@ -1,3 +1,4 @@
+import MarkdownIt from 'markdown-it';
 // Everything a chat can do beyond messages: the agent terminal, files, artifacts, the
 // queue and schedules, folder setup, resume and worktree actions. Every call goes through
 // source.command, the desktop's one protocol, so desktop, web and phone behave the same.
@@ -85,7 +86,8 @@ function loadXterm(): Promise<XTermGlobal> {
 }
 
 /** A live terminal: the agent's own, or a plain shell in the chat's folder (`workspace`). */
-export function TerminalPane({ source, chat, workspace = false, onClose }: { source: Source; chat: Chat; workspace?: boolean; onClose: () => void }) {
+/** One live terminal, drawn with xterm and fed by `terminal_screen`. */
+function XTermView({ source, terminalId }: { source: Source; terminalId: string }) {
   const host = useRef<HTMLDivElement>(null);
   const [error, setError] = useState('');
   useEffect(() => {
@@ -95,11 +97,8 @@ export function TerminalPane({ source, chat, workspace = false, onClose }: { sou
     let timer = 0;
     let fit: { fit: () => void } | null = null;
     const observer = new ResizeObserver(() => { try { fit?.fit(); } catch { /* not attached yet */ } });
-    let id = chat.hostedId || chat.id;
-    const start = workspace
-      ? source.command({ type: 'workspace_terminal', session_id: chat.hostedId || chat.id }, 'workspace_terminal', 30000).then((r) => { id = String(r.terminal_id); })
-      : Promise.resolve();
-    start.then(loadXterm).then((x) => {
+    const id = terminalId;
+    loadXterm().then((x) => {
       if (!alive || !host.current) return;
       const dark = !document.documentElement.dataset.theme ? matchMedia('(prefers-color-scheme: dark)').matches : document.documentElement.dataset.theme === 'dark';
       term = new x.Terminal({ fontSize: 13, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', cursorBlink: true, convertEol: false, theme: dark ? { background: '#0d0f12', foreground: '#e6e8eb' } : { background: '#fbfbf9', foreground: '#1c1d1f', cursor: '#1c1d1f' } });
@@ -126,16 +125,60 @@ export function TerminalPane({ source, chat, workspace = false, onClose }: { sou
       poll();
     }).catch((e: Error) => setError(e.message));
     return () => { alive = false; window.clearTimeout(timer); observer.disconnect(); term?.dispose(); };
-  }, [source, chat.id, chat.hostedId, workspace]);
+  }, [source, terminalId]);
 
+  return (
+    <>
+      {error && <p className="term-note" role="status">{error}</p>}
+      <div ref={host} className="term-host" />
+    </>
+  );
+}
+
+/** The agent's own terminal, or the chat's workspace shells as tabs (new, switch, close). */
+export function TerminalPane({ source, chat, workspace = false, onClose }: { source: Source; chat: Chat; workspace?: boolean; onClose: () => void }) {
+  const chatId = chat.hostedId || chat.id;
+  const [shells, setShells] = useState<string[] | null>(workspace ? null : [chatId]);
+  const [active, setActive] = useState<string | null>(workspace ? null : chatId);
+  const [error, setError] = useState('');
+  const open = (fresh: boolean) => source.command({ type: 'workspace_terminal', session_id: chatId, fresh }, 'workspace_terminal', 30000)
+    .then((r) => { const id = String(r.terminal_id); setShells((list) => (list?.includes(id) ? list : [...(list || []), id])); setActive(id); setError(''); })
+    .catch((e: Error) => setError(e.message));
+  useEffect(() => {
+    if (!workspace) return;
+    source.command({ type: 'workspace_terminals', session_id: chatId }, 'workspace_terminals')
+      .then((r) => { const list = (r.terminals as string[]) || []; if (list.length) { setShells(list); setActive(list[0]); } else open(false); })
+      .catch(() => open(false));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [source, chatId, workspace]);
+  const close = (id: string) => source.command({ type: 'close_workspace_terminal', session_id: chatId, terminal_id: id }, 'close_workspace_terminal_ack')
+    .then(() => {
+      const rest = (shells || []).filter((s) => s !== id);
+      setShells(rest);
+      if (active === id) setActive(rest[rest.length - 1] ?? null);
+      if (!rest.length) onClose();
+    })
+    .catch((e: Error) => setError(e.message));
   return (
     <section className="panel term-pane" aria-label={workspace ? 'Workspace terminal' : 'Agent terminal'}>
       <header className="diff-head">
         <span className="grow ellipsis"><b>{workspace ? 'Workspace terminal' : 'Agent terminal'}</b> <span className="faint">{chat.project}</span></span>
-        <button type="button" className="icon-btn" aria-label="Close terminal" onClick={onClose}><Icon name="close" size={16} /></button>
+        {workspace && <button type="button" className="icon-btn" aria-label="New terminal" title="New terminal" onClick={() => open(true)}><Icon name="plus" size={16} /></button>}
+        <button type="button" className="icon-btn" aria-label="Hide terminal" title="Hide (shells keep running)" onClick={onClose}><Icon name="close" size={16} /></button>
       </header>
+      {workspace && shells && shells.length > 0 && (
+        <div className="term-tabs" role="tablist" aria-label="Terminals">
+          {shells.map((id, n) => (
+            <div key={id} className="term-tab" data-active={id === active || undefined}>
+              <button type="button" role="tab" aria-selected={id === active} onClick={() => setActive(id)}><Icon name="terminal" size={13} />Shell {n + 1}</button>
+              <button type="button" className="term-tab-x" aria-label={`Close shell ${n + 1}`} title="Close and end this shell" onClick={() => close(id)}><Icon name="close" size={12} /></button>
+            </div>
+          ))}
+        </div>
+      )}
       {error && <p className="term-note" role="status">{error}</p>}
-      <div ref={host} className="term-host" />
+      {workspace && shells === null && <div style={{ padding: 16 }}><SkRows n={3} icon={false} /></div>}
+      {active && <XTermView key={active} source={source} terminalId={active} />}
     </section>
   );
 }
@@ -149,13 +192,16 @@ function toPreview(r: Reply): Preview {
 }
 
 const EDITABLE = new Set(['text', 'code', 'markdown', 'json', 'csv']);
+// html: false escapes any HTML in the file, so rendering it is safe.
+const md = new MarkdownIt({ html: false, linkify: true });
 
 export function FileView({ source, chat, preview, width, onClose }: { source: Source; chat: Chat; preview: Preview; width: number; onClose: () => void }) {
   const [draft, setDraft] = useState<string | null>(null);
   const [saved, setSaved] = useState(preview.content);
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
-  useEffect(() => { setDraft(null); setSaved(preview.content); setNote(''); }, [preview]);
+  const [source_, setSource] = useState(false);
+  useEffect(() => { setDraft(null); setSaved(preview.content); setNote(''); setSource(false); }, [preview]);
   const canEdit = Boolean(preview.inRepo && saved != null && !preview.truncated && EDITABLE.has(preview.kind));
   const save = () => {
     if (draft == null) return;
@@ -179,6 +225,7 @@ export function FileView({ source, chat, preview, width, onClose }: { source: So
           </>
         ) : (
           <>
+            {preview.kind === 'markdown' && saved != null && <button type="button" className="btn" aria-pressed={source_} onClick={() => setSource((v) => !v)}>{source_ ? 'Preview' : 'Source'}</button>}
             {canEdit && <button type="button" className="btn" onClick={() => { setDraft(saved ?? ''); setNote(''); }}>Edit</button>}
             {preview.inRepo && <button type="button" className="btn" onClick={openIde}><Icon name="external" size={15} />Open in IDE</button>}
           </>
@@ -190,6 +237,7 @@ export function FileView({ source, chat, preview, width, onClose }: { source: So
         : preview.dataUrl && preview.kind === 'image' ? <div className="file-img"><img src={preview.dataUrl} alt={preview.name} /></div>
         : preview.dataUrl && preview.kind === 'pdf' ? <iframe className="file-frame" title={preview.name} src={preview.dataUrl} sandbox="" />
         : preview.kind === 'html' && saved != null ? <iframe className="file-frame" title={preview.name} srcDoc={saved} sandbox="" />
+        : preview.kind === 'markdown' && saved != null && !source_ ? <div className="md file-md" dangerouslySetInnerHTML={{ __html: md.render(saved) }} />
         : saved != null ? <pre className="diff-body">{saved}</pre>
         : <p className="ov-empty" style={{ padding: 16 }}>This file cannot be previewed here.</p>}
       {preview.truncated && <p className="term-note">Showing the start of a large file. Open it in your IDE to edit it.</p>}
@@ -426,3 +474,39 @@ export function FolderBrowser({ source, start, onPick, onClose }: { source: Sour
     </div>
   );
 }
+
+/** Splits "Attached files:" off a message sent from Gnomcode: the words, then the file paths. */
+export function splitAttachments(text: string): { body: string; files: string[] } {
+  const at = text.lastIndexOf('\n\nAttached files:\n');
+  if (at < 0) return { body: text, files: [] };
+  const files = text.slice(at + 18).split('\n').map((l) => l.replace(/^- /, '').trim()).filter(Boolean);
+  return { body: text.slice(0, at), files };
+}
+
+const IMAGE = /\.(png|jpe?g|gif|webp|bmp)$/i;
+
+/** Files attached to a message: images as thumbnails, others as chips; both open in the file view. */
+export function Attachments({ source, chat, files, onOpen }: { source: Source; chat: Chat; files: string[]; onOpen: (p: Preview) => void }) {
+  const [thumbs, setThumbs] = useState<Record<string, string>>({});
+  useEffect(() => {
+    let alive = true;
+    for (const path of files.filter((f) => IMAGE.test(f))) {
+      source.command({ type: 'repo_file', session_id: chat.id, path }, 'repo_file')
+        .then((r) => { if (alive && typeof r.data_url === 'string') setThumbs((t) => ({ ...t, [path]: r.data_url as string })); })
+        .catch(() => undefined);
+    }
+    return () => { alive = false; };
+  }, [source, chat.id, files]);
+  const open = (path: string) => source.command({ type: 'repo_file', session_id: chat.id, path }, 'repo_file').then((r) => onOpen({ ...toPreview(r), inRepo: true })).catch(() => undefined);
+  return (
+    <div className="attachments">
+      {files.map((path) => {
+        const name = path.split('/').pop() || path;
+        return thumbs[path]
+          ? <button key={path} type="button" className="attach-thumb" title={name} onClick={() => open(path)}><img src={thumbs[path]} alt={name} /></button>
+          : <button key={path} type="button" className="attach-chip" title={path} onClick={() => open(path)}><Icon name={IMAGE.test(path) ? 'file' : 'attach'} size={13} /><span className="ellipsis">{name}</span></button>;
+      })}
+    </div>
+  );
+}
+

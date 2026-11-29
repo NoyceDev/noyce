@@ -252,6 +252,25 @@ impl SourceAdapter for ClaudeAdapter {
                         .join("\n"),
                     _ => String::new(),
                 };
+                // Images are never stored: only a marker per image, so the app can fetch the
+                // picture from the agent's own file when the chat is viewed.
+                let images = match content {
+                    Some(Value::Array(blocks)) => blocks
+                        .iter()
+                        .filter(|block| block.get("type").and_then(Value::as_str) == Some("image"))
+                        .count(),
+                    _ => 0,
+                };
+                let text = if images == 0 {
+                    text
+                } else {
+                    let markers = vec![gnomcode_core::chat_meta::IMAGE_MARKER; images].join("\n");
+                    if text.trim().is_empty() {
+                        markers
+                    } else {
+                        format!("{text}\n\n{markers}")
+                    }
+                };
                 let (role, text, status) = if role == ChatRole::User && !text.is_empty() {
                     let flag = |key: &str| obj.get(key).and_then(Value::as_bool) == Some(true);
                     match gnomcode_core::chat_meta::classify_user_entry(

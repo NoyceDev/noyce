@@ -4,6 +4,23 @@
 //! reports, compact summaries and interrupt markers as user-role lines. They are not text the
 //! user typed, so they become system events with a subtype.
 
+/// Stands in for one image in a chat message; the image itself stays in the agent's own log.
+pub const IMAGE_MARKER: &str = "[Image]";
+
+/// Appends one [`IMAGE_MARKER`] line per image to message text (images are never stored).
+#[must_use]
+pub fn with_image_markers(text: String, images: usize) -> String {
+    if images == 0 {
+        return text;
+    }
+    let markers = vec![IMAGE_MARKER; images].join("\n");
+    if text.trim().is_empty() {
+        markers
+    } else {
+        format!("{text}\n\n{markers}")
+    }
+}
+
 /// A user-role entry classified as real user text or a system event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UserEntry {
@@ -249,5 +266,42 @@ mod tests {
             classify_user_entry("Use <b>bold</b> please", false, false),
             UserEntry::User("Use <b>bold</b> please".into())
         );
+    }
+}
+
+/// What a coding agent is doing right now, read from its terminal screen: the newest step line
+/// (Claude Code "⏺ Bash(npm test)", Codex "• Running tests"), without the bullet, skipping the
+/// spinner and status lines. Returns `None` when the screen shows no step.
+#[must_use]
+pub fn activity_from_screen(screen: &str) -> Option<String> {
+    const BULLETS: [char; 6] = ['⏺', '●', '•', '◦', '▸', '→'];
+    screen.lines().rev().find_map(|line| {
+        let line = line.trim();
+        let rest = line.strip_prefix(BULLETS)?.trim();
+        let lower = rest.to_ascii_lowercase();
+        let status = lower.contains("esc to interrupt")
+            || lower.contains("ctrl+c")
+            || lower.starts_with("working");
+        (!status && rest.chars().count() >= 3).then(|| rest.chars().take(160).collect())
+    })
+}
+
+#[cfg(test)]
+mod activity_tests {
+    use super::activity_from_screen;
+
+    #[test]
+    fn picks_the_newest_step_and_skips_spinners() {
+        let claude = "⏺ Read(src/app.ts)\n  ⎿  Read 40 lines\n⏺ Bash(npm test)\n\n✻ Cooking… (12s · esc to interrupt)\n> ";
+        assert_eq!(
+            activity_from_screen(claude).as_deref(),
+            Some("Bash(npm test)")
+        );
+        let codex = "• Ran cargo test\n• Working (5s • esc to interrupt)\n›";
+        assert_eq!(
+            activity_from_screen(codex).as_deref(),
+            Some("Ran cargo test")
+        );
+        assert_eq!(activity_from_screen("PS C:> "), None);
     }
 }

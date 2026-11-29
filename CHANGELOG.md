@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.3.3 - 2026-11-29
+
+Includes everything listed under 1.3.2 and 1.3.1, which were tagged but never released, plus:
+
+- Images in chats: images you paste into Claude Code, Codex or Antigravity show in the chat, read from the agent's own history when you open it and never copied into Gnomcode; files you attach in Gnomcode show as thumbnails and chips.
+- While an agent runs in Gnomcode, the working line shows its current step from its terminal, for all three agents.
+- Workspace terminals open as tabs: start another shell, switch between them, and close one to end it. Terminals no longer show a large blank gap after opening or resizing.
+- Chats running in another app are clearly watch-only, with Continue in Gnomcode to reply from here.
+- Markdown files render in the file view, with a Source toggle.
+- The composer keeps one line in narrow chats; resizing a pane no longer resizes the Overview; the sidebar filter menu stays on screen; panels keep their margin with the sidebar closed.
+- Many more working verbs, some silly.
+
 ## 1.3.2 - 2026-11-29
 
 Includes everything listed under 1.3.1, which was tagged but never released, plus:

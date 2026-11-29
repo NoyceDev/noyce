@@ -56,6 +56,21 @@ pub(crate) fn chat_event_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<C
 }
 
 impl Database {
+    /// Where a chat event sits in its agent's log: the event's session id and byte offset.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the query fails.
+    pub fn chat_event_location(&self, event_id: &str) -> Result<Option<(String, i64)>, Error> {
+        self.conn
+            .query_row(
+                "SELECT session_id, turn_index FROM chat_event WHERE event_id = ?1",
+                params![event_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
     /// Checks whether pre-format-fix chat needs a one-time source repair.
     ///
     /// # Errors
