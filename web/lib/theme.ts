@@ -100,16 +100,26 @@ export function applyAccent(hex: string | null) {
   try {
     if (hex) localStorage.setItem("gnomcode-accent", hex); else localStorage.removeItem("gnomcode-accent");
   } catch { /* storage unavailable */ }
-  if (!hex) { ["--accent", "--on-accent", "--selected", "--accent-tint"].forEach((p) => root.removeProperty(p)); return; }
+  const derived = ["--accent", "--on-accent", "--selected", "--accent-tint", "--canvas", "--panel", "--raised", "--hover", "--line", "--line-strong", "--code-bg"];
+  derived.forEach((p) => root.removeProperty(p));
+  if (!hex) return;
   const dark = isDark();
   const high = document.documentElement.dataset.contrast === "high";
-  const panel: Rgb = high ? (dark ? [0, 0, 0] : [255, 255, 255]) : dark ? [13, 16, 21] : [251, 251, 248];
+  const panel: Rgb = high ? (dark ? [0, 0, 0] : [255, 255, 255]) : dark ? mix([14, 14, 16], toRgb(hex), 0.045) : mix([251, 251, 250], toRgb(hex), 0.02);
   const toward: Rgb = dark ? [255, 255, 255] : [0, 0, 0];
   const need = high ? 7 : 4.5;
   let accent = toRgb(hex);
   for (let t = 0.05; contrastRatio(accent, panel) < need && t <= 1; t += 0.05) accent = mix(toRgb(hex), toward, t);
   const on: Rgb = contrastRatio([0, 0, 0], accent) >= contrastRatio([255, 255, 255], accent) ? [0, 0, 0] : [255, 255, 255];
   root.setProperty("--accent", toHex(accent));
+  // The app takes on the accent: neutral surfaces with a little of its hue mixed in, more on
+  // lines than on backgrounds. High contrast stays pure black or white.
+  if (!high) {
+    const base: Record<string, [Rgb, number]> = dark
+      ? { "--canvas": [[7, 7, 8], 0.04], "--panel": [[14, 14, 16], 0.045], "--raised": [[20, 20, 22], 0.05], "--hover": [[25, 25, 28], 0.06], "--code-bg": [[25, 25, 28], 0.06], "--line": [[33, 33, 37], 0.09], "--line-strong": [[44, 44, 49], 0.1] }
+      : { "--canvas": [[236, 236, 234], 0.03], "--panel": [[251, 251, 250], 0.02], "--raised": [[255, 255, 255], 0.015], "--hover": [[240, 240, 238], 0.04], "--code-bg": [[239, 239, 237], 0.04], "--line": [[224, 224, 220], 0.07], "--line-strong": [[207, 207, 202], 0.09] };
+    for (const [prop, [rgb, amount]] of Object.entries(base)) root.setProperty(prop, toHex(mix(rgb, toRgb(hex), amount)));
+  }
   root.setProperty("--on-accent", toHex(on));
   // The tint behind selected rows: as much accent as the faintest text on it allows.
   const faint = toRgb(getComputedStyle(document.documentElement).getPropertyValue("--faint").trim() || (dark ? "#8a93a3" : "#5b616d"));
