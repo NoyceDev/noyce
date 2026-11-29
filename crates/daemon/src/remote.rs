@@ -1034,6 +1034,22 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
                 }
             }
         }
+        Some("search") => {
+            let query = request.get("query").and_then(Value::as_str).unwrap_or("");
+            if query.len() > 200 {
+                return json!({"type":"error","message":"Search is too long"});
+            }
+            let limit = request
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(40)
+                .clamp(1, 100) as usize;
+            let db = db.lock().await;
+            match db.search_chat_content(query, limit) {
+                Ok(hits) => json!({"type":"search","query":query,"hits":hits.into_iter().map(|(session_id, snippet, at)| json!({"session_id":session_id,"snippet":snippet,"at":at})).collect::<Vec<_>>()}),
+                Err(_) => json!({"type":"error","message":"Could not search"}),
+            }
+        }
         Some("chat") => {
             let Some(session_id) = request.get("session_id").and_then(Value::as_str) else {
                 return json!({"type":"error","message":"Missing session"});

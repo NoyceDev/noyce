@@ -15,8 +15,10 @@ const STATES: [string, string][] = [['all', 'Any status'], ['running', 'Running'
 
 type Group = { project: string; chats: Chat[]; latest: number };
 
-export function Sidebar({ chats, projects, width, view, chatId, onNavigate, onOpenChat, onSettings, onNewChatIn, onArchive, onDeleteChats }: {
+export function Sidebar({ chats, projects, searchContent, width, view, chatId, onNavigate, onOpenChat, onSettings, onNewChatIn, onArchive, onDeleteChats }: {
   chats: Chat[] | null;
+  /** Finds chats by what was said in them (the desktop searches its local history). */
+  searchContent?: (query: string) => Promise<{ id: string; snippet: string }[]>;
   width: number;
   view: string;
   chatId: string | null;
@@ -39,6 +41,7 @@ export function Sidebar({ chats, projects, width, view, chatId, onNavigate, onOp
   const filtering = agentFilter !== 'all' || stateFilter !== 'all' || query.trim() !== '';
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [found, setFound] = useState<Map<string, string>>(new Map());
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<Group | null>(null);
   useEffect(() => {
@@ -50,6 +53,16 @@ export function Sidebar({ chats, projects, width, view, chatId, onNavigate, onOp
     window.addEventListener('keydown', close);
     return () => { window.removeEventListener('pointerdown', close); window.removeEventListener('keydown', close); };
   }, [menuFor]);
+  // Message text is searched on the desktop once you stop typing; titles filter instantly.
+  useEffect(() => {
+    const q = query.trim();
+    if (!searchContent || q.length < 2) { setFound(new Map()); return; }
+    let live = true;
+    const timer = window.setTimeout(() => {
+      searchContent(q).then((hits) => { if (live) setFound(new Map(hits.map((h) => [h.id, h.snippet]))); }).catch(() => { if (live) setFound(new Map()); });
+    }, 250);
+    return () => { live = false; window.clearTimeout(timer); };
+  }, [query, searchContent]);
   const byName = useMemo(() => new Map(projects.map((p) => [p.name, p])), [projects]);
 
   const { groups, hiddenTemp, hiddenArchived } = useMemo(() => {
@@ -58,7 +71,7 @@ export function Sidebar({ chats, projects, width, view, chatId, onNavigate, onOp
     for (const c of chats || []) {
       if (agentFilter !== 'all' && c.agent !== agentFilter) continue;
       if (stateFilter !== 'all' && c.state !== stateFilter) continue;
-      if (q && !`${c.title} ${c.project}`.toLowerCase().includes(q)) continue;
+      if (q && !`${c.title} ${c.project}`.toLowerCase().includes(q) && !found.has(c.id)) continue;
       const g = map.get(c.project) || { project: c.project, chats: [], latest: 0 };
       g.chats.push(c);
       g.latest = Math.max(g.latest, Date.parse(c.lastAt) || 0);
@@ -73,7 +86,7 @@ export function Sidebar({ chats, projects, width, view, chatId, onNavigate, onOp
       hiddenTemp: showTemp ? 0 : all.filter(isTemp).length,
       hiddenArchived: showArchived ? 0 : all.filter((g) => !isTemp(g) && isArchived(g)).length,
     };
-  }, [chats, showTemp, showArchived, byName, agentFilter, stateFilter, query, sort]);
+  }, [chats, showTemp, showArchived, byName, agentFilter, stateFilter, query, sort, found]);
   useEffect(() => setProjectLimit(PROJECT_PAGE), [agentFilter, stateFilter, query, sort]);
   useEffect(() => {
     if (!filterOpen) return;
@@ -147,6 +160,7 @@ export function Sidebar({ chats, projects, width, view, chatId, onNavigate, onOp
                   <span className={`dot ${c.state === 'idle' ? 'none' : c.state}`} aria-label={c.state === 'idle' ? undefined : c.state === 'running' ? 'Running' : 'Needs you'} />
                   <span className="title">{c.title}</span>
                   <span className="when">{ago(c.lastAt)}</span>
+                  {found.get(c.id) && <span className="hit">{found.get(c.id)}</span>}
                 </button>
               ))}
               {isOpen && g.chats.length > PER_PROJECT && !expanded[g.project] && (

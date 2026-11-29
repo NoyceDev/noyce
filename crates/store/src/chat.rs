@@ -96,6 +96,58 @@ impl Database {
         Ok(())
     }
 
+    /// Finds chats whose messages contain `query` (case-insensitive), the best match per chat,
+    /// newest first. Only what the user and the agent said is searched, never tool steps or
+    /// thoughts. Returns `(session_id, snippet, created_at)`.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the query fails.
+    pub fn search_chat_content(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<(String, String, String)>, Error> {
+        let needle = query.trim();
+        if needle.chars().count() < 2 {
+            return Ok(Vec::new());
+        }
+        let pattern = format!(
+            "%{}%",
+            needle
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_")
+        );
+        let mut statement = self.conn.prepare(
+            "SELECT session_id, content, created_at FROM chat_event \
+             WHERE role IN ('user','assistant') AND coalesce(status,'')<>'thinking' \
+             AND content LIKE ?1 ESCAPE '\\' ORDER BY created_at DESC LIMIT 2000",
+        )?;
+        let rows = statement.query_map([pattern], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        let mut seen = std::collections::HashSet::new();
+        let mut hits = Vec::new();
+        for row in rows {
+            let (session, content, at) = row?;
+            if !seen.insert(session.clone()) {
+                continue;
+            }
+            let content = gnomcode_core::redact::redact_chat_content(&content);
+            if let Some(snippet) = gnomcode_core::chat_meta::search_snippet(&content, needle, 60) {
+                hits.push((session, snippet, at));
+                if hits.len() >= limit {
+                    break;
+                }
+            }
+        }
+        Ok(hits)
+    }
+
     /// Restores content for an existing event without inserting deleted history.
     ///
     /// # Errors
@@ -582,6 +634,82 @@ mod tests {
         );
         db.finish_chat_format_repair().expect("finish");
         assert!(!db.chat_format_needs_repair().expect("finished"));
+    }
+
+    #[test]
+    fn search_finds_messages_per_chat_and_skips_steps_and_wildcards() {
+        let db = Database::open_in_memory().expect("db");
+        db.conn
+            .execute(
+                "INSERT INTO project(id,canonical_key,repo_root,name) VALUES ('p','p','r','p')",
+                [],
+            )
+            .expect("project");
+        for id in ["s1", "s2"] {
+            db.conn.execute("INSERT INTO session(id,agent,surface,project_id,state,started_at,last_event_at) VALUES (?1,'codex','cli','p','idle','2026-11-01T00:00:00Z','2026-11-01T00:00:00Z')", [id]).expect("session");
+        }
+        let add = |id: &str,
+                   session: &str,
+                   role: &str,
+                   content: &str,
+                   status: Option<&str>,
+                   at: &str| {
+            db.conn.execute("INSERT INTO chat_event(event_id,session_id,turn_index,role,content,status,created_at) VALUES (?1,?2,1,?3,?4,?5,?6)", rusqlite::params![id, session, role, content, status, at]).expect("event");
+        };
+        add(
+            "a",
+            "s1",
+            "user",
+            "fix the Retry loop",
+            None,
+            "2026-11-01T00:00:01Z",
+        );
+        add(
+            "b",
+            "s1",
+            "assistant",
+            "the retry loop was fixed",
+            None,
+            "2026-11-01T00:00:02Z",
+        );
+        add(
+            "c",
+            "s2",
+            "system",
+            "retry in a thought",
+            Some("thinking"),
+            "2026-11-01T00:00:03Z",
+        );
+        add(
+            "d",
+            "s2",
+            "tool",
+            "retry as a step",
+            None,
+            "2026-11-01T00:00:04Z",
+        );
+        add("e", "s2", "user", "100% sure", None, "2026-11-01T00:00:05Z");
+        let hits = db.search_chat_content("RETRY", 10).expect("search");
+        assert_eq!(
+            hits.len(),
+            1,
+            "one best hit per chat, steps and thoughts skipped: {hits:?}"
+        );
+        assert_eq!(hits[0].0, "s1");
+        assert!(hits[0].1.contains("retry loop"));
+        assert_eq!(
+            db.search_chat_content("100%", 10)
+                .expect("literal percent")
+                .len(),
+            1
+        );
+        assert_eq!(db.search_chat_content("%", 10).expect("too short").len(), 0);
+        assert_eq!(
+            db.search_chat_content("a%b", 10)
+                .expect("no wildcard")
+                .len(),
+            0
+        );
     }
 
     #[test]

@@ -305,3 +305,58 @@ mod activity_tests {
         assert_eq!(activity_from_screen("PS C:> "), None);
     }
 }
+
+/// A short excerpt of `text` around the first case-insensitive match of `needle`, with `...`
+/// where it was cut, on one line. `None` when the text does not contain it.
+#[must_use]
+pub fn search_snippet(text: &str, needle: &str, radius: usize) -> Option<String> {
+    let needle = needle.trim().to_lowercase();
+    if needle.is_empty() {
+        return None;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let lower: Vec<char> = text
+        .chars()
+        .map(|c| c.to_lowercase().next().unwrap_or(c))
+        .collect();
+    let target: Vec<char> = needle.chars().collect();
+    let at = lower
+        .windows(target.len())
+        .position(|w| w == target.as_slice())?;
+    let start = at.saturating_sub(radius);
+    let end = (at + target.len() + radius).min(chars.len());
+    let body: String = chars[start..end]
+        .iter()
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    Some(format!(
+        "{}{body}{}",
+        if start > 0 { "..." } else { "" },
+        if end < chars.len() { "..." } else { "" }
+    ))
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::search_snippet;
+
+    #[test]
+    fn a_snippet_centres_on_the_match_and_marks_cuts() {
+        let text = format!(
+            "{} the Retry path is broken {}",
+            "a ".repeat(100),
+            "b ".repeat(100)
+        );
+        let s = search_snippet(&text, "RETRY PATH", 10).expect("match");
+        assert!(s.starts_with("...") && s.ends_with("..."));
+        assert!(s.contains("the Retry path is"));
+        assert_eq!(
+            search_snippet("short text", "text", 50).as_deref(),
+            Some("short text")
+        );
+        assert_eq!(search_snippet("nothing here", "zzz", 10), None);
+        assert_eq!(search_snippet("x", "  ", 10), None);
+    }
+}

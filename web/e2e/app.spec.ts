@@ -450,3 +450,19 @@ test('the chat shows what the agent thought, groups its tool steps, and lists to
   await expect(column.getByText('src/app.ts')).toBeVisible();
   await expect(column.locator('.reply')).toContainText('All done.');
 });
+
+test('searching chats also finds what was said inside them and shows where', async ({ page, openApp }) => {
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const id = decodeURIComponent((await page.evaluate(() => location.hash)).replace(/^#\/chat\//, ''));
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON();
+    if (body?.type !== 'search') return route.continue();
+    return route.fulfill({ json: { type: 'search', query: body.query, hits: [{ session_id: id, snippet: '...the zzqq retry loop was fixed...', at: new Date().toISOString() }] } });
+  });
+  await page.getByRole('button', { name: 'Filter and sort chats' }).click();
+  await page.getByRole('searchbox', { name: 'Search chats' }).fill('zzqq retry');
+  const hit = page.locator('.chat-row .hit');
+  await expect(hit).toContainText('retry loop was fixed');
+  await expect(page.locator('.chat-row')).toHaveCount(1);
+});

@@ -120,6 +120,11 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
     try { localStorage.setItem('gnomcode-app-panel', panelOpen ? 'open' : 'closed'); } catch { /* storage unavailable */ }
   }, [panelOpen]);
 
+  const searchContent = useCallback(async (query: string) => {
+    const reply = await source.command({ type: 'search', query }, 'search', 15000);
+    const hits = (reply.hits as { session_id: string; snippet: string }[]) || [];
+    return hits.map((h) => ({ id: h.session_id, snippet: h.snippet }));
+  }, [source]);
   const refresh = useCallback(() => {
     if (link === 'signed-out') return;
     source.chats().then(setChats).catch(() => setChats((c) => c ?? []));
@@ -176,7 +181,7 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
       <div className="body">
         {sidebarOpen && (
           <>
-            <Sidebar chats={chats} projects={projects} width={sidebarWidth}
+            <Sidebar chats={chats} projects={projects} searchContent={searchContent} width={sidebarWidth}
               onNewChatIn={(p) => { setStartIn(p); go('home'); }}
               onArchive={(p, archived) => source.archiveProject(p.id, archived).then(refresh).then(() => setToast(archived ? `${p.name} archived. Its usage still counts in Insights.` : `${p.name} restored.`)).catch((e: Error) => setToast(e.message))}
               onDeleteChats={(list) => Promise.all(list.map((c) => source.deleteChat(c.id))).then(refresh).then(() => setToast(`${list.length} ${list.length === 1 ? 'chat' : 'chats'} deleted. Usage totals are unchanged.`)).catch((e: Error) => setToast(e.message))} view={route.view} chatId={route.chatId} onNavigate={(v) => go(v)} onOpenChat={(id) => go('chat', id)} onSettings={() => setSettingsOpen(true)} />

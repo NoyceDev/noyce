@@ -683,3 +683,5 @@ button.tool-line:hover { color: var(--text-2); }
 .older-note { text-align: center; color: var(--muted, #888); font-size: 12px; margin: 4px 0 12px; }
 .heat-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); flex-wrap: wrap; }
 .heat-head h2 { margin: 0; }
+.chat-row:has(.hit) { height: auto; flex-wrap: wrap; padding-block: 6px; }
+.chat-row .hit { flex-basis: 100%; min-width: 0; margin-left: 20px; color: var(--faint); font-size: var(--t-small); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
