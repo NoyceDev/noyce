@@ -399,7 +399,7 @@ test('changes still list when the whole diff was too big, and a file loads its o
   const row = overview.getByRole('button', { name: /^Changes/ });
   await expect(row).toContainText('2 files');
   await expect(row).not.toContainText('None');
-  await row.click();
+  // The list is open from the start, like a git client's.
   await expect(overview.getByRole('button', { name: /docs\/new\.md|new\.md/ })).toBeVisible();
   await overview.getByRole('button', { name: /app\.rs/ }).click();
   await expect(page.locator('.diff-body')).toContainText('+new line');
@@ -522,4 +522,49 @@ test('on a phone, usage comes before limits and the period control stays in view
   await page.locator('.panel.page').evaluate((el) => { el.scrollTop = el.scrollHeight; });
   const head = (await page.locator('.insights-page .page-head').boundingBox())!;
   expect(head.y).toBeLessThan(80);
+});
+
+test('letters stay in order even when a phone keyboard drops the caret to the start', async ({ page, openApp }) => {
+  await openApp();
+  const box = page.getByRole('textbox', { name: 'Message' });
+  await box.click();
+  await page.keyboard.type('h');
+  // The keyboard moves the caret to the start before each next letter.
+  for (const letter of ['e', 'y', 'o', 'o']) {
+    await box.evaluate((el) => (el as HTMLTextAreaElement).setSelectionRange(0, 0));
+    await page.keyboard.type(letter);
+  }
+  await expect(box).toHaveValue('heyoo');
+  // A caret you moved yourself is respected.
+  await box.evaluate((el) => (el as HTMLTextAreaElement).setSelectionRange(0, 0));
+  await box.dispatchEvent('pointerdown');
+  await page.keyboard.type('>');
+  await expect(box).toHaveValue('>heyoo');
+});
+
+test('changes list files like a git client: state letter, folder, staged mark, counts and branch', async ({ page, openApp }) => {
+  const diff = ['diff --git a/src/app.rs b/src/app.rs', '--- a/src/app.rs', '+++ b/src/app.rs', '@@ -1 +1,2 @@', '-old', '+new', '+more', 'diff --git a/docs/new.md b/docs/new.md', 'new file mode 100644', '--- /dev/null', '+++ b/docs/new.md', '@@ -0,0 +1 @@', '+hello'].join(String.fromCharCode(10));
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON?.() ?? {};
+    if (body.type !== 'session_changes') return route.continue();
+    return route.fulfill({ json: { type: 'session_changes', diff, status: '', truncated: false, git_branch: { name: 'feature/x', upstream: 'origin/feature/x', ahead: 2, behind: 0 }, files: [
+      { path: 'src/app.rs', state: 'modified', staged: true, unstaged: false, added: 2, removed: 1, binary: false },
+      { path: 'docs/new.md', state: 'untracked', staged: false, unstaged: true, added: 1, removed: 0, binary: false },
+    ] } });
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await expect(overview.locator('.ov-branch')).toContainText('feature/x');
+  await expect(overview.locator('.ov-branch')).toContainText('2 to push');
+  const app = overview.locator('.ov-file', { hasText: 'app.rs' });
+  await expect(app.locator('.git-badge')).toHaveText('M');
+  await expect(app.locator('.ov-dir')).toHaveText('src/');
+  await expect(app.locator('.git-staged')).toHaveCount(1);
+  await expect(app).toContainText('+2');
+  const added = overview.locator('.ov-file', { hasText: 'new.md' });
+  await expect(added.locator('.git-badge')).toHaveText('U');
+  await added.click();
+  await expect(page.locator('.diff-body')).toContainText('+hello');
 });

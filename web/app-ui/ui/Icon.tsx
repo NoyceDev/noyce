@@ -26,6 +26,7 @@ const PATHS: Record<string, string> = {
   close: 'M6 6l12 12M18 6L6 18',
   copy: 'M8 8h12v12H8zM4 16V4h12',
   diff: 'M8 4v16M16 4v16M4 12h16',
+  branch: 'M6 4v16M18 10a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM6 20a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM18 10c0 4-6 3-12 8',
   more: 'M12 5v.01M12 12v.01M12 19v.01',
   file: 'M6 3h8l4 4v14H6zM14 3v4h4',
   external: 'M14 4h6v6M20 4l-9 9M18 14v6H4V6h6',

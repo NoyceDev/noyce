@@ -23,6 +23,31 @@ struct SessionChanges {
     status: String,
     lossy: bool,
     truncated: bool,
+    /// One entry per changed file, as a git client lists them.
+    files: Vec<Value>,
+    /// The checked-out branch and how far it is from its upstream.
+    git_branch: Option<gnomcode_core::gitchanges::BranchInfo>,
+}
+
+/// New files git does not track yet are shown in full, within these bounds.
+const MAX_NEW_FILES: usize = 300;
+const MAX_NEW_FILE_BYTES: u64 = 256 * 1024;
+const MAX_NEW_FILES_TOTAL: usize = 768 * 1024;
+
+/// A whole-file diff for a file git does not track, read from the workspace (text only, bounded).
+fn untracked_diff(repo: &Path, path: &str) -> Option<String> {
+    if !Path::new(path)
+        .components()
+        .all(|part| matches!(part, std::path::Component::Normal(_)))
+    {
+        return None;
+    }
+    let full = repo.join(path);
+    let meta = std::fs::symlink_metadata(&full).ok()?;
+    if !meta.is_file() || meta.len() > MAX_NEW_FILE_BYTES {
+        return None;
+    }
+    gnomcode_core::gitchanges::new_file_diff(path, &std::fs::read(full).ok()?)
 }
 
 #[derive(Default, Deserialize)]
@@ -155,15 +180,69 @@ async fn collect_changes(
         Err(ChangesError::TooLarge) => (String::new(), false, true),
         Err(error) => return Err(error),
     };
-    let (status_raw, status_lossy) =
-        run_git_readonly(&canonical, &["status", "--porcelain=v1", "-z"]).await?;
-    let status = status_raw.replace('\0', "\n");
+    let (status_raw, status_lossy) = run_git_readonly(
+        &canonical,
+        &["status", "--porcelain=v1", "-z", "--branch", "-uall"],
+    )
+    .await?;
+    let (git_branch, mut entries) = gnomcode_core::gitchanges::parse_status(&status_raw);
+    if let Some(path) = path {
+        entries.retain(|entry| entry.path == path || entry.old_path.as_deref() == Some(path));
+    }
+    // `git diff` leaves out files git does not track yet; a git client shows them as added.
+    let mut diff = diff;
+    let mut budget = MAX_NEW_FILES_TOTAL;
+    let mut binary_new = std::collections::HashSet::new();
+    if !truncated {
+        for entry in entries.iter().filter(|e| e.untracked()).take(MAX_NEW_FILES) {
+            match untracked_diff(&canonical, &entry.path) {
+                Some(patch) if patch.len() <= budget => {
+                    budget -= patch.len();
+                    diff.push_str(&patch);
+                }
+                Some(_) => {}
+                None => {
+                    binary_new.insert(entry.path.clone());
+                }
+            }
+        }
+    }
+    let counts: std::collections::HashMap<String, gnomcode_core::gitchanges::FileCount> =
+        gnomcode_core::gitchanges::per_file_counts(&diff)
+            .into_iter()
+            .map(|count| (count.path.clone(), count))
+            .collect();
+    let files = entries
+        .iter()
+        .map(|entry| {
+            let count = counts.get(&entry.path);
+            json!({
+                "path": entry.path,
+                "old_path": entry.old_path,
+                "state": entry.state(),
+                "staged": entry.staged(),
+                "unstaged": entry.unstaged(),
+                "added": count.map_or(0, |c| c.added),
+                "removed": count.map_or(0, |c| c.removed),
+                "binary": count.is_some_and(|c| c.binary) || binary_new.contains(&entry.path),
+                "counted": count.is_some(),
+            })
+        })
+        .collect();
+    // The plain status lines stay for older apps, without the branch header.
+    let status = entries
+        .iter()
+        .map(|entry| format!("{}{} {}", entry.index, entry.worktree, entry.path))
+        .collect::<Vec<_>>()
+        .join("\n");
     Ok(SessionChanges {
         repo: gnomcode_platform::workspaces::display_path(&canonical),
         diff,
         status,
         lossy: diff_lossy || status_lossy,
         truncated,
+        files,
+        git_branch,
     })
 }
 
@@ -189,6 +268,8 @@ pub(crate) async fn get_handler(
         "status": changes.status,
         "lossy": changes.lossy,
         "truncated": changes.truncated,
+        "files": changes.files,
+        "git_branch": changes.git_branch,
     })))
 }
 
@@ -213,6 +294,8 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             "status": changes.status,
             "lossy": changes.lossy,
             "truncated": changes.truncated,
+            "files": changes.files,
+            "git_branch": changes.git_branch,
         }),
         Err(err) => json!({"type": "error", "message": err.message()}),
     }
@@ -290,6 +373,92 @@ mod tests {
         assert!(status.contains("?? untracked.txt"));
         let diff = response["diff"].as_str().expect("diff");
         assert!(diff.contains("tracked.txt"));
+    }
+
+    #[tokio::test]
+    async fn changes_list_files_like_a_git_client_with_new_files_shown_in_full() {
+        let repo = tempfile::tempdir().expect("repo");
+        let git = |args: &[&str]| {
+            assert!(
+                std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(repo.path())
+                    .status()
+                    .expect("git")
+                    .success()
+            );
+        };
+        git(&["init", "-b", "main"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "user.name", "Test"]);
+        std::fs::write(repo.path().join("staged.rs"), "a\n").expect("write");
+        std::fs::write(repo.path().join("edited.rs"), "a\nb\n").expect("write");
+        std::fs::write(repo.path().join("gone.rs"), "x\n").expect("write");
+        git(&["add", "."]);
+        git(&["commit", "-m", "init"]);
+        std::fs::write(repo.path().join("staged.rs"), "a\nadded\n").expect("stage");
+        git(&["add", "staged.rs"]);
+        std::fs::write(repo.path().join("edited.rs"), "a\nchanged\n").expect("edit");
+        std::fs::remove_file(repo.path().join("gone.rs")).expect("delete");
+        std::fs::create_dir(repo.path().join("src")).expect("dir");
+        std::fs::write(
+            repo.path().join("src").join("new.rs"),
+            "fn main() {}\n// two\n",
+        )
+        .expect("new");
+
+        let db = seeded_db_with_session("codex:client-test", repo.path());
+        let response = remote_command(
+            &db,
+            &json!({"type": "changes", "session_id": "codex:client-test"}),
+        )
+        .await;
+        assert_eq!(response["type"], "changes", "{response}");
+        assert_eq!(response["git_branch"]["name"], "main");
+        let files = response["files"].as_array().expect("files");
+        let file = |path: &str| {
+            files
+                .iter()
+                .find(|f| f["path"] == path)
+                .expect("file is listed")
+        };
+        assert_eq!(file("staged.rs")["state"], "modified");
+        assert_eq!(file("staged.rs")["staged"], true);
+        assert_eq!(file("staged.rs")["unstaged"], false);
+        assert_eq!(
+            (
+                file("staged.rs")["added"].as_u64(),
+                file("staged.rs")["removed"].as_u64()
+            ),
+            (Some(1), Some(0))
+        );
+        assert_eq!(file("edited.rs")["staged"], false);
+        assert_eq!(
+            (
+                file("edited.rs")["added"].as_u64(),
+                file("edited.rs")["removed"].as_u64()
+            ),
+            (Some(1), Some(1))
+        );
+        assert_eq!(file("gone.rs")["state"], "deleted");
+        // A new file inside a new folder is listed by its own path, with its lines, and its diff is there.
+        assert_eq!(file("src/new.rs")["state"], "untracked");
+        assert_eq!(file("src/new.rs")["added"].as_u64(), Some(2));
+        assert!(
+            response["diff"]
+                .as_str()
+                .expect("diff")
+                .contains("+++ b/src/new.rs")
+        );
+
+        let single = remote_command(
+            &db,
+            &json!({"type": "changes", "session_id": "codex:client-test", "path": "src/new.rs"}),
+        )
+        .await;
+        let diff = single["diff"].as_str().expect("diff");
+        assert!(diff.contains("+fn main() {}"), "{diff}");
+        assert_eq!(single["files"].as_array().expect("files").len(), 1);
     }
 
     #[tokio::test]

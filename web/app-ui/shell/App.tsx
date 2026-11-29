@@ -8,7 +8,7 @@ import { Icon, Mark } from '../ui/Icon';
 import { SkChat } from '../ui/Skeleton';
 import { Search } from './Search';
 import { useRefreshOnReturn } from '../ui/live';
-import { applyAccent, readAccent } from '../../lib/theme';
+import { applyAccent, readAccent, syncNativeBars } from '../../lib/theme';
 import { Resizer, useStoredWidth } from '../ui/Resizer';
 import { Home } from '../screens/Home';
 import { Chat } from '../screens/Chat';
@@ -154,6 +154,8 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
   const [searchOpen, setSearchOpen] = useState(false);
   // A chosen accent is derived for the current light, dark or high-contrast theme.
   useEffect(() => { applyAccent(readAccent()); }, []);
+  // The phone's status and navigation bars take the colors at the top and bottom of what is on screen.
+  useEffect(() => { syncNativeBars(); }, [route.view, route.chatId, settingsOpen, sidebarOpen, link]);
   // Panes fade under their top edge only once scrolled (see .is-scrolled in app.css).
   useEffect(() => {
     const onScroll = (e: Event) => { const el = e.target; if (el instanceof HTMLElement) el.classList.toggle('is-scrolled', el.scrollTop > 2); };
@@ -204,6 +206,15 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
     source.today().then(setToday).catch(() => undefined);
     source.projects().then(setProjects).catch(() => undefined);
   }, [source, link]);
+
+  // A chat just started has no history yet and is listed as a placeholder; refresh quickly for a while so
+  // the real chat replaces it as soon as the agent writes its first lines.
+  const [launchedAt, setLaunchedAt] = useState(0);
+  useEffect(() => {
+    if (!launchedAt) return;
+    const timer = window.setInterval(() => { if (Date.now() - launchedAt > 60000) window.clearInterval(timer); else refresh(); }, 2000);
+    return () => window.clearInterval(timer);
+  }, [launchedAt, refresh]);
 
   useRefreshOnReturn(refresh);
   useEffect(() => {
@@ -268,7 +279,7 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
           </>
         )}
         {route.view === 'home' && (
-          <Home key={startIn?.folder || 'home'} startIn={startIn} source={source} name={name} chats={chats} limits={limits} agent={agent} onAgent={setAgent} onOpenChat={(id) => go('chat', id)} onLaunched={(id) => { refresh(); go('chat', id); }} onCompare={(a, b) => { refresh(); go('compare', `${a},${b}`); }} />
+          <Home key={startIn?.folder || 'home'} startIn={startIn} source={source} name={name} chats={chats} limits={limits} agent={agent} onAgent={setAgent} onOpenChat={(id) => go('chat', id)} onLaunched={(id) => { refresh(); setLaunchedAt(Date.now()); go('chat', id); }} onCompare={(a, b) => { refresh(); setLaunchedAt(Date.now()); go('compare', `${a},${b}`); }} />
         )}
         {route.view === 'chat' && current && <Chat key={current.id} source={source} chat={current} limits={limits} onOpenChat={(id) => go('chat', id)} panelOpen={panelOpen} onChanged={refresh} />}
         {route.view === 'chat' && !current && (

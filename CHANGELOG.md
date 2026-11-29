@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.3.6 - unreleased
+
+Phone reliability, a real git Changes list and code colors.
+
+- Typing no longer comes out reversed. Keys typed into an agent's terminal are sent strictly in order (separate requests could arrive out of order and turn "hey" into "yeh"), and the message box keeps letters in order even when a phone keyboard drops the caret to the start.
+- Android: opening the keyboard no longer squeezes the app into a thin strip (the keyboard was subtracted twice), so fields and the workspace terminal show what you type. The status and navigation bars take the colors at the top and bottom of the screen, and notifications and the status bar show the Gnomcode mark.
+- Remote: a phone coming back from a lock or another app reconnects by itself instead of needing a restart (the relay replaces its dead link and asks the desktop to start a fresh session, and the desktop answers a returning phone with a new handshake). The relay never pings desktops, which made installed desktops drop the link every few seconds. Reconnects back off, and the phone says why it is offline and offers Reconnect.
+- Changes lists files the way a git client does: a state letter (modified, added, untracked, deleted, renamed, conflicted), the folder, a staged mark, line counts, new files shown in full, the branch with commits to push or pull, refreshed while the agent works without flashing.
+- Code in the file viewer has line numbers and syntax colors, and code blocks in replies use the same colors.
+- A message you send shows at once with the working indicator, instead of vanishing until the agent's history catches up. A new chat fills in as soon as the agent starts writing.
+- Chats that switched agents, and chats started from Gnomcode, show as one row in the desktop sidebar instead of two or three.
+- Phone: menus (agent, limits, folder) close with a tap outside or a close button, the message box has no focus ring, Insights shows usage before limits with the period control kept in view, the notification prompt closes as soon as you allow it, and scrollbars follow the theme.
+- The website has a new landing page with real screenshots, five new guides, structured data for search and answer engines, security headers, and one app address (old /remote, /app and /settings links redirect to /console).
+
 ## 1.3.5 - 2026-11-29
 
 Chats show what the agent did, and the phone stays connected.

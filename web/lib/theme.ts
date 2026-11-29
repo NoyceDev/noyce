@@ -23,20 +23,38 @@ export function applyThemeMode(mode: ThemeMode) {
   syncNativeBars();
 }
 
-type BarsBridge = { setSystemBars(options: { color: string; dark: boolean }): Promise<void> };
+type BarsBridge = { setSystemBars(options: { color: string; dark: boolean; navColor?: string; navDark?: boolean }): Promise<void> };
 
-/** Android app: paint the status and navigation bars with the page background (ADR 0066). */
+/** The color actually painted behind an element: its own background, or the nearest one behind it. */
+function paintedColor(start: Element | null): [number, number, number] | null {
+  for (let el: Element | null = start; el; el = el.parentElement) {
+    const match = getComputedStyle(el).backgroundColor.match(/\d+(\.\d+)?/g);
+    if (!match || match.length < 3) continue;
+    const alpha = match.length > 3 ? Number(match[3]) : 1;
+    if (alpha < 0.5) continue;
+    return [Number(match[0]), Number(match[1]), Number(match[2])];
+  }
+  return null;
+}
+
+const hex = ([r, g, b]: [number, number, number]) => "#" + [r, g, b].map((v) => Math.round(v).toString(16).padStart(2, "0")).join("");
+const darkColor = ([r, g, b]: [number, number, number]) => 0.2126 * r + 0.7152 * g + 0.0722 * b < 128;
+
+/**
+ * Android app: paint the status bar with the color at the top of the screen and the navigation bar
+ * with the color at the bottom, so the app runs seamlessly into both (ADR 0066).
+ */
 export function syncNativeBars() {
   if (typeof window === "undefined") return;
   const cap = (globalThis as { Capacitor?: { isNativePlatform?: () => boolean; Plugins?: { WidgetBridge?: BarsBridge } } }).Capacitor;
   const bridge = cap?.isNativePlatform?.() ? cap.Plugins?.WidgetBridge : undefined;
   if (!bridge) return;
   requestAnimationFrame(() => {
-    const match = getComputedStyle(document.body).backgroundColor.match(/\d+(\.\d+)?/g);
-    if (!match || match.length < 3) return;
-    const [r, g, b] = match.slice(0, 3).map(Number);
-    const color = "#" + [r, g, b].map((v) => Math.round(v).toString(16).padStart(2, "0")).join("");
-    void bridge.setSystemBars({ color, dark: 0.2126 * r + 0.7152 * g + 0.0722 * b < 128 }).catch(() => undefined);
+    const at = (y: number) => paintedColor(document.elementFromPoint(Math.floor(window.innerWidth / 2), y));
+    const top = at(1) || paintedColor(document.body);
+    const bottom = at(window.innerHeight - 2) || top;
+    if (!top || !bottom) return;
+    void bridge.setSystemBars({ color: hex(top), dark: darkColor(top), navColor: hex(bottom), navDark: darkColor(bottom) }).catch(() => undefined);
   });
 }
 

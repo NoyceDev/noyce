@@ -2,7 +2,8 @@ import MarkdownIt from 'markdown-it';
 // Everything a chat can do beyond messages: the agent terminal, files, artifacts, the
 // queue and schedules, folder setup, resume and worktree actions. Every call goes through
 // source.command, the desktop's one protocol, so desktop, web and phone behave the same.
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { highlightLines, isCode } from '../ui/highlight';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Chat, Reply, Source } from '../data/source';
 import { Confirm } from '../ui/Confirm';
 import { when } from '../ui/format';
@@ -108,9 +109,21 @@ function XTermView({ source, terminalId }: { source: Source; terminalId: string 
       term.open(host.current);
       try { fit?.fit(); } catch { /* sized on next frame */ }
       observer.observe(host.current);
-      term.onData((text) => {
-        source.command({ type: 'terminal_input', session_id: id, text, request_id: `t-${Date.now().toString(36)}` }, 'terminal_input_ack').catch((e: Error) => setError(e.message));
-      });
+      // Keys go out strictly in the order they were typed: one request at a time, and whatever was typed
+      // while it was on its way goes in the next one. Separate requests in flight together can arrive in
+      // any order, which typed "hey" into the agent as "yeh".
+      let pending = '';
+      let sending = false;
+      const flush = () => {
+        if (sending || !pending || !alive) return;
+        const text = pending;
+        pending = '';
+        sending = true;
+        source.command({ type: 'terminal_input', session_id: id, text, request_id: `t-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}` }, 'terminal_input_ack')
+          .catch((e: Error) => setError(e.message))
+          .finally(() => { sending = false; flush(); });
+      };
+      term.onData((text) => { pending += text; flush(); });
       const poll = () => {
         if (!alive || !term) return;
         source.command({ type: 'terminal_screen', session_id: id, after: cursor, cols: term.cols, rows: term.rows }, 'terminal_screen')
@@ -187,6 +200,16 @@ export function TerminalPane({ source, chat, workspace = false, onClose }: { sou
 
 /* ---------- Files and artifacts ---------- */
 
+/** A file's text with line numbers and syntax colors, like an editor shows it. */
+function CodeView({ text, language, path }: { text: string; language: string; path: string }) {
+  const lines = useMemo(() => highlightLines(text, language, path), [text, language, path]);
+  return (
+    <div className="code-view" role="region" aria-label={`${path.split('/').pop() || 'File'} contents`} tabIndex={0} style={{ ['--gutter' as string]: `${String(lines.length).length + 1}ch` }}>
+      {lines.map((html, i) => <div key={i} className="cl"><span className="ln" aria-hidden="true">{i + 1}</span><code dangerouslySetInnerHTML={{ __html: html || ' ' }} /></div>)}
+    </div>
+  );
+}
+
 export interface Preview { path: string; name: string; kind: string; language: string; content?: string; dataUrl?: string; truncated: boolean; /** A file in the chat's folder: it can be edited and opened in an IDE. */ inRepo?: boolean }
 
 /** Only real web addresses become links: "AGENTS.md" and "README.md" are file names, not domains. */
@@ -234,7 +257,7 @@ function toPreview(r: Reply): Preview {
 
 const EDITABLE = new Set(['text', 'code', 'markdown', 'json', 'csv']);
 // html: false escapes any HTML in the file, so rendering it is safe.
-const md = new MarkdownIt({ html: false, linkify: true });
+const md = new MarkdownIt({ html: false, linkify: true, highlight: (code, lang) => (isCode(lang, '') ? highlightLines(code, lang).join(String.fromCharCode(10)) : '') });
 onlyWebLinks(md);
 
 export function FileView({ source, chat, preview, width, onClose, onOpenFile }: { source: Source; chat: Chat; preview: Preview; width: number; onClose: () => void; onOpenFile?: (p: Preview) => void }) {
@@ -281,7 +304,7 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile }: 
         : preview.dataUrl && preview.kind === 'pdf' ? <iframe className="file-frame" title={preview.name} src={preview.dataUrl} sandbox="" />
         : preview.kind === 'html' && saved != null ? <iframe className="file-frame" title={preview.name} srcDoc={saved} sandbox="" />
         : preview.kind === 'markdown' && saved != null && !source_ ? <div className="md file-md" onClick={(e) => followLink(e, { source, chat, folder: preview.path.split('/').slice(0, -1).join('/'), onOpen: (p) => onOpenFile?.(p), onError: setNote })} dangerouslySetInnerHTML={{ __html: md.render(saved) }} />
-        : saved != null ? <pre className="diff-body">{saved}</pre>
+        : saved != null ? <CodeView text={saved} language={preview.language} path={preview.path} />
         : <p className="ov-empty" style={{ padding: 16 }}>This file cannot be previewed here.</p>}
       {preview.truncated && <p className="term-note">Showing the start of a large file. Open it in your IDE to edit it.</p>}
     </section>

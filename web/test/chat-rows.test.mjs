@@ -31,3 +31,21 @@ test('changed files are listed from git status when the whole diff was too big t
   assert.deepEqual(changesFromStatus(''), []);
 });
 
+
+test('the git file list joins each file with its own hunks, renames under the new name', async () => {
+  const { changesFromFiles } = await import(new URL('../app-ui/data/local.ts', import.meta.url));
+  const diff = ['diff --git a/a.rs b/a.rs', '--- a/a.rs', '+++ b/a.rs', '@@ -1 +1 @@', '-x', '+y', 'diff --git a/old.rs b/new.rs', 'rename from old.rs', 'rename to new.rs', '@@ -1 +1,2 @@', ' k', '+z', ''].join(String.fromCharCode(10));
+  const files = [
+    { path: 'a.rs', state: 'modified', staged: true, unstaged: false, added: 1, removed: 1, binary: false },
+    { path: 'new.rs', old_path: 'old.rs', state: 'renamed', staged: true, unstaged: false, added: 1, removed: 0, binary: false },
+    { path: 'big.bin', state: 'untracked', staged: false, unstaged: true, added: 0, removed: 0, binary: true, counted: false },
+    { path: 'huge.ts', state: 'modified', staged: false, unstaged: true, added: 0, removed: 0, binary: false, counted: false },
+  ];
+  const out = changesFromFiles(files, diff, false);
+  assert.ok(out[0].patch.includes('+y') && !out[0].patch.includes('+z'));
+  assert.ok(out[1].patch.includes('+z'));
+  assert.equal(out[1].git.oldPath, 'old.rs');
+  assert.equal(out[2].pending, undefined, 'a binary file has nothing to load');
+  assert.equal(out[3].pending, true, 'a file whose diff was left out loads when opened');
+  assert.equal(out[0].git.staged, true);
+});

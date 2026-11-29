@@ -49,6 +49,41 @@ export function diffStats(diff: string): Change[] {
   return out;
 }
 
+/** Each file's hunks in a unified diff, keyed by its new path (a rename shows under its new name). */
+export function patchesByFile(diff: string): Map<string, string> {
+  const out = new Map<string, string>();
+  let path: string | null = null;
+  for (const line of diff.split('\n')) {
+    const head = /^diff --git a\/.+ b\/(.+)$/.exec(line);
+    if (head) { path = head[1]; out.set(path, ''); continue; }
+    if (path === null) continue;
+    const patch = out.get(path) || '';
+    if (line.startsWith('@@') || patch) out.set(path, `${patch}${line}\n`);
+  }
+  return out;
+}
+
+type RawFile = { path: string; old_path?: string | null; state: string; staged: boolean; unstaged: boolean; added: number; removed: number; binary: boolean; counted?: boolean };
+
+/** The daemon's git file list (state, staged, counts) joined with each file's hunks. */
+export function changesFromFiles(files: RawFile[], diff: string, truncated: boolean): Change[] {
+  const patches = patchesByFile(diff);
+  return files.map((f) => {
+    const patch = patches.get(f.path) || '';
+    const legacy: Change['state'] = f.state === 'untracked' || f.state === 'added' ? 'new' : f.state === 'deleted' ? 'deleted' : f.state === 'renamed' ? 'renamed' : 'changed';
+    return {
+      file: f.path,
+      added: f.added,
+      removed: f.removed,
+      patch,
+      // Its diff was left out (too big, or the whole diff was): it loads when the file is opened.
+      pending: !patch && !f.binary && (truncated || f.counted === false) ? true : undefined,
+      state: legacy,
+      git: { state: f.state, staged: f.staged, unstaged: f.unstaged, oldPath: f.old_path || undefined, binary: f.binary },
+    };
+  });
+}
+
 /** The changed files from `git status --short` lines, for when the full diff was too big to send. */
 export function changesFromStatus(status: string): Change[] {
   return status.split(/\r?\n/).filter((line) => line.length > 3).map((line) => {

@@ -1,7 +1,7 @@
 // The message box. The agent picker shows every provider's limits where you choose.
 // Attach files, "/" for quick actions, "@" to mention a file, and send later all live here,
 // and behave the same on desktop, web and phone because they go through the Source.
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Model, Project, ProviderLimits, Source } from '../data/source';
 import { leftTone, when } from '../ui/format';
 import { Icon } from '../ui/Icon';
@@ -77,6 +77,19 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     };
   }, [menu]);
 
+  // Some phone keyboards leave the caret at the start after a re-render of a controlled box, which
+  // writes the next letter in front of the last (typing "hey" sends "yeh"). Put the caret back where
+  // the edit left it, whatever the browser did.
+  const caret = useRef<number | null>(null);
+  // True while you are typing at the end and have not moved the caret yourself.
+  const atEnd = useRef(true);
+  useLayoutEffect(() => {
+    const el = area.current;
+    const want = caret.current;
+    caret.current = null;
+    if (el && want !== null && document.activeElement === el && el.selectionStart !== want) el.setSelectionRange(want, want);
+  }, [text]);
+
   // Grow with the text up to the CSS max height.
   useEffect(() => {
     const el = area.current;
@@ -112,6 +125,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     const value = text.trim();
     if (!value && files.length === 0) return;
     onSend(value, { files, dueAt });
+    atEnd.current = true;
     setText('');
     setFiles([]);
     setMenu(null);
@@ -121,9 +135,10 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
 
   return (
     <div ref={box} style={{ position: 'relative' }}>
+      {menu !== null && <div className="menu-backdrop" aria-hidden="true" onPointerDown={() => { setMenu(null); setUsage(false); }} />}
       {menu === 'agent' && (
         <div className="menu agent-menu" role="menu" aria-label="Agent" style={{ ...menuStyle, width: 360 }}>
-          <div className="label">Agent</div>
+          <div className="label menu-head"><span className="grow">Agent</span><button type="button" className="menu-close" aria-label="Close menu" onClick={() => { setMenu(null); setUsage(false); }}><Icon name="close" size={16} /></button></div>
           {(limits || []).map((p) => (
             <button key={p.provider} type="button" role="menuitemradio" aria-checked={p.provider === agent} className="menu-item" data-active={p.provider === agent} onClick={() => { onAgent(p.provider, null); if (p.provider === agent) setMenu(null); setUsage(false); }}>
               <span className="grow">{p.name}{p.plan && <span className="sub"> {p.plan}</span>}</span>
@@ -255,9 +270,23 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           rows={1}
           value={text}
           placeholder={placeholder}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => {
+            const el = e.target;
+            const typed = el.value;
+            // A keyboard that drops the caret to the start puts each new letter in front of the last
+            // ("hey" arrives as "yeh"). If the new text is the old text with something added in front, and
+            // you did not move the caret, the letters belong at the end.
+            const front = text.length > 0 && atEnd.current && typed.length > text.length && typed.endsWith(text) && el.selectionStart === typed.length - text.length;
+            const next = front ? text + typed.slice(0, typed.length - text.length) : typed;
+            caret.current = front ? next.length : el.selectionStart;
+            atEnd.current = front || el.selectionStart === typed.length;
+            setText(next);
+          }}
+          onPointerDown={() => { atEnd.current = false; }}
+          onTouchStart={() => { atEnd.current = false; }}
           onPaste={(e) => { const pasted = Array.from(e.clipboardData.files); if (pasted.length) { e.preventDefault(); setFiles((f) => [...f, ...pasted]); } }}
           onKeyDown={(e) => {
+            if (['ArrowLeft', 'ArrowUp', 'Home', 'PageUp'].includes(e.key)) atEnd.current = false;
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault();
               if (shownActions.length === 1) { setText(shownActions[0].prompt); return; }
