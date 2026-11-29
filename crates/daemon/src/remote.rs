@@ -643,7 +643,7 @@ async fn run_connection(
                 };
                 let request_type = value.get("type").cloned().unwrap_or(Value::Null);
                 if request_type.as_str()==Some("interrupt") {room.activity().await;}
-                if matches!(request_type.as_str(),Some("terminal_screen"|"terminal_input"|"activity"|"prompt"|"launch"|"switch"|"workspaces"|"schedule"|"cancel_schedule"|"resume_on_reset"|"approval"|"repo_files"|"repo_file"|"changes"|"artifacts"|"upload_attachment"|"quick_actions"|"continue_here"|"worktree_merge"|"worktree_discard"|"worktree_open_pr"|"approvals"|"trust_folder")) {room.activity().await;}
+                if matches!(request_type.as_str(),Some("terminal_screen"|"terminal_input"|"activity"|"prompt"|"launch"|"switch"|"workspaces"|"schedule"|"cancel_schedule"|"resume_on_reset"|"approval"|"repo_files"|"repo_file"|"save_repo_file"|"changes"|"artifacts"|"upload_attachment"|"quick_actions"|"continue_here"|"worktree_merge"|"worktree_discard"|"worktree_open_pr"|"approvals"|"trust_folder")) {room.activity().await;}
                 if request_type.as_str()==Some("activity") {continue;}
                 let mut response = if matches!(request_type.as_str(),Some("devices")) {
                     if let Some(controller)=room.controller.upgrade() { controller.command(value).await } else {json!({"type":"error","message":"Update your desktop to manage devices."})}
@@ -983,7 +983,7 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
             | "routing" | "resume_on_reset",
         ) => crate::automation::command(db, request.clone()).await,
         Some("approvals" | "approval") => crate::approvals::remote_command(&request),
-        Some("repo_files" | "repo_file") => {
+        Some("repo_files" | "repo_file" | "save_repo_file" | "open_in_editor") => {
             crate::workspace_files::remote_command(db, &request).await
         }
         Some("changes") => crate::session_changes::remote_command(db, &request).await,

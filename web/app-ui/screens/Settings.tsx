@@ -3,12 +3,17 @@
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import type { DesktopApi, Source } from '../data/source';
 import { Icon } from '../ui/Icon';
-import { applyThemeMode, readThemeMode, type ThemeMode } from '../../lib/theme';
+import { SkRows, SkSettings } from '../ui/Skeleton';
+import { applyAccent, applyContrast, applyThemeMode, readAccent, readContrast, readThemeMode, type Contrast, type ThemeMode } from '../../lib/theme';
+import { usePref } from '../ui/prefs';
 import { AppLockSettings } from '../../components/AppLockGate';
 import { disableDeviceNotifications, getNotificationPermission, requestNotificationPermission, triggerServerPushTest } from '../../lib/notifications';
 
 const SECTIONS = ['General', 'Agents', 'Quick actions', 'Notifications', 'Devices and phone', 'Account', 'Appearance', 'Security', 'Advanced', 'Diagnostics', 'About'] as const;
 type Section = (typeof SECTIONS)[number];
+/** What the website and phone can change; the rest is set on the desktop itself. */
+const ACCOUNT_SECTIONS: Section[] = ['Account', 'Appearance', 'Notifications', 'Quick actions', 'Security'];
+const phone = () => typeof window !== 'undefined' && window.matchMedia('(max-width: 720px)').matches;
 
 export function Row({ title, desc, children }: { title: string; desc?: ReactNode; children?: ReactNode }) {
   return (
@@ -61,8 +66,11 @@ function useSetting<T>(api: DesktopApi | null, path: string) {
   return { value, setValue, error, save, reload: load };
 }
 
-export function Settings({ source, onClose, initial = 'General' }: { source: Source; onClose: () => void; initial?: Section }) {
-  const [section, setSection] = useState<Section>(initial);
+export function Settings({ source, onClose, initial }: { source: Source; onClose: () => void; initial?: Section }) {
+  const sections = source.kind === 'account' ? ACCOUNT_SECTIONS : SECTIONS.filter((s) => s !== 'Security');
+  const first = initial && sections.includes(initial) ? initial : sections[0];
+  // On a phone the list is its own screen; a section opens from it with Back.
+  const [section, setSection] = useState<Section | null>(() => (initial || !phone() ? first : null));
   const dialog = useRef<HTMLDivElement>(null);
   const api = source.desktop;
 
@@ -79,23 +87,27 @@ export function Settings({ source, onClose, initial = 'General' }: { source: Sou
 
   return (
     <div className="modal-backdrop" onPointerDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="modal settings" role="dialog" aria-modal="true" aria-labelledby="settings-title" ref={dialog} tabIndex={-1}>
+      <div className={`modal settings${section ? ' has-section' : ''}`} role="dialog" aria-modal="true" aria-labelledby="settings-title" ref={dialog} tabIndex={-1}>
         <nav className="set-nav" aria-label="Settings sections">
           <div className="set-nav-label">Settings</div>
-          {SECTIONS.filter((s) => s !== 'Security' || source.kind === 'account').map((s) => (
-            <button key={s} type="button" className="nav-row" aria-current={s === section ? 'page' : undefined} onClick={() => setSection(s)}>{s}</button>
+          <div className="set-nav-head"><h1>Settings</h1><button type="button" className="icon-btn" aria-label="Close settings" onClick={onClose}><Icon name="close" size={18} /></button></div>
+          {sections.map((s) => (
+            <button key={s} type="button" className="nav-row" aria-current={s === section ? 'page' : undefined} onClick={() => setSection(s)}>{s}<Icon name="chevronRight" size={14} /></button>
           ))}
+          {source.kind === 'account' && <p className="set-desc set-nav-note">Agents, devices and advanced settings are changed in Gnomcode on your desktop.</p>}
         </nav>
-        <div className="set-body">
+        {section && <div className="set-body">
           <div className="set-head">
+            <button type="button" className="icon-btn set-back" aria-label="Back to settings" onClick={() => setSection(null)}><Icon name="back" size={18} /></button>
             <h1 id="settings-title">{section}</h1>
             <button type="button" className="icon-btn" aria-label="Close settings" onClick={onClose}><Icon name="close" size={18} /></button>
           </div>
+          {section === 'Account' && source.account && <AccountWeb source={source} />}
           {section === 'Notifications' && source.kind === 'account' && <DevicePush />}
           {section === 'Security' && (source.kind === 'account' ? <Group title="Lock this device"><div className="set-row"><AppLockSettings /></div></Group> : <p className="set-desc">Your desktop is protected by your computer's sign-in. App lock is available in the phone app and website.</p>)}
           {section === 'Quick actions' && <QuickActions source={source} />}
           {section === 'Notifications' && <Notifications source={source} />}
-          {['Security', 'Quick actions', 'Notifications'].includes(section) ? null : !api && section !== 'Appearance' ? (
+          {['Security', 'Quick actions', 'Notifications'].includes(section) || (section === 'Account' && source.account) ? null : !api && section !== 'Appearance' ? (
             <p className="set-desc">Open Gnomcode on your desktop, or connect to it, to change this.</p>
           ) : (
             <>
@@ -109,9 +121,35 @@ export function Settings({ source, onClose, initial = 'General' }: { source: Sou
               {section === 'About' && api && <About api={api} />}
             </>
           )}
-        </div>
+        </div>}
       </div>
     </div>
+  );
+}
+
+function AccountWeb({ source }: { source: Source }) {
+  const [email, setEmail] = useState<string | null | undefined>(undefined);
+  const [busy, setBusy] = useState(false);
+  const link = source.connection;
+  useEffect(() => { source.account?.email().then(setEmail).catch(() => setEmail(null)); }, [source]);
+  const STATE: Record<string, string> = { ready: 'Connected', connecting: 'Connecting', finding: 'Looking for your desktop', approving: 'Waiting for your desktop to accept this device', offline: 'Offline, showing the last update', 'no-desktop': 'No desktop shared yet', 'signed-out': 'Not signed in' };
+  if (email === undefined) return <SkSettings rows={2} />;
+  if (!email) return (
+    <Group title="Sign in">
+      <div className="set-row"><div className="grow"><div>Not signed in</div><div className="set-desc">Sign in with the account you use in Gnomcode on your desktop.</div></div><a className="btn primary" href="/auth">Sign in</a></div>
+    </Group>
+  );
+  return (
+    <>
+      <Group title="Signed in">
+        <div className="set-row"><div className="grow"><div className="ellipsis">{email}</div></div>
+          <button type="button" className="btn outline" disabled={busy} onClick={async () => { setBusy(true); try { await source.account?.signOut(); } finally { window.location.assign('/auth'); } }}>Sign out</button>
+        </div>
+      </Group>
+      {link && <Group title="Desktop">
+        <div className="set-row"><div className="grow"><div>{link.desktopName || 'Your desktop'}</div><div className="set-desc">{STATE[link.state] || link.state}</div></div></div>
+      </Group>}
+    </>
   );
 }
 
@@ -123,6 +161,7 @@ function General({ api }: { api: DesktopApi }) {
   const [login, setLogin] = useState<boolean | null>(null);
   const bridge = (window as { gnomcodeDesktop?: { getLoginItem?: () => Promise<boolean>; setLoginItem?: (on: boolean) => Promise<boolean> } }).gnomcodeDesktop;
   useEffect(() => { bridge?.getLoginItem?.().then(setLogin).catch(() => undefined); }, [bridge]);
+  if (routing.value === null && !routing.error) return <SkSettings rows={4} />;
 
   const order = routing.value?.fallback_order?.length ? routing.value.fallback_order : ['claude-code', 'codex', 'antigravity'];
   const saveRouting = (policy: string, next: string[]) => routing.save(() => api.post('routing/policy', { policy, fallback_order: next }));
@@ -172,6 +211,7 @@ type ProviderStatus = { name: string; provider: string; ready: boolean; account?
 function Agents({ api }: { api: DesktopApi }) {
   const status = useSetting<{ providers: ProviderStatus[] }>(api, 'onboarding/status');
   const approvals = useSetting<{ projects: string[] }>(api, 'approvals');
+  if (status.value === null && !status.error) return <SkSettings rows={3} />;
   return (
     <>
       {(status.value?.providers || []).map((p) => (
@@ -253,7 +293,7 @@ function Notifications({ source }: { source: Source }) {
     source.command({ type: 'notification_settings', settings: next }, 'notification_settings').then((r) => setValue((r.settings as Record<string, boolean | number>) || next)).catch((e: Error) => setError(e.message));
   };
   const n = { value, error };
-  if (!value && !error) return <p className="set-desc">Loading...</p>;
+  if (!value && !error) return <SkSettings rows={4} />;
   return (
     <>
       <Group>
@@ -288,7 +328,7 @@ function QuickActions({ source }: { source: Source }) {
     <>
       <p className="set-desc">Type / in the message box to insert one of these.</p>
       <Group>
-        {list === null && <Row title="Loading..." />}
+        {list === null && <SkRows n={3} icon={false} />}
         {list?.length === 0 && <Row title="No quick actions yet" desc="Add one below, for example Review this change." />}
         {list?.map((a) => (
           <Row key={a.id} title={a.label} desc={a.prompt}>
@@ -315,6 +355,7 @@ type Device = { id: string; label?: string; name?: string; kind?: string; last_s
 function Devices({ api }: { api: DesktopApi }) {
   const d = useSetting<{ account_access: boolean; devices: Device[] }>(api, 'remote/devices');
   const account = useSetting<{ paired: boolean }>(api, 'auth/session');
+  if (d.value === null && !d.error) return <SkSettings rows={3} />;
   return (
     <>
       <Group>
@@ -342,6 +383,7 @@ function Account({ api }: { api: DesktopApi }) {
   const [password, setPassword] = useState('');
   const [note, setNote] = useState('');
   const setFeature = (key: string, on: boolean) => features.save(() => api.post('settings/features', { ...features.value, [key]: on }));
+  if (session.value === null && !session.error) return <SkSettings rows={2} />;
 
   const github = async () => {
     setNote('');
@@ -404,18 +446,56 @@ function Account({ api }: { api: DesktopApi }) {
   );
 }
 
+const ACCENTS: [string, string][] = [['#8ea2ff', 'Gnomcode blue'], ['#a78bfa', 'Violet'], ['#f472b6', 'Pink'], ['#f87171', 'Red'], ['#fb923c', 'Orange'], ['#facc15', 'Yellow'], ['#4ade80', 'Green'], ['#2dd4bf', 'Teal'], ['#38bdf8', 'Sky']];
+
 function Appearance() {
   const [mode, setMode] = useState<ThemeMode>(readThemeMode);
-  const apply = (m: ThemeMode) => {
-    setMode(m);
-    applyThemeMode(m);
-  };
+  const [contrast, setContrast] = useState<Contrast>(readContrast);
+  const [accent, setAccent] = useState<string | null>(readAccent);
+  const [showTemp, setShowTemp] = usePref('show-temp-folders', false);
+  const [showArchived, setShowArchived] = usePref('show-archived-projects', false);
+  const pickAccent = (hex: string | null) => { setAccent(hex); applyAccent(hex); };
   return (
-    <Group>
-      <Row title="Theme" desc="System follows your computer's setting.">
-        <Segmented label="Theme" value={mode} options={[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']]} onChange={apply} />
-      </Row>
-    </Group>
+    <>
+      <Group title="Theme">
+        <Row title="Mode" desc="System follows your computer's light or dark setting.">
+          <Segmented label="Mode" value={mode} options={[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']]} onChange={(m) => { setMode(m); applyThemeMode(m); }} />
+        </Row>
+        <Row title="High contrast" desc="Pure black or white, stronger borders and brighter text. Works with light and dark.">
+          <Switch label="High contrast" on={contrast === 'high'} onChange={(on) => { const c: Contrast = on ? 'high' : 'standard'; setContrast(c); applyContrast(c); }} />
+        </Row>
+      </Group>
+      <Group title="Accent color">
+        <div className="set-row accent-row">
+          <div className="grow">
+            <div>Accent</div>
+            <div className="set-desc">Used for buttons, selection and highlights. Gnomcode adjusts it so text on it stays readable.</div>
+          </div>
+        </div>
+        <div className="accent-swatches" role="radiogroup" aria-label="Accent color">
+          <button type="button" role="radio" aria-checked={!accent} className="swatch default" aria-label="Default" title="Default" onClick={() => pickAccent(null)}><span /></button>
+          {ACCENTS.slice(1).map(([hex, name]) => (
+            <button key={hex} type="button" role="radio" aria-checked={accent === hex} className="swatch" aria-label={name} title={name} style={{ ['--sw' as string]: hex }} onClick={() => pickAccent(hex)}><span /></button>
+          ))}
+          <label className="swatch custom" title="Custom color" data-on={accent && !ACCENTS.some(([h]) => h === accent) ? true : undefined}>
+            <input type="color" aria-label="Custom accent color" value={accent || '#8ea2ff'} onChange={(e) => pickAccent(e.target.value)} />
+          </label>
+        </div>
+        <div className="accent-preview" aria-hidden="true">
+          <span className="btn primary">Send</span>
+          <span className="nav-row" aria-current="page" style={{ width: 'auto' }}>Selected chat</span>
+          <span className="accent-text">Link text</span>
+        </div>
+      </Group>
+      <Group title="Sidebar">
+        <Row title="Show scratch, temp and agent folders" desc="Off keeps the sidebar to your projects. You can also change this from the filter menu.">
+          <Switch label="Show scratch, temp and agent folders" on={showTemp} onChange={setShowTemp} />
+        </Row>
+        <Row title="Show archived projects">
+          <Switch label="Show archived projects" on={showArchived} onChange={setShowArchived} />
+        </Row>
+      </Group>
+    </>
   );
 }
 
@@ -429,6 +509,7 @@ function Advanced({ api }: { api: DesktopApi }) {
       <span className="money-input">$<input aria-label={`${label} monthly price`} type="number" min="0" step="1" value={user.value?.[key] ?? ''} onChange={(e) => user.setValue(user.value ? { ...user.value, [key]: Number(e.target.value) } : user.value)} onBlur={() => user.value && user.save(() => api.post('user', { ...user.value, updated_at: new Date().toISOString() }))} /></span>
     </Row>
   );
+  if (user.value === null && !user.error) return <SkSettings rows={3} />;
   return (
     <>
       <Group title="Plans">
@@ -462,6 +543,7 @@ function Advanced({ api }: { api: DesktopApi }) {
 function Diagnostics({ api }: { api: DesktopApi }) {
   const doctor = useSetting<{ checks: { id: string; label: string; status: string; detail?: string; message?: string }[] }>(api, 'doctor');
   const evals = useSetting<{ summary?: { passed?: number; total?: number } }>(api, 'evals/handoff');
+  if (doctor.value === null && !doctor.error) return <SkSettings rows={4} />;
   return (
     <>
       <Group title="Checks">
@@ -481,6 +563,7 @@ function Diagnostics({ api }: { api: DesktopApi }) {
 function About({ api }: { api: DesktopApi }) {
   const u = useSetting<{ state: string; current_version: string; available_version: string | null; auto_update_enabled: boolean }>(api, 'update/status');
   const bridge = (window as { gnomcodeDesktop?: { restartToUpdate?: () => void } }).gnomcodeDesktop;
+  if (u.value === null && !u.error) return <SkSettings rows={2} />;
   return (
     <Group>
       <Row title={`Gnomcode ${u.value?.current_version || ''}`} desc={u.value?.available_version ? `Version ${u.value.available_version} is ready.` : 'You have the latest version.'}>

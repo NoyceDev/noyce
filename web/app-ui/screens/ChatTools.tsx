@@ -6,6 +6,7 @@ import type { Chat, Reply, Source } from '../data/source';
 import { Confirm } from '../ui/Confirm';
 import { when } from '../ui/format';
 import { Icon } from '../ui/Icon';
+import { SkRows } from '../ui/Skeleton';
 
 const str = (v: unknown, fallback = '') => (typeof v === 'string' ? v : fallback);
 
@@ -83,7 +84,8 @@ function loadXterm(): Promise<XTermGlobal> {
   return xtermLoad;
 }
 
-export function TerminalPane({ source, chat, onClose }: { source: Source; chat: Chat; onClose: () => void }) {
+/** A live terminal: the agent's own, or a plain shell in the chat's folder (`workspace`). */
+export function TerminalPane({ source, chat, workspace = false, onClose }: { source: Source; chat: Chat; workspace?: boolean; onClose: () => void }) {
   const host = useRef<HTMLDivElement>(null);
   const [error, setError] = useState('');
   useEffect(() => {
@@ -93,7 +95,11 @@ export function TerminalPane({ source, chat, onClose }: { source: Source; chat: 
     let timer = 0;
     let fit: { fit: () => void } | null = null;
     const observer = new ResizeObserver(() => { try { fit?.fit(); } catch { /* not attached yet */ } });
-    loadXterm().then((x) => {
+    let id = chat.hostedId || chat.id;
+    const start = workspace
+      ? (source.desktop ? source.desktop.post<{ session_id: string }>(`sessions/${encodeURIComponent(chat.hostedId || chat.id)}/terminal`).then((r) => { id = r.session_id; }) : Promise.reject(new Error('The workspace terminal opens in Gnomcode on your desktop.')))
+      : Promise.resolve();
+    start.then(loadXterm).then((x) => {
       if (!alive || !host.current) return;
       const dark = !document.documentElement.dataset.theme ? matchMedia('(prefers-color-scheme: dark)').matches : document.documentElement.dataset.theme === 'dark';
       term = new x.Terminal({ fontSize: 13, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', cursorBlink: true, convertEol: false, theme: dark ? { background: '#0d0f12', foreground: '#e6e8eb' } : { background: '#fbfbf9', foreground: '#1c1d1f', cursor: '#1c1d1f' } });
@@ -102,11 +108,11 @@ export function TerminalPane({ source, chat, onClose }: { source: Source; chat: 
       try { fit?.fit(); } catch { /* sized on next frame */ }
       observer.observe(host.current);
       term.onData((text) => {
-        source.command({ type: 'terminal_input', session_id: chat.id, text, request_id: `t-${Date.now().toString(36)}` }, 'terminal_input_ack').catch((e: Error) => setError(e.message));
+        source.command({ type: 'terminal_input', session_id: id, text, request_id: `t-${Date.now().toString(36)}` }, 'terminal_input_ack').catch((e: Error) => setError(e.message));
       });
       const poll = () => {
         if (!alive || !term) return;
-        source.command({ type: 'terminal_screen', session_id: chat.id, after: cursor, cols: term.cols, rows: term.rows }, 'terminal_screen')
+        source.command({ type: 'terminal_screen', session_id: id, after: cursor, cols: term.cols, rows: term.rows }, 'terminal_screen')
           .then((r: Reply) => {
             if (!term) return;
             if (r.reset) term.reset();
@@ -120,12 +126,12 @@ export function TerminalPane({ source, chat, onClose }: { source: Source; chat: 
       poll();
     }).catch((e: Error) => setError(e.message));
     return () => { alive = false; window.clearTimeout(timer); observer.disconnect(); term?.dispose(); };
-  }, [source, chat.id]);
+  }, [source, chat.id, chat.hostedId, workspace]);
 
   return (
-    <section className="panel term-pane" aria-label="Agent terminal">
+    <section className="panel term-pane" aria-label={workspace ? 'Workspace terminal' : 'Agent terminal'}>
       <header className="diff-head">
-        <span className="grow"><b>Terminal</b> <span className="faint">{chat.title}</span></span>
+        <span className="grow ellipsis"><b>{workspace ? 'Workspace terminal' : 'Agent terminal'}</b> <span className="faint">{chat.project}</span></span>
         <button type="button" className="icon-btn" aria-label="Close terminal" onClick={onClose}><Icon name="close" size={16} /></button>
       </header>
       {error && <p className="term-note" role="status">{error}</p>}
@@ -136,25 +142,57 @@ export function TerminalPane({ source, chat, onClose }: { source: Source; chat: 
 
 /* ---------- Files and artifacts ---------- */
 
-export interface Preview { path: string; name: string; kind: string; language: string; content?: string; dataUrl?: string; truncated: boolean }
+export interface Preview { path: string; name: string; kind: string; language: string; content?: string; dataUrl?: string; truncated: boolean; /** A file in the chat's folder: it can be edited and opened in an IDE. */ inRepo?: boolean }
 
 function toPreview(r: Reply): Preview {
   return { path: str(r.path), name: str(r.name) || str(r.title) || str(r.path).split('/').pop() || '', kind: str(r.kind), language: str(r.language), content: typeof r.content === 'string' ? r.content : undefined, dataUrl: typeof r.data_url === 'string' ? r.data_url : undefined, truncated: Boolean(r.truncated) };
 }
 
-export function FileView({ preview, width, onClose }: { preview: Preview; width: number; onClose: () => void }) {
+const EDITABLE = new Set(['text', 'code', 'markdown', 'json', 'csv']);
+
+export function FileView({ source, chat, preview, width, onClose }: { source: Source; chat: Chat; preview: Preview; width: number; onClose: () => void }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const [saved, setSaved] = useState(preview.content);
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { setDraft(null); setSaved(preview.content); setNote(''); }, [preview]);
+  const canEdit = Boolean(preview.inRepo && saved != null && !preview.truncated && EDITABLE.has(preview.kind));
+  const save = () => {
+    if (draft == null) return;
+    setBusy(true);
+    source.command({ type: 'save_repo_file', session_id: chat.id, path: preview.path, content: draft }, 'save_repo_file_ack')
+      .then(() => { setSaved(draft); setDraft(null); setNote('Saved.'); })
+      .catch((e: Error) => setNote(e.message))
+      .finally(() => setBusy(false));
+  };
+  const openIde = () => source.command({ type: 'open_in_editor', session_id: chat.id, path: preview.path }, 'open_in_editor_ack')
+    .then((r) => setNote(`Opened in ${str(r.app) || 'your editor'}.`))
+    .catch((e: Error) => setNote(e.message));
   return (
     <section className="panel diff-pane" style={{ width }} aria-label={`File ${preview.name}`}>
       <header className="diff-head">
         <span className="grow ellipsis" title={preview.path}><b>{preview.name}</b> <span className="faint">{preview.path}</span></span>
+        {draft != null ? (
+          <>
+            <button type="button" className="btn" onClick={() => setDraft(null)}>Cancel</button>
+            <button type="button" className="btn primary" disabled={busy || draft === saved} onClick={save}>{busy ? 'Saving...' : 'Save'}</button>
+          </>
+        ) : (
+          <>
+            {canEdit && <button type="button" className="btn" onClick={() => { setDraft(saved ?? ''); setNote(''); }}>Edit</button>}
+            {preview.inRepo && <button type="button" className="btn" onClick={openIde}><Icon name="external" size={15} />Open in IDE</button>}
+          </>
+        )}
         <button type="button" className="icon-btn" aria-label="Close file" onClick={onClose}><Icon name="close" size={16} /></button>
       </header>
-      {preview.dataUrl && preview.kind === 'image' ? <div className="file-img"><img src={preview.dataUrl} alt={preview.name} /></div>
+      {note && <p className="term-note" role="status">{note}</p>}
+      {draft != null ? <textarea className="file-edit" value={draft} spellCheck={false} aria-label={`Edit ${preview.name}`} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); save(); } }} />
+        : preview.dataUrl && preview.kind === 'image' ? <div className="file-img"><img src={preview.dataUrl} alt={preview.name} /></div>
         : preview.dataUrl && preview.kind === 'pdf' ? <iframe className="file-frame" title={preview.name} src={preview.dataUrl} sandbox="" />
-        : preview.kind === 'html' && preview.content != null ? <iframe className="file-frame" title={preview.name} srcDoc={preview.content} sandbox="" />
-        : preview.content != null ? <pre className="diff-body">{preview.content}</pre>
+        : preview.kind === 'html' && saved != null ? <iframe className="file-frame" title={preview.name} srcDoc={saved} sandbox="" />
+        : saved != null ? <pre className="diff-body">{saved}</pre>
         : <p className="ov-empty" style={{ padding: 16 }}>This file cannot be previewed here.</p>}
-      {preview.truncated && <p className="term-note">Showing the start of a large file.</p>}
+      {preview.truncated && <p className="term-note">Showing the start of a large file. Open it in your IDE to edit it.</p>}
     </section>
   );
 }
@@ -173,14 +211,14 @@ export function FilesSection({ source, chat, onOpen }: { source: Source; chat: C
       .then((r) => setEntries(((r.entries as Entry[]) || []).sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === 'dir' ? -1 : 1))))
       .catch((e: Error) => { setEntries([]); setError(e.message); });
   }, [open, path, source, chat.id]);
-  const read = (p: string) => source.command({ type: 'repo_file', session_id: chat.id, path: p }, 'repo_file').then((r) => onOpen(toPreview(r))).catch((e: Error) => setError(e.message));
+  const read = (p: string) => source.command({ type: 'repo_file', session_id: chat.id, path: p }, 'repo_file').then((r) => onOpen({ ...toPreview(r), inRepo: true })).catch((e: Error) => setError(e.message));
   return (
     <>
       <button type="button" className="ov-row" aria-expanded={open} onClick={() => setOpen((v) => !v)}><Icon name="folder" /><span className="grow">Files</span><Icon name={open ? 'chevronDown' : 'chevronRight'} size={14} /></button>
       {open && (
         <div className="ov-tree">
           {path && <button type="button" className="ov-file" onClick={() => setPath(path.split('/').slice(0, -1).join('/'))}><Icon name="back" size={14} /><span className="grow ellipsis">{path}</span></button>}
-          {entries === null && <p className="ov-empty">Loading...</p>}
+          {entries === null && <SkRows n={6} />}
           {error && <p className="ov-empty">{error}</p>}
           {entries?.length === 0 && !error && <p className="ov-empty">This folder is empty.</p>}
           {entries?.map((e) => (
@@ -323,12 +361,24 @@ export async function withAttachments(source: Source, chatId: string, text: stri
 }
 
 /** Lists files at the top of a chat's folder whose names match the query, for "@" mentions. */
+/**
+ * Files to mention for `@query`. The part before the last "/" picks the folder (so "src/co"
+ * lists src/ and filters by "co"); files come before folders, and a folder ends in "/" so
+ * choosing it opens it.
+ */
 export function mentionFiles(source: Source, chatId: string): (query: string) => Promise<string[]> {
-  let cache: Entry[] | null = null;
+  const cache = new Map<string, Promise<Entry[]>>();
+  const list = (dir: string) => {
+    if (!cache.has(dir)) cache.set(dir, source.command({ type: 'repo_files', session_id: chatId, path: dir }, 'repo_files').then((r) => (r.entries as Entry[]) || []).catch(() => []));
+    return cache.get(dir)!;
+  };
   return async (query) => {
-    cache ??= ((await source.command({ type: 'repo_files', session_id: chatId, path: '' }, 'repo_files')).entries as Entry[]) || [];
-    const q = query.toLowerCase();
-    return cache.filter((e) => e.name.toLowerCase().includes(q)).map((e) => (e.kind === 'dir' ? `${e.path}/` : e.path));
+    const cut = query.lastIndexOf('/');
+    const dir = cut >= 0 ? query.slice(0, cut) : '';
+    const q = query.slice(cut + 1).toLowerCase();
+    const entries = (await list(dir)).filter((e) => e.name.toLowerCase().includes(q) && (q.startsWith('.') || !e.name.startsWith('.') || dir !== ''));
+    const rank = (e: Entry) => (e.name.toLowerCase().startsWith(q) ? 0 : 1) + (e.kind === 'dir' ? 2 : 0);
+    return entries.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name)).map((e) => (e.kind === 'dir' ? `${e.path}/` : e.path));
   };
 }
 
@@ -361,7 +411,7 @@ export function FolderBrowser({ source, start, onPick, onClose }: { source: Sour
         </form>
         <div className="browser-list">
           {listing?.parent && <button type="button" className="ov-file" onClick={() => setPath(listing.parent)}><Icon name="back" size={14} /><span className="grow">Up one folder</span></button>}
-          {!listing && !error && <p className="ov-empty">Loading...</p>}
+          {!listing && !error && <SkRows n={7} />}
           {error && <p className="ov-empty" role="alert">{error}</p>}
           {listing?.folders.map((f) => <button key={f.path} type="button" className="ov-file" onClick={() => setPath(f.path)}><Icon name="folder" size={14} /><span className="grow ellipsis">{f.name}</span></button>)}
           {listing && listing.folders.length === 0 && <p className="ov-empty">No folders inside.</p>}

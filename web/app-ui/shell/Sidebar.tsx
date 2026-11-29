@@ -5,8 +5,13 @@ import { type Chat, type Project, isHiddenProject } from '../data/source';
 import { Confirm } from '../ui/Confirm';
 import { ago } from '../ui/format';
 import { Icon } from '../ui/Icon';
+import { SkRows } from '../ui/Skeleton';
+import { usePref } from '../ui/prefs';
 
 const PER_PROJECT = 5;
+const PROJECT_PAGE = 12;
+const AGENTS: [string, string][] = [['all', 'All agents'], ['claude-code', 'Claude Code'], ['codex', 'Codex'], ['antigravity', 'Antigravity']];
+const STATES: [string, string][] = [['all', 'Any status'], ['running', 'Running'], ['waiting', 'Needs you']];
 
 type Group = { project: string; chats: Chat[]; latest: number };
 
@@ -23,7 +28,15 @@ export function Sidebar({ chats, projects, width, view, chatId, onNavigate, onOp
   onArchive: (p: Project, archived: boolean) => void;
   onDeleteChats: (chats: Chat[]) => void;
 }) {
-  const [showHidden, setShowHidden] = useState(false);
+  const [showTemp, setShowTemp] = usePref('show-temp-folders', false);
+  const [showArchived, setShowArchived] = usePref('show-archived-projects', false);
+  const [agentFilter, setAgentFilter] = usePref('sidebar-agent', 'all');
+  const [stateFilter, setStateFilter] = usePref('sidebar-state', 'all');
+  const [sort, setSort] = usePref<'recent' | 'name'>('sidebar-sort', 'recent');
+  const [query, setQuery] = useState('');
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [projectLimit, setProjectLimit] = useState(PROJECT_PAGE);
+  const filtering = agentFilter !== 'all' || stateFilter !== 'all' || query.trim() !== '';
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [menuFor, setMenuFor] = useState<string | null>(null);
@@ -39,20 +52,35 @@ export function Sidebar({ chats, projects, width, view, chatId, onNavigate, onOp
   }, [menuFor]);
   const byName = useMemo(() => new Map(projects.map((p) => [p.name, p])), [projects]);
 
-  const { groups, hiddenCount } = useMemo(() => {
+  const { groups, hiddenTemp, hiddenArchived } = useMemo(() => {
+    const q = query.trim().toLowerCase();
     const map = new Map<string, Group>();
     for (const c of chats || []) {
+      if (agentFilter !== 'all' && c.agent !== agentFilter) continue;
+      if (stateFilter !== 'all' && c.state !== stateFilter) continue;
+      if (q && !`${c.title} ${c.project}`.toLowerCase().includes(q)) continue;
       const g = map.get(c.project) || { project: c.project, chats: [], latest: 0 };
       g.chats.push(c);
       g.latest = Math.max(g.latest, Date.parse(c.lastAt) || 0);
       map.set(c.project, g);
     }
-    const all = [...map.values()].sort((a, b) => b.latest - a.latest);
+    const all = [...map.values()].sort((a, b) => (sort === 'name' ? a.project.localeCompare(b.project) : b.latest - a.latest));
     for (const g of all) g.chats.sort((a, b) => (Date.parse(b.lastAt) || 0) - (Date.parse(a.lastAt) || 0));
-    const hide = (g: Group) => isHiddenProject(g.project) || Boolean(byName.get(g.project)?.archived);
-    const hidden = all.filter(hide);
-    return { groups: showHidden ? all : all.filter((g) => !hide(g)), hiddenCount: hidden.length };
-  }, [chats, showHidden, byName]);
+    const isTemp = (g: Group) => isHiddenProject(g.project);
+    const isArchived = (g: Group) => Boolean(byName.get(g.project)?.archived);
+    return {
+      groups: all.filter((g) => (showTemp || !isTemp(g)) && (showArchived || !isArchived(g))),
+      hiddenTemp: showTemp ? 0 : all.filter(isTemp).length,
+      hiddenArchived: showArchived ? 0 : all.filter((g) => !isTemp(g) && isArchived(g)).length,
+    };
+  }, [chats, showTemp, showArchived, byName, agentFilter, stateFilter, query, sort]);
+  useEffect(() => setProjectLimit(PROJECT_PAGE), [agentFilter, stateFilter, query, sort]);
+  useEffect(() => {
+    if (!filterOpen) return;
+    const close = (e: Event) => { if (e instanceof KeyboardEvent ? e.key === 'Escape' : !(e.target as HTMLElement).closest('.filter-menu, .filter-btn')) setFilterOpen(false); };
+    window.addEventListener('pointerdown', close); window.addEventListener('keydown', close);
+    return () => { window.removeEventListener('pointerdown', close); window.removeEventListener('keydown', close); };
+  }, [filterOpen]);
 
   return (
     <nav className="sidebar" style={{ width }} aria-label="Projects and chats">
@@ -64,16 +92,31 @@ export function Sidebar({ chats, projects, width, view, chatId, onNavigate, onOp
 
       <div className="section-head">
         <span>Projects</span>
-        <button type="button" className="icon-btn" aria-pressed={showHidden} aria-label={showHidden ? 'Hide scratch and agent folders' : 'Show scratch and agent folders'} onClick={() => setShowHidden((v) => !v)}>
+        <button type="button" className="icon-btn filter-btn" data-on={filtering || undefined} aria-label="Filter and sort chats" aria-haspopup="dialog" aria-expanded={filterOpen} onClick={() => setFilterOpen((v) => !v)}>
           <Icon name="filter" size={15} />
         </button>
+        {filterOpen && (
+          <div className="menu filter-menu" role="dialog" aria-label="Filter and sort chats">
+            <input className="filter-search" type="search" placeholder="Search chats" aria-label="Search chats" value={query} onChange={(e) => setQuery(e.target.value)} autoFocus />
+            <div className="label">Agent</div>
+            <div className="filter-pills">{AGENTS.map(([v, l]) => <button key={v} type="button" className="pill-btn" aria-pressed={agentFilter === v} onClick={() => setAgentFilter(v)}>{l}</button>)}</div>
+            <div className="label">Status</div>
+            <div className="filter-pills">{STATES.map(([v, l]) => <button key={v} type="button" className="pill-btn" aria-pressed={stateFilter === v} onClick={() => setStateFilter(v)}>{l}</button>)}</div>
+            <div className="label">Sort projects</div>
+            <div className="filter-pills">{([['recent', 'Most recent'], ['name', 'Name']] as const).map(([v, l]) => <button key={v} type="button" className="pill-btn" aria-pressed={sort === v} onClick={() => setSort(v)}>{l}</button>)}</div>
+            <hr />
+            <label className="menu-item check-item"><input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} /><span className="grow">Show archived projects</span></label>
+            <label className="menu-item check-item"><input type="checkbox" checked={showTemp} onChange={(e) => setShowTemp(e.target.checked)} /><span className="grow">Show scratch, temp and agent folders</span></label>
+            {filtering && <button type="button" className="menu-item" onClick={() => { setAgentFilter('all'); setStateFilter('all'); setQuery(''); }}><span className="grow">Clear filters</span></button>}
+          </div>
+        )}
       </div>
 
       <div className="tree">
-        {chats === null && Array.from({ length: 8 }, (_, i) => <div key={i} className="skeleton" />)}
-        {chats !== null && groups.length === 0 && <p className="empty">No chats yet. Start one with New chat.</p>}
-        {groups.map((g, i) => {
-          const isOpen = open[g.project] ?? i < 3;
+        {chats === null && <SkRows n={9} />}
+        {chats !== null && groups.length === 0 && <p className="empty">{filtering ? 'No chats match these filters.' : 'No chats yet. Start one with New chat.'}</p>}
+        {groups.slice(0, projectLimit).map((g, i) => {
+          const isOpen = open[g.project] ?? (filtering || i < 3);
           const list = expanded[g.project] ? g.chats : g.chats.slice(0, PER_PROJECT);
           return (
             <div key={g.project}>
@@ -100,7 +143,7 @@ export function Sidebar({ chats, projects, width, view, chatId, onNavigate, onOp
                 )}
               </div>
               {isOpen && list.map((c) => (
-                <button key={c.id} type="button" className="chat-row" aria-current={chatId === c.id ? 'page' : undefined} onClick={() => onOpenChat(c.id)}>
+                <button key={c.id} type="button" className="chat-row" aria-current={chatId === c.id || (chatId && chatId === c.hostedId) ? 'page' : undefined} onClick={() => onOpenChat(c.id)}>
                   <span className={`dot ${c.state === 'idle' ? 'none' : c.state}`} aria-label={c.state === 'idle' ? undefined : c.state === 'running' ? 'Running' : 'Needs you'} />
                   <span className="title">{c.title}</span>
                   <span className="when">{ago(c.lastAt)}</span>
@@ -114,9 +157,12 @@ export function Sidebar({ chats, projects, width, view, chatId, onNavigate, onOp
             </div>
           );
         })}
-        {!showHidden && hiddenCount > 0 && (
-          <button type="button" className="hidden-note" onClick={() => setShowHidden(true)}>
-            {hiddenCount} archived, scratch and agent {hiddenCount === 1 ? 'folder' : 'folders'} hidden
+        {groups.length > projectLimit && (
+          <button type="button" className="hidden-note" onClick={() => setProjectLimit((n) => n + PROJECT_PAGE)}>Show {Math.min(PROJECT_PAGE, groups.length - projectLimit)} more projects</button>
+        )}
+        {(hiddenTemp > 0 || hiddenArchived > 0) && (
+          <button type="button" className="hidden-note" onClick={() => setFilterOpen(true)}>
+            {[hiddenArchived ? `${hiddenArchived} archived` : '', hiddenTemp ? `${hiddenTemp} scratch or temp` : ''].filter(Boolean).join(' and ')} {hiddenTemp + hiddenArchived === 1 ? 'folder' : 'folders'} hidden
           </button>
         )}
       </div>
