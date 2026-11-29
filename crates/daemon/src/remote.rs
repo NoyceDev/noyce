@@ -1046,7 +1046,9 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
                 .clamp(1, 100) as usize;
             let db = db.lock().await;
             match db.search_chat_content(query, limit) {
-                Ok(hits) => json!({"type":"search","query":query,"hits":hits.into_iter().map(|(session_id, snippet, at)| json!({"session_id":session_id,"snippet":snippet,"at":at})).collect::<Vec<_>>()}),
+                Ok(hits) => {
+                    json!({"type":"search","query":query,"hits":hits.into_iter().map(|(session_id, snippet, at)| json!({"session_id":session_id,"snippet":snippet,"at":at})).collect::<Vec<_>>()})
+                }
                 Err(_) => json!({"type":"error","message":"Could not search"}),
             }
         }
