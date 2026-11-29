@@ -205,11 +205,7 @@ impl Database {
         }
 
         for event in chat {
-            let content = if event.role == ChatRole::Tool {
-                String::new()
-            } else {
-                gnomcode_core::redact::redact_chat_content(&event.content)
-            };
+            let content = gnomcode_core::redact::redact_chat_content(&event.content);
             tx.execute("INSERT OR IGNORE INTO chat_event (event_id, session_id, turn_index, role, content, tool_name, status, created_at) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 WHERE NOT EXISTS (SELECT 1 FROM deleted_chat_event WHERE event_id=?9)", params![event.event_id, event.session_id, event.turn_index, event.role.as_str(), content, event.tool_name.as_deref().map(gnomcode_core::redact::redact_chat_content), event.status.as_deref().map(gnomcode_core::redact::redact_chat_content), event.created_at.to_rfc3339(), event_marker(&event.event_id)])?;
         }
 

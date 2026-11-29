@@ -34,11 +34,7 @@ pub(crate) fn chat_event_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<C
             }
         }
     }
-    let content = if role == ChatRole::Tool {
-        String::new()
-    } else {
-        gnomcode_core::redact::redact_chat_content(&content)
-    };
+    let content = gnomcode_core::redact::redact_chat_content(&content);
     let created_at = DateTime::parse_from_rfc3339(&created_at_str)
         .map(|dt| dt.with_timezone(&Utc))
         .unwrap_or_else(|_| Utc::now());
@@ -71,12 +67,13 @@ impl Database {
             .map_err(Into::into)
     }
 
-    /// Checks whether pre-format-fix chat needs a one-time source repair.
+    /// Checks whether chat needs the one-time source repair (marker 1001: also adds the thoughts and
+    /// tool steps that older ingestion did not keep).
     ///
     /// # Errors
     /// Returns [`Error`] if the maintenance marker cannot be read.
     pub fn chat_format_needs_repair(&self) -> Result<bool, Error> {
-        Ok(self.conn.query_row("SELECT NOT EXISTS(SELECT 1 FROM schema_migrations WHERE version=13) AND EXISTS(SELECT 1 FROM session)", [], |row| row.get(0))?)
+        Ok(self.conn.query_row("SELECT NOT EXISTS(SELECT 1 FROM schema_migrations WHERE version=1001) AND EXISTS(SELECT 1 FROM session)", [], |row| row.get(0))?)
     }
 
     /// Repairs existing session metadata from native logs without replaying usage or deleted chats.
@@ -111,6 +108,9 @@ impl Database {
             )?;
             let mut statement = transaction
                 .prepare("UPDATE chat_event SET content=?1 WHERE event_id=?2 AND session_id=?3")?;
+            let mut activity = transaction.prepare(
+                "INSERT OR IGNORE INTO chat_event (event_id, session_id, turn_index, role, content, tool_name, status, created_at)                  SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8                  WHERE EXISTS (SELECT 1 FROM chat_event WHERE session_id=?2 AND role IN ('user','assistant'))                  AND NOT EXISTS (SELECT 1 FROM deleted_chat_event WHERE event_id=?9)",
+            )?;
             for event in events {
                 let stored: Option<(String, String)> = previous
                     .query_row(params![event.event_id, event.session_id], |row| {
@@ -118,16 +118,34 @@ impl Database {
                     })
                     .optional()?;
                 let Some((old, role)) = stored else {
+                    // Thoughts, tool steps and screenshots were not kept before, so history
+                    // lacks them. Add them to a chat that still has messages, never to one that
+                    // was deleted (no messages left) and never in place of a deleted message.
+                    if is_activity(event) {
+                        activity.execute(params![
+                            event.event_id,
+                            event.session_id,
+                            event.turn_index,
+                            event.role.as_str(),
+                            gnomcode_core::redact::redact_chat_content(&event.content),
+                            event
+                                .tool_name
+                                .as_deref()
+                                .map(gnomcode_core::redact::redact_chat_content),
+                            event
+                                .status
+                                .as_deref()
+                                .map(gnomcode_core::redact::redact_chat_content),
+                            event.created_at.to_rfc3339(),
+                            event_marker(&event.event_id),
+                        ])?;
+                    }
                     continue;
                 };
                 if role != event.role.as_str() {
                     continue;
                 }
-                let content = if event.role == ChatRole::Tool {
-                    String::new()
-                } else {
-                    gnomcode_core::redact::redact_chat_content(&event.content)
-                };
+                let content = gnomcode_core::redact::redact_chat_content(&event.content);
                 let old = if event.role == ChatRole::User {
                     gnomcode_core::redact::clean_user_message(&old)
                 } else {
@@ -149,7 +167,7 @@ impl Database {
     /// # Errors
     /// Returns [`Error`] if the maintenance marker cannot be saved.
     pub fn finish_chat_format_repair(&self) -> Result<(), Error> {
-        self.conn.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES (11,datetime('now')),(13,datetime('now'))", [])?;
+        self.conn.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES (11,datetime('now')),(13,datetime('now')),(1001,datetime('now'))", [])?;
         Ok(())
     }
 
@@ -198,7 +216,7 @@ impl Database {
                 event.session_id,
                 event.turn_index,
                 event.role.as_str(),
-                if event.role == ChatRole::Tool { String::new() } else { gnomcode_core::redact::redact_chat_content(&event.content) },
+                gnomcode_core::redact::redact_chat_content(&event.content),
                 event.tool_name.as_deref().map(gnomcode_core::redact::redact_chat_content),
                 event.status.as_deref().map(gnomcode_core::redact::redact_chat_content),
                 created_at,
@@ -431,6 +449,11 @@ impl Database {
     }
 }
 
+/// A step the agent took rather than something said: a thought, a tool call or a screenshot.
+fn is_activity(event: &ChatEvent) -> bool {
+    event.role == ChatRole::Tool || event.status.as_deref() == Some("thinking")
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Database, SourceCheckpoint};
@@ -518,9 +541,33 @@ mod tests {
             db.get_session_chat("codex:format", None).expect("chat")[0].content,
             event.content
         );
+        let step = gnomcode_core::ChatEvent {
+            event_id: "codex:format:step".into(),
+            role: gnomcode_core::ChatRole::Tool,
+            content: "cargo test".into(),
+            tool_name: Some("shell".into()),
+            ..event.clone()
+        };
+        let thought = gnomcode_core::ChatEvent {
+            event_id: "codex:format:thought".into(),
+            role: gnomcode_core::ChatRole::System,
+            status: Some("thinking".into()),
+            content: "Checking".into(),
+            ..event.clone()
+        };
+        db.repair_chat_contents(&[step.clone(), thought.clone()])
+            .expect("backfill steps");
+        let shown = db.get_session_chat("codex:format", None).expect("chat");
+        assert_eq!(
+            shown.len(),
+            3,
+            "steps and thoughts are added to a live chat"
+        );
         db.delete_session_chat("codex:format").expect("delete");
         db.repair_chat_contents(std::slice::from_ref(&event))
             .expect("do not resurrect");
+        db.repair_chat_contents(&[step, thought])
+            .expect("no steps in a deleted chat");
         assert!(
             db.get_session_chat("codex:format", None)
                 .expect("deleted chat")
@@ -583,7 +630,7 @@ mod tests {
             session_id: "chat-sess-1".to_owned(),
             turn_index: 2,
             role: ChatRole::Tool,
-            content: "raw tool output that must not be stored".to_owned(),
+            content: "cargo test token=secret-value".to_owned(),
             tool_name: Some("Bash".to_owned()),
             status: Some("success".to_owned()),
             created_at: Utc::now(),
@@ -634,7 +681,8 @@ mod tests {
         assert!(!events[0].content.contains("secret-value"));
         assert_eq!(events[1].event_id, "evt-2");
         assert_eq!(events[1].tool_name.as_deref(), Some("Bash"));
-        assert!(!events[1].content.contains("raw tool output"));
+        assert!(events[1].content.contains("cargo test"));
+        assert!(!events[1].content.contains("secret-value"));
         let packet = db
             .prepare_handoff("chat-sess-1", "o3", vec!["src/main.rs".into()])
             .expect("handoff")
