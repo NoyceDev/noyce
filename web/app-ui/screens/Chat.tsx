@@ -64,6 +64,38 @@ function describeStep(messages: Message[]): string | null {
   return null;
 }
 
+/**
+ * A thin rail of ticks along the chat's right edge, one per message you sent. Hover shows the
+ * message, a click scrolls to it, and the tick for the part you are reading is lit.
+ */
+function AskRail({ scroller, asks }: { scroller: React.RefObject<HTMLDivElement | null>; asks: Message[] }) {
+  const [current, setCurrent] = useState<string | null>(null);
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const update = () => {
+      const top = el.getBoundingClientRect().top + 80;
+      let seen: string | null = null;
+      el.querySelectorAll<HTMLElement>('[data-ask]').forEach((n) => { if (n.getBoundingClientRect().top <= top) seen = n.dataset.ask || null; });
+      setCurrent(seen ?? asks[0]?.id ?? null);
+    };
+    update();
+    el.addEventListener('scroll', update, { passive: true });
+    return () => el.removeEventListener('scroll', update);
+  }, [scroller, asks]);
+  if (asks.length < 2) return null;
+  return (
+    <nav className="ask-rail" aria-label="Your messages">
+      {asks.map((m) => (
+        <button key={m.id} type="button" className="ask-tick" aria-current={current === m.id ? 'true' : undefined} aria-label={`Go to: ${m.text.slice(0, 80)}`}
+          onClick={() => scroller.current?.querySelector(`[data-ask="${CSS.escape(m.id)}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>
+          <span className="ask-peek">{m.text.replace(/\s+/g, ' ').slice(0, 120)}</span>
+        </button>
+      ))}
+    </nav>
+  );
+}
+
 /** Shown while the agent works, so a quiet chat never looks stuck. */
 function Working({ messages }: { messages: Message[] }) {
   const [tick, setTick] = useState(0);
@@ -146,6 +178,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
   return (
     <div style={{ flex: 1, minWidth: 0, display: 'flex', gap: 0 }}>
       <section className="panel chat" aria-label="Conversation">
+        <AskRail scroller={scroller} asks={(messages || []).filter((m) => m.role === 'user' && m.text.trim())} />
         <div className="chat-scroll" ref={scroller} onScroll={(e) => {
           const el = e.currentTarget;
           atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
@@ -156,7 +189,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
             {view.map((b, i) => b.kind === 'tools' ? (
               <div key={`t${i}`} className="tool-line"><Icon name="chevronRight" size={14} />{toolLine(b)}</div>
             ) : b.m.role === 'user' ? (
-              <div key={b.m.id} className="bubble">{b.m.text}</div>
+              <div key={b.m.id} className="bubble" data-ask={b.m.id}>{b.m.text}</div>
             ) : (
               <div key={b.m.id} className="reply">
                 <div className="md" dangerouslySetInnerHTML={{ __html: md.render(b.m.text) }} />
@@ -294,7 +327,7 @@ function Overview({ source, chat, width, onOpenChat, openFile, onOpenFile, onPre
     <aside className="panel overview" style={{ width }} aria-label="Overview">
       <div className="ov-label">Overview</div>
       <button type="button" className="ov-row" aria-pressed={terminal === 'agent'} onClick={() => onTerminal('agent')}><Icon name="terminal" /><span className="grow">Agent terminal</span></button>
-      {source.desktop && <button type="button" className="ov-row" aria-pressed={terminal === 'workspace'} onClick={() => onTerminal('workspace')}><Icon name="terminal" /><span className="grow">Workspace terminal</span><span className="meta">shell</span></button>}
+      <button type="button" className="ov-row" aria-pressed={terminal === 'workspace'} onClick={() => onTerminal('workspace')}><Icon name="terminal" /><span className="grow">Workspace terminal</span><span className="meta">shell</span></button>
       <button type="button" className="ov-row" aria-expanded={showFiles} onClick={() => setShowFiles((v) => !v)}>
         <Icon name="diff" /><span className="grow">Changes</span>
         {changes === null ? <span className="meta"><SkInline /></span> : changes.length === 0 ? <span className="meta">None</span> : <><span className="add">+{added}</span><span className="del">-{removed}</span></>}

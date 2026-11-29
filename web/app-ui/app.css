@@ -608,3 +608,13 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
 .check-item { cursor: pointer; }
 .check-item input { accent-color: var(--accent); width: 16px; height: 16px; }
 @media (max-width: 720px) { .overview, .diff-pane, .term-pane { animation-name: gc-fade; } }
+/* Your messages as ticks on the chat's right edge: hover to read one, click to go there. */
+.chat { position: relative; }
+.ask-rail { position: absolute; right: 6px; top: 24px; bottom: 150px; z-index: 5; display: flex; flex-direction: column; justify-content: center; gap: 2px; overflow: hidden; }
+.ask-tick { position: relative; width: 22px; min-height: 6px; height: 12px; flex: 0 1 12px; display: grid; place-items: center end; padding: 0 2px; border: 0; background: transparent; cursor: pointer; }
+.ask-tick::before { content: ''; width: 10px; height: 2px; border-radius: 1px; background: var(--line-strong); transition: width 140ms ease, background 140ms ease; }
+.ask-tick:hover::before, .ask-tick:focus-visible::before { width: 16px; background: var(--text-2); }
+.ask-tick[aria-current='true']::before { width: 16px; background: var(--accent); }
+.ask-peek { display: none; position: fixed; transform: translate(calc(-100% - 28px), -50%); max-width: 320px; padding: 8px 12px; border-radius: var(--r-sm); background: var(--raised); border: 1px solid var(--line-strong); box-shadow: var(--shadow); color: var(--text); font-size: var(--t-small); text-align: left; white-space: normal; pointer-events: none; }
+.ask-tick:hover .ask-peek, .ask-tick:focus-visible .ask-peek { display: block; }
+@media (max-width: 720px) { .ask-rail { display: none; } }

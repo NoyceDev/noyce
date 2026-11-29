@@ -114,7 +114,8 @@ export function chatFromRow(raw: RawSession): Chat {
 
 function window_(raw: RawWindow): LimitWindow {
   return {
-    label: raw.window_label || raw.label || 'Limit',
+    // Rust's label names the pool too when a provider has several ("Gemini Models · Session").
+    label: raw.label || raw.window_label || 'Limit',
     // An assumed reset is not a fresh reading: show it as unknown rather than 100%.
     leftPct: raw.reset_passed ? null : raw.remaining_pct ?? null,
     resetsAt: raw.resets_at ?? null,
