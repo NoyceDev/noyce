@@ -32,7 +32,7 @@ const platforms = [
   },
   {
     id: "linux", name: "Linux", availability: "Available", detail: "Linux · x86_64 & arm64",
-    body: "Use the standalone CLI and local console to orchestrate agents and inspect usage on your own machine.",
+    body: "Use the standalone CLI and local app to orchestrate agents and inspect usage on your own machine.",
     actions: [
       {label: "Download desktop (.deb)", href: `/downloads/gnomcode-desktop_${version}_amd64.deb`, detail: "Debian / Ubuntu x64"},
       {label: "Download desktop ZIP", href: `/downloads/Gnomcode-linux-x64-${version}.zip`, detail: "Linux x64 portable desktop"},
