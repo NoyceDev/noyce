@@ -28,18 +28,9 @@ const desktop: DesktopApi = Object.freeze({
 contextBridge.exposeInMainWorld('gnomcodeDesktop', desktop);
 
 window.addEventListener('DOMContentLoaded', () => {
-  if (!document.body.classList.contains('sp-native-console')) return;
-  document.body.classList.add('sp-desktop-window');
-  const header=document.createElement('div');header.className='desktop-titlebar';header.textContent='Gnomcode';
-  document.body.prepend(header);
-  const style=document.createElement('style');style.textContent=`
-    .desktop-titlebar{position:fixed;inset:0 0 auto;height:32px;z-index:100;background:var(--sp-surface,#0d0d0f);color:var(--sp-text-2,#aaa);font:500 12px/32px var(--sp-font-sans,sans-serif);padding:0 150px 0 16px;user-select:none;-webkit-app-region:drag;border-bottom:1px solid var(--sp-border,#222)}
-    body.sp-desktop-window{padding-top:32px}
-    body.sp-native-console.sp-desktop-window .sp-console-workspace{height:calc(100dvh - 32px);max-height:calc(100dvh - 32px);min-height:0}
-    @media(max-width:899px){body.sp-native-console.sp-desktop-window .gc-console>.sp-chat-column:not([hidden]){top:32px}}
-  `;
-  if (process.platform === 'darwin') style.textContent += '.desktop-titlebar{padding-left:80px}';
-  document.head.append(style);
+  // The app's own title bar is the drag region; these classes let it make room for the
+  // native window buttons (right on Windows and Linux, traffic lights on the left on macOS).
+  document.documentElement.classList.add('gc-desktop', `gc-desktop-${process.platform}`);
   const media=matchMedia('(prefers-color-scheme: dark)');
   const sync=(): void => {const theme=document.documentElement.dataset.theme;void desktop.setAppearance(theme === 'dark' || (theme !== 'light' && media.matches) ? 'dark' : 'light').catch(()=>{});};
   new MutationObserver(sync).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});

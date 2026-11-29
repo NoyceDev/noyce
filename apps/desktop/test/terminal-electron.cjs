@@ -10,7 +10,7 @@ app.setPath('userData', mkdtempSync(path.join(tmpdir(), 'gnomcode-electron-test-
 const timeout = setTimeout(() => { console.error('Terminal WebSocket timed out'); app.exit(1); }, 15000);
 app.whenReady().then(async () => {
   const server = createServer((_request, response) => {
-    response.writeHead(200, {'Content-Type':'text/html'}); response.end('<!doctype html><title>Terminal test</title><style>.sp-chat-column{position:fixed;inset:0 0 56px}</style><body class="sp-native-console"><div class="gc-console sp-console-workspace"><div class="sp-chat-column"><aside class="ide-sidebar"></aside></div></div></body>');
+    response.writeHead(200, {'Content-Type':'text/html'}); response.end('<!doctype html><title>Terminal test</title><body><header class="titlebar"></header></body>');
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const port = server.address().port;
@@ -23,12 +23,11 @@ app.whenReady().then(async () => {
   const window = new BrowserWindow({...windowChrome(process.platform,true),width:700,show:false,webPreferences:{preload:path.resolve(__dirname,'../dist/preload.js'),session:isolated,sandbox:true,contextIsolation:true,nodeIntegration:false,devTools:false}});
   let appearance;ipcMain.handle('desktop:set-appearance',(_event,theme)=>{appearance=theme;});
   await window.loadURL(`http://127.0.0.1:${port}`);
-  const chrome = await window.webContents.executeJavaScript(`new Promise(resolve=>setTimeout(()=>{document.documentElement.dataset.theme='dark';resolve({header:document.querySelector('.desktop-titlebar')?.textContent,drag:getComputedStyle(document.querySelector('.desktop-titlebar')).webkitAppRegion,padding:getComputedStyle(document.body).paddingTop});},100))`);
-  if(chrome.header !== 'Gnomcode' || chrome.drag !== 'drag' || chrome.padding !== '32px') throw new Error('Desktop titlebar failed: '+JSON.stringify(chrome));
-  if(await window.webContents.executeJavaScript("document.querySelector('.sp-chat-column').getBoundingClientRect().top") !== 32) throw new Error('Compact history drawer overlaps titlebar');
+  const chrome = await window.webContents.executeJavaScript(`new Promise(resolve=>setTimeout(()=>{document.documentElement.dataset.theme='dark';resolve(document.documentElement.className);},100))`);
+  if(!chrome.split(' ').includes('gc-desktop-'+process.platform)) throw new Error('Desktop platform class missing: '+chrome);
   await new Promise(resolve=>setTimeout(resolve,100));
   if(appearance !== 'dark') throw new Error('Titlebar theme did not synchronize');
-  console.log('PASS: real sandboxed Electron titlebar, drag region and theme synchronization');
+  console.log('PASS: real sandboxed Electron window-control classes and theme synchronization');
   const result = await window.webContents.executeJavaScript(`new Promise((resolve,reject) => {
     const socket = new WebSocket('ws://127.0.0.1:${port}/api/v1/sessions/test/pty?token=synthetic');
     socket.binaryType = 'arraybuffer';

@@ -110,7 +110,7 @@ export class AccountSource implements Source {
 
   async models(): Promise<Model[]> {
     const reply = await this.link.request({ type: 'models' }, 'models');
-    return ((reply.providers as { agent: string; models?: { model: string; display_name: string }[] }[]) || []).flatMap((p) => (p.models || []).map((m) => ({ agent: p.agent, id: m.model, name: m.display_name })));
+    return ((reply.providers as { agent: string; models?: { model: string; display_name: string }[] }[]) || []).flatMap((p) => (p.models || []).filter((m) => m.model !== '@default').map((m) => ({ agent: (p.agent === 'claude' ? 'claude-code' : p.agent) as Agent, id: m.model, name: m.display_name })));
   }
 
   async changes(chatId: string): Promise<Change[]> {

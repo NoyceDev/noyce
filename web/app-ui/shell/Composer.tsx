@@ -2,7 +2,7 @@
 // Attach files, "/" for quick actions, "@" to mention a file, and send later all live here,
 // and behave the same on desktop, web and phone because they go through the Source.
 import { useEffect, useRef, useState } from 'react';
-import type { Project, ProviderLimits, Source } from '../data/source';
+import type { Model, Project, ProviderLimits, Source } from '../data/source';
 import { leftTone, when } from '../ui/format';
 import { Icon } from '../ui/Icon';
 
@@ -18,11 +18,13 @@ export interface SendOptions { files: File[]; dueAt?: number }
 
 type QuickAction = { id: string; label: string; prompt: string };
 
-export function Composer({ source, limits, agent, onAgent, project, placeholder, onSend, running = false, onStop, chips = true, projects = [], onProject, onBrowse, busy = false, mention, target, onTarget, canSchedule = false }: {
+export function Composer({ source, limits, agent, model = null, onAgent, project, placeholder, onSend, running = false, onStop, chips = true, projects = [], onProject, onBrowse, busy = false, mention, target, onTarget, canSchedule = false }: {
   source: Source;
   limits: ProviderLimits[] | null;
   agent: string;
-  onAgent: (provider: string) => void;
+  /** The chosen model id; null means the agent's default. */
+  model?: string | null;
+  onAgent: (provider: string, model: string | null) => void;
   project: string | null;
   placeholder: string;
   onSend: (text: string, options: SendOptions) => void;
@@ -49,10 +51,14 @@ export function Composer({ source, limits, agent, onAgent, project, placeholder,
   const [mentions, setMentions] = useState<string[]>([]);
   const [distros, setDistros] = useState<{ name: string; label: string }[] | null>(null);
   const [later, setLater] = useState('');
+  const [models, setModels] = useState<Model[]>([]);
   const box = useRef<HTMLDivElement>(null);
   const area = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const current = limits?.find((p) => p.provider === agent) || null;
+  const currentModel = models.find((m) => m.agent === agent && m.id === model) || null;
+
+  useEffect(() => { source.models().then(setModels).catch(() => undefined); }, [source]);
 
   useEffect(() => {
     if (!menu) return;
@@ -115,15 +121,25 @@ export function Composer({ source, limits, agent, onAgent, project, placeholder,
   return (
     <div ref={box} style={{ position: 'relative' }}>
       {menu === 'agent' && (
-        <div className="menu" role="menu" aria-label="Agent" style={{ ...menuStyle, width: 360 }}>
+        <div className="menu agent-menu" role="menu" aria-label="Agent" style={{ ...menuStyle, width: 360 }}>
           <div className="label">Agent</div>
           {(limits || []).map((p) => (
-            <button key={p.provider} type="button" role="menuitemradio" aria-checked={p.provider === agent} className="menu-item" data-active={p.provider === agent} onClick={() => { onAgent(p.provider); setMenu(null); setUsage(false); }}>
+            <button key={p.provider} type="button" role="menuitemradio" aria-checked={p.provider === agent} className="menu-item" data-active={p.provider === agent} onClick={() => { onAgent(p.provider, null); if (p.provider === agent) setMenu(null); setUsage(false); }}>
               <span className="grow">{p.name}{p.plan && <span className="sub"> {p.plan}</span>}</span>
               {leftText(p) && <span className={`sub left ${leftTone(p.headline?.leftPct ?? null)}`}>{leftText(p)}</span>}
-              <span style={{ width: 16, color: 'var(--accent)' }}>{p.provider === agent && <Icon name="check" />}</span>
+              <span style={{ width: 16, color: 'var(--accent)' }}>{p.provider === agent && !model && <Icon name="check" />}</span>
             </button>
-          ))}
+          )).flatMap((row, i) => {
+            const p = (limits || [])[i];
+            if (p.provider !== agent) return [row];
+            const list = models.filter((m) => m.agent === agent);
+            return [row, list.length > 0 && <div key={`${p.provider}:models`} className="model-list" role="group" aria-label={`${p.name} models`}>{list.map((m) => (
+              <button key={`${p.provider}:${m.id}`} type="button" role="menuitemradio" aria-checked={m.id === model} className="menu-item model-item" data-active={m.id === model} onClick={() => { onAgent(p.provider, m.id); setMenu(null); setUsage(false); }}>
+                <span className="grow ellipsis">{m.name}</span>
+                <span style={{ width: 16, color: 'var(--accent)' }}>{m.id === model && <Icon name="check" />}</span>
+              </button>
+            ))}</div>];
+          })}
           <hr />
           <button type="button" className="menu-item" data-active={usage} aria-expanded={usage} onClick={() => setUsage((v) => !v)}>
             <span className="grow">Limits for every agent</span>
@@ -250,7 +266,7 @@ export function Composer({ source, limits, agent, onAgent, project, placeholder,
         <div className="bar">
           <button type="button" className="icon-btn" aria-label="Attach files" onClick={() => picker.current?.click()}><Icon name="attach" size={17} /></button>
           <button type="button" className="model-btn" aria-haspopup="menu" aria-expanded={menu === 'agent'} onClick={() => setMenu(menu === 'agent' ? null : 'agent')}>
-            <span className="ellipsis">{current?.name || 'Choose an agent'}</span>
+            <span className="ellipsis">{current?.name || 'Choose an agent'}{currentModel && <span className="sub"> {currentModel.name}</span>}</span>
             {current && leftText(current) && <span className="sub ellipsis">· {leftText(current)}</span>}
             <Icon name="chevronDown" size={14} />
           </button>
