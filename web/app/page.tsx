@@ -4,8 +4,8 @@ import { landingFaq } from "../lib/landing-faq";
 
 export const metadata = pageMetadata(
   "",
-  "Gnomcode — Switch AI Coding Agents and Keep Working",
-  "Open source runtime for Claude Code, Codex and Antigravity. Switch agents with a concise handoff. Windows, macOS and Linux."
+  "Gnomcode: Claude Code, Codex and Antigravity in One App",
+  "Free open source app to chat with Claude Code, Codex and Antigravity, switch when a limit hits, and approve from your phone."
 );
 
 const softwareApp = buildSoftwareAppJsonLd();

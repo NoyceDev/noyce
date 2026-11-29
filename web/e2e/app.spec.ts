@@ -511,3 +511,15 @@ test('compare starts two agents on one request in separate worktrees and lets yo
   await page.getByRole('button', { name: 'Keep and merge' }).click();
   await expect.poll(() => commands).toEqual(['worktree_merge:cmp-1', 'worktree_discard:cmp-2']);
 });
+
+test('on a phone, usage comes before limits and the period control stays in view', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 390, height: 800 });
+  await openApp('#/insights');
+  await expect(page.locator('.summary')).toBeVisible();
+  const summary = (await page.locator('.summary').boundingBox())!;
+  const limits = (await page.locator('.limits-col').boundingBox())!;
+  expect(summary.y).toBeLessThan(limits.y);
+  await page.locator('.panel.page').evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  const head = (await page.locator('.insights-page .page-head').boundingBox())!;
+  expect(head.y).toBeLessThan(80);
+});

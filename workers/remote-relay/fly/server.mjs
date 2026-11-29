@@ -31,9 +31,21 @@ const server = http.createServer((req, res) => {
   res.end('Not Found');
 });
 
+/** True when the socket answers a ping within `ms` (a dead or locked-out peer stays silent). */
+function answers(ws, ms = 2500) {
+  if (ws.readyState !== ws.OPEN) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const done = (alive) => { clearTimeout(timer); ws.off('pong', onPong); resolve(alive); };
+    const onPong = () => done(true);
+    const timer = setTimeout(() => done(false), ms);
+    ws.on('pong', onPong);
+    try { ws.ping(); } catch { done(false); }
+  });
+}
+
 const wss = new WebSocketServer({ noServer: true });
 
-server.on('upgrade', (req, socket, head) => {
+server.on('upgrade', async (req, socket, head) => {
   const url = new URL(req.url, `http://localhost:${PORT}`);
   const match = url.pathname.match(ROOM_PATH);
   if (!match) {
@@ -48,20 +60,26 @@ server.on('upgrade', (req, socket, head) => {
     return;
   }
   const roomId = match[1];
+  // The same role connecting again is either that device coming back (its old socket is dead after a
+  // lock or a lost signal) or a second live device. Ask the old socket to answer a ping: only one that
+  // stays silent is replaced, so two live devices never evict each other in a loop.
+  // Only phones are probed. An installed desktop closes its connection when it receives a ping frame, so a
+  // desktop is never pinged: a second desktop is refused as before, and a dead desktop socket ends when its
+  // TCP connection does.
+  for (const [old, oldRole] of [...(rooms.get(roomId) ?? [])]) {
+    if (oldRole !== role) continue;
+    if (role === 'desktop' || await answers(old)) {
+      socket.write('HTTP/1.1 409 Conflict\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    rooms.get(roomId)?.delete(old);
+    try { old.terminate(); } catch { /* already gone */ }
+  }
   let room = rooms.get(roomId);
   if (!room) {
     room = new Map();
     rooms.set(roomId, room);
-  }
-  // A phone that was locked or lost signal leaves a dead socket the relay cannot tell from a
-  // live one. The same role connecting again is that device coming back, so the old socket is
-  // dropped quietly (the peer stays; the newcomer's hello starts a fresh handshake) instead of
-  // refusing the new one.
-  for (const [old, oldRole] of [...room]) {
-    if (oldRole === role) {
-      room.delete(old);
-      try { old.terminate(); } catch { /* already gone */ }
-    }
   }
   if (room.size >= 2) {
     socket.write('HTTP/1.1 409 Conflict\r\n\r\n');
@@ -71,6 +89,7 @@ server.on('upgrade', (req, socket, head) => {
 
   wss.handleUpgrade(req, socket, head, (ws) => {
     room.set(ws, role);
+    ws.role = role;
     ws.isAlive = true;
     ws.on('pong', () => { ws.isAlive = true; });
 
@@ -112,6 +131,7 @@ server.on('upgrade', (req, socket, head) => {
 // is not turned away and its peer learns the link is gone.
 const heartbeat = setInterval(() => {
   for (const ws of wss.clients) {
+    if (ws.role !== 'phone') continue;
     if (ws.isAlive === false) { ws.terminate(); continue; }
     ws.isAlive = false;
     try { ws.ping(); } catch { /* closing */ }

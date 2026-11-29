@@ -1,10 +1,8 @@
 // Gnomcode Progressive Web App Service Worker
-const CACHE_NAME = 'gnomcode-pwa-v1';
+const CACHE_NAME = 'gnomcode-pwa-v2';
 const PRECACHE_ASSETS = [
   '/',
-  '/remote',
   '/console',
-  '/settings',
   '/offline.html',
   '/manifest.webmanifest',
   '/gnomcode-mark.svg',
@@ -130,7 +128,7 @@ self.addEventListener('push', (event) => {
     badge: data.badge || '/icons/gnomcode-192.png',
     tag: data.tag || 'gnomcode-alert',
     renotify: true,
-    data: data.data || { url: '/remote' },
+    data: data.data || { url: '/console' },
     vibrate: [150, 50, 150]
   };
 
@@ -140,7 +138,7 @@ self.addEventListener('push', (event) => {
 // Notification click event
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const targetUrl = (event.notification.data && event.notification.data.url) ? event.notification.data.url : '/remote';
+  const targetUrl = (event.notification.data && event.notification.data.url) ? event.notification.data.url : '/console';
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {

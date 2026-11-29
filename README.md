@@ -1,8 +1,8 @@
 # Gnomcode
 
-**Local-first runtime and mission control for Claude Code, Codex, and Antigravity.**
+**When one AI coding agent runs out, keep going in another.**
 
-Launch official AI coding agent CLIs in one workspace, track usage and quota windows with explicit trust labels, compile cross-vendor handoff briefings when an agent hits a limit, and approve prompts from your phone over an end-to-end encrypted relay. Everything runs locally on your machine — no account required, no telemetry.
+Gnomcode is an open source app for [Claude Code](https://claude.com/product/claude-code), [Codex](https://openai.com/codex/) and [Antigravity](https://antigravity.google/). Chat with all three in one place, see their limits and usage side by side, switch a task to another agent with a short handoff when a usage limit runs out, and follow and approve your agents from your phone over an end-to-end encrypted connection. It runs on your own computer, needs no account to start, and has no telemetry.
 
 <p align="center">
   <a href="https://gnomcode.vercel.app">Website</a> &middot;
@@ -19,14 +19,29 @@ Launch official AI coding agent CLIs in one workspace, track usage and quota win
 </p>
 
 <p align="center">
-  <img src=".github/assets/console-demo.gif" alt="Gnomcode console tour with demo data: Home with sessions and provider limits, Usage with estimated spend, and the Workspace conversation view" width="780">
+  <img src=".github/assets/app-demo.gif" alt="Gnomcode with demo data: the new chat screen, Insights with usage and limits, and chats from different agents in one sidebar" width="780">
 </p>
+
+---
+
+## What you can do
+
+- **Switch when a limit runs out.** Gnomcode warns you before an agent's usage limit runs out and continues the task in another agent with a local briefing of the goal, changed files and recent activity. Choose whether it asks first, switches automatically or never switches, and which model each agent switches to.
+- **See what the agent really did.** Chats show the agent's reasoning, the commands it ran and the screenshots its tools took, grouped into one quiet line you can open. Only a short redacted summary of each step is stored, never tool output.
+- **Approve from your phone.** Pair the Android app or a phone browser to read chats, send instructions and allow or deny what an agent is waiting on. Everything is end-to-end encrypted, and nothing is ever approved automatically.
+- **Compare two agents.** Give one request to two agents in separate Git worktrees, compare their replies and changed files, keep the better result and discard the other.
+- **Search every chat.** Find words inside your Claude Code, Codex and Antigravity history, on your own computer.
+- **Know what it costs.** Tokens, estimated API-equivalent spend and quota per agent, with every number labelled `exact`, `estimated`, `api` or `unknown`, and what your monthly plan is worth.
 
 ---
 
 ## Install
 
-Download the desktop app for your platform from [Downloads](https://gnomcode.vercel.app/downloads) or the [latest release](https://github.com/mwahaj36/gnomcode/releases/latest); see the [changelog](https://gnomcode.vercel.app/changelog) for what changed. Windows installers are unsigned and macOS apps are unnotarized; Windows automatic updates verify an Ed25519-signed manifest before installing.
+Download the app for your platform from [Downloads](https://gnomcode.vercel.app/downloads) or the [latest release](https://github.com/mwahaj36/gnomcode/releases/latest); see the [changelog](https://gnomcode.vercel.app/changelog) for what changed. Windows installers are unsigned and macOS apps are unnotarized; Windows automatic updates verify an Ed25519-signed manifest before installing.
+
+### Android
+
+Download the signed APK from [Downloads](https://gnomcode.vercel.app/downloads) or the [latest release](https://github.com/mwahaj36/gnomcode/releases/latest) (Android 8 or later), allow installs from your browser when asked, sign in with the same account as your desktop and approve the new device once there. Each release publishes a SHA-256 checksum for the APK. See [Gnomcode for Android](https://gnomcode.vercel.app/docs/android-app).
 
 ### npm (Windows, macOS, Linux)
 
@@ -55,11 +70,11 @@ irm https://gnomcode.vercel.app/downloads/install.ps1 | iex
 ## Quick start (under a minute, no account)
 
 1. Install and sign in to at least one official agent CLI yourself (`claude`, `codex`, or `agy`). Gnomcode never stores or replaces your vendor credentials.
-2. Start the local console:
+2. Open the app:
    ```sh
    gnomcode console
    ```
-   The daemon binds to `127.0.0.1` only and opens the console in your browser.
+   This starts the local daemon, which binds to `127.0.0.1` only, and opens the app in your browser. The desktop app opens the same window.
 3. Choose a project folder and an agent, finish any initial CLI trust/login prompt in the workspace terminal, and start chatting.
 4. Run `gnomcode doctor` to inspect detected CLIs, log roots, and every outbound endpoint the daemon can reach.
 
@@ -69,7 +84,7 @@ irm https://gnomcode.vercel.app/downloads/install.ps1 | iex
 
 | Command | Purpose |
 | :--- | :--- |
-| `gnomcode console` | Start the local daemon and open the web console (`127.0.0.1`) |
+| `gnomcode console` | Start the local daemon and open the app (`127.0.0.1`) |
 | `gnomcode launch <agent> --repo <path>` | Launch `claude-code`, `codex`, or `antigravity` under a managed PTY |
 | `gnomcode doctor` | Verify installed CLIs, log directories, and network rules (`--network`) |
 | `gnomcode integrate <agent>` | Install optional fail-open hooks (`--remove` to revert cleanly) |
@@ -95,6 +110,7 @@ What works in practice depends on your installed CLI version, authentication sta
 | **Windows ARM64** | CLI ZIP, npm | Static-runtime CLI; native ARM64 packed-install smoke tested |
 | **macOS (arm64, x64)** | Desktop ZIP, CLI `.tar.gz`, `install.sh`, npm | Built & smoke-tested in CI; unnotarized (Gatekeeper) |
 | **Linux (x64, arm64)** | x64 desktop ZIP/DEB; CLI `.tar.gz`, `install.sh`, npm | Built & smoke-tested in CI; live DE tray/Wayland unverified |
+| **Android 8+** | Signed APK (phone companion) | Pairs with the desktop app; distributed outside the Play Store |
 
 Linux x64 musl is also available as a static CLI archive and npm package. npm registry publication is separate from GitHub release publication; check the npm version badge for the published version.
 
@@ -104,11 +120,13 @@ See [docs/PLATFORMS.md](docs/PLATFORMS.md) for the full verification matrix and 
 
 ## Key capabilities
 
-- **Launch, chat, and terminal separation** — run official CLIs inside a managed PTY with paged, redacted local history and a dedicated workspace terminal sheet.
-- **Cross-vendor handoff** — compile a bounded briefing (objective, changed files, recent activity) so another agent can pick up the task when your current quota runs out. No extra LLM call is used to generate the briefing.
-- **Usage and quota with trust labels** — every token count, API-equivalent cost estimate, and quota window declares its trust level (`exact`, `estimated`, `api`, `unknown`). Estimates are never presented as exact.
-- **Encrypted Remote** — pair a phone or browser over an end-to-end encrypted relay to monitor sessions, send prompts, inspect files/diffs, and answer tool approvals.
-- **Guardrails and auto-routing** — local budget rules, loop detection, scheduled prompts, and quota-aware fallback routing. Hard-stop enforcement is Claude-specific and fails open.
+- **Launch, chat and terminal** — run official CLIs inside a managed PTY with paged, redacted local history, a workspace terminal, and an agent terminal for native prompts.
+- **Cross-vendor handoff** — a bounded briefing (objective, changed files, recent activity) lets another agent pick up the task when your quota runs out. No extra LLM call is used to build it.
+- **Reasoning, tool steps and screenshots** — shown in every chat for all three agents; only redacted one-line summaries are stored.
+- **Compare mode and search** — two agents on one request in separate worktrees; local full-text search across all history.
+- **Usage and quota with trust labels** — every token count, API-equivalent cost estimate and quota window declares its trust level. Estimates are never presented as exact.
+- **Encrypted Remote** — pair a phone or browser over an end-to-end encrypted relay to follow sessions, send prompts, inspect files and diffs, and answer approvals.
+- **Guardrails and auto-routing** — local budget rules, loop detection, scheduled prompts and quota-aware fallback routing. Hard-stop enforcement is Claude-specific and fails open.
 
 ---
 
@@ -137,7 +155,7 @@ crates/
 ├── daemon      axum HTTP/WS API, IPC server, relay client, automation scheduler
 └── cli         Thin `gnomcode` binary entrypoint
 
-web/            Next.js marketing site, local console bundle, and encrypted Remote PWA
+web/            Next.js website, and the shared app (desktop, browser, website and Android)
 apps/desktop/   Electron tray shell
 ```
 
@@ -158,4 +176,4 @@ cargo test --workspace
 cargo deny check
 ```
 
-For the web console and desktop shell (`web/` and `apps/desktop/`), run `npm ci` followed by `npm test`.
+For the app and desktop shell (`web/` and `apps/desktop/`), run `npm ci` followed by `npm test`.

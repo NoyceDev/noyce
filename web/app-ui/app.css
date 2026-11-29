@@ -537,7 +537,9 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
 .meter > span.danger { background: var(--danger); }
 @media (max-width: 1100px) {
   .insights-grid { grid-template-columns: minmax(0, 1fr); }
-  .limits-col { position: static; order: -1; }
+  /* Usage first, limits beneath it, and the period control stays in view so its effect is always the next thing on screen. */
+  .limits-col { position: static; }
+  .insights-page .page-head { position: sticky; top: 0; z-index: 3; background: var(--canvas); padding-block: var(--s2); margin-block: calc(var(--s2) * -1); }
 }
 .limit-line .left.ok { color: var(--ok); }
 .limit-line .left.warn { color: var(--warn); }
