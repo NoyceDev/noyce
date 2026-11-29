@@ -607,3 +607,4 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
 .pill-btn[aria-pressed='true'] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .check-item { cursor: pointer; }
 .check-item input { accent-color: var(--accent); width: 16px; height: 16px; }
+@media (max-width: 720px) { .overview, .diff-pane, .term-pane { animation-name: gc-fade; } }

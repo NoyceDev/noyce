@@ -142,7 +142,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             ))}</div>];
           })}
           <hr />
-          <button type="button" className="menu-item" data-active={usage} aria-expanded={usage} onClick={() => setUsage((v) => !v)} onPointerEnter={(e) => { if (e.pointerType === 'mouse') setUsage(true); }}>
+          <button type="button" className="menu-item" data-active={usage} aria-expanded={usage} onClick={() => setUsage(true)} onPointerEnter={(e) => { if (e.pointerType === 'mouse') setUsage(true); }}>
             <span className="grow">Limits for every agent</span>
             <Icon name="chevronRight" size={14} />
           </button>
