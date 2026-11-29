@@ -3,7 +3,7 @@ import Link from "next/link";
 import packageInfo from "../../package.json";
 import { PlatformDownloads } from "./PlatformDownloads";
 
-export const metadata = pageMetadata("/downloads", `Download Gnomcode v${packageInfo.version}`, "Download Gnomcode for Windows, macOS and Linux: desktop app, CLI archives and .deb, with SHA-256 checksums for every file.");
+export const metadata = pageMetadata("/downloads", `Download Gnomcode v${packageInfo.version}`, "Download Gnomcode for Windows, macOS, Linux and Android: desktop app, CLI archives, .deb and the Android APK, with SHA-256 checksums for every file.");
 
 export default function DownloadsPage() {
   return (
@@ -13,7 +13,7 @@ export default function DownloadsPage() {
       <header className="sp-downloads-header">
         <div>
           <h1>Download gnomcode</h1>
-          <p>Launch and switch supported AI coding agents in one local workspace. Release builds are available for Windows x64, macOS and Linux.</p>
+          <p>Launch and switch supported AI coding agents in one local workspace. Release builds are available for Windows, macOS, Linux and Android.</p>
         </div>
         <span className="sp-download-release">Gnomcode v{packageInfo.version}</span>
       </header>

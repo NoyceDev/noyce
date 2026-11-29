@@ -42,22 +42,31 @@ const platforms = [
     command: "curl -fsSL https://gnomcode.vercel.app/downloads/install.sh | bash",
     note: "Linux desktop and CLI packages verified in CI. ARM64 and musl are CLI-only distributions.",
   },
+  {
+    id: "android", name: "Android", availability: "Available", detail: "Android 8 and later",
+    body: "Check your agents, limits and waiting chats from your phone, reply over the encrypted connection to your desktop, and add home-screen widgets.",
+    actions: [
+      {label: "Download Android app (APK)", href: `/downloads/gnomcode-android-${version}.apk`, detail: "Install the APK; allow installs from your browser when asked"},
+    ] as DownloadAction[], command: null,
+    note: "Signed APK distributed outside the Play Store. Pair it with Gnomcode on your desktop after signing in.",
+  },
 ] as const;
 
 export function detectPlatform(): (typeof platforms)[number]["id"] {
   const platform = `${navigator.userAgent} ${navigator.platform}`.toLowerCase();
+  if (platform.includes("android")) return "android";
   if (platform.includes("mac") || platform.includes("iphone") || platform.includes("ipad")) return "macos";
-  if (platform.includes("linux") || platform.includes("android")) return "linux";
+  if (platform.includes("linux")) return "linux";
   return "windows";
 }
 
-export const platformName = { windows: "Windows", macos: "macOS", linux: "Linux" } as const;
+export const platformName = { windows: "Windows", macos: "macOS", linux: "Linux", android: "Android" } as const;
 
 /** "Download for <OS>" once mounted; a neutral label on the server keeps hydration stable. */
 export function useDownloadLabel() {
   const [label, setLabel] = useState("Download");
   useEffect(() => {
-    const mobile = /iphone|ipad|android/i.test(navigator.userAgent);
+    const mobile = /iphone|ipad/i.test(navigator.userAgent);
     if (!mobile) setLabel(`Download for ${platformName[detectPlatform()]}`);
   }, []);
   return label;

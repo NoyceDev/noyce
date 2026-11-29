@@ -8,7 +8,7 @@ const assets = new Set([
   `Gnomcode-linux-x64-${version}.zip`, `gnomcode-desktop_${version}_amd64.deb`,
   `gnomcode-v${version}-darwin-aarch64.tar.gz`, `gnomcode-v${version}-darwin-x86_64.tar.gz`,
   `gnomcode-v${version}-linux-aarch64.tar.gz`, `gnomcode-v${version}-linux-x86_64.tar.gz`,
-  `gnomcode-v${version}-linux-x86_64-musl.tar.gz`, `SHA256SUMS-v${version}.txt`, 'SHA256SUMS',
+  `gnomcode-v${version}-linux-x86_64-musl.tar.gz`, `gnomcode-android-${version}.apk`, `SHA256SUMS-v${version}.txt`, 'SHA256SUMS',
 ]);
 export async function GET(_request: Request, { params }: { params: Promise<{ asset: string }> }) {
   const { asset } = await params;
