@@ -271,8 +271,38 @@ pub(super) async fn wsl_integrate_handler(
     })
 }
 
-pub(super) static WORKSPACE_TERMINAL_LAUNCH: tokio::sync::Mutex<()> =
-    tokio::sync::Mutex::const_new(());
+static WORKSPACE_TERMINAL_LAUNCH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Finds or starts the plain shell in a chat's workspace folder. One shell per chat and
+/// folder; the desktop and Remote (`workspace_terminal`) share it.
+pub(crate) async fn ensure_workspace_terminal(
+    db: &std::sync::Arc<tokio::sync::Mutex<gnomcode_store::Database>>,
+    id: &str,
+) -> Result<gnomcode_pty::SessionRecord, (StatusCode, String)> {
+    let _launch = WORKSPACE_TERMINAL_LAUNCH.lock().await;
+    let repo = {
+        let db = db.lock().await;
+        crate::workspace_files::resolve_session_workspace(&db, id)
+            .map(|path| path.to_string_lossy().into_owned())
+            .map_err(|message| (StatusCode::BAD_REQUEST, message.to_owned()))?
+    };
+    use sha2::Digest as _;
+    let digest = sha2::Sha256::digest(format!("{id}:{repo}").as_bytes());
+    let hash = digest
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let session_id = format!("workspace-terminal-{hash}");
+    if let Some(record) = gnomcode_pty::list_active_sessions()
+        .into_iter()
+        .find(|record| record.session_id == session_id)
+    {
+        return Ok(record);
+    }
+    gnomcode_pty::launch_session(&session_id, "terminal", std::path::Path::new(&repo), None)
+        .await
+        .map_err(|err| (StatusCode::BAD_GATEWAY, err.to_string()))
+}
 
 pub(super) async fn workspace_terminal_handler(
     headers: HeaderMap,
@@ -285,42 +315,10 @@ pub(super) async fn workspace_terminal_handler(
             Json(json!({"ok": false, "message": "Unauthorized."})),
         )
     })?;
-    let _launch = WORKSPACE_TERMINAL_LAUNCH.lock().await;
-    let hosted = gnomcode_pty::list_active_sessions();
-    let repo = {
-        let db = state.db.lock().await;
-        crate::workspace_files::resolve_session_workspace(&db, &id)
-            .map(|path| path.to_string_lossy().into_owned())
-            .map_err(|message| {
-                (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({"ok": false, "message": message})),
-                )
-            })?
-    };
-    use sha2::Digest as _;
-    let digest = sha2::Sha256::digest(format!("{id}:{repo}").as_bytes());
-    let hash = digest
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
-    let session_id = format!("workspace-terminal-{hash}");
-    if let Some(record) = hosted
-        .into_iter()
-        .find(|record| record.session_id == session_id)
-    {
-        return Ok(Json(record));
-    }
-    let record =
-        gnomcode_pty::launch_session(&session_id, "terminal", std::path::Path::new(&repo), None)
-            .await
-            .map_err(|err| {
-                (
-                    StatusCode::BAD_GATEWAY,
-                    Json(json!({"ok": false, "message": err.to_string()})),
-                )
-            })?;
-    Ok(Json(record))
+    ensure_workspace_terminal(&state.db, &id)
+        .await
+        .map(Json)
+        .map_err(|(status, message)| (status, Json(json!({"ok": false, "message": message}))))
 }
 
 /// `DELETE /api/v1/sessions/{id}`: removes a conversation from Gnomcode. Stops the agent

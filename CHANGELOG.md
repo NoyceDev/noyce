@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.3.2 - 2026-11-29
+
+Includes everything listed under 1.3.1, which was tagged but never released, plus:
+
+- While an agent works, the chat shows that it is working and its latest step in plain words.
+- Edit text files from a chat and open any file in your IDE (VS Code, Cursor, Antigravity, Windsurf, Zed or Sublime, or your default app); a workspace terminal sits next to the agent terminal on the desktop.
+- Appearance: light, dark or system, a separate high contrast mode for both, and any accent color, adjusted so text always stays readable.
+- Sidebar filters by search, agent and status, sorting, and paging; archived, scratch and temp folders stay hidden unless you show them.
+- Shaped loading placeholders and subtle motion throughout; panes fade under their top edge when scrolled.
+- @ mentions list files and open folders; the limits popup opens on hover; the session limit leads while all limits are healthy.
+- A chat started in Gnomcode shows once, not twice.
+- The workspace terminal (a plain shell in the chat's folder) now works from the phone and website too, over the encrypted link.
+- Long chats have a rail of your messages on the right edge: hover to read one, click to jump to it.
+- Limits name the quota pool when an agent has several (Antigravity's Gemini and Claude models), so two "Session" rows are no longer ambiguous.
+- Website and phone: a sign-in screen when signed out, Settings shows only what works there, and on phones Settings is its own screen.
+- The Android app has the Gnomcode icon and splash screen.
+
 ## 1.3.1 - 2026-11-29
 
 - The agent menu lists each agent's models, so a new chat can start on a specific model and a chat can move to one.
