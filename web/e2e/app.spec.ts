@@ -137,7 +137,10 @@ test('the overview browses files, previews one and lists the queue and actions',
   await openApp();
   await page.locator('.chat-row').first().click();
   const overview = page.getByRole('complementary', { name: 'Overview' });
-  if (!(await overview.isVisible())) await page.getByRole('button', { name: 'Show overview' }).click();
+  // Wait for the chat's toggle so the open state is settled before reading it.
+  const toggle = page.getByRole('button', { name: /^(Show|Hide) overview$/ });
+  await expect(toggle).toBeVisible();
+  if ((await toggle.getAttribute('aria-pressed')) !== 'true') await toggle.click();
   await overview.getByRole('button', { name: 'Files' }).click();
   // The fixture folders may not exist on this machine: a listing or a plain reason, never a spinner.
   await expect(overview.locator('.ov-tree')).not.toContainText('Loading...');
