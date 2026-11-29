@@ -339,8 +339,10 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
 .ov-file:hover, .ov-file[aria-current='true'] { background: var(--hover); color: var(--text); }
 .diff-pane { flex-shrink: 1; min-width: 280px; margin-left: var(--s3); display: flex; flex-direction: column; overflow: hidden; }
 .diff-head { display: flex; align-items: center; gap: var(--s2); padding: 10px var(--s3); border-bottom: 1px solid var(--line); }
-.diff-body { flex: 1; margin: 0; overflow: auto; display: grid; grid-template-columns: minmax(100%, max-content); align-content: start; padding: var(--s2) 0; font: 12.5px/1.6 var(--mono); color: var(--text-2); }
+.diff-body { flex: 1; margin: 0; overflow: auto; padding: var(--s2) 0; font: 12.5px/1.6 var(--mono); color: var(--text-2); }
 .diff-body span { display: block; padding: 0 var(--s3); white-space: pre; }
+/* One block as wide as the longest line, so every row's highlight runs to the same end. */
+.diff-lines { width: max-content; min-width: 100%; }
 .diff-body .ins { background: color-mix(in srgb, var(--ok) 14%, transparent); }
 .diff-body .rem { background: color-mix(in srgb, var(--danger) 14%, transparent); }
 .diff-body .hunk { color: var(--faint); background: var(--hover); margin-top: 6px; }
@@ -377,7 +379,7 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
 .segmented { display: inline-flex; background: var(--raised); border: 1px solid var(--line-strong); border-radius: 9px; padding: 3px; }
 .segmented button { height: 30px; padding: 0 14px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); }
 .segmented button[aria-checked='true'] { background: var(--selected); color: var(--text); box-shadow: inset 0 0 0 1px var(--line-strong); }
-.order { list-style: none; margin: 0; padding: 0; width: 300px; max-width: 100%; display: flex; flex-direction: column; gap: 6px; }
+.order { list-style: none; margin: 0; padding: 0; width: 460px; max-width: 100%; display: flex; flex-direction: column; gap: 6px; }
 .order li { height: 38px; display: flex; align-items: center; gap: 10px; padding: 0 4px 0 12px; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--raised); }
 .faint { color: var(--faint); }
 .status { font-size: var(--t-small); color: var(--muted); }
@@ -619,8 +621,8 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
 @media (max-width: 720px) { .overview, .diff-pane, .term-pane { animation-name: gc-fade; } }
 /* Your messages as ticks on the chat's right edge: hover to read one, click to go there. */
 .chat { position: relative; }
-.ask-rail { position: absolute; right: 6px; top: 24px; bottom: 150px; z-index: 5; display: flex; flex-direction: column; justify-content: center; gap: 2px; overflow: hidden; }
-.ask-tick { position: relative; width: 22px; min-height: 6px; height: 12px; flex: 0 1 12px; display: grid; place-items: center end; padding: 0 2px; border: 0; background: transparent; cursor: pointer; }
+.ask-rail { position: absolute; right: 6px; top: 24px; bottom: 150px; z-index: 5; display: flex; flex-direction: column; justify-content: safe center; overflow: hidden; }
+.ask-tick { position: relative; width: 22px; min-height: 0; height: 14px; flex: 0 1 14px; display: grid; place-items: center end; padding: 0 2px; border: 0; background: transparent; cursor: pointer; }
 .ask-tick::before { content: ''; width: 10px; height: 2px; border-radius: 1px; background: var(--line-strong); transition: width 140ms ease, background 140ms ease; }
 .ask-tick:hover::before, .ask-tick:focus-visible::before { width: 16px; background: var(--text-2); }
 .ask-tick[aria-current='true']::before { width: 16px; background: var(--accent); }
@@ -643,3 +645,11 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
 @media (max-width: 720px) { .body:not(:has(> .sidebar)) { padding-left: 0; } }
 .watch-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 12px 14px 12px 16px; border: 1px dashed var(--line-strong); border-radius: 18px; color: var(--muted); background: var(--panel); }
 .watch-bar .grow { min-width: 200px; }
+.copy-btn[data-state='done'] { color: var(--ok); }
+.copy-check { display: inline-grid; animation: gc-check 320ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+@keyframes gc-check { 0% { opacity: 0; transform: scale(0.4) rotate(-20deg); } 60% { opacity: 1; transform: scale(1.15); } 100% { transform: scale(1); } }
+
+/* With many messages the ticks shrink to fit, so the first and the latest are always at the ends. */
+.ask-tick::before { max-height: 100%; }
+.order-model { height: 28px; max-width: 190px; min-width: 0; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text-2); font: inherit; font-size: var(--t-small); padding: 0 6px; }
+@media (max-width: 720px) { .order li { height: auto; flex-wrap: wrap; padding: 6px 4px 6px 12px; } .order-model { order: 5; flex: 1 1 100%; max-width: none; } }

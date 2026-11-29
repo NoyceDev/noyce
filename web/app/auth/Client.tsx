@@ -4,6 +4,7 @@ import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { supabase } from "../../lib/supabase";
+import { PasswordInput } from "../../app-ui/ui/PasswordInput";
 import { finishNativeOAuth, isNativeApp, startNativeOAuth } from "../../lib/native-auth";
 
 type AuthMode = "signin" | "signup" | "forgot";
@@ -12,7 +13,6 @@ export default function AuthPage() {
   const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [showPassword, setShowPassword] = useState(false);
   const [mode, setMode] = useState<AuthMode>("signin");
   const [loading, setLoading] = useState(false);
   const [oauthLoading, setOauthLoading] = useState(false);
@@ -136,21 +136,21 @@ export default function AuthPage() {
         <div className="sp-auth-tabs" role="group" aria-label="Account action">
           <button
             type="button" aria-pressed={mode === "signin"}
-            onClick={() => { setMode("signin"); setShowPassword(false); setError(""); setMessage(""); }}
+            onClick={() => { setMode("signin"); setError(""); setMessage(""); }}
             className={mode === "signin" ? "selected" : ""}
           >
             Sign in
           </button>
           <button
             type="button" aria-pressed={mode === "signup"}
-            onClick={() => { setMode("signup"); setShowPassword(false); setError(""); setMessage(""); }}
+            onClick={() => { setMode("signup"); setError(""); setMessage(""); }}
             className={mode === "signup" ? "selected" : ""}
           >
             Create account
           </button>
           <button
             type="button" aria-pressed={mode === "forgot"}
-            onClick={() => { setMode("forgot"); setShowPassword(false); setError(""); setMessage(""); }}
+            onClick={() => { setMode("forgot"); setError(""); setMessage(""); }}
             className={mode === "forgot" ? "selected" : ""}
           >
             Reset password
@@ -209,16 +209,16 @@ export default function AuthPage() {
                 {mode === "signin" && (
                   <button
                     type="button"
-                    onClick={() => { setMode("forgot"); setShowPassword(false); setError(""); setMessage(""); }}
+                    onClick={() => { setMode("forgot"); setError(""); setMessage(""); }}
                     className="sp-auth-forgot"
                   >
                     Forgot password?
                   </button>
                 )}
               </div>
-              <div className="sp-password-field"><input
+              <div className="sp-password-field"><PasswordInput
                 id="auth-password"
-                type={showPassword ? "text" : "password"}
+                
                 autoComplete={mode === "signup" ? "new-password" : "current-password"}
                 required
                 minLength={mode==='signup'?6:undefined}
@@ -226,7 +226,7 @@ export default function AuthPage() {
                 onChange={(e) => setPassword(e.target.value)}
                 className="sp-auth-input"
               />
-              <button type="button" className="sp-password-toggle" aria-controls="auth-password" aria-pressed={showPassword} onClick={() => setShowPassword(!showPassword)}>{showPassword ? "Hide password" : "Show password"}</button></div>
+              </div>
             </div>
           )}
 

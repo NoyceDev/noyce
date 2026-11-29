@@ -1,5 +1,6 @@
 'use client';
 
+import { PasswordInput } from "../app-ui/ui/PasswordInput";
 import { useEffect, useState, type ReactNode } from 'react';
 import {
   clearAppLockState,
@@ -160,9 +161,8 @@ export default function AppLockGate({ children }: { children: ReactNode }) {
         ) : (
           <form className="sp-lock-form" onSubmit={event => void handlePinSubmit(event)}>
             <label htmlFor="sp-unlock-pin">Device PIN</label>
-            <input
+            <PasswordInput
               id="sp-unlock-pin"
-              type="password"
               inputMode="numeric"
               pattern="[0-9]{4,8}"
               maxLength={8}
@@ -302,11 +302,11 @@ export function AppLockSettings() {
       <form className="sp-applock-pin-form" onSubmit={event => void enablePin(event)}>
         <div>
           <label htmlFor="sp-lock-pin-new">New device PIN (4-8 digits)</label>
-          <input id="sp-lock-pin-new" type="password" inputMode="numeric" pattern="[0-9]{4,8}" maxLength={8} autoComplete="new-password" value={pinDraft} onChange={event => setPinDraft(event.target.value.replace(/\D/g, '').slice(0, 8))} />
+          <PasswordInput id="sp-lock-pin-new" inputMode="numeric" pattern="[0-9]{4,8}" maxLength={8} autoComplete="new-password" value={pinDraft} onChange={event => setPinDraft(event.target.value.replace(/\D/g, '').slice(0, 8))} />
         </div>
         <div>
           <label htmlFor="sp-lock-pin-confirm">Confirm PIN</label>
-          <input id="sp-lock-pin-confirm" type="password" inputMode="numeric" pattern="[0-9]{4,8}" maxLength={8} autoComplete="new-password" value={pinConfirm} onChange={event => setPinConfirm(event.target.value.replace(/\D/g, '').slice(0, 8))} />
+          <PasswordInput id="sp-lock-pin-confirm" inputMode="numeric" pattern="[0-9]{4,8}" maxLength={8} autoComplete="new-password" value={pinConfirm} onChange={event => setPinConfirm(event.target.value.replace(/\D/g, '').slice(0, 8))} />
         </div>
         <button type="submit" className="sp-settings-action sp-settings-primary" disabled={busy || pinDraft.length < 4}>
           {lockState.mode === 'pin' ? 'Update PIN' : 'Enable Device PIN'}
