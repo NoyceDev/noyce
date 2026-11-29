@@ -13,6 +13,7 @@ Includes everything listed under 1.3.1, which was tagged but never released, plu
 - A chat started in Gnomcode shows once, not twice.
 - The workspace terminal (a plain shell in the chat's folder) now works from the phone and website too, over the encrypted link.
 - Long chats have a rail of your messages on the right edge: hover to read one, click to jump to it.
+- Limits name the quota pool when an agent has several (Antigravity's Gemini and Claude models), so two "Session" rows are no longer ambiguous.
 - Website and phone: a sign-in screen when signed out, Settings shows only what works there, and on phones Settings is its own screen.
 - The Android app has the Gnomcode icon and splash screen.
 
