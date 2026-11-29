@@ -100,6 +100,7 @@ mod tests {
             scheduled_messages_enabled: false,
             account_sync_enabled: false,
             usage_history_sync_enabled: false,
+            keep_awake_for_remote: false,
         };
         let stored = handle_remote(&db, &json!({ "type": "features.set", "features": off })).await;
         assert_eq!(stored["features"]["scheduled_messages_enabled"], false);
@@ -113,6 +114,7 @@ mod tests {
             scheduled_messages_enabled: true,
             account_sync_enabled: true,
             usage_history_sync_enabled: true,
+            keep_awake_for_remote: true,
         };
         let remote_set =
             handle_remote(&db, &json!({ "type": "features.set", "features": updated })).await;
