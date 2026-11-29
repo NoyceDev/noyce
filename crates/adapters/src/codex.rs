@@ -311,6 +311,14 @@ impl SourceAdapter for CodexAdapter {
                             .filter(|text| !text.is_empty())
                             .collect::<Vec<_>>()
                             .join("\n");
+                        // Pasted images stay in the rollout; only a marker per image is kept.
+                        let images = content
+                            .iter()
+                            .filter(|part| {
+                                part.get("type").and_then(Value::as_str) == Some("input_image")
+                            })
+                            .count();
+                        let text = gnomcode_core::chat_meta::with_image_markers(text, images);
                         if !text.is_empty() {
                             batch.chat_events.push(gnomcode_core::ChatEvent {
                                 event_id: format!("{}:{}", session_id, current_offset),

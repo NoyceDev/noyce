@@ -273,13 +273,11 @@ pub(super) async fn wsl_integrate_handler(
 
 static WORKSPACE_TERMINAL_LAUNCH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// Finds or starts the plain shell in a chat's workspace folder. One shell per chat and
-/// folder; the desktop and Remote (`workspace_terminal`) share it.
-pub(crate) async fn ensure_workspace_terminal(
+/// The id prefix shared by every workspace shell of one chat and folder.
+async fn workspace_terminal_base(
     db: &std::sync::Arc<tokio::sync::Mutex<gnomcode_store::Database>>,
     id: &str,
-) -> Result<gnomcode_pty::SessionRecord, (StatusCode, String)> {
-    let _launch = WORKSPACE_TERMINAL_LAUNCH.lock().await;
+) -> Result<(String, String), (StatusCode, String)> {
     let repo = {
         let db = db.lock().await;
         crate::workspace_files::resolve_session_workspace(&db, id)
@@ -292,14 +290,55 @@ pub(crate) async fn ensure_workspace_terminal(
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
-    let session_id = format!("workspace-terminal-{hash}");
-    if let Some(record) = gnomcode_pty::list_active_sessions()
+    Ok((format!("workspace-terminal-{hash}"), repo))
+}
+
+/// The running workspace shells of a chat, oldest first.
+pub(crate) async fn list_workspace_terminals(
+    db: &std::sync::Arc<tokio::sync::Mutex<gnomcode_store::Database>>,
+    id: &str,
+) -> Result<Vec<gnomcode_pty::SessionRecord>, (StatusCode, String)> {
+    let (base, _) = workspace_terminal_base(db, id).await?;
+    let mut shells: Vec<_> = gnomcode_pty::list_active_sessions()
         .into_iter()
-        .find(|record| record.session_id == session_id)
-    {
-        return Ok(record);
+        .filter(|record| {
+            record.session_id == base || record.session_id.starts_with(&format!("{base}-"))
+        })
+        .collect();
+    shells.sort_by(|a, b| a.started_at.cmp(&b.started_at));
+    Ok(shells)
+}
+
+/// Finds the chat's first workspace shell, or starts one; with `fresh`, always starts another.
+/// The desktop and Remote (`workspace_terminal`) share these shells.
+pub(crate) async fn ensure_workspace_terminal(
+    db: &std::sync::Arc<tokio::sync::Mutex<gnomcode_store::Database>>,
+    id: &str,
+    fresh: bool,
+) -> Result<gnomcode_pty::SessionRecord, (StatusCode, String)> {
+    let _launch = WORKSPACE_TERMINAL_LAUNCH.lock().await;
+    let (base, repo) = workspace_terminal_base(db, id).await?;
+    let running = list_workspace_terminals(db, id).await?;
+    if !fresh {
+        if let Some(first) = running.into_iter().next() {
+            return Ok(first);
+        }
+        return gnomcode_pty::launch_session(&base, "terminal", std::path::Path::new(&repo), None)
+            .await
+            .map_err(|err| (StatusCode::BAD_GATEWAY, err.to_string()));
     }
-    gnomcode_pty::launch_session(&session_id, "terminal", std::path::Path::new(&repo), None)
+    if running.len() >= 8 {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Close a terminal first; a chat can have 8.".into(),
+        ));
+    }
+    let taken: Vec<String> = running.into_iter().map(|r| r.session_id).collect();
+    let next = std::iter::once(base.clone())
+        .chain((2..=9).map(|n| format!("{base}-{n}")))
+        .find(|candidate| !taken.contains(candidate))
+        .unwrap_or_else(|| format!("{base}-9"));
+    gnomcode_pty::launch_session(&next, "terminal", std::path::Path::new(&repo), None)
         .await
         .map_err(|err| (StatusCode::BAD_GATEWAY, err.to_string()))
 }
@@ -315,7 +354,7 @@ pub(super) async fn workspace_terminal_handler(
             Json(json!({"ok": false, "message": "Unauthorized."})),
         )
     })?;
-    ensure_workspace_terminal(&state.db, &id)
+    ensure_workspace_terminal(&state.db, &id, false)
         .await
         .map(Json)
         .map_err(|(status, message)| (status, Json(json!({"ok": false, "message": message}))))

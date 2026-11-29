@@ -55,6 +55,8 @@ function bridge(): { chooseWorkspace?: () => Promise<string | null> } | undefine
 }
 
 export type RawSession = {
+  managed?: boolean;
+  surface_label?: string | null;
   id: string;
   agent?: string;
   title?: string | null;
@@ -109,6 +111,8 @@ export function chatFromRow(raw: RawSession): Chat {
     subagents: (raw.subagents || []).map(chatFromRow),
     costUsd: raw.total_cost_usd,
     costBasis: (raw.cost_basis || 'unknown') as Trust,
+    managed: typeof raw.managed === 'boolean' ? raw.managed : undefined,
+    surface: raw.surface_label || undefined,
   };
 }
 
