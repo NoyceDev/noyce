@@ -55,7 +55,12 @@ const LINK_TEXT: Record<string, string> = {
  */
 export function App({ source, embedded = false }: { source: Source; embedded?: boolean }) {
   const [link, setLink] = useState(source.connection?.state ?? 'ready');
-  useEffect(() => source.connection?.onChange(() => setLink(source.connection!.state)), [source]);
+  useEffect(() => {
+    const off = source.connection?.onChange(() => setLink(source.connection!.state));
+    // The link may have settled (for example on "signed out") before this subscribed.
+    if (source.connection) setLink(source.connection.state);
+    return off;
+  }, [source]);
   const [route, setRoute] = useState<Route>(() => (embedded ? { view: 'home', chatId: null } : readRoute()));
   const go = (view: string, id?: string) => {
     if (embedded) setRoute({ view: view as Route['view'], chatId: id ?? null });
@@ -178,10 +183,10 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
       </div>
 
       <nav className="tabs" aria-label="Main">
-        <button type="button" className="tab" aria-current={route.view === 'home' && !sidebarOpen ? 'page' : undefined} onClick={() => go('home')}><Icon name="home" size={21} />Home</button>
-        <button type="button" className="tab" aria-current={route.view === 'chat' || sidebarOpen ? 'page' : undefined} onClick={() => setSidebarOpen(true)}><Icon name="chats" size={21} />Chats</button>
-        <button type="button" className="tab" aria-current={route.view === 'insights' && !sidebarOpen ? 'page' : undefined} onClick={() => go('insights')}><Icon name="insights" size={21} />Insights</button>
-        <button type="button" className="tab" aria-current={settingsOpen ? 'page' : undefined} onClick={() => setSettingsOpen(true)}><Icon name="settings" size={21} />Settings</button>
+        <button type="button" className="tab" aria-current={route.view === 'home' && !sidebarOpen && !settingsOpen ? 'page' : undefined} onClick={() => { setSettingsOpen(false); go('home'); }}><Icon name="home" size={21} />Home</button>
+        <button type="button" className="tab" aria-current={(route.view === 'chat' || sidebarOpen) && !settingsOpen ? 'page' : undefined} onClick={() => { setSettingsOpen(false); setSidebarOpen(true); }}><Icon name="chats" size={21} />Chats</button>
+        <button type="button" className="tab" aria-current={route.view === 'insights' && !sidebarOpen && !settingsOpen ? 'page' : undefined} onClick={() => { setSettingsOpen(false); go('insights'); }}><Icon name="insights" size={21} />Insights</button>
+        <button type="button" className="tab" aria-current={settingsOpen ? 'page' : undefined} onClick={() => { setSidebarOpen(false); setSettingsOpen(true); }}><Icon name="settings" size={21} />Settings</button>
       </nav>
       {settingsOpen && <Settings source={source} onClose={() => setSettingsOpen(false)} />}
       {toast && <div className="toast" role="status" onAnimationEnd={() => setToast('')}>{toast}</div>}

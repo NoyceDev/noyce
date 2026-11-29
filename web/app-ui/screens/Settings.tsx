@@ -9,6 +9,9 @@ import { disableDeviceNotifications, getNotificationPermission, requestNotificat
 
 const SECTIONS = ['General', 'Agents', 'Quick actions', 'Notifications', 'Devices and phone', 'Account', 'Appearance', 'Security', 'Advanced', 'Diagnostics', 'About'] as const;
 type Section = (typeof SECTIONS)[number];
+/** What the website and phone can change; the rest is set on the desktop itself. */
+const ACCOUNT_SECTIONS: Section[] = ['Account', 'Appearance', 'Notifications', 'Quick actions', 'Security'];
+const phone = () => typeof window !== 'undefined' && window.matchMedia('(max-width: 720px)').matches;
 
 export function Row({ title, desc, children }: { title: string; desc?: ReactNode; children?: ReactNode }) {
   return (
@@ -61,8 +64,11 @@ function useSetting<T>(api: DesktopApi | null, path: string) {
   return { value, setValue, error, save, reload: load };
 }
 
-export function Settings({ source, onClose, initial = 'General' }: { source: Source; onClose: () => void; initial?: Section }) {
-  const [section, setSection] = useState<Section>(initial);
+export function Settings({ source, onClose, initial }: { source: Source; onClose: () => void; initial?: Section }) {
+  const sections = source.kind === 'account' ? ACCOUNT_SECTIONS : SECTIONS.filter((s) => s !== 'Security');
+  const first = initial && sections.includes(initial) ? initial : sections[0];
+  // On a phone the list is its own screen; a section opens from it with Back.
+  const [section, setSection] = useState<Section | null>(() => (initial || !phone() ? first : null));
   const dialog = useRef<HTMLDivElement>(null);
   const api = source.desktop;
 
@@ -79,23 +85,27 @@ export function Settings({ source, onClose, initial = 'General' }: { source: Sou
 
   return (
     <div className="modal-backdrop" onPointerDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="modal settings" role="dialog" aria-modal="true" aria-labelledby="settings-title" ref={dialog} tabIndex={-1}>
+      <div className={`modal settings${section ? ' has-section' : ''}`} role="dialog" aria-modal="true" aria-labelledby="settings-title" ref={dialog} tabIndex={-1}>
         <nav className="set-nav" aria-label="Settings sections">
           <div className="set-nav-label">Settings</div>
-          {SECTIONS.filter((s) => s !== 'Security' || source.kind === 'account').map((s) => (
-            <button key={s} type="button" className="nav-row" aria-current={s === section ? 'page' : undefined} onClick={() => setSection(s)}>{s}</button>
+          <div className="set-nav-head"><h1>Settings</h1><button type="button" className="icon-btn" aria-label="Close settings" onClick={onClose}><Icon name="close" size={18} /></button></div>
+          {sections.map((s) => (
+            <button key={s} type="button" className="nav-row" aria-current={s === section ? 'page' : undefined} onClick={() => setSection(s)}>{s}<Icon name="chevronRight" size={14} /></button>
           ))}
+          {source.kind === 'account' && <p className="set-desc set-nav-note">Agents, devices and advanced settings are changed in Gnomcode on your desktop.</p>}
         </nav>
-        <div className="set-body">
+        {section && <div className="set-body">
           <div className="set-head">
+            <button type="button" className="icon-btn set-back" aria-label="Back to settings" onClick={() => setSection(null)}><Icon name="back" size={18} /></button>
             <h1 id="settings-title">{section}</h1>
             <button type="button" className="icon-btn" aria-label="Close settings" onClick={onClose}><Icon name="close" size={18} /></button>
           </div>
+          {section === 'Account' && source.account && <AccountWeb source={source} />}
           {section === 'Notifications' && source.kind === 'account' && <DevicePush />}
           {section === 'Security' && (source.kind === 'account' ? <Group title="Lock this device"><div className="set-row"><AppLockSettings /></div></Group> : <p className="set-desc">Your desktop is protected by your computer's sign-in. App lock is available in the phone app and website.</p>)}
           {section === 'Quick actions' && <QuickActions source={source} />}
           {section === 'Notifications' && <Notifications source={source} />}
-          {['Security', 'Quick actions', 'Notifications'].includes(section) ? null : !api && section !== 'Appearance' ? (
+          {['Security', 'Quick actions', 'Notifications'].includes(section) || (section === 'Account' && source.account) ? null : !api && section !== 'Appearance' ? (
             <p className="set-desc">Open Gnomcode on your desktop, or connect to it, to change this.</p>
           ) : (
             <>
@@ -109,9 +119,35 @@ export function Settings({ source, onClose, initial = 'General' }: { source: Sou
               {section === 'About' && api && <About api={api} />}
             </>
           )}
-        </div>
+        </div>}
       </div>
     </div>
+  );
+}
+
+function AccountWeb({ source }: { source: Source }) {
+  const [email, setEmail] = useState<string | null | undefined>(undefined);
+  const [busy, setBusy] = useState(false);
+  const link = source.connection;
+  useEffect(() => { source.account?.email().then(setEmail).catch(() => setEmail(null)); }, [source]);
+  const STATE: Record<string, string> = { ready: 'Connected', connecting: 'Connecting', finding: 'Looking for your desktop', approving: 'Waiting for your desktop to accept this device', offline: 'Offline, showing the last update', 'no-desktop': 'No desktop shared yet', 'signed-out': 'Not signed in' };
+  if (email === undefined) return <div className="skeleton" style={{ height: 80 }} />;
+  if (!email) return (
+    <Group title="Sign in">
+      <div className="set-row"><div className="grow"><div>Not signed in</div><div className="set-desc">Sign in with the account you use in Gnomcode on your desktop.</div></div><a className="btn primary" href="/auth">Sign in</a></div>
+    </Group>
+  );
+  return (
+    <>
+      <Group title="Signed in">
+        <div className="set-row"><div className="grow"><div className="ellipsis">{email}</div></div>
+          <button type="button" className="btn outline" disabled={busy} onClick={async () => { setBusy(true); try { await source.account?.signOut(); } finally { window.location.assign('/auth'); } }}>Sign out</button>
+        </div>
+      </Group>
+      {link && <Group title="Desktop">
+        <div className="set-row"><div className="grow"><div>{link.desktopName || 'Your desktop'}</div><div className="set-desc">{STATE[link.state] || link.state}</div></div></div>
+      </Group>}
+    </>
   );
 }
 

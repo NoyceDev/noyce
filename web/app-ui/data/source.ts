@@ -110,12 +110,20 @@ export interface Connection {
   onChange(fn: () => void): () => void;
 }
 
+/** The signed-in account on the website and phone. */
+export interface AccountInfo {
+  email(): Promise<string | null>;
+  signOut(): Promise<void>;
+}
+
 /** A reply in the desktop command protocol. */
 export type Reply = Record<string, unknown> & { type: string };
 
 export interface Source {
   /** "local" on the desktop, "account" on the website and phone. */
   readonly kind: 'local' | 'account';
+  /** The signed-in account; only on the website and phone. */
+  readonly account?: AccountInfo;
   chats(): Promise<Chat[]>;
   limits(): Promise<ProviderLimits[]>;
   today(): Promise<Today>;
