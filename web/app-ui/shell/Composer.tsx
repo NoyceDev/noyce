@@ -1,0 +1,270 @@
+// The message box. The agent picker shows every provider's limits where you choose.
+// Attach files, "/" for quick actions, "@" to mention a file, and send later all live here,
+// and behave the same on desktop, web and phone because they go through the Source.
+import { useEffect, useRef, useState } from 'react';
+import type { Project, ProviderLimits, Source } from '../data/source';
+import { leftTone, when } from '../ui/format';
+import { Icon } from '../ui/Icon';
+
+function leftText(p: ProviderLimits): string | null {
+  const pct = p.headline?.leftPct;
+  return pct == null ? p.note : `${Math.round(pct)}% left`;
+}
+
+/** Where a new chat runs: this computer, or a WSL distribution on it. */
+export interface Target { distro: string | null; label: string }
+
+export interface SendOptions { files: File[]; dueAt?: number }
+
+type QuickAction = { id: string; label: string; prompt: string };
+
+export function Composer({ source, limits, agent, onAgent, project, placeholder, onSend, running = false, onStop, chips = true, projects = [], onProject, onBrowse, busy = false, mention, target, onTarget, canSchedule = false }: {
+  source: Source;
+  limits: ProviderLimits[] | null;
+  agent: string;
+  onAgent: (provider: string) => void;
+  project: string | null;
+  placeholder: string;
+  onSend: (text: string, options: SendOptions) => void;
+  running?: boolean;
+  onStop?: () => void;
+  /** Where a new chat runs; hidden inside an existing chat. */
+  chips?: boolean;
+  projects?: Project[];
+  onProject?: (p: Project) => void;
+  /** Opens the folder browser. */
+  onBrowse?: () => void;
+  busy?: boolean;
+  /** Lists files to mention for a query; absent where there is no folder yet. */
+  mention?: (query: string) => Promise<string[]>;
+  target?: Target;
+  onTarget?: (t: Target) => void;
+  canSchedule?: boolean;
+}) {
+  const [text, setText] = useState('');
+  const [files, setFiles] = useState<File[]>([]);
+  const [menu, setMenu] = useState<'agent' | 'folder' | 'target' | 'later' | null>(null);
+  const [usage, setUsage] = useState(false);
+  const [actions, setActions] = useState<QuickAction[] | null>(null);
+  const [mentions, setMentions] = useState<string[]>([]);
+  const [distros, setDistros] = useState<{ name: string; label: string }[] | null>(null);
+  const [later, setLater] = useState('');
+  const box = useRef<HTMLDivElement>(null);
+  const area = useRef<HTMLTextAreaElement>(null);
+  const picker = useRef<HTMLInputElement>(null);
+  const current = limits?.find((p) => p.provider === agent) || null;
+
+  useEffect(() => {
+    if (!menu) return;
+    const close = (e: Event) => {
+      if (e instanceof KeyboardEvent ? e.key === 'Escape' : !box.current?.contains(e.target as Node)) {
+        setMenu(null);
+        setUsage(false);
+      }
+    };
+    window.addEventListener('pointerdown', close);
+    window.addEventListener('keydown', close);
+    return () => {
+      window.removeEventListener('pointerdown', close);
+      window.removeEventListener('keydown', close);
+    };
+  }, [menu]);
+
+  // Grow with the text up to the CSS max height.
+  useEffect(() => {
+    const el = area.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${el.scrollHeight}px`;
+  }, [text]);
+
+  // "/" at the start lists quick actions; "@word" at the end lists files.
+  const slash = /^\/(\S*)$/.exec(text);
+  const at = /(?:^|\s)@([^\s@]*)$/.exec(text);
+  useEffect(() => {
+    if (slash && actions === null) {
+      source.command({ type: 'quick_actions', action: 'get' }, 'quick_actions').then((r) => setActions((r.actions as QuickAction[]) || [])).catch(() => setActions([]));
+    }
+  }, [slash, actions, source]);
+  const query = at?.[1] ?? null;
+  useEffect(() => {
+    if (query === null || !mention) { setMentions([]); return; }
+    let live = true;
+    mention(query).then((list) => live && setMentions(list.slice(0, 8))).catch(() => live && setMentions([]));
+    return () => { live = false; };
+  }, [query, mention]);
+  const shownActions = slash ? (actions || []).filter((a) => a.label.toLowerCase().includes(slash[1].toLowerCase())) : [];
+
+  useEffect(() => {
+    if (menu === 'target' && distros === null) {
+      source.command({ type: 'wsl_distros' }, 'wsl_distros').then((r) => setDistros((r.distros as { name: string; label: string }[]) || [])).catch(() => setDistros([]));
+    }
+  }, [menu, distros, source]);
+
+  const send = (dueAt?: number) => {
+    const value = text.trim();
+    if (!value && files.length === 0) return;
+    onSend(value, { files, dueAt });
+    setText('');
+    setFiles([]);
+    setMenu(null);
+  };
+
+  const menuStyle = { left: 0, bottom: 'calc(100% + 8px)' } as const;
+
+  return (
+    <div ref={box} style={{ position: 'relative' }}>
+      {menu === 'agent' && (
+        <div className="menu" role="menu" aria-label="Agent" style={{ ...menuStyle, width: 360 }}>
+          <div className="label">Agent</div>
+          {(limits || []).map((p) => (
+            <button key={p.provider} type="button" role="menuitemradio" aria-checked={p.provider === agent} className="menu-item" data-active={p.provider === agent} onClick={() => { onAgent(p.provider); setMenu(null); setUsage(false); }}>
+              <span className="grow">{p.name}{p.plan && <span className="sub"> {p.plan}</span>}</span>
+              {leftText(p) && <span className={`sub left ${leftTone(p.headline?.leftPct ?? null)}`}>{leftText(p)}</span>}
+              <span style={{ width: 16, color: 'var(--accent)' }}>{p.provider === agent && <Icon name="check" />}</span>
+            </button>
+          ))}
+          <hr />
+          <button type="button" className="menu-item" data-active={usage} aria-expanded={usage} onClick={() => setUsage((v) => !v)}>
+            <span className="grow">Limits for every agent</span>
+            <Icon name="chevronRight" size={14} />
+          </button>
+          {usage && (
+            <div className="menu submenu" aria-label="Limits" style={{ left: 'calc(100% + 8px)', bottom: 0, width: 330 }}>
+              {(limits || []).map((p) => (
+                <div key={p.provider} className="limit">
+                  <div className="name">{p.name}</div>
+                  {p.windows.length === 0 && <div className="line"><span className="grow">{p.note || 'No limits reported yet.'}</span></div>}
+                  {p.windows.map((w, i) => (
+                    <div key={i} className="line">
+                      <span className="grow">{w.label}{w.runsOutAt ? ` · runs out ~${when(w.runsOutAt)}` : w.resetsAt ? ` · resets ${when(w.resetsAt)}` : ''}</span>
+                      <span className={`left ${leftTone(w.leftPct)}`}>{w.leftPct == null ? 'not reported' : `${Math.round(w.leftPct)}% left`}</span>
+                    </div>
+                  ))}
+                </div>
+              ))}
+              <div className="foot">Run-out times are estimates at your current pace.</div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {menu === 'folder' && (
+        <div className="menu" role="menu" aria-label="Folder" style={{ ...menuStyle, width: 320, maxHeight: 360, overflowY: 'auto' }}>
+          <div className="label">Run in</div>
+          {projects.length === 0 && <div className="foot">No recent project folders.</div>}
+          {projects.map((p) => (
+            <button key={p.folder} type="button" role="menuitemradio" aria-checked={p.folder === project} className="menu-item" data-active={p.folder === project} title={p.folder} onClick={() => { onProject?.(p); setMenu(null); }}>
+              <Icon name="folder" /><span className="grow ellipsis">{p.name}</span>
+            </button>
+          ))}
+          {onBrowse && (
+            <>
+              <hr />
+              <button type="button" className="menu-item" onClick={() => { setMenu(null); onBrowse(); }}><span className="grow">Browse folders...</span></button>
+            </>
+          )}
+        </div>
+      )}
+
+      {menu === 'target' && (
+        <div className="menu" role="menu" aria-label="Runs on" style={{ ...menuStyle, width: 280 }}>
+          <div className="label">Runs on</div>
+          <button type="button" role="menuitemradio" aria-checked={!target?.distro} className="menu-item" data-active={!target?.distro} onClick={() => { onTarget?.({ distro: null, label: 'This computer' }); setMenu(null); }}>
+            <Icon name="computer" /><span className="grow">This computer</span>
+          </button>
+          {distros === null && <div className="foot">Looking for Linux distributions...</div>}
+          {distros?.map((d) => (
+            <button key={d.name} type="button" role="menuitemradio" aria-checked={target?.distro === d.name} className="menu-item" data-active={target?.distro === d.name} onClick={() => { onTarget?.({ distro: d.name, label: d.label }); setMenu(null); }}>
+              <Icon name="terminal" /><span className="grow">{d.label}</span>
+            </button>
+          ))}
+          {distros?.length === 0 && <div className="foot">No WSL distributions on this computer.</div>}
+        </div>
+      )}
+
+      {menu === 'later' && (
+        <form className="menu" aria-label="Send later" style={{ right: 0, left: 'auto', bottom: 'calc(100% + 8px)', width: 280, padding: 12 }} onSubmit={(e) => { e.preventDefault(); const t = Date.parse(later); if (t > Date.now()) send(Math.floor(t / 1000)); }}>
+          <label htmlFor="send-later" className="label" style={{ padding: 0 }}>Send at</label>
+          <input id="send-later" type="datetime-local" value={later} onChange={(e) => setLater(e.target.value)} style={{ width: '100%', margin: '8px 0' }} />
+          <button type="submit" className="btn primary" style={{ width: '100%' }} disabled={!text.trim() || !(Date.parse(later) > Date.now())}>Schedule message</button>
+        </form>
+      )}
+
+      {(shownActions.length > 0 || (slash && actions?.length === 0)) && (
+        <div className="menu" role="listbox" aria-label="Quick actions" style={{ ...menuStyle, width: 340 }}>
+          <div className="label">Quick actions</div>
+          {shownActions.map((a) => (
+            <button key={a.id} type="button" role="option" aria-selected="false" className="menu-item" onClick={() => { setText(a.prompt); area.current?.focus(); }}>
+              <span className="grow ellipsis">{a.label}</span>
+            </button>
+          ))}
+          {actions?.length === 0 && <div className="foot">No quick actions yet. Add them in Settings.</div>}
+        </div>
+      )}
+      {mentions.length > 0 && at && (
+        <div className="menu" role="listbox" aria-label="Files" style={{ ...menuStyle, width: 340 }}>
+          <div className="label">Files</div>
+          {mentions.map((path) => (
+            <button key={path} type="button" role="option" aria-selected="false" className="menu-item" onClick={() => { setText(text.slice(0, text.length - (at[1].length + 1)) + `@${path} `); area.current?.focus(); }}>
+              <Icon name="file" size={14} /><span className="grow ellipsis">{path}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div className="composer">
+        {chips && (
+          <div className="chips">
+            <button type="button" className="chip" aria-haspopup="menu" aria-expanded={menu === 'target'} onClick={() => setMenu(menu === 'target' ? null : 'target')}><Icon name={target?.distro ? 'terminal' : 'computer'} size={15} /><span className="ellipsis">{target?.label || 'This computer'}</span><Icon name="chevronDown" size={13} /></button>
+            <button type="button" className="chip" aria-haspopup="menu" aria-expanded={menu === 'folder'} onClick={() => setMenu(menu === 'folder' ? null : 'folder')}><Icon name="folder" size={15} /><span className="ellipsis">{projects.find((p) => p.folder === project)?.name || (project ? project.split(/[\\/]/).filter(Boolean).pop() : 'Choose a folder')}</span><Icon name="chevronDown" size={13} /></button>
+          </div>
+        )}
+        {files.length > 0 && (
+          <ul className="attachments" aria-label="Attached files">
+            {files.map((f, i) => (
+              <li key={`${f.name}-${i}`} className="attachment"><Icon name="file" size={14} /><span className="ellipsis">{f.name}</span>
+                <button type="button" className="icon-btn" aria-label={`Remove ${f.name}`} onClick={() => setFiles(files.filter((_, j) => j !== i))}><Icon name="close" size={13} /></button>
+              </li>
+            ))}
+          </ul>
+        )}
+        <label htmlFor="composer-input" className="sr">Message</label>
+        <textarea
+          id="composer-input"
+          ref={area}
+          rows={1}
+          value={text}
+          placeholder={placeholder}
+          onChange={(e) => setText(e.target.value)}
+          onPaste={(e) => { const pasted = Array.from(e.clipboardData.files); if (pasted.length) { e.preventDefault(); setFiles((f) => [...f, ...pasted]); } }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+              e.preventDefault();
+              if (shownActions.length === 1) { setText(shownActions[0].prompt); return; }
+              send();
+            }
+          }}
+        />
+        <input ref={picker} type="file" multiple hidden onChange={(e) => { const chosen = Array.from(e.target.files || []); if (chosen.length) setFiles((f) => [...f, ...chosen]); e.target.value = ''; }} />
+        <div className="bar">
+          <button type="button" className="icon-btn" aria-label="Attach files" onClick={() => picker.current?.click()}><Icon name="attach" size={17} /></button>
+          <button type="button" className="model-btn" aria-haspopup="menu" aria-expanded={menu === 'agent'} onClick={() => setMenu(menu === 'agent' ? null : 'agent')}>
+            <span className="ellipsis">{current?.name || 'Choose an agent'}</span>
+            {current && leftText(current) && <span className="sub ellipsis">· {leftText(current)}</span>}
+            <Icon name="chevronDown" size={14} />
+          </button>
+          <span className="grow" />
+          {canSchedule && text.trim() && (
+            <button type="button" className="icon-btn" aria-label="Send later" aria-expanded={menu === 'later'} onClick={() => setMenu(menu === 'later' ? null : 'later')}><Icon name="clock" size={17} /></button>
+          )}
+          {running && !text.trim() && files.length === 0 && onStop ? (
+            <button type="button" className="send stop" aria-label="Stop the agent" onClick={onStop}><span className="stop-square" /></button>
+          ) : (
+            <button type="button" className="send" aria-label={running ? 'Queue message' : 'Send'} disabled={(!text.trim() && files.length === 0) || busy} onClick={() => send()}><Icon name="send" size={17} /></button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

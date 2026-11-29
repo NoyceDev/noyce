@@ -1,0 +1,182 @@
+// The app frame shared by desktop, web and phone. Navigation lives in the URL hash so
+// Back/Forward and reloads keep your place.
+import { useCallback, useEffect, useState } from 'react';
+import type { Chat as ChatItem, Project, ProviderLimits, Source, Today } from '../data/source';
+import { money, compact } from '../ui/format';
+import { Icon, Mark } from '../ui/Icon';
+import { Resizer, useStoredWidth } from '../ui/Resizer';
+import { Home } from '../screens/Home';
+import { Chat } from '../screens/Chat';
+import { Settings } from '../screens/Settings';
+import { Insights } from '../screens/Insights';
+import { Automations } from '../screens/Automations';
+import { Sidebar } from './Sidebar';
+
+type Route = { view: 'home' | 'chat' | 'insights' | 'automations'; chatId: string | null };
+
+/** Links from the tray, notifications and the old console still land in the right place. */
+function legacy(): { route?: string; settings?: boolean; folder?: string } {
+  const raw = window.location.hash.replace(/^#/, '');
+  if (raw.startsWith('/')) return {};
+  const [name, query] = raw.split('?');
+  if (name === 'usage' || name === 'limits' || name === 'projects') return { route: '#/insights' };
+  if (name === 'settings' || name.startsWith('settings-') || name === 'auth') return { route: '#/home', settings: true };
+  if (name === 'sessions' || name === 'chat' || name === 'overview') {
+    const folder = new URLSearchParams(query || '').get('folder') || undefined;
+    return { route: '#/home', folder };
+  }
+  return {};
+}
+
+function readRoute(): Route {
+  const hash = window.location.hash.replace(/^#\/?/, '');
+  const [view, id] = hash.split('/');
+  if (view === 'chat' && id) return { view: 'chat', chatId: decodeURIComponent(id) };
+  if (view === 'insights' || view === 'automations') return { view, chatId: null };
+  return { view: 'home', chatId: null };
+}
+
+function hashGo(view: string, id?: string) {
+  window.location.hash = id ? `#/${view}/${encodeURIComponent(id)}` : `#/${view}`;
+}
+
+const LINK_TEXT: Record<string, string> = {
+  finding: 'Finding your desktop...',
+  approving: 'Waiting for your desktop to accept this device. Keep Gnomcode open on it.',
+  connecting: 'Connecting to your desktop...',
+  offline: 'Your desktop is offline. Showing the last numbers it shared.',
+  'no-desktop': 'No desktop is shared with this account yet. On your desktop, open Settings, Devices and phone.',
+};
+
+/**
+ * `embedded` keeps navigation in memory instead of the page URL, for the live demo on the
+ * website's landing page.
+ */
+export function App({ source, embedded = false }: { source: Source; embedded?: boolean }) {
+  const [link, setLink] = useState(source.connection?.state ?? 'ready');
+  useEffect(() => source.connection?.onChange(() => setLink(source.connection!.state)), [source]);
+  const [route, setRoute] = useState<Route>(() => (embedded ? { view: 'home', chatId: null } : readRoute()));
+  const go = (view: string, id?: string) => {
+    if (embedded) setRoute({ view: view as Route['view'], chatId: id ?? null });
+    else hashGo(view, id);
+  };
+  const [chats, setChats] = useState<ChatItem[] | null>(null);
+  const [limits, setLimits] = useState<ProviderLimits[] | null>(null);
+  const [today, setToday] = useState<Today | null>(null);
+  const [name, setName] = useState<string | null>(null);
+  const [agent, setAgent] = useState('claude-code');
+  const [sidebarWidth, setSidebarWidth] = useStoredWidth('gnomcode-app-sidebar', 300, 220, 460);
+  // On a phone the sidebar and overview are full-screen sheets, closed until asked for.
+  const phone = () => typeof matchMedia === 'function' && matchMedia('(max-width: 760px)').matches;
+  const [sidebarOpen, setSidebarOpen] = useState(() => !phone());
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [startIn, setStartIn] = useState<Project | null>(null);
+  // Translate an old-style link once, then keep the URL in the new form.
+  useEffect(() => {
+    if (embedded) return;
+    const apply = () => {
+      const old = legacy();
+      if (old.settings) setSettingsOpen(true);
+      if (old.folder) setStartIn({ id: old.folder, name: old.folder.split(/[\\/]/).filter(Boolean).pop() || old.folder, folder: old.folder, archived: false });
+      if (old.route) window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}${old.route}`);
+      if (old.route) setRoute(readRoute());
+    };
+    apply();
+    window.addEventListener('hashchange', apply);
+    return () => window.removeEventListener('hashchange', apply);
+  }, [embedded]);
+  const [toast, setToast] = useState('');
+  // Any navigation closes the phone sidebar sheet.
+  useEffect(() => { if (phone()) setSidebarOpen(false); }, [route.view, route.chatId]);
+  const [panelOpen, setPanelOpen] = useState(() => {
+    if (phone()) return false;
+    try { return localStorage.getItem('gnomcode-app-panel') !== 'closed'; } catch { return true; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem('gnomcode-app-panel', panelOpen ? 'open' : 'closed'); } catch { /* storage unavailable */ }
+  }, [panelOpen]);
+
+  const refresh = useCallback(() => {
+    if (link === 'signed-out') return;
+    source.chats().then(setChats).catch(() => setChats((c) => c ?? []));
+    source.limits().then(setLimits).catch(() => setLimits((l) => l ?? []));
+    source.today().then(setToday).catch(() => undefined);
+    source.projects().then(setProjects).catch(() => undefined);
+  }, [source, link]);
+
+  useEffect(() => {
+    refresh();
+    source.userName().then(setName).catch(() => undefined);
+    const timer = window.setInterval(refresh, 15000);
+    const onHash = () => { if (!embedded) setRoute(readRoute()); };
+    window.addEventListener('hashchange', onHash);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('hashchange', onHash);
+    };
+  }, [refresh, source, embedded]);
+
+  // A subagent opens like any chat; it is found inside its parent.
+  const current = route.chatId ? (chats || []).flatMap((c) => [c, ...c.subagents]).find((c) => c.id === route.chatId) : null;
+
+  if (link === 'signed-out') {
+    return (
+      <div className="app signin-screen">
+        <Mark size={48} />
+        <h1>Sign in to reach your desktop</h1>
+        <p className="set-desc">Use the same account you signed in with on your computer.</p>
+        <a className="btn primary lg" href="/auth">Sign in</a>
+      </div>
+    );
+  }
+
+  return (
+    <div className="app">
+      <header className="titlebar">
+        <Mark />
+        <button type="button" className="icon-btn" style={{ marginLeft: 12 }} aria-label={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'} aria-pressed={sidebarOpen} onClick={() => setSidebarOpen((v) => !v)}><Icon name="sidebar" size={18} /></button>
+        <button type="button" className="icon-btn" aria-label="Back" onClick={() => (embedded ? go('home') : window.history.back())}><Icon name="back" size={18} /></button>
+        {!embedded && <button type="button" className="icon-btn" aria-label="Forward" onClick={() => window.history.forward()}><Icon name="forward" size={18} /></button>}
+        <button type="button" className="icon-btn" aria-label="Search"><Icon name="search" size={18} /></button>
+        {current && <div className="crumb"><span>{current.project}</span><span aria-hidden="true">/</span><b>{current.title}</b></div>}
+        <span className="spacer" />
+        {today && <span className="today">Today {money(today.costUsd, today.basis)} · {compact(today.tokens)} tokens</span>}
+        {route.view === 'chat' && current && (
+          <button type="button" className="icon-btn" aria-label={panelOpen ? 'Hide overview' : 'Show overview'} aria-pressed={panelOpen} onClick={() => setPanelOpen((v) => !v)}><Icon name="panel" size={18} /></button>
+        )}
+      </header>
+
+      {link !== 'ready' && LINK_TEXT[link] && <div className="link-bar" role="status">{LINK_TEXT[link]}</div>}
+      <div className="body">
+        {sidebarOpen && (
+          <>
+            <Sidebar chats={chats} projects={projects} width={sidebarWidth}
+              onNewChatIn={(p) => { setStartIn(p); go('home'); }}
+              onArchive={(p, archived) => source.archiveProject(p.id, archived).then(refresh).then(() => setToast(archived ? `${p.name} archived. Its usage still counts in Insights.` : `${p.name} restored.`)).catch((e: Error) => setToast(e.message))}
+              onDeleteChats={(list) => Promise.all(list.map((c) => source.deleteChat(c.id))).then(refresh).then(() => setToast(`${list.length} ${list.length === 1 ? 'chat' : 'chats'} deleted. Usage totals are unchanged.`)).catch((e: Error) => setToast(e.message))} view={route.view} chatId={route.chatId} onNavigate={(v) => go(v)} onOpenChat={(id) => go('chat', id)} onSettings={() => setSettingsOpen(true)} />
+            <Resizer width={sidebarWidth} onChange={setSidebarWidth} side="left" label="Resize sidebar" />
+          </>
+        )}
+        {route.view === 'home' && (
+          <Home key={startIn?.folder || 'home'} startIn={startIn} source={source} name={name} chats={chats} limits={limits} agent={agent} onAgent={setAgent} onOpenChat={(id) => go('chat', id)} onLaunched={(id) => { refresh(); go('chat', id); }} />
+        )}
+        {route.view === 'chat' && current && <Chat key={current.id} source={source} chat={current} limits={limits} onOpenChat={(id) => go('chat', id)} panelOpen={panelOpen} onChanged={refresh} />}
+        {route.view === 'chat' && !current && (
+          <main className="panel empty" style={{ flex: 1 }}>{chats === null ? 'Loading...' : 'This chat is not on this computer.'}</main>
+        )}
+        {route.view === 'insights' && <Insights source={source} />}
+        {route.view === 'automations' && <Automations source={source} />}
+      </div>
+
+      <nav className="tabs" aria-label="Main">
+        <button type="button" className="tab" aria-current={route.view === 'home' && !sidebarOpen ? 'page' : undefined} onClick={() => go('home')}><Icon name="home" size={21} />Home</button>
+        <button type="button" className="tab" aria-current={route.view === 'chat' || sidebarOpen ? 'page' : undefined} onClick={() => setSidebarOpen(true)}><Icon name="chats" size={21} />Chats</button>
+        <button type="button" className="tab" aria-current={route.view === 'insights' && !sidebarOpen ? 'page' : undefined} onClick={() => go('insights')}><Icon name="insights" size={21} />Insights</button>
+        <button type="button" className="tab" aria-current={settingsOpen ? 'page' : undefined} onClick={() => setSettingsOpen(true)}><Icon name="settings" size={21} />Settings</button>
+      </nav>
+      {settingsOpen && <Settings source={source} onClose={() => setSettingsOpen(false)} />}
+      {toast && <div className="toast" role="status" onAnimationEnd={() => setToast('')}>{toast}</div>}
+    </div>
+  );
+}

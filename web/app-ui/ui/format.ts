@@ -1,0 +1,46 @@
+// Display formatting only. All numbers come from Rust; this never computes them.
+import type { Trust } from '../data/source';
+
+export function ago(iso: string, now = Date.now()): string {
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) return '';
+  const min = Math.max(0, Math.round((now - t) / 60000));
+  if (min < 2) return 'now';
+  if (min < 60) return `${min}m`;
+  if (min < 24 * 60) return `${Math.round(min / 60)}h`;
+  return `${Math.round(min / 1440)}d`;
+}
+
+export function compact(n: number): string {
+  if (n >= 1e9) return `${(n / 1e9).toFixed(1)}B`;
+  if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(1)}K`;
+  return String(Math.round(n));
+}
+
+/** "$12.40", or "~$12.40" when the cost is an estimate (trust stays visible, quietly). */
+export function money(usd: number, basis: Trust): string {
+  const text = usd.toLocaleString('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return basis === 'exact' ? text : `~${text}`;
+}
+
+/** "Sat 09:00", "16:10" today, or "in 4d 17h" when further out. */
+export function when(iso: string | null, now = new Date()): string {
+  if (!iso) return '';
+  const t = new Date(iso);
+  if (Number.isNaN(t.getTime())) return '';
+  const hm = t.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  if (t.toDateString() === now.toDateString()) return hm;
+  const days = (t.getTime() - now.getTime()) / 86400000;
+  if (days > 0 && days < 6) return `${t.toLocaleDateString([], { weekday: 'short' })} ${hm}`;
+  const d = Math.floor(days);
+  const h = Math.round((days - d) * 24);
+  return days > 0 ? `in ${d}d ${h}h` : t.toLocaleDateString();
+}
+
+export function leftTone(pct: number | null): 'ok' | 'warn' | 'danger' | '' {
+  if (pct == null) return '';
+  if (pct < 10) return 'danger';
+  if (pct < 30) return 'warn';
+  return 'ok';
+}

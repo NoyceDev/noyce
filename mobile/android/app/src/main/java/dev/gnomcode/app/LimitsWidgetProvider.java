@@ -39,8 +39,10 @@ public class LimitsWidgetProvider extends AppWidgetProvider {
                     continue;
                 }
                 int left = (int) Math.round(Math.max(0, Math.min(100, 100 - item.optDouble("used_pct", 0))));
-                String reset = WidgetData.resetLabel(item.optString("resets_at", ""));
-                boolean exact = "exact".equals(item.optString("basis"));
+                String runsOut = WidgetData.timeLabel(item.optString("runs_out_at", ""));
+                // A projection is always an estimate; it replaces the reset time when sooner.
+                String reset = runsOut.isEmpty() ? WidgetData.resetLabel(item.optString("resets_at", "")) : "runs out " + runsOut;
+                boolean exact = runsOut.isEmpty() && "exact".equals(item.optString("basis"));
                 v.setViewVisibility(row[0], View.VISIBLE);
                 v.setTextViewText(row[1], WidgetData.providerName(item.optString("provider")));
                 v.setProgressBar(row[2], 100, left, false);

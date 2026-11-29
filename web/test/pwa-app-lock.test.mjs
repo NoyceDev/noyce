@@ -57,10 +57,10 @@ test('10 consecutive wrong PIN attempts enforce 10-minute cooldown', async () =>
   assert.equal(afterCooldown.nextState.failedAttempts, 0);
 });
 
-test('PWA app lock wires into Client, SettingsPanel, and tokens CSS without touching E2EE keys', () => {
+test('PWA app lock wires into the app, its Settings, and tokens CSS without touching E2EE keys', () => {
   const gate = readFileSync(join(root, 'web/components/AppLockGate.tsx'), 'utf8');
-  const client = readFileSync(join(root, 'web/app/console/Client.tsx'), 'utf8');
-  const settings = readFileSync(join(root, 'web/components/SettingsPanel.tsx'), 'utf8');
+  const client = readFileSync(join(root, 'web/components/AppUi.tsx'), 'utf8');
+  const settings = readFileSync(join(root, 'web/app-ui/screens/Settings.tsx'), 'utf8');
   const css = readFileSync(join(root, 'web/app/gnomcode-console.css'), 'utf8');
   const remoteDevice = readFileSync(join(root, 'web/lib/remote-device.ts'), 'utf8');
 

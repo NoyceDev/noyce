@@ -206,8 +206,50 @@ pub fn model_matches_pool_name(model: &str, name: &str) -> bool {
     wanted.iter().all(|want| have.any(|word| word == *want))
 }
 
+/// Least share left that still makes an agent worth suggesting (SPEC 3.9).
+pub const FALLBACK_MIN_LEFT_PCT: f64 = 20.0;
+
+/// The agent to suggest when `current` is about to run out: the first in the user's
+/// `order` (other than `current`) with at least [`FALLBACK_MIN_LEFT_PCT`] left; with no
+/// order, the agent with the most left. `left` maps provider to its tightest remaining share.
+#[must_use]
+pub fn suggest_fallback(
+    current: &str,
+    order: &[String],
+    left: &std::collections::HashMap<String, f64>,
+) -> Option<String> {
+    let eligible =
+        |p: &str| p != current && left.get(p).is_some_and(|v| *v >= FALLBACK_MIN_LEFT_PCT);
+    if let Some(p) = order.iter().find(|p| eligible(p)) {
+        return Some(p.clone());
+    }
+    let mut rest: Vec<(&String, &f64)> = left.iter().filter(|(p, _)| eligible(p)).collect();
+    rest.sort_by(|a, b| b.1.total_cmp(a.1).then(a.0.cmp(b.0)));
+    rest.first().map(|(p, _)| (*p).clone())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fallback_follows_order_then_most_left() {
+        let left: std::collections::HashMap<String, f64> = [
+            ("codex".to_owned(), 61.0),
+            ("antigravity".to_owned(), 2.0),
+            ("claude-code".to_owned(), 5.0),
+        ]
+        .into();
+        let order = vec!["antigravity".to_owned(), "codex".to_owned()];
+        assert_eq!(
+            super::suggest_fallback("claude-code", &order, &left).as_deref(),
+            Some("codex")
+        );
+        assert_eq!(
+            super::suggest_fallback("claude-code", &[], &left).as_deref(),
+            Some("codex")
+        );
+        assert_eq!(super::suggest_fallback("codex", &order, &left), None);
+    }
+
     use super::*;
     use chrono::TimeZone;
 

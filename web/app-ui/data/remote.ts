@@ -1,0 +1,197 @@
+// The encrypted Remote channel to the user's desktop (SPEC 3.15). Finds the desktop through
+// the account directory, has it approve this device once, then speaks the sealed protocol over
+// the relay. Requests resolve with the first reply of the expected type; reconnects on its own.
+import { createChannel, generateKeyPair } from '../../lib/remote-crypto.mjs';
+import { deviceProof, enrollmentDevice, forgetDevice, rememberDevice, savedDevice, type DeviceOffer } from '../../lib/remote-device';
+import { remoteRequestParts } from '../../lib/remote-upload.mjs';
+import { supabase } from '../../lib/supabase';
+
+export type LinkState = 'signed-out' | 'finding' | 'no-desktop' | 'approving' | 'connecting' | 'ready' | 'offline';
+
+type Reply = { type: string; session_id?: string; [key: string]: unknown };
+type Waiter = { type: string; match?: (r: Reply) => boolean; resolve: (r: Reply) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> };
+type Sealed = { seal(value: unknown): Promise<unknown>; open(frame: unknown): Promise<unknown> };
+
+export class RemoteLink {
+  state: LinkState = 'finding';
+  desktopName = '';
+  private listeners = new Set<() => void>();
+  private socket: WebSocket | null = null;
+  private channel: Sealed | null = null;
+  private waiters: Waiter[] = [];
+  private chunks = '';
+  private outgoing: Promise<void> = Promise.resolve();
+  private incoming: Promise<void> = Promise.resolve();
+  private epoch = 0;
+  private retry: ReturnType<typeof setTimeout> | null = null;
+  private started = false;
+
+  onChange(fn: () => void): () => void {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  private set(state: LinkState) {
+    this.state = state;
+    this.listeners.forEach((fn) => fn());
+  }
+
+  start() {
+    if (this.started) return;
+    this.started = true;
+    void this.connect();
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && (this.state === 'offline' || this.state === 'connecting')) void this.connect();
+    });
+  }
+
+  /** Sends a request and resolves with the first reply of `type` (optionally matching). */
+  request(value: Record<string, unknown>, type: string, match?: (r: Reply) => boolean, timeoutMs = 15000): Promise<Reply> {
+    return new Promise((resolve, reject) => {
+      if (this.state !== 'ready') return reject(new Error('Your desktop is not connected.'));
+      const waiter: Waiter = { type, match, resolve, reject, timer: setTimeout(() => {
+        this.waiters = this.waiters.filter((w) => w !== waiter);
+        reject(new Error('Your desktop did not answer. Check that it is awake.'));
+      }, timeoutMs) };
+      this.waiters.push(waiter);
+      this.send(value).catch((e: Error) => {
+        clearTimeout(waiter.timer);
+        this.waiters = this.waiters.filter((w) => w !== waiter);
+        reject(e);
+      });
+    });
+  }
+
+  private send(value: object): Promise<void> {
+    const socket = this.socket;
+    const channel = this.channel;
+    this.outgoing = this.outgoing.catch(() => undefined).then(async () => {
+      if (!socket || !channel || socket.readyState !== WebSocket.OPEN || socket !== this.socket) throw new Error('Connection closed');
+      for (const part of remoteRequestParts(value)) {
+        const frame = await channel.seal(part);
+        socket.send(new TextEncoder().encode(JSON.stringify(frame)));
+        while (socket.bufferedAmount > 256 * 1024) await new Promise((r) => setTimeout(r, 20));
+      }
+    });
+    return this.outgoing;
+  }
+
+  private deliver(reply: Reply) {
+    if (reply.type === 'error') {
+      const waiter = this.waiters.shift();
+      if (waiter) {
+        clearTimeout(waiter.timer);
+        waiter.reject(new Error(typeof reply.message === 'string' ? reply.message : 'Your desktop refused that.'));
+      }
+      return;
+    }
+    const index = this.waiters.findIndex((w) => w.type === reply.type && (!w.match || w.match(reply)));
+    if (index < 0) return;
+    const [waiter] = this.waiters.splice(index, 1);
+    clearTimeout(waiter.timer);
+    waiter.resolve(reply);
+  }
+
+  /** Picks the newest desktop with account access on and returns its approved offer. */
+  private async findOffer(owner: string): Promise<{ offer: DeviceOffer; name: string } | null> {
+    const hosts = await supabase.from('spawnt_desktops').select('id,name,last_seen_at,remote_enabled').eq('user_id', owner).abortSignal(AbortSignal.timeout(10000));
+    if (hosts.error) throw new Error('Directory unavailable');
+    const desktop = [...(hosts.data || [])].filter((h) => h.remote_enabled).sort((a, b) => Date.parse(b.last_seen_at) - Date.parse(a.last_seen_at))[0];
+    if (!desktop) return null;
+    this.desktopName = desktop.name || 'Your desktop';
+    for (let attempt = 0; attempt < 10; attempt++) {
+      let saved = await enrollmentDevice(owner, desktop.id);
+      const requests = await supabase.from('spawnt_device_requests').select('id,state,revoked,offer').eq('user_id', owner).eq('desktop_id', desktop.id).eq('id', saved.offer.request_id!).abortSignal(AbortSignal.timeout(10000));
+      if (requests.error) throw new Error('Directory unavailable');
+      const request = requests.data?.[0];
+      if (request?.revoked) {
+        await forgetDevice(owner, desktop.id);
+        continue;
+      }
+      if (!request) {
+        if (!saved.enrollment) {
+          await forgetDevice(owner, desktop.id);
+          saved = await enrollmentDevice(owner, desktop.id);
+        }
+        const kind = matchMedia('(pointer:coarse)').matches ? 'Phone' : 'Browser';
+        const { error } = await supabase.from('spawnt_device_requests').insert({ user_id: owner, desktop_id: desktop.id, id: saved.offer.request_id, public_key: saved.enrollment!.publicHex, name: `${kind} ${saved.offer.request_id!.slice(-4)}` });
+        if (error) throw error;
+      }
+      if (request?.offer && request.state === 'approved') return { offer: { ...request.offer, owner_id: owner, desktop_id: desktop.id, request_id: request.id }, name: this.desktopName };
+      this.set('approving');
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+    return null;
+  }
+
+  private async connect() {
+    const epoch = ++this.epoch;
+    if (this.retry) clearTimeout(this.retry);
+    this.socket?.close();
+    this.socket = null;
+    this.channel = null;
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (epoch !== this.epoch) return;
+      if (!session) return this.set('signed-out');
+      this.set(this.state === 'ready' ? 'connecting' : 'finding');
+      const found = await this.findOffer(session.user.id);
+      if (epoch !== this.epoch) return;
+      if (!found) return this.set('no-desktop');
+      const link = found.offer;
+      if (!/^[a-zA-Z0-9_-]{16,128}$/.test(link.room) || !/^[0-9a-f]{64}$/.test(link.key) || link.protocol_version !== 3) throw new Error('Update your desktop app.');
+      const saved = await savedDevice(session.user.id, link.desktop_id!);
+      let proofKey = saved?.proofKey || null;
+      const keys = proofKey ? await generateKeyPair() : saved?.enrollment;
+      if (!keys) throw new Error('Missing device key');
+      this.set('connecting');
+      const ws = new WebSocket(`${link.relay.replace(/\/$/, '')}/${link.room}?role=phone`);
+      ws.binaryType = 'arraybuffer';
+      this.socket = ws;
+      let helloTimer: ReturnType<typeof setInterval> | undefined;
+      const hello = () => { if (ws.readyState === WebSocket.OPEN) ws.send(new TextEncoder().encode(JSON.stringify({ type: 'hello', public_key: keys.publicHex }))); };
+      ws.onopen = () => { hello(); helloTimer = setInterval(hello, 2000); };
+      ws.onmessage = (event) => {
+        this.incoming = this.incoming.then(async () => {
+          if (ws !== this.socket || epoch !== this.epoch) return;
+          const frame = JSON.parse(new TextDecoder().decode(event.data as ArrayBuffer));
+          if (frame.type === 'challenge') {
+            clearInterval(helloTimer);
+            if (!/^[a-f0-9]{32}$/.test(frame.nonce)) throw new Error('Invalid challenge');
+            this.channel = (await createChannel(keys, link.key, `${link.room}:${frame.nonce}`, 'phone')) as Sealed;
+            if (proofKey) {
+              const proof = await deviceProof(proofKey, `${link.room}:${frame.nonce}:${keys.publicHex}`);
+              await this.send({ type: 'resume', proof });
+            } else await this.send({ type: 'enroll' });
+            return;
+          }
+          const message = (await this.channel!.open(frame)) as Reply & { data?: string; final?: boolean };
+          if (message.type !== 'chunk' || typeof message.data !== 'string') throw new Error('Invalid response');
+          this.chunks += message.data;
+          if (!message.final) return;
+          const reply = JSON.parse(this.chunks) as Reply;
+          this.chunks = '';
+          if (reply.type === 'trusted' && typeof reply.secret === 'string') {
+            proofKey = await rememberDevice(link, reply.secret);
+            this.set('ready');
+          } else if (reply.type === 'resumed') this.set('ready');
+          else if (reply.type === 'resume_rejected') {
+            await forgetDevice(session.user.id, link.desktop_id);
+            ws.close();
+          } else this.deliver(reply);
+        }).catch(() => ws.close());
+      };
+      ws.onclose = () => {
+        clearInterval(helloTimer);
+        if (ws !== this.socket || epoch !== this.epoch) return;
+        this.waiters.splice(0).forEach((w) => { clearTimeout(w.timer); w.reject(new Error('Connection lost')); });
+        this.set('offline');
+        this.retry = setTimeout(() => void this.connect(), 4000);
+      };
+    } catch {
+      if (epoch !== this.epoch) return;
+      this.set('offline');
+      this.retry = setTimeout(() => void this.connect(), 15000);
+    }
+  }
+}

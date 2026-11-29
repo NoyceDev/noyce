@@ -2365,12 +2365,21 @@ mod tests {
         };
         let pending_record = record.clone();
         let pending = tokio::spawn(async move { send_input(&pending_record, b"hello\r").await });
+        // Wait for the request to reach the PTY queue rather than a fixed delay, so a busy
+        // machine cannot make the test race the HTTP round trip.
+        let (input, input_rx) = tokio::task::spawn_blocking(move || {
+            let input = input_rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("queued input");
+            (input, input_rx)
+        })
+        .await
+        .expect("queue wait");
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(
             !pending.is_finished(),
             "input acknowledgment must wait for the PTY write, not just queueing"
         );
-        let input = input_rx.try_recv().expect("queued input");
         assert_eq!(input.bytes, b"hello\r");
         input
             .written

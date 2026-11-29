@@ -167,6 +167,24 @@ async fn request_inner(db: &Arc<Mutex<Database>>, request: Value) -> Result<Valu
         .await;
         return Ok(json!({"type":"cancel_schedule_ack","session_id":conversation}));
     }
+    if kind == "update_schedule" {
+        let text = request["text"]
+            .as_str()
+            .map(str::trim)
+            .filter(|t| !t.is_empty() && t.len() <= 32 * 1024)
+            .ok_or("Write a message first.")?
+            .to_owned();
+        let updated = store(db, {
+            let conversation = conversation.clone();
+            let id = id.clone();
+            move |db| db.update_scheduled_message(&conversation, &id, &text)
+        })
+        .await?;
+        if !updated {
+            return Err("That message was already sent and can no longer be edited.".into());
+        }
+        return Ok(json!({"type":"update_schedule_ack","session_id":conversation,"id":id}));
+    }
     if kind != "schedule" {
         return Err("Unsupported automation request".into());
     }

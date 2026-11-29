@@ -1,0 +1,199 @@
+// AccountSource: the website and phone app. Live over the encrypted Remote channel while the
+// desktop is reachable; otherwise the last snapshot the desktop published to the account.
+import { supabase } from '../../lib/supabase';
+import { publishWidgetSnapshot } from '../../lib/widget-bridge';
+import { RemoteLink } from './remote';
+import { chatFromRow, limitsFromViews, type RawProvider, type RawSession, type RawWindow } from './local';
+import { isHiddenProject, type Agent, type Approval, type Change, type Chat, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust } from './source';
+import { diffStats } from './local';
+
+type Snapshot = {
+  generated_at?: string;
+  sessions?: RawSession[];
+  quota?: (RawWindow & { provider: string; plan?: string | null })[];
+  timelines?: Record<string, { total_tokens?: number; total_cost_usd?: number; cost_basis?: string; total_cache_savings_usd?: number; providers?: { provider: string; total_cost_usd: number }[] } | undefined>;
+  activity_heatmap?: { days: { date: string; total_tokens: number; level: number }[]; stats: { active_days: number; current_streak: number } };
+  roi_by_timeline?: Record<string, { roi_by_provider?: { provider: string; plan_usd: number; multiplier: number }[] }>;
+};
+
+const NAMES: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' };
+
+export class AccountSource implements Source {
+  readonly kind = 'account' as const;
+  readonly link = new RemoteLink();
+  readonly connection = this.link;
+  readonly desktop: DesktopApi | null = null;
+  private snapshot: Snapshot | null = null;
+  private snapshotAt = 0;
+
+  constructor() {
+    this.link.start();
+  }
+
+  get live(): boolean {
+    return this.link.state === 'ready';
+  }
+
+  /** The newest snapshot any of the user's desktops published, cached for 20 seconds. */
+  private async snap(): Promise<Snapshot> {
+    if (this.snapshot && Date.now() - this.snapshotAt < 20000) return this.snapshot;
+    const { data: { session } } = await supabase.auth.getSession();
+    if (!session) throw new Error('Sign in to see your desktop.');
+    const { data, error } = await supabase.from('spawnt_desktops').select('live_snapshot,last_seen_at').eq('user_id', session.user.id).order('last_seen_at', { ascending: false }).limit(1);
+    if (error) throw new Error('Your account could not be reached.');
+    this.snapshot = (data?.[0]?.live_snapshot as Snapshot) || {};
+    this.snapshotAt = Date.now();
+    // The Android home-screen widgets read this copy (a no-op outside the app).
+    const s = this.snapshot;
+    publishWidgetSnapshot(s.generated_at, s.activity_heatmap as Parameters<typeof publishWidgetSnapshot>[1], (s.quota || []) as unknown as Parameters<typeof publishWidgetSnapshot>[2], (s.sessions || []) as Parameters<typeof publishWidgetSnapshot>[3], s.timelines?.today);
+    return this.snapshot;
+  }
+
+  async chats(): Promise<Chat[]> {
+    if (this.live) {
+      const reply = await this.link.request({ type: 'sessions', page: 1, limit: 200 }, 'sessions').catch(() => null);
+      if (reply) return ((reply.sessions as RawSession[]) || []).filter((s) => !s.parent_session_id).map(chatFromRow);
+    }
+    // Snapshots omit titles for privacy; name chats by agent and project instead of repeating the project.
+    return ((await this.snap()).sessions || []).filter((s) => !s.parent_session_id).map((s) => {
+      const chat = chatFromRow(s);
+      return s.title ? chat : { ...chat, title: `${NAMES[chat.agent] || chat.agent} chat` };
+    });
+  }
+
+  async limits(): Promise<ProviderLimits[]> {
+    const views = (await this.snap()).quota || [];
+    const byProvider = new Map<string, RawProvider>();
+    for (const v of views) {
+      const p = byProvider.get(v.provider) || { provider: v.provider, display_name: NAMES[v.provider] || v.provider, plan: v.plan ?? null, windows: [], headline_window: null, enable_hint: null };
+      p.windows.push(v);
+      byProvider.set(v.provider, p);
+    }
+    for (const p of byProvider.values()) {
+      let worst = -1;
+      p.windows.forEach((w, i) => { if (worst < 0 || (w.remaining_pct ?? 101) < (p.windows[worst].remaining_pct ?? 101)) worst = i; });
+      p.headline_window = worst >= 0 ? worst : null;
+    }
+    return limitsFromViews([...byProvider.values()]);
+  }
+
+  async today(): Promise<Today> {
+    const t = (await this.snap()).timelines?.today || {};
+    return { tokens: t.total_tokens ?? 0, costUsd: t.total_cost_usd ?? 0, basis: (t.cost_basis || 'estimated') as Trust };
+  }
+
+  async userName(): Promise<string | null> {
+    const { data: { session } } = await supabase.auth.getSession();
+    const meta = session?.user.user_metadata as { full_name?: string; name?: string; user_name?: string } | undefined;
+    const name = meta?.full_name || meta?.name || meta?.user_name;
+    return name ? name.split(' ')[0] : null;
+  }
+
+  async messages(chatId: string): Promise<Message[]> {
+    const reply = await this.link.request({ type: 'chat', session_id: chatId, before: null, limit: 500 }, 'chat', (r) => r.session_id === chatId);
+    return ((reply.events as { event_id: string; role: string; content: string; tool_name: string | null; created_at: string; turn_index: number }[]) || [])
+      .sort((a, b) => a.turn_index - b.turn_index)
+      .map((e) => ({ id: e.event_id, role: (['user', 'assistant', 'tool'].includes(e.role) ? e.role : 'system') as Message['role'], text: e.content || '', tool: e.tool_name, at: e.created_at }));
+  }
+
+  async send(chatId: string, text: string): Promise<void> {
+    await this.link.request({ type: 'prompt', session_id: chatId, text, id: crypto.randomUUID() }, 'prompt_ack');
+  }
+
+  async interrupt(chatId: string): Promise<void> {
+    await this.link.request({ type: 'interrupt', session_id: chatId, request_id: `ui-${crypto.randomUUID().slice(0, 18)}` }, 'interrupt_ack');
+  }
+
+  async switchModel(chatId: string, agent: Agent, model: string): Promise<void> {
+    await this.link.request({ type: 'switch', session_id: chatId, agent, model }, 'switch_ack', undefined, 60000);
+  }
+
+  async models(): Promise<Model[]> {
+    const reply = await this.link.request({ type: 'models' }, 'models');
+    return ((reply.providers as { agent: string; models?: { model: string; display_name: string }[] }[]) || []).flatMap((p) => (p.models || []).map((m) => ({ agent: p.agent, id: m.model, name: m.display_name })));
+  }
+
+  async changes(chatId: string): Promise<Change[]> {
+    const reply = await this.link.request({ type: 'changes', session_id: chatId }, 'changes', (r) => r.session_id === chatId).catch(() => null);
+    return diffStats(typeof reply?.diff === 'string' ? reply.diff : '');
+  }
+
+  async queue(): Promise<{ id: string; text: string }[]> {
+    return [];
+  }
+
+  async approvals(): Promise<Approval[]> {
+    if (!this.live) return [];
+    const reply = await this.link.request({ type: 'approvals' }, 'approvals');
+    return ((reply.items as { id: string; session_id: string; summary?: string; tool?: string }[]) || []).map((i) => ({ id: i.id, chatId: i.session_id, summary: i.summary || i.tool || 'The agent wants to continue' }));
+  }
+
+  async decide(id: string, allow: boolean): Promise<void> {
+    await this.link.request({ type: 'approval', id, decision: allow ? 'approve' : 'deny' }, 'approval_ack');
+  }
+
+  async launch(agent: Agent, folder: string, model?: string): Promise<string> {
+    const reply = await this.link.request({ type: 'launch', agent, repo_path: folder, model }, 'launch_ack', undefined, 60000);
+    return typeof reply.session_id === 'string' ? reply.session_id : '';
+  }
+
+  async command(request: Record<string, unknown>, reply: string, timeoutMs = 30000): Promise<Reply> {
+    const id = typeof request.session_id === 'string' ? request.session_id : null;
+    return (await this.link.request(request, reply, id ? (r) => r.session_id === undefined || r.session_id === id : undefined, timeoutMs)) as Reply;
+  }
+
+  async chooseFolder(): Promise<string | null> {
+    return null;
+  }
+
+  async projects(): Promise<Project[]> {
+    if (!this.live) return [];
+    const reply = await this.link.request({ type: 'workspaces' }, 'workspaces');
+    return ((reply.folders as { path: string; name: string }[]) || []).filter((f) => !isHiddenProject(f.name)).map((f) => ({ id: f.path, name: f.name, folder: f.path, archived: false }));
+  }
+
+  async archiveProject(): Promise<void> {
+    throw new Error('Archive projects from the desktop app.');
+  }
+
+  async deleteChat(): Promise<void> {
+    throw new Error('Delete chats from the desktop app.');
+  }
+
+  async suggestion(current: Agent): Promise<Agent | null> {
+    // The desktop decides; over the account it is the agent with the most left.
+    const limits = await this.limits();
+    const next = limits.filter((p) => p.provider !== current && (p.headline?.leftPct ?? 0) >= 20).sort((a, b) => (b.headline?.leftPct ?? 0) - (a.headline?.leftPct ?? 0))[0];
+    return next?.provider ?? null;
+  }
+
+  async insights(range: Range): Promise<Insights> {
+    const s = await this.snap();
+    const t = s.timelines?.[range === 'all' ? 'all' : range] || {};
+    const basis = (t.cost_basis || 'estimated') as Trust;
+    const roi = new Map((s.roi_by_timeline?.[range]?.roi_by_provider || []).map((r) => [r.provider, r]));
+    const projects = new Map<string, { chats: number; tokens: number; costUsd: number }>();
+    for (const row of s.sessions || []) {
+      const name = row.project_name || 'No project';
+      if (isHiddenProject(name)) continue;
+      const p = projects.get(name) || { chats: 0, tokens: 0, costUsd: 0 };
+      p.chats++;
+      p.costUsd += row.total_cost_usd || 0;
+      projects.set(name, p);
+    }
+    return {
+      tokens: t.total_tokens ?? 0,
+      costUsd: t.total_cost_usd ?? 0,
+      basis,
+      cacheSavedUsd: t.total_cache_savings_usd ?? 0,
+      days: (s.activity_heatmap?.days || []).slice(-53 * 7).map((d) => ({ date: d.date, tokens: d.total_tokens, level: d.level })),
+      activeDays: s.activity_heatmap?.stats.active_days ?? 0,
+      streak: s.activity_heatmap?.stats.current_streak ?? 0,
+      agents: (t.providers || []).map((p) => {
+        const r = roi.get(p.provider);
+        return { name: p.provider, costUsd: p.total_cost_usd, basis, planUsd: r?.plan_usd ?? 0, multiplier: r && r.plan_usd > 0 ? r.multiplier : null };
+      }),
+      projects: [...projects.entries()].sort((a, b) => b[1].costUsd - a[1].costUsd).slice(0, 12).map(([name, p]) => ({ name, ...p })),
+    };
+  }
+}

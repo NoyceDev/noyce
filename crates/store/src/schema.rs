@@ -349,6 +349,8 @@ impl Database {
             )?;
         }
         self.conn.execute_batch("CREATE TABLE IF NOT EXISTS desktop_preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL);")?;
+        // Projects the user archived (hidden from lists; their usage still counts).
+        self.conn.execute_batch("CREATE TABLE IF NOT EXISTS archived_project (project_id TEXT PRIMARY KEY, archived_at TEXT NOT NULL);")?;
         // Older builds dated Antigravity turns with no recorded time at the Unix epoch, which
         // showed "All Time" as starting in 1970. Date them by their session instead. Safe to
         // repeat: it only touches rows still at the epoch.
