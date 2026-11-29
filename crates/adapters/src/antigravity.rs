@@ -146,7 +146,23 @@ impl SourceAdapter for AntigravityAdapter {
                     }
                 }
                 let clean = if step_type == "USER_INPUT" {
-                    extract_antigravity_user_prompt(raw_content)
+                    // Attached images are files Antigravity keeps; only a marker per image here.
+                    let images = obj
+                        .get("media")
+                        .and_then(Value::as_array)
+                        .map_or(0, |media| {
+                            media
+                                .iter()
+                                .filter(|m| {
+                                    m.get("mime_type")
+                                        .and_then(Value::as_str)
+                                        .is_some_and(|t| t.starts_with("image/"))
+                                })
+                                .count()
+                        });
+                    let prompt = extract_antigravity_user_prompt(raw_content).unwrap_or_default();
+                    Some(gnomcode_core::chat_meta::with_image_markers(prompt, images))
+                        .filter(|t| !t.is_empty())
                 } else if source == "MODEL" && matches!(step_type, "GENERIC" | "PLANNER_RESPONSE") {
                     if is_antigravity_tool_output(raw_content) {
                         None

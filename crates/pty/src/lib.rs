@@ -382,11 +382,24 @@ impl Scrollback {
     #[must_use]
     pub fn output_since(&self, after: Option<u64>) -> serde_json::Value {
         let oldest = self.total_bytes.saturating_sub(self.bytes.len() as u64);
-        let valid = after.filter(|cursor| *cursor >= oldest && *cursor <= self.total_bytes);
+        // A viewer starting fresh (no cursor, or one that fell out of the buffer) gets the
+        // screen as it looks now at the current size, not raw history written for another size.
+        let valid =
+            after.filter(|cursor| *cursor > 0 && *cursor >= oldest && *cursor <= self.total_bytes);
+        if valid.is_none() {
+            return self.snapshot();
+        }
         let start = valid.unwrap_or(oldest);
         let skip = (start - oldest) as usize;
         let data: Vec<u8> = self.bytes.iter().skip(skip).take(32768).copied().collect();
         serde_json::json!({"cursor":start + data.len() as u64,"reset":valid.is_none(),"data":data})
+    }
+
+    /// The current screen, drawn for the current size (contents, colors and cursor), as a reset.
+    #[must_use]
+    pub fn snapshot(&self) -> serde_json::Value {
+        let data = self.parser.screen().state_formatted();
+        serde_json::json!({"cursor": self.total_bytes, "reset": true, "data": data})
     }
 
     /// Resizes the tracked VT100 screen.
@@ -828,11 +841,12 @@ async fn host_screen_handler(
     if let Err(status) = authorize_loopback(&headers, &state.token) {
         return status.into_response();
     }
+    let mut changed = false;
     if let (Some(cols), Some(rows)) = (query.cols, query.rows) {
         if !(20..=500).contains(&cols) || !(4..=200).contains(&rows) {
             return StatusCode::BAD_REQUEST.into_response();
         }
-        let changed = state
+        changed = state
             .scrollback
             .lock()
             .is_ok_and(|output| output.parser.screen().size() != (rows, cols));
@@ -845,7 +859,12 @@ async fn host_screen_handler(
     }
     let screen = match state.scrollback.lock() {
         Ok(output) => {
-            let mut value = output.output_since(query.after);
+            // After a resize the viewer redraws from a snapshot at the new size.
+            let mut value = if changed {
+                output.snapshot()
+            } else {
+                output.output_since(query.after)
+            };
             value["screen"] = serde_json::json!(output.screen_rows().join("\n"));
             value
         }
@@ -1870,10 +1889,12 @@ mod tests {
     fn terminal_cursor_keeps_history_and_returns_only_new_bytes() {
         let mut output = Scrollback::new(10);
         output.append(b"history");
-        assert_eq!(
-            output.output_since(None)["data"],
-            serde_json::json!(b"history".to_vec())
-        );
+        // A fresh viewer gets the screen redrawn at the current size, marked as a reset.
+        let fresh = output.output_since(None);
+        assert_eq!(fresh["reset"], true);
+        assert_eq!(fresh["cursor"], 7);
+        let drawn: Vec<u8> = serde_json::from_value(fresh["data"].clone()).expect("bytes");
+        assert!(String::from_utf8_lossy(&drawn).contains("history"));
         output.append(b" next");
         let next = output.output_since(Some(7));
         assert_eq!(next["data"], serde_json::json!(b" next".to_vec()));

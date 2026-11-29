@@ -12,6 +12,10 @@ export interface Chat {
   title: string;
   agent: Agent;
   model?: string;
+  /** False for chats running in another app: Gnomcode can watch them but not send to them. */
+  managed?: boolean;
+  /** Where an outside chat runs, e.g. "Claude desktop app". */
+  surface?: string;
   /** The id Gnomcode gave the chat when it started it, before the agent's own history existed. */
   hostedId?: string;
   project: string;

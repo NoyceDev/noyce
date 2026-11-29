@@ -643,7 +643,7 @@ async fn run_connection(
                 };
                 let request_type = value.get("type").cloned().unwrap_or(Value::Null);
                 if request_type.as_str()==Some("interrupt") {room.activity().await;}
-                if matches!(request_type.as_str(),Some("terminal_screen"|"terminal_input"|"activity"|"prompt"|"launch"|"switch"|"workspaces"|"schedule"|"cancel_schedule"|"resume_on_reset"|"approval"|"repo_files"|"repo_file"|"save_repo_file"|"workspace_terminal"|"changes"|"artifacts"|"upload_attachment"|"quick_actions"|"continue_here"|"worktree_merge"|"worktree_discard"|"worktree_open_pr"|"approvals"|"trust_folder")) {room.activity().await;}
+                if matches!(request_type.as_str(),Some("terminal_screen"|"terminal_input"|"activity"|"prompt"|"launch"|"switch"|"workspaces"|"schedule"|"cancel_schedule"|"resume_on_reset"|"approval"|"repo_files"|"repo_file"|"save_repo_file"|"workspace_terminal"|"close_workspace_terminal"|"changes"|"artifacts"|"upload_attachment"|"quick_actions"|"continue_here"|"worktree_merge"|"worktree_discard"|"worktree_open_pr"|"approvals"|"trust_folder")) {room.activity().await;}
                 if request_type.as_str()==Some("activity") {continue;}
                 let mut response = if matches!(request_type.as_str(),Some("devices")) {
                     if let Some(controller)=room.controller.upgrade() { controller.command(value).await } else {json!({"type":"error","message":"Update your desktop to manage devices."})}
@@ -688,6 +688,79 @@ fn chunk_response(value: &Value) -> Result<Vec<Value>, serde_json::Error> {
         start = end;
     }
     Ok(parts)
+}
+
+/// The newest step shown in a hosted agent's terminal, in plain words, for the working line.
+async fn agent_activity(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
+    let id = request["session_id"].as_str().unwrap_or("");
+    let hosted = gnomcode_pty::list_active_sessions();
+    let host = {
+        let guard = db.lock().await;
+        let sessions = guard.list_active_sessions(usize::MAX).unwrap_or_default();
+        conversation_host(&guard, id, &sessions, &hosted)
+            .ok()
+            .flatten()
+            .cloned()
+    };
+    let text = match host {
+        Some(host) => gnomcode_pty::terminal_output(&host, Some(u64::MAX), None, None)
+            .await
+            .ok()
+            .and_then(|out| {
+                out["screen"]
+                    .as_str()
+                    .and_then(gnomcode_core::chat_meta::activity_from_screen)
+            }),
+        None => None,
+    };
+    json!({"type": "agent_activity", "session_id": id, "text": text})
+}
+
+/// Workspace shells of a chat: open one (`fresh` for another tab), list them, or close one.
+async fn workspace_terminal_command(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
+    let Some(id) = request
+        .get("session_id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty() && id.len() <= 256)
+    else {
+        return json!({"type": "error", "message": "Choose a chat."});
+    };
+    let shells = |list: Vec<gnomcode_pty::SessionRecord>| {
+        list.into_iter().map(|r| r.session_id).collect::<Vec<_>>()
+    };
+    match request["type"].as_str() {
+        Some("workspace_terminal") => {
+            let fresh = request["fresh"].as_bool().unwrap_or(false);
+            match crate::api::ensure_workspace_terminal(db, id, fresh).await {
+                Ok(record) => {
+                    json!({"type": "workspace_terminal", "session_id": id, "terminal_id": record.session_id})
+                }
+                Err((_, message)) => json!({"type": "error", "message": message}),
+            }
+        }
+        Some("workspace_terminals") => match crate::api::list_workspace_terminals(db, id).await {
+            Ok(list) => {
+                json!({"type": "workspace_terminals", "session_id": id, "terminals": shells(list)})
+            }
+            Err((_, message)) => json!({"type": "error", "message": message}),
+        },
+        _ => {
+            let terminal = request["terminal_id"].as_str().unwrap_or("");
+            let owned = crate::api::list_workspace_terminals(db, id)
+                .await
+                .map(|list| list.iter().any(|r| r.session_id == terminal))
+                .unwrap_or(false);
+            if !owned {
+                return json!({"type": "error", "message": "That terminal is not open in this chat."});
+            }
+            match gnomcode_pty::stop_session(terminal).await {
+                Ok(()) => {
+                    json!({"type": "close_workspace_terminal_ack", "session_id": id, "terminal_id": terminal})
+                }
+                Err(_) => json!({"type": "error", "message": "The terminal could not be closed."}),
+            }
+        }
+    }
 }
 
 async fn remote_terminal(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
@@ -763,19 +836,11 @@ async fn remote_terminal(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
 pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value {
     match request.get("type").and_then(Value::as_str) {
         Some("terminal_screen" | "terminal_input") => remote_terminal(db, &request).await,
-        Some("workspace_terminal") => match request
-            .get("session_id")
-            .and_then(Value::as_str)
-            .filter(|id| !id.is_empty() && id.len() <= 256)
-        {
-            None => json!({"type": "error", "message": "Choose a chat."}),
-            Some(id) => match crate::api::ensure_workspace_terminal(db, id).await {
-                Ok(record) => {
-                    json!({"type": "workspace_terminal", "session_id": id, "terminal_id": record.session_id})
-                }
-                Err((_, message)) => json!({"type": "error", "message": message}),
-            },
-        },
+        Some("chat_image") => crate::chat_images::remote_command(db, &request).await,
+        Some("agent_activity") => agent_activity(db, &request).await,
+        Some("workspace_terminal" | "workspace_terminals" | "close_workspace_terminal") => {
+            workspace_terminal_command(db, &request).await
+        }
         Some("notification_settings") => {
             crate::automation::notification_preferences(db, &request).await
         }
@@ -1727,6 +1792,9 @@ pub(crate) fn conversation_sessions(
             fields.extend(extra);
         }
         row["hosted"] = json!(host.is_some());
+        // Started or continued in Gnomcode, so it can take messages; others are watched only.
+        row["managed"] =
+            json!(host.is_some() || db.conversation_launch(id).ok().flatten().is_some());
         if let Some(session) = observed {
             let (kind, tool, turn) = db.live_inputs(&session.id)?;
             let state = session.state.as_str();
