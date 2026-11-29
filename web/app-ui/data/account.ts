@@ -4,7 +4,7 @@ import { supabase } from '../../lib/supabase';
 import { publishWidgetSnapshot } from '../../lib/widget-bridge';
 import { RemoteLink } from './remote';
 import { chatFromRow, limitsFromViews, type RawProvider, type RawSession, type RawWindow } from './local';
-import { isHiddenProject, type Agent, type Approval, type Change, type Chat, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust } from './source';
+import { CHAT_PAGE, isHiddenProject, type Agent, type Approval, type Change, type Chat, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust } from './source';
 import { diffStats } from './local';
 
 type Snapshot = {
@@ -13,7 +13,7 @@ type Snapshot = {
   quota?: (RawWindow & { provider: string; plan?: string | null })[];
   timelines?: Record<string, { total_tokens?: number; total_cost_usd?: number; cost_basis?: string; total_cache_savings_usd?: number; providers?: { provider: string; total_cost_usd: number }[] } | undefined>;
   activity_heatmap?: { days: { date: string; total_tokens: number; level: number }[]; stats: { active_days: number; current_streak: number } };
-  roi_by_timeline?: Record<string, { roi_by_provider?: { provider: string; plan_usd: number; multiplier: number }[] }>;
+  roi_by_timeline?: Record<string, { roi_by_provider?: { provider: string; plan_usd: number; monthly_plan_usd?: number; multiplier: number }[] }>;
 };
 
 const NAMES: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' };
@@ -53,15 +53,24 @@ export class AccountSource implements Source {
     return this.snapshot;
   }
 
+  /** Titles seen over the live link this session. Kept in memory only, never stored. */
+  private titles = new Map<string, string>();
+
   async chats(): Promise<Chat[]> {
     if (this.live) {
       const reply = await this.link.request({ type: 'sessions', page: 1, limit: 200 }, 'sessions').catch(() => null);
-      if (reply) return ((reply.sessions as RawSession[]) || []).filter((s) => !s.parent_session_id).map(chatFromRow);
+      if (reply) {
+        const chats = ((reply.sessions as RawSession[]) || []).filter((s) => !s.parent_session_id).map(chatFromRow);
+        for (const c of chats) this.titles.set(c.id, c.title);
+        return chats;
+      }
     }
-    // Snapshots omit titles for privacy; name chats by agent and project instead of repeating the project.
+    // Snapshots omit titles for privacy. A title already seen over the live link this session is
+    // kept; otherwise name the chat by its agent.
     return ((await this.snap()).sessions || []).filter((s) => !s.parent_session_id).map((s) => {
       const chat = chatFromRow(s);
-      return s.title ? chat : { ...chat, title: `${NAMES[chat.agent] || chat.agent} chat` };
+      if (s.title) return chat;
+      return { ...chat, title: this.titles.get(chat.id) || `${NAMES[chat.agent] || chat.agent} chat` };
     });
   }
 
@@ -93,11 +102,11 @@ export class AccountSource implements Source {
     return name ? name.split(' ')[0] : null;
   }
 
-  async messages(chatId: string): Promise<Message[]> {
-    const reply = await this.link.request({ type: 'chat', session_id: chatId, before: null, limit: 500 }, 'chat', (r) => r.session_id === chatId);
-    return ((reply.events as { event_id: string; role: string; content: string; tool_name: string | null; created_at: string; turn_index: number }[]) || [])
+  async messages(chatId: string, before?: string): Promise<Message[]> {
+    const reply = await this.link.request({ type: 'chat', session_id: chatId, before: before ?? null, limit: CHAT_PAGE }, 'chat', (r) => r.session_id === chatId);
+    return ((reply.events as { event_id: string; role: string; content: string; tool_name: string | null; created_at: string; turn_index: number; status?: string | null }[]) || [])
       .sort((a, b) => a.turn_index - b.turn_index)
-      .map((e) => ({ id: e.event_id, role: (['user', 'assistant', 'tool'].includes(e.role) ? e.role : 'system') as Message['role'], text: e.content || '', tool: e.tool_name, at: e.created_at }));
+      .map((e) => ({ id: e.event_id, role: (e.status === 'thinking' ? 'assistant' : ['user', 'assistant', 'tool'].includes(e.role) ? e.role : 'system') as Message['role'], text: e.content || '', tool: e.tool_name, at: e.created_at, thought: e.status === 'thinking' || undefined }));
   }
 
   async send(chatId: string, text: string): Promise<void> {
@@ -136,8 +145,8 @@ export class AccountSource implements Source {
     await this.link.request({ type: 'approval', id, decision: allow ? 'approve' : 'deny' }, 'approval_ack');
   }
 
-  async launch(agent: Agent, folder: string, model?: string): Promise<string> {
-    const reply = await this.link.request({ type: 'launch', agent, repo_path: folder, model }, 'launch_ack', undefined, 60000);
+  async launch(agent: Agent, folder: string, model?: string, options?: { worktree?: boolean }): Promise<string> {
+    const reply = await this.link.request({ type: 'launch', agent, repo_path: folder, model, worktree: Boolean(options?.worktree) }, 'launch_ack', undefined, 60000);
     return typeof reply.session_id === 'string' ? reply.session_id : '';
   }
 
@@ -189,12 +198,12 @@ export class AccountSource implements Source {
       costUsd: t.total_cost_usd ?? 0,
       basis,
       cacheSavedUsd: t.total_cache_savings_usd ?? 0,
-      days: (s.activity_heatmap?.days || []).slice(-53 * 7).map((d) => ({ date: d.date, tokens: d.total_tokens, level: d.level })),
+      days: (s.activity_heatmap?.days || []).map((d) => ({ date: d.date, tokens: d.total_tokens, level: d.level })),
       activeDays: s.activity_heatmap?.stats.active_days ?? 0,
       streak: s.activity_heatmap?.stats.current_streak ?? 0,
       agents: (t.providers || []).map((p) => {
         const r = roi.get(p.provider);
-        return { name: p.provider, costUsd: p.total_cost_usd, basis, planUsd: r?.plan_usd ?? 0, multiplier: r && r.plan_usd > 0 ? r.multiplier : null };
+        return { name: p.provider, costUsd: p.total_cost_usd, basis, planUsd: r?.monthly_plan_usd ?? r?.plan_usd ?? 0, multiplier: r && r.plan_usd > 0 ? r.multiplier : null };
       }),
       projects: [...projects.entries()].sort((a, b) => b[1].costUsd - a[1].costUsd).slice(0, 12).map(([name, p]) => ({ name, ...p })),
     };

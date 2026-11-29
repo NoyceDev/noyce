@@ -14,6 +14,7 @@ import { WebSocketServer } from 'ws';
 
 const PORT = parseInt(process.env.PORT || '8080', 10);
 const MAX_FRAME_BYTES = 65536;
+const HEARTBEAT_MS = parseInt(process.env.HEARTBEAT_MS || '20000', 10);
 const ROOM_PATH = /^\/relay\/([a-zA-Z0-9_-]{16,128})$/;
 
 /** roomId -> Map(ws -> role) */
@@ -52,7 +53,17 @@ server.on('upgrade', (req, socket, head) => {
     room = new Map();
     rooms.set(roomId, room);
   }
-  if (room.size >= 2 || [...room.values()].includes(role)) {
+  // A phone that was locked or lost signal leaves a dead socket the relay cannot tell from a
+  // live one. The same role connecting again is that device coming back, so the old socket is
+  // dropped quietly (the peer stays; the newcomer's hello starts a fresh handshake) instead of
+  // refusing the new one.
+  for (const [old, oldRole] of [...room]) {
+    if (oldRole === role) {
+      room.delete(old);
+      try { old.terminate(); } catch { /* already gone */ }
+    }
+  }
+  if (room.size >= 2) {
     socket.write('HTTP/1.1 409 Conflict\r\n\r\n');
     socket.destroy();
     return;
@@ -60,6 +71,8 @@ server.on('upgrade', (req, socket, head) => {
 
   wss.handleUpgrade(req, socket, head, (ws) => {
     room.set(ws, role);
+    ws.isAlive = true;
+    ws.on('pong', () => { ws.isAlive = true; });
 
     const cleanup = () => {
       if (!room.has(ws)) return;
@@ -94,6 +107,17 @@ server.on('upgrade', (req, socket, head) => {
     ws.on('error', cleanup);
   });
 });
+
+// Drop sockets that stopped answering (a locked phone, a sleeping laptop) so a returning device
+// is not turned away and its peer learns the link is gone.
+const heartbeat = setInterval(() => {
+  for (const ws of wss.clients) {
+    if (ws.isAlive === false) { ws.terminate(); continue; }
+    ws.isAlive = false;
+    try { ws.ping(); } catch { /* closing */ }
+  }
+}, HEARTBEAT_MS);
+heartbeat.unref();
 
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`[relay] Gnomcode remote relay listening on 0.0.0.0:${PORT}`);

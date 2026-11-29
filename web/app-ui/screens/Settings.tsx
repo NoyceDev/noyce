@@ -434,6 +434,9 @@ function Account({ api }: { api: DesktopApi }) {
           <Row title="Back up usage history" desc="Restore your history on a new computer. Off by default.">
             <Switch label="Back up usage history" on={Boolean(features.value?.usage_history_sync_enabled)} onChange={(on) => setFeature('usage_history_sync_enabled', on)} />
           </Row>
+          <Row title="Keep this computer awake for your phone" desc="Stops the computer from sleeping while Gnomcode runs, so your phone can always reach it. Uses more battery on a laptop. Off by default.">
+            <Switch label="Keep this computer awake for your phone" on={Boolean(features.value?.keep_awake_for_remote)} onChange={(on) => setFeature('keep_awake_for_remote', on)} />
+          </Row>
         </Group>
       </>
     );

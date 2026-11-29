@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.3.5 - 2026-11-29
+
+Chats show what the agent did, and the phone stays connected.
+
+- Chats show what the agent was thinking, the tools it ran (grouped under one quiet line you can open) and the screenshots its tools returned, for Claude Code, Codex and Antigravity. Only a short redacted description of each step is kept, never tool output, and screenshots are read from the agent's own history when you open them. History from before this update gains them once, on first start, and chats you deleted stay deleted.
+- Long chats open fast: the newest messages load first and earlier ones load as you scroll up.
+- Search the sidebar for words inside your chats, not just titles. It runs locally on your desktop and shows the matching line.
+- A waiting approval in any chat shows on every screen, with Allow once, Deny and Open, on the desktop and the phone. Nothing is ever approved automatically.
+- Phone: asks to turn on notifications the first time it connects, shows why it is offline with a Reconnect button, reconnects at once after the phone was locked (the relay now replaces a dead connection and pings idle ones), keeps observe-only chats observe-only through network wobbles, and paints the status and navigation bars with your chosen theme from the first frame.
+- Compare: on the new chat screen, pick another agent under the message box to give two agents the same request, each in its own worktree. A Compare screen shows each one's progress, latest reply and changed files, and Keep this one merges that result and discards the other.
+- Settings, Account: Keep this computer awake for your phone (off by default) stops the computer sleeping while Gnomcode runs, so the phone can always reach it.
+- Insights: a larger activity graph, six months by default with a Year option, and plan prices that stay monthly whatever period you pick.
+- Chat project names show on the phone; chats running in another app are watch-only on the desktop too; links in replies open in your browser or the file pane and never replace the app; long prompts collapse with Show more; images zoom and pan, and files and images can be saved to the device; chats refresh the moment you return to them; the Changes list works when the whole diff was too big to send.
+- The workspace terminal no longer shows a blank gap after you switch away and back.
+
 ## 1.3.4 - 2026-11-29
 
 A rebuilt Gnomcode: one app on the desktop, in the browser, on the website and on Android.

@@ -253,24 +253,78 @@ impl SourceAdapter for ClaudeAdapter {
                     _ => String::new(),
                 };
                 // Images are never stored: only a marker per image, so the app can fetch the
-                // picture from the agent's own file when the chat is viewed.
-                let images = match content {
-                    Some(Value::Array(blocks)) => blocks
-                        .iter()
-                        .filter(|block| block.get("type").and_then(Value::as_str) == Some("image"))
-                        .count(),
-                    _ => 0,
-                };
-                let text = if images == 0 {
-                    text
+                // picture from the agent's own file when the chat is viewed. A picture inside a
+                // tool result (a screenshot the agent took) becomes its own step, not a user message.
+                let has_tool_result = matches!(content, Some(Value::Array(blocks))
+                    if blocks.iter().any(|block| block.get("type").and_then(Value::as_str) == Some("tool_result")));
+                let images = content.map_or(0, crate::activity::count_images);
+                let (text, tool_images) = if has_tool_result {
+                    (text, images)
                 } else {
-                    let markers = vec![gnomcode_core::chat_meta::IMAGE_MARKER; images].join("\n");
-                    if text.trim().is_empty() {
-                        markers
-                    } else {
-                        format!("{text}\n\n{markers}")
-                    }
+                    (
+                        gnomcode_core::chat_meta::with_image_markers(text, images),
+                        0,
+                    )
                 };
+                let event_key = obj
+                    .get("uuid")
+                    .and_then(Value::as_str)
+                    .map_or_else(|| current_offset.to_string(), str::to_owned);
+                let offset = i64::try_from(current_offset).unwrap_or(i64::MAX);
+                // What the agent called, in a line each (never the arguments in full or results).
+                if role == ChatRole::Assistant
+                    && let Some(Value::Array(blocks)) = content
+                {
+                    for (index, block) in blocks.iter().enumerate() {
+                        // What the agent said while thinking is part of the conversation as the
+                        // agent's own app shows it, in a quieter style.
+                        if block.get("type").and_then(Value::as_str) == Some("thinking") {
+                            if let Some(thought) = block.get("thinking").and_then(Value::as_str)
+                                && !thought.trim().is_empty()
+                            {
+                                batch.chat_events.push(crate::activity::thought_event(
+                                    &session_id,
+                                    &format!("{event_key}:th{index}"),
+                                    offset,
+                                    thought,
+                                    ts,
+                                ));
+                            }
+                            continue;
+                        }
+                        if block.get("type").and_then(Value::as_str) != Some("tool_use") {
+                            continue;
+                        }
+                        let Some(name) = block.get("name").and_then(Value::as_str) else {
+                            continue;
+                        };
+                        let key = block.get("id").and_then(Value::as_str).map_or_else(
+                            || format!("{event_key}:t{index}"),
+                            |id| format!("tool:{id}"),
+                        );
+                        let summary = block
+                            .get("input")
+                            .map(crate::activity::summarize_arguments)
+                            .unwrap_or_default();
+                        batch.chat_events.push(crate::activity::tool_event(
+                            &session_id,
+                            &key,
+                            offset,
+                            name,
+                            &summary,
+                            ts,
+                        ));
+                    }
+                }
+                if tool_images > 0 {
+                    batch.chat_events.push(crate::activity::image_event(
+                        &session_id,
+                        &format!("{event_key}:img"),
+                        offset,
+                        tool_images,
+                        ts,
+                    ));
+                }
                 let (role, text, status) = if role == ChatRole::User && !text.is_empty() {
                     let flag = |key: &str| obj.get(key).and_then(Value::as_bool) == Some(true);
                     match gnomcode_core::chat_meta::classify_user_entry(
@@ -306,14 +360,10 @@ impl SourceAdapter for ClaudeAdapter {
                     (role, text, None)
                 };
                 if !text.is_empty() {
-                    let event_key = obj
-                        .get("uuid")
-                        .and_then(Value::as_str)
-                        .map_or_else(|| current_offset.to_string(), str::to_owned);
                     batch.chat_events.push(ChatEvent {
                         event_id: format!("{session_id}:{event_key}"),
                         session_id: session_id.clone(),
-                        turn_index: i64::try_from(current_offset).unwrap_or(i64::MAX),
+                        turn_index: offset,
                         role,
                         content: redact_chat_content(&text),
                         tool_name: None,

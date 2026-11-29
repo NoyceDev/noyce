@@ -1,12 +1,14 @@
 // Insights: what you spent and how much your plans were worth. Totals read as a sentence,
 // not stat tiles; the heatmap and tables carry the detail.
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { heatSlice, type Span } from '../ui/heat';
 import type { Insights as Data, ProviderLimits, Range, Source } from '../data/source';
 import { compact, leftTone, money, when } from '../ui/format';
 import { Segmented } from './Settings';
 import { SkInsights, SkLimits } from '../ui/Skeleton';
 
 const RANGES: [Range, string][] = [['today', 'Today'], ['7d', '7 days'], ['30d', '30 days'], ['all', 'All time']];
+const SPANS: [Span, string][] = [['6m', '6 months'], ['1y', 'Year']];
 const RANGE_TEXT: Record<Range, string> = { today: 'Today', '7d': 'In the last 7 days', '30d': 'In the last 30 days', all: 'Since you started' };
 
 function Limits({ limits }: { limits: ProviderLimits[] | null }) {
@@ -39,6 +41,9 @@ export function Insights({ source, limits }: { source: Source; limits: ProviderL
   const [data, setData] = useState<Data | null>(null);
   const [error, setError] = useState(false);
 
+  const [span, setSpan] = useState<Span>('6m');
+  const shown = useMemo(() => (data ? heatSlice(data.days, span) : []), [data, span]);
+
   useEffect(() => {
     try { localStorage.setItem('gnomcode-app-range', range); } catch { /* storage unavailable */ }
     setData(null);
@@ -66,8 +71,9 @@ export function Insights({ source, limits }: { source: Source; limits: ProviderL
 
             {data.days.length > 0 && (
               <section aria-label="Activity" className="heat-wrap">
-                <div className="heat" role="img" aria-label={`Activity over ${data.days.length} days`} style={{ ['--weeks' as string]: Math.ceil(data.days.length / 7) }}>
-                  {data.days.map((d) => <span key={d.date} className={`cell l${d.level}`} title={`${d.date}: ${compact(d.tokens)} tokens`} />)}
+                <div className="heat-head"><h2>Activity</h2><Segmented label="Activity span" value={span} options={SPANS} onChange={setSpan} /></div>
+                <div className="heat" role="img" aria-label={`Activity over ${shown.length} days`} style={{ ['--weeks' as string]: Math.ceil(shown.length / 7) }}>
+                  {shown.map((d) => <span key={d.date} className={`cell l${d.level}`} title={`${d.date}: ${compact(d.tokens)} tokens`} />)}
                 </div>
                 <div className="heat-foot"><span>{data.activeDays} active days · {data.streak} day streak</span><span className="legend" aria-hidden="true">Less <i className="cell l0" /><i className="cell l1" /><i className="cell l2" /><i className="cell l3" /><i className="cell l4" /> More</span></div>
               </section>
@@ -83,7 +89,7 @@ export function Insights({ source, limits }: { source: Source; limits: ProviderL
                   ))}
                 </tbody>
               </table>
-              <p className="faint small">Value compares API prices with what you pay. Set your plan prices in Settings, Advanced.</p>
+              <p className="faint small">Plan is the monthly price you set, whatever period is shown. Value compares API prices with the share of your plan for that period. Set your plan prices in Settings, Advanced.</p>
             </section>
 
             {data.projects.length > 0 && (

@@ -119,3 +119,14 @@ test('second-instance activation uses original arguments rather than Chromium re
  assert.deepEqual(desktopNotification(activationArguments(reordered,{argv:original})),{title:'Gnomcode',body:'Response ready'});
  assert.deepEqual(activationArguments(original,{argv:[42]}),original);
 });
+
+test('links clicked in a chat open in the system browser, and nothing but web addresses does', () => {
+  const { isOpenableLink } = require('../dist/security.js');
+  assert.equal(isOpenableLink('https://github.com/mwahaj36/gnomcode/releases/tag/v1.3.4'), true);
+  assert.equal(isOpenableLink('http://localhost:3000/'), true);
+  for (const bad of ['file:///C:/Windows/System32/cmd.exe', 'javascript:alert(1)', 'data:text/html,<script>1</script>', 'vscode://file/x', 'ms-msdt:/id', 'https://user:pass@example.com/', 'https:///', '', 'not a url', 'https://example.com/' + 'a'.repeat(2100)]) {
+    assert.equal(isOpenableLink(bad), false, bad);
+  }
+  assert.equal(isOpenableLink(undefined), false);
+});
+

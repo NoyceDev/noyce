@@ -52,6 +52,8 @@ test('settings open as a dialog, save the fallback order and close with Escape',
   const dialog = page.getByRole('dialog');
   await expect(dialog).toBeVisible();
   const names = () => dialog.locator('.order li .grow').allInnerTexts();
+  // The list arrives after the settings load.
+  await expect(dialog.locator('.order li')).toHaveCount(3);
   const first = (await names())[0];
   await dialog.getByRole('button', { name: `Move ${first} down` }).click();
   await expect.poll(async () => (await names())[1]).toBe(first);
@@ -259,4 +261,253 @@ test('the message rail keeps the first and the latest message at its two ends', 
   expect(fit.top).toBeGreaterThanOrEqual(-0.5);
   expect(fit.bottom).toBeGreaterThanOrEqual(-0.5);
   expect(fit.scrolls).toBe(false);
+});
+
+test('a long prompt collapses with Show more, and a short one never shows the toggle', async ({ page, openApp }) => {
+  const lines = Array.from({ length: 30 }, (_, i) => `line ${i + 1} of a long pasted log`).join('\n');
+  await page.route(/\/api\/v1\/sessions\/[^/]+\/chat(\?.*)?$/, (route) => route.fulfill({
+    json: [
+      { event_id: 'long-1', role: 'user', content: lines, tool_name: null, created_at: new Date().toISOString() },
+      { event_id: 'reply-1', role: 'assistant', content: 'Got it.', tool_name: null, created_at: new Date().toISOString() },
+      { event_id: 'short-1', role: 'user', content: 'thanks', tool_name: null, created_at: new Date().toISOString() },
+    ],
+  }));
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const long = page.locator('.bubble', { hasText: 'line 1 of a long pasted log' });
+  await expect(long).toHaveClass(/clamped/);
+  const toggle = page.getByRole('button', { name: 'Show more' });
+  await expect(toggle).toHaveCount(1);
+  const collapsed = (await long.boundingBox())!.height;
+  await toggle.click();
+  await expect(long).not.toHaveClass(/clamped/);
+  expect((await long.boundingBox())!.height).toBeGreaterThan(collapsed * 2);
+  await expect(page.getByRole('button', { name: 'Show less' })).toHaveCount(1);
+  // A short prompt is never collapsed and never faded.
+  await expect(page.locator('.bubble', { hasText: 'thanks' })).not.toHaveClass(/clamped/);
+});
+
+test('links in a reply never replace the app: files open in the file pane, web links open in a new tab', async ({ page, openApp }) => {
+  const reply = 'See [AGENTS.md](AGENTS.md) and [the docs](./docs/guide.md#top), plus AGENTS.md and README.md as plain words, and [GitHub](https://example.com/releases).';
+  await page.route(/\/api\/v1\/sessions\/[^/]+\/chat(\?.*)?$/, (route) => route.fulfill({
+    json: [
+      { event_id: 'u-1', role: 'user', content: 'where is it', tool_name: null, created_at: new Date().toISOString() },
+      { event_id: 'a-1', role: 'assistant', content: reply, tool_name: null, created_at: new Date().toISOString() },
+    ],
+  }));
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const text = page.locator('.reply .md').filter({ hasText: 'See AGENTS.md' });
+  await expect(text).toBeVisible();
+  // File names written as plain words are not turned into web links (".md" is a country domain).
+  await expect(text.locator('a')).toHaveCount(3);
+  const before = page.url();
+  await text.getByRole('link', { name: 'AGENTS.md' }).click();
+  await page.locator('.notice, [aria-label^="File "]').first().waitFor();
+  expect(page.url()).toBe(before);
+  await expect(page.locator('.sidebar, .titlebar').first()).toBeVisible();
+  await text.getByRole('link', { name: 'the docs' }).click();
+  expect(page.url()).toBe(before);
+  const popup = page.waitForEvent('popup');
+  await text.getByRole('link', { name: 'GitHub' }).click();
+  expect((await popup).url()).toContain('example.com/releases');
+  expect(page.url()).toBe(before);
+});
+
+test('an image opens in a viewer you can zoom with buttons, the wheel and a double-click, and move by dragging', async ({ page, openApp }) => {
+  const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAUAAAACgCAIAAADywSLLAAAEEUlEQVR4nO3cy1EbQRiFUcnlOJgw2JisWEAEZkFWXhGGIsFVHqwCaQRonn27z1lhXAZtPv9XKsT+5tfDDsj0Y+sHAIwnYAgmYAgmYAgmYAgmYAgmYAgmYAgmYAgmYAgmYAgmYAgmYAgmYAgmYAgmYAgmYAgmYGg44MPz00yPBLjafsrvxDr8+b172b/94fZ19NeBxnV3j+P+4c9J3/ZY7/uPlQzBz4Ff9h/CBgoN+Pb14r2VMSxv2oTu/Wu4u3sceEHr/ynu7v32aTh7CamoCd3dP1wK9fD85PVqCHgOLGOImtBDjqf4/PAeP2NXQ+k/ieUgQ/yPUsoYkib0ILsaangzg4MM8e9GkjEkTehBdjXU8H5gBxmCA+7JGJIm9CC7GiIv8AkHGYID7skYkib0ILsaIi/wCQcZggPuyRiSJvQgu5qWBV/gEw4yDaon4J6MaUr8hB5kV9OI2i7wCQeZulUecE/G1KrOCT3IrqY+TVzgEw4y1Wgx4J6MqUBDE3qQXU20di/wCQeZRAL+QMZkaX1CD7KrSeECf8ZBpnAC/pqMKZYJ/V12NQVyga/mIFMOAY8kY0pgQk9iV7MtF3geDjKbEPCcZMzKTOj52dWsxgVekIPM0gS8OBmzHBN6JXY1S3CB1+YgMyMBb0PGzMKE3pJdzUQucBEcZMYRcEFkzLVM6OLY1XyfC1wuB5kvCbh0MuYTJnQGu5pBLnAYB5n3BBxJxvRM6GB2NS5wDRzkZgm4HjJukAldG7u6KS5wtRzkFgi4cjKumwndBLu6Vi5wWxzkygi4RTKuhgndLru6Ai4wDnIwAfPGrk5kQvOBXZ3FBWaYgxxBwHxGxoUzofmaXV0sF5grOMilETBXk3E5TGhGsqtL4AIzlYO8IQEzDxlvwoRmTnb1ylxgFuEgr0PALEjGSzOhWZxdvRwXmPU4yLMTMGuT8YxMaLZhV8/CBWZjDvIUAqYIMh7HhKYgdvW1XGBK5CB/k4Apl4y/ZEJTOrv6Ey4wMRzkcwImjIzfM6GJZFf3XGCydfcPx5hPHJ6fDs9Pu6oJmBp0rWZsQlOP7n/D58UeP3Op81AuMBXqmjnIAqZaXQMZm9BUrqt6V7vAtKKr8SALmLZ0dWVsQtOirpZd7QLTtC78IAsYdrkZm9AQvKtdYAg+yAKG4IxNaAje1S4wBB9kAUNwxiY0BO9qFxiCD7KAIThjExqCd7ULDMEHeX/za/x/CYc/v2d8KFChl/3Fv7p9PX7Y3T2O+/ImNCzpWOl5ycfPvCv5WiY0rOL29WKoL/vRu1rAUEbG6z8HBqaY/uq0Cwwlvl79TS4wBHOBIZiAIZiAIZiAIZiAIZiAIZiAIZiAIZiAIZiAIZiAIZiAIZiAIZiAIZiAIZiAYZfrLybC0sTWlzOLAAAAAElFTkSuQmCC';
+  await page.route(/\/api\/v1\/sessions\/[^/]+\/chat(\?.*)?$/, (route) => route.fulfill({
+    json: [{ event_id: 'img-1', role: 'user', content: 'look at this\n\n[Image]', tool_name: null, created_at: new Date().toISOString() }],
+  }));
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON?.() ?? {};
+    if (body.type === 'chat_image') return route.fulfill({ json: { type: 'chat_image', event_id: 'img-1', index: 0, data_url: png } });
+    return route.continue();
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  await page.locator('.attach-thumb').first().click();
+  const stage = page.locator('.img-stage');
+  await expect(stage).toBeVisible();
+  const zoom = async () => Number(await stage.getAttribute('data-zoom'));
+  await expect.poll(zoom).toBeGreaterThan(0);
+  const fitted = await zoom();
+
+  await page.getByRole('button', { name: 'Zoom in' }).click();
+  await expect.poll(zoom).toBeGreaterThan(fitted);
+  await page.getByRole('button', { name: 'Actual size' }).click();
+  await expect.poll(zoom).toBe(100);
+  await page.getByRole('button', { name: 'Fit to pane' }).click();
+  await expect.poll(zoom).toBe(fitted);
+
+  // The wheel zooms around the pointer, and a double-click jumps between fit and actual size.
+  await stage.hover();
+  await page.mouse.wheel(0, -400);
+  await expect.poll(zoom).toBeGreaterThan(fitted);
+  await page.getByRole('button', { name: 'Fit to pane' }).click();
+  await stage.dblclick();
+  await expect.poll(zoom).toBeGreaterThan(fitted);
+  await stage.dblclick();
+  await expect.poll(zoom).toBe(fitted);
+
+  // Dragging moves the picture.
+  await page.getByRole('button', { name: 'Zoom in' }).click();
+  const img = stage.locator('img');
+  const before = await img.evaluate((el) => (el as HTMLElement).style.transform);
+  const box = (await stage.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + 80, box.y + box.height / 2 + 40, { steps: 4 });
+  await page.mouse.up();
+  expect(await img.evaluate((el) => (el as HTMLElement).style.transform)).not.toBe(before);
+
+  // The keys do the same.
+  await stage.focus();
+  await page.keyboard.press('0');
+  await expect.poll(zoom).toBe(fitted);
+  await page.keyboard.press('+');
+  await expect.poll(zoom).toBeGreaterThan(fitted);
+});
+
+test('a chat refreshes the moment you come back to the window, not on the next timer tick', async ({ page, openApp }) => {
+  let calls = 0;
+  await page.route(/\/api\/v1\/sessions\/[^/]+\/chat(\?.*)?$/, (route) => { calls++; return route.continue(); });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  await expect.poll(() => calls).toBeGreaterThan(0);
+  await page.waitForTimeout(600);
+  const before = calls;
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  // The poll runs every few seconds; a refresh within this short wait can only be the focus handler.
+  await expect.poll(() => calls, { timeout: 1500 }).toBeGreaterThan(before);
+});
+
+test('changes still list when the whole diff was too big, and a file loads its own diff when opened', async ({ page, openApp }) => {
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON?.() ?? {};
+    if (body.type !== 'session_changes') return route.continue();
+    if (body.path === 'src/app.rs') {
+      return route.fulfill({ json: { type: 'session_changes', diff: ['diff --git a/src/app.rs b/src/app.rs', '--- a/src/app.rs', '+++ b/src/app.rs', '@@ -1 +1 @@', '-old line', '+new line'].join('\n') } });
+    }
+    return route.fulfill({ json: { type: 'session_changes', diff: '', truncated: true, status: [' M src/app.rs', '?? docs/new.md'].join('\n') } });
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  const row = overview.getByRole('button', { name: /^Changes/ });
+  await expect(row).toContainText('2 files');
+  await expect(row).not.toContainText('None');
+  await row.click();
+  await expect(overview.getByRole('button', { name: /docs\/new\.md|new\.md/ })).toBeVisible();
+  await overview.getByRole('button', { name: /app\.rs/ }).click();
+  await expect(page.locator('.diff-body')).toContainText('+new line');
+  await expect(page.locator('.diff-body')).toContainText('-old line');
+});
+
+test('only the newest messages load first, and earlier ones load as you scroll up', async ({ page, openApp }) => {
+  const event = (n: number) => ({ event_id: `e${n}`, session_id: 's', turn_index: n, role: n % 2 ? 'assistant' : 'user', content: `message number ${n}`, tool_name: null, status: null, created_at: new Date(Date.UTC(2026, 10, 1, 0, n)).toISOString() });
+  const urls: string[] = [];
+  await page.route(/\/api\/v1\/sessions\/[^/]+\/chat(\?.*)?$/, (route) => {
+    const url = new URL(route.request().url());
+    urls.push(url.search);
+    const before = url.searchParams.get('before');
+    const all = Array.from({ length: 300 }, (_, i) => event(i + 1));
+    const end = before ? Number(before.slice(1)) - 1 : 300;
+    return route.fulfill({ json: all.slice(Math.max(0, end - 150), end) });
+  });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  await expect(page.locator('.chat-column').getByText('message number 300')).toBeVisible();
+  await expect(page.locator('.chat-column').getByText('message number 100')).toHaveCount(0);
+  await page.locator('.chat-scroll').evaluate((el) => { el.scrollTop = 0; });
+  await expect.poll(() => urls.some((u) => u.includes('before=e151'))).toBe(true);
+  await expect(page.locator('.chat-column').getByText('message number 100', { exact: true })).toHaveCount(1);
+});
+
+test('the chat shows what the agent thought, groups its tool steps, and lists tool screenshots', async ({ page, openApp }) => {
+  const at = (n: number) => new Date(Date.UTC(2026, 10, 1, 0, n)).toISOString();
+  await page.route(/\/api\/v1\/sessions\/[^/]+\/chat(\?.*)?$/, (route) => route.fulfill({
+    json: [
+      { event_id: 'u1', role: 'user', content: 'check the page', tool_name: null, status: null, created_at: at(1) },
+      { event_id: 't1', role: 'system', content: 'Looking at the layout first', tool_name: null, status: 'thinking', created_at: at(2) },
+      { event_id: 's1', role: 'tool', content: 'npm test', tool_name: 'Bash', status: null, created_at: at(3) },
+      { event_id: 's2', role: 'tool', content: 'src/app.ts', tool_name: 'Edit', status: null, created_at: at(4) },
+      { event_id: 'i1', role: 'tool', content: '[Image]', tool_name: 'image', status: null, created_at: at(5) },
+      { event_id: 'a1', role: 'assistant', content: 'All done.', tool_name: null, status: null, created_at: at(6) },
+    ],
+  }));
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const column = page.locator('.chat-column');
+  await expect(column.locator('.thought')).toContainText('Looking at the layout first');
+  const line = column.getByRole('button', { name: /2 steps/ });
+  await expect(line).toContainText('Bash, Edit');
+  await expect(column.getByText('npm test')).toHaveCount(0);
+  await line.click();
+  await expect(column.getByText('npm test')).toBeVisible();
+  await expect(column.getByText('src/app.ts')).toBeVisible();
+  await expect(column.locator('.reply')).toContainText('All done.');
+});
+
+test('searching chats also finds what was said inside them and shows where', async ({ page, openApp }) => {
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const id = decodeURIComponent((await page.evaluate(() => location.hash)).replace(/^#\/chat\//, ''));
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON();
+    if (body?.type !== 'search') return route.continue();
+    return route.fulfill({ json: { type: 'search', query: body.query, hits: [{ session_id: id, snippet: '...the zzqq retry loop was fixed...', at: new Date().toISOString() }] } });
+  });
+  await page.getByRole('button', { name: 'Filter and sort chats' }).click();
+  await page.getByRole('searchbox', { name: 'Search chats' }).fill('zzqq retry');
+  const hit = page.locator('.chat-row .hit');
+  await expect(hit).toContainText('retry loop was fixed');
+  await expect(page.locator('.chat-row')).toHaveCount(1);
+});
+
+test('an approval waiting in another chat shows on every screen and can be answered there', async ({ page, openApp }) => {
+  let decided = '';
+  await page.route('**/api/v1/approvals', (route) => route.fulfill({ json: { items: [{ id: 'ap1', session_id: 'other-chat', tool: 'Bash', summary: 'Run: npm test' }] } }));
+  await page.route('**/api/v1/approvals/*/decision', (route) => { decided = route.request().url(); return route.fulfill({ json: { ok: true } }); });
+  await openApp();
+  const bar = page.getByRole('region', { name: 'Waiting for you' });
+  await expect(bar).toContainText('Run: npm test');
+  await bar.getByRole('button', { name: 'Deny' }).click();
+  await expect(bar).toHaveCount(0);
+  expect(decided).toContain('ap1');
+});
+
+test('compare starts two agents on one request in separate worktrees and lets you keep one', async ({ page, openApp }) => {
+  const launches: Record<string, unknown>[] = [];
+  const prompts: string[] = [];
+  await page.route('**/api/v1/sessions/launch', (route) => {
+    const body = route.request().postDataJSON();
+    launches.push(body);
+    return route.fulfill({ json: { session_id: `cmp-${launches.length}` } });
+  });
+  await page.route(/\/api\/v1\/sessions\/cmp-\d\/prompt$/, (route) => { prompts.push(route.request().url()); return route.fulfill({ json: { ok: true } }); });
+  await page.route(/\/api\/v1\/sessions\/cmp-\d\/chat/, (route) => route.fulfill({ json: [{ event_id: 'a', role: 'assistant', content: 'Done with my approach', tool_name: null, status: null, created_at: new Date().toISOString() }] }));
+  await page.route(/\/api\/v1\/sessions\/cmp-\d\/changes$/, (route) => route.fulfill({ json: { diff: 'diff --git a/x.ts b/x.ts\n--- a/x.ts\n+++ b/x.ts\n@@ -1 +1 @@\n-a\n+b\n' } }));
+  const commands: string[] = [];
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON();
+    if (!String(body?.type).startsWith('worktree_')) return route.continue();
+    commands.push(`${body.type}:${body.session_id}`);
+    return route.fulfill({ json: { type: 'worktree_action_ack', session_id: body.session_id, message: 'ok' } });
+  });
+  await openApp();
+  await page.getByLabel('Compare with another agent').selectOption({ index: 1 });
+  await page.getByRole('textbox', { name: 'Message' }).fill('add a retry');
+  await page.getByRole('button', { name: 'Send' }).click();
+  await expect(page.getByRole('heading', { name: 'Compare' })).toBeVisible();
+  expect(launches).toHaveLength(2);
+  expect(launches.every((l) => l.worktree === true)).toBe(true);
+  expect(launches[0].agent).not.toBe(launches[1].agent);
+  await expect(page.locator('.compare-col')).toHaveCount(2);
+  await expect(page.locator('.compare-col').first()).toContainText('Done with my approach');
+  await page.locator('.compare-col').first().getByRole('button', { name: 'Keep this one' }).click();
+  await page.getByRole('button', { name: 'Keep and merge' }).click();
+  await expect.poll(() => commands).toEqual(['worktree_merge:cmp-1', 'worktree_discard:cmp-2']);
 });

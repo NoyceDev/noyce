@@ -42,6 +42,10 @@ export function syncNativeBars() {
 
 if (typeof window !== "undefined") {
   window.addEventListener("load", syncNativeBars);
+  window.addEventListener("pageshow", syncNativeBars);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") syncNativeBars(); });
+  // Any change of theme, contrast or accent repaints the bars, wherever it was made.
+  new MutationObserver(syncNativeBars).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-contrast", "style", "class"] });
   window.matchMedia?.("(prefers-color-scheme: dark)").addEventListener?.("change", syncNativeBars);
 }
 

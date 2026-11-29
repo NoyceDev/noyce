@@ -18,13 +18,16 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(WidgetBridgePlugin.class);
         super.onCreate(savedInstanceState);
-        paintSystemBars(this, DEFAULT_BACKGROUND, true);
+        // The last colors the page asked for, so a light theme does not start with dark bars.
+        android.content.SharedPreferences saved = getSharedPreferences("bars", MODE_PRIVATE);
+        paintSystemBars(this, saved.getInt("color", DEFAULT_BACKGROUND), saved.getBoolean("dark", true));
         keepClearOfSystemBars();
         handleAuthReturn(getIntent());
     }
 
     /** Bar areas show the window background; match it to the page and pick readable icons. */
     static void paintSystemBars(android.app.Activity activity, int color, boolean dark) {
+        activity.getSharedPreferences("bars", android.content.Context.MODE_PRIVATE).edit().putInt("color", color).putBoolean("dark", dark).apply();
         android.view.Window window = activity.getWindow();
         window.getDecorView().setBackgroundColor(color);
         window.setStatusBarColor(color);

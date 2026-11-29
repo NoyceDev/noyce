@@ -507,6 +507,9 @@ pub struct FeatureToggles {
     /// Back up per-record usage history to the paired Supabase account (opt-in, off by default).
     #[serde(default)]
     pub usage_history_sync_enabled: bool,
+    /// Keep this computer awake while Gnomcode runs, so a paired phone can reach it (opt-in).
+    #[serde(default)]
+    pub keep_awake_for_remote: bool,
 }
 
 impl Default for FeatureToggles {
@@ -515,6 +518,7 @@ impl Default for FeatureToggles {
             scheduled_messages_enabled: true,
             account_sync_enabled: true,
             usage_history_sync_enabled: false,
+            keep_awake_for_remote: false,
         }
     }
 }

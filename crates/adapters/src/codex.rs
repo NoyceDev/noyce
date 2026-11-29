@@ -334,6 +334,96 @@ impl SourceAdapter for CodexAdapter {
                     }
                 }
 
+                // What the agent called and the pictures its tools returned, one step each. Only a
+                // short redacted description is kept, never arguments in full or tool output.
+                if line_type == "response_item" {
+                    let offset = i64::try_from(current_offset).unwrap_or(i64::MAX);
+                    let call_id = payload.get("call_id").and_then(Value::as_str);
+                    match payload.get("type").and_then(Value::as_str) {
+                        Some("function_call" | "custom_tool_call" | "local_shell_call") => {
+                            let kind = payload.get("type").and_then(Value::as_str).unwrap_or("");
+                            let name = payload.get("name").and_then(Value::as_str).unwrap_or(
+                                if kind == "local_shell_call" {
+                                    "shell"
+                                } else {
+                                    "tool"
+                                },
+                            );
+                            let summary = match kind {
+                                "function_call" => payload
+                                    .get("arguments")
+                                    .and_then(Value::as_str)
+                                    .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                                    .map(|arguments| {
+                                        crate::activity::summarize_arguments(&arguments)
+                                    })
+                                    .unwrap_or_default(),
+                                "local_shell_call" => payload
+                                    .get("action")
+                                    .map(crate::activity::summarize_arguments)
+                                    .unwrap_or_default(),
+                                _ => payload
+                                    .get("input")
+                                    .and_then(Value::as_str)
+                                    .map(|input| crate::activity::summarize_script(name, input))
+                                    .unwrap_or_default(),
+                            };
+                            let key = call_id.map_or_else(
+                                || format!("{current_offset}:call"),
+                                |id| format!("tool:{id}"),
+                            );
+                            batch.chat_events.push(crate::activity::tool_event(
+                                &session_id,
+                                &key,
+                                offset,
+                                name,
+                                &summary,
+                                ts,
+                            ));
+                        }
+                        Some("reasoning") => {
+                            // The readable summary of its reasoning (the rest is encrypted).
+                            let summary = payload
+                                .get("summary")
+                                .and_then(Value::as_array)
+                                .map(|parts| {
+                                    parts
+                                        .iter()
+                                        .filter_map(|part| part.get("text").and_then(Value::as_str))
+                                        .collect::<Vec<_>>()
+                                        .join("\n\n")
+                                })
+                                .unwrap_or_default();
+                            if !summary.trim().is_empty() {
+                                batch.chat_events.push(crate::activity::thought_event(
+                                    &session_id,
+                                    &format!("{current_offset}:th"),
+                                    offset,
+                                    &summary,
+                                    ts,
+                                ));
+                            }
+                        }
+                        Some("function_call_output" | "custom_tool_call_output") => {
+                            let images = crate::activity::count_images_in(payload);
+                            if images > 0 {
+                                let key = call_id.map_or_else(
+                                    || format!("{current_offset}:out"),
+                                    |id| format!("out:{id}"),
+                                );
+                                batch.chat_events.push(crate::activity::image_event(
+                                    &session_id,
+                                    &key,
+                                    offset,
+                                    images,
+                                    ts,
+                                ));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+
                 if batch.projects.is_empty() {
                     batch.projects.push(default_project.clone());
                 }
