@@ -189,7 +189,7 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
 .body:not(:has(> .sidebar)) { padding-left: var(--s3); }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; min-width: 0; }
 
-.link-bar { margin: 0 var(--s3) var(--s2) var(--s3); padding: 8px 14px; border-radius: var(--r-sm); background: var(--raised); border: 1px solid var(--line); color: var(--muted); font-size: var(--t-small); }
+.link-bar { display: flex; align-items: center; gap: var(--s2); margin: 0 var(--s3) var(--s2) var(--s3); padding: 8px 14px; border-radius: var(--r-sm); background: var(--raised); border: 1px solid var(--line); color: var(--muted); font-size: var(--t-small); }
 .signin-screen { align-items: center; justify-content: center; gap: var(--s3); text-align: center; padding: var(--s5); }
 .signin-screen h1 { margin: var(--s3) 0 0; font-size: var(--t-title); font-weight: 600; }
 .signin-screen .btn { text-decoration: none; margin-top: var(--s3); }
@@ -685,3 +685,5 @@ button.tool-line:hover { color: var(--text-2); }
 .heat-head h2 { margin: 0; }
 .chat-row:has(.hit) { height: auto; flex-wrap: wrap; padding-block: 6px; }
 .chat-row .hit { flex-basis: 100%; min-width: 0; margin-left: 20px; color: var(--faint); font-size: var(--t-small); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.onboard-card { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; margin: 0 var(--s3) var(--s2); padding: 12px 14px; border-radius: var(--r-sm); background: var(--raised); border: 1px solid var(--line); }
+.onboard-card .grow { min-width: 200px; }

@@ -122,6 +122,10 @@ export interface DesktopApi {
 export interface Connection {
   readonly state: 'signed-out' | 'finding' | 'no-desktop' | 'approving' | 'connecting' | 'ready' | 'offline';
   readonly desktopName: string;
+  /** Why the link is not ready, in plain words (empty when it is, or when nothing is known). */
+  readonly reason?: string;
+  /** Drops the current link and builds a new one now. */
+  reconnect?(): void;
   onChange(fn: () => void): () => void;
 }
 

@@ -1,5 +1,6 @@
 // The app frame shared by desktop, web and phone. Navigation lives in the URL hash so
 // Back/Forward and reloads keep your place.
+import { getNotificationPermission, requestNotificationPermission, triggerServerPushTest } from '../../lib/notifications';
 import { useCallback, useEffect, useState } from 'react';
 import type { Chat as ChatItem, Project, ProviderLimits, Source, Today } from '../data/source';
 import { money, compact } from '../ui/format';
@@ -42,6 +43,33 @@ function readRoute(): Route {
 
 function hashGo(view: string, id?: string) {
   window.location.hash = id ? `#/${view}/${encodeURIComponent(id)}` : `#/${view}`;
+}
+
+const NOTIFY_ASKED = 'gnomcode-notify-asked';
+
+/** Asked once, right after a phone or browser first connects: alerts are the reason to carry it. */
+function NotifyPrompt() {
+  const [show, setShow] = useState(() => {
+    try { return getNotificationPermission() === 'default' && !localStorage.getItem(NOTIFY_ASKED); } catch { return false; }
+  });
+  const [note, setNote] = useState('');
+  const done = () => { try { localStorage.setItem(NOTIFY_ASKED, '1'); } catch { /* storage unavailable */ } setShow(false); };
+  if (!show) return null;
+  return (
+    <section className="onboard-card" aria-label="Notifications">
+      <div className="grow">
+        <b>Get notified when an agent needs you</b>
+        <div className="set-desc">Approvals, finished tasks and limits running out reach this device, even when the app is closed.{note && <> {note}</>}</div>
+      </div>
+      <button type="button" className="btn primary" onClick={async () => {
+        if (!(await requestNotificationPermission())) { setNote('Not allowed. You can turn this on later in Settings, Notifications.'); window.setTimeout(done, 2500); return; }
+        const result = await triggerServerPushTest();
+        setNote(result.message);
+        window.setTimeout(done, 1500);
+      }}>Turn on</button>
+      <button type="button" className="btn" onClick={done}>Not now</button>
+    </section>
+  );
 }
 
 const LINK_TEXT: Record<string, string> = {
@@ -177,7 +205,13 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
       </header>
 
       {searchOpen && <Search chats={(chats || []).flatMap((c) => [c, ...c.subagents])} onOpen={(id) => go('chat', id)} onClose={() => setSearchOpen(false)} />}
-      {link !== 'ready' && LINK_TEXT[link] && <div className="link-bar" role="status">{LINK_TEXT[link]}</div>}
+      {link === 'ready' && source.connection && <NotifyPrompt />}
+      {link !== 'ready' && LINK_TEXT[link] && (
+        <div className="link-bar" role="status">
+          <span className="grow">{LINK_TEXT[link]}{source.connection?.reason && link === 'offline' ? ` ${source.connection.reason}` : ''}</span>
+          {source.connection?.reconnect && <button type="button" className="btn" onClick={() => source.connection!.reconnect!()}>Reconnect</button>}
+        </div>
+      )}
       <div className="body">
         {sidebarOpen && (
           <>

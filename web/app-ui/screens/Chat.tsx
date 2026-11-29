@@ -27,6 +27,8 @@ type Block =
  * Tool steps between two messages collapse into one quiet group (with any screenshots they
  * returned); what the agent said while thinking shows as its own quieter paragraph.
  */
+const KNOWN_MANAGED = new Map<string, boolean>();
+
 function blocks(messages: Message[]): Block[] {
   const out: Block[] = [];
   for (const m of messages) {
@@ -314,6 +316,9 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
   }, [messages, more, source, chat.id]);
 
   const view = useMemo(() => blocks(messages || []), [messages]);
+  // A chat that cannot be sent to stays that way when a network wobble reloads its row without the flag.
+  const watchOnly = (chat.managed ?? KNOWN_MANAGED.get(chat.id)) === false;
+  useEffect(() => { if (chat.managed !== undefined) KNOWN_MANAGED.set(chat.id, chat.managed); }, [chat.id, chat.managed]);
   const agentLimits = limits?.find((p) => p.provider === chat.agent) || null;
   const runsOut = agentLimits?.headline?.runsOutAt ? Date.parse(agentLimits.headline.runsOutAt) : NaN;
   const soon = Number.isFinite(runsOut) && runsOut - Date.now() < 30 * 60000 && runsOut > Date.now();
@@ -392,7 +397,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
         </div>
 
         <div className="chat-composer">
-          {chat.managed === false ? (
+          {watchOnly ? (
             <div className="watch-bar" role="status">
               <Icon name="external" size={16} />
               <span className="grow">This chat runs in {chat.surface || 'another app'}. You can watch it here; to reply from Gnomcode, continue it here.</span>

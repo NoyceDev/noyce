@@ -18,6 +18,7 @@ export const RECONNECT_AFTER_AWAY_MS = 8000;
 export class RemoteLink {
   state: LinkState = 'finding';
   desktopName = '';
+  reason = '';
   private listeners = new Set<() => void>();
   private socket: WebSocket | null = null;
   private channel: Sealed | null = null;
@@ -35,7 +36,14 @@ export class RemoteLink {
     return () => this.listeners.delete(fn);
   }
 
+  /** Rebuilds the link now (the Reconnect button). */
+  reconnect() {
+    this.reason = '';
+    void this.connect();
+  }
+
   private set(state: LinkState) {
+    if (state === 'ready') this.reason = '';
     this.state = state;
     this.listeners.forEach((fn) => fn());
   }
@@ -196,15 +204,17 @@ export class RemoteLink {
           } else this.deliver(reply);
         }).catch(() => ws.close());
       };
-      ws.onclose = () => {
+      ws.onclose = (event) => {
         clearInterval(helloTimer);
         if (ws !== this.socket || epoch !== this.epoch) return;
         this.waiters.splice(0).forEach((w) => { clearTimeout(w.timer); w.reject(new Error('Connection lost')); });
+        this.reason = event.reason === 'Peer disconnected' ? 'Your desktop went away. It may be asleep or closed.' : navigator.onLine === false ? 'This device is offline.' : 'The connection dropped.';
         this.set('offline');
         this.retry = setTimeout(() => void this.connect(), 2000);
       };
     } catch {
       if (epoch !== this.epoch) return;
+      this.reason = navigator.onLine === false ? 'This device is offline.' : 'Could not reach the account directory or the relay.';
       this.set('offline');
       this.retry = setTimeout(() => void this.connect(), 15000);
     }
