@@ -57,6 +57,14 @@ function log(step, message) {
   console.log(`[release ${step}] ${message}`);
 }
 
+// GNU tar is needed (owner/mode options); on Windows that is Git's tar, which must be told that
+// "C:\..." is a local path, not a remote host. Windows' own tar.exe lacks the GNU options.
+const GIT_TAR = 'C:/Program Files/Git/usr/bin/tar.exe';
+const TAR = process.platform === 'win32' && existsSync(GIT_TAR) ? GIT_TAR : 'tar';
+const TAR_LOCAL = process.platform === 'win32' ? ['--force-local'] : [];
+// Git's tar runs gzip from its own folder for .tar.gz files.
+if (TAR === GIT_TAR) process.env.PATH = `C:/Program Files/Git/usr/bin;${process.env.PATH}`;
+
 function run(command, args, options = {}) {
   const label = `${command} ${args.join(' ')}`;
   if (dryRun && options.mutates) {
@@ -177,7 +185,7 @@ if (!dryRun) {
   for (const [artifactDir, [platform, tarName]] of Object.entries(nativeTargets)) {
     const dest = path.join(extracted, platform);
     mkdirSync(dest, { recursive: true });
-    run('tar', ['-xzf', path.join(artifacts, artifactDir, tarName), '-C', dest]);
+    run(TAR, [...TAR_LOCAL, '-xzf', path.join(artifacts, artifactDir, tarName), '-C', dest]);
     platformBins[platform] = path.join(dest, 'gnomcode');
   }
   platformBins['win32-arm64'] = path.join(artifacts, 'npm-extra-win32-arm64', 'gnomcode.exe');
@@ -226,9 +234,9 @@ if (!dryRun) {
   chmodSync(launcherPath, 0o755);
   const muslTarPath = path.join(final, `gnomcode-v${version}-linux-x86_64-musl.tar`);
   const muslTarGz = `${muslTarPath}.gz`;
-  run('tar', ['--owner=0', '--group=0', '--mode=755', '-cf', muslTarPath, 'gnomcode', 'Open gnomcode.command'], { cwd: muslStage });
-  run('tar', ['--owner=0', '--group=0', '--mode=755', '--no-recursion', '-rf', muslTarPath, 'fonts'], { cwd: muslStage });
-  run('tar', ['--owner=0', '--group=0', '--mode=644', '-rf', muslTarPath, 'LICENSE', 'THIRD_PARTY_NOTICES.html', 'gnomcode.png',
+  run(TAR, [...TAR_LOCAL, '--owner=0', '--group=0', '--mode=755', '-cf', muslTarPath, 'gnomcode', 'Open gnomcode.command'], { cwd: muslStage });
+  run(TAR, [...TAR_LOCAL, '--owner=0', '--group=0', '--mode=755', '--no-recursion', '-rf', muslTarPath, 'fonts'], { cwd: muslStage });
+  run(TAR, [...TAR_LOCAL, '--owner=0', '--group=0', '--mode=644', '-rf', muslTarPath, 'LICENSE', 'THIRD_PARTY_NOTICES.html', 'gnomcode.png',
     ...readdirSync(path.join(muslStage, 'fonts')).map((name) => `fonts/${name}`)], { cwd: muslStage });
   run('gzip', ['-f', muslTarPath]);
   if (!existsSync(muslTarGz)) throw new Error('musl tarball was not produced');
