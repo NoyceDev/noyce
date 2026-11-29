@@ -425,3 +425,28 @@ test('only the newest messages load first, and earlier ones load as you scroll u
   await expect.poll(() => urls.some((u) => u.includes('before=e151'))).toBe(true);
   await expect(page.locator('.chat-column').getByText('message number 100', { exact: true })).toHaveCount(1);
 });
+
+test('the chat shows what the agent thought, groups its tool steps, and lists tool screenshots', async ({ page, openApp }) => {
+  const at = (n: number) => new Date(Date.UTC(2026, 10, 1, 0, n)).toISOString();
+  await page.route(/\/api\/v1\/sessions\/[^/]+\/chat(\?.*)?$/, (route) => route.fulfill({
+    json: [
+      { event_id: 'u1', role: 'user', content: 'check the page', tool_name: null, status: null, created_at: at(1) },
+      { event_id: 't1', role: 'system', content: 'Looking at the layout first', tool_name: null, status: 'thinking', created_at: at(2) },
+      { event_id: 's1', role: 'tool', content: 'npm test', tool_name: 'Bash', status: null, created_at: at(3) },
+      { event_id: 's2', role: 'tool', content: 'src/app.ts', tool_name: 'Edit', status: null, created_at: at(4) },
+      { event_id: 'i1', role: 'tool', content: '[Image]', tool_name: 'image', status: null, created_at: at(5) },
+      { event_id: 'a1', role: 'assistant', content: 'All done.', tool_name: null, status: null, created_at: at(6) },
+    ],
+  }));
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const column = page.locator('.chat-column');
+  await expect(column.locator('.thought')).toContainText('Looking at the layout first');
+  const line = column.getByRole('button', { name: /2 steps/ });
+  await expect(line).toContainText('Bash, Edit');
+  await expect(column.getByText('npm test')).toHaveCount(0);
+  await line.click();
+  await expect(column.getByText('npm test')).toBeVisible();
+  await expect(column.getByText('src/app.ts')).toBeVisible();
+  await expect(column.locator('.reply')).toContainText('All done.');
+});
