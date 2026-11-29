@@ -145,8 +145,8 @@ export class AccountSource implements Source {
     await this.link.request({ type: 'approval', id, decision: allow ? 'approve' : 'deny' }, 'approval_ack');
   }
 
-  async launch(agent: Agent, folder: string, model?: string): Promise<string> {
-    const reply = await this.link.request({ type: 'launch', agent, repo_path: folder, model }, 'launch_ack', undefined, 60000);
+  async launch(agent: Agent, folder: string, model?: string, options?: { worktree?: boolean }): Promise<string> {
+    const reply = await this.link.request({ type: 'launch', agent, repo_path: folder, model, worktree: Boolean(options?.worktree) }, 'launch_ack', undefined, 60000);
     return typeof reply.session_id === 'string' ? reply.session_id : '';
   }
 

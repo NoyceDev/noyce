@@ -13,11 +13,12 @@ import { Resizer, useStoredWidth } from '../ui/Resizer';
 import { Home } from '../screens/Home';
 import { Chat } from '../screens/Chat';
 import { Settings } from '../screens/Settings';
+import { Compare } from '../screens/Compare';
 import { Insights } from '../screens/Insights';
 import { Automations } from '../screens/Automations';
 import { Sidebar } from './Sidebar';
 
-type Route = { view: 'home' | 'chat' | 'insights' | 'automations'; chatId: string | null };
+type Route = { view: 'home' | 'chat' | 'insights' | 'automations' | 'compare'; chatId: string | null };
 
 /** Links from the tray, notifications and the old console still land in the right place. */
 function legacy(): { route?: string; settings?: boolean; folder?: string } {
@@ -37,6 +38,7 @@ function readRoute(): Route {
   const hash = window.location.hash.replace(/^#\/?/, '');
   const [view, id] = hash.split('/');
   if (view === 'chat' && id) return { view: 'chat', chatId: decodeURIComponent(id) };
+  if (view === 'compare' && id) return { view: 'compare', chatId: decodeURIComponent(id) };
   if (view === 'insights' || view === 'automations') return { view, chatId: null };
   return { view: 'home', chatId: null };
 }
@@ -258,12 +260,13 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
           </>
         )}
         {route.view === 'home' && (
-          <Home key={startIn?.folder || 'home'} startIn={startIn} source={source} name={name} chats={chats} limits={limits} agent={agent} onAgent={setAgent} onOpenChat={(id) => go('chat', id)} onLaunched={(id) => { refresh(); go('chat', id); }} />
+          <Home key={startIn?.folder || 'home'} startIn={startIn} source={source} name={name} chats={chats} limits={limits} agent={agent} onAgent={setAgent} onOpenChat={(id) => go('chat', id)} onLaunched={(id) => { refresh(); go('chat', id); }} onCompare={(a, b) => { refresh(); go('compare', `${a},${b}`); }} />
         )}
         {route.view === 'chat' && current && <Chat key={current.id} source={source} chat={current} limits={limits} onOpenChat={(id) => go('chat', id)} panelOpen={panelOpen} onChanged={refresh} />}
         {route.view === 'chat' && !current && (
           <main className="panel empty" style={{ flex: 1 }}>{chats === null ? <div style={{ width: 'min(720px, 100%)', margin: '0 auto', alignSelf: 'flex-start', padding: 28 }}><SkChat /></div> : 'This chat is not on this computer.'}</main>
         )}
+        {route.view === 'compare' && route.chatId && route.chatId.split(',').length === 2 && <Compare source={source} ids={route.chatId.split(',') as [string, string]} chats={chats} onOpenChat={(id) => go('chat', id)} onChanged={refresh} onDone={() => go('home')} />}
         {route.view === 'insights' && <Insights source={source} limits={limits} />}
         {route.view === 'automations' && <Automations source={source} />}
       </div>

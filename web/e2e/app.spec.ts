@@ -478,3 +478,36 @@ test('an approval waiting in another chat shows on every screen and can be answe
   await expect(bar).toHaveCount(0);
   expect(decided).toContain('ap1');
 });
+
+test('compare starts two agents on one request in separate worktrees and lets you keep one', async ({ page, openApp }) => {
+  const launches: Record<string, unknown>[] = [];
+  const prompts: string[] = [];
+  await page.route('**/api/v1/sessions/launch', (route) => {
+    const body = route.request().postDataJSON();
+    launches.push(body);
+    return route.fulfill({ json: { session_id: `cmp-${launches.length}` } });
+  });
+  await page.route(/\/api\/v1\/sessions\/cmp-\d\/prompt$/, (route) => { prompts.push(route.request().url()); return route.fulfill({ json: { ok: true } }); });
+  await page.route(/\/api\/v1\/sessions\/cmp-\d\/chat/, (route) => route.fulfill({ json: [{ event_id: 'a', role: 'assistant', content: 'Done with my approach', tool_name: null, status: null, created_at: new Date().toISOString() }] }));
+  await page.route(/\/api\/v1\/sessions\/cmp-\d\/changes$/, (route) => route.fulfill({ json: { diff: 'diff --git a/x.ts b/x.ts\n--- a/x.ts\n+++ b/x.ts\n@@ -1 +1 @@\n-a\n+b\n' } }));
+  const commands: string[] = [];
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON();
+    if (!String(body?.type).startsWith('worktree_')) return route.continue();
+    commands.push(`${body.type}:${body.session_id}`);
+    return route.fulfill({ json: { type: 'worktree_action_ack', session_id: body.session_id, message: 'ok' } });
+  });
+  await openApp();
+  await page.getByLabel('Compare with another agent').selectOption({ index: 1 });
+  await page.getByRole('textbox', { name: 'Message' }).fill('add a retry');
+  await page.getByRole('button', { name: 'Send' }).click();
+  await expect(page.getByRole('heading', { name: 'Compare' })).toBeVisible();
+  expect(launches).toHaveLength(2);
+  expect(launches.every((l) => l.worktree === true)).toBe(true);
+  expect(launches[0].agent).not.toBe(launches[1].agent);
+  await expect(page.locator('.compare-col')).toHaveCount(2);
+  await expect(page.locator('.compare-col').first()).toContainText('Done with my approach');
+  await page.locator('.compare-col').first().getByRole('button', { name: 'Keep this one' }).click();
+  await page.getByRole('button', { name: 'Keep and merge' }).click();
+  await expect.poll(() => commands).toEqual(['worktree_merge:cmp-1', 'worktree_discard:cmp-2']);
+});

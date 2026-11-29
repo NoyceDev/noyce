@@ -160,7 +160,7 @@ export interface Source {
   approvals(): Promise<Approval[]>;
   decide(id: string, allow: boolean, always: boolean): Promise<void>;
   /** Starts a new chat in a folder; returns its id. */
-  launch(agent: Agent, folder: string, model?: string): Promise<string>;
+  launch(agent: Agent, folder: string, model?: string, options?: { worktree?: boolean }): Promise<string>;
   /** Asks the desktop for a folder; null when cancelled or not available here. */
   chooseFolder(): Promise<string | null>;
   /** Recent projects with their folders, most recent first. */
