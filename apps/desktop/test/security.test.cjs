@@ -91,7 +91,7 @@ test('desktop chrome uses themed native window controls on each platform', () =>
  const {windowChrome}=require('../dist/security.js');
  for (const platform of ['win32','linux']) {
   const dark=windowChrome(platform,true),light=windowChrome(platform,false);
-  assert.equal(dark.titleBarStyle,'hidden');assert.equal(dark.titleBarOverlay.height,32);
+  assert.equal(dark.titleBarStyle,'hidden');assert.equal(dark.titleBarOverlay.height,52,'window buttons are as tall as the top bar');
   assert.notEqual(dark.titleBarOverlay.color,light.titleBarOverlay.color);
   assert.notEqual(dark.titleBarOverlay.symbolColor,dark.titleBarOverlay.color);
  }
