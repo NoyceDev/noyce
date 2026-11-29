@@ -250,7 +250,8 @@ export class LocalSource implements Source {
 
   async models(): Promise<Model[]> {
     const data = await get<{ providers?: { agent: string; models?: { model: string; display_name: string }[] }[] }>('/api/v1/model-catalog');
-    return (data.providers || []).flatMap((p) => (p.models || []).map((m) => ({ agent: p.agent, id: m.model, name: m.display_name })));
+    // The catalog names Claude Code "claude"; everything else in the app uses "claude-code".
+    return (data.providers || []).flatMap((p) => (p.models || []).filter((m) => m.model !== '@default').map((m) => ({ agent: p.agent === 'claude' ? 'claude-code' : p.agent, id: m.model, name: m.display_name })));
   }
 
   async changes(chatId: string): Promise<Change[]> {

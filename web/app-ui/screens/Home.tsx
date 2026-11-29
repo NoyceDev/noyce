@@ -43,6 +43,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
     }).catch(() => undefined);
   }, [source]);
 
+  const [model, setModel] = useState<string | null>(null);
   const waiting = (chats || []).find((c) => c.state === 'waiting');
   const recent = (chats || []).filter((c) => c !== waiting).sort((a, b) => (Date.parse(b.lastAt) || 0) - (Date.parse(a.lastAt) || 0))[0];
 
@@ -54,7 +55,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
     setBusy(true);
     setError('');
     try {
-      const id = await source.launch(agent, target.distro ? wslFolder(target.distro, folder.folder) : folder.folder);
+      const id = await source.launch(agent, target.distro ? wslFolder(target.distro, folder.folder) : folder.folder, model ?? undefined);
       if (!id) throw new Error('The agent did not start. Check that it is installed and signed in.');
       await source.send(id, await withAttachments(source, id, text, files));
       onLaunched(id);
@@ -93,7 +94,8 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
           onTarget={(t) => { setTarget(t); if (t.distro) setFolder(null); }}
           limits={limits}
           agent={agent}
-          onAgent={onAgent}
+          model={model}
+          onAgent={(provider, m) => { onAgent(provider); setModel(m); }}
           project={folder?.folder ?? null}
           projects={target.distro ? [] : projects}
           onProject={setFolder}

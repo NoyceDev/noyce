@@ -230,10 +230,10 @@ async function main() {
     console.log(`/api/v1/sessions ok (${sessions.sessions.length} sessions)`);
 
     const html = await requestHtml(port, info.token, '/');
-    if (!html.toLowerCase().includes('gnomcode') || !html.includes('gnomcode-console-root')) {
-      throw new Error('GET / console HTML does not include expected console root');
+    if (!html.toLowerCase().includes('gnomcode') || !html.includes('gnomcode-app')) {
+      throw new Error('GET / app HTML does not mount the shared app');
     }
-    console.log('GET / console HTML ok');
+    console.log('GET / app HTML ok');
 
     verifyTrayTemplate(trayModule, overview, sessions.sessions);
     console.log('Packaged smoke test PASSED.');
