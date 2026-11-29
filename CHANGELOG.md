@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.3.6 - unreleased
+## 1.3.6 - 2026-11-30
 
 Phone reliability, a real git Changes list and code colors.
 
