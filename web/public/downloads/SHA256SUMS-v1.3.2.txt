@@ -1,0 +1,3 @@
+e6d128188720a7373e45801769482893febc1c772e2aaa24a597fcdb0bb574f9  Gnomcode-Setup.exe
+59cbd636bf06dac20f5f400ea9dd96b981c14b54e60aa039b0a705d2f2d9366a  Gnomcode-v1.3.2-windows-x64.zip
+c9e53d0e6ab5a0bdcdb6ff34ac12d2c719f379aeb457dc202b94de10cff0edb6  gnomcode.exe

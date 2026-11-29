@@ -11,6 +11,8 @@ Includes everything listed under 1.3.1, which was tagged but never released, plu
 - Shaped loading placeholders and subtle motion throughout; panes fade under their top edge when scrolled.
 - @ mentions list files and open folders; the limits popup opens on hover; the session limit leads while all limits are healthy.
 - A chat started in Gnomcode shows once, not twice.
+- The workspace terminal (a plain shell in the chat's folder) now works from the phone and website too, over the encrypted link.
+- Long chats have a rail of your messages on the right edge: hover to read one, click to jump to it.
 - Website and phone: a sign-in screen when signed out, Settings shows only what works there, and on phones Settings is its own screen.
 - The Android app has the Gnomcode icon and splash screen.
 

@@ -643,7 +643,7 @@ async fn run_connection(
                 };
                 let request_type = value.get("type").cloned().unwrap_or(Value::Null);
                 if request_type.as_str()==Some("interrupt") {room.activity().await;}
-                if matches!(request_type.as_str(),Some("terminal_screen"|"terminal_input"|"activity"|"prompt"|"launch"|"switch"|"workspaces"|"schedule"|"cancel_schedule"|"resume_on_reset"|"approval"|"repo_files"|"repo_file"|"save_repo_file"|"changes"|"artifacts"|"upload_attachment"|"quick_actions"|"continue_here"|"worktree_merge"|"worktree_discard"|"worktree_open_pr"|"approvals"|"trust_folder")) {room.activity().await;}
+                if matches!(request_type.as_str(),Some("terminal_screen"|"terminal_input"|"activity"|"prompt"|"launch"|"switch"|"workspaces"|"schedule"|"cancel_schedule"|"resume_on_reset"|"approval"|"repo_files"|"repo_file"|"save_repo_file"|"workspace_terminal"|"changes"|"artifacts"|"upload_attachment"|"quick_actions"|"continue_here"|"worktree_merge"|"worktree_discard"|"worktree_open_pr"|"approvals"|"trust_folder")) {room.activity().await;}
                 if request_type.as_str()==Some("activity") {continue;}
                 let mut response = if matches!(request_type.as_str(),Some("devices")) {
                     if let Some(controller)=room.controller.upgrade() { controller.command(value).await } else {json!({"type":"error","message":"Update your desktop to manage devices."})}
@@ -707,10 +707,21 @@ async fn remote_terminal(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
             .flatten()
             .cloned()
     };
+    // A chat's workspace shell is addressed by its own id; agent terminals by the chat.
+    let host = host.or_else(|| {
+        id.starts_with("workspace-terminal-")
+            .then(|| {
+                hosted
+                    .iter()
+                    .find(|h| h.session_id == id && h.agent == "terminal")
+                    .cloned()
+            })
+            .flatten()
+    });
     let Some(host) = host.filter(|host| {
         matches!(
             host.agent.as_str(),
-            "claude-code" | "claude" | "codex" | "antigravity" | "agy"
+            "claude-code" | "claude" | "codex" | "antigravity" | "agy" | "terminal"
         )
     }) else {
         return json!({"type":"error","message":"The terminal is available while the agent runs in Gnomcode. Use Continue in Gnomcode to start it here."});
@@ -752,6 +763,19 @@ async fn remote_terminal(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
 pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value {
     match request.get("type").and_then(Value::as_str) {
         Some("terminal_screen" | "terminal_input") => remote_terminal(db, &request).await,
+        Some("workspace_terminal") => match request
+            .get("session_id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty() && id.len() <= 256)
+        {
+            None => json!({"type": "error", "message": "Choose a chat."}),
+            Some(id) => match crate::api::ensure_workspace_terminal(db, id).await {
+                Ok(record) => {
+                    json!({"type": "workspace_terminal", "session_id": id, "terminal_id": record.session_id})
+                }
+                Err((_, message)) => json!({"type": "error", "message": message}),
+            },
+        },
         Some("notification_settings") => {
             crate::automation::notification_preferences(db, &request).await
         }

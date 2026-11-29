@@ -97,7 +97,7 @@ export function TerminalPane({ source, chat, workspace = false, onClose }: { sou
     const observer = new ResizeObserver(() => { try { fit?.fit(); } catch { /* not attached yet */ } });
     let id = chat.hostedId || chat.id;
     const start = workspace
-      ? (source.desktop ? source.desktop.post<{ session_id: string }>(`sessions/${encodeURIComponent(chat.hostedId || chat.id)}/terminal`).then((r) => { id = r.session_id; }) : Promise.reject(new Error('The workspace terminal opens in Gnomcode on your desktop.')))
+      ? source.command({ type: 'workspace_terminal', session_id: chat.hostedId || chat.id }, 'workspace_terminal', 30000).then((r) => { id = String(r.terminal_id); })
       : Promise.resolve();
     start.then(loadXterm).then((x) => {
       if (!alive || !host.current) return;
