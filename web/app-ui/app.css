@@ -598,7 +598,7 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
 .swatch.custom input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; height: 100%; }
 .accent-preview { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 4px 16px 16px; }
 .accent-text { color: var(--accent); text-decoration: underline; }
-.filter-menu { top: 34px; right: 0; width: 300px; padding: 10px; display: flex; flex-direction: column; gap: 4px; color: var(--text); font-size: var(--t-body); }
+.filter-menu { top: 34px; left: 0; right: 0; width: auto; min-width: 0; max-width: 340px; padding: 10px; display: flex; flex-direction: column; gap: 4px; color: var(--text); font-size: var(--t-body); }
 .section-head { position: relative; }
 .filter-btn[data-on] { color: var(--accent); background: var(--accent-tint, var(--selected)); }
 .filter-search { height: 34px; border-radius: var(--r-sm); border: 1px solid var(--line-strong); background: var(--canvas); color: var(--text); padding: 0 10px; font: inherit; margin-bottom: 4px; }
