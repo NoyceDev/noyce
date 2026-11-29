@@ -56,6 +56,7 @@ function bridge(): { chooseWorkspace?: () => Promise<string | null> } | undefine
 
 export type RawSession = {
   repo_path?: string | null;
+  surface?: string | null;
   managed?: boolean;
   surface_label?: string | null;
   id: string;
@@ -114,7 +115,8 @@ export function chatFromRow(raw: RawSession): Chat {
     costUsd: raw.total_cost_usd,
     costBasis: (raw.cost_basis || 'unknown') as Trust,
     managed: typeof raw.managed === 'boolean' ? raw.managed : undefined,
-    surface: raw.surface_label || undefined,
+    // Where an outside chat runs, in words that finish "This chat runs in ...".
+    surface: raw.surface_label || (raw.surface === 'cli' ? 'a terminal' : raw.surface === 'ide' ? 'an IDE' : undefined),
   };
 }
 

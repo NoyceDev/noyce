@@ -1813,19 +1813,6 @@ pub(crate) fn conversation_sessions(
         row["hosted"] = json!(host.is_some());
         // Started or continued in Gnomcode, so it can take messages; others are watched only.
         row["managed"] = json!(managed);
-        // The project name for the phone's list: the project's own, else the folder's name.
-        if row["project_name"].as_str().is_none_or(str::is_empty) {
-            let from_project = row["project_id"]
-                .as_str()
-                .and_then(|project| project_names.get(project).cloned());
-            let from_path = row["repo_path"]
-                .as_str()
-                .and_then(|path| Path::new(path).file_name())
-                .map(|name| name.to_string_lossy().into_owned());
-            if let Some(name) = from_project.or(from_path).filter(|name| !name.is_empty()) {
-                row["project_name"] = json!(name);
-            }
-        }
         if let Some(session) = observed {
             let (kind, tool, turn) = db.live_inputs(&session.id)?;
             let state = session.state.as_str();
@@ -1908,6 +1895,19 @@ pub(crate) fn conversation_sessions(
                 .filter(|path| !path.trim().is_empty())
         {
             row["repo_path"] = json!(repo);
+        }
+        // The project name for the phone's list: the project's own, else the folder's name.
+        if row["project_name"].as_str().is_none_or(str::is_empty) {
+            let from_project = row["project_id"]
+                .as_str()
+                .and_then(|project| project_names.get(project).cloned());
+            let from_path = row["repo_path"]
+                .as_str()
+                .and_then(|path| Path::new(path).file_name())
+                .map(|name| name.to_string_lossy().into_owned());
+            if let Some(name) = from_project.or(from_path).filter(|name| !name.is_empty()) {
+                row["project_name"] = json!(name);
+            }
         }
         if let Some(title) = crate::conversation_title(db, &root) {
             row["title"] = json!(title);

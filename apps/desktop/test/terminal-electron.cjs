@@ -5,6 +5,7 @@ const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { WebSocketServer } = require('ws');
 const { isAllowedResource, windowChrome } = require('../dist/security.js');
+const { handleLinks } = require('../dist/links.js');
 
 app.setPath('userData', mkdtempSync(path.join(tmpdir(), 'gnomcode-electron-test-')));
 const timeout = setTimeout(() => { console.error('Terminal WebSocket timed out'); app.exit(1); }, 15000);
@@ -28,6 +29,20 @@ app.whenReady().then(async () => {
   await new Promise(resolve=>setTimeout(resolve,100));
   if(appearance !== 'dark') throw new Error('Titlebar theme did not synchronize');
   console.log('PASS: real sandboxed Electron window-control classes and theme synchronization');
+  // A link clicked in the page opens in the system browser (web addresses only); the window stays on the page.
+  const opened = [];
+  handleLinks(window.webContents, port, url => opened.push(url));
+  const click = href => window.webContents.executeJavaScript(`new Promise(resolve=>{const a=document.createElement('a');a.href=${JSON.stringify(href)};document.body.appendChild(a);a.click();setTimeout(()=>resolve(location.href),300);})`);
+  const stay = await click('https://github.com/mwahaj36/gnomcode/releases/tag/v1.3.4');
+  await click('file:///C:/Windows/System32/cmd.exe');
+  await click('ms-msdt:/id');
+  // A link to another address on the daemon itself (a file name in a chat) must not replace the app page.
+  const here = await window.webContents.executeJavaScript('location.href');
+  const after = await click('/AGENTS.md');
+  if (after !== here) throw new Error('A same-origin link replaced the app page: ' + after);
+  if (opened.length !== 1 || opened[0] !== 'https://github.com/mwahaj36/gnomcode/releases/tag/v1.3.4') throw new Error('Link handling opened: ' + JSON.stringify(opened));
+  if (!stay.startsWith(`http://127.0.0.1:${port}`)) throw new Error('The window left the daemon page: ' + stay);
+  console.log('PASS: real Electron opens a clicked web link in the system browser and refuses files and custom protocols');
   const result = await window.webContents.executeJavaScript(`new Promise((resolve,reject) => {
     const socket = new WebSocket('ws://127.0.0.1:${port}/api/v1/sessions/test/pty?token=synthetic');
     socket.binaryType = 'arraybuffer';

@@ -10,10 +10,11 @@ import { SkChat, SkInline } from '../ui/Skeleton';
 import { Resizer, useStoredWidth } from '../ui/Resizer';
 import { Composer } from '../shell/Composer';
 import { diffStats } from '../data/local';
-import { Attachments, splitAttachments, ActionsSection, ArtifactsSection, FilesSection, FileView, mentionFiles, QueueSection, SetupNotice, TerminalPane, useSetup, withAttachments, type Preview } from './ChatTools';
+import { Attachments, followLink, onlyWebLinks, splitAttachments, ActionsSection, ArtifactsSection, FilesSection, FileView, mentionFiles, QueueSection, SetupNotice, TerminalPane, useSetup, withAttachments, type Preview } from './ChatTools';
 
 // html: false escapes any HTML in agent output, so rendering it is safe.
 const md = new MarkdownIt({ html: false, linkify: true, breaks: false });
+onlyWebLinks(md);
 
 type Block = { kind: 'message'; m: Message } | { kind: 'tools'; count: number; names: string[] };
 
@@ -98,24 +99,33 @@ function AskRail({ scroller, asks }: { scroller: React.RefObject<HTMLDivElement 
   );
 }
 
-/** Your words, collapsed to a few lines when long, with a toggle that appears only when they overflow. */
+/** Longer than this many lines, a prompt collapses behind "Show more". */
+const PROMPT_LINES = 8;
+
+/** Your words, collapsed to a few lines only when they run past the limit, with a toggle to open them. */
 function ClampedBubble({ text }: { text: string }) {
   const box = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
-  const [overflowing, setOverflowing] = useState(false);
+  const [long, setLong] = useState(false);
   useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
-    const measure = () => { if (!open) setOverflowing(el.scrollHeight > el.clientHeight + 2); };
+    // scrollHeight is the full text height whether or not the box is clamped.
+    const measure = () => {
+      const style = getComputedStyle(el);
+      const line = parseFloat(style.lineHeight) || 22;
+      const padding = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+      setLong(el.scrollHeight - padding > line * (PROMPT_LINES + 0.5));
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [text, open]);
+  }, [text]);
   return (
     <>
-      <div ref={box} className={`bubble${open ? '' : ' clamped'}`}>{text}</div>
-      {(overflowing || open) && (
+      <div ref={box} className={`bubble${long && !open ? ' clamped' : ''}`}>{text}</div>
+      {long && (
         <button type="button" className="see-more" aria-expanded={open} onClick={() => setOpen((v) => !v)}>{open ? 'Show less' : 'Show more'}</button>
       )}
     </>
@@ -261,7 +271,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
           const el = e.currentTarget;
           atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
         }}>
-          <div className="chat-column">
+          <div className="chat-column" onClick={(e) => { if ((e.target as HTMLElement).closest?.('.md a')) followLink(e, { source, chat, onOpen: openPreview, onError: setToast }); }}>
             {messages === null && <SkChat />}
             {messages !== null && view.length === 0 && chat.state !== 'running' && <p className="empty">No messages yet. Say what you want to build.</p>}
             {view.map((b, i) => b.kind === 'tools' ? (
@@ -337,7 +347,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
       {preview && (
         <>
           <Resizer width={diffWidth} onChange={setDiffWidth} side="right" label="Resize file view" />
-          <FileView source={source} chat={chat} preview={preview} width={diffWidth} onClose={() => setPreview(null)} />
+          <FileView source={source} chat={chat} preview={preview} width={diffWidth} onClose={() => setPreview(null)} onOpenFile={openPreview} />
         </>
       )}
       {openDiff && (

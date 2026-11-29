@@ -52,6 +52,8 @@ test('settings open as a dialog, save the fallback order and close with Escape',
   const dialog = page.getByRole('dialog');
   await expect(dialog).toBeVisible();
   const names = () => dialog.locator('.order li .grow').allInnerTexts();
+  // The list arrives after the settings load.
+  await expect(dialog.locator('.order li')).toHaveCount(3);
   const first = (await names())[0];
   await dialog.getByRole('button', { name: `Move ${first} down` }).click();
   await expect.poll(async () => (await names())[1]).toBe(first);
@@ -259,4 +261,55 @@ test('the message rail keeps the first and the latest message at its two ends', 
   expect(fit.top).toBeGreaterThanOrEqual(-0.5);
   expect(fit.bottom).toBeGreaterThanOrEqual(-0.5);
   expect(fit.scrolls).toBe(false);
+});
+
+test('a long prompt collapses with Show more, and a short one never shows the toggle', async ({ page, openApp }) => {
+  const lines = Array.from({ length: 30 }, (_, i) => `line ${i + 1} of a long pasted log`).join('\n');
+  await page.route('**/api/v1/sessions/*/chat', (route) => route.fulfill({
+    json: [
+      { event_id: 'long-1', role: 'user', content: lines, tool_name: null, created_at: new Date().toISOString() },
+      { event_id: 'reply-1', role: 'assistant', content: 'Got it.', tool_name: null, created_at: new Date().toISOString() },
+      { event_id: 'short-1', role: 'user', content: 'thanks', tool_name: null, created_at: new Date().toISOString() },
+    ],
+  }));
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const long = page.locator('.bubble', { hasText: 'line 1 of a long pasted log' });
+  await expect(long).toHaveClass(/clamped/);
+  const toggle = page.getByRole('button', { name: 'Show more' });
+  await expect(toggle).toHaveCount(1);
+  const collapsed = (await long.boundingBox())!.height;
+  await toggle.click();
+  await expect(long).not.toHaveClass(/clamped/);
+  expect((await long.boundingBox())!.height).toBeGreaterThan(collapsed * 2);
+  await expect(page.getByRole('button', { name: 'Show less' })).toHaveCount(1);
+  // A short prompt is never collapsed and never faded.
+  await expect(page.locator('.bubble', { hasText: 'thanks' })).not.toHaveClass(/clamped/);
+});
+
+test('links in a reply never replace the app: files open in the file pane, web links open in a new tab', async ({ page, openApp }) => {
+  const reply = 'See [AGENTS.md](AGENTS.md) and [the docs](./docs/guide.md#top), plus AGENTS.md and README.md as plain words, and [GitHub](https://example.com/releases).';
+  await page.route('**/api/v1/sessions/*/chat', (route) => route.fulfill({
+    json: [
+      { event_id: 'u-1', role: 'user', content: 'where is it', tool_name: null, created_at: new Date().toISOString() },
+      { event_id: 'a-1', role: 'assistant', content: reply, tool_name: null, created_at: new Date().toISOString() },
+    ],
+  }));
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const text = page.locator('.reply .md').filter({ hasText: 'See AGENTS.md' });
+  await expect(text).toBeVisible();
+  // File names written as plain words are not turned into web links (".md" is a country domain).
+  await expect(text.locator('a')).toHaveCount(3);
+  const before = page.url();
+  await text.getByRole('link', { name: 'AGENTS.md' }).click();
+  await page.locator('.notice, [aria-label^="File "]').first().waitFor();
+  expect(page.url()).toBe(before);
+  await expect(page.locator('.sidebar, .titlebar').first()).toBeVisible();
+  await text.getByRole('link', { name: 'the docs' }).click();
+  expect(page.url()).toBe(before);
+  const popup = page.waitForEvent('popup');
+  await text.getByRole('link', { name: 'GitHub' }).click();
+  expect((await popup).url()).toContain('example.com/releases');
+  expect(page.url()).toBe(before);
 });
