@@ -16,7 +16,7 @@ function wslRoot(distro: string): string {
   return `\\\\wsl.localhost\\${distro}\\`;
 }
 
-export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, onLaunched, startIn = null }: {
+export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, onLaunched, onCompare, startIn = null }: {
   source: Source;
   startIn?: Project | null;
   name: string | null;
@@ -26,6 +26,8 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
   onAgent: (provider: string) => void;
   onOpenChat: (id: string) => void;
   onLaunched: (id: string) => void;
+  /** Opens the side-by-side view for two chats that got the same request. */
+  onCompare?: (a: string, b: string) => void;
 }) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [folder, setFolder] = useState<Project | null>(startIn);
@@ -44,6 +46,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
   }, [source]);
 
   const [model, setModel] = useState<string | null>(null);
+  const [compareWith, setCompareWith] = useState('');
   const waiting = (chats || []).find((c) => c.state === 'waiting');
   const recent = (chats || []).filter((c) => c !== waiting).sort((a, b) => (Date.parse(b.lastAt) || 0) - (Date.parse(a.lastAt) || 0))[0];
 
@@ -55,7 +58,17 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
     setBusy(true);
     setError('');
     try {
-      const id = await source.launch(agent, target.distro ? wslFolder(target.distro, folder.folder) : folder.folder, model ?? undefined);
+      const where = target.distro ? wslFolder(target.distro, folder.folder) : folder.folder;
+      if (compareWith && compareWith !== agent && onCompare) {
+        // Two agents, one request, each in its own worktree so neither touches your files.
+        const first = await source.launch(agent, where, model ?? undefined, { worktree: true });
+        const second = await source.launch(compareWith as Chat['agent'], where, undefined, { worktree: true });
+        if (!first || !second) throw new Error('One of the agents did not start. Check that both are installed and signed in, and that the folder is a git project.');
+        await Promise.all([first, second].map(async (id) => source.send(id, await withAttachments(source, id, text, files))));
+        onCompare(first, second);
+        return;
+      }
+      const id = await source.launch(agent, where, model ?? undefined);
       if (!id) throw new Error('The agent did not start. Check that it is installed and signed in.');
       await source.send(id, await withAttachments(source, id, text, files));
       onLaunched(id);
@@ -87,6 +100,15 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
         </div>
       </div>
       <div className="composer-wrap">
+        {onCompare && (
+          <label className="compare-pick faint small">
+            Compare with
+            <select value={compareWith} onChange={(e) => setCompareWith(e.target.value)} aria-label="Compare with another agent">
+              <option value="">Off</option>
+              {(['claude-code', 'codex', 'antigravity'] as const).filter((a) => a !== agent).map((a) => <option key={a} value={a}>{a === 'claude-code' ? 'Claude Code' : a === 'codex' ? 'Codex' : 'Antigravity'}</option>)}
+            </select>
+          </label>
+        )}
         {error && <p className="error" role="alert" style={{ marginBottom: 10 }}>{error}</p>}
         <Composer
           source={source}

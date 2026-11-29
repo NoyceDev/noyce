@@ -1,21 +1,24 @@
 // The app frame shared by desktop, web and phone. Navigation lives in the URL hash so
 // Back/Forward and reloads keep your place.
+import { getNotificationPermission, requestNotificationPermission, triggerServerPushTest } from '../../lib/notifications';
 import { useCallback, useEffect, useState } from 'react';
-import type { Chat as ChatItem, Project, ProviderLimits, Source, Today } from '../data/source';
+import type { Approval, Chat as ChatItem, Project, ProviderLimits, Source, Today } from '../data/source';
 import { money, compact } from '../ui/format';
 import { Icon, Mark } from '../ui/Icon';
 import { SkChat } from '../ui/Skeleton';
 import { Search } from './Search';
+import { useRefreshOnReturn } from '../ui/live';
 import { applyAccent, readAccent } from '../../lib/theme';
 import { Resizer, useStoredWidth } from '../ui/Resizer';
 import { Home } from '../screens/Home';
 import { Chat } from '../screens/Chat';
 import { Settings } from '../screens/Settings';
+import { Compare } from '../screens/Compare';
 import { Insights } from '../screens/Insights';
 import { Automations } from '../screens/Automations';
 import { Sidebar } from './Sidebar';
 
-type Route = { view: 'home' | 'chat' | 'insights' | 'automations'; chatId: string | null };
+type Route = { view: 'home' | 'chat' | 'insights' | 'automations' | 'compare'; chatId: string | null };
 
 /** Links from the tray, notifications and the old console still land in the right place. */
 function legacy(): { route?: string; settings?: boolean; folder?: string } {
@@ -35,12 +38,74 @@ function readRoute(): Route {
   const hash = window.location.hash.replace(/^#\/?/, '');
   const [view, id] = hash.split('/');
   if (view === 'chat' && id) return { view: 'chat', chatId: decodeURIComponent(id) };
+  if (view === 'compare' && id) return { view: 'compare', chatId: decodeURIComponent(id) };
   if (view === 'insights' || view === 'automations') return { view, chatId: null };
   return { view: 'home', chatId: null };
 }
 
 function hashGo(view: string, id?: string) {
   window.location.hash = id ? `#/${view}/${encodeURIComponent(id)}` : `#/${view}`;
+}
+
+/** Approvals waiting in any chat, answerable from any screen. Never approves anything by itself. */
+function ApprovalBar({ source, chats, activeChat, onOpen }: { source: Source; chats: ChatItem[] | null; activeChat: string | null; onOpen: (id: string) => void }) {
+  const [pending, setPending] = useState<Approval[]>([]);
+  useEffect(() => {
+    let live = true;
+    const load = () => source.approvals().then((all) => { if (live) setPending(all); }).catch(() => undefined);
+    load();
+    const timer = window.setInterval(load, 4000);
+    return () => { live = false; window.clearInterval(timer); };
+  }, [source]);
+  // The chat you are looking at already shows its own approvals.
+  const shown = pending.filter((a) => a.chatId !== activeChat).slice(0, 3);
+  if (!shown.length) return null;
+  const decide = (a: Approval, allow: boolean) => source.decide(a.id, allow, false).then(() => setPending((p) => p.filter((x) => x.id !== a.id))).catch(() => undefined);
+  return (
+    <section className="approval-bar" aria-label="Waiting for you">
+      {shown.map((a) => {
+        const chat = chats?.find((c) => c.id === a.chatId);
+        return (
+          <div key={a.id} className="approval-row" role="group" aria-label={`Approval for ${chat?.title || 'a chat'}`}>
+            <div className="grow">
+              <b>{chat?.title || 'A chat'} needs you</b>
+              <div className="set-desc ellipsis" title={a.summary}>{a.summary}</div>
+            </div>
+            <button type="button" className="btn" onClick={() => onOpen(a.chatId)}>Open</button>
+            <button type="button" className="btn" onClick={() => decide(a, false)}>Deny</button>
+            <button type="button" className="btn primary" onClick={() => decide(a, true)}>Allow once</button>
+          </div>
+        );
+      })}
+    </section>
+  );
+}
+
+const NOTIFY_ASKED = 'gnomcode-notify-asked';
+
+/** Asked once, right after a phone or browser first connects: alerts are the reason to carry it. */
+function NotifyPrompt() {
+  const [show, setShow] = useState(() => {
+    try { return getNotificationPermission() === 'default' && !localStorage.getItem(NOTIFY_ASKED); } catch { return false; }
+  });
+  const [note, setNote] = useState('');
+  const done = () => { try { localStorage.setItem(NOTIFY_ASKED, '1'); } catch { /* storage unavailable */ } setShow(false); };
+  if (!show) return null;
+  return (
+    <section className="onboard-card" aria-label="Notifications">
+      <div className="grow">
+        <b>Get notified when an agent needs you</b>
+        <div className="set-desc">Approvals, finished tasks and limits running out reach this device, even when the app is closed.{note && <> {note}</>}</div>
+      </div>
+      <button type="button" className="btn primary" onClick={async () => {
+        if (!(await requestNotificationPermission())) { setNote('Not allowed. You can turn this on later in Settings, Notifications.'); window.setTimeout(done, 2500); return; }
+        const result = await triggerServerPushTest();
+        setNote(result.message);
+        window.setTimeout(done, 1500);
+      }}>Turn on</button>
+      <button type="button" className="btn" onClick={done}>Not now</button>
+    </section>
+  );
 }
 
 const LINK_TEXT: Record<string, string> = {
@@ -119,6 +184,11 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
     try { localStorage.setItem('gnomcode-app-panel', panelOpen ? 'open' : 'closed'); } catch { /* storage unavailable */ }
   }, [panelOpen]);
 
+  const searchContent = useCallback(async (query: string) => {
+    const reply = await source.command({ type: 'search', query }, 'search', 15000);
+    const hits = (reply.hits as { session_id: string; snippet: string }[]) || [];
+    return hits.map((h) => ({ id: h.session_id, snippet: h.snippet }));
+  }, [source]);
   const refresh = useCallback(() => {
     if (link === 'signed-out') return;
     source.chats().then(setChats).catch(() => setChats((c) => c ?? []));
@@ -127,6 +197,7 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
     source.projects().then(setProjects).catch(() => undefined);
   }, [source, link]);
 
+  useRefreshOnReturn(refresh);
   useEffect(() => {
     refresh();
     source.userName().then(setName).catch(() => undefined);
@@ -170,11 +241,18 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
       </header>
 
       {searchOpen && <Search chats={(chats || []).flatMap((c) => [c, ...c.subagents])} onOpen={(id) => go('chat', id)} onClose={() => setSearchOpen(false)} />}
-      {link !== 'ready' && LINK_TEXT[link] && <div className="link-bar" role="status">{LINK_TEXT[link]}</div>}
+      {link === 'ready' && source.connection && <NotifyPrompt />}
+      {link === 'ready' && <ApprovalBar source={source} chats={chats} activeChat={route.chatId} onOpen={(id) => go('chat', id)} />}
+      {link !== 'ready' && LINK_TEXT[link] && (
+        <div className="link-bar" role="status">
+          <span className="grow">{LINK_TEXT[link]}{source.connection?.reason && link === 'offline' ? ` ${source.connection.reason}` : ''}</span>
+          {source.connection?.reconnect && <button type="button" className="btn" onClick={() => source.connection!.reconnect!()}>Reconnect</button>}
+        </div>
+      )}
       <div className="body">
         {sidebarOpen && (
           <>
-            <Sidebar chats={chats} projects={projects} width={sidebarWidth}
+            <Sidebar chats={chats} projects={projects} searchContent={searchContent} width={sidebarWidth}
               onNewChatIn={(p) => { setStartIn(p); go('home'); }}
               onArchive={(p, archived) => source.archiveProject(p.id, archived).then(refresh).then(() => setToast(archived ? `${p.name} archived. Its usage still counts in Insights.` : `${p.name} restored.`)).catch((e: Error) => setToast(e.message))}
               onDeleteChats={(list) => Promise.all(list.map((c) => source.deleteChat(c.id))).then(refresh).then(() => setToast(`${list.length} ${list.length === 1 ? 'chat' : 'chats'} deleted. Usage totals are unchanged.`)).catch((e: Error) => setToast(e.message))} view={route.view} chatId={route.chatId} onNavigate={(v) => go(v)} onOpenChat={(id) => go('chat', id)} onSettings={() => setSettingsOpen(true)} />
@@ -182,12 +260,13 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
           </>
         )}
         {route.view === 'home' && (
-          <Home key={startIn?.folder || 'home'} startIn={startIn} source={source} name={name} chats={chats} limits={limits} agent={agent} onAgent={setAgent} onOpenChat={(id) => go('chat', id)} onLaunched={(id) => { refresh(); go('chat', id); }} />
+          <Home key={startIn?.folder || 'home'} startIn={startIn} source={source} name={name} chats={chats} limits={limits} agent={agent} onAgent={setAgent} onOpenChat={(id) => go('chat', id)} onLaunched={(id) => { refresh(); go('chat', id); }} onCompare={(a, b) => { refresh(); go('compare', `${a},${b}`); }} />
         )}
         {route.view === 'chat' && current && <Chat key={current.id} source={source} chat={current} limits={limits} onOpenChat={(id) => go('chat', id)} panelOpen={panelOpen} onChanged={refresh} />}
         {route.view === 'chat' && !current && (
           <main className="panel empty" style={{ flex: 1 }}>{chats === null ? <div style={{ width: 'min(720px, 100%)', margin: '0 auto', alignSelf: 'flex-start', padding: 28 }}><SkChat /></div> : 'This chat is not on this computer.'}</main>
         )}
+        {route.view === 'compare' && route.chatId && route.chatId.split(',').length === 2 && <Compare source={source} ids={route.chatId.split(',') as [string, string]} chats={chats} onOpenChat={(id) => go('chat', id)} onChanged={refresh} onDone={() => go('home')} />}
         {route.view === 'insights' && <Insights source={source} limits={limits} />}
         {route.view === 'automations' && <Automations source={source} />}
       </div>

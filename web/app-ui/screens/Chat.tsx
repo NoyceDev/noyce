@@ -1,41 +1,73 @@
 // A conversation: readable centred column, quiet tool activity, approvals and the
 // run-out switch inline, and the overview panel on the right.
 import MarkdownIt from 'markdown-it';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Approval, Change, Chat as ChatT, Message, Model, ProviderLimits, Source } from '../data/source';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { CHAT_PAGE, type Approval, type Change, type Chat as ChatT, type Message, type Model, type ProviderLimits, type Source } from '../data/source';
 import { ago, stamp, when } from '../ui/format';
 import { Icon } from '../ui/Icon';
 import { CopyButton } from '../ui/Copy';
+import { useRefreshOnReturn } from '../ui/live';
 import { SkChat, SkInline } from '../ui/Skeleton';
 import { Resizer, useStoredWidth } from '../ui/Resizer';
 import { Composer } from '../shell/Composer';
-import { diffStats } from '../data/local';
-import { Attachments, splitAttachments, ActionsSection, ArtifactsSection, FilesSection, FileView, mentionFiles, QueueSection, SetupNotice, TerminalPane, useSetup, withAttachments, type Preview } from './ChatTools';
+import { changesFromStatus, diffStats } from '../data/local';
+import { Attachments, followLink, onlyWebLinks, splitAttachments, ActionsSection, ArtifactsSection, FilesSection, FileView, mentionFiles, QueueSection, SetupNotice, TerminalPane, useSetup, withAttachments, type Preview } from './ChatTools';
 
 // html: false escapes any HTML in agent output, so rendering it is safe.
 const md = new MarkdownIt({ html: false, linkify: true, breaks: false });
+onlyWebLinks(md);
 
-type Block = { kind: 'message'; m: Message } | { kind: 'tools'; count: number; names: string[] };
+type Step = { tool: string; text: string };
+type Block =
+  | { kind: 'message'; m: Message }
+  | { kind: 'thought'; m: Message }
+  | { kind: 'tools'; steps: Step[]; images: { id: string; count: number }[] };
 
-/** Tool calls between two messages collapse into one quiet line. */
+/**
+ * Tool steps between two messages collapse into one quiet group (with any screenshots they
+ * returned); what the agent said while thinking shows as its own quieter paragraph.
+ */
+const KNOWN_MANAGED = new Map<string, boolean>();
+
 function blocks(messages: Message[]): Block[] {
   const out: Block[] = [];
   for (const m of messages) {
     if (m.role === 'system' || (!m.text.trim() && m.role !== 'tool')) continue;
     if (m.role === 'tool') {
-      const last = out[out.length - 1];
-      if (last?.kind === 'tools') {
-        last.count++;
-        if (m.tool && !last.names.includes(m.tool)) last.names.push(m.tool);
-      } else out.push({ kind: 'tools', count: 1, names: m.tool ? [m.tool] : [] });
-    } else out.push({ kind: 'message', m });
+      let group = out[out.length - 1];
+      if (group?.kind !== 'tools') { group = { kind: 'tools', steps: [], images: [] }; out.push(group); }
+      if (m.tool === 'image') group.images.push({ id: m.id, count: Math.max(1, m.text.split('[Image]').length - 1) });
+      else group.steps.push({ tool: m.tool || 'Tool', text: m.text.trim() });
+    } else if (m.thought) out.push({ kind: 'thought', m });
+    else out.push({ kind: 'message', m });
   }
   return out;
 }
 
-function toolLine(b: { count: number; names: string[] }): string {
-  const names = b.names.slice(0, 3).join(', ');
-  return `${b.count} ${b.count === 1 ? 'step' : 'steps'}${names ? ` · ${names}` : ''}${b.names.length > 3 ? ' and more' : ''}`;
+function toolLine(steps: Step[]): string {
+  const names = [...new Set(steps.map((s) => s.tool))];
+  const shown = names.slice(0, 3).join(', ');
+  return `${steps.length} ${steps.length === 1 ? 'step' : 'steps'}${shown ? ` · ${shown}` : ''}${names.length > 3 ? ' and more' : ''}`;
+}
+
+/** What the agent called, one line each when opened, with the screenshots its tools returned. */
+function ToolGroup({ source, steps, images, onOpen }: { source: Source; steps: Step[]; images: { id: string; count: number }[]; onOpen: (p: Preview) => void }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="tool-group">
+      {steps.length > 0 && (
+        <button type="button" className="tool-line" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+          <Icon name={open ? 'chevronDown' : 'chevronRight'} size={14} />{toolLine(steps)}
+        </button>
+      )}
+      {open && (
+        <ul className="tool-steps">
+          {steps.map((s, i) => <li key={i}><b>{s.tool}</b>{s.text && <span className="ellipsis" title={s.text}>{s.text}</span>}</li>)}
+        </ul>
+      )}
+      {images.map((img) => <HistoryImages key={img.id} source={source} eventId={img.id} count={img.count} onOpen={onOpen} left />)}
+    </div>
+  );
 }
 
 const VERBS = ['Thinking', 'Tinkering', 'Pondering', 'Noodling', 'Cooking', 'Wrangling', 'Untangling', 'Brewing', 'Scheming', 'Puzzling', 'Percolating', 'Mulling', 'Ruminating', 'Conjuring', 'Whittling', 'Fiddling', 'Sleuthing', 'Spelunking', 'Rummaging', 'Juggling', 'Weaving', 'Sculpting', 'Simmering', 'Marinating', 'Fermenting', 'Kneading', 'Distilling', 'Polishing', 'Tidying', 'Sorting', 'Assembling', 'Calibrating', 'Composing', 'Crafting', 'Deliberating', 'Hatching', 'Incubating', 'Musing', 'Plotting', 'Reckoning', 'Synthesizing', 'Tuning', 'Wondering', 'Doodling', 'Bamboozling', 'Combobulating', 'Discombobulating', 'Finagling', 'Flibbertigibbeting', 'Galumphing', 'Hornswoggling', 'Lollygagging', 'Moseying', 'Noodle-wrangling', 'Shenaniganing', 'Skedaddling', 'Smooshing', 'Snickerdoodling', 'Thingamajigging', 'Whatchamacalliting', 'Zigzagging', 'Booping', 'Beep-booping', 'Vibing', 'Yak-shaving', 'Rubber-ducking', 'Bit-flipping', 'Byte-munching', 'Bug-hunting', 'Refactoring', 'Compiling thoughts', 'Herding cats', 'Wrangling semicolons', 'Chasing pointers', 'Unrolling loops', 'Counting brackets', 'Consulting the docs', 'Squinting at logs', 'Reading the tea leaves', 'Summoning', 'Spinning plates', 'Connecting dots', 'Rearranging furniture', 'Shuffling bits', 'Polishing pixels', 'Sharpening pencils', 'Stirring the pot', 'Tightening bolts', 'Greasing gears', 'Untying knots', 'Pulling threads', 'Chewing on it', 'Sweating the details', 'Crunching', 'Grokking', 'Noodling harder', 'Almost there'];
@@ -56,7 +88,7 @@ function describeStep(messages: Message[]): string | null {
     if (m.role === 'user') return null;
     // Plain words only: markdown marks, links and code fences are dropped.
     const first = m.text.replace(/```[\s\S]*?```/g, ' ').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/[*_`#>~]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 140);
-    if (m.role === 'tool') {
+    if (m.role === 'tool' && m.tool !== 'image') {
       const verb = STEP.find(([re]) => re.test(m.tool || ''))?.[1];
       return `${verb || (m.tool ? `Using ${m.tool}` : 'Working')}${first ? `: ${first}` : ''}`;
     }
@@ -98,6 +130,39 @@ function AskRail({ scroller, asks }: { scroller: React.RefObject<HTMLDivElement 
   );
 }
 
+/** Longer than this many lines, a prompt collapses behind "Show more". */
+const PROMPT_LINES = 8;
+
+/** Your words, collapsed to a few lines only when they run past the limit, with a toggle to open them. */
+function ClampedBubble({ text }: { text: string }) {
+  const box = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false);
+  const [long, setLong] = useState(false);
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    // scrollHeight is the full text height whether or not the box is clamped.
+    const measure = () => {
+      const style = getComputedStyle(el);
+      const line = parseFloat(style.lineHeight) || 22;
+      const padding = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+      setLong(el.scrollHeight - padding > line * (PROMPT_LINES + 0.5));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [text]);
+  return (
+    <>
+      <div ref={box} className={`bubble${long && !open ? ' clamped' : ''}`}>{text}</div>
+      {long && (
+        <button type="button" className="see-more" aria-expanded={open} onClick={() => setOpen((v) => !v)}>{open ? 'Show less' : 'Show more'}</button>
+      )}
+    </>
+  );
+}
+
 /** Your message, with files attached in Gnomcode shown under it. */
 function UserMessage({ source, chat, m, onOpen }: { source: Source; chat: ChatT; m: Message; onOpen: (p: Preview) => void }) {
   const { body, files, images } = useMemo(() => {
@@ -111,13 +176,13 @@ function UserMessage({ source, chat, m, onOpen }: { source: Source; chat: ChatT;
   return (
     <div className="bubble-wrap" data-ask={m.id}>
       {images > 0 && <HistoryImages source={source} eventId={m.id} count={images} onOpen={onOpen} />}
-      {body.trim() && <div className="bubble">{body}</div>}
+      {body.trim() && <ClampedBubble text={body} />}
       {files.length > 0 && <Attachments source={source} chat={chat} files={files} onOpen={onOpen} />}
     </div>
   );
 }
 
-function HistoryImages({ source, eventId, count, onOpen }: { source: Source; eventId: string; count: number; onOpen: (p: Preview) => void }) {
+function HistoryImages({ source, eventId, count, onOpen, left = false }: { source: Source; eventId: string; count: number; onOpen: (p: Preview) => void; left?: boolean }) {
   const [urls, setUrls] = useState<(string | null | undefined)[]>(() => Array(count).fill(undefined));
   useEffect(() => {
     let alive = true;
@@ -127,7 +192,7 @@ function HistoryImages({ source, eventId, count, onOpen }: { source: Source; eve
     return () => { alive = false; };
   }, [source, eventId, count]);
   return (
-    <div className="attachments">
+    <div className={`attachments${left ? ' left' : ''}`}>
       {urls.map((url, i) => url
         ? <button key={i} type="button" className="attach-thumb" aria-label={`Image ${i + 1}`} onClick={() => onOpen({ path: `Image ${i + 1}`, name: `Image ${i + 1}`, kind: 'image', language: '', dataUrl: url, truncated: false })}><img src={url} alt={`Image ${i + 1}`} /></button>
         : url === null ? <span key={i} className="attach-chip" title="The image is no longer in the agent's history">Image unavailable</span>
@@ -175,7 +240,18 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
   /** Tells the shell to reload the chat list after an action (e.g. a switch changes the agent). */
   onChanged?: () => void;
 }) {
-  const [messages, setMessages] = useState<Message[] | null>(null);
+  const [latest, setLatest] = useState<Message[] | null>(null);
+  // Older pages, loaded as the reader scrolls toward the top.
+  const [older, setOlder] = useState<Message[]>([]);
+  const [more, setMore] = useState(false);
+  const loadingOlder = useRef(false);
+  const pagedOlder = useRef(false);
+  const keepFrom = useRef<number | null>(null);
+  const messages = useMemo(() => {
+    if (latest === null) return null;
+    const seen = new Set(latest.map((m) => m.id));
+    return [...older.filter((m) => !seen.has(m.id)), ...latest];
+  }, [latest, older]);
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [error, setError] = useState('');
   const [panelWidth, setPanelWidth] = useStoredWidth('gnomcode-app-panel-width', 340, 260, 560);
@@ -194,25 +270,55 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
   const [diffWidth, setDiffWidth] = useStoredWidth('gnomcode-app-diff-width', 560, 320, 1100);
   const atBottom = useRef(true);
 
+  const loadSeq = useRef(0);
   const load = useCallback(() => {
-    source.messages(chat.id).then(setMessages).catch(() => setMessages((m) => m ?? []));
+    // Only the newest request may set the messages: an older, slower answer must not replace a newer one.
+    const seq = ++loadSeq.current;
+    source.messages(chat.id).then((m) => { if (seq !== loadSeq.current) return; setLatest(m); if (!pagedOlder.current) setMore(m.length >= CHAT_PAGE); }).catch(() => { if (seq === loadSeq.current) setLatest((m) => m ?? []); });
     source.approvals().then((all) => setApprovals(all.filter((a) => a.chatId === chat.id))).catch(() => undefined);
   }, [source, chat.id]);
 
+  useRefreshOnReturn(load);
   useEffect(() => {
-    setMessages(null);
+    setLatest(null);
+    setOlder([]);
+    setMore(false);
+    loadingOlder.current = false;
+    pagedOlder.current = false;
     load();
     const timer = window.setInterval(load, chat.state === 'idle' ? 10000 : 2500);
     return () => window.clearInterval(timer);
   }, [load, chat.state, chat.id]);
 
-  // Follow new output only when the reader is already at the bottom.
-  useEffect(() => {
+  // Follow new output only when the reader is already at the bottom; after older history is
+  // added above, keep what the reader was looking at where it was.
+  useLayoutEffect(() => {
     const el = scroller.current;
-    if (el && atBottom.current) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    if (keepFrom.current !== null) {
+      el.scrollTop += el.scrollHeight - keepFrom.current;
+      keepFrom.current = null;
+    } else if (atBottom.current) el.scrollTop = el.scrollHeight;
   }, [messages]);
 
+  const loadOlder = useCallback(() => {
+    const first = messages?.[0];
+    if (!first || !more || loadingOlder.current) return;
+    loadingOlder.current = true;
+    const id = chat.id;
+    source.messages(id, first.id).then((page) => {
+      if (id !== chat.id) return;
+      pagedOlder.current = true;
+      keepFrom.current = scroller.current?.scrollHeight ?? null;
+      setOlder((o) => [...page, ...o]);
+      setMore(page.length >= CHAT_PAGE);
+    }).catch(() => undefined).finally(() => { loadingOlder.current = false; });
+  }, [messages, more, source, chat.id]);
+
   const view = useMemo(() => blocks(messages || []), [messages]);
+  // A chat that cannot be sent to stays that way when a network wobble reloads its row without the flag.
+  const watchOnly = (chat.managed ?? KNOWN_MANAGED.get(chat.id)) === false;
+  useEffect(() => { if (chat.managed !== undefined) KNOWN_MANAGED.set(chat.id, chat.managed); }, [chat.id, chat.managed]);
   const agentLimits = limits?.find((p) => p.provider === chat.agent) || null;
   const runsOut = agentLimits?.headline?.runsOutAt ? Date.parse(agentLimits.headline.runsOutAt) : NaN;
   const soon = Number.isFinite(runsOut) && runsOut - Date.now() < 30 * 60000 && runsOut > Date.now();
@@ -223,6 +329,16 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
     source.suggestion(chat.agent).then(setSuggested).catch(() => setSuggested(null));
   }, [soon, source, chat.agent]);
   const next = soon && suggested ? (limits || []).find((p) => p.provider === suggested) : undefined;
+
+  /** Loads the diff of one file whose changes were listed without it, then opens it. */
+  const openPendingChange = (c: Change) => {
+    source.command({ type: 'session_changes', session_id: chat.id, path: c.file }, 'session_changes', 30000)
+      .then((r) => {
+        const loaded = diffStats(typeof r.diff === 'string' ? r.diff : '')[0];
+        setOpenDiff(loaded ?? { ...c, patch: typeof r.message === 'string' && r.message ? r.message : c.state === 'new' ? 'A new file. Open it from Files to read it.' : 'This change is too large to show here.', pending: false });
+      })
+      .catch((e: Error) => setToast(e.message));
+  };
 
   const act = (fn: () => Promise<void>) => {
     setError('');
@@ -236,12 +352,16 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
         <div className="chat-scroll" ref={scroller} onScroll={(e) => {
           const el = e.currentTarget;
           atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+          if (el.scrollTop < 400) loadOlder();
         }}>
-          <div className="chat-column">
+          <div className="chat-column" onClick={(e) => { if ((e.target as HTMLElement).closest?.('.md a')) followLink(e, { source, chat, onOpen: openPreview, onError: setToast }); }}>
             {messages === null && <SkChat />}
+            {more && messages !== null && <p className="older-note">Loading earlier messages as you scroll up</p>}
             {messages !== null && view.length === 0 && chat.state !== 'running' && <p className="empty">No messages yet. Say what you want to build.</p>}
             {view.map((b, i) => b.kind === 'tools' ? (
-              <div key={`t${i}`} className="tool-line"><Icon name="chevronRight" size={14} />{toolLine(b)}</div>
+              <ToolGroup key={`t${i}`} source={source} steps={b.steps} images={b.images} onOpen={openPreview} />
+            ) : b.kind === 'thought' ? (
+              <div key={b.m.id} className="thought md" dangerouslySetInnerHTML={{ __html: md.render(b.m.text) }} />
             ) : b.m.role === 'user' ? (
               <UserMessage key={b.m.id} source={source} chat={chat} m={b.m} onOpen={openPreview} />
             ) : (
@@ -277,7 +397,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
         </div>
 
         <div className="chat-composer">
-          {chat.managed === false ? (
+          {watchOnly ? (
             <div className="watch-bar" role="status">
               <Icon name="external" size={16} />
               <span className="grow">This chat runs in {chat.surface || 'another app'}. You can watch it here; to reply from Gnomcode, continue it here.</span>
@@ -313,7 +433,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
       {preview && (
         <>
           <Resizer width={diffWidth} onChange={setDiffWidth} side="right" label="Resize file view" />
-          <FileView source={source} chat={chat} preview={preview} width={diffWidth} onClose={() => setPreview(null)} />
+          <FileView source={source} chat={chat} preview={preview} width={diffWidth} onClose={() => setPreview(null)} onOpenFile={openPreview} />
         </>
       )}
       {openDiff && (
@@ -325,7 +445,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
       {panelOpen && (
         <>
           <Resizer width={panelWidth} onChange={setPanelWidth} side="right" label="Resize overview panel" />
-          <Overview source={source} chat={chat} width={panelWidth} onOpenChat={onOpenChat} openFile={openDiff?.file ?? null} onOpenFile={setOpenDiff} onPreview={openPreview} onTerminal={openTerminal} terminal={terminal} onToast={setToast} />
+          <Overview source={source} chat={chat} width={panelWidth} onOpenChat={onOpenChat} openFile={openDiff?.file ?? null} onOpenFile={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))} onPreview={openPreview} onTerminal={openTerminal} terminal={terminal} onToast={setToast} />
         </>
       )}
     </div>
@@ -385,7 +505,13 @@ function Overview({ source, chat, width, onOpenChat, openFile, onOpenFile, onPre
   useEffect(() => {
     setChanges(null);
     source.command({ type: 'session_changes', session_id: chat.id }, 'session_changes', 30000)
-      .then((r) => { setChanges(diffStats(typeof r.diff === 'string' ? r.diff : '')); setBranch(typeof r.branch === 'string' ? r.branch : null); })
+      .then((r) => {
+        // A very large diff comes back empty with only the file list (truncated); list those files
+        // and load each one's diff when it is opened.
+        const parsed = diffStats(typeof r.diff === 'string' ? r.diff : '');
+        setChanges(parsed.length === 0 && typeof r.status === 'string' ? changesFromStatus(r.status) : parsed);
+        setBranch(typeof r.branch === 'string' ? r.branch : null);
+      })
       .catch(() => source.changes(chat.id).then(setChanges).catch(() => setChanges([])));
   }, [source, chat.id, chat.lastAt]);
 
@@ -399,11 +525,11 @@ function Overview({ source, chat, width, onOpenChat, openFile, onOpenFile, onPre
       <button type="button" className="ov-row" aria-pressed={terminal === 'workspace'} onClick={() => onTerminal('workspace')}><Icon name="terminal" /><span className="grow">Workspace terminal</span><span className="meta">shell</span></button>
       <button type="button" className="ov-row" aria-expanded={showFiles} onClick={() => setShowFiles((v) => !v)}>
         <Icon name="diff" /><span className="grow">Changes</span>
-        {changes === null ? <span className="meta"><SkInline /></span> : changes.length === 0 ? <span className="meta">None</span> : <><span className="add">+{added}</span><span className="del">-{removed}</span></>}
+        {changes === null ? <span className="meta"><SkInline /></span> : changes.length === 0 ? <span className="meta">None</span> : changes.some((c) => c.pending) ? <span className="meta">{changes.length} {changes.length === 1 ? 'file' : 'files'}</span> : <><span className="add">+{added}</span><span className="del">-{removed}</span></>}
       </button>
       {showFiles && (changes || []).map((c) => (
         <button key={c.file} type="button" className="ov-file" title={c.file} aria-current={openFile === c.file ? 'true' : undefined} onClick={() => onOpenFile(c)}>
-          <span className="grow ellipsis">{c.file.split('/').pop()}</span><span className="add">+{c.added}</span><span className="del">-{c.removed}</span>
+          <span className="grow ellipsis">{c.file.split('/').pop()}</span>{c.pending ? <span className="meta">{c.state}</span> : <><span className="add">+{c.added}</span><span className="del">-{c.removed}</span></>}
         </button>
       ))}
       <FilesSection source={source} chat={chat} onOpen={onPreview} />

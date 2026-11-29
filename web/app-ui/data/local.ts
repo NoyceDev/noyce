@@ -1,5 +1,5 @@
 // LocalSource: reads the desktop daemon's API on this computer (Electron and the local console).
-import { isHiddenProject, type Agent, type Approval, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust } from './source';
+import { CHAT_PAGE, isHiddenProject, type Agent, type Approval, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust } from './source';
 
 function token(): string {
   try {
@@ -49,12 +49,26 @@ export function diffStats(diff: string): Change[] {
   return out;
 }
 
+/** The changed files from `git status --short` lines, for when the full diff was too big to send. */
+export function changesFromStatus(status: string): Change[] {
+  return status.split(/\r?\n/).filter((line) => line.length > 3).map((line) => {
+    const code = line.slice(0, 2).trim() || 'M';
+    let file = line.slice(3).trim();
+    if (file.includes(' -> ')) file = file.split(' -> ').pop() || file;
+    file = file.replace(/^"|"$/g, '');
+    const state = code === '??' || code.startsWith('A') ? 'new' : code.startsWith('D') ? 'deleted' : code.startsWith('R') ? 'renamed' : 'changed';
+    return { file, added: 0, removed: 0, patch: '', pending: true, state } as Change;
+  });
+}
+
 /** The Electron bridge, when running in the desktop app. */
 function bridge(): { chooseWorkspace?: () => Promise<string | null> } | undefined {
   return (window as unknown as { gnomcodeDesktop?: { chooseWorkspace?: () => Promise<string | null> } }).gnomcodeDesktop;
 }
 
 export type RawSession = {
+  repo_path?: string | null;
+  surface?: string | null;
   managed?: boolean;
   surface_label?: string | null;
   id: string;
@@ -105,14 +119,16 @@ export function chatFromRow(raw: RawSession): Chat {
     title: raw.name?.trim() || raw.title?.trim() || 'Untitled chat',
     agent: (raw.agent || 'unknown') as Agent,
     model: raw.model || undefined,
-    project: raw.project_name || 'No project',
+    // Older desktops send no project name to the phone; the folder's name is the same thing.
+    project: raw.project_name || raw.repo_path?.split(/[\\/]/).filter(Boolean).pop() || 'No project',
     state: state(raw),
     lastAt: raw.last_event_at || '',
     subagents: (raw.subagents || []).map(chatFromRow),
     costUsd: raw.total_cost_usd,
     costBasis: (raw.cost_basis || 'unknown') as Trust,
     managed: typeof raw.managed === 'boolean' ? raw.managed : undefined,
-    surface: raw.surface_label || undefined,
+    // Where an outside chat runs, in words that finish "This chat runs in ...".
+    surface: raw.surface_label || (raw.surface === 'cli' ? 'a terminal' : raw.surface === 'ide' ? 'an IDE' : undefined),
   };
 }
 
@@ -161,7 +177,7 @@ export class LocalSource implements Source {
   async insights(range: Range): Promise<Insights> {
     type Report = {
       timeline?: { total_tokens?: number; total_cost_usd?: number; cost_basis?: string; total_cache_savings_usd?: number; providers?: { provider: string; total_cost_usd: number }[] };
-      roi_by_provider?: { provider: string; spend_usd: number; plan_usd: number; multiplier: number }[];
+      roi_by_provider?: { provider: string; spend_usd: number; plan_usd: number; monthly_plan_usd?: number; multiplier: number }[];
     };
     type Heat = { days: { date: string; total_tokens: number; level: number }[]; stats: { active_days: number; current_streak: number } };
     const [report, heat, projects] = await Promise.all([
@@ -177,12 +193,12 @@ export class LocalSource implements Source {
       costUsd: t.total_cost_usd ?? 0,
       basis,
       cacheSavedUsd: t.total_cache_savings_usd ?? 0,
-      days: (heat?.days || []).slice(-53 * 7).map((d) => ({ date: d.date, tokens: d.total_tokens, level: d.level })),
+      days: (heat?.days || []).map((d) => ({ date: d.date, tokens: d.total_tokens, level: d.level })),
       activeDays: heat?.stats.active_days ?? 0,
       streak: heat?.stats.current_streak ?? 0,
       agents: (t.providers || []).map((p) => {
         const r = roi.get(p.provider);
-        return { name: p.provider, costUsd: p.total_cost_usd, basis, planUsd: r?.plan_usd ?? 0, multiplier: r && r.plan_usd > 0 ? r.multiplier : null };
+        return { name: p.provider, costUsd: p.total_cost_usd, basis, planUsd: r?.monthly_plan_usd ?? r?.plan_usd ?? 0, multiplier: r && r.plan_usd > 0 ? r.multiplier : null };
       }),
       projects: projects.filter((p) => !isHiddenProject(p.name)).slice(0, 12).map((p) => ({ name: p.name, chats: p.sessions, tokens: p.total_tokens ?? 0, costUsd: p.cost_usd ?? 0 })),
     };
@@ -208,9 +224,9 @@ export class LocalSource implements Source {
       // Once the agent has written its own history the chat is already listed: keep one row,
       // and remember the hosted id so a chat opened by that id stays open.
       const known = h.native_id ? chats.find((c) => c.id === h.native_id || c.id.endsWith(`:${h.native_id}`)) : undefined;
-      if (known) { known.hostedId = h.session_id; continue; }
+      if (known) { known.hostedId = h.session_id; known.managed = true; continue; }
       const project = h.repo_path.split(/[\\/]/).filter(Boolean).pop() || 'No project';
-      chats.unshift({ id: h.session_id, title: h.title || project, agent: (h.agent === 'claude' ? 'claude-code' : h.agent === 'agy' ? 'antigravity' : h.agent) as Agent, project, state: 'running', lastAt: h.started_at, subagents: [] });
+      chats.unshift({ id: h.session_id, title: h.title || project, agent: (h.agent === 'claude' ? 'claude-code' : h.agent === 'agy' ? 'antigravity' : h.agent) as Agent, project, state: 'running', lastAt: h.started_at, subagents: [], managed: true });
     }
     return chats;
   }
@@ -235,14 +251,16 @@ export class LocalSource implements Source {
     return name && name !== 'Local Developer' ? name.split(' ')[0] : null;
   }
 
-  async messages(chatId: string): Promise<Message[]> {
-    const data = await get<{ event_id: string; role: string; content: string; tool_name: string | null; created_at: string }[]>(`/api/v1/sessions/${enc(chatId)}/chat`);
+  async messages(chatId: string, before?: string): Promise<Message[]> {
+    const data = await get<{ event_id: string; role: string; content: string; tool_name: string | null; created_at: string; status?: string | null }[]>(`/api/v1/sessions/${enc(chatId)}/chat?limit=${CHAT_PAGE}${before ? `&before=${enc(before)}` : ''}`);
     return data.map((e) => ({
       id: e.event_id,
-      role: (['user', 'assistant', 'tool'].includes(e.role) ? e.role : 'system') as Message['role'],
+      // A thought is stored as a system event marked "thinking"; it is shown, as the agent's reasoning.
+      role: (e.status === 'thinking' ? 'assistant' : ['user', 'assistant', 'tool'].includes(e.role) ? e.role : 'system') as Message['role'],
       text: e.content || '',
       tool: e.tool_name,
       at: e.created_at,
+      thought: e.status === 'thinking' || undefined,
     }));
   }
 
@@ -283,8 +301,8 @@ export class LocalSource implements Source {
     await send(`/api/v1/approvals/${enc(id)}/decision`, 'POST', { decision: allow ? 'allow' : 'deny', scope: allow && always ? 'session' : 'once' });
   }
 
-  async launch(agent: Agent, folder: string, model?: string): Promise<string> {
-    const data = await send<{ session_id?: string; id?: string }>('/api/v1/sessions/launch', 'POST', { agent, repo_path: folder, model, worktree: false });
+  async launch(agent: Agent, folder: string, model?: string, options?: { worktree?: boolean }): Promise<string> {
+    const data = await send<{ session_id?: string; id?: string }>('/api/v1/sessions/launch', 'POST', { agent, repo_path: folder, model, worktree: Boolean(options?.worktree) });
     return data.session_id || data.id || '';
   }
 

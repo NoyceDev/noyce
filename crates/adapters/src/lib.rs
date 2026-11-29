@@ -2,6 +2,7 @@
 //!
 //! See `docs/SPEC.md` §3.5 and §4.2 for the adapter architecture and invariants.
 
+mod activity;
 pub mod antigravity;
 pub mod claude;
 pub mod codex;
@@ -204,6 +205,80 @@ mod tests {
                     || event.status.as_deref() == Some("model_active"))
         );
     }
+    #[test]
+    fn codex_reasoning_and_tool_calls_become_thoughts_and_steps() {
+        use super::{FileCtx, SourceAdapter, codex::CodexAdapter};
+        let ctx = FileCtx {
+            source_path: "rollout-2026-11-06T18-37-55-01a1b114-8aa7-7793-b4f9-1422ef6159b1.jsonl"
+                .into(),
+            ..FileCtx::default()
+        };
+        let lines = [
+            r#"{"timestamp":"2026-11-06T13:40:20Z","type":"response_item","payload":{"type":"reasoning","summary":[{"type":"summary_text","text":"Checking the retry path"}]}}"#,
+            r#"{"timestamp":"2026-11-06T13:40:21Z","type":"response_item","payload":{"type":"function_call","name":"shell","call_id":"c1","arguments":"{\"command\":[\"cargo\",\"test\"],\"workdir\":\"C:/x\"}"}}"#,
+            r#"{"timestamp":"2026-11-06T13:40:22Z","type":"response_item","payload":{"type":"function_call_output","call_id":"c1","output":"SECRET OUTPUT"}}"#,
+            r#"{"timestamp":"2026-11-06T13:40:23Z","type":"response_item","payload":{"type":"function_call_output","call_id":"c2","output":[{"type":"input_image","image_url":"data:image/png;base64,AAA"}]}}"#,
+        ];
+        let batch = CodexAdapter::new().parse(
+            &ctx,
+            format!(
+                "{}
+",
+                lines.join(
+                    "
+"
+                )
+            )
+            .as_bytes(),
+        );
+        let events = &batch.chat_events;
+        assert_eq!(events.len(), 3, "{events:?}");
+        assert_eq!(events[0].status.as_deref(), Some("thinking"));
+        assert_eq!(events[0].content, "Checking the retry path");
+        assert_eq!(events[1].role, gnomcode_core::ChatRole::Tool);
+        assert_eq!(events[1].tool_name.as_deref(), Some("shell"));
+        assert_eq!(events[1].content, "cargo test");
+        assert!(events.iter().all(|e| !e.content.contains("SECRET")));
+        assert_eq!(
+            events[2].content,
+            gnomcode_core::chat_meta::with_image_markers(String::new(), 1)
+        );
+    }
+
+    #[test]
+    fn antigravity_thinking_tool_calls_and_screenshots_become_steps() {
+        use super::{FileCtx, SourceAdapter, antigravity::AntigravityAdapter};
+        let ctx = FileCtx {
+            source_path: "/h/.gemini/antigravity/brain/8fce098d-c9f3-405c-af14-d078f0b40115/.system_generated/logs/transcript.jsonl".into(),
+            ..FileCtx::default()
+        };
+        let lines = [
+            r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-11-06T13:40:20Z","thinking":"Looking at the layout","tool_calls":[{"name":"run_command","args":{"CommandLine":"npm test","Cwd":"/x"}}]}"#,
+            r#"{"step_index":2,"source":"MODEL","type":"GENERIC","created_at":"2026-11-06T13:40:21Z","media":[{"mime_type":"image/png","path":"shot.png"}]}"#,
+        ];
+        let batch = AntigravityAdapter::new().parse(
+            &ctx,
+            format!(
+                "{}
+",
+                lines.join(
+                    "
+"
+                )
+            )
+            .as_bytes(),
+        );
+        let events = &batch.chat_events;
+        assert_eq!(events.len(), 3, "{events:?}");
+        assert_eq!(events[0].status.as_deref(), Some("thinking"));
+        assert_eq!(events[1].tool_name.as_deref(), Some("run_command"));
+        assert_eq!(events[1].content, "npm test");
+        assert_eq!(
+            events[2].content,
+            gnomcode_core::chat_meta::with_image_markers(String::new(), 1)
+        );
+    }
+
     #[test]
     fn codex_incremental_settings_preserve_idle_state_and_workspace() {
         use super::{FileCtx, SourceAdapter, codex::CodexAdapter};
@@ -752,22 +827,33 @@ mod tests {
     }
 
     #[test]
-    fn claude_conversation_fixture_excludes_tool_results() {
+    fn claude_conversation_fixture_keeps_tool_calls_but_never_their_results() {
         use super::{FileCtx, SourceAdapter, claude::ClaudeAdapter};
         let bytes = include_bytes!("../../../fixtures/claude-code/v2.1/session_sample.jsonl");
         let batch = ClaudeAdapter::new().parse(&FileCtx::default(), bytes);
-        assert_eq!(batch.chat_events.len(), 2);
-        assert_eq!(batch.chat_events[0].role, gnomcode_core::ChatRole::User);
-        assert_eq!(
-            batch.chat_events[1].role,
-            gnomcode_core::ChatRole::Assistant
+        let (steps, spoken): (Vec<_>, Vec<_>) = batch
+            .chat_events
+            .iter()
+            .partition(|event| event.role == gnomcode_core::ChatRole::Tool);
+        // The conversation itself: the prompt and the reply.
+        assert_eq!(spoken.len(), 2);
+        assert_eq!(spoken[0].role, gnomcode_core::ChatRole::User);
+        assert_eq!(spoken[1].role, gnomcode_core::ChatRole::Assistant);
+        assert!(spoken.iter().all(|event| event.content == "[REDACTED]"));
+        // The two Bash calls are steps with a name and at most a short description; the two
+        // tool results (and any output they carry) are never stored.
+        assert_eq!(steps.len(), 2);
+        assert!(
+            steps
+                .iter()
+                .all(|event| event.tool_name.as_deref() == Some("Bash"))
         );
         assert!(
-            batch
-                .chat_events
+            steps
                 .iter()
-                .all(|event| event.content == "[REDACTED]")
+                .all(|event| event.content.chars().count() <= 141)
         );
+        assert_ne!(steps[0].event_id, steps[1].event_id);
     }
 
     #[test]

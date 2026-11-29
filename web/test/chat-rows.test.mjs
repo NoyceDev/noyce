@@ -1,0 +1,33 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { register } from 'node:module';
+
+register('./ts-resolve-hook.mjs', import.meta.url);
+const { chatFromRow, changesFromStatus } = await import(new URL('../app-ui/data/local.ts', import.meta.url));
+
+test('a chat row names its project, falling back to the folder for older desktops', () => {
+  const row = { id: 'claude-code:1', agent: 'claude-code', title: 'Fix it', last_event_at: '2026-11-29T10:00:00Z' };
+  assert.equal(chatFromRow({ ...row, project_name: 'gnomcode' }).project, 'gnomcode');
+  assert.equal(chatFromRow({ ...row, repo_path: String.raw`C:\Users\Wahaj\Documents\GitHub\gnomcode` }).project, 'gnomcode');
+  assert.equal(chatFromRow({ ...row, repo_path: '/home/wahaj/work/storefront/' }).project, 'storefront');
+  assert.equal(chatFromRow({ ...row, project_name: 'Named', repo_path: '/x/other' }).project, 'Named');
+  assert.equal(chatFromRow(row).project, 'No project');
+});
+
+test('a chat row carries whether Gnomcode can send to it and where it runs', () => {
+  const row = { id: 'codex:1', agent: 'codex', title: 'x' };
+  assert.equal(chatFromRow({ ...row, managed: false, surface_label: 'Codex desktop app' }).managed, false);
+  assert.equal(chatFromRow({ ...row, managed: false, surface_label: 'Codex desktop app' }).surface, 'Codex desktop app');
+  assert.equal(chatFromRow({ ...row, managed: true }).managed, true);
+  assert.equal(chatFromRow(row).managed, undefined);
+});
+
+test('changed files are listed from git status when the whole diff was too big to send', () => {
+  const status = [' M crates/a.rs', '?? web/new.ts', 'D  gone.md', 'R  old.txt -> renamed.txt'].join(String.fromCharCode(10));
+  const files = changesFromStatus(status);
+  assert.deepEqual(files.map((f) => [f.file, f.state]), [['crates/a.rs', 'changed'], ['web/new.ts', 'new'], ['gone.md', 'deleted'], ['renamed.txt', 'renamed']]);
+  assert.ok(files.every((f) => f.pending && f.patch === ''));
+  assert.deepEqual(changesFromStatus(''), []);
+});
+
