@@ -3,7 +3,7 @@
   "appName": "Gnomcode",
   "webDir": "www",
   "server": {
-    "url": "https://gnomcode.vercel.app/remote",
+    "url": "https://gnomcode.vercel.app/console",
     "androidScheme": "https",
     "allowNavigation": [
       "gnomcode.vercel.app",

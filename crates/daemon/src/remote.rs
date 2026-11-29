@@ -581,7 +581,13 @@ async fn run_connection(
                 }
             }
             inbound = reader.next() => {
-                let Some(Ok(Message::Binary(bytes))) = inbound else { break; };
+                // Control frames (a relay's keep-alive ping, a pong) are not part of the protocol and must
+                // never end the link; the websocket layer answers pings by itself.
+                let bytes = match inbound {
+                    Some(Ok(Message::Binary(bytes))) => bytes,
+                    Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => continue,
+                    _ => break,
+                };
                 if bytes.len() > 65536 { break; }
                 if room.channel.lock().await.is_some() && serde_json::from_slice::<Value>(&bytes).ok().and_then(|v|v.get("type").and_then(Value::as_str).map(str::to_owned)).as_deref()==Some("hello") {continue;}
                 if room.channel.lock().await.is_none() {

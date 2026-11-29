@@ -98,7 +98,7 @@ export default function AuthPage() {
         else router.push("/console");
       } else if (mode === "forgot") {
         const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
-          redirectTo: typeof window !== "undefined" ? `${window.location.origin}/settings` : undefined,
+          redirectTo: typeof window !== "undefined" ? `${window.location.origin}/console` : undefined,
         });
         if (error) setError(error.message);
         else setMessage("Password reset instructions have been sent to your email address.");

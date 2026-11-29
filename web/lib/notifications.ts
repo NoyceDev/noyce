@@ -93,7 +93,7 @@ export async function sendAppNotification(payload: NotificationPayload): Promise
     icon,
     badge: '/icons/gnomcode-192.png',
     tag: payload.tag || 'gnomcode-alert',
-    data: payload.data || { url: '/remote' },
+    data: payload.data || { url: '/console' },
     renotify: true
   };
 
@@ -141,7 +141,7 @@ export async function triggerTestNotification(): Promise<boolean> {
     title: 'Gnomcode Notifications Ready',
     body: 'Alerts are configured for agent turns, approvals and completions on this device.',
     tag: 'gnomcode-test',
-    data: { url: '/remote' }
+    data: { url: '/console' }
   });
 }
 

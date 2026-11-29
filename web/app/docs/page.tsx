@@ -4,14 +4,14 @@ import Link from "next/link";
 import { CopyCommand } from "../components/CopyCommand";
 import { PlatformDownloads } from "../downloads/PlatformDownloads";
 
-export const metadata = pageMetadata("/docs", "Gnomcode Documentation", "Install Gnomcode, launch AI coding agents, switch models and pair your phone. Guides for agent support, cost, quota and privacy.");
+export const metadata = pageMetadata("/docs", "Gnomcode Documentation", "Install Gnomcode, switch between Claude Code, Codex and Antigravity when a limit runs out, approve from your phone, and find every guide.");
 
 const docsJsonLd = {
   "@context": "https://schema.org",
   "@type": "TechArticle",
   headline: "gnomcode Technical Documentation and Architecture Guide",
   description:
-    "Complete manual for monitoring AI coding agents: setup, log adapters, CLI usage, and REST API.",
+    "Manual for running Claude Code, Codex and Antigravity with Gnomcode: setup, switching, phone control, CLI usage and REST API.",
   author: {
     "@type": "Organization",
     name: "gnomcode",
@@ -61,12 +61,12 @@ export default function DocsPage() {
               gnomcode Documentation
             </h1>
             <p>
-              Gnomcode is a local-first agent orchestrator. Launch supported official CLIs, work in redacted local conversations, switch with a compact handoff and pair a device for encrypted Remote.
+              Gnomcode is an open source app for Claude Code, Codex and Antigravity. Chat with all three in one place, switch with a handoff when a limit runs out, search every chat, compare two agents, and approve from your phone over an encrypted connection.
             </p>
           </header>
 
           {/* Section 1: Quickstart */}
-          <section id="guides"><h2>Gnomcode guides</h2><p>Choose a workflow, then check capability and release details.</p><ul className="sp-guide-related"><li><Link href="/docs/getting-started">Getting started</Link></li><li><Link href="/docs/model-switching">Model switching</Link></li><li><Link href="/docs/remote-access">Remote access</Link></li><li><Link href="/docs/supported-agents">Supported agents</Link></li><li><Link href="/docs/quota-and-cost">Quota and cost</Link></li><li><Link href="/docs/model-pricing">Model pricing</Link></li><li><Link href="/docs/automate-multiple-agents">Automate multiple agents</Link></li><li><Link href="/docs/prompt-from-phone">Prompt from phone</Link></li><li><Link href="/docs/faq">FAQ</Link></li><li><Link href="/docs/quota-limits-explained">Quota limits explained</Link></li><li><Link href="/docs/privacy">Privacy</Link></li><li><Link href="/docs/claude-code-vs-codex">Claude Code vs Codex</Link></li></ul></section>
+          <section id="guides"><h2>Gnomcode guides</h2><p>Choose a workflow, then check capability and release details.</p><ul className="sp-guide-related"><li><Link href="/docs/getting-started">Getting started</Link></li><li><Link href="/docs/model-switching">Model switching</Link></li><li><Link href="/docs/remote-access">Remote access</Link></li><li><Link href="/docs/supported-agents">Supported agents</Link></li><li><Link href="/docs/quota-and-cost">Quota and cost</Link></li><li><Link href="/docs/model-pricing">Model pricing</Link></li><li><Link href="/docs/automate-multiple-agents">Automate multiple agents</Link></li><li><Link href="/docs/prompt-from-phone">Prompt from phone</Link></li><li><Link href="/docs/faq">FAQ</Link></li><li><Link href="/docs/quota-limits-explained">Quota limits explained</Link></li><li><Link href="/docs/privacy">Privacy</Link></li><li><Link href="/docs/claude-code-vs-codex">Claude Code vs Codex</Link></li><li><Link href="/docs/switch-when-limit-reached">When a limit runs out</Link></li><li><Link href="/docs/approve-from-phone">Approve from your phone</Link></li><li><Link href="/docs/search-ai-coding-history">Search your chats</Link></li><li><Link href="/docs/compare-ai-coding-agents">Compare agents</Link></li><li><Link href="/docs/android-app">Android app</Link></li></ul></section>
           <section id="quickstart" className="mb-14 scroll-mt-24">
             <h2>
               Quickstart

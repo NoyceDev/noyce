@@ -28,6 +28,8 @@ export class RemoteLink {
   private incoming: Promise<void> = Promise.resolve();
   private epoch = 0;
   private retry: ReturnType<typeof setTimeout> | null = null;
+  /** Failed attempts in a row; spaces retries out so a flapping link never hammers the relay. */
+  private failures = 0;
   private started = false;
   private hiddenAt = 0;
 
@@ -39,11 +41,12 @@ export class RemoteLink {
   /** Rebuilds the link now (the Reconnect button). */
   reconnect() {
     this.reason = '';
+    this.failures = 0;
     void this.connect();
   }
 
   private set(state: LinkState) {
-    if (state === 'ready') this.reason = '';
+    if (state === 'ready') { this.reason = ''; this.failures = 0; }
     this.state = state;
     this.listeners.forEach((fn) => fn());
   }
@@ -173,7 +176,8 @@ export class RemoteLink {
       this.socket = ws;
       let helloTimer: ReturnType<typeof setInterval> | undefined;
       const hello = () => { if (ws.readyState === WebSocket.OPEN) ws.send(new TextEncoder().encode(JSON.stringify({ type: 'hello', public_key: keys.publicHex }))); };
-      ws.onopen = () => { hello(); helloTimer = setInterval(hello, 2000); };
+      let opened = false;
+      ws.onopen = () => { opened = true; hello(); helloTimer = setInterval(hello, 2000); };
       ws.onmessage = (event) => {
         this.incoming = this.incoming.then(async () => {
           if (ws !== this.socket || epoch !== this.epoch) return;
@@ -208,9 +212,10 @@ export class RemoteLink {
         clearInterval(helloTimer);
         if (ws !== this.socket || epoch !== this.epoch) return;
         this.waiters.splice(0).forEach((w) => { clearTimeout(w.timer); w.reject(new Error('Connection lost')); });
-        this.reason = event.reason === 'Peer disconnected' ? 'Your desktop went away. It may be asleep or closed.' : navigator.onLine === false ? 'This device is offline.' : 'The connection dropped.';
+        this.reason = event.reason === 'Peer disconnected' ? 'Your desktop went away. It may be asleep or closed.' : navigator.onLine === false ? 'This device is offline.' : !opened ? 'Another device may already be connected to your desktop, or the relay is unreachable.' : 'The connection dropped.';
         this.set('offline');
-        this.retry = setTimeout(() => void this.connect(), 2000);
+        // 2s, 4s, 8s ... up to 30s; a link that came up resets this.
+        this.retry = setTimeout(() => void this.connect(), Math.min(30000, 2000 * 2 ** Math.min(this.failures++, 4)));
       };
     } catch {
       if (epoch !== this.epoch) return;

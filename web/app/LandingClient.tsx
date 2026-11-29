@@ -8,7 +8,7 @@ import "./controls.css";
 import ThemeControl from "../components/ThemeControl";
 import { PlatformDownloads, useDownloadLabel } from "./downloads/PlatformDownloads";
 import { landingFaq } from "../lib/landing-faq";
-import HeroWorkflow from "./components/HeroWorkflow";
+import HeroScreens from "./components/HeroScreens";
 import { ProviderLogo } from "./components/ProviderLogo";
 
 const agents = [
@@ -17,9 +17,12 @@ const agents = [
   { name: "Antigravity", provider: "antigravity" },
 ] as const;
 const features = [
-  ["Hit a limit. Keep the task moving.", "Switch supported agents with a compact briefing of objectives and changed files. Keep the original history and continue with another model. Browse workspace files, diffs and agent documents in the same console."],
-  ["Away from your desk. Still in control.", "Read the conversation, attach files up to 15 MiB, send the next instruction and answer approval prompts from your phone over an end-to-end encrypted channel. Claude Code approvals work through its hook; Codex and Antigravity approvals need protocol mode, which you turn on per agent."],
-  ["One view of usage and limits.", "Compare recorded tokens, estimated API-equivalent spend and remaining quota across agents. Every number is labelled exact, estimated, from the vendor API or unknown, and unknown stays unknown."],
+  ["Hit a limit. Keep the task moving.", "When Claude Code, Codex or Antigravity runs out, Gnomcode switches to another agent with a compact briefing of the goal and changed files. Switch by hand, ask first, or let it switch for you. The original history stays."],
+  ["See what the agent really did.", "Read its reasoning, the commands it ran, the files it edited and the screenshots its tools took, in the same chat. Tool steps fold into one quiet line you can open. Only a short redacted summary is stored, never tool output."],
+  ["Away from your desk. Still in control.", "Read the conversation, send the next instruction and approve or deny what an agent is waiting on from your phone, over an end-to-end encrypted channel. Approvals show on every screen, and nothing is ever approved automatically."],
+  ["Two agents, one request.", "Give the same task to two agents at once, each in its own copy of your project. Compare their answers and changed files side by side, keep the one you like and discard the other."],
+  ["Find anything you ever asked.", "Search words inside every chat across all three agents, on your own computer. History from before you installed Gnomcode is included, and nothing leaves your machine."],
+  ["One view of usage and limits.", "Compare tokens, estimated API-equivalent spend and remaining quota across agents, and see what your plan is worth each month. Every number is labelled exact, estimated, from the vendor API or unknown, and unknown stays unknown."],
 ];
 
 
@@ -94,24 +97,24 @@ export default function LandingPage() {
 
     <div id="content">
       <section className="sp-hero sp-width">
-        <div className="sp-hero-copy"><h1>Switch agents. Keep the task moving.</h1><p>Run Claude Code, Codex and Antigravity from one local workspace. When one hits a limit, Gnomcode carries a concise handoff so the next agent picks up the task.</p><div className="sp-actions"><Link className="sp-button-primary" href="/downloads">{downloadLabel} <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6" /></svg></Link><a className="sp-button-outline" href="#demo">Try the live demo <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M12 5v14m-6-6 6 6 6-6" /></svg></a></div><small>Open source under Apache-2.0. For Windows, macOS and Linux.</small></div>
-        <HeroWorkflow />
+        <div className="sp-hero-copy"><h1>When one AI coding agent runs out, keep going in another.</h1><p>Gnomcode is an open source app for Claude Code, Codex and Antigravity. Chat with all three in one place, switch with a handoff when a limit hits, and approve or steer them from your phone.</p><div className="sp-actions"><Link className="sp-button-primary" href="/downloads">{downloadLabel} <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6" /></svg></Link><a className="sp-button-outline" href="#demo">Try the live demo <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M12 5v14m-6-6 6 6 6-6" /></svg></a></div><small>Open source under Apache-2.0, with no account needed to start. For Windows, macOS, Linux and Android.</small></div>
+        <HeroScreens />
       </section>
 
 
 
       <section className="sp-marquee" id="agents" aria-label="Supported agents"><div className="sp-width"><span className="sp-label">Works with</span><ul className="sp-agent-row">{agents.map((agent) => <li className="sp-agent-item" key={agent.name}><ProviderLogo provider={agent.provider} size={24} /><strong>{agent.name}</strong></li>)}</ul></div></section>
 
-      <section className="sp-features sp-width" id="features" data-reveal><div className="sp-section-head"><h2>Keep working across agents.</h2></div><div className="sp-feature-grid">{features.map(([title, copy]) => <article key={title}><h3>{title}</h3><p>{copy}</p><span className="sp-feature-line" aria-hidden="true" /></article>)}</div></section>
+      <section className="sp-features sp-width" id="features" data-reveal><div className="sp-section-head"><h2>Everything you need to run more than one AI coding agent.</h2></div><div className="sp-feature-grid">{features.map(([title, copy]) => <article key={title}><h3>{title}</h3><p>{copy}</p><span className="sp-feature-line" aria-hidden="true" /></article>)}</div></section>
 
       <section className="sp-demo sp-width" id="demo" aria-labelledby="demo-title">
         <div className="sp-section-head"><div><h2 id="demo-title">Try the real app.</h2><p>This is Gnomcode itself, running on made-up data. Open <b>Build the checkout flow</b>: Claude Code is almost out of its limit, so press <b>Switch to Codex</b>.</p></div><span>Live demo</span></div>
         <div className="sp-demo-frame"><iframe src="/demo" title="Gnomcode live demo" loading="lazy" /></div>
       </section>
 
-      <section className="sp-privacy" data-reveal><div className="sp-width"><div className="sp-section-head"><h2>Local by default. Encrypted when remote.</h2></div><div className="sp-privacy-grid">{[["Local history", "Keep redacted conversations on your desktop."], ["Encrypted Remote", "Conversations reach your paired device through E2EE."], ["No telemetry", "No product analytics or tracking. Open source and auditable."], ["Your choice", "Account metadata sync is optional and separately disclosed."]].map(([title, copy]) => <div key={title}><h3>{title}</h3><p>{copy}</p></div>)}</div></div></section>
+      <section className="sp-privacy" data-reveal><div className="sp-width"><div className="sp-section-head"><h2>Local by default. Encrypted when remote.</h2></div><div className="sp-privacy-grid">{[["Local history", "Redacted conversations stay on your computer. Search runs there too."], ["Encrypted Remote", "Chats and approvals reach your paired phone through end-to-end encryption. The relay only sees ciphertext."], ["No telemetry", "No product analytics or tracking. Open source and auditable."], ["Your choice", "Publishing usage numbers to your account is optional and never includes chat text."]].map(([title, copy]) => <div key={title}><h3>{title}</h3><p>{copy}</p></div>)}</div></div></section>
 
-      <section className="sp-start sp-width" data-reveal aria-labelledby="start-title"><h2 id="start-title">Start at your desk. Continue wherever you are.</h2><p>Install Gnomcode, open a workspace and launch your agent. Connect another device when you want to keep working away from your desktop.</p><div className="sp-actions"><Link className="sp-button-primary" href="/downloads">{downloadLabel}</Link><Link className="sp-button-outline" href="/docs/getting-started">Get started</Link></div></section>
+      <section className="sp-start sp-width" data-reveal aria-labelledby="start-title"><h2 id="start-title">Start at your desk. Continue wherever you are.</h2><p>Install Gnomcode, open a project and start an agent. Scan once to pair your phone, then follow and approve your agents from anywhere.</p><div className="sp-actions"><Link className="sp-button-primary" href="/downloads">{downloadLabel}</Link><Link className="sp-button-outline" href="/docs/getting-started">Get started</Link></div></section>
 
       <section className="sp-width sp-landing-downloads" data-reveal><div className="sp-section-head"><h2>Choose your platform.</h2></div><PlatformDownloads /></section>
 
@@ -120,8 +123,8 @@ export default function LandingPage() {
     </div>
     <footer className="sp-footer" data-reveal>
       <div className="sp-width sp-footer-grid">
-        <div className="sp-footer-intro"><Link className="sp-brand" href="/"><Mark /><span>gnomcode</span></Link><h2>Keep your agents moving.</h2><p>Launch, switch and control AI coding agents. Local-first, with encrypted access from paired devices.</p></div>
-        <div><span>Product</span><Link href="/auth">Console</Link><Link href="/docs/getting-started">Get started</Link><Link href="/downloads">Downloads</Link></div>
+        <div className="sp-footer-intro"><Link className="sp-brand" href="/"><Mark /><span>gnomcode</span></Link><h2>Keep your agents moving.</h2><p>The local-first app for Claude Code, Codex and Antigravity: one chat, one set of limits, encrypted control from your phone.</p></div>
+        <div><span>Product</span><Link href="/console">Open the app</Link><Link href="/docs/getting-started">Get started</Link><Link href="/downloads">Downloads</Link></div>
         <div><span>Resources</span><Link href="/docs">Documentation</Link><Link href="/docs/supported-agents">Supported agents</Link></div>
         <div><span>Legal</span><Link href="/privacy">Privacy</Link><Link href="/terms">Terms</Link><Link href="/auth">Account</Link><ThemeControl className="sp-footer-theme" /></div>
       </div>

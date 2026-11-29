@@ -1,33 +1,73 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { createRequire } from 'node:module';
 import test from 'node:test';
 
+const { WebSocket: Peer } = createRequire(new URL('../fly/package.json', import.meta.url))('ws');
 const PORT = 18000 + Math.floor(Math.random() * 1000);
 const ROOM = 'room_abcdefghijklmnop';
 
-function open(role) {
+function open(role, options = {}) {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(`ws://127.0.0.1:${PORT}/relay/${ROOM}?role=${role}`);
-    ws.closed = new Promise((r) => ws.addEventListener('close', () => r(true)));
-    ws.addEventListener('open', () => resolve(ws));
-    ws.addEventListener('error', () => reject(new Error(`${role} refused`)));
+    const ws = new Peer(`ws://127.0.0.1:${PORT}/relay/${ROOM}?role=${role}`, options);
+    ws.closed = new Promise((r) => ws.on('close', () => r(true)));
+    ws.on('open', () => resolve(ws));
+    ws.on('error', (e) => reject(new Error(`${role} refused: ${e.message}`)));
+    ws.on('unexpected-response', (_req, res) => reject(new Error(`${role} refused: ${res.statusCode}`)));
   });
 }
 
-test('a phone that comes back replaces its dead socket and the desktop stays paired', async (t) => {
-  const server = spawn(process.execPath, ['fly/server.mjs'], { cwd: new URL('..', import.meta.url), env: { ...process.env, PORT: String(PORT) }, stdio: 'pipe' });
+async function relay(t, env = {}) {
+  const server = spawn(process.execPath, ['fly/server.mjs'], { cwd: new URL('..', import.meta.url), env: { ...process.env, PORT: String(PORT), ...env }, stdio: 'pipe' });
   t.after(() => server.kill());
   await new Promise((resolve) => server.stdout.on('data', (d) => String(d).includes('listening') && resolve()));
+}
 
+test('a phone that stopped answering is replaced and the desktop stays paired', async (t) => {
+  await relay(t);
   const desktop = await open('desktop');
-  const first = await open('phone');
+  const dead = await open('phone', { autoPong: false });
   const second = await open('phone');
-  await first.closed;
-  assert.equal(desktop.readyState, WebSocket.OPEN);
-
-  const got = new Promise((resolve) => desktop.addEventListener('message', (e) => resolve(e.data)));
+  await dead.closed;
+  assert.equal(desktop.readyState, Peer.OPEN);
+  const got = new Promise((resolve) => desktop.once('message', (data) => resolve(String(data))));
   second.send('hello');
   assert.equal(await got, 'hello');
   desktop.close();
   second.close();
+});
+
+test('two live devices never evict each other', async (t) => {
+  await relay(t);
+  const desktop = await open('desktop');
+  const first = await open('phone');
+  await assert.rejects(open('phone'), /409/);
+  assert.equal(first.readyState, Peer.OPEN);
+  const got = new Promise((resolve) => desktop.once('message', (data) => resolve(String(data))));
+  first.send('still here');
+  assert.equal(await got, 'still here');
+  desktop.close();
+  first.close();
+});
+
+test('a desktop is never sent ping frames, because installed desktops drop the link on one', async (t) => {
+  await relay(t, { HEARTBEAT_MS: '150' });
+  const desktop = await open('desktop');
+  let pings = 0;
+  desktop.on('ping', () => { pings++; desktop.close(); });
+  const phone = await open('phone');
+  await new Promise((resolve) => setTimeout(resolve, 800));
+  assert.equal(pings, 0);
+  assert.equal(desktop.readyState, Peer.OPEN);
+  assert.equal(phone.readyState, Peer.OPEN);
+  desktop.close();
+  phone.close();
+});
+
+test('a second desktop is refused while the first is connected', async (t) => {
+  await relay(t);
+  const first = await open('desktop');
+  await assert.rejects(open('desktop'), /409/);
+  assert.equal(first.readyState, Peer.OPEN);
+  first.close();
 });

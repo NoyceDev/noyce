@@ -1,6 +1,14 @@
 # Gnomcode Technical Specification & Model Reference
 
-Gnomcode is a local-first runtime and orchestrator for Claude Code, Codex and Antigravity. Release builds are available for Windows, macOS and Linux, and the CLI installs with `npm install -g gnomcode`.
+Gnomcode is a local-first runtime and orchestrator for Claude Code, Codex and Antigravity. Release builds are available for Windows, macOS, Linux and Android (signed APK), and the CLI installs with `npm install -g gnomcode`.
+
+## Current features (v1.3.5)
+- Chats show the agent's reasoning, tool steps and tool screenshots for Claude Code, Codex and Antigravity; only a short redacted summary of each step is stored.
+- Long chats load in pages as you scroll up. Local full-text search covers what was said in every chat.
+- Approvals waiting in any chat show on every screen with Allow once and Deny; nothing is approved automatically.
+- Compare mode runs two agents on one request in separate Git worktrees; you keep one result.
+- Automatic switching when a limit runs out (ask first, automatic or never), with a chosen model per agent.
+- Phone: Android app and browser, push notifications, reconnect with a stated reason, optional keep-awake for the phone.
 
 ## Architectural Principles & Invariants
 1. Local-First & Privacy: Redacted conversation history is stored strictly on the local machine in SQLite. Unencrypted chat content is never sent to cloud sync. Unrelated file contents and tool outputs are filtered prior to persistence.

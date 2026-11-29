@@ -62,4 +62,28 @@ test('record README demo frames', async ({ page, openApp }) => {
   await shot();
   await page.locator('.chat-row', { hasText: 'settings screen flicker' }).first().click();
   await shot();
+
+  // Stills for the website, in dark and light, captured from the same real app.
+  const site = path.resolve(__dirname, '..', 'public', 'screens');
+  await mkdir(site, { recursive: true });
+  const still = async (name: string, theme: 'dark' | 'light') => {
+    await page.evaluate((t) => { document.documentElement.dataset.theme = t; }, theme);
+    await page.waitForTimeout(700);
+    await page.screenshot({ path: path.join(site, `${name}-${theme}.png`) }); // converted to .webp by the site-screens step
+  };
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await openApp();
+  await page.locator('.chat-row', { hasText: 'Add retry with exponential' }).first().click();
+  await page.waitForTimeout(600);
+  const chatHash = await page.evaluate(() => location.hash);
+  for (const theme of ['dark', 'light'] as const) await still('chat', theme);
+  await openApp('#/insights');
+  for (const theme of ['dark', 'light'] as const) await still('insights', theme);
+  await page.setViewportSize({ width: 390, height: 800 });
+  await openApp(chatHash);
+  const hide = page.getByRole('button', { name: 'Hide overview' });
+  if (await hide.count()) await hide.click();
+  for (const theme of ['dark', 'light'] as const) await still('phone-chat', theme);
+  await openApp('#/insights');
+  for (const theme of ['dark', 'light'] as const) await still('phone-insights', theme);
 });
