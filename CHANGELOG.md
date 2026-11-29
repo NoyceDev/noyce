@@ -2,66 +2,24 @@
 
 ## 1.3.4 - 2026-11-29
 
-Includes everything listed under 1.3.3, 1.3.2 and 1.3.1, which were tagged but never released, plus:
+A rebuilt Gnomcode: one app on the desktop, in the browser, on the website and on Android.
 
-- A custom accent now colors the whole app: backgrounds, panels and lines take a little of its hue, while text stays readable. High contrast stays pure black or white.
-- Added and removed lines in the diff view are highlighted to the end of the longest line when scrolled sideways, on every row.
-- The copy button under replies works everywhere (it falls back when the clipboard is blocked) and shows an animated check when done.
-- Show and hide for passwords and PINs is an eye icon instead of a text button.
-- The message rail on the chat's right edge keeps your first and latest message at its ends however many there are.
-- Older messages show the time they were sent: clock time today, Yesterday, the weekday, then the date.
-- Settings has a gear icon.
-- Pick the model each agent switches to when a limit runs out (Settings, Fallback order); suggestions, the Switch button and automatic switching all use it, and you can still change the model in any chat.
-
-## 1.3.3 - 2026-11-29
-
-Includes everything listed under 1.3.2 and 1.3.1, which were tagged but never released, plus:
-
-- Images in chats: images you paste into Claude Code, Codex or Antigravity show in the chat, read from the agent's own history when you open it and never copied into Gnomcode; files you attach in Gnomcode show as thumbnails and chips.
-- While an agent runs in Gnomcode, the working line shows its current step from its terminal, for all three agents.
-- Workspace terminals open as tabs: start another shell, switch between them, and close one to end it. Terminals no longer show a large blank gap after opening or resizing.
-- Chats running in another app are clearly watch-only, with Continue in Gnomcode to reply from here.
-- Markdown files render in the file view, with a Source toggle.
-- The composer keeps one line in narrow chats; resizing a pane no longer resizes the Overview; the sidebar filter menu stays on screen; panels keep their margin with the sidebar closed.
-- Many more working verbs, some silly.
-
-## 1.3.2 - 2026-11-29
-
-Includes everything listed under 1.3.1, which was tagged but never released, plus:
-
-- While an agent works, the chat shows that it is working and its latest step in plain words.
-- Edit text files from a chat and open any file in your IDE (VS Code, Cursor, Antigravity, Windsurf, Zed or Sublime, or your default app); a workspace terminal sits next to the agent terminal on the desktop.
-- Appearance: light, dark or system, a separate high contrast mode for both, and any accent color, adjusted so text always stays readable.
-- Sidebar filters by search, agent and status, sorting, and paging; archived, scratch and temp folders stay hidden unless you show them.
-- Shaped loading placeholders and subtle motion throughout; panes fade under their top edge when scrolled.
-- @ mentions list files and open folders; the limits popup opens on hover; the session limit leads while all limits are healthy.
-- A chat started in Gnomcode shows once, not twice.
-- The workspace terminal (a plain shell in the chat's folder) now works from the phone and website too, over the encrypted link.
-- Long chats have a rail of your messages on the right edge: hover to read one, click to jump to it.
-- Limits name the quota pool when an agent has several (Antigravity's Gemini and Claude models), so two "Session" rows are no longer ambiguous.
-- Website and phone: a sign-in screen when signed out, Settings shows only what works there, and on phones Settings is its own screen.
-- The Android app has the Gnomcode icon and splash screen.
-
-## 1.3.1 - 2026-11-29
-
-- The agent menu lists each agent's models, so a new chat can start on a specific model and a chat can move to one.
-- Claude Code models were not matched to Claude Code, so moving a chat to Claude Code found no model; fixed.
-- Search in the title bar (and Ctrl/Cmd+K) finds chats by title or project.
-- Insights shows every agent's limits beside your usage, with run-out and reset times.
-- On Windows and Linux the window buttons no longer cover the top bar; on macOS the top bar leaves room for the window controls.
-- The hidden-folders note in the sidebar wraps instead of being cut off.
-- Settings no longer shows an empty Security page on the desktop.
-- Packaged smoke tests check for the new app.
-
-## 1.3.0 - 2026-11-29
-
-- A rebuilt app, the same on the desktop, in the browser, on the website and on Android: New chat, your projects and chats in one sidebar, Insights and Automations, with Settings in one window.
-- Chats gain an Overview with the agent terminal, changes, files, artifacts, subagents, queued messages you can edit, and actions to resume, continue in Gnomcode or merge, open a PR for or discard a worktree.
-- The composer picks the agent, folder and where it runs (including WSL), sends later, attaches files, mentions files with @ and runs quick actions with /.
-- Phones get full-screen sheets for chats, Overview, changes and the terminal, with larger touch targets.
-- The website has a live demo of the real app, and the Android app can be downloaded from the downloads page, which picks it automatically on Android.
-- Newly launched chats appear right away, and the agent name updates as soon as you switch.
-- The old consoles and Remote companion are retired.
+- New chat, your projects and chats in one sidebar, Insights and Automations, with Settings in one window. The old consoles and Remote companion are retired.
+- Chats gain an Overview with the agent terminal, a workspace terminal (a plain shell in the chat's folder, in tabs: start another, switch, close one to end it; it works from the phone too), changes, files, artifacts, subagents, queued messages you can edit, and actions to resume, continue in Gnomcode or merge, open a PR for or discard a worktree.
+- Edit text files from a chat and open any file in your IDE (VS Code, Cursor, Antigravity, Windsurf, Zed or Sublime, or your default app). Markdown files render, with a Source toggle.
+- While an agent works, the chat shows that it is working and its current step in plain words, read from the agent's terminal for all three agents, with plenty of working verbs, some silly.
+- Images in chats: images pasted into Claude Code, Codex or Antigravity show in the chat, read from the agent's own history when you open it and never copied into Gnomcode. Files you attach in Gnomcode show as thumbnails and chips.
+- Chats running in another app are clearly watch-only, with Continue in Gnomcode to reply from here. A chat started in Gnomcode shows once, and newly launched chats appear right away.
+- The composer picks the agent and its model, the folder and where it runs (including WSL), sends later, attaches files, mentions files and folders with @ and runs quick actions with /. It keeps one line in narrow chats.
+- Limits for every agent show in the agent menu (it opens on hover) and beside your usage in Insights, naming the quota pool when an agent has several. The session limit leads while all limits are healthy.
+- Pick the model each agent switches to when a limit runs out (Settings, Fallback order). Suggestions, the Switch button and automatic switching all use it, and you can still change the model in any chat. Moving a chat to Claude Code now finds its model.
+- Appearance: light, dark or system, a separate high contrast mode for both, and any accent color, which tints the whole app while text always stays readable.
+- Search in the title bar (and Ctrl/Cmd+K) finds chats. The sidebar filters by agent and status, sorts and pages, and keeps archived, scratch and temp folders hidden unless you show them.
+- A rail of your messages on the chat's right edge jumps around long chats, and messages show when they were sent (clock time, Yesterday, the weekday, then the date).
+- Shaped loading placeholders and subtle motion throughout, panes that fade under their top edge when scrolled, a copy button under replies with an animated check, an eye icon to show or hide passwords and PINs, diff lines highlighted to their end, and a gear icon for Settings.
+- Phones get full-screen sheets for chats, Overview, changes, the terminal and Settings, larger touch targets, a sign-in screen when signed out, and Settings that shows only what works on the phone and website.
+- The website has a live demo of the real app. The Android app has the Gnomcode icon and splash screen, and it can be downloaded from the downloads page, which picks it automatically on Android.
+- On Windows and Linux the window buttons no longer cover the top bar, and on macOS the top bar leaves room for the window controls.
 
 ## 1.2.3 - 2026-11-28
 
