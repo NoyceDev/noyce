@@ -145,6 +145,40 @@ impl Database {
         Ok(())
     }
 
+    /// The model to switch to for each agent (`claude-code`, `codex`, `antigravity`), when the
+    /// user picked one; agents without an entry use their default.
+    ///
+    /// # Errors
+    /// Returns [`Error`] on SQLite query failure.
+    pub fn get_fallback_models(&self) -> Result<std::collections::BTreeMap<String, String>, Error> {
+        let raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM desktop_preferences WHERE key = 'fallback_models'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(raw
+            .and_then(|v| serde_json::from_str(&v).ok())
+            .unwrap_or_default())
+    }
+
+    /// Saves the model to switch to for each agent.
+    ///
+    /// # Errors
+    /// Returns [`Error`] on SQLite write failure.
+    pub fn save_fallback_models(
+        &self,
+        models: &std::collections::BTreeMap<String, String>,
+    ) -> Result<(), Error> {
+        self.conn.execute(
+            "INSERT INTO desktop_preferences(key,value) VALUES ('fallback_models',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [serde_json::to_string(models)?],
+        )?;
+        Ok(())
+    }
+
     /// Sets and saves the global routing and failover policy.
     ///
     /// # Errors

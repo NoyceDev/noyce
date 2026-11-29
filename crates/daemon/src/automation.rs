@@ -873,11 +873,20 @@ async fn route_limited(db: &Arc<Mutex<Database>>) {
             }
         }
         let catalogs = crate::model_catalog::discover().await;
+        // An agent with a chosen switch model only offers that model (Settings, Fallback order).
+        let preferred = store(db, |db| db.get_fallback_models())
+            .await
+            .unwrap_or_default();
         let choices: Vec<_> = catalogs
             .iter()
             .filter(|p| matches!(p.status.as_str(), "authenticated" | "configured"))
             .flat_map(|p| p.models.iter())
             .filter(|m| matches!(provider(&m.agent), "codex" | "claude-code" | "antigravity"))
+            .filter(|m| {
+                preferred
+                    .get(provider(&m.agent))
+                    .is_none_or(|want| *want == m.model)
+            })
             .collect();
         let candidate_labels: Vec<(String, String, String)> = store(db, {
             let pairs: Vec<(String, String, String)> = choices

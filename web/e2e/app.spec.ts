@@ -188,3 +188,75 @@ test('quick actions can be added and removed in Settings', async ({ page, openAp
   await row.getByRole('button', { name: 'Delete' }).click();
   await expect(row).toBeHidden();
 });
+
+test('copying a reply confirms with a check and a click on it works', async ({ page, openApp, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const copy = page.getByRole('button', { name: 'Copy reply' }).first();
+  await copy.scrollIntoViewIfNeeded();
+  await copy.click();
+  await expect(page.getByRole('button', { name: 'Copied' }).first()).toBeVisible();
+  const text = await page.evaluate(() => navigator.clipboard.readText());
+  expect(text.length).toBeGreaterThan(0);
+  // The check goes back to the copy icon on its own.
+  await expect(page.getByRole('button', { name: 'Copy reply' }).first()).toBeVisible({ timeout: 5000 });
+});
+
+test('a password field shows and hides what was typed with an eye icon, not a text button', async ({ page, openApp }) => {
+  await openApp('#settings');
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'Account' }).click();
+  const field = dialog.locator('#acc-password');
+  await expect(field).toHaveAttribute('type', 'password');
+  const eye = dialog.getByRole('button', { name: 'Show' });
+  expect((await eye.innerText()).trim()).toBe('');
+  await eye.click();
+  await expect(field).toHaveAttribute('type', 'text');
+  await dialog.getByRole('button', { name: 'Hide' }).click();
+  await expect(field).toHaveAttribute('type', 'password');
+});
+
+test('every row of a diff highlights to the end of the longest line when scrolled sideways', async ({ page, openApp }) => {
+  await openApp();
+  const widths = await page.evaluate(() => {
+    const pre = document.createElement('pre');
+    pre.className = 'diff-body';
+    pre.style.cssText = 'width:300px;height:120px;position:fixed;left:10px;top:10px;z-index:99';
+    pre.innerHTML = `<div class="diff-lines"><span class="ins">short</span><span class="ins">${'x'.repeat(120)}</span><span class="rem">mid</span></div>`;
+    document.body.appendChild(pre);
+    const spans = [...pre.querySelectorAll('span')].map((s) => Math.round(s.getBoundingClientRect().width));
+    const out = { client: pre.clientWidth, scroll: pre.scrollWidth, spans };
+    pre.remove();
+    return out;
+  });
+  expect(widths.scroll).toBeGreaterThan(widths.client);
+  expect(new Set(widths.spans).size).toBe(1);
+  expect(widths.spans[0]).toBe(widths.scroll);
+});
+
+test('the message rail keeps the first and the latest message at its two ends', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openApp();
+  const fit = await page.evaluate(() => {
+    const chat = document.createElement('section');
+    chat.className = 'chat';
+    chat.style.cssText = 'position:fixed;left:20px;top:20px;width:600px;height:500px;min-width:0';
+    const rail = document.createElement('nav');
+    rail.className = 'ask-rail';
+    rail.innerHTML = Array.from({ length: 150 }, () => '<button class="ask-tick"></button>').join('');
+    chat.appendChild(rail);
+    document.body.appendChild(chat);
+    const box = rail.getBoundingClientRect();
+    const ticks = rail.querySelectorAll('.ask-tick');
+    const first = ticks[0].getBoundingClientRect();
+    const last = ticks[ticks.length - 1].getBoundingClientRect();
+    const out = { top: first.top - box.top, bottom: box.bottom - last.bottom, scrolls: rail.scrollHeight > rail.clientHeight + 1 };
+    chat.remove();
+    return out;
+  });
+  // Neither end is cut off, and the ticks shrink to fit instead of overflowing.
+  expect(fit.top).toBeGreaterThanOrEqual(-0.5);
+  expect(fit.bottom).toBeGreaterThanOrEqual(-0.5);
+  expect(fit.scrolls).toBe(false);
+});

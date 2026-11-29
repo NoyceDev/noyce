@@ -5,7 +5,13 @@
 Includes everything listed under 1.3.3, 1.3.2 and 1.3.1, which were tagged but never released, plus:
 
 - A custom accent now colors the whole app: backgrounds, panels and lines take a little of its hue, while text stays readable. High contrast stays pure black or white.
-- Added and removed lines in the diff view are highlighted to the end of the longest line when scrolled sideways.
+- Added and removed lines in the diff view are highlighted to the end of the longest line when scrolled sideways, on every row.
+- The copy button under replies works everywhere (it falls back when the clipboard is blocked) and shows an animated check when done.
+- Show and hide for passwords and PINs is an eye icon instead of a text button.
+- The message rail on the chat's right edge keeps your first and latest message at its ends however many there are.
+- Older messages show the time they were sent: clock time today, Yesterday, the weekday, then the date.
+- Settings has a gear icon.
+- Pick the model each agent switches to when a limit runs out (Settings, Fallback order); suggestions, the Switch button and automatic switching all use it, and you can still change the model in any chat.
 
 ## 1.3.3 - 2026-11-29
 

@@ -3,8 +3,9 @@
 import MarkdownIt from 'markdown-it';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Approval, Change, Chat as ChatT, Message, Model, ProviderLimits, Source } from '../data/source';
-import { ago, when } from '../ui/format';
+import { ago, stamp, when } from '../ui/format';
 import { Icon } from '../ui/Icon';
+import { CopyButton } from '../ui/Copy';
 import { SkChat, SkInline } from '../ui/Skeleton';
 import { Resizer, useStoredWidth } from '../ui/Resizer';
 import { Composer } from '../shell/Composer';
@@ -247,8 +248,8 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
               <div key={b.m.id} className="reply">
                 <div className="md" dangerouslySetInnerHTML={{ __html: md.render(b.m.text) }} />
                 <div className="reply-meta">
-                  <button type="button" className="icon-btn" aria-label="Copy reply" onClick={() => navigator.clipboard?.writeText(b.m.text)}><Icon name="copy" size={15} /></button>
-                  <span>{ago(b.m.at)}</span>
+                  <CopyButton text={b.m.text} label="Copy reply" />
+                  <span title={new Date(b.m.at).toLocaleString()}>{stamp(b.m.at)}</span>
                 </div>
               </div>
             ))}
@@ -342,15 +343,22 @@ function DiffView({ change, width, onClose }: { change: Change; width: number; o
         <button type="button" className="icon-btn" aria-label="Close diff" onClick={onClose}><Icon name="close" size={16} /></button>
       </header>
       <pre className="diff-body">
-        {lines.map((l, i) => (
-          <span key={i} className={l.startsWith('@@') ? 'hunk' : l.startsWith('+') ? 'ins' : l.startsWith('-') ? 'rem' : ''}>{l || ' '}{'\n'}</span>
-        ))}
+        <div className="diff-lines">
+          {lines.map((l, i) => (
+            <span key={i} className={l.startsWith('@@') ? 'hunk' : l.startsWith('+') ? 'ins' : l.startsWith('-') ? 'rem' : ''}>{l || ' '}{'\n'}</span>
+          ))}
+        </div>
       </pre>
     </section>
   );
 }
 
+/** The model to switch a chat to on `agent`: the one picked in Settings, else the agent's first. */
 async function firstModel(source: Source, agent: string): Promise<Model | undefined> {
+  const picked = await source.command({ type: 'switch_target', current: agent }, 'switch_target')
+    .then((r) => (r.models as Record<string, string> | undefined)?.[agent])
+    .catch(() => undefined);
+  if (picked) return { agent: agent as Model['agent'], id: picked, name: picked };
   const models = await source.models();
   return models.find((m) => m.agent === agent && m.id !== '@default') || models.find((m) => m.agent === agent);
 }

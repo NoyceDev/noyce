@@ -203,23 +203,36 @@ pub(super) async fn routing_policy_get_handler(
         .get_routing_policy()
         .unwrap_or(gnomcode_core::RoutingPolicy::AskFirst);
     let order = db.get_fallback_order().unwrap_or_default();
-    let suggestion = match query.current.as_deref() {
-        Some(current) => {
-            let now = chrono::Utc::now();
-            let mut left: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
-            for snap in db.get_latest_quota_snapshots().unwrap_or_default() {
-                if let Some(pct) = gnomcode_core::quota::remaining_pct(&snap, now) {
-                    let entry = left.entry(snap.provider.clone()).or_insert(pct);
-                    *entry = entry.min(pct);
-                }
-            }
-            gnomcode_core::quota::suggest_fallback(current, &order, &left)
-        }
-        None => None,
-    };
+    let models = db.get_fallback_models().unwrap_or_default();
+    let suggestion = query
+        .current
+        .as_deref()
+        .and_then(|current| switch_target(&db, current).0);
     Ok(Json(
-        json!({ "policy": policy.as_str(), "fallback_order": order, "suggestion": suggestion }),
+        json!({ "policy": policy.as_str(), "fallback_order": order, "fallback_models": models, "suggestion": suggestion }),
     ))
+}
+
+/// Where a chat on `current` should switch to: the first agent in the user's fallback order
+/// with enough left, and the model the user picked for that agent (none means its default).
+pub(crate) fn switch_target(
+    db: &gnomcode_store::Database,
+    current: &str,
+) -> (Option<String>, Option<String>) {
+    let order = db.get_fallback_order().unwrap_or_default();
+    let now = chrono::Utc::now();
+    let mut left: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
+    for snap in db.get_latest_quota_snapshots().unwrap_or_default() {
+        if let Some(pct) = gnomcode_core::quota::remaining_pct(&snap, now) {
+            let entry = left.entry(snap.provider.clone()).or_insert(pct);
+            *entry = entry.min(pct);
+        }
+    }
+    let agent = gnomcode_core::quota::suggest_fallback(current, &order, &left);
+    let model = agent
+        .as_ref()
+        .and_then(|a| db.get_fallback_models().ok()?.get(a).cloned());
+    (agent, model)
 }
 
 /// Payload for updating global routing policy.
@@ -229,6 +242,8 @@ pub struct UpdateRoutingPolicyRequest {
     pub policy: String,
     /// Providers to fall back to, most preferred first; unchanged when absent.
     pub fallback_order: Option<Vec<String>>,
+    /// The model to switch to per agent; an empty value clears it. Unchanged when absent.
+    pub fallback_models: Option<std::collections::BTreeMap<String, String>>,
 }
 
 /// Turns the opt-in vendor limits reading on or off for `claude` or `antigravity`
@@ -280,6 +295,18 @@ pub(super) async fn routing_policy_post_handler(
             .take(8)
             .collect();
         db.save_fallback_order(&order)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    }
+    if let Some(models) = payload.fallback_models {
+        let models: std::collections::BTreeMap<String, String> = models
+            .into_iter()
+            .filter(|(agent, model)| {
+                matches!(agent.as_str(), "claude-code" | "codex" | "antigravity")
+                    && !model.trim().is_empty()
+                    && model.len() <= 200
+            })
+            .collect();
+        db.save_fallback_models(&models)
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     }
 

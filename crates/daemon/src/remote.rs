@@ -838,6 +838,13 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
         Some("terminal_screen" | "terminal_input") => remote_terminal(db, &request).await,
         Some("chat_image") => crate::chat_images::remote_command(db, &request).await,
         Some("agent_activity") => agent_activity(db, &request).await,
+        Some("switch_target") => {
+            let current = request["current"].as_str().unwrap_or("").to_owned();
+            let db = db.lock().await;
+            let (agent, model) = crate::api::switch_target(&db, &current);
+            let picks = db.get_fallback_models().unwrap_or_default();
+            json!({"type": "switch_target", "agent": agent, "model": model, "models": picks})
+        }
         Some("workspace_terminal" | "workspace_terminals" | "close_workspace_terminal") => {
             workspace_terminal_command(db, &request).await
         }
