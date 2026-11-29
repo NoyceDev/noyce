@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Approval, Change, Chat as ChatT, Message, Model, ProviderLimits, Source } from '../data/source';
 import { ago, when } from '../ui/format';
 import { Icon } from '../ui/Icon';
+import { SkChat, SkInline } from '../ui/Skeleton';
 import { Resizer, useStoredWidth } from '../ui/Resizer';
 import { Composer } from '../shell/Composer';
 import { diffStats } from '../data/local';
@@ -36,6 +37,49 @@ function toolLine(b: { count: number; names: string[] }): string {
   return `${b.count} ${b.count === 1 ? 'step' : 'steps'}${names ? ` · ${names}` : ''}${b.names.length > 3 ? ' and more' : ''}`;
 }
 
+const VERBS = ['Thinking', 'Tinkering', 'Pondering', 'Noodling', 'Cooking', 'Wrangling', 'Untangling', 'Brewing', 'Scheming', 'Puzzling'];
+const STEP: [RegExp, string][] = [
+  [/^(bash|shell|exec|run|command|terminal|powershell)/i, 'Running'],
+  [/^(read|view|cat|open)/i, 'Reading'],
+  [/^(edit|write|apply|patch|create|multiedit|str_replace)/i, 'Editing'],
+  [/^(grep|search|find|glob|ls|list)/i, 'Searching'],
+  [/^(web|fetch|browse)/i, 'Looking up'],
+  [/^(task|agent|spawn)/i, 'Delegating'],
+  [/^(todo|plan)/i, 'Planning'],
+];
+
+/** The agent's latest step, in words: "Running npm test", "Editing src/app.ts". */
+function describeStep(messages: Message[]): string | null {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.role === 'user') return null;
+    // Plain words only: markdown marks, links and code fences are dropped.
+    const first = m.text.replace(/```[\s\S]*?```/g, ' ').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/[*_`#>~]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 140);
+    if (m.role === 'tool') {
+      const verb = STEP.find(([re]) => re.test(m.tool || ''))?.[1];
+      return `${verb || (m.tool ? `Using ${m.tool}` : 'Working')}${first ? `: ${first}` : ''}`;
+    }
+    if (m.role === 'assistant' && first) return first;
+  }
+  return null;
+}
+
+/** Shown while the agent works, so a quiet chat never looks stuck. */
+function Working({ messages }: { messages: Message[] }) {
+  const [tick, setTick] = useState(0);
+  useEffect(() => { const t = window.setInterval(() => setTick((n) => n + 1), 2800); return () => window.clearInterval(t); }, []);
+  const step = describeStep(messages);
+  return (
+    <div className="working" role="status" aria-live="polite">
+      <span className="working-dots" aria-hidden="true"><i /><i /><i /></span>
+      <div className="grow" style={{ minWidth: 0 }}>
+        <div className="working-verb" key={tick}>{VERBS[tick % VERBS.length]}...</div>
+        {step && <div className="working-step ellipsis" title={step}>{step}</div>}
+      </div>
+    </div>
+  );
+}
+
 export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }: {
   source: Source;
   chat: ChatT;
@@ -52,11 +96,12 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
   const scroller = useRef<HTMLDivElement>(null);
   const [openDiff, setOpenDiffState] = useState<Change | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
-  const [terminal, setTerminal] = useState(false);
+  const [terminal, setTerminalKind] = useState<null | 'agent' | 'workspace'>(null);
+  const setTerminal = (on: boolean) => setTerminalKind(on ? 'agent' : null);
   // One side pane at a time: a diff, a file, or the terminal.
   const setOpenDiff = (c: Change | null) => { setOpenDiffState(c); if (c) { setPreview(null); setTerminal(false); } };
   const openPreview = (p: Preview) => { setPreview(p); setOpenDiffState(null); setTerminal(false); };
-  const openTerminal = () => { setTerminal(true); setOpenDiffState(null); setPreview(null); };
+  const openTerminal = (kind: 'agent' | 'workspace' = 'agent') => { setTerminalKind(kind); setOpenDiffState(null); setPreview(null); };
   const [setup, reloadSetup] = useSetup(source, chat);
   const [toast, setToast] = useState('');
   const mention = useMemo(() => mentionFiles(source, chat.id), [source, chat.id]);
@@ -106,8 +151,8 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
           atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
         }}>
           <div className="chat-column">
-            {messages === null && Array.from({ length: 4 }, (_, i) => <div key={i} className="skeleton" style={{ height: 56 }} />)}
-            {messages !== null && view.length === 0 && <p className="empty">No messages yet. Say what you want to build.</p>}
+            {messages === null && <SkChat />}
+            {messages !== null && view.length === 0 && chat.state !== 'running' && <p className="empty">No messages yet. Say what you want to build.</p>}
             {view.map((b, i) => b.kind === 'tools' ? (
               <div key={`t${i}`} className="tool-line"><Icon name="chevronRight" size={14} />{toolLine(b)}</div>
             ) : b.m.role === 'user' ? (
@@ -122,6 +167,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
               </div>
             ))}
 
+            {chat.state === 'running' && approvals.length === 0 && messages !== null && <Working messages={messages} />}
             {approvals.map((a) => (
               <div key={a.id} className="inline-ask" role="group" aria-label="The agent is asking">
                 <span className="grow">{a.summary}</span>
@@ -137,7 +183,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
                 <SwitchButton source={source} chat={chat} target={next.provider} name={next.name} onDone={() => { load(); onChanged?.(); }} onError={setError} />
               </div>
             )}
-            {setup && <SetupNotice source={source} chat={chat} setup={setup} onDone={() => { reloadSetup(); load(); }} onTerminal={openTerminal} />}
+            {setup && <SetupNotice source={source} chat={chat} setup={setup} onDone={() => { reloadSetup(); load(); }} onTerminal={() => openTerminal()} />}
             {toast && <p className="notice" role="status"><span className="grow">{toast}</span></p>}
             {error && <p className="error" role="alert">{error}</p>}
           </div>
@@ -168,11 +214,11 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
         </div>
       </section>
 
-      {terminal && <TerminalPane source={source} chat={chat} onClose={() => setTerminal(false)} />}
+      {terminal && <TerminalPane key={terminal} source={source} chat={chat} workspace={terminal === 'workspace'} onClose={() => setTerminal(false)} />}
       {preview && (
         <>
           <Resizer width={diffWidth} onChange={setDiffWidth} side="right" label="Resize file view" />
-          <FileView preview={preview} width={diffWidth} onClose={() => setPreview(null)} />
+          <FileView source={source} chat={chat} preview={preview} width={diffWidth} onClose={() => setPreview(null)} />
         </>
       )}
       {openDiff && (
@@ -184,7 +230,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
       {panelOpen && (
         <>
           <Resizer width={panelWidth} onChange={setPanelWidth} side="right" label="Resize overview panel" />
-          <Overview source={source} chat={chat} width={panelWidth} onOpenChat={onOpenChat} openFile={openDiff?.file ?? null} onOpenFile={setOpenDiff} onPreview={openPreview} onTerminal={openTerminal} terminalOpen={terminal} onToast={setToast} />
+          <Overview source={source} chat={chat} width={panelWidth} onOpenChat={onOpenChat} openFile={openDiff?.file ?? null} onOpenFile={setOpenDiff} onPreview={openPreview} onTerminal={openTerminal} terminal={terminal} onToast={setToast} />
         </>
       )}
     </div>
@@ -229,7 +275,7 @@ function SwitchButton({ source, chat, target, name, onDone, onError }: { source:
   );
 }
 
-function Overview({ source, chat, width, onOpenChat, openFile, onOpenFile, onPreview, onTerminal, terminalOpen, onToast }: { source: Source; chat: ChatT; width: number; onOpenChat: (id: string) => void; openFile: string | null; onOpenFile: (c: Change) => void; onPreview: (p: Preview) => void; onTerminal: () => void; terminalOpen: boolean; onToast: (m: string) => void }) {
+function Overview({ source, chat, width, onOpenChat, openFile, onOpenFile, onPreview, onTerminal, terminal, onToast }: { source: Source; chat: ChatT; width: number; onOpenChat: (id: string) => void; openFile: string | null; onOpenFile: (c: Change) => void; onPreview: (p: Preview) => void; onTerminal: (kind: 'agent' | 'workspace') => void; terminal: null | 'agent' | 'workspace'; onToast: (m: string) => void }) {
   const [changes, setChanges] = useState<Change[] | null>(null);
   const [branch, setBranch] = useState<string | null>(null);
   const [showFiles, setShowFiles] = useState(false);
@@ -247,10 +293,11 @@ function Overview({ source, chat, width, onOpenChat, openFile, onOpenFile, onPre
   return (
     <aside className="panel overview" style={{ width }} aria-label="Overview">
       <div className="ov-label">Overview</div>
-      <button type="button" className="ov-row" aria-pressed={terminalOpen} onClick={onTerminal}><Icon name="terminal" /><span className="grow">Agent terminal</span></button>
+      <button type="button" className="ov-row" aria-pressed={terminal === 'agent'} onClick={() => onTerminal('agent')}><Icon name="terminal" /><span className="grow">Agent terminal</span></button>
+      {source.desktop && <button type="button" className="ov-row" aria-pressed={terminal === 'workspace'} onClick={() => onTerminal('workspace')}><Icon name="terminal" /><span className="grow">Workspace terminal</span><span className="meta">shell</span></button>}
       <button type="button" className="ov-row" aria-expanded={showFiles} onClick={() => setShowFiles((v) => !v)}>
         <Icon name="diff" /><span className="grow">Changes</span>
-        {changes === null ? <span className="meta">...</span> : changes.length === 0 ? <span className="meta">None</span> : <><span className="add">+{added}</span><span className="del">-{removed}</span></>}
+        {changes === null ? <span className="meta"><SkInline /></span> : changes.length === 0 ? <span className="meta">None</span> : <><span className="add">+{added}</span><span className="del">-{removed}</span></>}
       </button>
       {showFiles && (changes || []).map((c) => (
         <button key={c.file} type="button" className="ov-file" title={c.file} aria-current={openFile === c.file ? 'true' : undefined} onClick={() => onOpenFile(c)}>

@@ -311,6 +311,11 @@ fn claude_cli() -> Option<std::path::PathBuf> {
     standard_cli("claude")
 }
 
+/// Finds `name` as an executable in `directory` (with Windows launcher extensions).
+pub(crate) fn find_executable(directory: &Path, name: &str) -> Option<std::path::PathBuf> {
+    find_executable_in(directory, name)
+}
+
 fn find_executable_in(directory: &Path, name: &str) -> Option<std::path::PathBuf> {
     #[cfg(windows)]
     {

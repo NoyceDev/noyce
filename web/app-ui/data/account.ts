@@ -23,6 +23,10 @@ export class AccountSource implements Source {
   readonly link = new RemoteLink();
   readonly connection = this.link;
   readonly desktop: DesktopApi | null = null;
+  readonly account = {
+    email: async () => (await supabase.auth.getSession()).data.session?.user.email ?? null,
+    signOut: async () => { await supabase.auth.signOut(); },
+  };
   private snapshot: Snapshot | null = null;
   private snapshotAt = 0;
 

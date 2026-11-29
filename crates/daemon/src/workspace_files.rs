@@ -180,6 +180,55 @@ fn list_workspace_dir(root: &Path, rel_raw: &str) -> Result<WorkspaceListing, Fi
     })
 }
 
+/// Largest file the editor saves; bigger files are only previewed.
+const MAX_SAVE_BYTES: usize = 1024 * 1024;
+
+/// Replaces the text of an existing, confined workspace file. New files, `.git`, paths that
+/// escape the workspace and binary or oversized content are refused. Writes go to a sibling
+/// temporary file first, then replace the original, so a failed save never truncates it.
+pub(crate) fn save_workspace_file(
+    root: &Path,
+    rel_raw: &str,
+    content: &str,
+) -> Result<(), FileAccessError> {
+    use gnomcode_core::file_preview::{PreviewKind, classify};
+    if content.len() > MAX_SAVE_BYTES {
+        return Err(FileAccessError::BadPath("File is too large to edit here"));
+    }
+    let rel = validate_relative_path(rel_raw, false)?;
+    let (_, canonical_file) = canonical_confined_path(root, &rel)?;
+    if !canonical_file.is_file() {
+        return Err(FileAccessError::BadPath("Target is not a file"));
+    }
+    let name = rel
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut head = Vec::new();
+    std::fs::File::open(&canonical_file)
+        .and_then(|file| {
+            std::io::Read::read_to_end(&mut std::io::Read::take(file, 8 * 1024), &mut head)
+        })
+        .map_err(|_| FileAccessError::Io)?;
+    if !matches!(
+        classify(&name, &head).kind,
+        PreviewKind::Text
+            | PreviewKind::Code
+            | PreviewKind::Markdown
+            | PreviewKind::Json
+            | PreviewKind::Csv
+    ) {
+        return Err(FileAccessError::BadPath("Only text files can be edited"));
+    }
+    let temp = canonical_file.with_file_name(format!(".{name}.gnomcode-save"));
+    std::fs::write(&temp, content.as_bytes())
+        .and_then(|()| std::fs::rename(&temp, &canonical_file))
+        .map_err(|_| {
+            let _ = std::fs::remove_file(&temp);
+            FileAccessError::Io
+        })
+}
+
 /// Reads a confined workspace file for preview using the `core::file_preview` policy.
 ///
 /// Text is capped and flagged `truncated`; images, PDFs and other binaries are inlined as a
@@ -393,6 +442,40 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                 Err(_) => json!({"type": "error", "message": "Could not read workspace file"}),
             }
         }
+        "save_repo_file" => {
+            let content = request
+                .get("content")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let path = rel_path.clone();
+            match tokio::task::spawn_blocking(move || {
+                save_workspace_file(&workspace, &rel_path, &content)
+            })
+            .await
+            {
+                Ok(Ok(())) => {
+                    json!({"type": "save_repo_file_ack", "session_id": session_owned, "path": path})
+                }
+                Ok(Err(err)) => json!({"type": "error", "message": err.message()}),
+                Err(_) => json!({"type": "error", "message": "Could not save workspace file"}),
+            }
+        }
+        "open_in_editor" => {
+            let path = rel_path.clone();
+            let opened = validate_relative_path(&rel_path, false)
+                .and_then(|rel| canonical_confined_path(&workspace, &rel))
+                .and_then(|(root, file)| {
+                    gnomcode_platform::editor::open_in_editor(&root, &file)
+                        .map_err(|_| FileAccessError::BadPath("No app could open this file"))
+                });
+            match opened {
+                Ok(app) => {
+                    json!({"type": "open_in_editor_ack", "session_id": session_owned, "path": path, "app": app})
+                }
+                Err(err) => json!({"type": "error", "message": err.message()}),
+            }
+        }
         _ => json!({"type": "error", "message": "Unsupported workspace file command"}),
     }
 }
@@ -400,6 +483,36 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn save_replaces_text_files_inside_the_workspace_only() {
+        let root = tempfile::tempdir().expect("root");
+        std::fs::write(root.path().join("notes.md"), "old").expect("seed");
+        std::fs::write(
+            root.path().join("logo.png"),
+            [0x89, b'P', b'N', b'G', 0, 1, 2],
+        )
+        .expect("png");
+        save_workspace_file(
+            root.path(),
+            "notes.md",
+            "new text
+",
+        )
+        .expect("save");
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("notes.md")).expect("read"),
+            "new text
+"
+        );
+        assert!(save_workspace_file(root.path(), "../outside.md", "x").is_err());
+        assert!(save_workspace_file(root.path(), "missing.md", "x").is_err());
+        assert!(save_workspace_file(root.path(), "logo.png", "x").is_err());
+        assert!(
+            save_workspace_file(root.path(), "notes.md", &"a".repeat(MAX_SAVE_BYTES + 1)).is_err()
+        );
+        assert!(!root.path().join(".notes.md.gnomcode-save").exists());
+    }
     use gnomcode_core::{AgentId, Project, Session, SessionState, Surface};
 
     fn seeded_db_with_session(session_id: &str, repo: &Path) -> Arc<Mutex<Database>> {
