@@ -653,3 +653,8 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
 .ask-tick::before { max-height: 100%; }
 .order-model { height: 28px; max-width: 190px; min-width: 0; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text-2); font: inherit; font-size: var(--t-small); padding: 0 6px; }
 @media (max-width: 720px) { .order li { height: auto; flex-wrap: wrap; padding: 6px 4px 6px 12px; } .order-model { order: 5; flex: 1 1 100%; max-width: none; } }
+/* A long prompt shows its first lines and fades; "Show more" opens all of it. */
+.bubble.clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 8; line-clamp: 8; overflow: hidden; }
+.bubble-wrap .bubble.clamped { mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent); -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent); }
+.see-more { align-self: flex-end; height: 26px; padding: 0 10px; border: 0; border-radius: 13px; background: transparent; color: var(--muted); font-size: var(--t-small); cursor: pointer; }
+.see-more:hover { color: var(--text); background: var(--hover); }

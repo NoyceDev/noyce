@@ -1,7 +1,7 @@
 // A conversation: readable centred column, quiet tool activity, approvals and the
 // run-out switch inline, and the overview panel on the right.
 import MarkdownIt from 'markdown-it';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Approval, Change, Chat as ChatT, Message, Model, ProviderLimits, Source } from '../data/source';
 import { ago, stamp, when } from '../ui/format';
 import { Icon } from '../ui/Icon';
@@ -98,6 +98,30 @@ function AskRail({ scroller, asks }: { scroller: React.RefObject<HTMLDivElement 
   );
 }
 
+/** Your words, collapsed to a few lines when long, with a toggle that appears only when they overflow. */
+function ClampedBubble({ text }: { text: string }) {
+  const box = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false);
+  const [overflowing, setOverflowing] = useState(false);
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const measure = () => { if (!open) setOverflowing(el.scrollHeight > el.clientHeight + 2); };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [text, open]);
+  return (
+    <>
+      <div ref={box} className={`bubble${open ? '' : ' clamped'}`}>{text}</div>
+      {(overflowing || open) && (
+        <button type="button" className="see-more" aria-expanded={open} onClick={() => setOpen((v) => !v)}>{open ? 'Show less' : 'Show more'}</button>
+      )}
+    </>
+  );
+}
+
 /** Your message, with files attached in Gnomcode shown under it. */
 function UserMessage({ source, chat, m, onOpen }: { source: Source; chat: ChatT; m: Message; onOpen: (p: Preview) => void }) {
   const { body, files, images } = useMemo(() => {
@@ -111,7 +135,7 @@ function UserMessage({ source, chat, m, onOpen }: { source: Source; chat: ChatT;
   return (
     <div className="bubble-wrap" data-ask={m.id}>
       {images > 0 && <HistoryImages source={source} eventId={m.id} count={images} onOpen={onOpen} />}
-      {body.trim() && <div className="bubble">{body}</div>}
+      {body.trim() && <ClampedBubble text={body} />}
       {files.length > 0 && <Attachments source={source} chat={chat} files={files} onOpen={onOpen} />}
     </div>
   );

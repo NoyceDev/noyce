@@ -68,6 +68,21 @@ export function isAllowedExternalUrl(input: string): boolean {
   }
 }
 
+/**
+ * A link the user clicked in a chat: an ordinary web address, opened in the system browser. Only
+ * http and https, no embedded credentials, and a sane length; files, scripts and custom
+ * protocols are never opened.
+ */
+export function isOpenableLink(input: string): boolean {
+  if (typeof input !== 'string' || input.length > 2048) return false;
+  try {
+    const url = new URL(input);
+    return (url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password && url.hostname !== '';
+  } catch {
+    return false;
+  }
+}
+
 export function windowChrome(platform: string, dark: boolean): Pick<Electron.BrowserWindowConstructorOptions, 'titleBarStyle' | 'titleBarOverlay' | 'autoHideMenuBar'> {
   return {autoHideMenuBar:true,titleBarStyle:platform === 'darwin' ? 'hiddenInset' : 'hidden',
     ...(platform === 'darwin' ? {} : {titleBarOverlay:{color:dark ? '#0d0d0f' : '#f6f7f8',symbolColor:dark ? '#ededee' : '#15191f',height:32}})};

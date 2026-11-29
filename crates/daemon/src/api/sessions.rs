@@ -876,6 +876,20 @@ pub(super) async fn list_sessions_handler(
             s.device_name = Some(host.clone());
         }
     }
+    // Each row says whether Gnomcode can send to it, by the same rule the phone's rows use.
+    let sessions: Vec<serde_json::Value> = sessions
+        .into_iter()
+        .map(|s| {
+            let managed = crate::remote::chat_is_managed(
+                live_hosted.contains(&s.id),
+                db.conversation_launch(&s.id).ok().flatten().is_some(),
+                &s.surface,
+            );
+            let mut row = serde_json::to_value(&s).unwrap_or_default();
+            row["managed"] = serde_json::json!(managed);
+            row
+        })
+        .collect();
 
     let (_, ongoing_count) = db
         .list_sessions_paginated_with_hosts(None, Some("ongoing"), &live_hosted, 0, 1)
@@ -889,7 +903,7 @@ pub(super) async fn list_sessions_handler(
 
     #[derive(Serialize)]
     struct PaginatedResponse {
-        sessions: Vec<gnomcode_store::SessionListItem>,
+        sessions: Vec<serde_json::Value>,
         total_count: usize,
         page: usize,
         limit: usize,

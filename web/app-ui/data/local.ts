@@ -55,6 +55,7 @@ function bridge(): { chooseWorkspace?: () => Promise<string | null> } | undefine
 }
 
 export type RawSession = {
+  repo_path?: string | null;
   managed?: boolean;
   surface_label?: string | null;
   id: string;
@@ -105,7 +106,8 @@ export function chatFromRow(raw: RawSession): Chat {
     title: raw.name?.trim() || raw.title?.trim() || 'Untitled chat',
     agent: (raw.agent || 'unknown') as Agent,
     model: raw.model || undefined,
-    project: raw.project_name || 'No project',
+    // Older desktops send no project name to the phone; the folder's name is the same thing.
+    project: raw.project_name || raw.repo_path?.split(/[\\/]/).filter(Boolean).pop() || 'No project',
     state: state(raw),
     lastAt: raw.last_event_at || '',
     subagents: (raw.subagents || []).map(chatFromRow),
@@ -208,9 +210,9 @@ export class LocalSource implements Source {
       // Once the agent has written its own history the chat is already listed: keep one row,
       // and remember the hosted id so a chat opened by that id stays open.
       const known = h.native_id ? chats.find((c) => c.id === h.native_id || c.id.endsWith(`:${h.native_id}`)) : undefined;
-      if (known) { known.hostedId = h.session_id; continue; }
+      if (known) { known.hostedId = h.session_id; known.managed = true; continue; }
       const project = h.repo_path.split(/[\\/]/).filter(Boolean).pop() || 'No project';
-      chats.unshift({ id: h.session_id, title: h.title || project, agent: (h.agent === 'claude' ? 'claude-code' : h.agent === 'agy' ? 'antigravity' : h.agent) as Agent, project, state: 'running', lastAt: h.started_at, subagents: [] });
+      chats.unshift({ id: h.session_id, title: h.title || project, agent: (h.agent === 'claude' ? 'claude-code' : h.agent === 'agy' ? 'antigravity' : h.agent) as Agent, project, state: 'running', lastAt: h.started_at, subagents: [], managed: true });
     }
     return chats;
   }

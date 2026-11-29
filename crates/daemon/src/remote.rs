@@ -1643,6 +1643,13 @@ fn external_surface(surface: &str) -> bool {
     matches!(surface, "desktop_app" | "ide")
 }
 
+/// Whether a chat can take messages from Gnomcode: it is hosted or was launched by Gnomcode, and
+/// does not run in another app (desktop app or IDE), which Gnomcode can only watch. The phone
+/// rows and the desktop list share this rule.
+pub(crate) fn chat_is_managed(hosted: bool, launched: bool, surface: &str) -> bool {
+    (hosted || launched) && !external_surface(surface)
+}
+
 /// Gives subagents with no recorded name the first line of the task their parent gave them,
 /// so lists show "Check the redirect URLs" instead of "Subagent 3".
 fn name_subagents_by_task(db: &Database, rows: &mut [Value]) {
@@ -1687,6 +1694,11 @@ pub(crate) fn conversation_sessions(
     // Bindings run Git for each host; work them out once for the whole list.
     let bindings = session_bindings(sessions, hosted);
     let quota = db.get_latest_quota_snapshots()?;
+    let project_names: std::collections::HashMap<String, String> = db
+        .list_projects()?
+        .into_iter()
+        .map(|project| (project.id, project.name))
+        .collect();
     let worktrees = crate::worktree_api::index();
     let mut visible = Vec::new();
     let hidden = db.hidden_conversations()?;
@@ -1800,8 +1812,20 @@ pub(crate) fn conversation_sessions(
         }
         row["hosted"] = json!(host.is_some());
         // Started or continued in Gnomcode, so it can take messages; others are watched only.
-        row["managed"] =
-            json!(host.is_some() || db.conversation_launch(id).ok().flatten().is_some());
+        row["managed"] = json!(managed);
+        // The project name for the phone's list: the project's own, else the folder's name.
+        if row["project_name"].as_str().is_none_or(str::is_empty) {
+            let from_project = row["project_id"]
+                .as_str()
+                .and_then(|project| project_names.get(project).cloned());
+            let from_path = row["repo_path"]
+                .as_str()
+                .and_then(|path| Path::new(path).file_name())
+                .map(|name| name.to_string_lossy().into_owned());
+            if let Some(name) = from_project.or(from_path).filter(|name| !name.is_empty()) {
+                row["project_name"] = json!(name);
+            }
+        }
         if let Some(session) = observed {
             let (kind, tool, turn) = db.live_inputs(&session.id)?;
             let state = session.state.as_str();
@@ -2104,6 +2128,15 @@ mod tests {
         for expected in ["claude-code", "codex", "antigravity"] {
             assert!(names.contains(&expected), "missing {expected} in {names:?}");
         }
+    }
+
+    #[test]
+    fn managed_chats_are_owned_by_gnomcode_and_not_running_in_another_app() {
+        assert!(!chat_is_managed(false, false, "cli"));
+        assert!(chat_is_managed(true, false, "cli"));
+        assert!(chat_is_managed(false, true, "cli"));
+        assert!(!chat_is_managed(true, true, "desktop_app"));
+        assert!(!chat_is_managed(false, true, "ide"));
     }
 
     #[test]

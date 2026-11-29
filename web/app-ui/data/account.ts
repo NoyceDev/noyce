@@ -53,15 +53,24 @@ export class AccountSource implements Source {
     return this.snapshot;
   }
 
+  /** Titles seen over the live link this session. Kept in memory only, never stored. */
+  private titles = new Map<string, string>();
+
   async chats(): Promise<Chat[]> {
     if (this.live) {
       const reply = await this.link.request({ type: 'sessions', page: 1, limit: 200 }, 'sessions').catch(() => null);
-      if (reply) return ((reply.sessions as RawSession[]) || []).filter((s) => !s.parent_session_id).map(chatFromRow);
+      if (reply) {
+        const chats = ((reply.sessions as RawSession[]) || []).filter((s) => !s.parent_session_id).map(chatFromRow);
+        for (const c of chats) this.titles.set(c.id, c.title);
+        return chats;
+      }
     }
-    // Snapshots omit titles for privacy; name chats by agent and project instead of repeating the project.
+    // Snapshots omit titles for privacy. A title already seen over the live link this session is
+    // kept; otherwise name the chat by its agent.
     return ((await this.snap()).sessions || []).filter((s) => !s.parent_session_id).map((s) => {
       const chat = chatFromRow(s);
-      return s.title ? chat : { ...chat, title: `${NAMES[chat.agent] || chat.agent} chat` };
+      if (s.title) return chat;
+      return { ...chat, title: this.titles.get(chat.id) || `${NAMES[chat.agent] || chat.agent} chat` };
     });
   }
 

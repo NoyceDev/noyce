@@ -3,7 +3,7 @@ import squirrelStartup from 'electron-squirrel-startup';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { get, type IncomingMessage } from 'node:http';
 import * as path from 'node:path';
-import { activationArguments, workspaceLaunchHash, desktopNotification, daemonEnvironment, isAllowedExternalUrl, isAllowedResource, isDaemonNavigation, trayBadgeName, trayTooltip, windowChrome } from './security';
+import { activationArguments, workspaceLaunchHash, desktopNotification, daemonEnvironment, isAllowedExternalUrl, isAllowedResource, isDaemonNavigation, isOpenableLink, trayBadgeName, trayTooltip, windowChrome } from './security';
 import { dataHome, readDaemon, daemonRequest } from './daemon-client';
 import { formatTrayMenu, formatTrayTooltip, type TrayAction, type TrayItem, type TrayProvider, type TraySession } from './tray-menu';
 import {retainNotification,repairNotificationShortcut} from './notifications';
@@ -251,10 +251,15 @@ async function start(): Promise<void> {
     }
   });
   current.webContents.setWindowOpenHandler(details => {
-    if (isAllowedExternalUrl(details.url)) void shell.openExternal(details.url).catch(() => {});
+    if (isAllowedExternalUrl(details.url) || isOpenableLink(details.url)) void shell.openExternal(details.url).catch(() => {});
     return { action: 'deny' };
   });
-  current.webContents.on('will-navigate', (event, target) => { if (!isDaemonNavigation(target, daemonPort)) event.preventDefault(); });
+  // A link clicked in a chat opens in the system browser; the app window itself never leaves the daemon page.
+  current.webContents.on('will-navigate', (event, target) => {
+    if (isDaemonNavigation(target, daemonPort)) return;
+    event.preventDefault();
+    if (isOpenableLink(target)) void shell.openExternal(target).catch(() => {});
+  });
   current.webContents.on('will-redirect', (event, target) => { if (!isDaemonNavigation(target, daemonPort)) event.preventDefault(); });
   current.on('close', event => {
     if (!quitting && tray) { event.preventDefault(); current.hide(); }

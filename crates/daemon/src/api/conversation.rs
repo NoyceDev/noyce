@@ -344,6 +344,9 @@ mod tests {
         )
         .expect("json");
         assert_eq!(titles["sessions"][0]["title"], "Please inspect tests");
+        // Every row says whether Gnomcode can send to it. This observed chat has no host or
+        // launch, so it is watch-only.
+        assert_eq!(titles["sessions"][0]["managed"], false);
 
         // 1. GET chat events
         let req_get = Request::builder()
