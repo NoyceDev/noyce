@@ -6,6 +6,7 @@ import { money, compact } from '../ui/format';
 import { Icon, Mark } from '../ui/Icon';
 import { SkChat } from '../ui/Skeleton';
 import { Search } from './Search';
+import { useRefreshOnReturn } from '../ui/live';
 import { applyAccent, readAccent } from '../../lib/theme';
 import { Resizer, useStoredWidth } from '../ui/Resizer';
 import { Home } from '../screens/Home';
@@ -127,6 +128,7 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
     source.projects().then(setProjects).catch(() => undefined);
   }, [source, link]);
 
+  useRefreshOnReturn(refresh);
   useEffect(() => {
     refresh();
     source.userName().then(setName).catch(() => undefined);

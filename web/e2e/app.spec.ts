@@ -265,7 +265,7 @@ test('the message rail keeps the first and the latest message at its two ends', 
 
 test('a long prompt collapses with Show more, and a short one never shows the toggle', async ({ page, openApp }) => {
   const lines = Array.from({ length: 30 }, (_, i) => `line ${i + 1} of a long pasted log`).join('\n');
-  await page.route('**/api/v1/sessions/*/chat', (route) => route.fulfill({
+  await page.route(/\/api\/v1\/sessions\/[^/]+\/chat(\?.*)?$/, (route) => route.fulfill({
     json: [
       { event_id: 'long-1', role: 'user', content: lines, tool_name: null, created_at: new Date().toISOString() },
       { event_id: 'reply-1', role: 'assistant', content: 'Got it.', tool_name: null, created_at: new Date().toISOString() },
@@ -289,7 +289,7 @@ test('a long prompt collapses with Show more, and a short one never shows the to
 
 test('links in a reply never replace the app: files open in the file pane, web links open in a new tab', async ({ page, openApp }) => {
   const reply = 'See [AGENTS.md](AGENTS.md) and [the docs](./docs/guide.md#top), plus AGENTS.md and README.md as plain words, and [GitHub](https://example.com/releases).';
-  await page.route('**/api/v1/sessions/*/chat', (route) => route.fulfill({
+  await page.route(/\/api\/v1\/sessions\/[^/]+\/chat(\?.*)?$/, (route) => route.fulfill({
     json: [
       { event_id: 'u-1', role: 'user', content: 'where is it', tool_name: null, created_at: new Date().toISOString() },
       { event_id: 'a-1', role: 'assistant', content: reply, tool_name: null, created_at: new Date().toISOString() },
@@ -312,4 +312,116 @@ test('links in a reply never replace the app: files open in the file pane, web l
   await text.getByRole('link', { name: 'GitHub' }).click();
   expect((await popup).url()).toContain('example.com/releases');
   expect(page.url()).toBe(before);
+});
+
+test('an image opens in a viewer you can zoom with buttons, the wheel and a double-click, and move by dragging', async ({ page, openApp }) => {
+  const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAUAAAACgCAIAAADywSLLAAAEEUlEQVR4nO3cy1EbQRiFUcnlOJgw2JisWEAEZkFWXhGGIsFVHqwCaQRonn27z1lhXAZtPv9XKsT+5tfDDsj0Y+sHAIwnYAgmYAgmYAgmYAgmYAgmYAgmYAgmYAgmYAgmYAgmYAgmYAgmYAgmYAgmYAgmYAgmYGg44MPz00yPBLjafsrvxDr8+b172b/94fZ19NeBxnV3j+P+4c9J3/ZY7/uPlQzBz4Ff9h/CBgoN+Pb14r2VMSxv2oTu/Wu4u3sceEHr/ynu7v32aTh7CamoCd3dP1wK9fD85PVqCHgOLGOImtBDjqf4/PAeP2NXQ+k/ieUgQ/yPUsoYkib0ILsaangzg4MM8e9GkjEkTehBdjXU8H5gBxmCA+7JGJIm9CC7GiIv8AkHGYID7skYkib0ILsaIi/wCQcZggPuyRiSJvQgu5qWBV/gEw4yDaon4J6MaUr8hB5kV9OI2i7wCQeZulUecE/G1KrOCT3IrqY+TVzgEw4y1Wgx4J6MqUBDE3qQXU20di/wCQeZRAL+QMZkaX1CD7KrSeECf8ZBpnAC/pqMKZYJ/V12NQVyga/mIFMOAY8kY0pgQk9iV7MtF3geDjKbEPCcZMzKTOj52dWsxgVekIPM0gS8OBmzHBN6JXY1S3CB1+YgMyMBb0PGzMKE3pJdzUQucBEcZMYRcEFkzLVM6OLY1XyfC1wuB5kvCbh0MuYTJnQGu5pBLnAYB5n3BBxJxvRM6GB2NS5wDRzkZgm4HjJukAldG7u6KS5wtRzkFgi4cjKumwndBLu6Vi5wWxzkygi4RTKuhgndLru6Ai4wDnIwAfPGrk5kQvOBXZ3FBWaYgxxBwHxGxoUzofmaXV0sF5grOMilETBXk3E5TGhGsqtL4AIzlYO8IQEzDxlvwoRmTnb1ylxgFuEgr0PALEjGSzOhWZxdvRwXmPU4yLMTMGuT8YxMaLZhV8/CBWZjDvIUAqYIMh7HhKYgdvW1XGBK5CB/k4Apl4y/ZEJTOrv6Ey4wMRzkcwImjIzfM6GJZFf3XGCydfcPx5hPHJ6fDs9Pu6oJmBp0rWZsQlOP7n/D58UeP3Op81AuMBXqmjnIAqZaXQMZm9BUrqt6V7vAtKKr8SALmLZ0dWVsQtOirpZd7QLTtC78IAsYdrkZm9AQvKtdYAg+yAKG4IxNaAje1S4wBB9kAUNwxiY0BO9qFxiCD7KAIThjExqCd7ULDMEHeX/za/x/CYc/v2d8KFChl/3Fv7p9PX7Y3T2O+/ImNCzpWOl5ycfPvCv5WiY0rOL29WKoL/vRu1rAUEbG6z8HBqaY/uq0Cwwlvl79TS4wBHOBIZiAIZiAIZiAIZiAIZiAIZiAIZiAIZiAIZiAIZiAIZiAIZiAIZiAIZiAIZiAYZfrLybC0sTWlzOLAAAAAElFTkSuQmCC';
+  await page.route(/\/api\/v1\/sessions\/[^/]+\/chat(\?.*)?$/, (route) => route.fulfill({
+    json: [{ event_id: 'img-1', role: 'user', content: 'look at this\n\n[Image]', tool_name: null, created_at: new Date().toISOString() }],
+  }));
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON?.() ?? {};
+    if (body.type === 'chat_image') return route.fulfill({ json: { type: 'chat_image', event_id: 'img-1', index: 0, data_url: png } });
+    return route.continue();
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  await page.locator('.attach-thumb').first().click();
+  const stage = page.locator('.img-stage');
+  await expect(stage).toBeVisible();
+  const zoom = async () => Number(await stage.getAttribute('data-zoom'));
+  await expect.poll(zoom).toBeGreaterThan(0);
+  const fitted = await zoom();
+
+  await page.getByRole('button', { name: 'Zoom in' }).click();
+  await expect.poll(zoom).toBeGreaterThan(fitted);
+  await page.getByRole('button', { name: 'Actual size' }).click();
+  await expect.poll(zoom).toBe(100);
+  await page.getByRole('button', { name: 'Fit to pane' }).click();
+  await expect.poll(zoom).toBe(fitted);
+
+  // The wheel zooms around the pointer, and a double-click jumps between fit and actual size.
+  await stage.hover();
+  await page.mouse.wheel(0, -400);
+  await expect.poll(zoom).toBeGreaterThan(fitted);
+  await page.getByRole('button', { name: 'Fit to pane' }).click();
+  await stage.dblclick();
+  await expect.poll(zoom).toBeGreaterThan(fitted);
+  await stage.dblclick();
+  await expect.poll(zoom).toBe(fitted);
+
+  // Dragging moves the picture.
+  await page.getByRole('button', { name: 'Zoom in' }).click();
+  const img = stage.locator('img');
+  const before = await img.evaluate((el) => (el as HTMLElement).style.transform);
+  const box = (await stage.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + 80, box.y + box.height / 2 + 40, { steps: 4 });
+  await page.mouse.up();
+  expect(await img.evaluate((el) => (el as HTMLElement).style.transform)).not.toBe(before);
+
+  // The keys do the same.
+  await stage.focus();
+  await page.keyboard.press('0');
+  await expect.poll(zoom).toBe(fitted);
+  await page.keyboard.press('+');
+  await expect.poll(zoom).toBeGreaterThan(fitted);
+});
+
+test('a chat refreshes the moment you come back to the window, not on the next timer tick', async ({ page, openApp }) => {
+  let calls = 0;
+  await page.route(/\/api\/v1\/sessions\/[^/]+\/chat(\?.*)?$/, (route) => { calls++; return route.continue(); });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  await expect.poll(() => calls).toBeGreaterThan(0);
+  await page.waitForTimeout(600);
+  const before = calls;
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  // The poll runs every few seconds; a refresh within this short wait can only be the focus handler.
+  await expect.poll(() => calls, { timeout: 1500 }).toBeGreaterThan(before);
+});
+
+test('changes still list when the whole diff was too big, and a file loads its own diff when opened', async ({ page, openApp }) => {
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON?.() ?? {};
+    if (body.type !== 'session_changes') return route.continue();
+    if (body.path === 'src/app.rs') {
+      return route.fulfill({ json: { type: 'session_changes', diff: ['diff --git a/src/app.rs b/src/app.rs', '--- a/src/app.rs', '+++ b/src/app.rs', '@@ -1 +1 @@', '-old line', '+new line'].join('\n') } });
+    }
+    return route.fulfill({ json: { type: 'session_changes', diff: '', truncated: true, status: [' M src/app.rs', '?? docs/new.md'].join('\n') } });
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  const row = overview.getByRole('button', { name: /^Changes/ });
+  await expect(row).toContainText('2 files');
+  await expect(row).not.toContainText('None');
+  await row.click();
+  await expect(overview.getByRole('button', { name: /docs\/new\.md|new\.md/ })).toBeVisible();
+  await overview.getByRole('button', { name: /app\.rs/ }).click();
+  await expect(page.locator('.diff-body')).toContainText('+new line');
+  await expect(page.locator('.diff-body')).toContainText('-old line');
+});
+
+test('only the newest messages load first, and earlier ones load as you scroll up', async ({ page, openApp }) => {
+  const event = (n: number) => ({ event_id: `e${n}`, session_id: 's', turn_index: n, role: n % 2 ? 'assistant' : 'user', content: `message number ${n}`, tool_name: null, status: null, created_at: new Date(Date.UTC(2026, 10, 1, 0, n)).toISOString() });
+  const urls: string[] = [];
+  await page.route(/\/api\/v1\/sessions\/[^/]+\/chat(\?.*)?$/, (route) => {
+    const url = new URL(route.request().url());
+    urls.push(url.search);
+    const before = url.searchParams.get('before');
+    const all = Array.from({ length: 300 }, (_, i) => event(i + 1));
+    const end = before ? Number(before.slice(1)) - 1 : 300;
+    return route.fulfill({ json: all.slice(Math.max(0, end - 150), end) });
+  });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  await expect(page.locator('.chat-column').getByText('message number 300')).toBeVisible();
+  await expect(page.locator('.chat-column').getByText('message number 100')).toHaveCount(0);
+  await page.locator('.chat-scroll').evaluate((el) => { el.scrollTop = 0; });
+  await expect.poll(() => urls.some((u) => u.includes('before=e151'))).toBe(true);
+  await expect(page.locator('.chat-column').getByText('message number 100', { exact: true })).toHaveCount(1);
 });

@@ -658,3 +658,26 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
 .bubble-wrap .bubble.clamped { mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent); -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent); }
 .see-more { align-self: flex-end; height: 26px; padding: 0 10px; border: 0; border-radius: 13px; background: transparent; color: var(--muted); font-size: var(--t-small); cursor: pointer; }
 .see-more:hover { color: var(--text); background: var(--hover); }
+/* Image viewer: the picture fills the pane; the toolbar floats at the bottom. */
+.img-viewer { position: relative; flex: 1; min-height: 0; display: flex; }
+.img-stage { flex: 1; min-width: 0; position: relative; overflow: hidden; cursor: grab; touch-action: none; user-select: none; background: repeating-conic-gradient(var(--hover) 0% 25%, transparent 0% 50%) 0 0 / 16px 16px; outline-offset: -2px; }
+.img-stage:active { cursor: grabbing; }
+.img-stage img { position: absolute; left: 50%; top: 50%; max-width: none; transform-origin: center; will-change: transform; image-rendering: auto; }
+.img-tools { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); display: flex; align-items: center; gap: 2px; padding: 4px 6px; border-radius: 22px; background: var(--raised); border: 1px solid var(--line-strong); box-shadow: var(--shadow); }
+.img-percent { min-width: 48px; text-align: center; font-size: var(--t-small); color: var(--text-2); font-variant-numeric: tabular-nums; }
+.img-chip { height: 28px; padding: 0 10px; border: 0; border-radius: 14px; background: transparent; color: var(--text-2); font-size: var(--t-small); cursor: pointer; }
+.img-chip:hover { background: var(--hover); color: var(--text); }
+/* What the agent said while thinking: quieter than a reply, between replies. */
+.thought { color: var(--muted); font-size: 0.95em; border-left: 2px solid var(--line-strong); padding-left: 12px; animation: gc-fade-up 260ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+.thought p { margin: 0 0 6px; }
+.thought p:last-child { margin-bottom: 0; }
+.tool-group { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+button.tool-line { background: none; border: 0; padding: 2px 0; font: inherit; color: var(--faint); cursor: pointer; text-align: left; }
+button.tool-line:hover { color: var(--text-2); }
+.tool-steps { list-style: none; margin: 0; padding: 4px 0 4px 20px; display: flex; flex-direction: column; gap: 3px; max-width: 100%; border-left: 1px solid var(--line); margin-left: 6px; }
+.tool-steps li { display: flex; gap: 10px; align-items: baseline; font-size: var(--t-small); color: var(--muted); min-width: 0; }
+.tool-steps b { font-weight: 500; color: var(--text-2); flex-shrink: 0; font-family: var(--mono); font-size: 12px; }
+.tool-steps .ellipsis { min-width: 0; font-family: var(--mono); font-size: 12px; }
+.attachments.left { justify-content: flex-start; }
+
+.older-note { text-align: center; color: var(--muted, #888); font-size: 12px; margin: 4px 0 12px; }

@@ -70,29 +70,48 @@ fn read_image(path: &str, position: i64, index: usize) -> Option<(String, String
         .read_line(&mut line)
         .ok()?;
     let value: Value = serde_json::from_str(line.trim()).ok()?;
-    // Claude Code: {"message":{"content":[{"type":"image","source":{base64...}}]}}
-    if let Some(blocks) = value["message"]["content"].as_array() {
-        let source = &blocks.iter().filter(|b| b["type"] == "image").nth(index)?["source"];
-        let media = source["media_type"]
-            .as_str()
-            .filter(|m| m.starts_with("image/"))?;
-        return (source["type"] == "base64").then(|| {
-            (
-                media.to_owned(),
-                source["data"].as_str().unwrap_or("").to_owned(),
-            )
-        });
+    // Pictures sit anywhere in the line: pasted into a message, or inside a tool result (a
+    // screenshot the agent took). Take the nth in the order they appear, as the reader counted.
+    let mut found = Vec::new();
+    collect_images(&value, &mut found);
+    found.into_iter().nth(index)?
+}
+
+/// Every picture in a log line in document order, `None` for one whose data is not inline.
+/// Claude Code stores `{"type":"image","source":{"type":"base64",...}}`, Codex
+/// `{"type":"input_image","image_url":"data:image/png;base64,..."}`.
+fn collect_images(value: &Value, out: &mut Vec<Option<(String, String)>>) {
+    match value {
+        Value::Object(map) => match map.get("type").and_then(Value::as_str) {
+            Some("image") => {
+                let source = map.get("source");
+                let media = source
+                    .and_then(|s| s.get("media_type"))
+                    .and_then(Value::as_str)
+                    .filter(|m| m.starts_with("image/"));
+                let inline =
+                    source.and_then(|s| s.get("type")).and_then(Value::as_str) == Some("base64");
+                let data = source.and_then(|s| s.get("data")).and_then(Value::as_str);
+                out.push(match (media, inline, data) {
+                    (Some(media), true, Some(data)) => Some((media.to_owned(), data.to_owned())),
+                    _ => None,
+                });
+            }
+            Some("input_image") => {
+                let parsed = map
+                    .get("image_url")
+                    .and_then(Value::as_str)
+                    .and_then(|url| url.strip_prefix("data:"))
+                    .and_then(|rest| rest.split_once(";base64,"))
+                    .filter(|(head, _)| head.starts_with("image/"))
+                    .map(|(head, data)| (head.to_owned(), data.to_owned()));
+                out.push(parsed);
+            }
+            _ => map.values().for_each(|inner| collect_images(inner, out)),
+        },
+        Value::Array(items) => items.iter().for_each(|inner| collect_images(inner, out)),
+        _ => {}
     }
-    // Codex: {"payload":{"content":[{"type":"input_image","image_url":"data:image/png;base64,..."}]}}
-    let url = value["payload"]["content"]
-        .as_array()?
-        .iter()
-        .filter(|part| part["type"] == "input_image")
-        .nth(index)?["image_url"]
-        .as_str()?;
-    let (head, data) = url.strip_prefix("data:")?.split_once(";base64,")?;
-    head.starts_with("image/")
-        .then(|| (head.to_owned(), data.to_owned()))
 }
 
 fn read_antigravity_image(
@@ -186,6 +205,36 @@ mod tests {
         assert_eq!(
             super::read_image(&codex.to_string_lossy(), 0, 0),
             Some(("image/png".into(), "CCC".into()))
+        );
+    }
+
+    #[test]
+    fn screenshots_inside_tool_results_are_found_too() {
+        let dir = tempfile::tempdir().expect("dir");
+        let claude = dir.path().join("claude.jsonl");
+        std::fs::write(
+            &claude,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","content":[{"type":"text","text":"ok"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"NNN"}},{"type":"image","source":{"type":"url","url":"https://x"}}]}]}}
+"#,
+        )
+        .expect("claude");
+        let p = claude.to_string_lossy();
+        assert_eq!(
+            super::read_image(&p, 0, 0),
+            Some(("image/png".into(), "NNN".into()))
+        );
+        // A picture that is not inline still counts, so later indexes stay aligned, but has no data.
+        assert_eq!(super::read_image(&p, 0, 1), None);
+        let codex = dir.path().join("codex.jsonl");
+        std::fs::write(
+            &codex,
+            r#"{"type":"response_item","payload":{"type":"function_call_output","output":[{"type":"input_text","text":"x"},{"type":"input_image","image_url":"data:image/jpeg;base64,OUT"}]}}
+"#,
+        )
+        .expect("codex");
+        assert_eq!(
+            super::read_image(&codex.to_string_lossy(), 0, 0),
+            Some(("image/jpeg".into(), "OUT".into()))
         );
     }
 

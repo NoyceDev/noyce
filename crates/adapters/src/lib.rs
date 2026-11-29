@@ -2,6 +2,7 @@
 //!
 //! See `docs/SPEC.md` §3.5 and §4.2 for the adapter architecture and invariants.
 
+mod activity;
 pub mod antigravity;
 pub mod claude;
 pub mod codex;
@@ -752,22 +753,33 @@ mod tests {
     }
 
     #[test]
-    fn claude_conversation_fixture_excludes_tool_results() {
+    fn claude_conversation_fixture_keeps_tool_calls_but_never_their_results() {
         use super::{FileCtx, SourceAdapter, claude::ClaudeAdapter};
         let bytes = include_bytes!("../../../fixtures/claude-code/v2.1/session_sample.jsonl");
         let batch = ClaudeAdapter::new().parse(&FileCtx::default(), bytes);
-        assert_eq!(batch.chat_events.len(), 2);
-        assert_eq!(batch.chat_events[0].role, gnomcode_core::ChatRole::User);
-        assert_eq!(
-            batch.chat_events[1].role,
-            gnomcode_core::ChatRole::Assistant
+        let (steps, spoken): (Vec<_>, Vec<_>) = batch
+            .chat_events
+            .iter()
+            .partition(|event| event.role == gnomcode_core::ChatRole::Tool);
+        // The conversation itself: the prompt and the reply.
+        assert_eq!(spoken.len(), 2);
+        assert_eq!(spoken[0].role, gnomcode_core::ChatRole::User);
+        assert_eq!(spoken[1].role, gnomcode_core::ChatRole::Assistant);
+        assert!(spoken.iter().all(|event| event.content == "[REDACTED]"));
+        // The two Bash calls are steps with a name and at most a short description; the two
+        // tool results (and any output they carry) are never stored.
+        assert_eq!(steps.len(), 2);
+        assert!(
+            steps
+                .iter()
+                .all(|event| event.tool_name.as_deref() == Some("Bash"))
         );
         assert!(
-            batch
-                .chat_events
+            steps
                 .iter()
-                .all(|event| event.content == "[REDACTED]")
+                .all(|event| event.content.chars().count() <= 141)
         );
+        assert_ne!(steps[0].event_id, steps[1].event_id);
     }
 
     #[test]

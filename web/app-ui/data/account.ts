@@ -4,7 +4,7 @@ import { supabase } from '../../lib/supabase';
 import { publishWidgetSnapshot } from '../../lib/widget-bridge';
 import { RemoteLink } from './remote';
 import { chatFromRow, limitsFromViews, type RawProvider, type RawSession, type RawWindow } from './local';
-import { isHiddenProject, type Agent, type Approval, type Change, type Chat, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust } from './source';
+import { CHAT_PAGE, isHiddenProject, type Agent, type Approval, type Change, type Chat, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust } from './source';
 import { diffStats } from './local';
 
 type Snapshot = {
@@ -102,11 +102,11 @@ export class AccountSource implements Source {
     return name ? name.split(' ')[0] : null;
   }
 
-  async messages(chatId: string): Promise<Message[]> {
-    const reply = await this.link.request({ type: 'chat', session_id: chatId, before: null, limit: 500 }, 'chat', (r) => r.session_id === chatId);
-    return ((reply.events as { event_id: string; role: string; content: string; tool_name: string | null; created_at: string; turn_index: number }[]) || [])
+  async messages(chatId: string, before?: string): Promise<Message[]> {
+    const reply = await this.link.request({ type: 'chat', session_id: chatId, before: before ?? null, limit: CHAT_PAGE }, 'chat', (r) => r.session_id === chatId);
+    return ((reply.events as { event_id: string; role: string; content: string; tool_name: string | null; created_at: string; turn_index: number; status?: string | null }[]) || [])
       .sort((a, b) => a.turn_index - b.turn_index)
-      .map((e) => ({ id: e.event_id, role: (['user', 'assistant', 'tool'].includes(e.role) ? e.role : 'system') as Message['role'], text: e.content || '', tool: e.tool_name, at: e.created_at }));
+      .map((e) => ({ id: e.event_id, role: (e.status === 'thinking' ? 'assistant' : ['user', 'assistant', 'tool'].includes(e.role) ? e.role : 'system') as Message['role'], text: e.content || '', tool: e.tool_name, at: e.created_at, thought: e.status === 'thinking' || undefined }));
   }
 
   async send(chatId: string, text: string): Promise<void> {

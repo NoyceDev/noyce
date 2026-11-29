@@ -104,7 +104,8 @@ export class DemoSource implements Source {
     return null;
   }
 
-  async messages(chatId: string): Promise<Message[]> {
+  async messages(chatId: string, before?: string): Promise<Message[]> {
+    if (before) return [];
     return [...(this.msgs[chatId] || [])];
   }
 

@@ -1,5 +1,5 @@
 // LocalSource: reads the desktop daemon's API on this computer (Electron and the local console).
-import { isHiddenProject, type Agent, type Approval, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust } from './source';
+import { CHAT_PAGE, isHiddenProject, type Agent, type Approval, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust } from './source';
 
 function token(): string {
   try {
@@ -47,6 +47,18 @@ export function diffStats(diff: string): Change[] {
     else if (line.startsWith('-') && !line.startsWith('---')) current.removed++;
   }
   return out;
+}
+
+/** The changed files from `git status --short` lines, for when the full diff was too big to send. */
+export function changesFromStatus(status: string): Change[] {
+  return status.split(/\r?\n/).filter((line) => line.length > 3).map((line) => {
+    const code = line.slice(0, 2).trim() || 'M';
+    let file = line.slice(3).trim();
+    if (file.includes(' -> ')) file = file.split(' -> ').pop() || file;
+    file = file.replace(/^"|"$/g, '');
+    const state = code === '??' || code.startsWith('A') ? 'new' : code.startsWith('D') ? 'deleted' : code.startsWith('R') ? 'renamed' : 'changed';
+    return { file, added: 0, removed: 0, patch: '', pending: true, state } as Change;
+  });
 }
 
 /** The Electron bridge, when running in the desktop app. */
@@ -239,14 +251,16 @@ export class LocalSource implements Source {
     return name && name !== 'Local Developer' ? name.split(' ')[0] : null;
   }
 
-  async messages(chatId: string): Promise<Message[]> {
-    const data = await get<{ event_id: string; role: string; content: string; tool_name: string | null; created_at: string }[]>(`/api/v1/sessions/${enc(chatId)}/chat`);
+  async messages(chatId: string, before?: string): Promise<Message[]> {
+    const data = await get<{ event_id: string; role: string; content: string; tool_name: string | null; created_at: string; status?: string | null }[]>(`/api/v1/sessions/${enc(chatId)}/chat?limit=${CHAT_PAGE}${before ? `&before=${enc(before)}` : ''}`);
     return data.map((e) => ({
       id: e.event_id,
-      role: (['user', 'assistant', 'tool'].includes(e.role) ? e.role : 'system') as Message['role'],
+      // A thought is stored as a system event marked "thinking"; it is shown, as the agent's reasoning.
+      role: (e.status === 'thinking' ? 'assistant' : ['user', 'assistant', 'tool'].includes(e.role) ? e.role : 'system') as Message['role'],
       text: e.content || '',
       tool: e.tool_name,
       at: e.created_at,
+      thought: e.status === 'thinking' || undefined,
     }));
   }
 

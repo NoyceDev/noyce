@@ -1049,7 +1049,7 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
                 .get("limit")
                 .and_then(Value::as_u64)
                 .unwrap_or(200)
-                .min(500);
+                .min(1500);
             let db = db.lock().await;
             let sessions = db.list_active_sessions(usize::MAX).unwrap_or_default();
             let native_id = conversation_session_id(

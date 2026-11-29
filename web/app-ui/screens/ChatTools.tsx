@@ -7,6 +7,8 @@ import type { Chat, Reply, Source } from '../data/source';
 import { Confirm } from '../ui/Confirm';
 import { when } from '../ui/format';
 import { Icon } from '../ui/Icon';
+import { ImageViewer } from '../ui/ImageViewer';
+import { saveToDevice } from '../ui/save';
 import { SkRows } from '../ui/Skeleton';
 
 const str = (v: unknown, fallback = '') => (typeof v === 'string' ? v : fallback);
@@ -268,13 +270,14 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile }: 
             {preview.kind === 'markdown' && saved != null && <button type="button" className="btn" aria-pressed={source_} onClick={() => setSource((v) => !v)}>{source_ ? 'Preview' : 'Source'}</button>}
             {canEdit && <button type="button" className="btn" onClick={() => { setDraft(saved ?? ''); setNote(''); }}>Edit</button>}
             {preview.inRepo && <button type="button" className="btn" onClick={openIde}><Icon name="external" size={15} />Open in IDE</button>}
+            {(preview.dataUrl || saved != null) && <button type="button" className="icon-btn" aria-label="Save to device" title="Save to device" onClick={() => saveToDevice(preview.name, { dataUrl: preview.dataUrl, text: saved }).then((r) => setNote(r === 'failed' ? 'Could not save this file.' : r === 'shared' ? '' : `Saved ${preview.name}.`))}><Icon name="download" size={16} /></button>}
           </>
         )}
         <button type="button" className="icon-btn" aria-label="Close file" onClick={onClose}><Icon name="close" size={16} /></button>
       </header>
       {note && <p className="term-note" role="status">{note}</p>}
       {draft != null ? <textarea className="file-edit" value={draft} spellCheck={false} aria-label={`Edit ${preview.name}`} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); save(); } }} />
-        : preview.dataUrl && preview.kind === 'image' ? <div className="file-img"><img src={preview.dataUrl} alt={preview.name} /></div>
+        : preview.dataUrl && preview.kind === 'image' ? <ImageViewer src={preview.dataUrl} alt={preview.name} />
         : preview.dataUrl && preview.kind === 'pdf' ? <iframe className="file-frame" title={preview.name} src={preview.dataUrl} sandbox="" />
         : preview.kind === 'html' && saved != null ? <iframe className="file-frame" title={preview.name} srcDoc={saved} sandbox="" />
         : preview.kind === 'markdown' && saved != null && !source_ ? <div className="md file-md" onClick={(e) => followLink(e, { source, chat, folder: preview.path.split('/').slice(0, -1).join('/'), onOpen: (p) => onOpenFile?.(p), onError: setNote })} dangerouslySetInnerHTML={{ __html: md.render(saved) }} />

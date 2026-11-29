@@ -43,6 +43,13 @@ app.whenReady().then(async () => {
   if (opened.length !== 1 || opened[0] !== 'https://github.com/mwahaj36/gnomcode/releases/tag/v1.3.4') throw new Error('Link handling opened: ' + JSON.stringify(opened));
   if (!stay.startsWith(`http://127.0.0.1:${port}`)) throw new Error('The window left the daemon page: ' + stay);
   console.log('PASS: real Electron opens a clicked web link in the system browser and refuses files and custom protocols');
+  // Saving a file you are looking at is a download the shell must not block (blob address, download attribute).
+  let downloaded = null;
+  isolated.on('will-download', (_event, item) => { downloaded = item.getFilename(); item.cancel(); });
+  await window.webContents.executeJavaScript(`(()=>{const blob=new Blob(['hello'],{type:'text/plain'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='notes.txt';document.body.appendChild(a);a.click();})()`);
+  await new Promise(resolve=>setTimeout(resolve,500));
+  if (downloaded !== 'notes.txt') throw new Error('Saving a file was blocked: ' + downloaded);
+  console.log('PASS: real Electron lets the user save a file from the page');
   const result = await window.webContents.executeJavaScript(`new Promise((resolve,reject) => {
     const socket = new WebSocket('ws://127.0.0.1:${port}/api/v1/sessions/test/pty?token=synthetic');
     socket.binaryType = 'arraybuffer';

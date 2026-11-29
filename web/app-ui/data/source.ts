@@ -51,12 +51,17 @@ export interface Today {
   basis: Trust;
 }
 
+/** How many events one page of a chat holds; older pages load as the reader scrolls up. */
+export const CHAT_PAGE = 150;
+
 export interface Message {
   id: string;
   role: 'user' | 'assistant' | 'tool' | 'system';
   text: string;
   tool: string | null;
   at: string;
+  /** What the agent said while thinking: shown in a quieter style, between its replies. */
+  thought?: boolean;
 }
 
 export interface Approval {
@@ -77,6 +82,10 @@ export interface Change {
   removed: number;
   /** Unified diff hunks for this file. */
   patch: string;
+  /** Listed from the file status only (the whole diff was too big); its diff loads when opened. */
+  pending?: boolean;
+  /** For a pending file: what happened to it. */
+  state?: 'changed' | 'new' | 'deleted' | 'renamed';
 }
 
 export interface Project {
@@ -135,7 +144,8 @@ export interface Source {
   today(): Promise<Today>;
   /** Display name for the greeting, or null when unknown. */
   userName(): Promise<string | null>;
-  messages(chatId: string): Promise<Message[]>;
+  /** The newest page of a chat, or the page just before the event `before` (older history loads as you scroll up). */
+  messages(chatId: string, before?: string): Promise<Message[]>;
   send(chatId: string, text: string): Promise<void>;
   interrupt(chatId: string): Promise<void>;
   /** Moves the conversation to another model, carrying it over. */

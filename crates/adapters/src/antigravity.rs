@@ -197,6 +197,69 @@ impl SourceAdapter for AntigravityAdapter {
                 }
             }
 
+            // Its thinking, the tools it called and the screenshots its tools returned, one step
+            // each (a planner step often has no text at all, only these).
+            if source == "MODEL" {
+                let offset = i64::try_from(step_idx).unwrap_or(i64::MAX);
+                if step_type == "PLANNER_RESPONSE" {
+                    if let Some(thought) = obj.get("thinking").and_then(Value::as_str)
+                        && !thought.trim().is_empty()
+                    {
+                        batch.chat_events.push(crate::activity::thought_event(
+                            &session_id,
+                            &format!("{step_idx}:th"),
+                            offset,
+                            thought,
+                            ts,
+                        ));
+                    }
+                    for (index, call) in obj
+                        .get("tool_calls")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .enumerate()
+                    {
+                        let name = call.get("name").and_then(Value::as_str).unwrap_or("tool");
+                        let summary = call
+                            .get("args")
+                            .map(crate::activity::summarize_arguments)
+                            .unwrap_or_default();
+                        batch.chat_events.push(crate::activity::tool_event(
+                            &session_id,
+                            &format!("{step_idx}:t{index}"),
+                            offset,
+                            name,
+                            &summary,
+                            ts,
+                        ));
+                    }
+                } else if step_type == "GENERIC" {
+                    let images = obj
+                        .get("media")
+                        .and_then(Value::as_array)
+                        .map_or(0, |media| {
+                            media
+                                .iter()
+                                .filter(|m| {
+                                    m.get("mime_type")
+                                        .and_then(Value::as_str)
+                                        .is_some_and(|t| t.starts_with("image/"))
+                                })
+                                .count()
+                        });
+                    if images > 0 {
+                        batch.chat_events.push(crate::activity::image_event(
+                            &session_id,
+                            &format!("{step_idx}:img"),
+                            offset,
+                            images,
+                            ts,
+                        ));
+                    }
+                }
+            }
+
             let sess = current_session.get_or_insert_with(|| Session {
                 id: session_id.clone(),
                 agent: AgentId::Antigravity,
