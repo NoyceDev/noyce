@@ -48,7 +48,7 @@ const STEP: [RegExp, string][] = [
   [/^(todo|plan)/i, 'Planning'],
 ];
 
-/** The agent's latest step, in words: "Running npm test", "Editing src/app.ts". */
+/** The agent's latest tool step, in words: "Running: npm test", "Editing: src/app.ts". */
 function describeStep(messages: Message[]): string | null {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
@@ -59,7 +59,8 @@ function describeStep(messages: Message[]): string | null {
       const verb = STEP.find(([re]) => re.test(m.tool || ''))?.[1];
       return `${verb || (m.tool ? `Using ${m.tool}` : 'Working')}${first ? `: ${first}` : ''}`;
     }
-    if (m.role === 'assistant' && first) return first;
+    // The agent's own words already show as its reply; this line only names what it is doing.
+    if (m.role === 'assistant') return null;
   }
   return null;
 }
@@ -106,7 +107,7 @@ function Working({ messages }: { messages: Message[] }) {
       <span className="working-dots" aria-hidden="true"><i /><i /><i /></span>
       <div className="grow" style={{ minWidth: 0 }}>
         <div className="working-verb" key={tick}>{VERBS[tick % VERBS.length]}...</div>
-        {step && <div className="working-step ellipsis" title={step}>{step}</div>}
+        {step && <div className="working-step ellipsis">{step}</div>}
       </div>
     </div>
   );
