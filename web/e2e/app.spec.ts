@@ -466,3 +466,15 @@ test('searching chats also finds what was said inside them and shows where', asy
   await expect(hit).toContainText('retry loop was fixed');
   await expect(page.locator('.chat-row')).toHaveCount(1);
 });
+
+test('an approval waiting in another chat shows on every screen and can be answered there', async ({ page, openApp }) => {
+  let decided = '';
+  await page.route('**/api/v1/approvals', (route) => route.fulfill({ json: { items: [{ id: 'ap1', session_id: 'other-chat', tool: 'Bash', summary: 'Run: npm test' }] } }));
+  await page.route('**/api/v1/approvals/*/decision', (route) => { decided = route.request().url(); return route.fulfill({ json: { ok: true } }); });
+  await openApp();
+  const bar = page.getByRole('region', { name: 'Waiting for you' });
+  await expect(bar).toContainText('Run: npm test');
+  await bar.getByRole('button', { name: 'Deny' }).click();
+  await expect(bar).toHaveCount(0);
+  expect(decided).toContain('ap1');
+});

@@ -2,7 +2,7 @@
 // Back/Forward and reloads keep your place.
 import { getNotificationPermission, requestNotificationPermission, triggerServerPushTest } from '../../lib/notifications';
 import { useCallback, useEffect, useState } from 'react';
-import type { Chat as ChatItem, Project, ProviderLimits, Source, Today } from '../data/source';
+import type { Approval, Chat as ChatItem, Project, ProviderLimits, Source, Today } from '../data/source';
 import { money, compact } from '../ui/format';
 import { Icon, Mark } from '../ui/Icon';
 import { SkChat } from '../ui/Skeleton';
@@ -43,6 +43,40 @@ function readRoute(): Route {
 
 function hashGo(view: string, id?: string) {
   window.location.hash = id ? `#/${view}/${encodeURIComponent(id)}` : `#/${view}`;
+}
+
+/** Approvals waiting in any chat, answerable from any screen. Never approves anything by itself. */
+function ApprovalBar({ source, chats, activeChat, onOpen }: { source: Source; chats: ChatItem[] | null; activeChat: string | null; onOpen: (id: string) => void }) {
+  const [pending, setPending] = useState<Approval[]>([]);
+  useEffect(() => {
+    let live = true;
+    const load = () => source.approvals().then((all) => { if (live) setPending(all); }).catch(() => undefined);
+    load();
+    const timer = window.setInterval(load, 4000);
+    return () => { live = false; window.clearInterval(timer); };
+  }, [source]);
+  // The chat you are looking at already shows its own approvals.
+  const shown = pending.filter((a) => a.chatId !== activeChat).slice(0, 3);
+  if (!shown.length) return null;
+  const decide = (a: Approval, allow: boolean) => source.decide(a.id, allow, false).then(() => setPending((p) => p.filter((x) => x.id !== a.id))).catch(() => undefined);
+  return (
+    <section className="approval-bar" aria-label="Waiting for you">
+      {shown.map((a) => {
+        const chat = chats?.find((c) => c.id === a.chatId);
+        return (
+          <div key={a.id} className="approval-row" role="group" aria-label={`Approval for ${chat?.title || 'a chat'}`}>
+            <div className="grow">
+              <b>{chat?.title || 'A chat'} needs you</b>
+              <div className="set-desc ellipsis" title={a.summary}>{a.summary}</div>
+            </div>
+            <button type="button" className="btn" onClick={() => onOpen(a.chatId)}>Open</button>
+            <button type="button" className="btn" onClick={() => decide(a, false)}>Deny</button>
+            <button type="button" className="btn primary" onClick={() => decide(a, true)}>Allow once</button>
+          </div>
+        );
+      })}
+    </section>
+  );
 }
 
 const NOTIFY_ASKED = 'gnomcode-notify-asked';
@@ -206,6 +240,7 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
 
       {searchOpen && <Search chats={(chats || []).flatMap((c) => [c, ...c.subagents])} onOpen={(id) => go('chat', id)} onClose={() => setSearchOpen(false)} />}
       {link === 'ready' && source.connection && <NotifyPrompt />}
+      {link === 'ready' && <ApprovalBar source={source} chats={chats} activeChat={route.chatId} onOpen={(id) => go('chat', id)} />}
       {link !== 'ready' && LINK_TEXT[link] && (
         <div className="link-bar" role="status">
           <span className="grow">{LINK_TEXT[link]}{source.connection?.reason && link === 'offline' ? ` ${source.connection.reason}` : ''}</span>
