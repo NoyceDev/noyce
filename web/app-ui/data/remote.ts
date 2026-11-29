@@ -12,6 +12,9 @@ type Reply = { type: string; session_id?: string; [key: string]: unknown };
 type Waiter = { type: string; match?: (r: Reply) => boolean; resolve: (r: Reply) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> };
 type Sealed = { seal(value: unknown): Promise<unknown>; open(frame: unknown): Promise<unknown> };
 
+/** How long the page may be hidden before its link is rebuilt on return (a locked phone). */
+export const RECONNECT_AFTER_AWAY_MS = 8000;
+
 export class RemoteLink {
   state: LinkState = 'finding';
   desktopName = '';
@@ -25,6 +28,7 @@ export class RemoteLink {
   private epoch = 0;
   private retry: ReturnType<typeof setTimeout> | null = null;
   private started = false;
+  private hiddenAt = 0;
 
   onChange(fn: () => void): () => void {
     this.listeners.add(fn);
@@ -40,9 +44,20 @@ export class RemoteLink {
     if (this.started) return;
     this.started = true;
     void this.connect();
+    // A phone that was locked or lost signal keeps a socket that looks open but is dead, and the
+    // relay may still hold it. On coming back, reconnect unless the link was never away.
+    const comeBack = () => {
+      if (this.state === 'signed-out' || this.state === 'no-desktop' || this.state === 'approving') return;
+      const away = this.hiddenAt ? Date.now() - this.hiddenAt : 0;
+      this.hiddenAt = 0;
+      if (this.state !== 'ready' || away > RECONNECT_AFTER_AWAY_MS) void this.connect();
+    };
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible' && (this.state === 'offline' || this.state === 'connecting')) void this.connect();
+      if (document.visibilityState === 'hidden') this.hiddenAt = Date.now();
+      else comeBack();
     });
+    window.addEventListener('pageshow', comeBack);
+    window.addEventListener('online', () => { if (this.state !== 'ready') void this.connect(); });
   }
 
   /** Sends a request and resolves with the first reply of `type` (optionally matching). */
@@ -186,7 +201,7 @@ export class RemoteLink {
         if (ws !== this.socket || epoch !== this.epoch) return;
         this.waiters.splice(0).forEach((w) => { clearTimeout(w.timer); w.reject(new Error('Connection lost')); });
         this.set('offline');
-        this.retry = setTimeout(() => void this.connect(), 4000);
+        this.retry = setTimeout(() => void this.connect(), 2000);
       };
     } catch {
       if (epoch !== this.epoch) return;
