@@ -13,7 +13,7 @@ type Snapshot = {
   quota?: (RawWindow & { provider: string; plan?: string | null })[];
   timelines?: Record<string, { total_tokens?: number; total_cost_usd?: number; cost_basis?: string; total_cache_savings_usd?: number; providers?: { provider: string; total_cost_usd: number }[] } | undefined>;
   activity_heatmap?: { days: { date: string; total_tokens: number; level: number }[]; stats: { active_days: number; current_streak: number } };
-  roi_by_timeline?: Record<string, { roi_by_provider?: { provider: string; plan_usd: number; multiplier: number }[] }>;
+  roi_by_timeline?: Record<string, { roi_by_provider?: { provider: string; plan_usd: number; monthly_plan_usd?: number; multiplier: number }[] }>;
 };
 
 const NAMES: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' };
@@ -198,12 +198,12 @@ export class AccountSource implements Source {
       costUsd: t.total_cost_usd ?? 0,
       basis,
       cacheSavedUsd: t.total_cache_savings_usd ?? 0,
-      days: (s.activity_heatmap?.days || []).slice(-53 * 7).map((d) => ({ date: d.date, tokens: d.total_tokens, level: d.level })),
+      days: (s.activity_heatmap?.days || []).map((d) => ({ date: d.date, tokens: d.total_tokens, level: d.level })),
       activeDays: s.activity_heatmap?.stats.active_days ?? 0,
       streak: s.activity_heatmap?.stats.current_streak ?? 0,
       agents: (t.providers || []).map((p) => {
         const r = roi.get(p.provider);
-        return { name: p.provider, costUsd: p.total_cost_usd, basis, planUsd: r?.plan_usd ?? 0, multiplier: r && r.plan_usd > 0 ? r.multiplier : null };
+        return { name: p.provider, costUsd: p.total_cost_usd, basis, planUsd: r?.monthly_plan_usd ?? r?.plan_usd ?? 0, multiplier: r && r.plan_usd > 0 ? r.multiplier : null };
       }),
       projects: [...projects.entries()].sort((a, b) => b[1].costUsd - a[1].costUsd).slice(0, 12).map(([name, p]) => ({ name, ...p })),
     };

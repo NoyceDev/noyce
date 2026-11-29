@@ -681,3 +681,5 @@ button.tool-line:hover { color: var(--text-2); }
 .attachments.left { justify-content: flex-start; }
 
 .older-note { text-align: center; color: var(--muted, #888); font-size: 12px; margin: 4px 0 12px; }
+.heat-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); flex-wrap: wrap; }
+.heat-head h2 { margin: 0; }

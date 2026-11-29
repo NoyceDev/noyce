@@ -177,7 +177,7 @@ export class LocalSource implements Source {
   async insights(range: Range): Promise<Insights> {
     type Report = {
       timeline?: { total_tokens?: number; total_cost_usd?: number; cost_basis?: string; total_cache_savings_usd?: number; providers?: { provider: string; total_cost_usd: number }[] };
-      roi_by_provider?: { provider: string; spend_usd: number; plan_usd: number; multiplier: number }[];
+      roi_by_provider?: { provider: string; spend_usd: number; plan_usd: number; monthly_plan_usd?: number; multiplier: number }[];
     };
     type Heat = { days: { date: string; total_tokens: number; level: number }[]; stats: { active_days: number; current_streak: number } };
     const [report, heat, projects] = await Promise.all([
@@ -193,12 +193,12 @@ export class LocalSource implements Source {
       costUsd: t.total_cost_usd ?? 0,
       basis,
       cacheSavedUsd: t.total_cache_savings_usd ?? 0,
-      days: (heat?.days || []).slice(-53 * 7).map((d) => ({ date: d.date, tokens: d.total_tokens, level: d.level })),
+      days: (heat?.days || []).map((d) => ({ date: d.date, tokens: d.total_tokens, level: d.level })),
       activeDays: heat?.stats.active_days ?? 0,
       streak: heat?.stats.current_streak ?? 0,
       agents: (t.providers || []).map((p) => {
         const r = roi.get(p.provider);
-        return { name: p.provider, costUsd: p.total_cost_usd, basis, planUsd: r?.plan_usd ?? 0, multiplier: r && r.plan_usd > 0 ? r.multiplier : null };
+        return { name: p.provider, costUsd: p.total_cost_usd, basis, planUsd: r?.monthly_plan_usd ?? r?.plan_usd ?? 0, multiplier: r && r.plan_usd > 0 ? r.multiplier : null };
       }),
       projects: projects.filter((p) => !isHiddenProject(p.name)).slice(0, 12).map((p) => ({ name: p.name, chats: p.sessions, tokens: p.total_tokens ?? 0, costUsd: p.cost_usd ?? 0 })),
     };
