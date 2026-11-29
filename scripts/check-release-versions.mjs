@@ -31,7 +31,9 @@ for(const route of ['downloads','docs']) {
  assert.ok(html.includes(`v${version}`),`${route}: rendered version`);
  if(process.argv.includes('--artifacts')) assert.ok(html.includes(`/downloads/Gnomcode-v${version}-windows-x64.zip`),`${route}: archive link`);
 
- assert.doesNotMatch(html,/v1\.(?:3|4)\.\d+/,'no obsolete product version in rendered routes');
+ // Any other Gnomcode 1.x version in the page is stale; the current one is expected.
+ const stale=[...html.matchAll(/v1\.\d+\.\d+/g)].map(m=>m[0]).filter(v=>v!==`v${version}`);
+ assert.deepEqual(stale,[],'no obsolete product version in rendered routes');
 }
 if(process.argv.includes('--artifacts')) for(const name of [`Gnomcode-v${version}-windows-x64.zip`,`gnomcode-v${version}-linux-x86_64.tar.gz`,`gnomcode-v${version}-linux-aarch64.tar.gz`,`SHA256SUMS-v${version}.txt`]) await access(new URL('web/public/downloads/'+name,root));
 console.log(`PASS: v${version} version consistency${process.argv.includes("--artifacts") ? " and release artifact availability" : " (release artifact availability not checked)"}`);
