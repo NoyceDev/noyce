@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.4 - 2026-11-29
+
+Includes everything listed under 1.3.3, 1.3.2 and 1.3.1, which were tagged but never released, plus:
+
+- A custom accent now colors the whole app: backgrounds, panels and lines take a little of its hue, while text stays readable. High contrast stays pure black or white.
+- Added and removed lines in the diff view are highlighted to the end of the longest line when scrolled sideways.
+
 ## 1.3.3 - 2026-11-29
 
 Includes everything listed under 1.3.2 and 1.3.1, which were tagged but never released, plus:
