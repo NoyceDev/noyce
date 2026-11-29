@@ -85,7 +85,7 @@ export function isOpenableLink(input: string): boolean {
 
 export function windowChrome(platform: string, dark: boolean): Pick<Electron.BrowserWindowConstructorOptions, 'titleBarStyle' | 'titleBarOverlay' | 'autoHideMenuBar'> {
   return {autoHideMenuBar:true,titleBarStyle:platform === 'darwin' ? 'hiddenInset' : 'hidden',
-    ...(platform === 'darwin' ? {} : {titleBarOverlay:{color:dark ? '#0d0d0f' : '#f6f7f8',symbolColor:dark ? '#ededee' : '#15191f',height:32}})};
+    ...(platform === 'darwin' ? {} : {titleBarOverlay:{color:dark ? '#07080b' : '#ecece6',symbolColor:dark ? '#ededee' : '#15191f',height:52}})};
 }
 
 export function desktopNotification(args: string[]): {title:string;body:string} | null {

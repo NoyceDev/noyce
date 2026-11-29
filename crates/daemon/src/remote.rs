@@ -589,7 +589,20 @@ async fn run_connection(
                     _ => break,
                 };
                 if bytes.len() > 65536 { break; }
-                if room.channel.lock().await.is_some() && serde_json::from_slice::<Value>(&bytes).ok().and_then(|v|v.get("type").and_then(Value::as_str).map(str::to_owned)).as_deref()==Some("hello") {continue;}
+                if room.channel.lock().await.is_some()
+                    && let Some(hello) = serde_json::from_slice::<Value>(&bytes)
+                        .ok()
+                        .filter(|v| v.get("type").and_then(Value::as_str) == Some("hello"))
+                {
+                    let key = hello.get("public_key").and_then(Value::as_str).unwrap_or("");
+                    // The same phone repeating its hello was already answered.
+                    if key.is_empty() || resume_context.ends_with(&format!(":{key}")) { continue; }
+                    // A phone that came back (after a lock, with a new session key) starts over. The old
+                    // session is dropped and the new one must prove trust again before any command.
+                    *room.channel.lock().await = None;
+                    room.local_confirmed.store(false, Ordering::Release);
+                    room.phone_confirmed.store(false, Ordering::Release);
+                }
                 if room.channel.lock().await.is_none() {
                     let Ok(value) = serde_json::from_slice::<Value>(&bytes) else { break; };
                     if value.get("type").and_then(Value::as_str) != Some("hello") { break; }
@@ -2776,6 +2789,66 @@ mod tests {
         assert_eq!(listing["folders"].as_array().expect("folders").len(), 1);
         assert_eq!(listing["folders"][0]["name"], "sample-workspace");
         assert!(!listing.to_string().contains("private.txt"));
+        // A phone that comes back after a lock may reach the desktop over a link the relay swapped in,
+        // without the desktop's own link dropping. Its hello carries a new session key: the desktop
+        // must answer with a fresh challenge (not ignore it) and accept a valid resume proof.
+        {
+            let returning = RemoteKeyPair::from_private([26; 32]);
+            phone_socket
+                .send(Message::Binary(
+                    serde_json::to_vec(
+                        &json!({"type":"hello","public_key":returning.public_key_hex()}),
+                    )
+                    .expect("hello")
+                    .into(),
+                ))
+                .await
+                .expect("returning hello");
+            let challenge =
+                tokio::time::timeout(std::time::Duration::from_secs(5), phone_socket.next())
+                    .await
+                    .expect("a returning phone gets a challenge")
+                    .expect("challenge")
+                    .expect("frame")
+                    .into_data();
+            let challenge: Value = serde_json::from_slice(&challenge).expect("challenge json");
+            assert_eq!(challenge["type"], "challenge");
+            let swapped_context = format!("{room}:{}", challenge["nonce"].as_str().expect("nonce"));
+            use hmac::{KeyInit as _, Mac as _};
+            let mut proof =
+                hmac::Hmac::<sha2::Sha256>::new_from_slice(&saved.secret).expect("proof key");
+            proof.update(format!("{swapped_context}:{}", returning.public_key_hex()).as_bytes());
+            let proof = crate::remote_trust::hex(&proof.finalize().into_bytes());
+            let mut swapped = RemoteChannel::new(
+                &returning,
+                desktop_public,
+                &swapped_context,
+                PeerRole::Phone,
+            )
+            .expect("swapped channel");
+            let frame = swapped
+                .seal(&serde_json::to_vec(&json!({"type":"resume","proof":proof})).expect("proof"))
+                .expect("sealed proof");
+            phone_socket
+                .send(Message::Binary(
+                    serde_json::to_vec(&frame).expect("frame").into(),
+                ))
+                .await
+                .expect("resume");
+            let frame = phone_socket
+                .next()
+                .await
+                .expect("resumed")
+                .expect("frame")
+                .into_data();
+            let frame: EncryptedRemoteFrame = serde_json::from_slice(&frame).expect("frame");
+            let packet: Value =
+                serde_json::from_slice(&swapped.open(&frame).expect("authenticated resumed"))
+                    .expect("chunk");
+            let packet: Value =
+                serde_json::from_str(packet["data"].as_str().expect("data")).expect("packet");
+            assert_eq!(packet["type"], "resumed");
+        }
         for restart in [false, true] {
             phone_socket
                 .close(None)

@@ -26,12 +26,15 @@ public class WidgetBridgePlugin extends Plugin {
     public void setSystemBars(PluginCall call) {
         String color = call.getString("color", "");
         boolean dark = Boolean.TRUE.equals(call.getBoolean("dark", true));
-        if (!color.matches("#[0-9a-fA-F]{6}")) {
+        // The navigation bar follows the bottom of the page; older pages send one color for both.
+        String navColor = call.getString("navColor", color);
+        boolean navDark = Boolean.TRUE.equals(call.getBoolean("navDark", dark));
+        if (!color.matches("#[0-9a-fA-F]{6}") || !navColor.matches("#[0-9a-fA-F]{6}")) {
             call.reject("invalid color");
             return;
         }
         getActivity().runOnUiThread(() -> {
-            MainActivity.paintSystemBars(getActivity(), Color.parseColor(color), dark);
+            MainActivity.paintSystemBars(getActivity(), Color.parseColor(color), dark, Color.parseColor(navColor), navDark);
             call.resolve();
         });
     }

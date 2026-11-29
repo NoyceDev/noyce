@@ -23,17 +23,20 @@ async function relay(t, env = {}) {
   await new Promise((resolve) => server.stdout.on('data', (d) => String(d).includes('listening') && resolve()));
 }
 
-test('a phone that stopped answering is replaced and the desktop stays paired', async (t) => {
+test('a phone that stopped answering is replaced, and the desktop is asked to rejoin with a fresh session', async (t) => {
   await relay(t);
   const desktop = await open('desktop');
+  const reason = new Promise((resolve) => desktop.on('close', (_code, why) => resolve(String(why))));
   const dead = await open('phone', { autoPong: false });
   const second = await open('phone');
   await dead.closed;
-  assert.equal(desktop.readyState, Peer.OPEN);
-  const got = new Promise((resolve) => desktop.once('message', (data) => resolve(String(data))));
+  assert.equal(await reason, 'Peer disconnected');
+  assert.equal(second.readyState, Peer.OPEN, 'the returning phone stays connected');
+  const again = await open('desktop');
+  const got = new Promise((resolve) => again.once('message', (data) => resolve(String(data))));
   second.send('hello');
   assert.equal(await got, 'hello');
-  desktop.close();
+  again.close();
   second.close();
 });
 

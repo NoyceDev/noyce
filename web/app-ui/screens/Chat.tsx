@@ -1,8 +1,9 @@
 // A conversation: readable centred column, quiet tool activity, approvals and the
 // run-out switch inline, and the overview panel on the right.
+import { highlightLines, isCode } from '../ui/highlight';
 import MarkdownIt from 'markdown-it';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { CHAT_PAGE, type Approval, type Change, type Chat as ChatT, type Message, type Model, type ProviderLimits, type Source } from '../data/source';
+import { CHAT_PAGE, type Approval, type Change, type GitBranch, type Chat as ChatT, type Message, type Model, type ProviderLimits, type Source } from '../data/source';
 import { ago, stamp, when } from '../ui/format';
 import { Icon } from '../ui/Icon';
 import { CopyButton } from '../ui/Copy';
@@ -10,11 +11,12 @@ import { useRefreshOnReturn } from '../ui/live';
 import { SkChat, SkInline } from '../ui/Skeleton';
 import { Resizer, useStoredWidth } from '../ui/Resizer';
 import { Composer } from '../shell/Composer';
-import { changesFromStatus, diffStats } from '../data/local';
+import { changesFromFiles, changesFromStatus, diffStats } from '../data/local';
 import { Attachments, followLink, onlyWebLinks, splitAttachments, ActionsSection, ArtifactsSection, FilesSection, FileView, mentionFiles, QueueSection, SetupNotice, TerminalPane, useSetup, withAttachments, type Preview } from './ChatTools';
 
 // html: false escapes any HTML in agent output, so rendering it is safe.
-const md = new MarkdownIt({ html: false, linkify: true, breaks: false });
+// Code blocks in replies get the same colors as files.
+const md = new MarkdownIt({ html: false, linkify: true, breaks: false, highlight: (code, lang) => (isCode(lang, '') ? highlightLines(code, lang).join(String.fromCharCode(10)) : '') });
 onlyWebLinks(md);
 
 type Step = { tool: string; text: string };
@@ -247,11 +249,25 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
   const loadingOlder = useRef(false);
   const pagedOlder = useRef(false);
   const keepFrom = useRef<number | null>(null);
-  const messages = useMemo(() => {
+  // What you just sent shows at once, until the agent's own history has it.
+  const [pending, setPending] = useState<Message[]>([]);
+  // When you last sent: the chat shows the agent working until its first sign of a reply.
+  const [sentAt, setSentAt] = useState<number | null>(null);
+  const loaded = useMemo(() => {
     if (latest === null) return null;
     const seen = new Set(latest.map((m) => m.id));
     return [...older.filter((m) => !seen.has(m.id)), ...latest];
   }, [latest, older]);
+  const arrived = useCallback((p: Message) => (loaded || []).some((m) => m.role === 'user' && m.text.trim() === p.text.trim() && Date.parse(m.at) >= Date.parse(p.at) - 120000), [loaded]);
+  useEffect(() => { setPending((list) => (list.some(arrived) ? list.filter((p) => !arrived(p)) : list)); }, [arrived]);
+  useEffect(() => {
+    if (sentAt === null) return;
+    const replied = (loaded || []).some((m) => m.role !== 'user' && Date.parse(m.at) >= sentAt - 2000);
+    if (replied) { setSentAt(null); return; }
+    const timer = window.setTimeout(() => setSentAt(null), Math.max(0, sentAt + 120000 - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [loaded, sentAt]);
+  const messages = useMemo(() => (loaded === null ? null : [...loaded, ...pending.filter((p) => !arrived(p))]), [loaded, pending, arrived]);
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [error, setError] = useState('');
   const [panelWidth, setPanelWidth] = useStoredWidth('gnomcode-app-panel-width', 340, 260, 560);
@@ -271,6 +287,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
   const atBottom = useRef(true);
 
   const loadSeq = useRef(0);
+  const noMessages = useRef(false);
   const load = useCallback(() => {
     // Only the newest request may set the messages: an older, slower answer must not replace a newer one.
     const seq = ++loadSeq.current;
@@ -280,14 +297,24 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
 
   useRefreshOnReturn(load);
   useEffect(() => {
+    setPending([]);
+    setSentAt(null);
     setLatest(null);
     setOlder([]);
     setMore(false);
     loadingOlder.current = false;
     pagedOlder.current = false;
     load();
-    const timer = window.setInterval(load, chat.state === 'idle' ? 10000 : 2500);
-    return () => window.clearInterval(timer);
+    // A chat with nothing to show yet is checked often, whatever its state says.
+    let stopped = false;
+    let timer = 0;
+    const tick = () => {
+      if (stopped) return;
+      load();
+      timer = window.setTimeout(tick, chat.state === 'idle' && !noMessages.current ? 10000 : 2500);
+    };
+    timer = window.setTimeout(tick, 2500);
+    return () => { stopped = true; window.clearTimeout(timer); };
   }, [load, chat.state, chat.id]);
 
   // Follow new output only when the reader is already at the bottom; after older history is
@@ -316,6 +343,8 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
   }, [messages, more, source, chat.id]);
 
   const view = useMemo(() => blocks(messages || []), [messages]);
+  const emptyNow = messages !== null && messages.length === 0;
+  noMessages.current = emptyNow;
   // A chat that cannot be sent to stays that way when a network wobble reloads its row without the flag.
   const watchOnly = (chat.managed ?? KNOWN_MANAGED.get(chat.id)) === false;
   useEffect(() => { if (chat.managed !== undefined) KNOWN_MANAGED.set(chat.id, chat.managed); }, [chat.id, chat.managed]);
@@ -374,7 +403,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
               </div>
             ))}
 
-            {chat.state === 'running' && approvals.length === 0 && messages !== null && <Working source={source} chat={chat} messages={messages} />}
+            {(chat.state === 'running' || sentAt !== null) && approvals.length === 0 && messages !== null && <Working source={source} chat={chat} messages={messages} />}
             {approvals.map((a) => (
               <div key={a.id} className="inline-ask" role="group" aria-label="The agent is asking">
                 <span className="grow">{a.summary}</span>
@@ -422,7 +451,20 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
               if (dueAt) {
                 await source.command({ type: 'schedule', session_id: chat.id, id: `s-${Date.now().toString(36)}`, text: message, due_at: dueAt }, 'schedule_ack');
                 setToast(`Scheduled for ${new Date(dueAt * 1000).toLocaleString()}.`);
-              } else await source.send(chat.id, message);
+              } else {
+                const local: Message = { id: `local-${Date.now().toString(36)}`, role: 'user', text: message, tool: null, at: new Date().toISOString() };
+                setPending((list) => [...list, local]);
+                setSentAt(Date.now());
+                atBottom.current = true;
+                try {
+                  await source.send(chat.id, message);
+                } catch (e) {
+                  setPending((list) => list.filter((p) => p.id !== local.id));
+                  setSentAt(null);
+                  throw e;
+                }
+                load();
+              }
             })}
           />
           )}
@@ -497,23 +539,41 @@ function SwitchButton({ source, chat, target, name, onDone, onError }: { source:
   );
 }
 
+const GIT_LETTER: Record<string, string> = { modified: 'M', added: 'A', untracked: 'U', deleted: 'D', renamed: 'R', copied: 'C', conflicted: '!' };
+
 function Overview({ source, chat, width, onOpenChat, openFile, onOpenFile, onPreview, onTerminal, terminal, onToast }: { source: Source; chat: ChatT; width: number; onOpenChat: (id: string) => void; openFile: string | null; onOpenFile: (c: Change) => void; onPreview: (p: Preview) => void; onTerminal: (kind: 'agent' | 'workspace') => void; terminal: null | 'agent' | 'workspace'; onToast: (m: string) => void }) {
   const [changes, setChanges] = useState<Change[] | null>(null);
   const [branch, setBranch] = useState<string | null>(null);
-  const [showFiles, setShowFiles] = useState(false);
+  const [showFiles, setShowFiles] = useState(true);
+  const [gitBranch, setGitBranch] = useState<GitBranch | null>(null);
 
-  useEffect(() => {
-    setChanges(null);
+  // The list is read again while the agent works and when you come back to the window, and the old list
+  // stays on screen while the new one loads, so it never flashes to a placeholder.
+  const loadChanges = useCallback(() => {
     source.command({ type: 'session_changes', session_id: chat.id }, 'session_changes', 30000)
       .then((r) => {
         // A very large diff comes back empty with only the file list (truncated); list those files
         // and load each one's diff when it is opened.
-        const parsed = diffStats(typeof r.diff === 'string' ? r.diff : '');
-        setChanges(parsed.length === 0 && typeof r.status === 'string' ? changesFromStatus(r.status) : parsed);
+        const diff = typeof r.diff === 'string' ? r.diff : '';
+        if (Array.isArray(r.files)) {
+          setChanges(changesFromFiles(r.files as Parameters<typeof changesFromFiles>[0], diff, r.truncated === true));
+        } else {
+          // Desktops before 1.3.6 send the diff and status lines only.
+          const parsed = diffStats(diff);
+          setChanges(parsed.length === 0 && typeof r.status === 'string' ? changesFromStatus(r.status) : parsed);
+        }
         setBranch(typeof r.branch === 'string' ? r.branch : null);
+        setGitBranch(r.git_branch && typeof r.git_branch === 'object' ? (r.git_branch as GitBranch) : null);
       })
-      .catch(() => source.changes(chat.id).then(setChanges).catch(() => setChanges([])));
-  }, [source, chat.id, chat.lastAt]);
+      .catch(() => source.changes(chat.id).then(setChanges).catch(() => setChanges((c) => c ?? [])));
+  }, [source, chat.id]);
+  useEffect(() => { setChanges(null); }, [chat.id]);
+  useEffect(() => { loadChanges(); }, [loadChanges, chat.lastAt]);
+  useEffect(() => {
+    const timer = window.setInterval(loadChanges, chat.state === 'running' ? 5000 : 20000);
+    return () => window.clearInterval(timer);
+  }, [loadChanges, chat.state]);
+  useRefreshOnReturn(loadChanges);
 
   const added = (changes || []).reduce((n, c) => n + c.added, 0);
   const removed = (changes || []).reduce((n, c) => n + c.removed, 0);
@@ -527,11 +587,25 @@ function Overview({ source, chat, width, onOpenChat, openFile, onOpenFile, onPre
         <Icon name="diff" /><span className="grow">Changes</span>
         {changes === null ? <span className="meta"><SkInline /></span> : changes.length === 0 ? <span className="meta">None</span> : changes.some((c) => c.pending) ? <span className="meta">{changes.length} {changes.length === 1 ? 'file' : 'files'}</span> : <><span className="add">+{added}</span><span className="del">-{removed}</span></>}
       </button>
-      {showFiles && (changes || []).map((c) => (
-        <button key={c.file} type="button" className="ov-file" title={c.file} aria-current={openFile === c.file ? 'true' : undefined} onClick={() => onOpenFile(c)}>
-          <span className="grow ellipsis">{c.file.split('/').pop()}</span>{c.pending ? <span className="meta">{c.state}</span> : <><span className="add">+{c.added}</span><span className="del">-{c.removed}</span></>}
-        </button>
-      ))}
+      {(gitBranch?.name || branch) && (
+        <div className="ov-branch" title={gitBranch?.upstream ? `Tracks ${gitBranch.upstream}` : undefined}>
+          <Icon name="branch" size={13} /><span className="ellipsis">{branch || gitBranch?.name}</span>
+          {gitBranch && gitBranch.ahead > 0 && <span className="meta">{gitBranch.ahead} to push</span>}
+          {gitBranch && gitBranch.behind > 0 && <span className="meta">{gitBranch.behind} to pull</span>}
+        </div>
+      )}
+      {showFiles && (changes || []).map((c) => {
+        const slash = c.file.lastIndexOf('/');
+        const state = c.git?.state || (c.state === 'new' ? 'added' : c.state === 'changed' ? 'modified' : c.state || 'modified');
+        return (
+          <button key={c.file} type="button" className="ov-file" title={c.git?.oldPath ? `${c.git.oldPath} -> ${c.file}` : c.file} aria-current={openFile === c.file ? 'true' : undefined} onClick={() => onOpenFile(c)}>
+            <span className={`git-badge g-${state}`} title={`${state}${c.git?.staged ? (c.git.unstaged ? ', partly staged' : ', staged') : ''}`} aria-label={state}>{GIT_LETTER[state] || 'M'}</span>
+            <span className="grow ellipsis">{slash > 0 && <span className="ov-dir">{c.file.slice(0, slash + 1)}</span>}{c.file.slice(slash + 1)}</span>
+            {c.git?.staged && <span className="git-staged" title={c.git.unstaged ? 'Partly staged' : 'Staged'} aria-label={c.git.unstaged ? 'partly staged' : 'staged'} />}
+            {c.git?.binary ? <span className="meta">binary</span> : c.pending ? <span className="meta">{c.state}</span> : <><span className="add">+{c.added}</span><span className="del">-{c.removed}</span></>}
+          </button>
+        );
+      })}
       <FilesSection source={source} chat={chat} onOpen={onPreview} />
       <ArtifactsSection source={source} chat={chat} onOpen={onPreview} />
 
