@@ -165,10 +165,9 @@ export class AccountSource implements Source {
   }
 
   async suggestion(current: Agent): Promise<Agent | null> {
-    // The desktop decides; over the account it is the agent with the most left.
-    const limits = await this.limits();
-    const next = limits.filter((p) => p.provider !== current && (p.headline?.leftPct ?? 0) >= 20).sort((a, b) => (b.headline?.leftPct ?? 0) - (a.headline?.leftPct ?? 0))[0];
-    return next?.provider ?? null;
+    // Rust picks it from the user's fallback order and limits (switch_target).
+    const r = await this.command({ type: 'switch_target', current }, 'switch_target');
+    return typeof r.agent === 'string' ? (r.agent as Agent) : null;
   }
 
   async insights(range: Range): Promise<Insights> {

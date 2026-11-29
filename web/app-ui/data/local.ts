@@ -189,8 +189,9 @@ export class LocalSource implements Source {
   }
 
   async suggestion(current: Agent): Promise<Agent | null> {
-    const data = await get<{ suggestion?: string | null }>(`/api/v1/routing/policy?current=${enc(current)}`);
-    return data.suggestion ?? null;
+    // Rust picks it from the user's fallback order and limits (switch_target).
+    const r = await this.command({ type: 'switch_target', current }, 'switch_target');
+    return typeof r.agent === 'string' ? (r.agent as Agent) : null;
   }
 
   async chats(): Promise<Chat[]> {

@@ -11,6 +11,26 @@ export function ago(iso: string, now = Date.now()): string {
   return `${Math.round(min / 1440)}d`;
 }
 
+/**
+ * When a message was sent: "now" and minutes for the last hour, then the clock time, with
+ * "Yesterday", the weekday within a week, the date, and the year once it is not this year.
+ */
+export function stamp(iso: string, now = new Date()): string {
+  const t = new Date(iso);
+  if (!Number.isFinite(t.getTime())) return '';
+  const min = Math.max(0, Math.round((now.getTime() - t.getTime()) / 60000));
+  if (min < 2) return 'now';
+  if (min < 60) return `${min}m`;
+  const time = t.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((day(now) - day(t)) / 86400000);
+  if (days === 0) return time;
+  if (days === 1) return `Yesterday ${time}`;
+  if (days < 7) return `${t.toLocaleDateString([], { weekday: 'short' })} ${time}`;
+  const date = t.toLocaleDateString([], t.getFullYear() === now.getFullYear() ? { month: 'short', day: 'numeric' } : { month: 'short', day: 'numeric', year: 'numeric' });
+  return `${date}, ${time}`;
+}
+
 export function compact(n: number): string {
   if (n >= 1e9) return `${(n / 1e9).toFixed(1)}B`;
   if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;

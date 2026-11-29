@@ -3,6 +3,7 @@
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import type { DesktopApi, Source } from '../data/source';
 import { Icon } from '../ui/Icon';
+import { PasswordInput } from '../ui/PasswordInput';
 import { SkRows, SkSettings } from '../ui/Skeleton';
 import { applyAccent, applyContrast, applyThemeMode, readAccent, readContrast, readThemeMode, type Contrast, type ThemeMode } from '../../lib/theme';
 import { usePref } from '../ui/prefs';
@@ -156,7 +157,8 @@ function AccountWeb({ source }: { source: Source }) {
 const AGENT_NAMES: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' };
 
 function General({ api }: { api: DesktopApi }) {
-  const routing = useSetting<{ policy: string; fallback_order: string[] }>(api, 'routing/policy');
+  const routing = useSetting<{ policy: string; fallback_order: string[]; fallback_models?: Record<string, string> }>(api, 'routing/policy');
+  const catalog = useSetting<{ providers?: { agent: string; models?: { model: string; display_name: string }[] }[] }>(api, 'model-catalog');
   const notify = useSetting<Record<string, boolean | number>>(api, 'settings/notifications');
   const [login, setLogin] = useState<boolean | null>(null);
   const bridge = (window as { gnomcodeDesktop?: { getLoginItem?: () => Promise<boolean>; setLoginItem?: (on: boolean) => Promise<boolean> } }).gnomcodeDesktop;
@@ -165,6 +167,16 @@ function General({ api }: { api: DesktopApi }) {
 
   const order = routing.value?.fallback_order?.length ? routing.value.fallback_order : ['claude-code', 'codex', 'antigravity'];
   const saveRouting = (policy: string, next: string[]) => routing.save(() => api.post('routing/policy', { policy, fallback_order: next }));
+  const picks = routing.value?.fallback_models || {};
+  const modelsFor = (agent: string) => (catalog.value?.providers || [])
+    .filter((p) => (p.agent === 'claude' ? 'claude-code' : p.agent) === agent)
+    .flatMap((p) => p.models || [])
+    .filter((m) => m.model !== '@default');
+  const pick = (agent: string, model: string) => {
+    const next = { ...picks };
+    if (model) next[agent] = model; else delete next[agent];
+    routing.save(() => api.post('routing/policy', { policy: routing.value?.policy || 'ask_first', fallback_models: next }));
+  };
   const move = (i: number, by: number) => {
     const next = [...order];
     const [item] = next.splice(i, 1);
@@ -178,11 +190,15 @@ function General({ api }: { api: DesktopApi }) {
         <Row title="Switch to the next agent" desc="One press in the chat, or on its own. The conversation carries over.">
           <Segmented label="Switch to the next agent" value={routing.value?.policy || 'ask_first'} options={[['ask_first', 'Ask me'], ['automatic', 'Automatically'], ['deny_cross_provider', 'Never']]} onChange={(p) => saveRouting(p, order)} />
         </Row>
-        <Row title="Fallback order" desc="The first one with enough left is suggested.">
+        <Row title="Fallback order" desc="The first one with enough left is suggested, on the model you pick for it. You can still change the model in any chat.">
           <ol className="order">
             {order.map((p, i) => (
               <li key={p}>
                 <span className="faint">{i + 1}</span><span className="grow">{AGENT_NAMES[p] || p}</span>
+                <select className="order-model" aria-label={`Model to switch to on ${AGENT_NAMES[p] || p}`} value={picks[p] || ''} onChange={(e) => pick(p, e.target.value)}>
+                  <option value="">Agent default</option>
+                  {modelsFor(p).map((m) => <option key={m.model} value={m.model}>{m.display_name}</option>)}
+                </select>
                 <button type="button" className="icon-btn" aria-label={`Move ${AGENT_NAMES[p] || p} up`} disabled={i === 0} onClick={() => move(i, -1)}><Icon name="chevronUp" size={14} /></button>
                 <button type="button" className="icon-btn" aria-label={`Move ${AGENT_NAMES[p] || p} down`} disabled={i === order.length - 1} onClick={() => move(i, 1)}><Icon name="chevronDown" size={14} /></button>
               </li>
@@ -437,7 +453,7 @@ function Account({ api }: { api: DesktopApi }) {
           <label htmlFor="acc-email">Email</label>
           <input id="acc-email" type="email" autoComplete="username" required value={email} onChange={(e) => setEmail(e.target.value)} />
           <label htmlFor="acc-password">Password</label>
-          <input id="acc-password" type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
+          <PasswordInput id="acc-password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
           <button type="submit" className="btn primary lg">Sign in</button>
         </form>
       </Group>
