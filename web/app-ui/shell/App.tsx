@@ -4,7 +4,9 @@ import { useCallback, useEffect, useState } from 'react';
 import type { Chat as ChatItem, Project, ProviderLimits, Source, Today } from '../data/source';
 import { money, compact } from '../ui/format';
 import { Icon, Mark } from '../ui/Icon';
+import { SkChat } from '../ui/Skeleton';
 import { Search } from './Search';
+import { applyAccent, readAccent } from '../../lib/theme';
 import { Resizer, useStoredWidth } from '../ui/Resizer';
 import { Home } from '../screens/Home';
 import { Chat } from '../screens/Chat';
@@ -77,6 +79,14 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
   const [sidebarOpen, setSidebarOpen] = useState(() => !phone());
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  // A chosen accent is derived for the current light, dark or high-contrast theme.
+  useEffect(() => { applyAccent(readAccent()); }, []);
+  // Panes fade under their top edge only once scrolled (see .is-scrolled in app.css).
+  useEffect(() => {
+    const onScroll = (e: Event) => { const el = e.target; if (el instanceof HTMLElement) el.classList.toggle('is-scrolled', el.scrollTop > 2); };
+    document.addEventListener('scroll', onScroll, true);
+    return () => document.removeEventListener('scroll', onScroll, true);
+  }, []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setSearchOpen(true); } };
     window.addEventListener('keydown', onKey);
@@ -130,7 +140,7 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
   }, [refresh, source, embedded]);
 
   // A subagent opens like any chat; it is found inside its parent.
-  const current = route.chatId ? (chats || []).flatMap((c) => [c, ...c.subagents]).find((c) => c.id === route.chatId) : null;
+  const current = route.chatId ? (chats || []).flatMap((c) => [c, ...c.subagents]).find((c) => c.id === route.chatId || c.hostedId === route.chatId) : null;
 
   if (link === 'signed-out') {
     return (
@@ -176,7 +186,7 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
         )}
         {route.view === 'chat' && current && <Chat key={current.id} source={source} chat={current} limits={limits} onOpenChat={(id) => go('chat', id)} panelOpen={panelOpen} onChanged={refresh} />}
         {route.view === 'chat' && !current && (
-          <main className="panel empty" style={{ flex: 1 }}>{chats === null ? 'Loading...' : 'This chat is not on this computer.'}</main>
+          <main className="panel empty" style={{ flex: 1 }}>{chats === null ? <div style={{ width: 'min(720px, 100%)', margin: '0 auto', alignSelf: 'flex-start', padding: 28 }}><SkChat /></div> : 'This chat is not on this computer.'}</main>
         )}
         {route.view === 'insights' && <Insights source={source} limits={limits} />}
         {route.view === 'automations' && <Automations source={source} />}

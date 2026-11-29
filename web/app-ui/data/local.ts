@@ -191,7 +191,7 @@ export class LocalSource implements Source {
   async chats(): Promise<Chat[]> {
     const [data, hosted] = await Promise.all([
       get<{ sessions?: RawSession[] }>('/api/v1/sessions?page=1&limit=200'),
-      get<{ sessions?: { session_id: string; agent: string; repo_path: string; started_at: string; title?: string }[] }>('/api/v1/sessions/hosted').catch(() => ({ sessions: [] })),
+      get<{ sessions?: { session_id: string; agent: string; repo_path: string; started_at: string; title?: string; native_id?: string | null }[] }>('/api/v1/sessions/hosted').catch(() => ({ sessions: [] })),
     ]);
     // Subagents are listed under their parent chat, never as chats of their own.
     const chats = (data.sessions || []).filter((s) => !s.parent_session_id).map(chatFromRow);
@@ -199,6 +199,10 @@ export class LocalSource implements Source {
     // (the same rule the Remote session list uses).
     for (const h of hosted.sessions || []) {
       if (chats.some((c) => c.id === h.session_id) || !['claude', 'claude-code', 'codex', 'antigravity', 'agy'].includes(h.agent)) continue;
+      // Once the agent has written its own history the chat is already listed: keep one row,
+      // and remember the hosted id so a chat opened by that id stays open.
+      const known = h.native_id ? chats.find((c) => c.id === h.native_id || c.id.endsWith(`:${h.native_id}`)) : undefined;
+      if (known) { known.hostedId = h.session_id; continue; }
       const project = h.repo_path.split(/[\\/]/).filter(Boolean).pop() || 'No project';
       chats.unshift({ id: h.session_id, title: h.title || project, agent: (h.agent === 'claude' ? 'claude-code' : h.agent === 'agy' ? 'antigravity' : h.agent) as Agent, project, state: 'running', lastAt: h.started_at, subagents: [] });
     }

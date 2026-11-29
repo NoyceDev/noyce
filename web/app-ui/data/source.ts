@@ -12,6 +12,8 @@ export interface Chat {
   title: string;
   agent: Agent;
   model?: string;
+  /** The id Gnomcode gave the chat when it started it, before the agent's own history existed. */
+  hostedId?: string;
   project: string;
   state: ChatState;
   lastAt: string;
@@ -164,7 +166,8 @@ export interface Source {
   desktop: DesktopApi | null;
 }
 
-const NOT_A_PROJECT = /^(scratch-|agent-a[0-9a-f]{6,}|Temporary folders$|Codex chats$|unknown$)/i;
+// Scratch and agent work folders, temp folders and home-level folders are not projects.
+const NOT_A_PROJECT = /^(scratch-|scratchpad$|agent-a[0-9a-f]{6,}|Temporary folders$|Codex chats$|unknown$|te?mp$|tmp[-_.]|downloads$|desktop$|documents$|appdata$|system32$|onedrive$|\.)/i;
 
 /** Scratch, temp and per-agent folders are hidden from the project tree by default. */
 export function isHiddenProject(name: string): boolean {

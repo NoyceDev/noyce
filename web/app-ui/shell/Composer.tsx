@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { Model, Project, ProviderLimits, Source } from '../data/source';
 import { leftTone, when } from '../ui/format';
 import { Icon } from '../ui/Icon';
+import { SkRows } from '../ui/Skeleton';
 
 function leftText(p: ProviderLimits): string | null {
   const pct = p.headline?.leftPct;
@@ -96,7 +97,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   useEffect(() => {
     if (query === null || !mention) { setMentions([]); return; }
     let live = true;
-    mention(query).then((list) => live && setMentions(list.slice(0, 8))).catch(() => live && setMentions([]));
+    mention(query).then((list) => live && setMentions(list.slice(0, 30))).catch(() => live && setMentions([]));
     return () => { live = false; };
   }, [query, mention]);
   const shownActions = slash ? (actions || []).filter((a) => a.label.toLowerCase().includes(slash[1].toLowerCase())) : [];
@@ -141,20 +142,22 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             ))}</div>];
           })}
           <hr />
-          <button type="button" className="menu-item" data-active={usage} aria-expanded={usage} onClick={() => setUsage((v) => !v)}>
+          <button type="button" className="menu-item" data-active={usage} aria-expanded={usage} onClick={() => setUsage((v) => !v)} onPointerEnter={(e) => { if (e.pointerType === 'mouse') setUsage(true); }}>
             <span className="grow">Limits for every agent</span>
             <Icon name="chevronRight" size={14} />
           </button>
           {usage && (
-            <div className="menu submenu" aria-label="Limits" style={{ left: 'calc(100% + 8px)', bottom: 0, width: 330 }}>
+            <div className="menu submenu limits-pop" aria-label="Limits" style={{ left: 'calc(100% + 8px)', bottom: 0, width: 340 }}>
               {(limits || []).map((p) => (
-                <div key={p.provider} className="limit">
-                  <div className="name">{p.name}</div>
-                  {p.windows.length === 0 && <div className="line"><span className="grow">{p.note || 'No limits reported yet.'}</span></div>}
+                <div key={p.provider} className="lp-agent">
+                  <div className="lp-name">{p.name}{p.plan && <span className="faint"> {p.plan}</span>}</div>
+                  {p.windows.length === 0 && <div className="lp-none">{p.note || 'No limits reported yet.'}</div>}
                   {p.windows.map((w, i) => (
-                    <div key={i} className="line">
-                      <span className="grow">{w.label}{w.runsOutAt ? ` · runs out ~${when(w.runsOutAt)}` : w.resetsAt ? ` · resets ${when(w.resetsAt)}` : ''}</span>
-                      <span className={`left ${leftTone(w.leftPct)}`}>{w.leftPct == null ? 'not reported' : `${Math.round(w.leftPct)}% left`}</span>
+                    <div key={i} className="lp-row">
+                      <span className="lp-label ellipsis" title={w.label}>{w.label}</span>
+                      <span className="meter lp-meter" aria-hidden="true">{w.leftPct != null && <span className={leftTone(w.leftPct)} style={{ width: `${Math.max(0, Math.min(100, w.leftPct))}%` }} />}</span>
+                      <span className={`lp-pct ${leftTone(w.leftPct)}`}>{w.leftPct == null ? '-' : `${Math.round(w.leftPct)}%`}</span>
+                      {(w.runsOutAt || w.resetsAt) && <span className="lp-when">{w.runsOutAt ? `Runs out ~${when(w.runsOutAt)}` : `Resets ${when(w.resetsAt)}`}</span>}
                     </div>
                   ))}
                 </div>
@@ -189,7 +192,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           <button type="button" role="menuitemradio" aria-checked={!target?.distro} className="menu-item" data-active={!target?.distro} onClick={() => { onTarget?.({ distro: null, label: 'This computer' }); setMenu(null); }}>
             <Icon name="computer" /><span className="grow">This computer</span>
           </button>
-          {distros === null && <div className="foot">Looking for Linux distributions...</div>}
+          {distros === null && <SkRows n={2} icon={false} />}
           {distros?.map((d) => (
             <button key={d.name} type="button" role="menuitemradio" aria-checked={target?.distro === d.name} className="menu-item" data-active={target?.distro === d.name} onClick={() => { onTarget?.({ distro: d.name, label: d.label }); setMenu(null); }}>
               <Icon name="terminal" /><span className="grow">{d.label}</span>
@@ -219,11 +222,11 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
         </div>
       )}
       {mentions.length > 0 && at && (
-        <div className="menu" role="listbox" aria-label="Files" style={{ ...menuStyle, width: 340 }}>
+        <div className="menu mention-menu" role="listbox" aria-label="Files" style={{ ...menuStyle, width: 360 }}>
           <div className="label">Files</div>
           {mentions.map((path) => (
-            <button key={path} type="button" role="option" aria-selected="false" className="menu-item" onClick={() => { setText(text.slice(0, text.length - (at[1].length + 1)) + `@${path} `); area.current?.focus(); }}>
-              <Icon name="file" size={14} /><span className="grow ellipsis">{path}</span>
+            <button key={path} type="button" role="option" aria-selected="false" className="menu-item" onClick={() => { setText(text.slice(0, text.length - (at[1].length + 1)) + (path.endsWith('/') ? `@${path}` : `@${path} `)); area.current?.focus(); }}>
+              <Icon name={path.endsWith('/') ? 'folder' : 'file'} size={14} /><span className="grow ellipsis">{path}</span>{path.endsWith('/') && <Icon name="chevronRight" size={13} />}
             </button>
           ))}
         </div>
@@ -266,7 +269,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
         <div className="bar">
           <button type="button" className="icon-btn" aria-label="Attach files" onClick={() => picker.current?.click()}><Icon name="attach" size={17} /></button>
           <button type="button" className="model-btn" aria-haspopup="menu" aria-expanded={menu === 'agent'} onClick={() => setMenu(menu === 'agent' ? null : 'agent')}>
-            <span className="ellipsis">{current?.name || 'Choose an agent'}{currentModel && <span className="sub"> {currentModel.name}</span>}</span>
+            <span className="ellipsis">{current?.name || 'Choose an agent'}{(currentModel || model) && <span className="sub"> {currentModel?.name || model}</span>}</span>
             {current && leftText(current) && <span className="sub ellipsis">· {leftText(current)}</span>}
             <Icon name="chevronDown" size={14} />
           </button>

@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import type { Insights as Data, ProviderLimits, Range, Source } from '../data/source';
 import { compact, leftTone, money, when } from '../ui/format';
 import { Segmented } from './Settings';
+import { SkInsights, SkLimits } from '../ui/Skeleton';
 
 const RANGES: [Range, string][] = [['today', 'Today'], ['7d', '7 days'], ['30d', '30 days'], ['all', 'All time']];
 const RANGE_TEXT: Record<Range, string> = { today: 'Today', '7d': 'In the last 7 days', '30d': 'In the last 30 days', all: 'Since you started' };
@@ -12,7 +13,7 @@ function Limits({ limits }: { limits: ProviderLimits[] | null }) {
   return (
     <aside className="limits-col" aria-labelledby="limits-title">
       <h2 id="limits-title">Limits</h2>
-      {!limits && <div className="skeleton" style={{ height: 160 }} />}
+      {!limits && <SkLimits />}
       {limits?.map((p) => (
         <section key={p.provider} className="limit-card" aria-label={p.name}>
           <div className="limit-head"><b>{p.name}</b>{p.plan && <span className="faint small">{p.plan}</span>}</div>
@@ -55,7 +56,7 @@ export function Insights({ source, limits }: { source: Source; limits: ProviderL
         <div className="insights-grid">
         <div className="insights-main">
         {error && <p className="error">Insights could not load. They come back when the desktop is reachable.</p>}
-        {!data && !error && <><div className="skeleton" style={{ height: 120 }} /><p className="set-desc" role="status">Adding up your usage{range === 'all' ? '. All time can take a few seconds.' : '.'}</p></>}
+        {!data && !error && <><SkInsights />{range === 'all' && <p className="set-desc" role="status">All time can take a few seconds.</p>}</>}
         {data && (
           <>
             <p className="summary">

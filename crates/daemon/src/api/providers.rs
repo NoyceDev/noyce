@@ -302,7 +302,9 @@ pub(super) fn provider_state(windows: &[QuotaPoolView]) -> gnomcode_core::quota:
 }
 
 /// Index of the window with the highest severity, preferring non-exhausted windows on multi-pool
-/// providers when capacity remains; ties broken by the lowest remaining percentage.
+/// providers when capacity remains. When every candidate is healthy the shortest window (the
+/// session) leads, since it is the one that stops work first; otherwise ties go to the lowest
+/// remaining percentage.
 pub(super) fn headline_window(windows: &[QuotaPoolView]) -> Option<usize> {
     use gnomcode_core::quota::QuotaState;
     let skip_exhausted = is_multi_pool(windows)
@@ -316,7 +318,13 @@ pub(super) fn headline_window(windows: &[QuotaPoolView]) -> Option<usize> {
         .min_by(|(_, a), (_, b)| {
             b.state.severity().cmp(&a.state.severity()).then_with(|| {
                 let left = |w: &QuotaPoolView| w.remaining_pct.unwrap_or(f64::INFINITY);
-                left(a).total_cmp(&left(b))
+                if a.state == QuotaState::Ok && b.state == QuotaState::Ok {
+                    window_rank(a.snapshot.window)
+                        .cmp(&window_rank(b.snapshot.window))
+                        .then_with(|| left(a).total_cmp(&left(b)))
+                } else {
+                    left(a).total_cmp(&left(b))
+                }
             })
         })
         .map(|(index, _)| index)
@@ -571,6 +579,33 @@ mod tests {
             false,
         );
         assert_eq!(at(&list), Some(1));
+        // All healthy: the session leads even when the weekly window has less left.
+        let list = overviews(
+            vec![
+                pool(
+                    "codex",
+                    "codex",
+                    QuotaWindow::FiveHour,
+                    30.0,
+                    reset,
+                    TrustLevel::Exact,
+                    now,
+                ),
+                pool(
+                    "codex",
+                    "codex",
+                    QuotaWindow::Weekly,
+                    50.0,
+                    reset,
+                    TrustLevel::Exact,
+                    now,
+                ),
+            ],
+            now,
+            false,
+            false,
+        );
+        assert_eq!(at(&list), Some(0));
         // Two low windows: the one with less left wins.
         let list = overviews(
             vec![

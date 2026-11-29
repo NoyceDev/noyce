@@ -19,6 +19,7 @@ export function applyThemeMode(mode: ThemeMode) {
   } catch {
     // Keep the current page theme even if browser storage is unavailable.
   }
+  applyAccent(readAccent());
   syncNativeBars();
 }
 
@@ -46,4 +47,80 @@ if (typeof window !== "undefined") {
 
 export function nextThemeMode(mode: ThemeMode): ThemeMode {
   return mode === "system" ? "light" : mode === "light" ? "dark" : "system";
+}
+
+/* ---------- Contrast and accent (app Appearance settings) ---------- */
+
+export type Contrast = "standard" | "high";
+
+export function readContrast(): Contrast {
+  try { return localStorage.getItem("gnomcode-contrast") === "high" ? "high" : "standard"; } catch { return "standard"; }
+}
+
+/** High contrast is its own choice, kept for light and dark alike. */
+export function applyContrast(contrast: Contrast) {
+  if (contrast === "high") document.documentElement.dataset.contrast = "high";
+  else delete document.documentElement.dataset.contrast;
+  try {
+    if (contrast === "high") localStorage.setItem("gnomcode-contrast", "high");
+    else localStorage.removeItem("gnomcode-contrast");
+  } catch { /* storage unavailable */ }
+  applyAccent(readAccent());
+  syncNativeBars();
+}
+
+export function readAccent(): string | null {
+  try { const v = localStorage.getItem("gnomcode-accent"); return v && /^#[0-9a-f]{6}$/i.test(v) ? v : null; } catch { return null; }
+}
+
+type Rgb = [number, number, number];
+const toRgb = (hex: string): Rgb => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)) as Rgb;
+const toHex = (c: Rgb) => "#" + c.map((v) => Math.round(Math.max(0, Math.min(255, v))).toString(16).padStart(2, "0")).join("");
+const luminance = ([r, g, b]: Rgb) => {
+  const f = (v: number) => { const s = v / 255; return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; };
+  return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+};
+/** WCAG contrast ratio between two colors. */
+export const contrastRatio = (a: Rgb, b: Rgb) => { const [x, y] = [luminance(a), luminance(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+const mix = (a: Rgb, b: Rgb, t: number): Rgb => [0, 1, 2].map((i) => a[i] + (b[i] - a[i]) * t) as Rgb;
+
+function isDark(): boolean {
+  const t = document.documentElement.dataset.theme;
+  return t === "dark" || (t !== "light" && !window.matchMedia?.("(prefers-color-scheme: light)").matches);
+}
+
+/**
+ * Applies a chosen accent so that nothing it touches can become unreadable: the accent is
+ * moved toward white (dark themes) or black (light themes) until it reads at 4.5:1 or better
+ * on the panel, text on an accent fill is whichever of black or white reads better, and the
+ * selected-row tint stays faint enough that body text keeps its contrast.
+ */
+export function applyAccent(hex: string | null) {
+  const root = document.documentElement.style;
+  try {
+    if (hex) localStorage.setItem("gnomcode-accent", hex); else localStorage.removeItem("gnomcode-accent");
+  } catch { /* storage unavailable */ }
+  if (!hex) { ["--accent", "--on-accent", "--selected", "--accent-tint"].forEach((p) => root.removeProperty(p)); return; }
+  const dark = isDark();
+  const high = document.documentElement.dataset.contrast === "high";
+  const panel: Rgb = high ? (dark ? [0, 0, 0] : [255, 255, 255]) : dark ? [13, 16, 21] : [251, 251, 248];
+  const toward: Rgb = dark ? [255, 255, 255] : [0, 0, 0];
+  const need = high ? 7 : 4.5;
+  let accent = toRgb(hex);
+  for (let t = 0.05; contrastRatio(accent, panel) < need && t <= 1; t += 0.05) accent = mix(toRgb(hex), toward, t);
+  const on: Rgb = contrastRatio([0, 0, 0], accent) >= contrastRatio([255, 255, 255], accent) ? [0, 0, 0] : [255, 255, 255];
+  root.setProperty("--accent", toHex(accent));
+  root.setProperty("--on-accent", toHex(on));
+  // The tint behind selected rows: as much accent as the faintest text on it allows.
+  const faint = toRgb(getComputedStyle(document.documentElement).getPropertyValue("--faint").trim() || (dark ? "#8a93a3" : "#5b616d"));
+  let t = dark ? 0.14 : 0.1;
+  while (t > 0.02 && contrastRatio(faint, mix(panel, accent, t)) < 4.6) t -= 0.01;
+  root.setProperty("--accent-tint", toHex(mix(panel, accent, t)));
+  if (!high) root.setProperty("--selected", toHex(mix(panel, accent, t)));
+  else root.removeProperty("--selected");
+}
+
+if (typeof window !== "undefined") {
+  // Re-derive the accent when the light or dark scheme changes underneath it.
+  window.matchMedia?.("(prefers-color-scheme: dark)").addEventListener?.("change", () => applyAccent(readAccent()));
 }
