@@ -866,6 +866,10 @@ async fn host_screen_handler(
                 output.output_since(query.after)
             };
             value["screen"] = serde_json::json!(output.screen_rows().join("\n"));
+            // The size the agent draws for, so a viewer that is not driving it can match it.
+            let (rows, cols) = output.parser.screen().size();
+            value["cols"] = serde_json::json!(cols);
+            value["rows"] = serde_json::json!(rows);
             value
         }
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
@@ -1961,14 +1965,51 @@ mod tests {
             "authorization",
             "Bearer terminal-test".parse().expect("token"),
         );
-        let accepted = host_screen_handler(headers, State(state), Query(TerminalQuery::default()))
-            .await
-            .into_response();
+        let accepted = host_screen_handler(
+            headers.clone(),
+            State(Arc::clone(&state)),
+            Query(TerminalQuery::default()),
+        )
+        .await
+        .into_response();
         assert_eq!(accepted.status(), StatusCode::OK);
         let body = axum::body::to_bytes(accepted.into_body(), 65536)
             .await
             .expect("body");
         assert!(String::from_utf8_lossy(&body).contains("Individual quota reached"));
+        // Every reply says the terminal's own size, so a viewer that is not driving it can match
+        // it instead of drawing output meant for another width.
+        let sized: serde_json::Value = serde_json::from_slice(&body).expect("json");
+        let (rows, cols) = state
+            .scrollback
+            .lock()
+            .expect("screen")
+            .parser
+            .screen()
+            .size();
+        assert_eq!(
+            (sized["cols"].as_u64(), sized["rows"].as_u64()),
+            (Some(u64::from(cols)), Some(u64::from(rows)))
+        );
+        let resized = host_screen_handler(
+            headers,
+            State(state),
+            Query(TerminalQuery {
+                cols: Some(60),
+                rows: Some(20),
+                ..TerminalQuery::default()
+            }),
+        )
+        .await
+        .into_response();
+        let body = axum::body::to_bytes(resized.into_body(), 65536)
+            .await
+            .expect("body");
+        let sized: serde_json::Value = serde_json::from_slice(&body).expect("json");
+        assert_eq!(
+            (sized["cols"].as_u64(), sized["rows"].as_u64()),
+            (Some(60), Some(20))
+        );
     }
 
     /// Stop on a protocol session once did nothing: only a running turn is cancelled, and

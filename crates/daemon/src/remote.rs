@@ -844,7 +844,7 @@ async fn remote_terminal(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
     .await
     {
         Ok(output) => {
-            json!({"type":"terminal_screen","session_id":id,"terminal_data":output["data"],"cursor":output["cursor"],"reset":output["reset"]})
+            json!({"type":"terminal_screen","session_id":id,"terminal_data":output["data"],"cursor":output["cursor"],"reset":output["reset"],"cols":output["cols"],"rows":output["rows"]})
         }
         Err(_) => {
             json!({"type":"error","message":"Native terminal unavailable. Protocol-mode agents use conversation controls; open a native CLI session for an interactive terminal."})
