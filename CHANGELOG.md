@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.3.7 - 2026-11-30
+
+The phone becomes usable for real work: typing, the queue and the agent terminal.
+
+- Typing on a phone stays in order. The message box is no longer rewritten on every key (React re-set it, and Android keyboards then put each letter in front of the last), and the 1.3.6 caret workaround is gone. Android: the app shrinks the page for the keyboard once, not twice, so it no longer collapses to a thin strip that hides the message box while you type.
+- An unsent message survives a chat list refresh, and a chat no longer flashes back to a loading skeleton when the connection changes or a turn ends.
+- The queue: a message sent from the phone while the agent works is queued, as on the desktop. Everything queued goes in together, in the order sent, when the agent is free, instead of one message per turn. Send now stops the current turn and sends that message next. Editing a scheduled message can change its time.
+- The chat says when the agent waits for your permission in its own terminal (Claude Code and Codex), with Answer in terminal, instead of showing it as working. Queued messages wait until you have answered.
+- The agent terminal works on a phone: two screens viewing it no longer resize the agent back and forth into garbled output, a screen takes the size the agent draws for and scrolls sideways when it is wider, touch screens get Esc, Tab, Shift Tab, arrow, Enter and Ctrl C keys, and the page stays above the keyboard.
+- Remote: Reconnect recovers a link that only an app restart used to fix (a dead send no longer blocks later connections, and setup steps and handshakes time out and retry).
+- Phone: the Files list shows in the overview, file previews read as one block of code, Send later opens as a titled sheet with a close button, and Insights counts tokens per project.
+- The high-contrast focus ring no longer draws a second outline inside the message box.
+
 ## 1.3.6 - 2026-11-30
 
 Phone reliability, a real git Changes list and code colors.
