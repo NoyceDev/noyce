@@ -737,7 +737,8 @@ button.tool-line:hover { color: var(--text-2); }
 .code-view .cl { display: flex; min-width: max-content; }
 .code-view .cl:hover { background: var(--hover); }
 .code-view .ln { position: sticky; left: 0; flex-shrink: 0; width: calc(var(--gutter, 4ch) + 16px); padding-right: 16px; text-align: right; color: var(--faint); background: var(--panel, var(--canvas)); user-select: none; }
-.code-view code { white-space: pre; padding-right: 16px; }
+/* Each line is a <code>; it must not pick up the inline-code chip (background, rounding, padding). */
+.code-view code { white-space: pre; padding: 0 16px 0 0; background: none; border-radius: 0; font-size: inherit; color: var(--text-2); }
 
 /* Scrollbars follow the theme everywhere, including phone browsers that ignore scrollbar-color. */
 ::-webkit-scrollbar { width: 8px; height: 8px; }
