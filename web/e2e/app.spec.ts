@@ -185,6 +185,30 @@ test('the agent terminal sets its size only when it opens or you type, and takes
   await expect.poll(() => polls.slice(before).some((p) => p.cols !== undefined)).toBe(true);
 });
 
+test.describe('on a touch phone', () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+
+  test('the terminal offers the keys a phone keyboard lacks, and they reach the agent in order', async ({ page, openApp }) => {
+    const sent: string[] = [];
+    await page.route('**/api/v1/command', (route) => {
+      const body = route.request().postDataJSON?.() ?? {};
+      if (body.type === 'terminal_screen') return route.fulfill({ json: { type: 'terminal_screen', session_id: body.session_id, terminal_data: [], cursor: 1, reset: false } });
+      if (body.type === 'terminal_input') { sent.push(body.text); return route.fulfill({ json: { type: 'terminal_input_ack', session_id: body.session_id, request_id: body.request_id } }); }
+      return route.continue();
+    });
+    await openApp();
+    await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
+    await page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row').first().click();
+    await page.getByRole('button', { name: 'Show overview' }).click();
+    await page.getByRole('complementary', { name: 'Overview' }).getByRole('button', { name: 'Agent terminal' }).click();
+    const keys = page.getByRole('toolbar', { name: 'Terminal keys' });
+    await expect(keys).toBeVisible();
+    await keys.getByRole('button', { name: 'Up arrow' }).tap();
+    await keys.getByRole('button', { name: 'Escape' }).tap();
+    await expect.poll(() => sent.join('')).toBe('\x1b[A\x1b');
+  });
+});
+
 test('typing / offers quick actions and attachments show as chips', async ({ page, openApp }) => {
   await openApp();
   const box = page.getByRole('textbox', { name: 'Message' });

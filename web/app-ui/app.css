@@ -472,6 +472,13 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
 /* A terminal sized by another, wider viewer scrolls sideways instead of wrapping into a mess. */
 .term-host { flex: 1; min-height: 0; padding: var(--s2) var(--s3); background: var(--panel); overflow: auto; }
 .term-host .xterm { height: 100%; }
+/* Keys a phone keyboard lacks, above the keyboard on touch screens only. */
+.term-keys { display: none; }
+@media (pointer: coarse) {
+  .term-keys { display: flex; flex-shrink: 0; gap: 6px; padding: 6px var(--s3); overflow-x: auto; border-top: 1px solid var(--line); background: var(--panel); scrollbar-width: none; }
+  .term-keys button { flex-shrink: 0; min-width: 44px; height: 44px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--raised); color: var(--text); font: 500 14px/1 var(--mono); touch-action: manipulation; }
+  .term-keys button:active { background: var(--hover); }
+}
 .term-note { margin: 0; padding: 6px var(--s3); color: var(--muted); font-size: var(--t-small); border-bottom: 1px solid var(--line); }
 .file-img { flex: 1; overflow: auto; display: grid; place-items: center; padding: var(--s4); }
 .file-img img { max-width: 100%; height: auto; }

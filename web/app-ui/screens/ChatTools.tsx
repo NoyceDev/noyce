@@ -67,7 +67,35 @@ export function SetupNotice({ source, chat, setup, onDone, onTerminal }: { sourc
 
 /* ---------- Agent terminal ---------- */
 
-type XTerm = { open: (el: HTMLElement) => void; write: (d: Uint8Array | string) => void; reset: () => void; dispose: () => void; onData: (fn: (d: string) => void) => void; cols: number; rows: number; resize: (cols: number, rows: number) => void; loadAddon: (a: unknown) => void };
+type XTerm = { open: (el: HTMLElement) => void; write: (d: Uint8Array | string) => void; reset: () => void; dispose: () => void; onData: (fn: (d: string) => void) => void; cols: number; rows: number; resize: (cols: number, rows: number) => void; loadAddon: (a: unknown) => void; modes?: { applicationCursorKeysMode?: boolean } };
+
+/** Keys a phone keyboard lacks, with what each sends (arrows depend on the terminal's cursor mode). */
+const TERM_KEYS: { key: string; label: string; name: string }[] = [
+  { key: 'esc', label: 'Esc', name: 'Escape' },
+  { key: 'tab', label: 'Tab', name: 'Tab' },
+  { key: 'shift-tab', label: 'Shift Tab', name: 'Shift Tab' },
+  { key: 'up', label: '↑', name: 'Up arrow' },
+  { key: 'down', label: '↓', name: 'Down arrow' },
+  { key: 'left', label: '←', name: 'Left arrow' },
+  { key: 'right', label: '→', name: 'Right arrow' },
+  { key: 'enter', label: 'Enter', name: 'Enter' },
+  { key: 'ctrl-c', label: 'Ctrl C', name: 'Control C' },
+];
+function keySequence(key: string, appCursor: boolean): string {
+  const arrow = (c: string) => (appCursor ? `\x1bO${c}` : `\x1b[${c}`);
+  switch (key) {
+    case 'esc': return '\x1b';
+    case 'tab': return '\t';
+    case 'shift-tab': return '\x1b[Z';
+    case 'up': return arrow('A');
+    case 'down': return arrow('B');
+    case 'right': return arrow('C');
+    case 'left': return arrow('D');
+    case 'enter': return '\r';
+    case 'ctrl-c': return '\x03';
+    default: return '';
+  }
+}
 type XTermGlobal = { Terminal: new (o: Record<string, unknown>) => XTerm; FitAddon?: { FitAddon: new () => { fit: () => void } } };
 
 let xtermLoad: Promise<XTermGlobal> | null = null;
@@ -93,6 +121,8 @@ function loadXterm(): Promise<XTermGlobal> {
 function XTermView({ source, terminalId }: { source: Source; terminalId: string }) {
   const host = useRef<HTMLDivElement>(null);
   const [error, setError] = useState('');
+  // Set once the terminal is up; sends one of TERM_KEYS through the same ordered input as typing.
+  const sendKey = useRef<(key: string) => void>(() => undefined);
   useEffect(() => {
     let alive = true;
     let term: XTerm | null = null;
@@ -138,6 +168,10 @@ function XTermView({ source, terminalId }: { source: Source; terminalId: string 
           .finally(() => { sending = false; flush(); });
       };
       term.onData((text) => { pending += text; claim = true; flush(); });
+      sendKey.current = (key) => {
+        const seq = keySequence(key, Boolean(term?.modes?.applicationCursorKeysMode));
+        if (seq) { pending += seq; claim = true; flush(); }
+      };
       const poll = () => {
         if (!alive || !term) return;
         const sizing = claim ? { cols: term.cols, rows: term.rows } : {};
@@ -157,13 +191,19 @@ function XTermView({ source, terminalId }: { source: Source; terminalId: string 
       };
       poll();
     }).catch((e: Error) => setError(e.message));
-    return () => { alive = false; window.clearTimeout(timer); observer.disconnect(); term?.dispose(); };
+    return () => { alive = false; sendKey.current = () => undefined; window.clearTimeout(timer); observer.disconnect(); term?.dispose(); };
   }, [source, terminalId]);
 
   return (
     <>
       {error && <p className="term-note" role="status">{error}</p>}
       <div ref={host} className="term-host" />
+      {/* Shown on touch screens. A press must not take focus, or the phone keyboard closes. */}
+      <div className="term-keys" role="toolbar" aria-label="Terminal keys">
+        {TERM_KEYS.map((k) => (
+          <button key={k.key} type="button" aria-label={k.name} onPointerDown={(e) => e.preventDefault()} onClick={() => sendKey.current(k.key)}>{k.label}</button>
+        ))}
+      </div>
     </>
   );
 }
