@@ -1,5 +1,5 @@
 // LocalSource: reads the desktop daemon's API on this computer (Electron and the local console).
-import { CHAT_PAGE, isHiddenProject, type Agent, type Approval, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust } from './source';
+import { CHAT_PAGE, catalogModels, isHiddenProject, type ProviderModels, type Agent, type Approval, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust } from './source';
 
 function token(): string {
   try {
@@ -114,6 +114,7 @@ export type RawSession = {
   model?: string | null;
   project_name?: string;
   home_group?: string | null;
+  archived?: boolean;
   live?: { state?: string };
   last_event_at?: string;
   total_cost_usd?: number;
@@ -153,11 +154,13 @@ function state(raw: RawSession): ChatState {
 export function chatFromRow(raw: RawSession): Chat {
   return {
     id: raw.id,
-    title: raw.name?.trim() || raw.title?.trim() || 'Untitled chat',
+    title: raw.title?.trim() || raw.name?.trim() || 'Untitled chat',
+    archived: raw.archived,
     agent: (raw.agent || 'unknown') as Agent,
     model: raw.model || undefined,
     // Older desktops send no project name to the phone; the folder's name is the same thing.
     project: raw.project_name || raw.repo_path?.split(/[\\/]/).filter(Boolean).pop() || 'No project',
+    workspace: raw.repo_path || undefined,
     state: state(raw),
     lastAt: raw.last_event_at || '',
     subagents: (raw.subagents || []).map(chatFromRow),
@@ -250,7 +253,7 @@ export class LocalSource implements Source {
   async chats(): Promise<Chat[]> {
     const [data, hosted] = await Promise.all([
       get<{ sessions?: RawSession[] }>('/api/v1/sessions?page=1&limit=200'),
-      get<{ sessions?: { session_id: string; agent: string; repo_path: string; started_at: string; title?: string; native_id?: string | null }[] }>('/api/v1/sessions/hosted').catch(() => ({ sessions: [] })),
+      get<{ sessions?: { session_id: string; agent: string; repo_path: string; started_at: string; title?: string; archived?: boolean; native_id?: string | null }[] }>('/api/v1/sessions/hosted').catch(() => ({ sessions: [] })),
     ]);
     // Subagents are listed under their parent chat, never as chats of their own.
     const chats = (data.sessions || []).filter((s) => !s.parent_session_id).map(chatFromRow);
@@ -263,7 +266,7 @@ export class LocalSource implements Source {
       const known = h.native_id ? chats.find((c) => c.id === h.native_id || c.id.endsWith(`:${h.native_id}`)) : undefined;
       if (known) { known.hostedId = h.session_id; known.managed = true; continue; }
       const project = h.repo_path.split(/[\\/]/).filter(Boolean).pop() || 'No project';
-      chats.unshift({ id: h.session_id, title: h.title || project, agent: (h.agent === 'claude' ? 'claude-code' : h.agent === 'agy' ? 'antigravity' : h.agent) as Agent, project, state: 'running', lastAt: h.started_at, subagents: [], managed: true });
+      chats.unshift({ id: h.session_id, title: h.title || project, archived: h.archived, agent: (h.agent === 'claude' ? 'claude-code' : h.agent === 'agy' ? 'antigravity' : h.agent) as Agent, project, state: 'running', lastAt: h.started_at, subagents: [], managed: true });
     }
     return chats;
   }
@@ -314,9 +317,8 @@ export class LocalSource implements Source {
   }
 
   async models(): Promise<Model[]> {
-    const data = await get<{ providers?: { agent: string; models?: { model: string; display_name: string }[] }[] }>('/api/v1/model-catalog');
-    // The catalog names Claude Code "claude"; everything else in the app uses "claude-code".
-    return (data.providers || []).flatMap((p) => (p.models || []).filter((m) => m.model !== '@default').map((m) => ({ agent: p.agent === 'claude' ? 'claude-code' : p.agent, id: m.model, name: m.display_name })));
+    const data = await get<{ providers?: ProviderModels[] }>('/api/v1/model-catalog');
+    return catalogModels(data.providers);
   }
 
   async changes(chatId: string): Promise<Change[]> {
@@ -338,8 +340,8 @@ export class LocalSource implements Source {
     await send(`/api/v1/approvals/${enc(id)}/decision`, 'POST', { decision: allow ? 'allow' : 'deny', scope: allow && always ? 'session' : 'once' });
   }
 
-  async launch(agent: Agent, folder: string, model?: string, options?: { worktree?: boolean }): Promise<string> {
-    const data = await send<{ session_id?: string; id?: string }>('/api/v1/sessions/launch', 'POST', { agent, repo_path: folder, model, worktree: Boolean(options?.worktree) });
+  async launch(agent: Agent, folder: string, model?: string, options?: { worktree?: boolean; effort?: string }): Promise<string> {
+    const data = await send<{ session_id?: string; id?: string }>('/api/v1/sessions/launch', 'POST', { agent, repo_path: folder, model, worktree: Boolean(options?.worktree), effort: options?.effort });
     return data.session_id || data.id || '';
   }
 

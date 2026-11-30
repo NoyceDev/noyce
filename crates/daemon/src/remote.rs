@@ -870,6 +870,132 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
         Some("notification_settings") => {
             crate::automation::notification_preferences(db, &request).await
         }
+        Some("chat_effort") => {
+            let _control = crate::CONVERSATION_CONTROL.lock().await;
+            let (Some(id), Some(agent), Some(model)) = (
+                request["session_id"].as_str(),
+                request["agent"].as_str(),
+                request["model"].as_str(),
+            ) else {
+                return json!({"type":"error","message":"Choose a conversation and model."});
+            };
+            let effort = request.get("effort");
+            if let Some(value) = effort.filter(|value| !value.is_null()) {
+                let Some(value) = value.as_str() else {
+                    return json!({"type":"error","message":"Choose a supported thinking effort."});
+                };
+                if !crate::api::allows_effort(agent, Some(model), value).await {
+                    return json!({"type":"error","message":"This model does not support that thinking effort."});
+                }
+            }
+            let db = db.lock().await;
+            let Some(launch) = db.conversation_launch(id).ok().flatten() else {
+                return json!({"type":"error","message":"Continue this chat in Gnomcode first."});
+            };
+            let observed = db
+                .conversation_target(id)
+                .ok()
+                .flatten()
+                .and_then(|(_, native, _)| native)
+                .and_then(|native| db.get_session_model(&native));
+            if launch.agent != agent
+                || observed.as_deref().or(launch.model.as_deref()) != Some(model)
+                || db
+                    .hidden_conversations()
+                    .map_or(true, |hidden| hidden.contains(id))
+            {
+                return json!({"type":"error","message":"This chat or model changed. Reload and try again."});
+            }
+            let result = match effort {
+                Some(value) => match value.as_str() {
+                    Some(value) => db.save_chat_effort(id, agent, model, value),
+                    None => db.clear_chat_effort(id),
+                },
+                None => Ok(()),
+            }
+            .and_then(|()| db.chat_effort(id, agent, model));
+            match result {
+                Ok(value) => json!({"type":"chat_effort_ack","session_id":id,"effort":value}),
+                Err(_) => {
+                    json!({"type":"error","message":"Could not save thinking effort. Try again."})
+                }
+            }
+        }
+        Some("chat_presentation") => {
+            let _control = crate::CONVERSATION_CONTROL.lock().await;
+            let db = db.lock().await;
+            let Some(id) = request["session_id"]
+                .as_str()
+                .filter(|id| !id.is_empty() && id.len() <= 128)
+            else {
+                return json!({"type":"error","message":"Invalid conversation."});
+            };
+            let known = db.session_exists(id).unwrap_or(false)
+                || db.conversation_launch(id).ok().flatten().is_some();
+            if !known
+                || db
+                    .hidden_conversations()
+                    .map_or(true, |hidden| hidden.contains(id))
+            {
+                return json!({"type":"error","message":"Conversation was not found."});
+            }
+            let result = match request["action"].as_str() {
+                Some("rename") => {
+                    let title = request["title"].as_str().unwrap_or_default().trim();
+                    if title.is_empty()
+                        || title.chars().count() > 120
+                        || title.chars().any(char::is_control)
+                    {
+                        return json!({"type":"error","message":"Enter a chat title of 1 to 120 characters on one line."});
+                    }
+                    db.rename_chat(id, &gnomcode_core::redact::redact_chat_content(title))
+                }
+                Some("archive") => db.archive_chat(id, true),
+                Some("restore") => db.archive_chat(id, false),
+                Some("delete") => {
+                    let hosted = match gnomcode_pty::try_list_active_sessions() {
+                        Ok(hosted) => hosted,
+                        Err(gnomcode_pty::Error::Io(error))
+                            if error.kind() == std::io::ErrorKind::NotFound =>
+                        {
+                            Vec::new()
+                        }
+                        Err(_) => {
+                            return json!({"type":"error","message":"Could not verify running chats. Try again."});
+                        }
+                    };
+                    let sessions = match db.list_active_sessions(usize::MAX) {
+                        Ok(sessions) => sessions,
+                        Err(_) => {
+                            return json!({"type":"error","message":"Could not verify running chats. Try again."});
+                        }
+                    };
+                    match conversation_host(&db, id, &sessions, &hosted) {
+                        Ok(None) => {}
+                        Ok(Some(_)) => {
+                            return json!({"type":"error","message":"Stop this chat before deleting it."});
+                        }
+                        Err(_) => {
+                            return json!({"type":"error","message":"Could not verify this chat. Try again."});
+                        }
+                    }
+                    match active_conversation_id(&db, id, &sessions, &hosted) {
+                        Ok(native) => db
+                            .delete_session_chat_with_host(&native, id)
+                            .and_then(|_| db.hide_conversation(id))
+                            .and_then(|()| db.hide_conversation(&native)),
+                        Err(error) => Err(error),
+                    }
+                }
+                _ => return json!({"type":"error","message":"Unsupported chat action."}),
+            };
+            match result {
+                Ok(()) => json!({"type":"chat_presentation_ack","session_id":id}),
+                Err(_) => {
+                    json!({"type":"error","message":"Could not update this chat. Try again."})
+                }
+            }
+        }
         Some("models") => {
             json!({"type":"models","providers":crate::model_catalog::discover().await})
         }
@@ -999,6 +1125,12 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
                     return json!({"type":"error","message":message});
                 }
             };
+            let effort = request.get("effort").and_then(Value::as_str);
+            if let Some(effort) = effort
+                && !crate::api::allows_effort(agent, model, effort).await
+            {
+                return json!({"type":"error","message":"This model does not support that thinking effort."});
+            }
             let session_id = format!(
                 "{}-{}",
                 agent,
@@ -1021,19 +1153,30 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
             let cwd = isolated
                 .as_ref()
                 .map_or_else(|| repo.to_path_buf(), |record| record.cwd.clone().into());
-            match gnomcode_pty::launch_session(&session_id, agent, &cwd, model).await {
+            match gnomcode_pty::launch_session_with_effort(&session_id, agent, &cwd, model, effort)
+                .await
+            {
                 Ok(record) => {
-                    if db
-                        .lock()
-                        .await
+                    let db = db.lock().await;
+                    let saved = db
                         .save_conversation_launch(
                             &record.session_id,
                             &record.agent,
                             &record.repo_path,
                             record.model.as_deref(),
                         )
-                        .is_err()
-                    {
+                        .and_then(|()| {
+                            if let (Some(model), Some(effort)) = (model, effort) {
+                                db.save_chat_effort(
+                                    &record.session_id,
+                                    &record.agent,
+                                    model,
+                                    effort,
+                                )?;
+                            }
+                            Ok(())
+                        });
+                    if saved.is_err() {
                         return json!({"type":"error","message":"Agent started but its conversation could not be saved. Check your laptop before retrying."});
                     }
                     let mut ack = json!({"type":"launch_ack","session_id":record.session_id,"agent":record.agent});
@@ -1946,6 +2089,8 @@ pub(crate) fn conversation_sessions(
                 row["project_name"] = json!(name);
             }
         }
+        let (_, archived) = db.chat_presentation(&root)?;
+        row["archived"] = json!(archived);
         if let Some(title) = crate::conversation_title(db, &root) {
             row["title"] = json!(title);
         }

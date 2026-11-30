@@ -50,10 +50,10 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
   const waiting = (chats || []).find((c) => c.state === 'waiting');
   const recent = (chats || []).filter((c) => c !== waiting).sort((a, b) => (Date.parse(b.lastAt) || 0) - (Date.parse(a.lastAt) || 0))[0];
 
-  const start = async (text: string, { files }: SendOptions) => {
+  const start = async (text: string, { files, effort }: SendOptions) => {
     if (!folder) {
       setError('Choose a folder for the new chat first.');
-      return;
+      return false;
     }
     setBusy(true);
     setError('');
@@ -61,19 +61,21 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
       const where = target.distro ? wslFolder(target.distro, folder.folder) : folder.folder;
       if (compareWith && compareWith !== agent && onCompare) {
         // Two agents, one request, each in its own worktree so neither touches your files.
-        const first = await source.launch(agent, where, model ?? undefined, { worktree: true });
+        const first = await source.launch(agent, where, model ?? undefined, { worktree: true, effort });
         const second = await source.launch(compareWith as Chat['agent'], where, undefined, { worktree: true });
         if (!first || !second) throw new Error('One of the agents did not start. Check that both are installed and signed in, and that the folder is a git project.');
         await Promise.all([first, second].map(async (id) => source.send(id, await withAttachments(source, id, text, files))));
         onCompare(first, second);
-        return;
+        return true;
       }
-      const id = await source.launch(agent, where, model ?? undefined);
+      const id = await source.launch(agent, where, model ?? undefined, { effort });
       if (!id) throw new Error('The agent did not start. Check that it is installed and signed in.');
       await source.send(id, await withAttachments(source, id, text, files));
       onLaunched(id);
+      return true;
     } catch (e) {
       setError(e instanceof Error ? e.message : 'The chat could not start.');
+      return false;
     } finally {
       setBusy(false);
     }
@@ -117,6 +119,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
           limits={limits}
           agent={agent}
           model={model}
+          effortOnLaunch={!target.distro}
           onAgent={(provider, m) => { onAgent(provider); setModel(m); }}
           project={folder?.folder ?? null}
           projects={target.distro ? [] : projects}
@@ -127,7 +130,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
           }}
           busy={busy}
           placeholder={busy ? 'Starting the agent...' : 'Ask anything, / for quick actions'}
-          onSend={(text, options) => void start(text, options)}
+          onSend={start}
         />
         {browsing && <FolderBrowser source={source} start={target.distro ? wslRoot(target.distro) : undefined} onClose={() => setBrowsing(false)} onPick={(path) => { useFolder(path); setBrowsing(false); }} />}
       </div>

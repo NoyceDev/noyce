@@ -187,6 +187,8 @@ enum Commands {
         model: Option<String>,
         #[arg(long)]
         resume_session: Option<String>,
+        #[arg(long)]
+        effort: Option<String>,
     },
 }
 
@@ -255,6 +257,7 @@ async fn main() -> Result<()> {
             repo,
             model,
             resume_session,
+            effort,
         } => {
             cmd_pty_host(
                 &session_id,
@@ -262,6 +265,7 @@ async fn main() -> Result<()> {
                 &repo,
                 model.as_deref(),
                 resume_session.as_deref(),
+                effort.as_deref(),
             )
             .await
         }
@@ -1465,6 +1469,7 @@ async fn cmd_pty_host(
     repo: &Path,
     model: Option<&str>,
     resume_session: Option<&str>,
+    effort: Option<&str>,
 ) -> Result<()> {
     // Opt-in protocol mode (ADR 0057) applies to new launches only; the terminal stays the default.
     if resume_session.is_none() && gnomcode_pty::protocol_host::protocol_approvals_enabled(agent) {
@@ -1473,12 +1478,20 @@ async fn cmd_pty_host(
                 .map(|endpoint| (endpoint.port, endpoint.token))
         });
         return gnomcode_pty::protocol_host::run_protocol_host(
-            session_id, agent, repo, model, daemon,
+            session_id, agent, repo, model, effort, daemon,
         )
         .await
         .map_err(|e| anyhow::anyhow!("Protocol session host failed: {e}"));
     }
-    gnomcode_pty::run_pty_host_resuming(session_id, agent, repo, model, None, resume_session)
-        .await
-        .map_err(|e| anyhow::anyhow!("Session host failed: {e}"))
+    gnomcode_pty::run_pty_host_resuming(
+        session_id,
+        agent,
+        repo,
+        model,
+        None,
+        resume_session,
+        effort,
+    )
+    .await
+    .map_err(|e| anyhow::anyhow!("Session host failed: {e}"))
 }

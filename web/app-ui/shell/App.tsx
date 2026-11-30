@@ -17,6 +17,7 @@ import { Compare } from '../screens/Compare';
 import { Insights } from '../screens/Insights';
 import { Automations } from '../screens/Automations';
 import { Sidebar } from './Sidebar';
+import { ChatActions } from '../ui/ChatActions';
 
 type Route = { view: 'home' | 'chat' | 'insights' | 'automations' | 'compare'; chatId: string | null };
 
@@ -254,6 +255,10 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
     );
   }
 
+  const chatChanged = async (id: string, action: string) => {
+    if ((action === 'delete' || action === 'archive') && current?.id === id) go('home');
+    await refresh();
+  };
   return (
     <div className="app">
       <header className="titlebar">
@@ -263,6 +268,7 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
         {!embedded && <button type="button" className="icon-btn" aria-label="Forward" onClick={() => window.history.forward()}><Icon name="forward" size={18} /></button>}
         <button type="button" className="icon-btn" aria-label="Search" aria-keyshortcuts="Control+K" title="Search (Ctrl+K)" onClick={() => setSearchOpen(true)}><Icon name="search" size={18} /></button>
         {current && <div className="crumb"><span>{current.project}</span><span aria-hidden="true">/</span><b>{current.title}</b></div>}
+        {current && route.view === 'chat' && <ChatActions key={current.id} chat={current} source={source} onChanged={chatChanged} />}
         <span className="spacer" />
         {today && <span className="today">Today {money(today.costUsd, today.basis)} · {compact(today.tokens)} tokens</span>}
         {route.view === 'chat' && current && (
@@ -270,7 +276,10 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
         )}
       </header>
 
-      {searchOpen && <Search chats={(chats || []).flatMap((c) => [c, ...c.subagents])} onOpen={(id) => go('chat', id)} onClose={() => setSearchOpen(false)} />}
+      {searchOpen && <Search chats={(chats || []).filter((c) => !c.archived).flatMap((c) => [c, ...c.subagents])} commands={current ? [{
+        title: panelOpen ? 'Hide overview' : 'Show overview',
+        action: () => setPanelOpen((open) => !open),
+      }] : undefined} onOpen={(id) => go('chat', id)} onClose={() => setSearchOpen(false)} />}
       {link === 'ready' && source.connection && <NotifyPrompt />}
       {link === 'ready' && <ApprovalBar source={source} chats={chats} activeChat={route.chatId} onOpen={(id) => go('chat', id)} />}
       {link !== 'ready' && LINK_TEXT[link] && (
@@ -282,7 +291,7 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
       <div className="body">
         {sidebarOpen && (
           <>
-            <Sidebar chats={chats} projects={projects} searchContent={searchContent} width={sidebarWidth}
+            <Sidebar source={source} onChanged={chatChanged} chats={chats} projects={projects} searchContent={searchContent} width={sidebarWidth}
               onNewChatIn={(p) => { setStartIn(p); go('home'); }}
               onArchive={(p, archived) => source.archiveProject(p.id, archived).then(refresh).then(() => setToast(archived ? `${p.name} archived. Its usage still counts in Insights.` : `${p.name} restored.`)).catch((e: Error) => setToast(e.message))}
               onDeleteChats={(list) => Promise.all(list.map((c) => source.deleteChat(c.id))).then(refresh).then(() => setToast(`${list.length} ${list.length === 1 ? 'chat' : 'chats'} deleted. Usage totals are unchanged.`)).catch((e: Error) => setToast(e.message))} view={route.view} chatId={route.chatId} onNavigate={(v) => go(v)} onOpenChat={(id) => go('chat', id)} onSettings={() => setSettingsOpen(true)} />
@@ -290,7 +299,7 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
           </>
         )}
         {route.view === 'home' && (
-          <Home key={startIn?.folder || 'home'} startIn={startIn} source={source} name={name} chats={chats} limits={limits} agent={agent} onAgent={setAgent} onOpenChat={(id) => go('chat', id)} onLaunched={(id) => { refresh(); setLaunchedAt(Date.now()); go('chat', id); }} onCompare={(a, b) => { refresh(); setLaunchedAt(Date.now()); go('compare', `${a},${b}`); }} />
+          <Home key={startIn?.folder || 'home'} startIn={startIn} source={source} name={name} chats={chats?.filter((chat) => !chat.archived) ?? null} limits={limits} agent={agent} onAgent={setAgent} onOpenChat={(id) => go('chat', id)} onLaunched={(id) => { refresh(); setLaunchedAt(Date.now()); go('chat', id); }} onCompare={(a, b) => { refresh(); setLaunchedAt(Date.now()); go('compare', `${a},${b}`); }} />
         )}
         {route.view === 'chat' && current && <Chat key={route.chatId || current.id} source={source} chat={current} limits={limits} onOpenChat={(id) => go('chat', id)} panelOpen={panelOpen} onChanged={refresh} />}
         {route.view === 'chat' && !current && (

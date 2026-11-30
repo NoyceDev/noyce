@@ -4,7 +4,7 @@ import { supabase } from '../../lib/supabase';
 import { publishWidgetSnapshot } from '../../lib/widget-bridge';
 import { RemoteLink } from './remote';
 import { chatFromRow, limitsFromViews, type RawProvider, type RawSession, type RawWindow } from './local';
-import { CHAT_PAGE, isHiddenProject, type Agent, type Approval, type Change, type Chat, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust } from './source';
+import { CHAT_PAGE, catalogModels, isHiddenProject, type ProviderModels, type Agent, type Approval, type Change, type Chat, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust } from './source';
 import { diffStats } from './local';
 
 type Snapshot = {
@@ -130,7 +130,7 @@ export class AccountSource implements Source {
 
   async models(): Promise<Model[]> {
     const reply = await this.link.request({ type: 'models' }, 'models');
-    return ((reply.providers as { agent: string; models?: { model: string; display_name: string }[] }[]) || []).flatMap((p) => (p.models || []).filter((m) => m.model !== '@default').map((m) => ({ agent: (p.agent === 'claude' ? 'claude-code' : p.agent) as Agent, id: m.model, name: m.display_name })));
+    return catalogModels(reply.providers as ProviderModels[] | undefined);
   }
 
   async changes(chatId: string): Promise<Change[]> {
@@ -152,8 +152,8 @@ export class AccountSource implements Source {
     await this.link.request({ type: 'approval', id, decision: allow ? 'approve' : 'deny' }, 'approval_ack');
   }
 
-  async launch(agent: Agent, folder: string, model?: string, options?: { worktree?: boolean }): Promise<string> {
-    const reply = await this.link.request({ type: 'launch', agent, repo_path: folder, model, worktree: Boolean(options?.worktree) }, 'launch_ack', undefined, 60000);
+  async launch(agent: Agent, folder: string, model?: string, options?: { worktree?: boolean; effort?: string }): Promise<string> {
+    const reply = await this.link.request({ type: 'launch', agent, repo_path: folder, model, worktree: Boolean(options?.worktree), effort: options?.effort }, 'launch_ack', undefined, 60000);
     return typeof reply.session_id === 'string' ? reply.session_id : '';
   }
 
