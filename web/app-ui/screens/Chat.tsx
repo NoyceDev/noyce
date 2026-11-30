@@ -296,6 +296,8 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
   }, [source, chat.id]);
 
   useRefreshOnReturn(load);
+  // Only a different chat starts from a blank conversation. Its state changing (a turn ending, or
+  // the list read again over a wobbly connection) keeps what is on screen and just polls differently.
   useEffect(() => {
     setPending([]);
     setSentAt(null);
@@ -304,6 +306,8 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
     setMore(false);
     loadingOlder.current = false;
     pagedOlder.current = false;
+  }, [chat.id]);
+  useEffect(() => {
     load();
     // A chat with nothing to show yet is checked often, whatever its state says.
     let stopped = false;
