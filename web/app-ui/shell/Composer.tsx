@@ -1,7 +1,7 @@
 // The message box. The agent picker shows every provider's limits where you choose.
 // Attach files, "/" for quick actions, "@" to mention a file, and send later all live here,
 // and behave the same on desktop, web and phone because they go through the Source.
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Model, Project, ProviderLimits, Source } from '../data/source';
 import { leftTone, when } from '../ui/format';
 import { Icon } from '../ui/Icon';
@@ -19,7 +19,10 @@ export interface SendOptions { files: File[]; dueAt?: number }
 
 type QuickAction = { id: string; label: string; prompt: string };
 
-export function Composer({ source, limits, agent, model = null, onAgent, project, placeholder, onSend, running = false, onStop, chips = true, projects = [], onProject, onBrowse, busy = false, mention, target, onTarget, canSchedule = false }: {
+// Unsent text per chat. It outlives the box, so a list refresh that rebuilds the chat never loses a draft.
+const drafts = new Map<string, string>();
+
+export function Composer({ source, limits, agent, model = null, onAgent, project, placeholder, onSend, running = false, onStop, chips = true, projects = [], onProject, onBrowse, busy = false, mention, target, onTarget, canSchedule = false, draftKey = 'new' }: {
   source: Source;
   limits: ProviderLimits[] | null;
   agent: string;
@@ -43,8 +46,20 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   target?: Target;
   onTarget?: (t: Target) => void;
   canSchedule?: boolean;
+  /** Which chat the unsent text belongs to. */
+  draftKey?: string;
 }) {
-  const [text, setText] = useState('');
+  const [text, setTextState] = useState(() => drafts.get(draftKey) ?? '');
+  const setText = (value: string) => {
+    if (value) drafts.set(draftKey, value); else drafts.delete(draftKey);
+    setTextState(value);
+  };
+  // A restored draft goes in once, by hand. React 19 re-sets a textarea's default value on every render
+  // when it is given one (value or defaultValue), replacing the text inside the box on every key.
+  useEffect(() => {
+    const el = area.current;
+    if (el && text && !el.value) el.value = text;
+  }, []);
   const [files, setFiles] = useState<File[]>([]);
   const [menu, setMenu] = useState<'agent' | 'folder' | 'target' | 'later' | null>(null);
   const [usage, setUsage] = useState(false);
@@ -77,18 +92,15 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     };
   }, [menu]);
 
-  // Some phone keyboards leave the caret at the start after a re-render of a controlled box, which
-  // writes the next letter in front of the last (typing "hey" sends "yeh"). Put the caret back where
-  // the edit left it, whatever the browser did.
-  const caret = useRef<number | null>(null);
-  // True while you are typing at the end and have not moved the caret yourself.
-  const atEnd = useRef(true);
-  useLayoutEffect(() => {
+  // The box is uncontrolled: the page never writes into it while you type. Android keyboards lose
+  // their caret when a focused box is rewritten, and each new letter then lands in front of the
+  // last ("hey" arrives as "yeh"). Only a deliberate
+  // change, such as sending or picking a quick action, writes the box, and leaves the caret at the end.
+  const put = (value: string) => {
     const el = area.current;
-    const want = caret.current;
-    caret.current = null;
-    if (el && want !== null && document.activeElement === el && el.selectionStart !== want) el.setSelectionRange(want, want);
-  }, [text]);
+    if (el) { el.value = value; el.setSelectionRange(value.length, value.length); }
+    setText(value);
+  };
 
   // Grow with the text up to the CSS max height.
   useEffect(() => {
@@ -125,8 +137,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     const value = text.trim();
     if (!value && files.length === 0) return;
     onSend(value, { files, dueAt });
-    atEnd.current = true;
-    setText('');
+    put('');
     setFiles([]);
     setMenu(null);
   };
@@ -229,7 +240,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
         <div className="menu" role="listbox" aria-label="Quick actions" style={{ ...menuStyle, width: 340 }}>
           <div className="label">Quick actions</div>
           {shownActions.map((a) => (
-            <button key={a.id} type="button" role="option" aria-selected="false" className="menu-item" onClick={() => { setText(a.prompt); area.current?.focus(); }}>
+            <button key={a.id} type="button" role="option" aria-selected="false" className="menu-item" onClick={() => { put(a.prompt); area.current?.focus(); }}>
               <span className="grow ellipsis">{a.label}</span>
             </button>
           ))}
@@ -240,7 +251,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
         <div className="menu mention-menu" role="listbox" aria-label="Files" style={{ ...menuStyle, width: 360 }}>
           <div className="label">Files</div>
           {mentions.map((path) => (
-            <button key={path} type="button" role="option" aria-selected="false" className="menu-item" onClick={() => { setText(text.slice(0, text.length - (at[1].length + 1)) + (path.endsWith('/') ? `@${path}` : `@${path} `)); area.current?.focus(); }}>
+            <button key={path} type="button" role="option" aria-selected="false" className="menu-item" onClick={() => { put(text.slice(0, text.length - (at[1].length + 1)) + (path.endsWith('/') ? `@${path}` : `@${path} `)); area.current?.focus(); }}>
               <Icon name={path.endsWith('/') ? 'folder' : 'file'} size={14} /><span className="grow ellipsis">{path}</span>{path.endsWith('/') && <Icon name="chevronRight" size={13} />}
             </button>
           ))}
@@ -268,28 +279,13 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           id="composer-input"
           ref={area}
           rows={1}
-          value={text}
           placeholder={placeholder}
-          onChange={(e) => {
-            const el = e.target;
-            const typed = el.value;
-            // A keyboard that drops the caret to the start puts each new letter in front of the last
-            // ("hey" arrives as "yeh"). If the new text is the old text with something added in front, and
-            // you did not move the caret, the letters belong at the end.
-            const front = text.length > 0 && atEnd.current && typed.length > text.length && typed.endsWith(text) && el.selectionStart === typed.length - text.length;
-            const next = front ? text + typed.slice(0, typed.length - text.length) : typed;
-            caret.current = front ? next.length : el.selectionStart;
-            atEnd.current = front || el.selectionStart === typed.length;
-            setText(next);
-          }}
-          onPointerDown={() => { atEnd.current = false; }}
-          onTouchStart={() => { atEnd.current = false; }}
+          onChange={(e) => setText(e.target.value)}
           onPaste={(e) => { const pasted = Array.from(e.clipboardData.files); if (pasted.length) { e.preventDefault(); setFiles((f) => [...f, ...pasted]); } }}
           onKeyDown={(e) => {
-            if (['ArrowLeft', 'ArrowUp', 'Home', 'PageUp'].includes(e.key)) atEnd.current = false;
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault();
-              if (shownActions.length === 1) { setText(shownActions[0].prompt); return; }
+              if (shownActions.length === 1) { put(shownActions[0].prompt); return; }
               send();
             }
           }}
