@@ -1,4 +1,4 @@
-//! Read-only inspection of session artifacts (created/edited files, HTML, Markdown, images).
+//! Read-only previews of files linked by the assistant in a conversation.
 
 use crate::api::{AppState, validate_auth};
 use crate::workspace_files::resolve_session_workspace;
@@ -14,14 +14,6 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 
 const MAX_ARTIFACTS: usize = 30;
-/// How deep and how wide the non-git scan walks before it stops.
-const MAX_SCAN_DEPTH: usize = 4;
-const MAX_SCANNED_FILES: usize = 2000;
-const MAX_TEXT_ARTIFACT_BYTES: u64 = 256 * 1024;
-const MAX_IMAGE_ARTIFACT_BYTES: u64 = 512 * 1024;
-const MAX_GIT_BYTES: u64 = 1_048_576;
-const GIT_TIMEOUT_SECS: u64 = 10;
-
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 struct ArtifactItem {
     id: String,
@@ -60,223 +52,6 @@ fn classify_path(rel_path: &str) -> (&'static str, &'static str) {
     }
 }
 
-/// Files most recently written inside a folder that git does not track, newest first.
-/// Bounded in depth, breadth and count so a huge tree cannot stall the pane, and it skips
-/// the dependency and build directories nobody wants listed as an artifact.
-fn recent_files(root: &Path) -> Vec<(String, &'static str)> {
-    const SKIP: [&str; 8] = [
-        "node_modules",
-        "target",
-        ".git",
-        ".next",
-        "dist",
-        "build",
-        "__pycache__",
-        ".venv",
-    ];
-    let mut found: Vec<(std::time::SystemTime, String)> = Vec::new();
-    let mut queue = std::collections::VecDeque::from([(root.to_path_buf(), 0_usize)]);
-    while let Some((dir, depth)) = queue.pop_front() {
-        if found.len() >= MAX_SCANNED_FILES || depth > MAX_SCAN_DEPTH {
-            break;
-        }
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten().take(MAX_SCANNED_FILES) {
-            let path = entry.path();
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') || SKIP.contains(&name.as_str()) {
-                continue;
-            }
-            let Ok(kind) = entry.file_type() else {
-                continue;
-            };
-            if kind.is_dir() {
-                queue.push_back((path, depth + 1));
-            } else if kind.is_file()
-                && let Ok(relative) = path.strip_prefix(root)
-                && let Ok(modified) = entry.metadata().and_then(|meta| meta.modified())
-            {
-                found.push((modified, relative.to_string_lossy().replace('\\', "/")));
-            }
-        }
-    }
-    found.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
-    found
-        .into_iter()
-        .take(MAX_ARTIFACTS)
-        .map(|(_, path)| (path, "written"))
-        .collect()
-}
-
-async fn git_porcelain_z(repo: &Path) -> Result<Vec<(String, &'static str)>, &'static str> {
-    use tokio::io::AsyncReadExt as _;
-    let mut command = tokio::process::Command::new("git");
-    command
-        .args([
-            "--no-pager",
-            "-c",
-            "safe.directory=*",
-            "-c",
-            "core.quotepath=off",
-            "-c",
-            "core.fsmonitor=false",
-            "status",
-            "--porcelain=v1",
-            "-z",
-        ])
-        .current_dir(repo)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_LITERAL_PATHSPECS", "1")
-        .env("LC_ALL", "C")
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
-    #[cfg(windows)]
-    command.creation_flags(0x0800_0000);
-    let mut child = command
-        .spawn()
-        .map_err(|_| "Could not inspect workspace changes")?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or("Could not inspect workspace changes")?;
-    let bytes = tokio::time::timeout(std::time::Duration::from_secs(GIT_TIMEOUT_SECS), async {
-        let mut buf = Vec::new();
-        stdout
-            .take(MAX_GIT_BYTES + 1)
-            .read_to_end(&mut buf)
-            .await
-            .map_err(|_| "Could not inspect workspace changes")?;
-        if buf.len() as u64 > MAX_GIT_BYTES {
-            let _ = child.kill().await;
-            return Err("Workspace status exceeds 1 MiB limit");
-        }
-        let status = child
-            .wait()
-            .await
-            .map_err(|_| "Could not inspect workspace changes")?;
-        if !status.success() {
-            return Err("Workspace is not a git repository");
-        }
-        Ok(buf)
-    })
-    .await
-    .map_err(|_| "Git status timed out")??;
-
-    let mut items = Vec::new();
-    let mut entries = bytes.split(|&b| b == 0).peekable();
-    while let Some(raw) = entries.next() {
-        if raw.len() < 4 {
-            continue;
-        }
-        let code = &raw[..2];
-        if code.contains(&b'D') {
-            continue;
-        }
-        let status_label = if code == b"??" || code.contains(&b'A') {
-            "created"
-        } else {
-            "modified"
-        };
-        let path_bytes = if code[0] == b'R' || code[0] == b'C' {
-            entries.next().unwrap_or(&raw[3..])
-        } else {
-            &raw[3..]
-        };
-        if let Ok(path) = std::str::from_utf8(path_bytes) {
-            items.push((path.replace('\\', "/"), status_label));
-        }
-    }
-    Ok(items)
-}
-
-async fn collect_artifacts(workspace: &Path) -> Result<(Vec<ArtifactItem>, usize), &'static str> {
-    let canonical_root = workspace
-        .canonicalize()
-        .map_err(|_| "Workspace folder is unavailable")?;
-    if !canonical_root.is_dir() {
-        return Err("Workspace folder is unavailable");
-    }
-    // Agents that work in a plain folder (a Codex desktop task, a scratch directory) have no
-    // git status to read, so the files they wrote are listed by modification time instead.
-    let (mut changed, changes_count) = match git_porcelain_z(&canonical_root).await {
-        Ok(changed) => {
-            let count = changed.len();
-            (changed, count)
-        }
-        Err("Workspace is not a git repository") => (recent_files(&canonical_root), 0),
-        Err(reason) => return Err(reason),
-    };
-
-    // Prioritize rich artifact outputs (image, html, markdown) before plain files.
-    changed.sort_by_key(|(path, _)| match classify_path(path).0 {
-        "image" => 0,
-        "html" => 1,
-        "markdown" => 2,
-        _ => 3,
-    });
-
-    let mut artifacts = Vec::new();
-    for (rel_path, status_label) in changed.into_iter().take(MAX_ARTIFACTS) {
-        let candidate = canonical_root.join(&rel_path);
-        let Ok(canonical_file) = candidate.canonicalize() else {
-            continue;
-        };
-        if !canonical_file.starts_with(&canonical_root) || !canonical_file.is_file() {
-            continue;
-        }
-        let Ok(metadata) = std::fs::metadata(&canonical_file) else {
-            continue;
-        };
-        let (kind, mime_type) = classify_path(&rel_path);
-        let language = gnomcode_core::file_preview::classify(&rel_path, b"").language;
-        let title = Path::new(&rel_path)
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| rel_path.clone());
-
-        if kind == "image" {
-            if metadata.len() > MAX_IMAGE_ARTIFACT_BYTES {
-                continue;
-            }
-            if let Ok(bytes) = std::fs::read(&canonical_file) {
-                let encoded = gnomcode_core::file_preview::encode_base64(&bytes);
-                artifacts.push(ArtifactItem {
-                    id: rel_path.clone(),
-                    title,
-                    path: rel_path,
-                    kind,
-                    mime_type,
-                    language,
-                    status: status_label,
-                    truncated: false,
-                    content: None,
-                    data_url: Some(format!("data:{mime_type};base64,{encoded}")),
-                });
-            }
-        } else if metadata.len() <= MAX_TEXT_ARTIFACT_BYTES
-            && let Ok(content) = std::fs::read_to_string(&canonical_file)
-        {
-            artifacts.push(ArtifactItem {
-                id: rel_path.clone(),
-                title,
-                path: rel_path,
-                kind,
-                mime_type,
-                language,
-                status: status_label,
-                truncated: false,
-                content: Some(content),
-                data_url: None,
-            });
-        }
-    }
-    Ok((artifacts, changes_count))
-}
-
 struct ReferencedFile {
     path: String,
     root: std::path::PathBuf,
@@ -287,7 +62,7 @@ fn referenced_workspace_files(
     db: &Database,
     session_id: &str,
     workspace: &Path,
-) -> Vec<ReferencedFile> {
+) -> Result<Vec<ReferencedFile>, &'static str> {
     let roots = gnomcode_platform::agent_document_roots();
     referenced_files_with_roots(db, session_id, workspace, &roots)
 }
@@ -297,13 +72,13 @@ fn referenced_files_with_roots(
     session_id: &str,
     workspace: &Path,
     roots: &[std::path::PathBuf],
-) -> Vec<ReferencedFile> {
-    let Ok(root) = workspace.canonicalize() else {
-        return Vec::new();
-    };
-    let Ok(events) = db.conversation_chat(session_id, Some(5000), None) else {
-        return Vec::new();
-    };
+) -> Result<Vec<ReferencedFile>, &'static str> {
+    let root = workspace
+        .canonicalize()
+        .map_err(|_| "Workspace folder is unavailable")?;
+    let events = db
+        .conversation_chat(session_id, Some(5000), None)
+        .map_err(|_| "Could not read conversation file links")?;
     let mut paths: Vec<ReferencedFile> = Vec::new();
     let document_roots: Vec<_> = roots
         .iter()
@@ -356,85 +131,65 @@ fn referenced_files_with_roots(
                 });
             }
             if paths.len() >= MAX_ARTIFACTS {
-                return paths;
+                return Ok(paths);
             }
         }
     }
-    paths
+    Ok(paths)
 }
 
-fn include_referenced_files(
-    artifacts: &mut Vec<ArtifactItem>,
-    _workspace: &Path,
-    paths: Vec<ReferencedFile>,
-) {
-    for reference in paths.into_iter().rev() {
+fn preview_references(paths: Vec<ReferencedFile>) -> Vec<ArtifactItem> {
+    let mut artifacts = Vec::new();
+    for reference in paths {
         let path = reference.path;
-        if artifacts.iter().any(|item| item.path == path) {
-            continue;
-        }
         let Ok(preview) =
             crate::workspace_files::preview_workspace_file(&reference.root, &reference.relative)
         else {
             continue;
         };
         let (kind, mime_type) = classify_path(&path);
-        artifacts.insert(
-            0,
-            ArtifactItem {
-                id: path.clone(),
-                title: Path::new(&path)
-                    .file_name()
-                    .map_or_else(|| path.clone(), |name| name.to_string_lossy().into_owned()),
-                language: gnomcode_core::file_preview::classify(&path, b"").language,
-                path,
-                kind,
-                mime_type,
-                status: "referenced",
-                truncated: preview
-                    .get("truncated")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-                content: preview
-                    .get("content")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-                data_url: preview
-                    .get("data_url")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-            },
-        );
+        artifacts.push(ArtifactItem {
+            id: path.clone(),
+            title: Path::new(&path)
+                .file_name()
+                .map_or_else(|| path.clone(), |name| name.to_string_lossy().into_owned()),
+            language: gnomcode_core::file_preview::classify(&path, b"").language,
+            path,
+            kind,
+            mime_type,
+            status: "referenced",
+            truncated: preview
+                .get("truncated")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            content: preview
+                .get("content")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            data_url: preview
+                .get("data_url")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        });
     }
-    artifacts.truncate(MAX_ARTIFACTS);
+    artifacts
 }
 
 async fn session_artifacts(
     db: &Arc<Mutex<Database>>,
     session_id: &str,
-) -> Result<(Vec<ArtifactItem>, usize), (StatusCode, &'static str)> {
+) -> Result<Vec<ArtifactItem>, (StatusCode, &'static str)> {
     let db = Arc::clone(db);
     let id = session_id.to_owned();
-    let (workspace, references) = tokio::task::spawn_blocking(move || {
-        let guard = db.blocking_lock();
-        let workspace = resolve_session_workspace(&guard, &id)
-            .map_err(|message| (StatusCode::NOT_FOUND, message))?;
-        let references = referenced_workspace_files(&guard, &id, &workspace);
-        Ok::<_, (StatusCode, &'static str)>((workspace, references))
-    })
-    .await
-    .map_err(|_| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Could not resolve session files",
-        )
-    })??;
-    let (mut artifacts, count) = collect_artifacts(&workspace)
-        .await
-        .map_err(|message| (StatusCode::BAD_REQUEST, message))?;
     tokio::task::spawn_blocking(move || {
-        include_referenced_files(&mut artifacts, &workspace, references);
-        (artifacts, count)
+        let references = {
+            let guard = db.blocking_lock();
+            let workspace = resolve_session_workspace(&guard, &id)
+                .map_err(|message| (StatusCode::NOT_FOUND, message))?;
+            referenced_workspace_files(&guard, &id, &workspace)
+                .map_err(|message| (StatusCode::INTERNAL_SERVER_ERROR, message))?
+        };
+        Ok(preview_references(references))
     })
     .await
     .map_err(|_| {
@@ -442,7 +197,7 @@ async fn session_artifacts(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Could not inspect session documents",
         )
-    })
+    })?
 }
 
 /// Returns read-only workspace artifacts, including documents referenced in this conversation.
@@ -453,8 +208,12 @@ pub(crate) async fn get_handler(
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
     Ok(match session_artifacts(&state.db, &session_id).await {
-        Ok((artifacts, changes_count)) => Json(json!({"session_id": session_id, "artifacts": artifacts, "changes_count": changes_count})).into_response(),
-        Err((status, message)) => (status, Json(json!({"ok": false, "message": message}))).into_response(),
+        Ok(artifacts) => {
+            Json(json!({"session_id": session_id, "artifacts": artifacts})).into_response()
+        }
+        Err((status, message)) => {
+            (status, Json(json!({"ok": false, "message": message}))).into_response()
+        }
     })
 }
 
@@ -464,8 +223,8 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
         return json!({"type": "error", "message": "Missing session"});
     };
     match session_artifacts(db, session_id).await {
-        Ok((artifacts, changes_count)) => {
-            json!({"type": "artifacts", "session_id": session_id, "artifacts": artifacts, "changes_count": changes_count})
+        Ok(artifacts) => {
+            json!({"type": "artifacts", "session_id": session_id, "artifacts": artifacts})
         }
         Err((_, message)) => json!({"type": "error", "message": message}),
     }
@@ -545,12 +304,12 @@ mod tests {
                 &id,
                 repo.path(),
                 &[agent_docs.path().to_path_buf()],
-            );
+            )
+            .expect("linked files");
             assert_eq!(paths.len(), 2);
             assert_eq!(paths[0].path, "localdocs/handoff.md");
             assert_eq!(paths[1].path, plan_url.as_str());
-            let mut artifacts = Vec::new();
-            include_referenced_files(&mut artifacts, repo.path(), paths);
+            let artifacts = preview_references(paths);
             assert_eq!(artifacts[0].content.as_deref(), Some("# Handoff"));
             assert_eq!(artifacts[0].status, "referenced");
             assert_eq!(artifacts[1].content.as_deref(), Some("# Agent plan"));
@@ -558,7 +317,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn remote_artifacts_collects_html_markdown_and_image_outputs() {
+    async fn remote_artifacts_only_lists_files_linked_by_the_assistant() {
         let repo = tempfile::tempdir().expect("repo");
         let git = |args: &[&str]| {
             assert!(
@@ -582,30 +341,29 @@ mod tests {
         std::fs::write(repo.path().join("chart.png"), [137u8, 80, 78, 71]).expect("png");
 
         let db = seeded_db_with_session("codex:artifacts-test", repo.path());
+        db.lock()
+            .await
+            .insert_chat_event(&gnomcode_core::ChatEvent {
+                event_id: "report-link".into(),
+                session_id: "codex:artifacts-test".into(),
+                turn_index: 1,
+                role: gnomcode_core::ChatRole::Assistant,
+                content: "[Report](report.html)".into(),
+                tool_name: None,
+                status: None,
+                created_at: chrono::Utc::now(),
+            })
+            .expect("event");
         let response = remote_command(
             &db,
             &json!({"type": "artifacts", "session_id": "codex:artifacts-test"}),
         )
         .await;
         assert_eq!(response["type"], "artifacts");
-        assert_eq!(response["changes_count"], 3);
         let items = response["artifacts"].as_array().expect("artifacts");
-        assert_eq!(items.len(), 3);
-        assert!(items.iter().any(|item| {
-            item["kind"] == "image"
-                && item["data_url"]
-                    .as_str()
-                    .is_some_and(|s| s.starts_with("data:image/png;base64,"))
-        }));
-        assert!(
-            items
-                .iter()
-                .any(|item| item["kind"] == "html" && item["content"] == "<h1>Hi</h1>")
-        );
-        assert!(
-            items
-                .iter()
-                .any(|item| item["kind"] == "markdown" && item["status"] == "modified")
-        );
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["path"], "report.html");
+        assert_eq!(items[0]["status"], "referenced");
+        assert_eq!(items[0]["content"], "<h1>Hi</h1>");
     }
 }

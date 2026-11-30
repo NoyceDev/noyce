@@ -26,7 +26,7 @@ export function Search({ chats, onOpen, onClose }: { chats: Chat[]; onOpen: (id:
 
   return (
     <div className="modal-backdrop search-backdrop" onPointerDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="modal search" role="dialog" aria-modal="true" aria-label="Search chats">
+      <div className="modal search" role="dialog" aria-modal="true" aria-label="Search chats" onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onClose(); } }}>
         <div className="search-field">
           <Icon name="search" size={16} />
           <input
@@ -38,12 +38,12 @@ export function Search({ chats, onOpen, onClose }: { chats: Chat[]; onOpen: (id:
             aria-activedescendant={results[active] ? `search-${active}` : undefined}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Escape') { e.preventDefault(); onClose(); }
-              else if (e.key === 'ArrowDown') { e.preventDefault(); setActive((i) => Math.min(i + 1, results.length - 1)); }
+              if (e.key === 'ArrowDown') { e.preventDefault(); setActive((i) => Math.min(i + 1, results.length - 1)); }
               else if (e.key === 'ArrowUp') { e.preventDefault(); setActive((i) => Math.max(i - 1, 0)); }
               else if (e.key === 'Enter') { e.preventDefault(); open(results[active]); }
             }}
           />
+          <button type="button" className="icon-btn" aria-label="Close search" onClick={onClose}><Icon name="close" size={16} /></button>
         </div>
         <div id="search-results" role="listbox" className="search-results">
           {results.length === 0 && <p className="set-desc">No chats match.</p>}

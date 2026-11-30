@@ -22,7 +22,7 @@ type QuickAction = { id: string; label: string; prompt: string };
 // Unsent text per chat. It outlives the box, so a list refresh that rebuilds the chat never loses a draft.
 const drafts = new Map<string, string>();
 
-export function Composer({ source, limits, agent, model = null, onAgent, project, placeholder, onSend, running = false, onStop, chips = true, projects = [], onProject, onBrowse, busy = false, mention, target, onTarget, canSchedule = false, draftKey = 'new' }: {
+export function Composer({ source, limits, agent, model = null, onAgent, project, placeholder, onSend, running = false, onStop, chips = true, projects = [], onProject, onBrowse, busy = false, sendBlocked = false, mention, target, onTarget, canSchedule = false, draftKey = 'new' }: {
   source: Source;
   limits: ProviderLimits[] | null;
   agent: string;
@@ -31,7 +31,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   onAgent: (provider: string, model: string | null) => void;
   project: string | null;
   placeholder: string;
-  onSend: (text: string, options: SendOptions) => void;
+  onSend: (text: string, options: SendOptions) => void | Promise<boolean>;
   running?: boolean;
   onStop?: () => void;
   /** Where a new chat runs; hidden inside an existing chat. */
@@ -41,6 +41,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   /** Opens the folder browser. */
   onBrowse?: () => void;
   busy?: boolean;
+  sendBlocked?: boolean;
   /** Lists files to mention for a query; absent where there is no folder yet. */
   mention?: (query: string) => Promise<string[]>;
   target?: Target;
@@ -50,6 +51,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   draftKey?: string;
 }) {
   const [text, setTextState] = useState(() => drafts.get(draftKey) ?? '');
+  const [sending, setSending] = useState(false);
   const setText = (value: string) => {
     if (value) drafts.set(draftKey, value); else drafts.delete(draftKey);
     setTextState(value);
@@ -133,13 +135,22 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     }
   }, [menu, distros, source]);
 
-  const send = (dueAt?: number) => {
+  const send = async (dueAt?: number) => {
+    if (busy || sending || (sendBlocked && !dueAt)) return;
     const value = text.trim();
     if (!value && files.length === 0) return;
-    onSend(value, { files, dueAt });
-    put('');
-    setFiles([]);
     setMenu(null);
+    const result = onSend(value, { files, dueAt });
+    if (result) {
+      setSending(true);
+      try {
+        if (!(await result)) return;
+      } finally {
+        setSending(false);
+      }
+    }
+    if ((drafts.get(draftKey) ?? '') === text) put('');
+    setFiles((current) => current.filter((file) => !files.includes(file)));
   };
 
   const menuStyle = { left: 0, bottom: 'calc(100% + 8px)' } as const;
@@ -306,7 +317,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           {running && !text.trim() && files.length === 0 && onStop ? (
             <button type="button" className="send stop" aria-label="Stop the agent" onClick={onStop}><span className="stop-square" /></button>
           ) : (
-            <button type="button" className="send" aria-label={running ? 'Queue message' : 'Send'} disabled={(!text.trim() && files.length === 0) || busy} onClick={() => send()}><Icon name="send" size={17} /></button>
+            <button type="button" className="send" aria-label={running ? 'Queue message' : 'Send'} disabled={(!text.trim() && files.length === 0) || busy || sending || sendBlocked} onClick={() => send()}><Icon name="send" size={17} /></button>
           )}
         </div>
       </div>

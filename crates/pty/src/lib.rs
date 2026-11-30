@@ -1001,6 +1001,8 @@ fn setup_marks(agent: &str) -> (&'static [&'static str], &'static [&'static str]
             &[
                 "hooks are new or changed",
                 "do you trust the contents of this directory",
+                "skip until next version",
+                "enter to submit answer",
             ],
             &["? for shortcuts"],
             false,
@@ -1094,6 +1096,7 @@ fn setup_blocker_from_rows(agent: &str, rows: &[String], bytes_len: usize) -> Op
     let trust = last_of(&recent, trust_marks(agent)).filter(|trust| {
         last_ready(agent, &recent).is_none_or(|ready| ready < *trust)
             && !recent[blocked..].contains("switch model?")
+            && (agent != "codex" || *trust == blocked)
     });
     Some(if trust.is_some() {
         SetupBlocker::TrustFolder
@@ -2164,6 +2167,27 @@ mod tests {
         let mut ready = blocked.to_vec();
         ready.extend_from_slice(b"\x1b[2J\r\n? for shortcuts");
         assert!(!startup_needs_setup("codex", &ready));
+    }
+
+    #[test]
+    fn codex_update_menu_blocks_chat_until_the_composer_returns() {
+        let mut screen = b"Do you trust the contents of this directory?\r\nUpdate available! 0.156.0 -> 0.159.0\r\n> 1. Update now\r\n  2. Skip\r\n  3. Skip until next version\r\nPress enter to continue".to_vec();
+        assert!(startup_needs_setup("codex", &screen));
+        assert_eq!(blocker("codex", &screen), Some(SetupBlocker::Setup));
+
+        screen.extend_from_slice(b"\x1b[2J\x1b[H? for shortcuts");
+        assert!(!startup_needs_setup("codex", &screen));
+        assert_eq!(blocker("codex", &screen), None);
+    }
+
+    #[test]
+    fn codex_question_blocks_chat_until_the_answer_is_submitted() {
+        let mut screen = b"? for shortcuts\r\nWhich environment should I use?\r\n> 1. Local\r\n  2. Staging\r\ntab to add notes | enter to submit answer | esc to interrupt".to_vec();
+        assert!(startup_needs_setup("codex", &screen));
+        assert_eq!(blocker("codex", &screen), Some(SetupBlocker::Setup));
+
+        screen.extend_from_slice(b"\r\n? for shortcuts");
+        assert!(!startup_needs_setup("codex", &screen));
     }
 
     const CLAUDE_TRUST: &[u8] =
