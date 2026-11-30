@@ -249,6 +249,45 @@ test('a permission the agent asks for in its terminal shows in the chat and open
   await expect(page.getByRole('region', { name: 'Agent terminal' })).toBeVisible();
 });
 
+test('a native prompt keeps the draft editable and blocks Enter and Send', async ({ page, openApp }) => {
+  let attempts = 0;
+  let blocker: 'setup' | null = 'setup';
+  await page.route(/\/api\/v1\/sessions\?page=1/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const s of body.sessions || []) s.managed = true;
+    return route.fulfill({ response, json: body });
+  });
+  await page.route('**/api/v1/sessions/*/prompt', (route) => {
+    attempts++;
+    return route.fulfill({ json: { ok: false }, status: 409 });
+  });
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON?.() ?? {};
+    if (body.type === 'setup') return route.fulfill({ json: { type: 'setup', blocker, agent: 'Codex' } });
+    return route.continue();
+  });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const ask = page.getByRole('status').filter({ hasText: 'Codex is waiting for you' });
+  await expect(ask).toBeVisible();
+  const draft = page.getByRole('textbox', { name: 'Message', exact: true });
+  await draft.fill('Keep this draft');
+  await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeDisabled();
+  await draft.press('Enter');
+  await expect(draft).toHaveValue('Keep this draft');
+  expect(attempts).toBe(0);
+  await ask.getByRole('button', { name: 'Answer in terminal' }).click();
+  await expect(page.getByRole('region', { name: 'Agent terminal' })).toBeVisible();
+  await page.getByRole('button', { name: 'Hide terminal' }).click();
+  blocker = null;
+  await expect(ask).toBeHidden();
+  await draft.press('Enter');
+  await expect.poll(() => attempts).toBe(1);
+  await expect(page.locator('.chat-composer').getByRole('alert')).toBeVisible();
+  await expect(draft).toHaveValue('Keep this draft');
+});
+
 test('editing a scheduled message can change when it sends; a queued one edits text only', async ({ page, openApp }) => {
   const inAnHour = Math.floor(Date.now() / 1000) + 3600;
   let saved: Record<string, unknown> | null = null;
@@ -315,6 +354,9 @@ test('the agent terminal sets its size only when it opens or you type, and takes
   await page.locator('.term-host .xterm').click();
   await page.keyboard.type('y');
   await expect.poll(() => polls.slice(before).some((p) => p.cols !== undefined)).toBe(true);
+  const claimed = polls.slice(before).find((p) => p.cols !== undefined);
+  expect(claimed?.cols).toBe(polls[0].cols);
+  expect(claimed?.rows).toBe(polls[0].rows);
 });
 
 test.describe('on a touch phone', () => {
@@ -391,6 +433,25 @@ test('copying a reply confirms with a check and a click on it works', async ({ p
   expect(text.length).toBeGreaterThan(0);
   // The check goes back to the copy icon on its own.
   await expect(page.getByRole('button', { name: 'Copy reply' }).first()).toBeVisible({ timeout: 5000 });
+});
+
+test('each reply snippet copies its own text without the Markdown fence', async ({ page, openApp, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  const snippet = '  echo "<hello> & goodbye"\n';
+  await page.route('**/api/v1/sessions/*/chat?*', (route) => route.fulfill({ json: [{
+    event_id: 'snippets', role: 'assistant', created_at: new Date().toISOString(),
+    content: '~~~sh\n' + snippet + '~~~\n\n    Plain text snippet',
+  }] }));
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const buttons = page.getByRole('button', { name: 'Copy snippet' });
+  await expect(buttons).toHaveCount(2);
+  await buttons.first().click();
+  await expect(page.getByRole('button', { name: 'Copied' })).toBeVisible();
+  // The Windows clipboard converts line endings to CRLF.
+  expect((await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n/g, '\n')).toBe(snippet);
+  await buttons.last().click();
+  expect((await page.evaluate(() => navigator.clipboard.readText())).trimEnd()).toBe('Plain text snippet');
 });
 
 test('a password field shows and hides what was typed with an eye icon, not a text button', async ({ page, openApp }) => {

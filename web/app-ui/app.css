@@ -317,6 +317,10 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
 .md li { margin: 0.2em 0; }
 .md pre { background: var(--code-bg); border-radius: var(--r-md); padding: var(--s3) var(--s4); overflow-x: auto; }
 .md pre code { background: none; padding: 0; color: var(--text-2); }
+.reply-snippet { margin: 1em 0; overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--code-bg); }
+.snippet-bar { display: flex; justify-content: flex-end; padding: 4px var(--s2); border-bottom: 1px solid var(--line); }
+.md .reply-snippet pre { margin: 0; border-radius: 0; }
+@media (pointer: coarse) { .snippet-copy { min-height: 44px; min-width: 44px; } }
 .md a { color: var(--accent); }
 .md table { border-collapse: collapse; display: block; overflow-x: auto; }
 .md th, .md td { border-bottom: 1px solid var(--line); padding: 6px 10px; text-align: left; }
@@ -329,6 +333,7 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
 .error { color: var(--danger); margin: 0; }
 .chat-composer { padding: var(--s4) var(--s5) 22px; }
 .chat-composer > div { max-width: 780px; margin: 0 auto; }
+.chat-composer > .composer-notice:not(:empty) { margin-bottom: var(--s2); }
 .send.stop { background: var(--text); }
 .stop-square { width: 11px; height: 11px; border-radius: 2px; background: var(--panel); }
 
@@ -472,7 +477,7 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
 .model-btn { max-width: 100%; }
 .term-pane { flex: 1 1 480px; min-width: 320px; margin-left: var(--s3); display: flex; flex-direction: column; overflow: hidden; }
 /* A terminal sized by another, wider viewer scrolls sideways instead of wrapping into a mess. */
-.term-host { flex: 1; min-height: 0; padding: var(--s2) var(--s3); background: var(--panel); overflow: auto; }
+.term-host { flex: 1; min-height: 0; padding: 4px; color: var(--text); background: var(--panel); overflow: auto; }
 .term-host .xterm { height: 100%; }
 /* Keys a phone keyboard lacks, above the keyboard on touch screens only. */
 .term-keys { display: none; }

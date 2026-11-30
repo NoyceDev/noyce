@@ -30,11 +30,12 @@ export function useSetup(source: Source, chat: Chat): [Setup | null, () => void]
       .then((r) => setSetup({ blocker: (r.blocker as Setup['blocker']) || null, folder: str(r.folder), agent: str(r.agent, 'The agent'), limitMessage: str(r.limit_message) }))
       .catch(() => setSetup(null));
   }, [source, chat.id]);
+  const waiting = Boolean(setup?.blocker);
   useEffect(() => {
     load();
-    const t = window.setInterval(load, chat.state === 'idle' ? 15000 : 4000);
+    const t = window.setInterval(load, waiting ? 2000 : chat.state === 'idle' ? 15000 : 4000);
     return () => window.clearInterval(t);
-  }, [load, chat.state]);
+  }, [load, chat.state, waiting]);
   return [setup, load];
 }
 
@@ -65,8 +66,8 @@ export function SetupNotice({ source, chat, setup, onDone, onTerminal }: { sourc
   if (setup.blocker === 'setup') {
     return (
       <div className="notice" role="status">
-        <span className="grow">{setup.agent} needs a setup step answered in its terminal.</span>
-        <button type="button" className="btn primary" onClick={onTerminal}>Open terminal</button>
+        <span className="grow"><b>{setup.agent} is waiting for you.</b> Respond to the prompt in its terminal to continue.</span>
+        <button type="button" className="btn primary" onClick={onTerminal}>Answer in terminal</button>
       </div>
     );
   }
@@ -105,7 +106,8 @@ function keySequence(key: string, appCursor: boolean): string {
     default: return '';
   }
 }
-type XTermGlobal = { Terminal: new (o: Record<string, unknown>) => XTerm; FitAddon?: { FitAddon: new () => { fit: () => void } } };
+type TerminalFit = { proposeDimensions: () => { cols: number; rows: number } | undefined };
+type XTermGlobal = { Terminal: new (o: Record<string, unknown>) => XTerm; FitAddon?: { FitAddon: new () => TerminalFit } };
 
 let xtermLoad: Promise<XTermGlobal> | null = null;
 /** xterm ships as a vendored file on both the daemon and the website; load it on first use. */
@@ -137,31 +139,30 @@ function XTermView({ source, terminalId }: { source: Source; terminalId: string 
     let term: XTerm | null = null;
     let cursor = 0;
     let timer = 0;
-    let fit: { fit: () => void } | null = null;
+    let fit: TerminalFit | null = null;
     // The agent draws for one size. The viewer that opened the terminal, typed in it last or whose own
     // pane changed size sets it; the others take that size. Sending the size on every poll made two
     // viewers (a laptop and a phone) resize the agent back and forth, which garbled both screens.
     let claim = true;
-    // Watches the whole pane, not the scrolling area inside it: a scrollbar appearing after taking a
-    // wider size must not count as this viewer resizing. The first report is the size it opened at.
+    // A scrollbar appearing after taking a wider size must not count as this viewer resizing.
     let seen = '';
     const observer = new ResizeObserver(([entry]) => {
-      const size = `${Math.round(entry.contentRect.width)}x${Math.round(entry.contentRect.height)}`;
+      const size = `${(entry.target as HTMLElement).offsetWidth}x${(entry.target as HTMLElement).offsetHeight}`;
       if (size === seen) return;
       const first = !seen;
       seen = size;
       if (first) return;
-      try { fit?.fit(); claim = true; } catch { /* not attached yet */ }
+      claim = true;
     });
     const id = terminalId;
     loadXterm().then((x) => {
       if (!alive || !host.current) return;
-      const dark = !document.documentElement.dataset.theme ? matchMedia('(prefers-color-scheme: dark)').matches : document.documentElement.dataset.theme === 'dark';
-      term = new x.Terminal({ fontSize: 13, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', cursorBlink: true, convertEol: false, theme: dark ? { background: '#0d0f12', foreground: '#e6e8eb' } : { background: '#fbfbf9', foreground: '#1c1d1f', cursor: '#1c1d1f' } });
+      const colors = getComputedStyle(host.current);
+      const foreground = colors.color;
+      term = new x.Terminal({ fontSize: 13, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', cursorBlink: true, convertEol: false, theme: { background: colors.backgroundColor, foreground, cursor: foreground } });
       if (x.FitAddon) { fit = new x.FitAddon.FitAddon(); term.loadAddon(fit); }
       term.open(host.current);
-      try { fit?.fit(); } catch { /* sized on next frame */ }
-      observer.observe(host.current.parentElement || host.current);
+      observer.observe(host.current, { box: 'border-box' });
       // Keys go out strictly in the order they were typed: one request at a time, and whatever was typed
       // while it was on its way goes in the next one. Separate requests in flight together can arrive in
       // any order, which typed "hey" into the agent as "yeh".
@@ -183,11 +184,11 @@ function XTermView({ source, terminalId }: { source: Source; terminalId: string 
       };
       const poll = () => {
         if (!alive || !term) return;
-        const sizing = claim ? { cols: term.cols, rows: term.rows } : {};
+        const sizing = claim ? fit?.proposeDimensions() ?? { cols: term.cols, rows: term.rows } : {};
         claim = false;
         source.command({ type: 'terminal_screen', session_id: id, after: cursor, ...sizing }, 'terminal_screen')
           .then((r: Reply) => {
-            if (!term) return;
+            if (!alive || !term) return;
             // Draw at the size the agent drew for, before writing what it drew.
             if (typeof r.cols === 'number' && typeof r.rows === 'number' && (r.cols !== term.cols || r.rows !== term.rows)) term.resize(r.cols, r.rows);
             if (r.reset) term.reset();
