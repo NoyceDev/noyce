@@ -621,11 +621,23 @@ async fn deliver_due(db: &Arc<Mutex<Database>>) {
     else {
         return;
     };
+    // Everything waiting for one chat goes in together, in queue order, when the agent is free:
+    // sent one by one, the first would start a turn and hold the rest back until it ended.
+    let mut batches: Vec<(String, Vec<gnomcode_store::ScheduledMessage>)> = Vec::new();
     for message in messages {
+        match batches
+            .iter_mut()
+            .find(|(chat, _)| *chat == message.conversation_id)
+        {
+            Some((_, batch)) => batch.push(message),
+            None => batches.push((message.conversation_id.clone(), vec![message])),
+        }
+    }
+    for (conversation, batch) in batches {
         let Ok(_control) = crate::CONVERSATION_CONTROL.try_lock() else {
             break;
         };
-        let id = message.conversation_id.clone();
+        let id = conversation.clone();
         let ready = store(db, move |db| {
             let sessions = db.list_active_sessions(1000)?;
             let hosted = gnomcode_pty::list_active_sessions();
@@ -670,22 +682,34 @@ async fn deliver_due(db: &Arc<Mutex<Database>>) {
         if !matches!(ready, Ok(true)) {
             continue;
         }
-        let id = message.id.clone();
-        if !matches!(store(db, move |db| db.claim_message(&id)).await, Ok(true)) {
-            continue;
+        let mut claimed = Vec::new();
+        for message in batch {
+            let id = message.id.clone();
+            if matches!(store(db, move |db| db.claim_message(&id)).await, Ok(true)) {
+                claimed.push(message);
+            }
         }
-        let result =
-            crate::deliver_conversation_prompt_locked(db, &message.conversation_id, &message.text)
-                .await;
+        let Some(first) = claimed.first() else {
+            continue;
+        };
+        let notice_key = format!("outcome:{}", first.id);
+        let text = claimed
+            .iter()
+            .map(|m| m.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let result = crate::deliver_conversation_prompt_locked(db, &conversation, &text).await;
         if matches!(
             result,
             Err(crate::HandoffError::Busy | crate::HandoffError::NotReady)
         ) {
-            // The agent refused the message before any of it was sent, so it is still
-            // unsent: queue it again rather than burning it as an uncertain delivery.
-            let id = message.id.clone();
-            if store(db, move |db| db.release_message(&id)).await.is_err() {
-                tracing::warn!("scheduled message could not be returned to the queue");
+            // The agent refused the messages before any of them was sent, so they are still
+            // unsent: queue them again rather than burning them as an uncertain delivery.
+            for message in &claimed {
+                let id = message.id.clone();
+                if store(db, move |db| db.release_message(&id)).await.is_err() {
+                    tracing::warn!("scheduled message could not be returned to the queue");
+                }
             }
             continue;
         }
@@ -696,14 +720,16 @@ async fn deliver_due(db: &Arc<Mutex<Database>>) {
             }
             Err(_) => "uncertain",
         };
-        let id = message.id.clone();
-        if store(db, move |db| db.finish_message(&id, status))
-            .await
-            .is_err()
-        {
-            tracing::warn!("scheduled delivery outcome could not be saved");
+        for message in &claimed {
+            let id = message.id.clone();
+            if store(db, move |db| db.finish_message(&id, status))
+                .await
+                .is_err()
+            {
+                tracing::warn!("scheduled delivery outcome could not be saved");
+            }
         }
-        notice(db,&format!("outcome:{}",message.id),&message.conversation_id,if result.is_ok(){"Scheduled message accepted by the agent terminal."}else{"Scheduled delivery could not be confirmed. Check the agent terminal before retrying; it will not be replayed."}).await;
+        notice(db,&notice_key,&conversation,if result.is_ok(){"Scheduled message accepted by the agent terminal."}else{"Scheduled delivery could not be confirmed. Check the agent terminal before retrying; it will not be replayed."}).await;
     }
 }
 
@@ -1461,7 +1487,14 @@ mod tests {
             .expect("idle");
         deliver_due(&db).await;
         let first = inputs.lock().await.concat();
-        assert_eq!(first, b"\x1b[200~first\x1b[201~\x1b[F\r");
+        assert_eq!(
+            first, b"\x1b[200~first\n\nsecond\x1b[201~\x1b[F\r",
+            "everything queued for the chat goes in one prompt, in order"
+        );
+        db.lock()
+            .await
+            .schedule_message("three", &session.id, "third", now.timestamp())
+            .expect("save");
         deliver_due(&db).await;
         assert_eq!(
             inputs.lock().await.concat(),
@@ -1500,7 +1533,7 @@ mod tests {
                 .iter()
                 .filter(|m| m.status == "delivered" && m.text.is_empty())
                 .count(),
-            2
+            3
         );
         let delivered = inputs.lock().await.concat();
         let mut quota = QuotaSnapshot {
