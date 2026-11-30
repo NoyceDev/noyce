@@ -21,6 +21,30 @@ test('a file preview reads as one block of code, not a rounded strip per line', 
   expect(line).toEqual({ background: 'rgba(0, 0, 0, 0)', radius: '0px', left: '0px', top: '0px' });
 });
 
+test('on a phone, Send later opens as a titled sheet with a close button, like the other menus', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  // The fixture chats are imported (watch-only); mark them as Gnomcode chats so the reply box shows.
+  await page.route(/\/api\/v1\/sessions\?page=1/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const s of body.sessions || []) s.managed = true;
+    return route.fulfill({ response, json: body });
+  });
+  await openApp();
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
+  await page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row').first().click();
+  const box = page.getByPlaceholder(/^Reply/);
+  await expect(box).toBeVisible();
+  await box.fill('check the build');
+  await page.getByRole('button', { name: 'Send later' }).click();
+  const sheet = page.getByRole('form', { name: 'Send later' });
+  await expect(sheet.getByText('Send later', { exact: true })).toBeVisible();
+  const at = await sheet.boundingBox();
+  expect(at && at.x >= 0 && at.x + at.width <= 390).toBe(true);
+  await sheet.getByRole('button', { name: 'Close menu' }).click();
+  await expect(sheet).toHaveCount(0);
+});
+
 test('home greets, lists projects with their chats and offers a composer', async ({ page, openApp }) => {
   await openApp();
   await expect(page.getByRole('heading', { level: 1 })).toContainText('What are we building');
