@@ -383,6 +383,45 @@ test('a chat refreshes the moment you come back to the window, not on the next t
   await expect.poll(() => calls, { timeout: 1500 }).toBeGreaterThan(before);
 });
 
+test('an open chat stays on screen while the list refreshes, its state changes or it briefly drops out', async ({ page, openApp }) => {
+  let refreshes = 0;
+  let openId = '';
+  await page.route(/\/api\/v1\/sessions\?page=1/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    refreshes++;
+    const rows = (body.sessions || []) as { id: string; live?: { state?: string } }[];
+    const open = rows.find((r) => r.id === openId);
+    // Every refresh flips the open chat between working and idle; one leaves it out entirely,
+    // as a list read over a flaky connection can.
+    if (open) open.live = { ...(open.live || {}), state: refreshes % 2 ? 'working' : 'idle' };
+    if (openId && refreshes === 4) body.sessions = rows.filter((r) => r.id !== openId);
+    return route.fulfill({ response, json: body });
+  });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  openId = decodeURIComponent(new URL(page.url()).hash.split('/').pop() || '');
+  await expect(page.locator('.sk-chat')).toHaveCount(0);
+  await expect(page.locator('.chat-scroll')).toBeVisible();
+  // Count every time the conversation skeleton comes back.
+  await page.evaluate(() => {
+    const w = window as unknown as { skeletons: number };
+    w.skeletons = 0;
+    new MutationObserver((list) => {
+      for (const m of list) for (const n of m.addedNodes) if (n instanceof HTMLElement && (n.matches('.sk-chat') || n.querySelector('.sk-chat'))) w.skeletons++;
+    }).observe(document.body, { childList: true, subtree: true });
+  });
+  const start = refreshes;
+  for (let i = 0; i < 4; i++) {
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect.poll(() => refreshes).toBeGreaterThan(start + i);
+    await page.waitForTimeout(150);
+  }
+  expect(await page.evaluate(() => (window as unknown as { skeletons: number }).skeletons)).toBe(0);
+  await expect(page.locator('.chat-scroll')).toBeVisible();
+  await expect(page.getByText('This chat is not on this computer.')).toHaveCount(0);
+});
+
 test('changes still list when the whole diff was too big, and a file loads its own diff when opened', async ({ page, openApp }) => {
   await page.route('**/api/v1/command', (route) => {
     const body = route.request().postDataJSON?.() ?? {};

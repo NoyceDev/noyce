@@ -56,15 +56,22 @@ export class AccountSource implements Source {
   /** Titles seen over the live link this session. Kept in memory only, never stored. */
   private titles = new Map<string, string>();
 
+  /** The last list read over the live link this session, in memory only. */
+  private liveChats: Chat[] | null = null;
+
   async chats(): Promise<Chat[]> {
     if (this.live) {
       const reply = await this.link.request({ type: 'sessions', page: 1, limit: 200 }, 'sessions').catch(() => null);
       if (reply) {
         const chats = ((reply.sessions as RawSession[]) || []).filter((s) => !s.parent_session_id).map(chatFromRow);
         for (const c of chats) this.titles.set(c.id, c.title);
+        this.liveChats = chats;
         return chats;
       }
     }
+    // While the link is down or reconnecting, keep the live list already on screen: the snapshot is
+    // older and leaves out titles and just-started chats, so swapping to it reshuffles everything.
+    if (this.liveChats) return this.liveChats;
     // Snapshots omit titles for privacy. A title already seen over the live link this session is
     // kept; otherwise name the chat by its agent.
     return ((await this.snap()).sessions || []).filter((s) => !s.parent_session_id).map((s) => {
