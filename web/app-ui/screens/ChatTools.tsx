@@ -21,13 +21,21 @@ export interface Setup {
   folder: string;
   agent: string;
   limitMessage: string;
+  nativeTerminal: boolean;
 }
 
 export function useSetup(source: Source, chat: Chat): [Setup | null, () => void] {
   const [setup, setSetup] = useState<Setup | null>(null);
   const load = useCallback(() => {
     source.command({ type: 'setup', session_id: chat.id }, 'setup')
-      .then((r) => setSetup({ blocker: (r.blocker as Setup['blocker']) || null, folder: str(r.folder), agent: str(r.agent, 'The agent'), limitMessage: str(r.limit_message) }))
+      .then((r) => setSetup({
+        blocker: (r.blocker as Setup['blocker']) || null,
+        folder: str(r.folder),
+        agent: str(r.agent, 'The agent'),
+        limitMessage: str(r.limit_message),
+        // Setup for a bound PTY reports no protocol turn state. Unbound replies omit both fields.
+        nativeTerminal: typeof r.agent === 'string' && r.busy === null,
+      }))
       .catch(() => setSetup(null));
   }, [source, chat.id]);
   const waiting = Boolean(setup?.blocker);
@@ -286,8 +294,8 @@ export function onlyWebLinks(md: MarkdownIt): void {
 }
 
 /** Opens a file in the chat's folder for the file pane; rejects when it is not there. */
-export function openWorkspaceFile(source: Source, chatId: string, path: string): Promise<Preview> {
-  return source.command({ type: 'repo_file', session_id: chatId, path }, 'repo_file').then((r) => ({ ...toPreview(r), inRepo: true }));
+export function openWorkspaceFile(source: Source, chatId: string, path: string, lookupByName = false): Promise<Preview> {
+  return source.command({ type: 'repo_file', session_id: chatId, path, ...(lookupByName ? { lookup_by_name: true } : {}) }, 'repo_file').then((r) => ({ ...toPreview(r), inRepo: true }));
 }
 
 /** Resolves "./a/../b.md" against a folder ("docs") into a path inside the chat's folder, or null if it escapes. */
@@ -312,11 +320,15 @@ export function followLink(event: { target: EventTarget | null; preventDefault: 
   if (!anchor) return;
   event.preventDefault();
   const href = (anchor.getAttribute('href') || '').trim();
+  const inlineFile = anchor.hasAttribute('data-inline-file');
   if (/^https?:\/\//i.test(href)) { window.open(href, '_blank', 'noopener,noreferrer'); return; }
-  if (href === '' || href.startsWith('#') || /^[a-z][a-z0-9+.-]*:/i.test(href)) return;
+  if (href === '' || href.startsWith('#') || (!inlineFile && /^[a-z][a-z0-9+.-]*:/i.test(href))) return;
   const path = resolveWorkspacePath(href, options.folder);
   if (!path) { options.onError("That link points outside this chat's folder."); return; }
-  openWorkspaceFile(options.source, options.chat.hostedId || options.chat.id, path).then(options.onOpen).catch(() => options.onError(`${path} is not in this chat's folder.`));
+  const lookupByName = inlineFile && !href.includes('/');
+  openWorkspaceFile(options.source, options.chat.hostedId || options.chat.id, path, lookupByName)
+    .then(options.onOpen)
+    .catch((error: Error) => options.onError(error.message || `Could not open ${path}.`));
 }
 
 function toPreview(r: Reply): Preview {
@@ -334,10 +346,12 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile }: 
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [source_, setSource] = useState(false);
+  const syntax = useRef<HTMLPreElement>(null);
   useEffect(() => { setDraft(null); setSaved(preview.content); setNote(''); setSource(false); }, [preview]);
   const canEdit = Boolean(preview.inRepo && saved != null && !preview.truncated && EDITABLE.has(preview.kind));
+  const highlightDraft = draft != null && draft.length <= 400_000 && isCode(preview.language, preview.path);
   const save = () => {
-    if (draft == null) return;
+    if (draft == null || draft === saved || busy) return;
     setBusy(true);
     source.command({ type: 'save_repo_file', session_id: chat.id, path: preview.path, content: draft }, 'save_repo_file_ack')
       .then(() => { setSaved(draft); setDraft(null); setNote('Saved.'); })
@@ -350,7 +364,7 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile }: 
   return (
     <section className="panel diff-pane" style={{ width }} aria-label={`File ${preview.name}`}>
       <header className="diff-head">
-        <span className="grow ellipsis" title={preview.path}><b>{preview.name}</b> <span className="faint">{preview.path}</span></span>
+        <span className="grow ellipsis" title={preview.path}><b>{preview.name}</b>{preview.path !== preview.name && <span className="faint"> {preview.path}</span>}</span>
         {draft != null ? (
           <>
             <button type="button" className="btn" onClick={() => setDraft(null)}>Cancel</button>
@@ -367,7 +381,17 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile }: 
         <button type="button" className="icon-btn" aria-label="Close file" onClick={onClose}><Icon name="close" size={16} /></button>
       </header>
       {note && <p className="term-note" role="status">{note}</p>}
-      {draft != null ? <textarea className="file-edit" value={draft} spellCheck={false} aria-label={`Edit ${preview.name}`} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); save(); } }} />
+      {draft != null ? (
+        <div className="file-editor" data-highlight={highlightDraft || undefined}>
+          {highlightDraft && <pre ref={syntax} className="file-edit-syntax" aria-hidden="true" dangerouslySetInnerHTML={{
+            __html: highlightLines(draft, preview.language, preview.path).join('\n') + '\n',
+          }} />}
+          <textarea className="file-edit" value={draft} spellCheck={false} aria-label={`Edit ${preview.name}`} wrap={highlightDraft ? 'off' : 'soft'} readOnly={busy}
+            onChange={(e) => setDraft(e.target.value)}
+            onScroll={(e) => { syntax.current?.scrollTo(e.currentTarget.scrollLeft, e.currentTarget.scrollTop); }}
+            onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); save(); } }} />
+        </div>
+      )
         : preview.dataUrl && preview.kind === 'image' ? <ImageViewer src={preview.dataUrl} alt={preview.name} />
         : preview.dataUrl && preview.kind === 'pdf' ? <iframe className="file-frame" title={preview.name} src={preview.dataUrl} sandbox="" />
         : preview.kind === 'html' && saved != null ? <iframe className="file-frame" title={preview.name} srcDoc={saved} sandbox="" />
@@ -482,10 +506,10 @@ export function QueueSection({ source, chat }: { source: Source; chat: Chat }) {
           </form>
         ) : (
         <div key={q.id} className="ov-queued">
+          <p className="meta">{timed ? `Sends ${when(new Date(q.due_at * 1000).toISOString())}` : 'When the agent is free'}</p>
           <p>{q.text}</p>
-          <div className="row-actions">
-            <span className="meta grow">{timed ? `Sends ${when(new Date(q.due_at * 1000).toISOString())}` : 'Next'}</span>
-            <button type="button" className="btn ghost sm" title="Stop the current turn and send this next" onClick={() => run({ type: 'send_now', session_id: chat.id, id: q.id }, 'send_now_ack')}>Send now</button>
+          <div className="row-actions" role="group" aria-label="Queued message actions">
+            <button type="button" className="btn outline sm" title="Stop the current turn and send this next" onClick={() => run({ type: 'send_now', session_id: chat.id, id: q.id }, 'send_now_ack')}>Send now</button>
             <button type="button" className="btn ghost sm" onClick={() => { setEditing(q.id); setDraft(q.text); setDraftAt(timed ? localInput(q.due_at) : ''); }}>Edit</button>
             <button type="button" className="btn ghost sm" onClick={() => run({ type: 'cancel_schedule', session_id: chat.id, id: q.id }, 'cancel_schedule_ack')}>Remove</button>
           </div>

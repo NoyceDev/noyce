@@ -229,6 +229,53 @@ pub(crate) fn save_workspace_file(
         })
 }
 
+fn find_workspace_filename(root: &Path, name: &str) -> Result<String, FileAccessError> {
+    const MAX_SEARCH_ENTRIES: usize = 8192;
+    const SKIP: &[&str] = &[".git", "node_modules", "target", ".next", "dist", ".venv"];
+    let rel = validate_relative_path(name, false)?;
+    if rel.components().count() != 1 {
+        return Err(FileAccessError::BadPath("A single filename is required"));
+    }
+    let (root, _) = canonical_confined_path(root, Path::new(""))?;
+    let mut dirs = vec![root.clone()];
+    let mut found = None;
+    let mut scanned = 0;
+    while let Some(dir) = dirs.pop() {
+        let entries = std::fs::read_dir(&dir).map_err(|_| FileAccessError::Io)?;
+        for entry in entries {
+            scanned += 1;
+            if scanned > MAX_SEARCH_ENTRIES {
+                return Err(FileAccessError::BadPath(
+                    "Workspace search limit reached. Use the file's workspace path.",
+                ));
+            }
+            let entry = entry.map_err(|_| FileAccessError::Io)?;
+            let kind = entry.file_type().map_err(|_| FileAccessError::Io)?;
+            let entry_name = entry.file_name();
+            let path = entry.path();
+            if kind.is_dir() {
+                // Avoid traversing symlinks or junctions, including aliases to a workspace subtree.
+                if !SKIP
+                    .iter()
+                    .any(|skip| entry_name.eq_ignore_ascii_case(skip))
+                    && path.canonicalize().is_ok_and(|canonical| canonical == path)
+                {
+                    dirs.push(path);
+                }
+            } else if kind.is_file() && entry_name == rel.as_os_str() {
+                if found.is_some() {
+                    return Err(FileAccessError::BadPath(
+                        "More than one file has this name. Use its workspace path.",
+                    ));
+                }
+                let relative = path.strip_prefix(&root).map_err(|_| FileAccessError::Io)?;
+                found = Some(relative.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    found.ok_or(FileAccessError::NotFound)
+}
+
 /// Reads a confined workspace file for preview using the `core::file_preview` policy.
 ///
 /// Text is capped and flagged `truncated`; images, PDFs and other binaries are inlined as a
@@ -430,8 +477,16 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             }
         }
         "repo_file" => {
-            match tokio::task::spawn_blocking(move || preview_workspace_file(&workspace, &rel_path))
-                .await
+            let lookup_by_name = request["lookup_by_name"].as_bool() == Some(true);
+            match tokio::task::spawn_blocking(move || {
+                let path = if lookup_by_name {
+                    find_workspace_filename(&workspace, &rel_path)?
+                } else {
+                    rel_path
+                };
+                preview_workspace_file(&workspace, &path)
+            })
+            .await
             {
                 Ok(Ok(mut preview)) => {
                     preview["type"] = json!("repo_file");
@@ -578,6 +633,17 @@ mod tests {
         .await;
         assert_eq!(read_ok["type"], "repo_file");
         assert_eq!(read_ok["content"], "pub fn ok() {}\n");
+
+        let by_name = json!({"type": "repo_file", "session_id": "codex:files-test", "path": "lib.rs", "lookup_by_name": true});
+        let found = remote_command(&db, &by_name).await;
+        assert_eq!(found["path"], "src/lib.rs");
+        std::fs::write(root.path().join("lib.rs"), "another file").expect("duplicate");
+        let ambiguous = remote_command(&db, &by_name).await;
+        assert_eq!(ambiguous["type"], "error");
+        assert_eq!(
+            ambiguous["message"],
+            "More than one file has this name. Use its workspace path."
+        );
 
         let traversal = remote_command(
             &db,

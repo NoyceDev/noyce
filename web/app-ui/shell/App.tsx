@@ -138,6 +138,7 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
   }, [source]);
   const [route, setRoute] = useState<Route>(() => (embedded ? { view: 'home', chatId: null } : readRoute()));
   const go = (view: string, id?: string) => {
+    if (phone()) setSidebarOpen(false);
     if (embedded) setRoute({ view: view as Route['view'], chatId: id ?? null });
     else hashGo(view, id);
   };
