@@ -5,6 +5,22 @@ import { expect, test } from './fixtures';
 // Code and Codex). Covers every screen, the overview panel, settings that save, old links,
 // phone width and WCAG 2.2 AA.
 
+test('a file preview reads as one block of code, not a rounded strip per line', async ({ page, openApp }) => {
+  await openApp();
+  // Each line is a <code>; the inline-code chip style (background, rounding, padding) must not reach it.
+  const line = await page.evaluate(() => {
+    const view = document.createElement('div');
+    view.className = 'code-view';
+    view.innerHTML = '<div class="cl"><span class="ln">1</span><code>const a = 1;</code></div>';
+    document.body.append(view);
+    const s = getComputedStyle(view.querySelector('code')!);
+    const out = { background: s.backgroundColor, radius: s.borderTopLeftRadius, left: s.paddingLeft, top: s.paddingTop };
+    view.remove();
+    return out;
+  });
+  expect(line).toEqual({ background: 'rgba(0, 0, 0, 0)', radius: '0px', left: '0px', top: '0px' });
+});
+
 test('home greets, lists projects with their chats and offers a composer', async ({ page, openApp }) => {
   await openApp();
   await expect(page.getByRole('heading', { level: 1 })).toContainText('What are we building');
