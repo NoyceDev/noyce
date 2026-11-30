@@ -134,6 +134,21 @@ test('on a phone the chat list and overview open as full-width sheets', async ({
   expect(box?.width).toBe(390);
 });
 
+test('on a short phone screen the opened file list keeps its height and the overview scrolls instead', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 390, height: 560 });
+  await openApp();
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
+  await page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row').first().click();
+  await page.getByRole('button', { name: 'Show overview' }).click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await overview.getByRole('button', { name: 'Files' }).click();
+  const tree = overview.locator('.ov-tree');
+  await expect(tree.locator('.ov-file, .ov-empty').first()).toBeAttached();
+  // A scrolling flex child may shrink to nothing when the panel runs out of room.
+  const height = await tree.evaluate((el) => el.getBoundingClientRect().height);
+  expect(height).toBeGreaterThan(20);
+});
+
 test('the overview browses files, previews one and lists the queue and actions', async ({ page, openApp }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await openApp();
