@@ -117,6 +117,8 @@ export type RawSession = {
   live?: { state?: string };
   last_event_at?: string;
   total_cost_usd?: number;
+  /** Measured session tokens with cache counted once. */
+  total_tokens?: number | null;
   cost_basis?: string;
   subagents?: RawSession[];
   parent_session_id?: string | null;

@@ -190,6 +190,7 @@ export class AccountSource implements Source {
       if (isHiddenProject(name)) continue;
       const p = projects.get(name) || { chats: 0, tokens: 0, costUsd: 0 };
       p.chats++;
+      p.tokens += row.total_tokens || 0;
       p.costUsd += row.total_cost_usd || 0;
       projects.set(name, p);
     }
