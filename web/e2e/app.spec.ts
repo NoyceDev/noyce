@@ -5,6 +5,46 @@ import { expect, test } from './fixtures';
 // Code and Codex). Covers every screen, the overview panel, settings that save, old links,
 // phone width and WCAG 2.2 AA.
 
+test('a file preview reads as one block of code, not a rounded strip per line', async ({ page, openApp }) => {
+  await openApp();
+  // Each line is a <code>; the inline-code chip style (background, rounding, padding) must not reach it.
+  const line = await page.evaluate(() => {
+    const view = document.createElement('div');
+    view.className = 'code-view';
+    view.innerHTML = '<div class="cl"><span class="ln">1</span><code>const a = 1;</code></div>';
+    document.body.append(view);
+    const s = getComputedStyle(view.querySelector('code')!);
+    const out = { background: s.backgroundColor, radius: s.borderTopLeftRadius, left: s.paddingLeft, top: s.paddingTop };
+    view.remove();
+    return out;
+  });
+  expect(line).toEqual({ background: 'rgba(0, 0, 0, 0)', radius: '0px', left: '0px', top: '0px' });
+});
+
+test('on a phone, Send later opens as a titled sheet with a close button, like the other menus', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  // The fixture chats are imported (watch-only); mark them as Gnomcode chats so the reply box shows.
+  await page.route(/\/api\/v1\/sessions\?page=1/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const s of body.sessions || []) s.managed = true;
+    return route.fulfill({ response, json: body });
+  });
+  await openApp();
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
+  await page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row').first().click();
+  const box = page.getByPlaceholder(/^Reply/);
+  await expect(box).toBeVisible();
+  await box.fill('check the build');
+  await page.getByRole('button', { name: 'Send later' }).click();
+  const sheet = page.getByRole('form', { name: 'Send later' });
+  await expect(sheet.getByText('Send later', { exact: true })).toBeVisible();
+  const at = await sheet.boundingBox();
+  expect(at && at.x >= 0 && at.x + at.width <= 390).toBe(true);
+  await sheet.getByRole('button', { name: 'Close menu' }).click();
+  await expect(sheet).toHaveCount(0);
+});
+
 test('home greets, lists projects with their chats and offers a composer', async ({ page, openApp }) => {
   await openApp();
   await expect(page.getByRole('heading', { level: 1 })).toContainText('What are we building');
@@ -134,6 +174,21 @@ test('on a phone the chat list and overview open as full-width sheets', async ({
   expect(box?.width).toBe(390);
 });
 
+test('on a short phone screen the opened file list keeps its height and the overview scrolls instead', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 390, height: 560 });
+  await openApp();
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
+  await page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row').first().click();
+  await page.getByRole('button', { name: 'Show overview' }).click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await overview.getByRole('button', { name: 'Files' }).click();
+  const tree = overview.locator('.ov-tree');
+  await expect(tree.locator('.ov-file, .ov-empty').first()).toBeAttached();
+  // A scrolling flex child may shrink to nothing when the panel runs out of room.
+  const height = await tree.evaluate((el) => el.getBoundingClientRect().height);
+  expect(height).toBeGreaterThan(20);
+});
+
 test('the overview browses files, previews one and lists the queue and actions', async ({ page, openApp }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await openApp();
@@ -151,6 +206,139 @@ test('the overview browses files, previews one and lists the queue and actions',
   await expect(overview.getByText('Actions')).toBeVisible();
   await overview.getByRole('button', { name: 'Agent terminal' }).click();
   await expect(page.getByRole('region', { name: 'Agent terminal' })).toBeVisible();
+});
+
+test('a queued message lists in send order and Send now asks the computer to send it next', async ({ page, openApp }) => {
+  let sentNow: Record<string, unknown> | null = null;
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON?.() ?? {};
+    if (body.type === 'schedules') {
+      // The computer lists newest first.
+      return route.fulfill({ json: { type: 'schedules', session_id: body.session_id, reset_armed: false, messages: [
+        { id: 'q-2', text: 'second thing', due_at: 0, status: 'pending' },
+        { id: 'q-1', text: 'first thing', due_at: 0, status: 'pending' },
+      ] } });
+    }
+    if (body.type === 'send_now') { sentNow = body; return route.fulfill({ json: { type: 'send_now_ack', session_id: body.session_id, id: body.id, interrupted: true } }); }
+    return route.continue();
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  const toggle = page.getByRole('button', { name: /^(Show|Hide) overview$/ });
+  await expect(toggle).toBeVisible();
+  if ((await toggle.getAttribute('aria-pressed')) !== 'true') await toggle.click();
+  const queued = overview.locator('.ov-queued');
+  await expect(queued.first()).toContainText('first thing');
+  await queued.nth(1).getByRole('button', { name: 'Send now' }).click();
+  await expect.poll(() => sentNow).toMatchObject({ type: 'send_now', id: 'q-2' });
+});
+
+test('a permission the agent asks for in its terminal shows in the chat and opens the terminal', async ({ page, openApp }) => {
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON?.() ?? {};
+    if (body.type === 'setup') return route.fulfill({ json: { type: 'setup', session_id: body.session_id, blocker: 'permission', agent: 'Claude Code', folder: '', limit_message: null, busy: null } });
+    return route.continue();
+  });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const ask = page.getByRole('alert').filter({ hasText: 'waiting for your permission' });
+  await expect(ask).toContainText('Claude Code');
+  await ask.getByRole('button', { name: 'Answer in terminal' }).click();
+  await expect(page.getByRole('region', { name: 'Agent terminal' })).toBeVisible();
+});
+
+test('editing a scheduled message can change when it sends; a queued one edits text only', async ({ page, openApp }) => {
+  const inAnHour = Math.floor(Date.now() / 1000) + 3600;
+  let saved: Record<string, unknown> | null = null;
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON?.() ?? {};
+    if (body.type === 'schedules') {
+      return route.fulfill({ json: { type: 'schedules', session_id: body.session_id, reset_armed: false, messages: [
+        { id: 's-1', text: 'later thing', due_at: inAnHour, status: 'pending' },
+        { id: 'q-1', text: 'queued thing', due_at: 0, status: 'pending' },
+      ] } });
+    }
+    if (body.type === 'update_schedule') { saved = body; return route.fulfill({ json: { type: 'update_schedule_ack', session_id: body.session_id, id: body.id } }); }
+    return route.continue();
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  const toggle = page.getByRole('button', { name: /^(Show|Hide) overview$/ });
+  await expect(toggle).toBeVisible();
+  if ((await toggle.getAttribute('aria-pressed')) !== 'true') await toggle.click();
+  await overview.locator('.ov-queued', { hasText: 'queued thing' }).getByRole('button', { name: 'Edit' }).click();
+  await expect(overview.getByLabel('Send at')).toHaveCount(0);
+  await overview.getByRole('button', { name: 'Cancel' }).click();
+  await overview.locator('.ov-queued', { hasText: 'later thing' }).getByRole('button', { name: 'Edit' }).click();
+  const at = overview.getByLabel('Send at');
+  await expect(at).not.toHaveValue('');
+  // Two hours from now, in this device's time zone, as the field takes it.
+  const target = await page.evaluate(() => { const d = new Date(Date.now() + 2 * 3600000); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); });
+  await at.fill(target);
+  await overview.getByRole('button', { name: 'Save' }).click();
+  await expect.poll(() => saved).toMatchObject({ type: 'update_schedule', id: 's-1', text: 'later thing' });
+  const due = (saved as unknown as { due_at: number }).due_at;
+  expect(Math.abs(due - (inAnHour + 3600))).toBeLessThan(120);
+});
+
+test('the agent terminal sets its size only when it opens or you type, and takes the size the agent draws for', async ({ page, openApp }) => {
+  const polls: { cols?: number; rows?: number }[] = [];
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON?.() ?? {};
+    if (body.type === 'terminal_screen') {
+      polls.push({ cols: body.cols, rows: body.rows });
+      // Another viewer drives the agent at 100x30.
+      return route.fulfill({ json: { type: 'terminal_screen', session_id: body.session_id, terminal_data: [], cursor: 1, reset: false, cols: 100, rows: 30 } });
+    }
+    if (body.type === 'terminal_input') return route.fulfill({ json: { type: 'terminal_input_ack', session_id: body.session_id, request_id: body.request_id } });
+    return route.continue();
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const toggle = page.getByRole('button', { name: /^(Show|Hide) overview$/ });
+  await expect(toggle).toBeVisible();
+  if ((await toggle.getAttribute('aria-pressed')) !== 'true') await toggle.click();
+  await page.getByRole('complementary', { name: 'Overview' }).getByRole('button', { name: 'Agent terminal' }).click();
+  await expect.poll(() => polls.length).toBeGreaterThan(4);
+  // Opening sets the size once; the polls after it only read the screen.
+  expect(polls[0].cols).toBeGreaterThan(0);
+  expect(polls.slice(1, 4).every((p) => p.cols === undefined)).toBe(true);
+  // The view takes the size the agent draws for.
+  await expect.poll(() => page.locator('.term-host .xterm-rows > div').count()).toBe(30);
+  // Typing makes this viewer the one that sets the size again.
+  const before = polls.length;
+  await page.locator('.term-host .xterm').click();
+  await page.keyboard.type('y');
+  await expect.poll(() => polls.slice(before).some((p) => p.cols !== undefined)).toBe(true);
+});
+
+test.describe('on a touch phone', () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+
+  test('the terminal offers the keys a phone keyboard lacks, and they reach the agent in order', async ({ page, openApp }) => {
+    const sent: string[] = [];
+    await page.route('**/api/v1/command', (route) => {
+      const body = route.request().postDataJSON?.() ?? {};
+      if (body.type === 'terminal_screen') return route.fulfill({ json: { type: 'terminal_screen', session_id: body.session_id, terminal_data: [], cursor: 1, reset: false } });
+      if (body.type === 'terminal_input') { sent.push(body.text); return route.fulfill({ json: { type: 'terminal_input_ack', session_id: body.session_id, request_id: body.request_id } }); }
+      return route.continue();
+    });
+    await openApp();
+    await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
+    await page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row').first().click();
+    await page.getByRole('button', { name: 'Show overview' }).click();
+    await page.getByRole('complementary', { name: 'Overview' }).getByRole('button', { name: 'Agent terminal' }).click();
+    const keys = page.getByRole('toolbar', { name: 'Terminal keys' });
+    await expect(keys).toBeVisible();
+    await keys.getByRole('button', { name: 'Up arrow' }).tap();
+    await keys.getByRole('button', { name: 'Escape' }).tap();
+    await expect.poll(() => sent.join('')).toBe('\x1b[A\x1b');
+  });
 });
 
 test('typing / offers quick actions and attachments show as chips', async ({ page, openApp }) => {
@@ -381,6 +569,45 @@ test('a chat refreshes the moment you come back to the window, not on the next t
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   // The poll runs every few seconds; a refresh within this short wait can only be the focus handler.
   await expect.poll(() => calls, { timeout: 1500 }).toBeGreaterThan(before);
+});
+
+test('an open chat stays on screen while the list refreshes, its state changes or it briefly drops out', async ({ page, openApp }) => {
+  let refreshes = 0;
+  let openId = '';
+  await page.route(/\/api\/v1\/sessions\?page=1/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    refreshes++;
+    const rows = (body.sessions || []) as { id: string; live?: { state?: string } }[];
+    const open = rows.find((r) => r.id === openId);
+    // Every refresh flips the open chat between working and idle; one leaves it out entirely,
+    // as a list read over a flaky connection can.
+    if (open) open.live = { ...(open.live || {}), state: refreshes % 2 ? 'working' : 'idle' };
+    if (openId && refreshes === 4) body.sessions = rows.filter((r) => r.id !== openId);
+    return route.fulfill({ response, json: body });
+  });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  openId = decodeURIComponent(new URL(page.url()).hash.split('/').pop() || '');
+  await expect(page.locator('.sk-chat')).toHaveCount(0);
+  await expect(page.locator('.chat-scroll')).toBeVisible();
+  // Count every time the conversation skeleton comes back.
+  await page.evaluate(() => {
+    const w = window as unknown as { skeletons: number };
+    w.skeletons = 0;
+    new MutationObserver((list) => {
+      for (const m of list) for (const n of m.addedNodes) if (n instanceof HTMLElement && (n.matches('.sk-chat') || n.querySelector('.sk-chat'))) w.skeletons++;
+    }).observe(document.body, { childList: true, subtree: true });
+  });
+  const start = refreshes;
+  for (let i = 0; i < 4; i++) {
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect.poll(() => refreshes).toBeGreaterThan(start + i);
+    await page.waitForTimeout(150);
+  }
+  expect(await page.evaluate(() => (window as unknown as { skeletons: number }).skeletons)).toBe(0);
+  await expect(page.locator('.chat-scroll')).toBeVisible();
+  await expect(page.getByText('This chat is not on this computer.')).toHaveCount(0);
 });
 
 test('changes still list when the whole diff was too big, and a file loads its own diff when opened', async ({ page, openApp }) => {

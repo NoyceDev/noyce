@@ -50,7 +50,8 @@ public class MainActivity extends BridgeActivity {
         View web = bridge.getWebView();
         // The keyboard must shrink the page exactly once. From Android 11 the window is told not to resize
         // and this margin does it; before that the window resizes itself and the margin leaves the keyboard
-        // out. Doing both made the page a thin strip with nothing visible when a field was focused.
+        // out. Capacitor's SystemBars inset handling is off in capacitor.config.json: it pads the window by
+        // the keyboard too, and with this margin the page became a thin strip when a field was focused.
         final boolean marginHandlesKeyboard = android.os.Build.VERSION.SDK_INT >= 30;
         getWindow().setSoftInputMode(marginHandlesKeyboard
             ? android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
