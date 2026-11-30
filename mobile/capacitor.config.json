@@ -16,6 +16,9 @@
     "adjustMarginsForEdgeToEdge": "disable"
   },
   "plugins": {
+    "SystemBars": {
+      "insetsHandling": "disable"
+    },
     "PushNotifications": {
       "presentationOptions": [
         "badge",

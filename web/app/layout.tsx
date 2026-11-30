@@ -23,7 +23,9 @@ export const metadata: Metadata = {
 };
 
 // viewport-fit=cover lets the installed app draw under the notch; the console pads with env(safe-area-inset-*).
-export const viewport: Viewport = { width: "device-width", initialScale: 1, viewportFit: "cover" };
+// resizes-content shrinks the page above an open phone keyboard, so panes pinned to the bottom (the
+// terminal, the message box) stay visible instead of sitting behind the keyboard.
+export const viewport: Viewport = { width: "device-width", initialScale: 1, viewportFit: "cover", interactiveWidget: "resizes-content" };
 
 export default function RootLayout({
   children,

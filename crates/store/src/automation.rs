@@ -70,7 +70,7 @@ impl Database {
     /// Reads local schedules, bounded to the most recent 200 entries.
     pub fn scheduled_messages(&self, conversation: &str) -> Result<Vec<ScheduledMessage>, Error> {
         let root = self.conversation_id(conversation)?;
-        let mut query = self.conn.prepare("SELECT id,conversation_id,text,due_at,status FROM scheduled_message WHERE conversation_id=?1 ORDER BY due_at DESC LIMIT 200")?;
+        let mut query = self.conn.prepare("SELECT id,conversation_id,text,due_at,status FROM scheduled_message WHERE conversation_id=?1 ORDER BY due_at DESC,rowid DESC LIMIT 200")?;
         Ok(query
             .query_map([root], |r| {
                 Ok(ScheduledMessage {
@@ -86,7 +86,8 @@ impl Database {
 
     /// Returns due pending messages in deadline order.
     pub fn due_messages(&self, now: i64) -> Result<Vec<ScheduledMessage>, Error> {
-        let mut query = self.conn.prepare("SELECT id,conversation_id,text,due_at,status FROM scheduled_message WHERE status='pending' AND due_at<=?1 ORDER BY due_at,id LIMIT 100")?;
+        // Ties keep the order the messages were queued in; ids can be random.
+        let mut query = self.conn.prepare("SELECT id,conversation_id,text,due_at,status FROM scheduled_message WHERE status='pending' AND due_at<=?1 ORDER BY due_at,rowid LIMIT 100")?;
         Ok(query
             .query_map([now], |r| {
                 Ok(ScheduledMessage {
@@ -136,6 +137,37 @@ impl Database {
     pub fn cancel_message(&self, conversation: &str, id: &str) -> Result<bool, Error> {
         let root = self.conversation_id(conversation)?;
         Ok(self.conn.execute("UPDATE scheduled_message SET status='cancelled',text='',finished_at=unixepoch() WHERE id=?1 AND conversation_id=?2 AND status='pending'",params![id,root])? == 1)
+    }
+
+    /// Moves a pending message ahead of everything else waiting in its conversation and makes
+    /// it due now, so it is the next one delivered. False if it is not pending in that conversation.
+    ///
+    /// # Errors
+    /// Returns [`Error`] on SQLite failure.
+    pub fn send_message_now(&self, conversation: &str, id: &str) -> Result<bool, Error> {
+        let root = self.conversation_id(conversation)?;
+        Ok(self.conn.execute(
+            "UPDATE scheduled_message SET due_at=MIN(?3,(SELECT MIN(due_at) FROM scheduled_message WHERE conversation_id=?2 AND status='pending'))-1 WHERE id=?1 AND conversation_id=?2 AND status='pending'",
+            params![id, root, Utc::now().timestamp()],
+        )? == 1)
+    }
+
+    /// Moves a pending message to a new delivery time within its owning conversation. False if it
+    /// is no longer waiting there.
+    ///
+    /// # Errors
+    /// Returns [`Error`] on SQLite failure.
+    pub fn reschedule_message(
+        &self,
+        conversation: &str,
+        id: &str,
+        due: i64,
+    ) -> Result<bool, Error> {
+        let root = self.conversation_id(conversation)?;
+        Ok(self.conn.execute(
+            "UPDATE scheduled_message SET due_at=?3 WHERE id=?1 AND conversation_id=?2 AND status='pending'",
+            params![id, root, due],
+        )? == 1)
     }
 
     /// Updates the text of a pending queued message within its owning conversation.
@@ -503,6 +535,53 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(db.automation_notices().expect("visible").len(), 1);
+    }
+    #[test]
+    fn queued_messages_go_in_the_order_sent_and_send_now_jumps_the_queue() {
+        let db = Database::open_in_memory().expect("db");
+        // Phone ids are random, so their order must not decide delivery.
+        for (id, text) in [("zz", "first"), ("aa", "second"), ("mm", "third")] {
+            db.schedule_message(id, "chat", text, 0).expect("queue");
+        }
+        let order = |db: &Database| -> Vec<String> {
+            db.due_messages(Utc::now().timestamp())
+                .expect("due")
+                .into_iter()
+                .map(|m| m.text)
+                .collect()
+        };
+        assert_eq!(order(&db), ["first", "second", "third"]);
+        assert!(db.send_message_now("chat", "mm").expect("jump"));
+        assert_eq!(order(&db), ["third", "first", "second"]);
+        // Only a pending message in its own chat can jump.
+        assert!(!db.send_message_now("other", "aa").expect("wrong chat"));
+        db.cancel_message("chat", "aa").expect("cancel");
+        assert!(!db.send_message_now("chat", "aa").expect("cancelled"));
+    }
+    #[test]
+    fn a_waiting_message_can_be_moved_to_a_new_time_until_it_goes() {
+        let db = Database::open_in_memory().expect("db");
+        let later = Utc::now().timestamp() + 3600;
+        db.schedule_message("one", "chat", "hello", later)
+            .expect("schedule");
+        assert!(
+            db.reschedule_message("chat", "one", later + 600)
+                .expect("move")
+        );
+        assert_eq!(
+            db.scheduled_messages("chat").expect("list")[0].due_at,
+            later + 600
+        );
+        // Not from another chat, and not once it is no longer waiting.
+        assert!(
+            !db.reschedule_message("other", "one", later)
+                .expect("wrong chat")
+        );
+        db.cancel_message("chat", "one").expect("cancel");
+        assert!(
+            !db.reschedule_message("chat", "one", later)
+                .expect("cancelled")
+        );
     }
     #[test]
     fn cancelled_future_schedule_expires_after_its_outcome_not_its_deadline() {

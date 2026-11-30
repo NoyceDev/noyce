@@ -149,6 +149,8 @@
 }
 :root[data-contrast='high'] .panel, :root[data-contrast='high'] .menu, :root[data-contrast='high'] .modal, :root[data-contrast='high'] .composer, :root[data-contrast='high'] .set-card { border-color: var(--line-strong); }
 :root[data-contrast='high'] :focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+/* The composer box already frames the message field; a second ring around the text reads as noise. */
+:root[data-contrast='high'] .composer textarea:focus-visible { outline: none; }
 :root[data-contrast='high'] .nav-row[aria-current='page'], :root[data-contrast='high'] .chat-row[aria-current='page'] { outline: 1px solid var(--line-strong); }
 
 * { box-sizing: border-box; }
@@ -469,18 +471,28 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
 .chip .ellipsis, .model-btn .ellipsis { min-width: 0; }
 .model-btn { max-width: 100%; }
 .term-pane { flex: 1 1 480px; min-width: 320px; margin-left: var(--s3); display: flex; flex-direction: column; overflow: hidden; }
-.term-host { flex: 1; min-height: 0; padding: var(--s2) var(--s3); background: var(--panel); }
+/* A terminal sized by another, wider viewer scrolls sideways instead of wrapping into a mess. */
+.term-host { flex: 1; min-height: 0; padding: var(--s2) var(--s3); background: var(--panel); overflow: auto; }
 .term-host .xterm { height: 100%; }
+/* Keys a phone keyboard lacks, above the keyboard on touch screens only. */
+.term-keys { display: none; }
+@media (pointer: coarse) {
+  .term-keys { display: flex; flex-shrink: 0; gap: 6px; padding: 6px var(--s3); overflow-x: auto; border-top: 1px solid var(--line); background: var(--panel); scrollbar-width: none; }
+  .term-keys button { flex-shrink: 0; min-width: 44px; height: 44px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--raised); color: var(--text); font: 500 14px/1 var(--mono); touch-action: manipulation; }
+  .term-keys button:active { background: var(--hover); }
+}
 .term-note { margin: 0; padding: 6px var(--s3); color: var(--muted); font-size: var(--t-small); border-bottom: 1px solid var(--line); }
 .file-img { flex: 1; overflow: auto; display: grid; place-items: center; padding: var(--s4); }
 .file-img img { max-width: 100%; height: auto; }
 .file-frame { flex: 1; width: 100%; border: 0; background: #fff; }
-.ov-tree { max-height: 320px; overflow-y: auto; }
+/* It scrolls on its own, so as a flex child it could shrink to nothing when the overview runs out of
+   room (a phone); keep its height and let the overview scroll instead. */
+.ov-tree { max-height: 320px; overflow-y: auto; flex-shrink: 0; }
 .ov-row:disabled { opacity: 0.55; }
 .ov-row.danger { color: var(--danger); }
 .ov-queued p { margin: 0 0 4px; overflow-wrap: anywhere; }
 .ov-edit { padding: 6px 10px; display: flex; flex-direction: column; gap: 6px; }
-.ov-edit textarea, .set-row input, .set-row textarea, .browser-path input { width: 100%; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--raised); color: var(--text); font: inherit; }
+.ov-edit textarea, .ov-edit input, .set-row input, .set-row textarea, .browser-path input { width: 100%; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--raised); color: var(--text); font: inherit; }
 .row-actions { display: flex; align-items: center; gap: 4px; justify-content: flex-end; }
 .btn.ghost { color: var(--muted); }
 .btn.ghost:hover { background: var(--hover); color: var(--text); }
@@ -733,7 +745,8 @@ button.tool-line:hover { color: var(--text-2); }
 .code-view .cl { display: flex; min-width: max-content; }
 .code-view .cl:hover { background: var(--hover); }
 .code-view .ln { position: sticky; left: 0; flex-shrink: 0; width: calc(var(--gutter, 4ch) + 16px); padding-right: 16px; text-align: right; color: var(--faint); background: var(--panel, var(--canvas)); user-select: none; }
-.code-view code { white-space: pre; padding-right: 16px; }
+/* Each line is a <code>; it must not pick up the inline-code chip (background, rounding, padding). */
+.code-view code { white-space: pre; padding: 0 16px 0 0; background: none; border-radius: 0; font-size: inherit; color: var(--text-2); }
 
 /* Scrollbars follow the theme everywhere, including phone browsers that ignore scrollbar-color. */
 ::-webkit-scrollbar { width: 8px; height: 8px; }

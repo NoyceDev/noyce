@@ -296,6 +296,8 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
   }, [source, chat.id]);
 
   useRefreshOnReturn(load);
+  // Only a different chat starts from a blank conversation. Its state changing (a turn ending, or
+  // the list read again over a wobbly connection) keeps what is on screen and just polls differently.
   useEffect(() => {
     setPending([]);
     setSentAt(null);
@@ -304,6 +306,8 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
     setMore(false);
     loadingOlder.current = false;
     pagedOlder.current = false;
+  }, [chat.id]);
+  useEffect(() => {
     load();
     // A chat with nothing to show yet is checked often, whatever its state says.
     let stopped = false;
@@ -403,7 +407,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
               </div>
             ))}
 
-            {(chat.state === 'running' || sentAt !== null) && approvals.length === 0 && messages !== null && <Working source={source} chat={chat} messages={messages} />}
+            {(chat.state === 'running' || sentAt !== null) && approvals.length === 0 && setup?.blocker !== 'permission' && messages !== null && <Working source={source} chat={chat} messages={messages} />}
             {approvals.map((a) => (
               <div key={a.id} className="inline-ask" role="group" aria-label="The agent is asking">
                 <span className="grow">{a.summary}</span>

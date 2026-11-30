@@ -15,6 +15,19 @@ type Sealed = { seal(value: unknown): Promise<unknown>; open(frame: unknown): Pr
 /** How long the page may be hidden before its link is rebuilt on return (a locked phone). */
 export const RECONNECT_AFTER_AWAY_MS = 8000;
 
+/** How long a connection may take from a fresh start to ready before it is abandoned and retried. */
+const HANDSHAKE_MS = 20000;
+
+/**
+ * Settles with `promise`, or fails once `ms` pass. A phone back from the background can leave the
+ * session or device-key lookup waiting for good, and the link must never wait on it forever.
+ */
+export function within<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('A setup step did not answer')), ms); });
+  return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
+}
+
 export class RemoteLink {
   state: LinkState = 'finding';
   desktopName = '';
@@ -96,7 +109,11 @@ export class RemoteLink {
       for (const part of remoteRequestParts(value)) {
         const frame = await channel.seal(part);
         socket.send(new TextEncoder().encode(JSON.stringify(frame)));
-        while (socket.bufferedAmount > 256 * 1024) await new Promise((r) => setTimeout(r, 20));
+        // A dead socket never drains; waiting on it would hold every later send, on every later link.
+        while (socket.bufferedAmount > 256 * 1024) {
+          if (socket !== this.socket || socket.readyState !== WebSocket.OPEN) throw new Error('Connection closed');
+          await new Promise((r) => setTimeout(r, 20));
+        }
       }
     });
     return this.outgoing;
@@ -126,7 +143,7 @@ export class RemoteLink {
     if (!desktop) return null;
     this.desktopName = desktop.name || 'Your desktop';
     for (let attempt = 0; attempt < 10; attempt++) {
-      let saved = await enrollmentDevice(owner, desktop.id);
+      let saved = await within(enrollmentDevice(owner, desktop.id), 10000);
       const requests = await supabase.from('spawnt_device_requests').select('id,state,revoked,offer').eq('user_id', owner).eq('desktop_id', desktop.id).eq('id', saved.offer.request_id!).abortSignal(AbortSignal.timeout(10000));
       if (requests.error) throw new Error('Directory unavailable');
       const request = requests.data?.[0];
@@ -156,17 +173,22 @@ export class RemoteLink {
     this.socket?.close();
     this.socket = null;
     this.channel = null;
+    // Each link starts with empty queues: work stuck on an old link must not hold up this one.
+    this.outgoing = Promise.resolve();
+    this.incoming = Promise.resolve();
+    this.chunks = '';
     try {
-      const { data: { session } } = await supabase.auth.getSession();
+      const { data: { session } } = await within(supabase.auth.getSession(), 10000);
       if (epoch !== this.epoch) return;
       if (!session) return this.set('signed-out');
       this.set(this.state === 'ready' ? 'connecting' : 'finding');
+      // Approval can take a while (the desktop shows a prompt); the directory calls inside time out on their own.
       const found = await this.findOffer(session.user.id);
       if (epoch !== this.epoch) return;
       if (!found) return this.set('no-desktop');
       const link = found.offer;
       if (!/^[a-zA-Z0-9_-]{16,128}$/.test(link.room) || !/^[0-9a-f]{64}$/.test(link.key) || link.protocol_version !== 3) throw new Error('Update your desktop app.');
-      const saved = await savedDevice(session.user.id, link.desktop_id!);
+      const saved = await within(savedDevice(session.user.id, link.desktop_id!), 10000);
       let proofKey = saved?.proofKey || null;
       const keys = proofKey ? await generateKeyPair() : saved?.enrollment;
       if (!keys) throw new Error('Missing device key');
@@ -174,6 +196,8 @@ export class RemoteLink {
       const ws = new WebSocket(`${link.relay.replace(/\/$/, '')}/${link.room}?role=phone`);
       ws.binaryType = 'arraybuffer';
       this.socket = ws;
+      // A socket that opens but never finishes the handshake would sit at "connecting" for good.
+      const handshake = setTimeout(() => { if (ws === this.socket && this.state !== 'ready') ws.close(); }, HANDSHAKE_MS);
       let helloTimer: ReturnType<typeof setInterval> | undefined;
       const hello = () => { if (ws.readyState === WebSocket.OPEN) ws.send(new TextEncoder().encode(JSON.stringify({ type: 'hello', public_key: keys.publicHex }))); };
       let opened = false;
@@ -210,6 +234,7 @@ export class RemoteLink {
       };
       ws.onclose = (event) => {
         clearInterval(helloTimer);
+        clearTimeout(handshake);
         if (ws !== this.socket || epoch !== this.epoch) return;
         this.waiters.splice(0).forEach((w) => { clearTimeout(w.timer); w.reject(new Error('Connection lost')); });
         this.reason = event.reason === 'Peer disconnected' ? 'Your desktop went away. It may be asleep or closed.' : navigator.onLine === false ? 'This device is offline.' : !opened ? 'Another device may already be connected to your desktop, or the relay is unreachable.' : 'The connection dropped.';

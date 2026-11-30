@@ -662,7 +662,7 @@ async fn run_connection(
                 };
                 let request_type = value.get("type").cloned().unwrap_or(Value::Null);
                 if request_type.as_str()==Some("interrupt") {room.activity().await;}
-                if matches!(request_type.as_str(),Some("terminal_screen"|"terminal_input"|"activity"|"prompt"|"launch"|"switch"|"workspaces"|"schedule"|"cancel_schedule"|"resume_on_reset"|"approval"|"repo_files"|"repo_file"|"save_repo_file"|"workspace_terminal"|"close_workspace_terminal"|"changes"|"artifacts"|"upload_attachment"|"quick_actions"|"continue_here"|"worktree_merge"|"worktree_discard"|"worktree_open_pr"|"approvals"|"trust_folder")) {room.activity().await;}
+                if matches!(request_type.as_str(),Some("terminal_screen"|"terminal_input"|"activity"|"prompt"|"launch"|"switch"|"workspaces"|"schedule"|"cancel_schedule"|"send_now"|"resume_on_reset"|"approval"|"repo_files"|"repo_file"|"save_repo_file"|"workspace_terminal"|"close_workspace_terminal"|"changes"|"artifacts"|"upload_attachment"|"quick_actions"|"continue_here"|"worktree_merge"|"worktree_discard"|"worktree_open_pr"|"approvals"|"trust_folder")) {room.activity().await;}
                 if request_type.as_str()==Some("activity") {continue;}
                 let mut response = if matches!(request_type.as_str(),Some("devices")) {
                     if let Some(controller)=room.controller.upgrade() { controller.command(value).await } else {json!({"type":"error","message":"Update your desktop to manage devices."})}
@@ -844,7 +844,7 @@ async fn remote_terminal(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
     .await
     {
         Ok(output) => {
-            json!({"type":"terminal_screen","session_id":id,"terminal_data":output["data"],"cursor":output["cursor"],"reset":output["reset"]})
+            json!({"type":"terminal_screen","session_id":id,"terminal_data":output["data"],"cursor":output["cursor"],"reset":output["reset"],"cols":output["cols"],"rows":output["rows"]})
         }
         Err(_) => {
             json!({"type":"error","message":"Native terminal unavailable. Protocol-mode agents use conversation controls; open a native CLI session for an interactive terminal."})
@@ -1112,8 +1112,8 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
             }
         }
         Some(
-            "schedule" | "schedules" | "cancel_schedule" | "update_schedule" | "notices"
-            | "routing" | "resume_on_reset",
+            "schedule" | "schedules" | "cancel_schedule" | "update_schedule" | "send_now"
+            | "notices" | "routing" | "resume_on_reset",
         ) => crate::automation::command(db, request.clone()).await,
         Some("approvals" | "approval") => crate::approvals::remote_command(&request),
         Some("repo_files" | "repo_file" | "save_repo_file" | "open_in_editor") => {

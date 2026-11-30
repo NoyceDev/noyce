@@ -1,7 +1,7 @@
 // The app frame shared by desktop, web and phone. Navigation lives in the URL hash so
 // Back/Forward and reloads keep your place.
 import { getNotificationPermission, requestNotificationPermission, triggerServerPushTest } from '../../lib/notifications';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Approval, Chat as ChatItem, Project, ProviderLimits, Source, Today } from '../data/source';
 import { money, compact } from '../ui/format';
 import { Icon, Mark } from '../ui/Icon';
@@ -230,7 +230,16 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
   }, [refresh, source, embedded]);
 
   // A subagent opens like any chat; it is found inside its parent.
-  const current = route.chatId ? (chats || []).flatMap((c) => [c, ...c.subagents]).find((c) => c.id === route.chatId || c.hostedId === route.chatId) : null;
+  const found = route.chatId ? (chats || []).flatMap((c) => [c, ...c.subagents]).find((c) => c.id === route.chatId || c.hostedId === route.chatId) : null;
+  // A list read over a wobbly connection can briefly leave out the open chat; keep showing it
+  // rather than blanking the screen. A chat that is really gone disappears on the next good read.
+  const shown = useRef<{ route: string; chat: ChatItem; misses: number } | null>(null);
+  const seenList = useRef<ChatItem[] | null>(null);
+  if (found && route.chatId) shown.current = { route: route.chatId, chat: found, misses: 0 };
+  else if (shown.current && chats !== seenList.current) shown.current = { ...shown.current, misses: shown.current.misses + 1 };
+  seenList.current = chats;
+  const kept = shown.current && shown.current.route === route.chatId && shown.current.misses < 2 ? shown.current.chat : null;
+  const current = found || kept;
 
   if (link === 'signed-out') {
     return (

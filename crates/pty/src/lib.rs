@@ -866,6 +866,10 @@ async fn host_screen_handler(
                 output.output_since(query.after)
             };
             value["screen"] = serde_json::json!(output.screen_rows().join("\n"));
+            // The size the agent draws for, so a viewer that is not driving it can match it.
+            let (rows, cols) = output.parser.screen().size();
+            value["cols"] = serde_json::json!(cols);
+            value["rows"] = serde_json::json!(rows);
             value
         }
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
@@ -966,6 +970,18 @@ pub enum SetupBlocker {
     TrustFolder,
     /// Any other login, choice or confirmation screen; only the terminal can answer it.
     Setup,
+    /// The agent asks permission for a tool call (a command, an edit) in its own terminal.
+    Permission,
+}
+
+/// The last option of each agent's tool-permission prompt (lower-cased screen text). Claude Code
+/// and Codex end every such prompt with it; it appears on no other screen.
+fn permission_marks(agent: &str) -> &'static [&'static str] {
+    match agent {
+        "claude" | "claude-code" => &["tell claude what to do differently"],
+        "codex" => &["tell codex what to do differently"],
+        _ => &[],
+    }
 }
 
 /// The question each agent asks before first working in a folder (lower-cased screen text).
@@ -1041,7 +1057,8 @@ fn last_ready(agent: &str, text: &str) -> Option<usize> {
 fn startup_needs_setup_from_rows(agent: &str, rows: &[String], bytes_len: usize) -> bool {
     let (blockers, _, require_ready) = setup_marks(agent);
     let recent = screen_text_from_rows(rows);
-    if let Some(blocked) = last_of(&recent, blockers) {
+    if let Some(blocked) = last_of(&recent, blockers).max(last_of(&recent, permission_marks(agent)))
+    {
         return last_ready(agent, &recent).is_none_or(|ready| ready < blocked);
     }
     // Once the ring wraps, the startup frames are gone and only blockers can be judged.
@@ -1066,7 +1083,13 @@ fn setup_blocker_from_rows(agent: &str, rows: &[String], bytes_len: usize) -> Op
         return None;
     }
     let recent = screen_text_from_rows(rows);
-    let blocked = last_of(&recent, setup_marks(agent).0)?;
+    let setup = last_of(&recent, setup_marks(agent).0);
+    let permission = last_of(&recent, permission_marks(agent));
+    // The newest screen wins: a permission prompt after a setup screen is what is showing now.
+    if permission.is_some() && permission > setup {
+        return Some(SetupBlocker::Permission);
+    }
+    let blocked = setup?;
     // The trust question must be the screen showing now, not one already answered.
     let trust = last_of(&recent, trust_marks(agent)).filter(|trust| {
         last_ready(agent, &recent).is_none_or(|ready| ready < *trust)
@@ -1942,14 +1965,51 @@ mod tests {
             "authorization",
             "Bearer terminal-test".parse().expect("token"),
         );
-        let accepted = host_screen_handler(headers, State(state), Query(TerminalQuery::default()))
-            .await
-            .into_response();
+        let accepted = host_screen_handler(
+            headers.clone(),
+            State(Arc::clone(&state)),
+            Query(TerminalQuery::default()),
+        )
+        .await
+        .into_response();
         assert_eq!(accepted.status(), StatusCode::OK);
         let body = axum::body::to_bytes(accepted.into_body(), 65536)
             .await
             .expect("body");
         assert!(String::from_utf8_lossy(&body).contains("Individual quota reached"));
+        // Every reply says the terminal's own size, so a viewer that is not driving it can match
+        // it instead of drawing output meant for another width.
+        let sized: serde_json::Value = serde_json::from_slice(&body).expect("json");
+        let (rows, cols) = state
+            .scrollback
+            .lock()
+            .expect("screen")
+            .parser
+            .screen()
+            .size();
+        assert_eq!(
+            (sized["cols"].as_u64(), sized["rows"].as_u64()),
+            (Some(u64::from(cols)), Some(u64::from(rows)))
+        );
+        let resized = host_screen_handler(
+            headers,
+            State(state),
+            Query(TerminalQuery {
+                cols: Some(60),
+                rows: Some(20),
+                ..TerminalQuery::default()
+            }),
+        )
+        .await
+        .into_response();
+        let body = axum::body::to_bytes(resized.into_body(), 65536)
+            .await
+            .expect("body");
+        let sized: serde_json::Value = serde_json::from_slice(&body).expect("json");
+        assert_eq!(
+            (sized["cols"].as_u64(), sized["rows"].as_u64()),
+            (Some(60), Some(20))
+        );
     }
 
     /// Stop on a protocol session once did nothing: only a running turn is cancelled, and
@@ -2149,6 +2209,31 @@ mod tests {
         assert_eq!(
             blocker("codex", b"? for shortcuts\r\n2 hooks are new or changed."),
             Some(SetupBlocker::Setup)
+        );
+    }
+
+    #[test]
+    fn a_permission_prompt_mid_chat_is_reported_and_holds_chat_input_until_answered() {
+        let mut asking = CLAUDE_READY.to_vec();
+        asking.extend_from_slice(
+            "\x1b[2J Bash command\r\n   git commit -m \"fix\"\r\n Do you want to proceed?\r\n \u{276f} 1. Yes\r\n   2. Yes, and don't ask again for git commit commands\r\n   3. No, and tell Claude what to do differently (esc)".as_bytes(),
+        );
+        assert_eq!(
+            blocker("claude-code", &asking),
+            Some(SetupBlocker::Permission)
+        );
+        assert!(
+            startup_needs_setup("claude-code", &asking),
+            "a queued message must not be typed into the prompt"
+        );
+        let mut answered = asking.clone();
+        answered.extend_from_slice(b"\x1b[2J");
+        answered.extend_from_slice(CLAUDE_READY);
+        assert_eq!(blocker("claude-code", &answered), None);
+        let codex = "? for shortcuts\r\nWould you like to run the following command?\r\n\u{203a} 1. Yes, proceed\r\n  2. No, and tell Codex what to do differently";
+        assert_eq!(
+            blocker("codex", codex.as_bytes()),
+            Some(SetupBlocker::Permission)
         );
     }
 
