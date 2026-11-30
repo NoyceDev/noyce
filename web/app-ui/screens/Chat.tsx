@@ -436,6 +436,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
           <Composer
             source={source}
             mention={mention}
+            draftKey={chat.hostedId || chat.id}
             canSchedule
             limits={limits}
             agent={chat.agent}

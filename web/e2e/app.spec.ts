@@ -524,22 +524,36 @@ test('on a phone, usage comes before limits and the period control stays in view
   expect(head.y).toBeLessThan(80);
 });
 
-test('letters stay in order even when a phone keyboard drops the caret to the start', async ({ page, openApp }) => {
+test('the page never rewrites the message box while you type, so phone keyboards keep their caret', async ({ page, openApp }) => {
   await openApp();
   const box = page.getByRole('textbox', { name: 'Message' });
   await box.click();
-  await page.keyboard.type('h');
-  // The keyboard moves the caret to the start before each next letter.
-  for (const letter of ['e', 'y', 'o', 'o']) {
-    await box.evaluate((el) => (el as HTMLTextAreaElement).setSelectionRange(0, 0));
-    await page.keyboard.type(letter);
-  }
-  await expect(box).toHaveValue('heyoo');
-  // A caret you moved yourself is respected.
+  // Android keyboards lose their caret when a focused box is rewritten, and each letter then lands in
+  // front of the last. Count every write the page makes to the box while letters arrive.
+  await box.evaluate((el) => {
+    const area = el as HTMLTextAreaElement & { writes?: string[] };
+    area.writes = [];
+    new MutationObserver((list) => { for (const m of list) area.writes?.push(m.type); }).observe(area, { childList: true, characterData: true, subtree: true });
+    const proto = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
+    Object.defineProperty(area, 'value', { configurable: true, get() { return proto?.get?.call(this); }, set(v) { area.writes?.push(`value=${v}`); proto?.set?.call(this, v); } });
+  });
+  await page.keyboard.type('hey there');
+  await expect(box).toHaveValue('hey there');
+  expect(await box.evaluate((el) => (el as HTMLTextAreaElement & { writes?: string[] }).writes)).toEqual([]);
+  // A caret you move yourself is respected.
   await box.evaluate((el) => (el as HTMLTextAreaElement).setSelectionRange(0, 0));
-  await box.dispatchEvent('pointerdown');
   await page.keyboard.type('>');
-  await expect(box).toHaveValue('>heyoo');
+  await expect(box).toHaveValue('>hey there');
+});
+
+test('an unsent draft survives the chat being rebuilt by a list refresh', async ({ page, openApp }) => {
+  await openApp();
+  await page.getByRole('textbox', { name: 'Message' }).fill('half a thought');
+  // Leaving and coming back rebuilds the box from scratch, as a refresh that re-keys the chat does.
+  await page.evaluate(() => { location.hash = '#/insights'; });
+  await expect(page.getByRole('heading', { name: 'Insights' })).toBeVisible();
+  await page.evaluate(() => { location.hash = '#/'; });
+  await expect(page.getByRole('textbox', { name: 'Message' })).toHaveValue('half a thought');
 });
 
 test('changes list files like a git client: state letter, folder, staged mark, counts and branch', async ({ page, openApp }) => {
