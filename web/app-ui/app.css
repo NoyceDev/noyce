@@ -149,6 +149,8 @@
 }
 :root[data-contrast='high'] .panel, :root[data-contrast='high'] .menu, :root[data-contrast='high'] .modal, :root[data-contrast='high'] .composer, :root[data-contrast='high'] .set-card { border-color: var(--line-strong); }
 :root[data-contrast='high'] :focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+/* The composer box already frames the message field; a second ring around the text reads as noise. */
+:root[data-contrast='high'] .composer textarea:focus-visible { outline: none; }
 :root[data-contrast='high'] .nav-row[aria-current='page'], :root[data-contrast='high'] .chat-row[aria-current='page'] { outline: 1px solid var(--line-strong); }
 
 * { box-sizing: border-box; }
