@@ -110,7 +110,7 @@ export class AccountSource implements Source {
   }
 
   async send(chatId: string, text: string): Promise<void> {
-    await this.link.request({ type: 'prompt', session_id: chatId, text, id: crypto.randomUUID() }, 'prompt_ack');
+    await this.link.request({ type: 'prompt', session_id: chatId, text, id: crypto.randomUUID(), queue_if_busy: true }, 'prompt_ack');
   }
 
   async interrupt(chatId: string): Promise<void> {
