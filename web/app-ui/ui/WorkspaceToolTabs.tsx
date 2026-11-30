@@ -69,7 +69,7 @@ export function WorkspaceToolControls({ dock, split, multiple, onDock, onSplit, 
         event.dataTransfer.setData('application/x-gnomcode-tool-dock', 'tools');
         event.dataTransfer.effectAllowed = 'move';
         onDragDock(true);
-      }} onDragEnd={() => onDragDock(false)}><Icon name="panel" size={16} /></summary>
+      }} onDragEnd={() => onDragDock(false)}><Icon name="layout" size={16} /></summary>
     <div className="workspace-tool-control-menu">
       <label className="workspace-tool-dock">Dock tools
         <select aria-label="Dock tools" value={dock} onChange={(event) => onDock(event.target.value as DockEdge)}>

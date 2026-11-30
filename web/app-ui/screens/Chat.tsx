@@ -12,7 +12,7 @@ import { SkChat, SkInline } from '../ui/Skeleton';
 import { Resizer, useStoredWidth } from '../ui/Resizer';
 import { WorkspaceToolControls, WorkspaceToolTabs } from '../ui/WorkspaceToolTabs';
 import { type ToolName } from '../ui/workspace-layout';
-import { DockTargets, OverviewDivider, OverviewLayout, useWorkspaceLayout } from '../ui/WorkspaceLayout';
+import { DockTargets, OverviewDivider, OverviewLayout, type useWorkspaceLayout } from '../ui/WorkspaceLayout';
 import { Composer } from '../shell/Composer';
 import { changesFromFiles, changesFromStatus, diffStats } from '../data/local';
 import { Attachments, followLink, onlyWebLinks, splitAttachments, ActionsSection, ArtifactsSection, FilesSection, FileView, mentionFiles, QueueSection, SetupNotice, TerminalPane, useSetup, withAttachments, type Preview } from './ChatTools';
@@ -264,12 +264,13 @@ function Working({ source, chat, messages }: { source: Source; chat: ChatT; mess
   );
 }
 
-export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }: {
+export function Chat({ source, chat, limits, onOpenChat, panelOpen, layout, onChanged }: {
   source: Source;
   chat: ChatT;
   limits: ProviderLimits[] | null;
   onOpenChat: (id: string) => void;
   panelOpen: boolean;
+  layout: ReturnType<typeof useWorkspaceLayout>;
   /** Tells the shell to reload the chat list after an action (e.g. a switch changes the agent). */
   onChanged?: () => void;
 }) {
@@ -301,7 +302,6 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
   const messages = useMemo(() => (loaded === null ? null : [...loaded, ...pending.filter((p) => !arrived(p))]), [loaded, pending, arrived]);
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [error, setError] = useState('');
-  const layout = useWorkspaceLayout(chat.workspace || chat.id);
   const scroller = useRef<HTMLDivElement>(null);
   const [openDiff, setOpenDiffState] = useState<Change | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);

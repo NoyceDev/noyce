@@ -76,7 +76,7 @@ export function OverviewLayout({ layout }: { layout: LayoutControls }) {
         onDragStart={(e) => { e.dataTransfer.setData('text/plain', 'Overview'); setOpen(false); layout.setDragging(true); }}
         onDragEnd={() => layout.setDragging(false)}>Overview</div>
       <button type="button" ref={trigger} className="icon-btn overview-layout-toggle" aria-label="Overview layout"
-        title="Overview layout" aria-expanded={open} onClick={() => setOpen(!open)}><Icon name="panel" /></button>
+        title="Overview layout" aria-expanded={open} onClick={() => setOpen(!open)}><Icon name="layout" /></button>
     </div>
     {open && <div className="overview-layout" onKeyDown={(e) => {
       if (e.key === 'Escape') { e.stopPropagation(); close(); }

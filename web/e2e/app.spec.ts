@@ -1142,6 +1142,7 @@ test('Overview docks by keyboard and drag, and restores its workspace layout aft
   const show = page.getByRole('button', { name: 'Show overview' });
   if (await show.isVisible()) await show.click();
   const workspace = page.locator('.chat-workspace');
+  const glyph = page.getByRole('button', { name: 'Hide overview', exact: true }).locator('svg path');
   const layoutButton = page.getByRole('button', { name: 'Overview layout' });
   await expect(page.getByRole('group', { name: 'Dock Overview' })).toBeHidden();
   await layoutButton.focus();
@@ -1151,6 +1152,7 @@ test('Overview docks by keyboard and drag, and restores its workspace layout aft
   await page.keyboard.press('Enter');
   await expect(layoutButton).toBeFocused();
   await expect(workspace).toHaveAttribute('data-dock', 'left');
+  await expect(glyph).toHaveAttribute('d', 'M3 4h18v16H3zM9 4v16');
   const divider = page.getByRole('separator', { name: 'Resize overview panel' });
   await divider.focus();
   await page.keyboard.press('ArrowRight');
@@ -1165,6 +1167,7 @@ test('Overview docks by keyboard and drag, and restores its workspace layout aft
   await page.mouse.move(top.x + top.width / 2, top.y + top.height / 2, { steps: 4 });
   await page.mouse.up();
   await expect(workspace).toHaveAttribute('data-dock', 'top');
+  await expect(glyph).toHaveAttribute('d', 'M3 4h18v16H3zM3 10h18');
   await layoutButton.click();
   await page.getByRole('button', { name: 'Save as preset' }).click();
   const name = page.getByRole('textbox', { name: 'Preset name' });
@@ -1180,11 +1183,20 @@ test('Overview docks by keyboard and drag, and restores its workspace layout aft
   await layoutButton.click();
   await page.getByRole('button', { name: 'Reset layout', exact: true }).click();
   await expect(workspace).toHaveAttribute('data-dock', 'right');
+  await expect(glyph).toHaveAttribute('d', 'M3 4h18v16H3zM15 4v16');
   await expect(page.getByRole('region', { name: 'Conversation' })).toBeVisible();
   await layoutButton.click();
   await page.getByRole('combobox', { name: 'Preset' }).selectOption({ label: 'Review' });
   await expect(workspace).toHaveAttribute('data-dock', 'top');
   await expect(divider).toHaveAttribute('aria-valuenow', '32');
+
+  await layoutButton.click();
+  await page.getByRole('button', { name: 'Bottom', exact: true }).click();
+  await expect(workspace).toHaveAttribute('data-dock', 'bottom');
+  await expect(glyph).toHaveAttribute('d', 'M3 4h18v16H3zM3 14h18');
+  await page.getByRole('button', { name: 'Hide overview', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Show overview', exact: true }).locator('svg path')).toHaveAttribute('d', 'M3 4h18v16H3zM3 14h18');
+  await page.getByRole('button', { name: 'Show overview', exact: true }).click();
 
   const sessionsUrl = /\/api\/v1\/sessions\?page=1/;
   await page.route(sessionsUrl, async (route) => {
