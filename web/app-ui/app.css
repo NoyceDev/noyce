@@ -248,8 +248,9 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
 .hidden-note:hover { color: var(--text-2); }
 
 /* Resizer: a 9px hit area on the panel edge */
-.resizer { width: 9px; margin: 0 -4px; flex-shrink: 0; cursor: col-resize; position: relative; z-index: 2; background: transparent; border: 0; padding: 0; }
-.resizer::after { content: ''; position: absolute; inset: 0 4px; border-radius: 1px; }
+.resizer { flex: 0 0 var(--s3); cursor: col-resize; position: relative; z-index: 2; background: transparent; border: 0; padding: 0; }
+.resizer::after { content: ''; position: absolute; top: 0; bottom: 0; left: 50%; width: 1px; transform: translateX(-50%); border-radius: 1px; }
+.resizer + :is(.overview, .diff-pane) { margin-left: 0; }
 .resizer:hover::after, .resizer.dragging::after, .resizer:focus-visible::after { background: var(--accent); }
 
 /* Home */

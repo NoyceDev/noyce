@@ -441,20 +441,34 @@ export function FilesSection({ source, chat, onOpen }: { source: Source; chat: C
 export function ArtifactsSection({ source, chat, onOpen }: { source: Source; chat: Chat; onOpen: (p: Preview) => void }) {
   const [items, setItems] = useState<Reply[] | null>(null);
   const [all, setAll] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
   useEffect(() => {
-    source.command({ type: 'artifacts', session_id: chat.id }, 'artifacts', 30000).then((r) => setItems((r.artifacts as Reply[]) || [])).catch(() => setItems([]));
-  }, [source, chat.id, chat.lastAt]);
-  if (!items || items.length === 0) return null;
+    let current = true;
+    source.command({ type: 'artifacts', session_id: chat.id }, 'artifacts', 30000)
+      .then((r) => {
+        if (!current) return;
+        setItems(((r.artifacts as Reply[]) || []).filter((item) => item.status === 'referenced'));
+        setFailed(false);
+      })
+      .catch(() => { if (current) setFailed(true); });
+    return () => { current = false; };
+  }, [source, chat.id, chat.lastAt, retry]);
+  if (!failed && !items?.length) return null;
+  const visible = items || [];
   return (
     <>
       <div className="ov-sep" />
-      <div className="ov-label">Artifacts · {items.length}</div>
-      {(all ? items : items.slice(0, 5)).map((a) => (
+      <div className="ov-label">Artifacts</div>
+      {failed && <p className="ov-empty" role="status">Could not load artifacts.</p>}
+      {failed && <button type="button" className="ov-file" onClick={() => setRetry((n) => n + 1)}>Retry loading artifacts</button>}
+      {visible.length > 0 && <p className="ov-empty">Files linked in agent replies.</p>}
+      {(all ? visible : visible.slice(0, 5)).map((a) => (
         <button key={str(a.id) || str(a.path)} type="button" className="ov-file" title={str(a.path)} onClick={() => onOpen(toPreview(a))}>
           <Icon name="file" size={14} /><span className="grow ellipsis">{str(a.title) || str(a.path)}</span>{str(a.kind) !== 'other' && <span className="meta">{str(a.kind)}</span>}
         </button>
       ))}
-      {items.length > 5 && <button type="button" className="ov-file" onClick={() => setAll((v) => !v)}><span className="grow">{all ? 'Show fewer' : `Show all ${items.length}`}</span></button>}
+      {visible.length > 5 && <button type="button" className="ov-file" onClick={() => setAll((v) => !v)}><span className="grow">{all ? 'Show fewer' : `Show all ${visible.length}`}</span></button>}
     </>
   );
 }
@@ -469,15 +483,30 @@ const scheduledLater = (q: Scheduled) => q.due_at * 1000 > Date.now() + 60000;
 const localInput = (seconds: number) => { const d = new Date(seconds * 1000); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); };
 
 export function QueueSection({ source, chat }: { source: Source; chat: Chat }) {
-  const [items, setItems] = useState<Scheduled[]>([]);
+  const [items, setItems] = useState<Scheduled[] | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const loadSequence = useRef(0);
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const [draftAt, setDraftAt] = useState('');
   const [error, setError] = useState('');
   const load = useCallback(() => {
-    source.command({ type: 'schedules', session_id: chat.id }, 'schedules').then((r) => setItems(((r.messages as Scheduled[]) || []).filter((m) => m.status === 'pending' || m.status === 'queued').reverse())).catch(() => setItems([]));
+    const sequence = ++loadSequence.current;
+    return source.command({ type: 'schedules', session_id: chat.id }, 'schedules')
+      .then((r) => {
+        if (sequence !== loadSequence.current) return;
+        setItems(((r.messages as Scheduled[]) || []).filter((m) => m.status === 'pending' || m.status === 'queued').reverse());
+        setLoadFailed(false);
+      })
+      .catch(() => { if (sequence === loadSequence.current) setLoadFailed(true); });
   }, [source, chat.id]);
-  useEffect(() => { load(); const t = window.setInterval(load, 5000); return () => window.clearInterval(t); }, [load, chat.lastAt]);
+  useEffect(() => {
+    let active = true;
+    let timer: number;
+    const poll = () => { void load().finally(() => { if (active) timer = window.setTimeout(poll, 5000); }); };
+    poll();
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [load, chat.lastAt]);
   const run = (req: Record<string, unknown>, reply: string) => {
     setError('');
     source.command(req, reply).then(() => { setEditing(null); load(); }).catch((e: Error) => setError(
@@ -488,8 +517,10 @@ export function QueueSection({ source, chat }: { source: Source; chat: Chat }) {
   return (
     <>
       <div className="ov-label">Queued</div>
-      {items.length === 0 && <p className="ov-empty">Messages you send while the agent works, or schedule for later, wait here.</p>}
-      {items.map((q) => {
+      {loadFailed && <p className="ov-empty" role="status">Could not load queued messages.</p>}
+      {loadFailed && <button type="button" className="ov-file" onClick={load}>Retry loading queued messages</button>}
+      {!loadFailed && items?.length === 0 && <p className="ov-empty">Messages you send while the agent works, or schedule for later, wait here.</p>}
+      {items?.map((q) => {
         const timed = scheduledLater(q);
         const at = Date.parse(draftAt);
         return editing === q.id ? (

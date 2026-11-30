@@ -933,3 +933,143 @@ test('changes list files like a git client: state letter, folder, staged mark, c
   await added.click();
   await expect(page.locator('.diff-body')).toContainText('+hello');
 });
+
+test('Search closes from a focused result and returns focus to its trigger', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openApp();
+  const trigger = page.getByRole('button', { name: 'Search', exact: true });
+  await trigger.click();
+  const search = page.getByRole('dialog', { name: 'Search chats' });
+  await search.getByRole('option').first().focus();
+  await page.keyboard.press('Escape');
+  await expect(search).toBeHidden();
+  await expect(trigger).toBeFocused();
+  await trigger.click();
+  await search.getByRole('button', { name: 'Close search' }).click();
+  await expect(trigger).toBeFocused();
+});
+
+test('Overview distinguishes artifact and queue load failures from empty results', async ({ page, openApp }) => {
+  let unavailable = true;
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON?.() ?? {};
+    if (unavailable && (body.type === 'schedules' || body.type === 'artifacts')) {
+      return route.fulfill({ status: 503, json: { message: 'Temporarily unavailable' } });
+    }
+    if (body.type === 'artifacts') return route.fulfill({ json: { type: 'artifacts', artifacts: [
+      { path: 'Chat.tsx', status: 'modified' },
+      { path: 'report.md', status: 'referenced', kind: 'markdown', content: '# Report' },
+    ] } });
+    if (body.type === 'schedules') return route.fulfill({ json: { type: 'schedules', messages: [] } });
+    return route.continue();
+  });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const toggle = page.getByRole('button', { name: 'Show overview' });
+  if (await toggle.isVisible()) await toggle.click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await expect(overview.getByText('Could not load artifacts.')).toBeVisible();
+  await expect(overview.getByText('Could not load queued messages.')).toBeVisible();
+  await expect(overview.getByText('Messages you send while the agent works', { exact: false })).toHaveCount(0);
+  unavailable = false;
+  await overview.getByRole('button', { name: 'Retry loading artifacts' }).click();
+  await overview.getByRole('button', { name: 'Retry loading queued messages' }).click();
+  await expect(overview.getByText('Messages you send while the agent works', { exact: false })).toBeVisible();
+  await expect(overview.getByText('Chat.tsx', { exact: true })).toHaveCount(0);
+  await overview.getByRole('button', { name: /report.md/ }).click();
+  await expect(page.getByRole('region', { name: 'File report.md' })).toBeVisible();
+});
+
+test('Settings keeps the active input during background refresh', async ({ page, openApp }) => {
+  await openApp('#settings');
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'Account' }).click();
+  const field = dialog.locator('#acc-password');
+  await field.focus();
+  const refreshed = page.waitForResponse((r) => r.url().includes('/api/v1/sessions?page=1'));
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await refreshed;
+  await expect(field).toBeFocused();
+});
+
+test('Insights ignores an older response after switching periods', async ({ page, openApp }) => {
+  let releaseOld!: () => void;
+  const old = new Promise<void>((resolve) => { releaseOld = resolve; });
+  await page.route('**/api/v1/report?range=*', async (route) => {
+    const range = new URL(route.request().url()).searchParams.get('range');
+    if (range === '7d') await old;
+    return route.fulfill({ json: { timeline: { total_tokens: range === '7d' ? 765 : 432 } } });
+  });
+  await openApp('#/insights');
+  const oldRequest = page.waitForRequest((r) => r.url().includes('/api/v1/report?range=7d'));
+  await page.getByRole('radio', { name: '7 days' }).click();
+  await oldRequest;
+  await page.getByRole('radio', { name: 'Today' }).click();
+  await expect(page.locator('.summary')).toContainText('432 tokens');
+  const oldResponse = page.waitForResponse((r) => r.url().includes('/api/v1/report?range=7d'));
+  releaseOld();
+  await (await oldResponse).finished();
+  await expect(page.locator('.summary')).toContainText('432 tokens');
+});
+
+test('Automations shows failed reads and can retry them', async ({ page, openApp }) => {
+  let unavailable = true;
+  for (const resource of ['resume-queue', 'rules']) {
+    await page.route(`**/api/v1/${resource}`, (route) => route.fulfill(unavailable
+      ? { status: 503, json: { message: 'Temporarily unavailable' } }
+      : { json: [] }));
+  }
+  await openApp('#/automations');
+  await expect(page.getByText('Could not load the resume queue.')).toBeVisible();
+  await expect(page.getByText('Could not load spending rules.')).toBeVisible();
+  await expect(page.getByText('Nothing is waiting.', { exact: false })).toHaveCount(0);
+  unavailable = false;
+  await page.getByRole('button', { name: 'Retry loading automations' }).click();
+  await expect(page.getByText('Nothing is waiting.', { exact: false })).toBeVisible();
+  await expect(page.getByText('No spending rules.')).toBeVisible();
+});
+
+test('pane resize guides stay centered in their gaps while dragging', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 1800, height: 900 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON?.() ?? {};
+    if (body.type === 'repo_file') return route.fulfill({ json: { type: 'repo_file', path: 'test.ts', kind: 'code', content: 'const a = 1;' } });
+    if (body.type === 'session_changes') return route.fulfill({ json: { type: 'session_changes', diff: [
+      'diff --git a/edit.ts b/edit.ts', '--- a/edit.ts', '+++ b/edit.ts', '@@ -1 +1 @@', '-old', '+new',
+    ].join('\n') } });
+    return route.continue();
+  });
+  await page.route('**/api/v1/sessions/*/chat?*', (route) => route.fulfill({ json: [{
+    event_id: 'resize-file', role: 'assistant', created_at: new Date().toISOString(), content: 'Open [test.ts](test.ts).',
+  }] }));
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const toggle = page.getByRole('button', { name: 'Show overview' });
+  if (await toggle.isVisible()) await toggle.click();
+  await page.getByRole('link', { name: 'test.ts' }).click();
+  for (const name of ['Resize sidebar', 'Resize file view', 'Resize overview panel', 'Resize diff view']) {
+    if (name === 'Resize diff view') await page.getByRole('button', { name: /edit\.ts/ }).click();
+    const handle = page.getByRole('separator', { name });
+    await expect(handle).toBeVisible();
+    const box = (await handle.boundingBox())!;
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 16, y);
+    await expect(handle).toHaveClass(/dragging/);
+    const offset = await handle.evaluate((element) => {
+      const left = element.previousElementSibling!.getBoundingClientRect().right;
+      const right = element.nextElementSibling!.getBoundingClientRect().left;
+      const { left: guideLeft, width, transform } = getComputedStyle(element, '::after');
+      const rect = element.getBoundingClientRect();
+      const inset = guideLeft.endsWith('%') ? rect.width * parseFloat(guideLeft) / 100 : parseFloat(guideLeft);
+      const shift = transform === 'none' ? 0 : new DOMMatrix(transform).m41;
+      const guide = rect.left + inset + parseFloat(width) / 2 + shift;
+      return Math.abs(guide - (left + right) / 2);
+    });
+    await page.mouse.up();
+    expect(offset, name).toBeLessThanOrEqual(1);
+  }
+});

@@ -10,7 +10,7 @@ const AGENTS: [string, string][] = [['', 'Any agent'], ['claude-code', 'Claude C
 export function Automations({ source }: { source: Source }) {
   const api = source.desktop;
   if (!api) {
-    return <main className="panel page"><div className="page-inner"><h1>Automations</h1><p className="set-desc">Automations run on your desktop. Connect to it to see them.</p></div></main>;
+    return <main className="panel page"><div className="page-inner"><h1>Automations</h1><p className="set-desc">Open Gnomcode on your computer to manage spending rules and resume automations.</p></div></main>;
   }
   return <AutomationsBody api={api} />;
 }
@@ -18,14 +18,16 @@ export function Automations({ source }: { source: Source }) {
 function AutomationsBody({ api }: { api: DesktopApi }) {
   const [queue, setQueue] = useState<Resume[] | null>(null);
   const [rules, setRules] = useState<Rule[] | null>(null);
+  const [queueFailed, setQueueFailed] = useState(false);
+  const [rulesFailed, setRulesFailed] = useState(false);
   const [agent, setAgent] = useState('');
   const [spend, setSpend] = useState('');
   const [action, setAction] = useState('Warn');
   const [error, setError] = useState('');
 
   const load = useCallback(() => {
-    api.get<Resume[]>('resume-queue').then(setQueue).catch(() => setQueue([]));
-    api.get<Rule[]>('rules').then(setRules).catch(() => setRules([]));
+    api.get<Resume[]>('resume-queue').then((items) => { setQueue(items); setQueueFailed(false); }).catch(() => setQueueFailed(true));
+    api.get<Rule[]>('rules').then((items) => { setRules(items); setRulesFailed(false); }).catch(() => setRulesFailed(true));
   }, [api]);
   useEffect(load, [load]);
 
@@ -47,7 +49,8 @@ function AutomationsBody({ api }: { api: DesktopApi }) {
 
         <section aria-label="Continue after a limit">
           <h2>Continue after a limit resets</h2>
-          {queue?.length === 0 && <p className="set-desc">Nothing is waiting. When a chat stops at a limit, choose "Continue when it resets" in the chat.</p>}
+          {queueFailed && <p className="set-desc" role="status">Could not load the resume queue.</p>}
+          {!queueFailed && queue?.length === 0 && <p className="set-desc">Nothing is waiting. When a chat stops at a limit, choose "Continue when it resets" in the chat.</p>}
           {queue && queue.length > 0 && (
             <div className="set-card">
               {queue.map((q) => (
@@ -62,6 +65,8 @@ function AutomationsBody({ api }: { api: DesktopApi }) {
 
         <section aria-label="Spending rules">
           <h2>Spending rules</h2>
+          {rulesFailed && <p className="set-desc" role="status">Could not load spending rules.</p>}
+          {!rulesFailed && rules?.length === 0 && <p className="set-desc">No spending rules.</p>}
           <p className="set-desc">Get warned, or stop a chat, when it spends more than you set.</p>
           {rules && rules.length > 0 && (
             <div className="set-card" style={{ marginTop: 12 }}>
@@ -83,6 +88,7 @@ function AutomationsBody({ api }: { api: DesktopApi }) {
             <button type="submit" className="btn primary" disabled={!spend}>Add rule</button>
           </form>
         </section>
+        {(queueFailed || rulesFailed) && <button type="button" className="btn outline" onClick={load}>Retry loading automations</button>}
         {error && <p className="error" role="alert">{error}</p>}
       </div>
     </main>
