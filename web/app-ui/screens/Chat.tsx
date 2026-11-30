@@ -6,7 +6,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { CHAT_PAGE, type Approval, type Change, type GitBranch, type Chat as ChatT, type Message, type Model, type ProviderLimits, type Source } from '../data/source';
 import { ago, stamp, when } from '../ui/format';
 import { Icon } from '../ui/Icon';
-import { CopyButton } from '../ui/Copy';
+import { CopyButton, copyText } from '../ui/Copy';
 import { useRefreshOnReturn } from '../ui/live';
 import { SkChat, SkInline } from '../ui/Skeleton';
 import { Resizer, useStoredWidth } from '../ui/Resizer';
@@ -16,8 +16,41 @@ import { Attachments, followLink, onlyWebLinks, splitAttachments, ActionsSection
 
 // html: false escapes any HTML in agent output, so rendering it is safe.
 // Code blocks in replies get the same colors as files.
-const md = new MarkdownIt({ html: false, linkify: true, breaks: false, highlight: (code, lang) => (isCode(lang, '') ? highlightLines(code, lang).join(String.fromCharCode(10)) : '') });
+const md = new MarkdownIt({ html: false, linkify: true, breaks: false, highlight: (code, lang) => (code.length <= 400_000 && isCode(lang, '') ? highlightLines(code, lang).join('\n') : '') });
 onlyWebLinks(md);
+const renderInlineCode = md.renderer.rules.code_inline;
+md.renderer.rules.code_inline = (tokens, index, options, env, renderer) => {
+  const code = renderInlineCode(tokens, index, options, env, renderer);
+  const path = tokens[index].content;
+  const linkBoundary = tokens.slice(0, index).findLast((token) => token.type === 'link_open' || token.type === 'link_close');
+  if (linkBoundary?.type === 'link_open' || !/^[\w.@+=-]+(?:[/\\][\w.@+= -]+)*\.[a-z\d]{1,12}(?::\d+(?::\d+)?)?$/i.test(path)) return code;
+  return `<a class="inline-file" data-inline-file href="${md.utils.escapeHtml(path.replace(/\\/g, '/'))}">${code}</a>`;
+};
+for (const rule of ['fence', 'code_block'] as const) {
+  const render = md.renderer.rules[rule];
+  md.renderer.rules[rule] = (tokens, index, options, env, renderer) =>
+    '<div class="reply-snippet"><div class="snippet-bar"><button type="button" class="btn snippet-copy" aria-label="Copy snippet">Copy</button></div>' +
+    render(tokens, index, options, env, renderer) + '</div>';
+}
+
+function ReplyMarkdown({ text, thought = false }: { text: string; thought?: boolean }) {
+  const html = useMemo(() => ({ __html: md.render(text) }), [text]);
+  return <div className={thought ? 'thought md' : 'md'} dangerouslySetInnerHTML={html} onClick={(event) => {
+    const target = event.target;
+    if (!(target instanceof HTMLButtonElement) || !target.classList.contains('snippet-copy')) return;
+    const code = target.closest('.reply-snippet')?.querySelector('pre > code');
+    if (!code) return;
+    void copyText(code.textContent ?? '').then((ok) => {
+      const label = ok ? 'Copied' : 'Could not copy';
+      target.textContent = label;
+      target.setAttribute('aria-label', label);
+      window.setTimeout(() => {
+        target.textContent = 'Copy';
+        target.setAttribute('aria-label', 'Copy snippet');
+      }, 1600);
+    });
+  }} />;
+}
 
 type Step = { tool: string; text: string };
 type Block =
@@ -72,7 +105,6 @@ function ToolGroup({ source, steps, images, onOpen }: { source: Source; steps: S
   );
 }
 
-const VERBS = ['Thinking', 'Tinkering', 'Pondering', 'Noodling', 'Cooking', 'Wrangling', 'Untangling', 'Brewing', 'Scheming', 'Puzzling', 'Percolating', 'Mulling', 'Ruminating', 'Conjuring', 'Whittling', 'Fiddling', 'Sleuthing', 'Spelunking', 'Rummaging', 'Juggling', 'Weaving', 'Sculpting', 'Simmering', 'Marinating', 'Fermenting', 'Kneading', 'Distilling', 'Polishing', 'Tidying', 'Sorting', 'Assembling', 'Calibrating', 'Composing', 'Crafting', 'Deliberating', 'Hatching', 'Incubating', 'Musing', 'Plotting', 'Reckoning', 'Synthesizing', 'Tuning', 'Wondering', 'Doodling', 'Bamboozling', 'Combobulating', 'Discombobulating', 'Finagling', 'Flibbertigibbeting', 'Galumphing', 'Hornswoggling', 'Lollygagging', 'Moseying', 'Noodle-wrangling', 'Shenaniganing', 'Skedaddling', 'Smooshing', 'Snickerdoodling', 'Thingamajigging', 'Whatchamacalliting', 'Zigzagging', 'Booping', 'Beep-booping', 'Vibing', 'Yak-shaving', 'Rubber-ducking', 'Bit-flipping', 'Byte-munching', 'Bug-hunting', 'Refactoring', 'Compiling thoughts', 'Herding cats', 'Wrangling semicolons', 'Chasing pointers', 'Unrolling loops', 'Counting brackets', 'Consulting the docs', 'Squinting at logs', 'Reading the tea leaves', 'Summoning', 'Spinning plates', 'Connecting dots', 'Rearranging furniture', 'Shuffling bits', 'Polishing pixels', 'Sharpening pencils', 'Stirring the pot', 'Tightening bolts', 'Greasing gears', 'Untying knots', 'Pulling threads', 'Chewing on it', 'Sweating the details', 'Crunching', 'Grokking', 'Noodling harder', 'Almost there'];
 const STEP: [RegExp, string][] = [
   [/^(bash|shell|exec|run|command|terminal|powershell)/i, 'Running'],
   [/^(read|view|cat|open)/i, 'Reading'],
@@ -205,8 +237,6 @@ function HistoryImages({ source, eventId, count, onOpen, left = false }: { sourc
 
 /** Shown while the agent works, so a quiet chat never looks stuck. */
 function Working({ source, chat, messages }: { source: Source; chat: ChatT; messages: Message[] }) {
-  const [tick, setTick] = useState(0);
-  useEffect(() => { const t = window.setInterval(() => setTick((n) => n + 1), 2800); return () => window.clearInterval(t); }, []);
   // What the agent's terminal shows it doing right now (Rust reads the screen); the newest
   // tool step from its history is the fallback for agents not running in Gnomcode.
   const [live, setLive] = useState<string | null>(null);
@@ -220,13 +250,11 @@ function Working({ source, chat, messages }: { source: Source; chat: ChatT; mess
     return () => { alive = false; window.clearInterval(t); };
   }, [source, chat.id, chat.hostedId]);
   const step = live || describeStep(messages);
-  // A new verb every few seconds, picked at random.
-  const verb = useMemo(() => VERBS[(Math.floor(Math.random() * (VERBS.length - 1)) + 1 + tick * 7) % VERBS.length], [tick]);
   return (
     <div className="working" role="status" aria-live="polite">
       <span className="working-dots" aria-hidden="true"><i /><i /><i /></span>
       <div className="grow" style={{ minWidth: 0 }}>
-        <div className="working-verb" key={tick}>{verb}...</div>
+        <div className="working-label">{chat.state === 'running' ? 'Working' : 'Waiting for a response'}</div>
         {step && <div className="working-step ellipsis">{step}</div>}
       </div>
     </div>
@@ -280,7 +308,10 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
   const setOpenDiff = (c: Change | null) => { setOpenDiffState(c); if (c) { setPreview(null); setTerminal(false); } };
   const openPreview = (p: Preview) => { setPreview(p); setOpenDiffState(null); setTerminal(false); };
   const openTerminal = (kind: 'agent' | 'workspace' = 'agent') => { setTerminalKind(kind); setOpenDiffState(null); setPreview(null); };
-  const [setup, reloadSetup] = useSetup(source, chat);
+  const [hostSetup, reloadSetup] = useSetup(source, chat);
+  const setup = hostSetup?.nativeTerminal && !hostSetup.blocker && chat.state === 'waiting' && approvals.length === 0
+    ? { ...hostSetup, blocker: 'setup' as const }
+    : hostSetup;
   const [toast, setToast] = useState('');
   const mention = useMemo(() => mentionFiles(source, chat.id), [source, chat.id]);
   const [diffWidth, setDiffWidth] = useStoredWidth('gnomcode-app-diff-width', 560, 320, 1100);
@@ -375,7 +406,10 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
 
   const act = (fn: () => Promise<void>) => {
     setError('');
-    fn().then(() => { load(); onChanged?.(); }).catch((e: Error) => setError(e.message || 'That did not work. Try again.'));
+    return fn().then(() => { load(); onChanged?.(); return true; }).catch((e: Error) => {
+      setError(e.message || 'That did not work. Try again.');
+      return false;
+    });
   };
 
   return (
@@ -394,12 +428,12 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
             {view.map((b, i) => b.kind === 'tools' ? (
               <ToolGroup key={`t${i}`} source={source} steps={b.steps} images={b.images} onOpen={openPreview} />
             ) : b.kind === 'thought' ? (
-              <div key={b.m.id} className="thought md" dangerouslySetInnerHTML={{ __html: md.render(b.m.text) }} />
+              <ReplyMarkdown key={b.m.id} text={b.m.text} thought />
             ) : b.m.role === 'user' ? (
               <UserMessage key={b.m.id} source={source} chat={chat} m={b.m} onOpen={openPreview} />
             ) : (
               <div key={b.m.id} className="reply">
-                <div className="md" dangerouslySetInnerHTML={{ __html: md.render(b.m.text) }} />
+                <ReplyMarkdown text={b.m.text} />
                 <div className="reply-meta">
                   <CopyButton text={b.m.text} label="Copy reply" />
                   <span title={new Date(b.m.at).toLocaleString()}>{stamp(b.m.at)}</span>
@@ -407,7 +441,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
               </div>
             ))}
 
-            {(chat.state === 'running' || sentAt !== null) && approvals.length === 0 && setup?.blocker !== 'permission' && messages !== null && <Working source={source} chat={chat} messages={messages} />}
+            {(chat.state === 'running' || sentAt !== null) && approvals.length === 0 && !setup?.blocker && messages !== null && <Working source={source} chat={chat} messages={messages} />}
             {approvals.map((a) => (
               <div key={a.id} className="inline-ask" role="group" aria-label="The agent is asking">
                 <span className="grow">{a.summary}</span>
@@ -423,13 +457,13 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
                 <SwitchButton source={source} chat={chat} target={next.provider} name={next.name} onDone={() => { load(); onChanged?.(); }} onError={setError} />
               </div>
             )}
-            {setup && <SetupNotice source={source} chat={chat} setup={setup} onDone={() => { reloadSetup(); load(); }} onTerminal={() => openTerminal()} />}
             {toast && <p className="notice" role="status"><span className="grow">{toast}</span></p>}
-            {error && <p className="error" role="alert">{error}</p>}
           </div>
         </div>
 
         <div className="chat-composer">
+          {setup && <div className="composer-notice"><SetupNotice source={source} chat={chat} setup={setup} onDone={() => { reloadSetup(); load(); }} onTerminal={() => openTerminal()} /></div>}
+          {error && <div className="composer-notice"><p className="error" role="alert">{error}</p></div>}
           {watchOnly ? (
             <div className="watch-bar" role="status">
               <Icon name="external" size={16} />
@@ -449,7 +483,8 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
             project={chat.project}
             chips={false}
             placeholder="Reply, @ to mention files, / for quick actions"
-            running={chat.state === 'running'}
+            running={chat.state === 'running' && !setup?.blocker}
+            sendBlocked={Boolean(setup?.blocker)}
             onStop={() => act(() => source.interrupt(chat.id))}
             onSend={(text, { files, dueAt }) => act(async () => {
               const message = await withAttachments(source, chat.id, text, files);
@@ -466,6 +501,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
                 } catch (e) {
                   setPending((list) => list.filter((p) => p.id !== local.id));
                   setSentAt(null);
+                  reloadSetup();
                   throw e;
                 }
                 load();
@@ -587,7 +623,7 @@ function Overview({ source, chat, width, onOpenChat, openFile, onOpenFile, onPre
     <aside className="panel overview" style={{ width }} aria-label="Overview">
       <div className="ov-label">Overview</div>
       <button type="button" className="ov-row" aria-pressed={terminal === 'agent'} onClick={() => onTerminal('agent')}><Icon name="terminal" /><span className="grow">Agent terminal</span></button>
-      <button type="button" className="ov-row" aria-pressed={terminal === 'workspace'} onClick={() => onTerminal('workspace')}><Icon name="terminal" /><span className="grow">Workspace terminal</span><span className="meta">shell</span></button>
+      <button type="button" className="ov-row" aria-pressed={terminal === 'workspace'} onClick={() => onTerminal('workspace')}><Icon name="terminal" /><span className="grow">Workspace terminal</span></button>
       <button type="button" className="ov-row" aria-expanded={showFiles} onClick={() => setShowFiles((v) => !v)}>
         <Icon name="diff" /><span className="grow">Changes</span>
         {changes === null ? <span className="meta"><SkInline /></span> : changes.length === 0 ? <span className="meta">None</span> : changes.some((c) => c.pending) ? <span className="meta">{changes.length} {changes.length === 1 ? 'file' : 'files'}</span> : <><span className="add">+{added}</span><span className="del">-{removed}</span></>}

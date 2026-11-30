@@ -21,20 +21,29 @@ export interface Setup {
   folder: string;
   agent: string;
   limitMessage: string;
+  nativeTerminal: boolean;
 }
 
 export function useSetup(source: Source, chat: Chat): [Setup | null, () => void] {
   const [setup, setSetup] = useState<Setup | null>(null);
   const load = useCallback(() => {
     source.command({ type: 'setup', session_id: chat.id }, 'setup')
-      .then((r) => setSetup({ blocker: (r.blocker as Setup['blocker']) || null, folder: str(r.folder), agent: str(r.agent, 'The agent'), limitMessage: str(r.limit_message) }))
+      .then((r) => setSetup({
+        blocker: (r.blocker as Setup['blocker']) || null,
+        folder: str(r.folder),
+        agent: str(r.agent, 'The agent'),
+        limitMessage: str(r.limit_message),
+        // Setup for a bound PTY reports no protocol turn state. Unbound replies omit both fields.
+        nativeTerminal: typeof r.agent === 'string' && r.busy === null,
+      }))
       .catch(() => setSetup(null));
   }, [source, chat.id]);
+  const waiting = Boolean(setup?.blocker);
   useEffect(() => {
     load();
-    const t = window.setInterval(load, chat.state === 'idle' ? 15000 : 4000);
+    const t = window.setInterval(load, waiting ? 2000 : chat.state === 'idle' ? 15000 : 4000);
     return () => window.clearInterval(t);
-  }, [load, chat.state]);
+  }, [load, chat.state, waiting]);
   return [setup, load];
 }
 
@@ -65,8 +74,8 @@ export function SetupNotice({ source, chat, setup, onDone, onTerminal }: { sourc
   if (setup.blocker === 'setup') {
     return (
       <div className="notice" role="status">
-        <span className="grow">{setup.agent} needs a setup step answered in its terminal.</span>
-        <button type="button" className="btn primary" onClick={onTerminal}>Open terminal</button>
+        <span className="grow"><b>{setup.agent} is waiting for you.</b> Respond to the prompt in its terminal to continue.</span>
+        <button type="button" className="btn primary" onClick={onTerminal}>Answer in terminal</button>
       </div>
     );
   }
@@ -105,7 +114,8 @@ function keySequence(key: string, appCursor: boolean): string {
     default: return '';
   }
 }
-type XTermGlobal = { Terminal: new (o: Record<string, unknown>) => XTerm; FitAddon?: { FitAddon: new () => { fit: () => void } } };
+type TerminalFit = { proposeDimensions: () => { cols: number; rows: number } | undefined };
+type XTermGlobal = { Terminal: new (o: Record<string, unknown>) => XTerm; FitAddon?: { FitAddon: new () => TerminalFit } };
 
 let xtermLoad: Promise<XTermGlobal> | null = null;
 /** xterm ships as a vendored file on both the daemon and the website; load it on first use. */
@@ -137,31 +147,30 @@ function XTermView({ source, terminalId }: { source: Source; terminalId: string 
     let term: XTerm | null = null;
     let cursor = 0;
     let timer = 0;
-    let fit: { fit: () => void } | null = null;
+    let fit: TerminalFit | null = null;
     // The agent draws for one size. The viewer that opened the terminal, typed in it last or whose own
     // pane changed size sets it; the others take that size. Sending the size on every poll made two
     // viewers (a laptop and a phone) resize the agent back and forth, which garbled both screens.
     let claim = true;
-    // Watches the whole pane, not the scrolling area inside it: a scrollbar appearing after taking a
-    // wider size must not count as this viewer resizing. The first report is the size it opened at.
+    // A scrollbar appearing after taking a wider size must not count as this viewer resizing.
     let seen = '';
     const observer = new ResizeObserver(([entry]) => {
-      const size = `${Math.round(entry.contentRect.width)}x${Math.round(entry.contentRect.height)}`;
+      const size = `${(entry.target as HTMLElement).offsetWidth}x${(entry.target as HTMLElement).offsetHeight}`;
       if (size === seen) return;
       const first = !seen;
       seen = size;
       if (first) return;
-      try { fit?.fit(); claim = true; } catch { /* not attached yet */ }
+      claim = true;
     });
     const id = terminalId;
     loadXterm().then((x) => {
       if (!alive || !host.current) return;
-      const dark = !document.documentElement.dataset.theme ? matchMedia('(prefers-color-scheme: dark)').matches : document.documentElement.dataset.theme === 'dark';
-      term = new x.Terminal({ fontSize: 13, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', cursorBlink: true, convertEol: false, theme: dark ? { background: '#0d0f12', foreground: '#e6e8eb' } : { background: '#fbfbf9', foreground: '#1c1d1f', cursor: '#1c1d1f' } });
+      const colors = getComputedStyle(host.current);
+      const foreground = colors.color;
+      term = new x.Terminal({ fontSize: 13, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', cursorBlink: true, convertEol: false, theme: { background: colors.backgroundColor, foreground, cursor: foreground } });
       if (x.FitAddon) { fit = new x.FitAddon.FitAddon(); term.loadAddon(fit); }
       term.open(host.current);
-      try { fit?.fit(); } catch { /* sized on next frame */ }
-      observer.observe(host.current.parentElement || host.current);
+      observer.observe(host.current, { box: 'border-box' });
       // Keys go out strictly in the order they were typed: one request at a time, and whatever was typed
       // while it was on its way goes in the next one. Separate requests in flight together can arrive in
       // any order, which typed "hey" into the agent as "yeh".
@@ -183,11 +192,11 @@ function XTermView({ source, terminalId }: { source: Source; terminalId: string 
       };
       const poll = () => {
         if (!alive || !term) return;
-        const sizing = claim ? { cols: term.cols, rows: term.rows } : {};
+        const sizing = claim ? fit?.proposeDimensions() ?? { cols: term.cols, rows: term.rows } : {};
         claim = false;
         source.command({ type: 'terminal_screen', session_id: id, after: cursor, ...sizing }, 'terminal_screen')
           .then((r: Reply) => {
-            if (!term) return;
+            if (!alive || !term) return;
             // Draw at the size the agent drew for, before writing what it drew.
             if (typeof r.cols === 'number' && typeof r.rows === 'number' && (r.cols !== term.cols || r.rows !== term.rows)) term.resize(r.cols, r.rows);
             if (r.reset) term.reset();
@@ -285,8 +294,8 @@ export function onlyWebLinks(md: MarkdownIt): void {
 }
 
 /** Opens a file in the chat's folder for the file pane; rejects when it is not there. */
-export function openWorkspaceFile(source: Source, chatId: string, path: string): Promise<Preview> {
-  return source.command({ type: 'repo_file', session_id: chatId, path }, 'repo_file').then((r) => ({ ...toPreview(r), inRepo: true }));
+export function openWorkspaceFile(source: Source, chatId: string, path: string, lookupByName = false): Promise<Preview> {
+  return source.command({ type: 'repo_file', session_id: chatId, path, ...(lookupByName ? { lookup_by_name: true } : {}) }, 'repo_file').then((r) => ({ ...toPreview(r), inRepo: true }));
 }
 
 /** Resolves "./a/../b.md" against a folder ("docs") into a path inside the chat's folder, or null if it escapes. */
@@ -311,11 +320,15 @@ export function followLink(event: { target: EventTarget | null; preventDefault: 
   if (!anchor) return;
   event.preventDefault();
   const href = (anchor.getAttribute('href') || '').trim();
+  const inlineFile = anchor.hasAttribute('data-inline-file');
   if (/^https?:\/\//i.test(href)) { window.open(href, '_blank', 'noopener,noreferrer'); return; }
-  if (href === '' || href.startsWith('#') || /^[a-z][a-z0-9+.-]*:/i.test(href)) return;
+  if (href === '' || href.startsWith('#') || (!inlineFile && /^[a-z][a-z0-9+.-]*:/i.test(href))) return;
   const path = resolveWorkspacePath(href, options.folder);
   if (!path) { options.onError("That link points outside this chat's folder."); return; }
-  openWorkspaceFile(options.source, options.chat.hostedId || options.chat.id, path).then(options.onOpen).catch(() => options.onError(`${path} is not in this chat's folder.`));
+  const lookupByName = inlineFile && !href.includes('/');
+  openWorkspaceFile(options.source, options.chat.hostedId || options.chat.id, path, lookupByName)
+    .then(options.onOpen)
+    .catch((error: Error) => options.onError(error.message || `Could not open ${path}.`));
 }
 
 function toPreview(r: Reply): Preview {
@@ -333,10 +346,12 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile }: 
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [source_, setSource] = useState(false);
+  const syntax = useRef<HTMLPreElement>(null);
   useEffect(() => { setDraft(null); setSaved(preview.content); setNote(''); setSource(false); }, [preview]);
   const canEdit = Boolean(preview.inRepo && saved != null && !preview.truncated && EDITABLE.has(preview.kind));
+  const highlightDraft = draft != null && draft.length <= 400_000 && isCode(preview.language, preview.path);
   const save = () => {
-    if (draft == null) return;
+    if (draft == null || draft === saved || busy) return;
     setBusy(true);
     source.command({ type: 'save_repo_file', session_id: chat.id, path: preview.path, content: draft }, 'save_repo_file_ack')
       .then(() => { setSaved(draft); setDraft(null); setNote('Saved.'); })
@@ -349,7 +364,7 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile }: 
   return (
     <section className="panel diff-pane" style={{ width }} aria-label={`File ${preview.name}`}>
       <header className="diff-head">
-        <span className="grow ellipsis" title={preview.path}><b>{preview.name}</b> <span className="faint">{preview.path}</span></span>
+        <span className="grow ellipsis" title={preview.path}><b>{preview.name}</b>{preview.path !== preview.name && <span className="faint"> {preview.path}</span>}</span>
         {draft != null ? (
           <>
             <button type="button" className="btn" onClick={() => setDraft(null)}>Cancel</button>
@@ -366,7 +381,17 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile }: 
         <button type="button" className="icon-btn" aria-label="Close file" onClick={onClose}><Icon name="close" size={16} /></button>
       </header>
       {note && <p className="term-note" role="status">{note}</p>}
-      {draft != null ? <textarea className="file-edit" value={draft} spellCheck={false} aria-label={`Edit ${preview.name}`} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); save(); } }} />
+      {draft != null ? (
+        <div className="file-editor" data-highlight={highlightDraft || undefined}>
+          {highlightDraft && <pre ref={syntax} className="file-edit-syntax" aria-hidden="true" dangerouslySetInnerHTML={{
+            __html: highlightLines(draft, preview.language, preview.path).join('\n') + '\n',
+          }} />}
+          <textarea className="file-edit" value={draft} spellCheck={false} aria-label={`Edit ${preview.name}`} wrap={highlightDraft ? 'off' : 'soft'} readOnly={busy}
+            onChange={(e) => setDraft(e.target.value)}
+            onScroll={(e) => { syntax.current?.scrollTo(e.currentTarget.scrollLeft, e.currentTarget.scrollTop); }}
+            onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); save(); } }} />
+        </div>
+      )
         : preview.dataUrl && preview.kind === 'image' ? <ImageViewer src={preview.dataUrl} alt={preview.name} />
         : preview.dataUrl && preview.kind === 'pdf' ? <iframe className="file-frame" title={preview.name} src={preview.dataUrl} sandbox="" />
         : preview.kind === 'html' && saved != null ? <iframe className="file-frame" title={preview.name} srcDoc={saved} sandbox="" />
@@ -416,20 +441,34 @@ export function FilesSection({ source, chat, onOpen }: { source: Source; chat: C
 export function ArtifactsSection({ source, chat, onOpen }: { source: Source; chat: Chat; onOpen: (p: Preview) => void }) {
   const [items, setItems] = useState<Reply[] | null>(null);
   const [all, setAll] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
   useEffect(() => {
-    source.command({ type: 'artifacts', session_id: chat.id }, 'artifacts', 30000).then((r) => setItems((r.artifacts as Reply[]) || [])).catch(() => setItems([]));
-  }, [source, chat.id, chat.lastAt]);
-  if (!items || items.length === 0) return null;
+    let current = true;
+    source.command({ type: 'artifacts', session_id: chat.id }, 'artifacts', 30000)
+      .then((r) => {
+        if (!current) return;
+        setItems(((r.artifacts as Reply[]) || []).filter((item) => item.status === 'referenced'));
+        setFailed(false);
+      })
+      .catch(() => { if (current) setFailed(true); });
+    return () => { current = false; };
+  }, [source, chat.id, chat.lastAt, retry]);
+  if (!failed && !items?.length) return null;
+  const visible = items || [];
   return (
     <>
       <div className="ov-sep" />
-      <div className="ov-label">Artifacts · {items.length}</div>
-      {(all ? items : items.slice(0, 5)).map((a) => (
+      <div className="ov-label">Artifacts</div>
+      {failed && <p className="ov-empty" role="status">Could not load artifacts.</p>}
+      {failed && <button type="button" className="ov-file" onClick={() => setRetry((n) => n + 1)}>Retry loading artifacts</button>}
+      {visible.length > 0 && <p className="ov-empty">Files linked in agent replies.</p>}
+      {(all ? visible : visible.slice(0, 5)).map((a) => (
         <button key={str(a.id) || str(a.path)} type="button" className="ov-file" title={str(a.path)} onClick={() => onOpen(toPreview(a))}>
           <Icon name="file" size={14} /><span className="grow ellipsis">{str(a.title) || str(a.path)}</span>{str(a.kind) !== 'other' && <span className="meta">{str(a.kind)}</span>}
         </button>
       ))}
-      {items.length > 5 && <button type="button" className="ov-file" onClick={() => setAll((v) => !v)}><span className="grow">{all ? 'Show fewer' : `Show all ${items.length}`}</span></button>}
+      {visible.length > 5 && <button type="button" className="ov-file" onClick={() => setAll((v) => !v)}><span className="grow">{all ? 'Show fewer' : `Show all ${visible.length}`}</span></button>}
     </>
   );
 }
@@ -444,15 +483,30 @@ const scheduledLater = (q: Scheduled) => q.due_at * 1000 > Date.now() + 60000;
 const localInput = (seconds: number) => { const d = new Date(seconds * 1000); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); };
 
 export function QueueSection({ source, chat }: { source: Source; chat: Chat }) {
-  const [items, setItems] = useState<Scheduled[]>([]);
+  const [items, setItems] = useState<Scheduled[] | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const loadSequence = useRef(0);
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const [draftAt, setDraftAt] = useState('');
   const [error, setError] = useState('');
   const load = useCallback(() => {
-    source.command({ type: 'schedules', session_id: chat.id }, 'schedules').then((r) => setItems(((r.messages as Scheduled[]) || []).filter((m) => m.status === 'pending' || m.status === 'queued').reverse())).catch(() => setItems([]));
+    const sequence = ++loadSequence.current;
+    return source.command({ type: 'schedules', session_id: chat.id }, 'schedules')
+      .then((r) => {
+        if (sequence !== loadSequence.current) return;
+        setItems(((r.messages as Scheduled[]) || []).filter((m) => m.status === 'pending' || m.status === 'queued').reverse());
+        setLoadFailed(false);
+      })
+      .catch(() => { if (sequence === loadSequence.current) setLoadFailed(true); });
   }, [source, chat.id]);
-  useEffect(() => { load(); const t = window.setInterval(load, 5000); return () => window.clearInterval(t); }, [load, chat.lastAt]);
+  useEffect(() => {
+    let active = true;
+    let timer: number;
+    const poll = () => { void load().finally(() => { if (active) timer = window.setTimeout(poll, 5000); }); };
+    poll();
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [load, chat.lastAt]);
   const run = (req: Record<string, unknown>, reply: string) => {
     setError('');
     source.command(req, reply).then(() => { setEditing(null); load(); }).catch((e: Error) => setError(
@@ -463,8 +517,10 @@ export function QueueSection({ source, chat }: { source: Source; chat: Chat }) {
   return (
     <>
       <div className="ov-label">Queued</div>
-      {items.length === 0 && <p className="ov-empty">Messages you send while the agent works, or schedule for later, wait here.</p>}
-      {items.map((q) => {
+      {loadFailed && <p className="ov-empty" role="status">Could not load queued messages.</p>}
+      {loadFailed && <button type="button" className="ov-file" onClick={load}>Retry loading queued messages</button>}
+      {!loadFailed && items?.length === 0 && <p className="ov-empty">Messages you send while the agent works, or schedule for later, wait here.</p>}
+      {items?.map((q) => {
         const timed = scheduledLater(q);
         const at = Date.parse(draftAt);
         return editing === q.id ? (
@@ -481,10 +537,10 @@ export function QueueSection({ source, chat }: { source: Source; chat: Chat }) {
           </form>
         ) : (
         <div key={q.id} className="ov-queued">
+          <p className="meta">{timed ? `Sends ${when(new Date(q.due_at * 1000).toISOString())}` : 'When the agent is free'}</p>
           <p>{q.text}</p>
-          <div className="row-actions">
-            <span className="meta grow">{timed ? `Sends ${when(new Date(q.due_at * 1000).toISOString())}` : 'Next'}</span>
-            <button type="button" className="btn ghost sm" title="Stop the current turn and send this next" onClick={() => run({ type: 'send_now', session_id: chat.id, id: q.id }, 'send_now_ack')}>Send now</button>
+          <div className="row-actions" role="group" aria-label="Queued message actions">
+            <button type="button" className="btn outline sm" title="Stop the current turn and send this next" onClick={() => run({ type: 'send_now', session_id: chat.id, id: q.id }, 'send_now_ack')}>Send now</button>
             <button type="button" className="btn ghost sm" onClick={() => { setEditing(q.id); setDraft(q.text); setDraftAt(timed ? localInput(q.due_at) : ''); }}>Edit</button>
             <button type="button" className="btn ghost sm" onClick={() => run({ type: 'cancel_schedule', session_id: chat.id, id: q.id }, 'cancel_schedule_ack')}>Remove</button>
           </div>

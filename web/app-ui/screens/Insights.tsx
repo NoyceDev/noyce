@@ -48,7 +48,9 @@ export function Insights({ source, limits }: { source: Source; limits: ProviderL
     try { localStorage.setItem('gnomcode-app-range', range); } catch { /* storage unavailable */ }
     setData(null);
     setError(false);
-    source.insights(range).then(setData).catch(() => setError(true));
+    let current = true;
+    source.insights(range).then((result) => { if (current) setData(result); }).catch(() => { if (current) setError(true); });
+    return () => { current = false; };
   }, [source, range]);
 
   return (
