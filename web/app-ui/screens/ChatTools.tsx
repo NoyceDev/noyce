@@ -67,7 +67,7 @@ export function SetupNotice({ source, chat, setup, onDone, onTerminal }: { sourc
 
 /* ---------- Agent terminal ---------- */
 
-type XTerm = { open: (el: HTMLElement) => void; write: (d: Uint8Array | string) => void; reset: () => void; dispose: () => void; onData: (fn: (d: string) => void) => void; cols: number; rows: number; loadAddon: (a: unknown) => void };
+type XTerm = { open: (el: HTMLElement) => void; write: (d: Uint8Array | string) => void; reset: () => void; dispose: () => void; onData: (fn: (d: string) => void) => void; cols: number; rows: number; resize: (cols: number, rows: number) => void; loadAddon: (a: unknown) => void };
 type XTermGlobal = { Terminal: new (o: Record<string, unknown>) => XTerm; FitAddon?: { FitAddon: new () => { fit: () => void } } };
 
 let xtermLoad: Promise<XTermGlobal> | null = null;
@@ -99,7 +99,21 @@ function XTermView({ source, terminalId }: { source: Source; terminalId: string 
     let cursor = 0;
     let timer = 0;
     let fit: { fit: () => void } | null = null;
-    const observer = new ResizeObserver(() => { try { fit?.fit(); } catch { /* not attached yet */ } });
+    // The agent draws for one size. The viewer that opened the terminal, typed in it last or whose own
+    // pane changed size sets it; the others take that size. Sending the size on every poll made two
+    // viewers (a laptop and a phone) resize the agent back and forth, which garbled both screens.
+    let claim = true;
+    // Watches the whole pane, not the scrolling area inside it: a scrollbar appearing after taking a
+    // wider size must not count as this viewer resizing. The first report is the size it opened at.
+    let seen = '';
+    const observer = new ResizeObserver(([entry]) => {
+      const size = `${Math.round(entry.contentRect.width)}x${Math.round(entry.contentRect.height)}`;
+      if (size === seen) return;
+      const first = !seen;
+      seen = size;
+      if (first) return;
+      try { fit?.fit(); claim = true; } catch { /* not attached yet */ }
+    });
     const id = terminalId;
     loadXterm().then((x) => {
       if (!alive || !host.current) return;
@@ -108,7 +122,7 @@ function XTermView({ source, terminalId }: { source: Source; terminalId: string 
       if (x.FitAddon) { fit = new x.FitAddon.FitAddon(); term.loadAddon(fit); }
       term.open(host.current);
       try { fit?.fit(); } catch { /* sized on next frame */ }
-      observer.observe(host.current);
+      observer.observe(host.current.parentElement || host.current);
       // Keys go out strictly in the order they were typed: one request at a time, and whatever was typed
       // while it was on its way goes in the next one. Separate requests in flight together can arrive in
       // any order, which typed "hey" into the agent as "yeh".
@@ -123,18 +137,22 @@ function XTermView({ source, terminalId }: { source: Source; terminalId: string 
           .catch((e: Error) => setError(e.message))
           .finally(() => { sending = false; flush(); });
       };
-      term.onData((text) => { pending += text; flush(); });
+      term.onData((text) => { pending += text; claim = true; flush(); });
       const poll = () => {
         if (!alive || !term) return;
-        source.command({ type: 'terminal_screen', session_id: id, after: cursor, cols: term.cols, rows: term.rows }, 'terminal_screen')
+        const sizing = claim ? { cols: term.cols, rows: term.rows } : {};
+        claim = false;
+        source.command({ type: 'terminal_screen', session_id: id, after: cursor, ...sizing }, 'terminal_screen')
           .then((r: Reply) => {
             if (!term) return;
+            // Draw at the size the agent drew for, before writing what it drew.
+            if (typeof r.cols === 'number' && typeof r.rows === 'number' && (r.cols !== term.cols || r.rows !== term.rows)) term.resize(r.cols, r.rows);
             if (r.reset) term.reset();
             if (Array.isArray(r.terminal_data) && r.terminal_data.length) term.write(new Uint8Array(r.terminal_data as number[]));
             if (typeof r.cursor === 'number') cursor = r.cursor;
             setError('');
           })
-          .catch((e: Error) => setError(e.message))
+          .catch((e: Error) => { if ('cols' in sizing) claim = true; setError(e.message); })
           .finally(() => { if (alive) timer = window.setTimeout(poll, document.hidden ? 2000 : 350); });
       };
       poll();
