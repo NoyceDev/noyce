@@ -403,7 +403,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
               </div>
             ))}
 
-            {(chat.state === 'running' || sentAt !== null) && approvals.length === 0 && messages !== null && <Working source={source} chat={chat} messages={messages} />}
+            {(chat.state === 'running' || sentAt !== null) && approvals.length === 0 && setup?.blocker !== 'permission' && messages !== null && <Working source={source} chat={chat} messages={messages} />}
             {approvals.map((a) => (
               <div key={a.id} className="inline-ask" role="group" aria-label="The agent is asking">
                 <span className="grow">{a.summary}</span>

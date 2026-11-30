@@ -17,7 +17,7 @@ const str = (v: unknown, fallback = '') => (typeof v === 'string' ? v : fallback
 /* ---------- Setup: trust the folder, finish sign-in, limit reached ---------- */
 
 export interface Setup {
-  blocker: 'trust_folder' | 'setup' | null;
+  blocker: 'trust_folder' | 'setup' | 'permission' | null;
   folder: string;
   agent: string;
   limitMessage: string;
@@ -50,6 +50,15 @@ export function SetupNotice({ source, chat, setup, onDone, onTerminal }: { sourc
           source.command({ type: 'trust_folder', session_id: chat.id }, 'trust_folder_ack').then(onDone).catch((e: Error) => setError(e.message)).finally(() => setBusy(false));
         }}>{busy ? 'Trusting...' : 'Trust folder'}</button>
         {error && <span className="error" role="alert">{error}</span>}
+      </div>
+    );
+  }
+  if (setup.blocker === 'permission') {
+    // Asked in the agent's own terminal, so only an answer there lets it continue.
+    return (
+      <div className="notice" role="alert">
+        <span className="grow"><b>{setup.agent} is waiting for your permission.</b> It asked in its terminal and will not continue until you answer there.</span>
+        <button type="button" className="btn primary" onClick={onTerminal}>Answer in terminal</button>
       </div>
     );
   }

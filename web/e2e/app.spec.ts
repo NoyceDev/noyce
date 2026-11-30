@@ -180,6 +180,20 @@ test('a queued message lists in send order and Send now asks the computer to sen
   await expect.poll(() => sentNow).toMatchObject({ type: 'send_now', id: 'q-2' });
 });
 
+test('a permission the agent asks for in its terminal shows in the chat and opens the terminal', async ({ page, openApp }) => {
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON?.() ?? {};
+    if (body.type === 'setup') return route.fulfill({ json: { type: 'setup', session_id: body.session_id, blocker: 'permission', agent: 'Claude Code', folder: '', limit_message: null, busy: null } });
+    return route.continue();
+  });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const ask = page.getByRole('alert').filter({ hasText: 'waiting for your permission' });
+  await expect(ask).toContainText('Claude Code');
+  await ask.getByRole('button', { name: 'Answer in terminal' }).click();
+  await expect(page.getByRole('region', { name: 'Agent terminal' })).toBeVisible();
+});
+
 test('editing a scheduled message can change when it sends; a queued one edits text only', async ({ page, openApp }) => {
   const inAnHour = Math.floor(Date.now() / 1000) + 3600;
   let saved: Record<string, unknown> | null = null;
