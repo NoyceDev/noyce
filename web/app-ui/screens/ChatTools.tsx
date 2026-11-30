@@ -371,36 +371,59 @@ export function ArtifactsSection({ source, chat, onOpen }: { source: Source; cha
 
 type Scheduled = { id: string; text: string; due_at: number; status: string };
 
+/** Waiting for a set time, rather than for the agent to be free. */
+const scheduledLater = (q: Scheduled) => q.due_at * 1000 > Date.now() + 60000;
+/** A Unix time as the value a datetime-local field shows, in this device's time zone. */
+const localInput = (seconds: number) => { const d = new Date(seconds * 1000); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); };
+
 export function QueueSection({ source, chat }: { source: Source; chat: Chat }) {
   const [items, setItems] = useState<Scheduled[]>([]);
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
+  const [draftAt, setDraftAt] = useState('');
   const [error, setError] = useState('');
   const load = useCallback(() => {
-    source.command({ type: 'schedules', session_id: chat.id }, 'schedules').then((r) => setItems(((r.messages as Scheduled[]) || []).filter((m) => m.status === 'pending' || m.status === 'queued'))).catch(() => setItems([]));
+    source.command({ type: 'schedules', session_id: chat.id }, 'schedules').then((r) => setItems(((r.messages as Scheduled[]) || []).filter((m) => m.status === 'pending' || m.status === 'queued').reverse())).catch(() => setItems([]));
   }, [source, chat.id]);
   useEffect(() => { load(); const t = window.setInterval(load, 5000); return () => window.clearInterval(t); }, [load, chat.lastAt]);
-  const run = (req: Record<string, unknown>, reply: string) => { setError(''); source.command(req, reply).then(() => { setEditing(null); load(); }).catch((e: Error) => setError(e.message)); };
+  const run = (req: Record<string, unknown>, reply: string) => {
+    setError('');
+    source.command(req, reply).then(() => { setEditing(null); load(); }).catch((e: Error) => setError(
+      // A computer on an older Gnomcode does not know Send now yet.
+      req.type === 'send_now' && /unsupported/i.test(e.message) ? 'Update Gnomcode on your computer to use Send now.' : e.message,
+    ));
+  };
   return (
     <>
       <div className="ov-label">Queued</div>
       {items.length === 0 && <p className="ov-empty">Messages you send while the agent works, or schedule for later, wait here.</p>}
-      {items.map((q) => editing === q.id ? (
-        <form key={q.id} className="ov-edit" onSubmit={(e) => { e.preventDefault(); run({ type: 'update_schedule', session_id: chat.id, id: q.id, text: draft }, 'update_schedule_ack'); }}>
-          <label className="sr" htmlFor={`q-${q.id}`}>Edit queued message</label>
-          <textarea id={`q-${q.id}`} value={draft} onChange={(e) => setDraft(e.target.value)} rows={3} />
-          <div className="row-actions"><button type="button" className="btn" onClick={() => setEditing(null)}>Cancel</button><button type="submit" className="btn primary" disabled={!draft.trim()}>Save</button></div>
-        </form>
-      ) : (
+      {items.map((q) => {
+        const timed = scheduledLater(q);
+        const at = Date.parse(draftAt);
+        return editing === q.id ? (
+          <form key={q.id} className="ov-edit" onSubmit={(e) => { e.preventDefault(); run({ type: 'update_schedule', session_id: chat.id, id: q.id, text: draft, ...(timed ? { due_at: Math.floor(at / 1000) } : {}) }, 'update_schedule_ack'); }}>
+            <label className="sr" htmlFor={`q-${q.id}`}>Edit queued message</label>
+            <textarea id={`q-${q.id}`} value={draft} onChange={(e) => setDraft(e.target.value)} rows={3} />
+            {timed && (
+              <>
+                <label className="meta" htmlFor={`qt-${q.id}`}>Send at</label>
+                <input id={`qt-${q.id}`} type="datetime-local" value={draftAt} onChange={(e) => setDraftAt(e.target.value)} />
+              </>
+            )}
+            <div className="row-actions"><button type="button" className="btn" onClick={() => setEditing(null)}>Cancel</button><button type="submit" className="btn primary" disabled={!draft.trim() || (timed && !(at > Date.now()))}>Save</button></div>
+          </form>
+        ) : (
         <div key={q.id} className="ov-queued">
           <p>{q.text}</p>
           <div className="row-actions">
-            <span className="meta grow">{q.due_at * 1000 > Date.now() + 60000 ? `Sends ${when(new Date(q.due_at * 1000).toISOString())}` : 'Next'}</span>
-            <button type="button" className="btn ghost sm" onClick={() => { setEditing(q.id); setDraft(q.text); }}>Edit</button>
+            <span className="meta grow">{timed ? `Sends ${when(new Date(q.due_at * 1000).toISOString())}` : 'Next'}</span>
+            <button type="button" className="btn ghost sm" title="Stop the current turn and send this next" onClick={() => run({ type: 'send_now', session_id: chat.id, id: q.id }, 'send_now_ack')}>Send now</button>
+            <button type="button" className="btn ghost sm" onClick={() => { setEditing(q.id); setDraft(q.text); setDraftAt(timed ? localInput(q.due_at) : ''); }}>Edit</button>
             <button type="button" className="btn ghost sm" onClick={() => run({ type: 'cancel_schedule', session_id: chat.id, id: q.id }, 'cancel_schedule_ack')}>Remove</button>
           </div>
         </div>
-      ))}
+        );
+      })}
       {error && <p className="ov-empty" role="alert">{error}</p>}
     </>
   );

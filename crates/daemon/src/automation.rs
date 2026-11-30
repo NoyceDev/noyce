@@ -22,6 +22,44 @@ pub(crate) async fn command(db: &Arc<Mutex<Database>>, request: Value) -> Value 
     }
 }
 
+/// Puts a queued message first and stops the running turn, so it is delivered next. Runs
+/// outside the conversation lock because the interrupt takes it.
+async fn send_now(
+    db: &Arc<Mutex<Database>>,
+    conversation: String,
+    request: &Value,
+) -> Result<Value, String> {
+    let id = request["id"]
+        .as_str()
+        .filter(|id| {
+            !id.is_empty()
+                && id.len() <= 128
+                && id
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
+        })
+        .ok_or("Invalid schedule ID")?
+        .to_owned();
+    let moved = store(db, {
+        let conversation = conversation.clone();
+        let id = id.clone();
+        move |db| db.send_message_now(&conversation, &id)
+    })
+    .await?;
+    if !moved {
+        return Err("That message was already sent.".into());
+    }
+    let nanos = chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default();
+    let stop = crate::interrupt::command(
+        db,
+        json!({"session_id": conversation, "request_id": format!("now-{nanos}")}),
+    )
+    .await;
+    // The message is first either way; it goes as soon as the agent is free.
+    let interrupted = stop["sent"].as_bool().unwrap_or(false);
+    Ok(json!({"type":"send_now_ack","session_id":conversation,"id":id,"interrupted":interrupted}))
+}
+
 async fn request_inner(db: &Arc<Mutex<Database>>, request: Value) -> Result<Value, String> {
     let kind = request["type"].as_str().unwrap_or("");
     if kind == "notices" {
@@ -70,6 +108,9 @@ async fn request_inner(db: &Arc<Mutex<Database>>, request: Value) -> Result<Valu
         if !store(db, move |db| Ok(db.conversation_launch(&id)?.is_some())).await? {
             return Err("Imported provider sessions are view-only. Start a Gnomcode conversation to use automation.".into());
         }
+    }
+    if kind == "send_now" {
+        return send_now(db, conversation, &request).await;
     }
     let _control = crate::CONVERSATION_CONTROL.lock().await;
     if kind == "resume_on_reset" {
@@ -174,10 +215,27 @@ async fn request_inner(db: &Arc<Mutex<Database>>, request: Value) -> Result<Valu
             .filter(|t| !t.is_empty() && t.len() <= 32 * 1024)
             .ok_or("Write a message first.")?
             .to_owned();
+        // A scheduled message may also move to a new time, under the same limits as scheduling it.
+        let due = match request.get("due_at").filter(|v| !v.is_null()) {
+            None => None,
+            Some(value) => {
+                let due = value.as_i64().ok_or("Choose a delivery time")?;
+                let now = chrono::Utc::now().timestamp();
+                if due <= now || due > now + 366 * 86400 {
+                    return Err("Choose a future time within one year.".into());
+                }
+                Some(due)
+            }
+        };
         let updated = store(db, {
             let conversation = conversation.clone();
             let id = id.clone();
-            move |db| db.update_scheduled_message(&conversation, &id, &text)
+            move |db| {
+                Ok(db.update_scheduled_message(&conversation, &id, &text)?
+                    && due.map_or(Ok(true), |due| {
+                        db.reschedule_message(&conversation, &id, due)
+                    })?)
+            }
         })
         .await?;
         if !updated {
@@ -1133,6 +1191,71 @@ mod tests {
                 .len(),
             2
         );
+    }
+
+    #[tokio::test]
+    async fn editing_a_scheduled_message_can_move_its_time_but_never_into_the_past() {
+        let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
+        let later = chrono::Utc::now().timestamp() + 3600;
+        db.lock()
+            .await
+            .schedule_message("one", "chat", "hello", later)
+            .expect("schedule");
+        let edit = |text: &str, due: Value| json!({"type":"update_schedule","session_id":"chat","id":"one","text":text,"due_at":due});
+        let reply = command(&db, edit("hello again", json!(later + 600))).await;
+        assert_eq!(reply["type"], "update_schedule_ack");
+        let saved = db.lock().await.scheduled_messages("chat").expect("list");
+        assert_eq!(
+            (saved[0].text.as_str(), saved[0].due_at),
+            ("hello again", later + 600)
+        );
+        let past = command(&db, edit("too late", json!(1))).await;
+        assert_eq!(past["type"], "error");
+        // A text-only edit keeps the time.
+        let reply = command(&db, edit("just text", Value::Null)).await;
+        assert_eq!(reply["type"], "update_schedule_ack");
+        assert_eq!(
+            db.lock().await.scheduled_messages("chat").expect("list")[0].due_at,
+            later + 600
+        );
+    }
+
+    #[tokio::test]
+    async fn send_now_puts_a_queued_message_first_and_refuses_one_already_gone() {
+        let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
+        {
+            let guard = db.lock().await;
+            guard
+                .schedule_message("one", "chat", "first", 0)
+                .expect("queue");
+            guard
+                .schedule_message("two", "chat", "second", 0)
+                .expect("queue");
+        }
+        let reply = command(
+            &db,
+            json!({"type":"send_now","session_id":"chat","id":"two"}),
+        )
+        .await;
+        assert_eq!(reply["type"], "send_now_ack");
+        // Nothing is running here, so there was no turn to stop.
+        assert_eq!(reply["interrupted"], false);
+        let next = db
+            .lock()
+            .await
+            .due_messages(chrono::Utc::now().timestamp())
+            .expect("due");
+        assert_eq!(next[0].text, "second");
+        db.lock()
+            .await
+            .cancel_message("chat", "one")
+            .expect("cancel");
+        let gone = command(
+            &db,
+            json!({"type":"send_now","session_id":"chat","id":"one"}),
+        )
+        .await;
+        assert_eq!(gone["type"], "error");
     }
 
     #[tokio::test]

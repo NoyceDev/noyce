@@ -153,6 +153,69 @@ test('the overview browses files, previews one and lists the queue and actions',
   await expect(page.getByRole('region', { name: 'Agent terminal' })).toBeVisible();
 });
 
+test('a queued message lists in send order and Send now asks the computer to send it next', async ({ page, openApp }) => {
+  let sentNow: Record<string, unknown> | null = null;
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON?.() ?? {};
+    if (body.type === 'schedules') {
+      // The computer lists newest first.
+      return route.fulfill({ json: { type: 'schedules', session_id: body.session_id, reset_armed: false, messages: [
+        { id: 'q-2', text: 'second thing', due_at: 0, status: 'pending' },
+        { id: 'q-1', text: 'first thing', due_at: 0, status: 'pending' },
+      ] } });
+    }
+    if (body.type === 'send_now') { sentNow = body; return route.fulfill({ json: { type: 'send_now_ack', session_id: body.session_id, id: body.id, interrupted: true } }); }
+    return route.continue();
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  const toggle = page.getByRole('button', { name: /^(Show|Hide) overview$/ });
+  await expect(toggle).toBeVisible();
+  if ((await toggle.getAttribute('aria-pressed')) !== 'true') await toggle.click();
+  const queued = overview.locator('.ov-queued');
+  await expect(queued.first()).toContainText('first thing');
+  await queued.nth(1).getByRole('button', { name: 'Send now' }).click();
+  await expect.poll(() => sentNow).toMatchObject({ type: 'send_now', id: 'q-2' });
+});
+
+test('editing a scheduled message can change when it sends; a queued one edits text only', async ({ page, openApp }) => {
+  const inAnHour = Math.floor(Date.now() / 1000) + 3600;
+  let saved: Record<string, unknown> | null = null;
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON?.() ?? {};
+    if (body.type === 'schedules') {
+      return route.fulfill({ json: { type: 'schedules', session_id: body.session_id, reset_armed: false, messages: [
+        { id: 's-1', text: 'later thing', due_at: inAnHour, status: 'pending' },
+        { id: 'q-1', text: 'queued thing', due_at: 0, status: 'pending' },
+      ] } });
+    }
+    if (body.type === 'update_schedule') { saved = body; return route.fulfill({ json: { type: 'update_schedule_ack', session_id: body.session_id, id: body.id } }); }
+    return route.continue();
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  const toggle = page.getByRole('button', { name: /^(Show|Hide) overview$/ });
+  await expect(toggle).toBeVisible();
+  if ((await toggle.getAttribute('aria-pressed')) !== 'true') await toggle.click();
+  await overview.locator('.ov-queued', { hasText: 'queued thing' }).getByRole('button', { name: 'Edit' }).click();
+  await expect(overview.getByLabel('Send at')).toHaveCount(0);
+  await overview.getByRole('button', { name: 'Cancel' }).click();
+  await overview.locator('.ov-queued', { hasText: 'later thing' }).getByRole('button', { name: 'Edit' }).click();
+  const at = overview.getByLabel('Send at');
+  await expect(at).not.toHaveValue('');
+  // Two hours from now, in this device's time zone, as the field takes it.
+  const target = await page.evaluate(() => { const d = new Date(Date.now() + 2 * 3600000); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); });
+  await at.fill(target);
+  await overview.getByRole('button', { name: 'Save' }).click();
+  await expect.poll(() => saved).toMatchObject({ type: 'update_schedule', id: 's-1', text: 'later thing' });
+  const due = (saved as unknown as { due_at: number }).due_at;
+  expect(Math.abs(due - (inAnHour + 3600))).toBeLessThan(120);
+});
+
 test('typing / offers quick actions and attachments show as chips', async ({ page, openApp }) => {
   await openApp();
   const box = page.getByRole('textbox', { name: 'Message' });
