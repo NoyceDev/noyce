@@ -529,6 +529,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, layout, onCh
             document.querySelector('[data-pane="overview"]')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
           }}
           onOpenTerminal={() => openTerminal('workspace')}
+          onSendFeedback={watchOnly ? undefined : (feedback) => act(() => source.send(chat.id, feedback).then(() => load()))}
           onRefresh={() => setChangesTick((t) => t + 1)}
           onToast={setToast}
         />

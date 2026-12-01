@@ -691,8 +691,162 @@ pub(crate) async fn git_switch_branch(
     Ok(name.to_owned())
 }
 
-/// Pushes the active branch and opens a GitHub PR via `gh` for any clean/committed checkout.
-pub(crate) async fn git_open_pr(workspace: &Path, gh: &str) -> Result<String, WorktreeError> {
+/// Structured summary of an existing GitHub pull request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct PrSummary {
+    pub(crate) number: u64,
+    pub(crate) url: String,
+    pub(crate) state: String,
+    pub(crate) title: String,
+    pub(crate) base_branch: String,
+}
+
+/// Structured CI check entry from `gh pr view`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct PrCheckItem {
+    pub(crate) name: String,
+    pub(crate) status: String,
+    pub(crate) conclusion: String,
+    pub(crate) details_url: String,
+}
+
+/// Structured PR review entry (untrusted text, bounded).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct PrReviewItem {
+    pub(crate) author: String,
+    pub(crate) state: String,
+    pub(crate) body: String,
+}
+
+/// Pre-flight PR, remote, target, CI check, and review status for a checkout.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct PrStatus {
+    pub(crate) branch: String,
+    pub(crate) remote: Option<String>,
+    pub(crate) dirty: bool,
+    pub(crate) existing_pr: Option<PrSummary>,
+    pub(crate) checks: Vec<PrCheckItem>,
+    pub(crate) reviews: Vec<PrReviewItem>,
+    pub(crate) gh_error: Option<String>,
+}
+
+fn parse_pr_view(raw: &str) -> Option<(PrSummary, Vec<PrCheckItem>, Vec<PrReviewItem>)> {
+    let val: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let number = val.get("number").and_then(serde_json::Value::as_u64)?;
+    let url = val
+        .get("url")
+        .and_then(serde_json::Value::as_str)?
+        .to_owned();
+    let state = val
+        .get("state")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("OPEN")
+        .to_owned();
+    let title = val
+        .get("title")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .chars()
+        .take(200)
+        .collect();
+    let base_branch = val
+        .get("baseRefName")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("main")
+        .to_owned();
+    let checks = val
+        .get("statusCheckRollup")
+        .and_then(serde_json::Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .take(40)
+                .filter_map(|item| {
+                    let name = item
+                        .get("name")
+                        .or_else(|| item.get("context"))
+                        .and_then(serde_json::Value::as_str)?
+                        .chars()
+                        .take(120)
+                        .collect();
+                    let status = item
+                        .get("status")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    let conclusion = item
+                        .get("conclusion")
+                        .or_else(|| item.get("state"))
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    let details_url = item
+                        .get("detailsUrl")
+                        .or_else(|| item.get("targetUrl"))
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    Some(PrCheckItem {
+                        name,
+                        status,
+                        conclusion,
+                        details_url,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let reviews = val
+        .get("reviews")
+        .and_then(serde_json::Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .take(30)
+                .filter_map(|item| {
+                    let author = item
+                        .get("author")
+                        .and_then(|a| a.get("login"))
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("reviewer")
+                        .to_owned();
+                    let state = item
+                        .get("state")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    let body: String = item
+                        .get("body")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("")
+                        .chars()
+                        .take(600)
+                        .collect();
+                    if body.is_empty() && state != "CHANGES_REQUESTED" {
+                        return None;
+                    }
+                    Some(PrReviewItem {
+                        author,
+                        state,
+                        body,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some((
+        PrSummary {
+            number,
+            url,
+            state,
+            title,
+            base_branch,
+        },
+        checks,
+        reviews,
+    ))
+}
+
+/// Inspects active branch, origin remote, existing PR, CI checks, and reviews.
+pub(crate) async fn git_pr_status(workspace: &Path, gh: &str) -> Result<PrStatus, WorktreeError> {
     let top = git(workspace, &["rev-parse", "--show-toplevel"])
         .await
         .map_err(|e| match e {
@@ -700,9 +854,102 @@ pub(crate) async fn git_open_pr(workspace: &Path, gh: &str) -> Result<String, Wo
             _ => WorktreeError::NotGit,
         })?;
     let top = PathBuf::from(top);
+    let branch = git(&top, &["symbolic-ref", "--short", "-q", "HEAD"])
+        .await
+        .map_err(|_| WorktreeError::DetachedHead)?;
+    let remote = git(&top, &["remote", "get-url", "origin"]).await.ok();
+    let dirty = !git(&top, &["status", "--porcelain"]).await?.is_empty();
+
+    let mut existing_pr = None;
+    let mut checks = Vec::new();
+    let mut reviews = Vec::new();
+    let mut gh_error = None;
+
+    if remote.is_some() {
+        match run(
+            gh,
+            &top,
+            &[
+                "pr",
+                "view",
+                &branch,
+                "--json",
+                "number,url,state,title,baseRefName,statusCheckRollup,reviews",
+            ],
+        )
+        .await
+        {
+            Ok(out) if out.ok => {
+                if let Some((summary, c, r)) = parse_pr_view(&out.stdout) {
+                    existing_pr = Some(summary);
+                    checks = c;
+                    reviews = r;
+                }
+            }
+            Ok(out) => {
+                let text = if out.stderr.is_empty() {
+                    out.stdout
+                } else {
+                    out.stderr
+                };
+                if text.contains("not logged")
+                    || text.contains("auth login")
+                    || text.contains("HTTP 401")
+                    || text.contains("Bad credentials")
+                {
+                    gh_error = Some(WorktreeError::GhUnavailable.to_string());
+                }
+            }
+            Err(WorktreeError::GitMissing) => {
+                gh_error = Some(WorktreeError::GhUnavailable.to_string());
+            }
+            Err(err) => {
+                gh_error = Some(err.to_string());
+            }
+        }
+    }
+
+    Ok(PrStatus {
+        branch,
+        remote,
+        dirty,
+        existing_pr,
+        checks,
+        reviews,
+        gh_error,
+    })
+}
+
+/// Pushes branch and creates a PR with user-reviewed draft fields, avoiding duplicate PRs.
+pub(crate) async fn git_open_pr_with_draft(
+    workspace: &Path,
+    gh: &str,
+    title: Option<&str>,
+    body: Option<&str>,
+    base: Option<&str>,
+) -> Result<String, WorktreeError> {
+    let status = git_pr_status(workspace, gh).await?;
+    if let Some(existing) = status.existing_pr
+        && existing.state == "OPEN"
+    {
+        return Ok(existing.url);
+    }
+    let top = PathBuf::from(git(workspace, &["rev-parse", "--show-toplevel"]).await?);
     let branch = git_push(&top).await?;
-    let pr = run(gh, &top, &["pr", "create", "--fill", "--head", &branch]).await;
-    match pr {
+    let mut args = vec!["pr", "create", "--head", &branch];
+    let title_trimmed = title.map(str::trim).filter(|s| !s.is_empty());
+    let body_trimmed = body.map(str::trim).filter(|s| !s.is_empty());
+    let base_trimmed = base.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(t) = title_trimmed {
+        args.extend(["--title", t]);
+        args.extend(["--body", body_trimmed.unwrap_or("")]);
+    } else {
+        args.push("--fill");
+    }
+    if let Some(b) = base_trimmed {
+        args.extend(["--base", b]);
+    }
+    match run(gh, &top, &args).await {
         Ok(out) if out.ok => Ok(first_url(&out.stdout)
             .or_else(|| first_url(&out.stderr))
             .unwrap_or_else(|| out.stdout.clone())),
@@ -712,16 +959,28 @@ pub(crate) async fn git_open_pr(workspace: &Path, gh: &str) -> Result<String, Wo
             } else {
                 out.stderr
             };
-            if text.contains("not logged") || text.contains("auth login") {
-                Err(WorktreeError::GhUnavailable)
+            if text.contains("not logged")
+                || text.contains("auth login")
+                || text.contains("HTTP 401")
+            {
+                Err(WorktreeError::PullRequest(format!(
+                    "Pushed {branch} to origin, but PR creation failed: GitHub CLI is not signed in."
+                )))
             } else if let Some(url) = first_url(&text) {
                 Ok(url)
             } else {
-                Err(WorktreeError::PullRequest(last_line(&text)))
+                Err(WorktreeError::PullRequest(format!(
+                    "Pushed {branch} to origin, but PR creation failed: {}",
+                    last_line(&text)
+                )))
             }
         }
-        Err(WorktreeError::GitMissing) => Err(WorktreeError::GhUnavailable),
-        Err(error) => Err(error),
+        Err(WorktreeError::GitMissing) => Err(WorktreeError::PullRequest(format!(
+            "Pushed {branch} to origin, but PR creation failed: GitHub CLI (gh) is not installed."
+        ))),
+        Err(error) => Err(WorktreeError::PullRequest(format!(
+            "Pushed {branch} to origin, but PR creation failed: {error}"
+        ))),
     }
 }
 
@@ -1298,5 +1557,86 @@ mod tests {
             git_push(repo.path()).await,
             Err(WorktreeError::DetachedHead)
         ));
+    }
+
+    #[tokio::test]
+    async fn git_pr_status_parses_existing_pr_failed_ci_and_revoked_auth() {
+        let repo = repo();
+        let remote = tempfile::tempdir().expect("remote");
+        sh(remote.path(), &["init", "-q", "--bare"]);
+        sh(
+            repo.path(),
+            &["remote", "add", "origin", &remote.path().to_string_lossy()],
+        );
+        let tools = tempfile::tempdir().expect("tools");
+        let gh_ok = if cfg!(windows) {
+            let p = tools.path().join("gh-pr.cmd");
+            std::fs::write(
+                &p,
+                "@echo off\r\nif \"%1\"==\"pr\" if \"%2\"==\"view\" (\r\n  echo {\"number\":42,\"url\":\"https://github.com/o/r/pull/42\",\"state\":\"OPEN\",\"title\":\"Demo\",\"baseRefName\":\"main\",\"statusCheckRollup\":[{\"name\":\"ci\",\"status\":\"COMPLETED\",\"conclusion\":\"FAILURE\",\"detailsUrl\":\"https://ci/1\"}],\"reviews\":[{\"author\":{\"login\":\"alice\"},\"state\":\"CHANGES_REQUESTED\",\"body\":\"Fix lint\"}]}\r\n  exit /b 0\r\n)\r\nexit /b 1\r\n",
+            ).expect("cmd");
+            p.to_string_lossy().into_owned()
+        } else {
+            let p = tools.path().join("gh-pr.sh");
+            std::fs::write(
+                &p,
+                "#!/bin/sh\nif [ \"$1\" = \"pr\" ] && [ \"$2\" = \"view\" ]; then\n  echo '{\"number\":42,\"url\":\"https://github.com/o/r/pull/42\",\"state\":\"OPEN\",\"title\":\"Demo\",\"baseRefName\":\"main\",\"statusCheckRollup\":[{\"name\":\"ci\",\"status\":\"COMPLETED\",\"conclusion\":\"FAILURE\",\"detailsUrl\":\"https://ci/1\"}],\"reviews\":[{\"author\":{\"login\":\"alice\"},\"state\":\"CHANGES_REQUESTED\",\"body\":\"Fix lint\"}]}'\n  exit 0\nfi\nexit 1\n",
+            ).expect("sh");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let mut perms = std::fs::metadata(&p).expect("meta").permissions();
+                perms.set_mode(0o755);
+                std::fs::set_permissions(&p, perms).expect("chmod");
+            }
+            p.to_string_lossy().into_owned()
+        };
+
+        let status = git_pr_status(repo.path(), &gh_ok).await.expect("status");
+        assert_eq!(status.existing_pr.as_ref().map(|p| p.number), Some(42));
+        assert_eq!(status.checks.len(), 1);
+        assert_eq!(status.checks[0].conclusion, "FAILURE");
+        assert_eq!(status.reviews.len(), 1);
+        assert_eq!(status.reviews[0].author, "alice");
+    }
+
+    #[tokio::test]
+    async fn git_open_pr_with_draft_preserves_push_receipt_on_pr_failure() {
+        let repo = repo();
+        let remote = tempfile::tempdir().expect("remote");
+        sh(remote.path(), &["init", "-q", "--bare"]);
+        sh(
+            repo.path(),
+            &["remote", "add", "origin", &remote.path().to_string_lossy()],
+        );
+        let tools = tempfile::tempdir().expect("tools");
+        let gh_fail = if cfg!(windows) {
+            let p = tools.path().join("gh-fail.cmd");
+            std::fs::write(
+                &p,
+                "@echo off\r\nif \"%1\"==\"pr\" if \"%2\"==\"view\" exit /b 1\r\necho permission denied 1>&2\r\nexit /b 1\r\n",
+            ).expect("cmd");
+            p.to_string_lossy().into_owned()
+        } else {
+            let p = tools.path().join("gh-fail.sh");
+            std::fs::write(
+                &p,
+                "#!/bin/sh\nif [ \"$1\" = \"pr\" ] && [ \"$2\" = \"view\" ]; then exit 1; fi\necho \"permission denied\" >&2\nexit 1\n",
+            ).expect("sh");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let mut perms = std::fs::metadata(&p).expect("meta").permissions();
+                perms.set_mode(0o755);
+                std::fs::set_permissions(&p, perms).expect("chmod");
+            }
+            p.to_string_lossy().into_owned()
+        };
+
+        let err = git_open_pr_with_draft(repo.path(), &gh_fail, Some("Title"), Some("Body"), None)
+            .await
+            .expect_err("pr create fails");
+        assert!(err.to_string().contains("Pushed"));
+        assert!(err.to_string().contains("PR creation failed"));
     }
 }

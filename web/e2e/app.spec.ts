@@ -1716,3 +1716,82 @@ test('session toolbar: git menu states, dirty switch guard, failed push, narrow 
   const axe = await new AxeBuilder({ page }).include('.session-toolbar').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
   expect(axe.violations).toEqual([]);
 });
+
+test('git pr: pre-flight target, existing PR CI/review selection, explicit agent feedback, and WCAG AA', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  let sentPrompt = '';
+
+  await page.route(/\/api\/v1\/sessions\?page=1/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const s of body.sessions || []) s.managed = true;
+    return route.fulfill({ response, json: body });
+  });
+
+  await page.route('**/api/v1/sessions/*/prompt', async (route) => {
+    const body = route.request().postDataJSON();
+    sentPrompt = String(body.text || body.message || '');
+    return route.fulfill({ json: { ok: true } });
+  });
+
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type === 'session_changes') {
+      return route.fulfill({
+        json: {
+          type: 'session_changes',
+          diff: '',
+          files: [],
+          git_branch: { name: 'feat/pr-demo', upstream: 'origin/feat/pr-demo', ahead: 1, behind: 0 },
+        },
+      });
+    }
+    if (body.type === 'git_pr_status') {
+      return route.fulfill({
+        json: {
+          type: 'git_pr_status',
+          pr: {
+            branch: 'feat/pr-demo',
+            remote: 'https://github.com/o/r.git',
+            dirty: false,
+            existing_pr: { number: 42, url: 'https://github.com/o/r/pull/42', state: 'OPEN', title: 'Add feature', base_branch: 'main' },
+            checks: [{ name: 'clippy', status: 'COMPLETED', conclusion: 'FAILURE', details_url: 'https://ci/1' }],
+            reviews: [{ author: 'alice', state: 'CHANGES_REQUESTED', body: 'Handle empty input' }],
+            gh_error: null,
+          },
+        },
+      });
+    }
+    if (body.type === 'send_message' || body.type === 'prompt') {
+      sentPrompt = String(body.text || body.message || '');
+      return route.fulfill({ json: { type: 'prompt_ack', ok: true } });
+    }
+    return route.continue();
+  });
+
+  await openApp();
+  await page.locator('.chat-row').first().click();
+
+  const toolbar = page.getByRole('region', { name: 'Session Git and Sources' });
+  await toolbar.getByRole('button', { name: 'Git' }).click();
+  await page.getByRole('menuitem', { name: /Create pull request/ }).click();
+
+  const dialog = page.getByRole('dialog', { name: 'Pull request & CI review' });
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText('feat/pr-demo');
+  await expect(dialog).toContainText('#42');
+  await expect(dialog).toContainText('FAILURE');
+  await expect(dialog).toContainText('untrusted external text');
+
+  // Explicit selection before send
+  await dialog.getByRole('checkbox', { name: /clippy/ }).check();
+  await dialog.getByRole('checkbox', { name: /alice/ }).check();
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/7c9dbb16-648e-4576-8ee6-5302e04efb04/ide-08-git-pr.png' });
+
+  const axe = await new AxeBuilder({ page }).include('[role="dialog"]').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+
+  await dialog.getByRole('button', { name: 'Send selected to agent' }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(sentPrompt).toContain('clippy');
+});
