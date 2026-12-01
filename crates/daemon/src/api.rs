@@ -127,6 +127,15 @@ pub fn build_router(state: AppState) -> Router {
                 )
             }),
         )
+        .route(
+            "/vendor/monaco-editor-worker.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../../../web/public/vendor/monaco-editor-worker.js"),
+                )
+            }),
+        )
         .route("/api/v1/limits/{provider}", post(limits_toggle_handler))
         .route("/app", get(app_ui::page_handler))
         .route("/app/app.js", get(app_ui::script_handler))
@@ -480,6 +489,8 @@ mod tests {
             .to_str()
             .expect("header");
         assert!(csp.contains("script-src 'self'"));
+        assert!(csp.contains("worker-src 'self'"));
+        assert!(csp.contains("font-src 'self' data:"));
         assert!(
             !csp.split(';')
                 .find(|directive| directive.trim().starts_with("script-src"))

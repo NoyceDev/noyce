@@ -15,6 +15,7 @@ pub mod doctor;
 pub mod features;
 pub mod handoff_eval;
 mod interrupt;
+mod lsp;
 pub mod model_catalog;
 pub mod onboarding;
 pub mod pro;

@@ -12,17 +12,21 @@ const terser = require(path.join(root, 'web/node_modules/next/dist/compiled/ters
 
 // Builds the shared app (web/app-ui) that desktop, web and phone all load. `--app` is accepted
 // for older scripts and changes nothing.
-const entry = path.join(root, 'web/app-ui/main.tsx');
 const outDir = path.join(root, 'crates/daemon/src');
-const outFile = 'app-ui.js';
-const outPath = path.join(outDir, outFile);
 const loaderPath = path.join(root, 'scripts/local-console-loader.cjs');
+const outputs = [
+  { name: 'app-ui', destination: path.join(outDir, 'app-ui.js') },
+  { name: 'monaco-editor-worker', destination: path.join(root, 'web/public/vendor/monaco-editor-worker.js') },
+];
 
 const config = {
   context: root,
   mode: 'production',
   devtool: false,
-  entry,
+  entry: {
+    'app-ui': path.join(root, 'web/app-ui/main.tsx'),
+    'monaco-editor-worker': path.join(root, 'web/node_modules/monaco-editor/esm/vs/editor/editor.worker.js'),
+  },
   plugins: [
     new webpack.DefinePlugin({
       'process.env.NODE_ENV': JSON.stringify('production'),
@@ -33,7 +37,7 @@ const config = {
   ],
   output: {
     path: outDir,
-    filename: outFile,
+    filename: '[name].js',
     charset: true,
   },
   resolve: {
@@ -46,6 +50,10 @@ const config = {
         test: /\.tsx?$/,
         exclude: /node_modules/,
         use: [{ loader: loaderPath }],
+      },
+      {
+        test: /\.css$/,
+        type: 'asset/source',
       },
     ],
   },
@@ -94,23 +102,27 @@ await new Promise((resolve, reject) => {
   });
 });
 
-const raw = memfs.get(path.resolve(outPath));
-assert.ok(raw && raw.length > 0, `Compiled ${outFile} must not be empty`);
-const minified = await terser.minify(raw, {
-  compress: true,
-  mangle: true,
-  sourceMap: false,
-  format: { ascii_only: true, comments: false },
-});
-assert.ok(minified.code && minified.code.length > 0, `Minified ${outFile} must not be empty`);
-const normalized = minified.code.replace(/\r\n/g, '\n').replace(/^\s*\/\/# sourceMappingURL=.*$/gm, '').trimEnd() + '\n';
-assert.doesNotMatch(normalized, /sourceMappingURL/i, 'Built bundle must never contain sourceMappingURL');
-
+for (const output of outputs) {
+  const fileName = `${output.name}.js`;
+  const raw = memfs.get(path.resolve(outDir, fileName));
+  assert.ok(raw && raw.length > 0, `Compiled ${fileName} must not be empty`);
+  const minified = await terser.minify(raw, {
+    compress: true,
+    mangle: true,
+    sourceMap: false,
+    format: { ascii_only: true, comments: false },
+  });
+  assert.ok(minified.code && minified.code.length > 0, `Minified ${fileName} must not be empty`);
+  const normalized = minified.code.replace(/\r\n/g, '\n').replace(/^\s*\/\/# sourceMappingURL=.*$/gm, '').trimEnd() + '\n';
+  assert.doesNotMatch(normalized, /sourceMappingURL/i, 'Built bundles must never contain sourceMappingURL');
+  if (process.argv.includes('--check')) {
+    const existing = (await readFile(output.destination, 'utf8')).replace(/\r\n/g, '\n');
+    assert.equal(existing, normalized, `Stale ${path.relative(root, output.destination)}; run node scripts/build-local-console.mjs`);
+  } else {
+    await writeFile(output.destination, normalized, 'utf8');
+    console.log(`WROTE ${path.relative(root, output.destination)} (${normalized.length} bytes)`);
+  }
+}
 if (process.argv.includes('--check')) {
-  const existing = (await readFile(outPath, 'utf8')).replace(/\r\n/g, '\n');
-  assert.equal(existing, normalized, `Stale crates/daemon/src/${outFile}; run node scripts/build-local-console.mjs`);
-  console.log(`PASS: local console React bundle matches crates/daemon/src/${outFile}`);
-} else {
-  await writeFile(outPath, normalized, 'utf8');
-  console.log(`WROTE crates/daemon/src/${outFile} (${normalized.length} bytes)`);
+  console.log('PASS: local console and Monaco worker bundles match their sources');
 }
