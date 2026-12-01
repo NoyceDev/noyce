@@ -27,6 +27,7 @@ mod session_artifacts;
 mod session_changes;
 mod session_setup;
 pub mod sync;
+mod tasks;
 pub mod update;
 pub mod vendor_limits;
 pub(crate) mod workspace_files;

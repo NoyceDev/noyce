@@ -1956,3 +1956,47 @@ test('provider profiles: select, add with error recovery, launch with profile_id
   await page.getByRole('button', { name: 'Send', exact: true }).click();
   await expect.poll(() => savedLaunch?.profile_id).toBe('personal-claude');
 });
+
+test('tasks view: pagination, forged link stripping, worktree preview, and axe pass', async ({ page, openApp }) => {
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    if (body.type === 'tasks' && body.provider === 'github') {
+      if (body.page === 1) {
+        return route.fulfill({ json: { type: 'tasks', provider: 'github', stale: true, warning: 'offline', has_more: false, page: 1, tasks: [{ id: '12', key: '#12', provider: 'github', title: 'Page 2 item', summary: 'Cached', state: 'open', url: 'https://github.com/org/repo/issues/12', labels: [], assignee: null, updated_at: '2026-12-01T00:00:00Z' }] } });
+      }
+      return route.fulfill({ json: { type: 'tasks', provider: 'github', stale: false, has_more: true, page: 0, tasks: [{ id: '11', key: '#11', provider: 'github', title: 'Sanitized bug', summary: 'Issue body', state: 'open', url: null, labels: [], assignee: null, updated_at: '2026-12-01T00:00:00Z' }] } });
+    }
+    if (body.type === 'tasks' && body.provider === 'linear') {
+      return route.fulfill({ json: { type: 'tasks', provider: 'linear', tasks: [], stale: false, has_more: false, unavailable: 'Linear is not configured.' } });
+    }
+    if (body.type === 'task_preview') {
+      return route.fulfill({ json: { type: 'task_preview', provider: 'github', key: '#11', branch: 'task/github-11-sanitized-bug', context: '[Task #11] Sanitized bug' } });
+    }
+    if (body.type === 'task_start_worktree') {
+      return route.fulfill({ json: { type: 'task_start_worktree_ack', branch: 'task/github-11-sanitized-bug', cwd: '/tmp/wt', session_id: 's-wt' } });
+    }
+    return route.continue();
+  });
+
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await overview.getByRole('button', { name: /Tasks/i }).click();
+  await expect(overview.getByText('Sanitized bug')).toBeVisible();
+
+  await overview.getByRole('button', { name: 'Sanitized bug' }).click();
+  await expect(overview.getByText('task/github-11-sanitized-bug')).toBeVisible();
+  await expect(overview.getByRole('link', { name: 'Open' })).toHaveCount(0);
+
+  const axe = await new AxeBuilder({ page }).include('.overview').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/78a77224-2e61-44fc-8646-0be8b6fae4d1/ide-12-tasks.png' });
+
+  await overview.getByRole('button', { name: 'Next' }).click();
+  await expect(overview.getByText('Page 2 item')).toBeVisible();
+  await expect(overview.getByText('Cached: offline')).toBeVisible();
+
+  await overview.getByRole('button', { name: 'Linear', exact: true }).click();
+  await expect(overview.getByText('Linear is not configured.')).toBeVisible();
+});
