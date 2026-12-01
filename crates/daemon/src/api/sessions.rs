@@ -392,11 +392,29 @@ pub(super) async fn delete_conversation_handler(
     // A running agent is stopped first; "not found" only means nothing was hosted.
     let _ = stop_session_handler(headers.clone(), Path(id.clone()), State(state.clone())).await;
     let _control = crate::CONVERSATION_CONTROL.lock().await;
-    let db = state.db.lock().await;
-    let sessions = db.list_active_sessions(usize::MAX).unwrap_or_default();
     let hosted = gnomcode_pty::list_active_sessions();
-    let native = crate::remote::active_conversation_id(&db, &id, &sessions, &hosted)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let native = {
+        let db = state.db.lock().await;
+        let sessions = db.list_active_sessions(usize::MAX).unwrap_or_default();
+        crate::remote::active_conversation_id(&db, &id, &sessions, &hosted)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    };
+    let shell_prefixes = [
+        format!("workspace-terminal-{id}"),
+        format!("workspace-terminal-{native}"),
+    ];
+    for record in &hosted {
+        if shell_prefixes.iter().any(|prefix| {
+            record.session_id == *prefix
+                || record
+                    .session_id
+                    .strip_prefix(prefix)
+                    .is_some_and(|rest| rest.starts_with('-'))
+        }) {
+            let _ = gnomcode_pty::stop_session(&record.session_id).await;
+        }
+    }
+    let db = state.db.lock().await;
     db.hide_conversation(&id)
         .and_then(|()| db.hide_conversation(&native))
         .and_then(|()| db.delete_session_chat_with_host(&native, &id))

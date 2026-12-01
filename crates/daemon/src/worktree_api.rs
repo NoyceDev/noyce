@@ -413,9 +413,23 @@ async fn session_changes(db: &Arc<Mutex<Database>>, request: &Value, id: &str) -
     let mut reply = crate::session_changes::remote_command(db, request).await;
     if reply["type"] == "changes" {
         reply["type"] = json!("session_changes");
-        if let Ok(record) = find(db, &wt::managed_root(), id).await {
-            reply["branch"] = json!(record.branch);
+        let workspace = {
+            let guard = db.lock().await;
+            crate::workspace_files::resolve_session_workspace(&guard, id).ok()
+        };
+        if let Some(ws) = workspace {
+            let has_origin = tokio::process::Command::new("git")
+                .args(["remote", "get-url", "origin"])
+                .current_dir(&ws)
+                .output()
+                .await
+                .is_ok_and(|out| out.status.success());
+            reply["has_origin"] = json!(has_origin);
         }
+    }
+    if let Ok(record) = find(db, &wt::managed_root(), id).await {
+        reply["branch"] = json!(record.branch);
+        reply["worktree_exists"] = json!(Path::new(&record.path).exists());
     }
     reply
 }

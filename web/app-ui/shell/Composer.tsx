@@ -83,6 +83,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const [distros, setDistros] = useState<{ name: string; label: string }[] | null>(null);
   const [later, setLater] = useState('');
   const [models, setModels] = useState<Model[]>([]);
+  const [genericClis, setGenericClis] = useState<{ id: string; label: string; binary: string; installed: boolean }[]>([]);
   const [effortChoice, setEffortChoice] = useState<{ agent: string; model: string; value: string }>();
   const [effortError, setEffortError] = useState('');
   const [effortSaving, setEffortSaving] = useState(false);
@@ -129,6 +130,15 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   };
 
   useEffect(() => { source.models().then(setModels).catch(() => undefined); }, [source]);
+  useEffect(() => {
+    source.command({ type: 'generic_clis' }, 'generic_clis', 5000)
+      .then((reply) => {
+        if (Array.isArray(reply.specs)) {
+          setGenericClis((reply.specs as { id: string; label: string; binary: string; installed: boolean }[]).filter((s) => s.installed));
+        }
+      })
+      .catch(() => undefined);
+  }, [source]);
 
   useEffect(() => {
     if (!menu) return;
@@ -244,6 +254,23 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
               </button>
             ))}</div>];
           })}
+          {genericClis.length > 0 && (
+            <>
+              <hr />
+              <div className="label">Generic CLIs (raw terminal)</div>
+              {genericClis.map((g) => {
+                const agentId = g.id === 'opencode' ? 'opencode' : `generic-cli:${g.binary}`;
+                const picked = agent === agentId;
+                return (
+                  <button key={g.id} type="button" role="menuitemradio" aria-checked={picked} className="menu-item" data-active={picked}
+                    onClick={() => { onAgent(agentId, null); setMenu(null); setUsage(false); }}>
+                    <span className="grow ellipsis">{g.label}</span>
+                    <span style={{ width: 16, color: 'var(--accent)' }}>{picked && <Icon name="check" />}</span>
+                  </button>
+                );
+              })}
+            </>
+          )}
           <hr />
           <button type="button" className="menu-item" data-active={usage} aria-expanded={usage} onClick={() => setUsage(true)} onPointerEnter={(e) => { if (e.pointerType === 'mouse') setUsage(true); }}>
             <span className="grow">Limits for every agent</span>

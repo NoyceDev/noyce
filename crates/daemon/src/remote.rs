@@ -1112,8 +1112,9 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
             };
             if !matches!(
                 agent,
-                "claude" | "claude-code" | "codex" | "antigravity" | "agy"
-            ) {
+                "claude" | "claude-code" | "codex" | "antigravity" | "agy" | "opencode"
+            ) && !agent.starts_with("generic-cli:")
+            {
                 return json!({"type":"error","message":"Remote launch supports agent CLIs only"});
             }
             let Some(repo_path) = request.get("repo_path").and_then(Value::as_str) else {
@@ -1297,9 +1298,10 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
             json!({"type":"end_approval_session_ack","session_id":id})
         }
         Some("approvals" | "approval") => crate::approvals::remote_command(&request),
-        Some("repo_files" | "repo_file" | "save_repo_file" | "open_in_editor") => {
-            crate::workspace_files::remote_command(db, &request).await
-        }
+        Some(
+            "repo_files" | "repo_file" | "save_repo_file" | "open_in_editor" | "lsp_diagnostics"
+            | "lsp_cancel",
+        ) => crate::workspace_files::remote_command(db, &request).await,
         Some("changes") => crate::session_changes::remote_command(db, &request).await,
         Some("artifacts") => crate::session_artifacts::remote_command(db, &request).await,
         Some("upload_attachment") => crate::attachments::remote_command(db, &request).await,
@@ -1365,6 +1367,10 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
             };
             match crate::resume_conversation(db, id).await {
                 Ok(_) => json!({"type":"resume_session_ack","session_id":id}),
+                Err(
+                    error @ (crate::HandoffError::UnsupportedTarget
+                    | crate::HandoffError::ImportedSession),
+                ) => json!({"type":"error","message":error.to_string()}),
                 Err(_) => {
                     json!({"type":"error","message":"Could not resume this conversation. Check the agent on your laptop and try again."})
                 }

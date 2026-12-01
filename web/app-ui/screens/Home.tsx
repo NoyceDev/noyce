@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import type { Chat, Project, ProviderLimits, Source } from '../data/source';
 import { Mark } from '../ui/Icon';
 import { Composer, type SendOptions, type Target } from '../shell/Composer';
-import { FolderBrowser, withAttachments } from './ChatTools';
+import { FolderBrowser, previewLocalFile, withAttachments, type Preview } from './ChatTools';
 
 /** A Linux path inside a WSL distribution, as the Windows share path the agent launcher takes. */
 function wslFolder(distro: string, path: string): string {
@@ -48,6 +48,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
   const [model, setModel] = useState<string | null>(null);
   const [compareWith, setCompareWith] = useState('');
   const [worktree, setWorktree] = useState(false);
+  const [preview, setPreview] = useState<Preview | null>(null);
   const waiting = (chats || []).find((c) => c.state === 'waiting');
   const recent = (chats || []).filter((c) => c !== waiting).sort((a, b) => (Date.parse(b.lastAt) || 0) - (Date.parse(a.lastAt) || 0))[0];
 
@@ -139,8 +140,27 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
           }}
           busy={busy}
           placeholder={busy ? 'Starting the agent...' : 'Ask anything, / for quick actions'}
+          onPreviewFile={(file) => {
+            void previewLocalFile(file)
+              .then(setPreview)
+              .catch((err) => setError(err instanceof Error ? err.message : 'Could not preview file.'));
+          }}
           onSend={start}
         />
+        {preview && (
+          <div className="modal-backdrop" role="presentation" onClick={() => setPreview(null)}>
+            <div className="modal" role="dialog" aria-modal="true" aria-label={preview.name} style={{ width: 'min(760px, 94vw)', maxHeight: '75vh', display: 'flex', flexDirection: 'column', gap: 10 }} onClick={(e) => e.stopPropagation()}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <strong className="ellipsis">{preview.name}</strong>
+                <button type="button" className="btn" onClick={() => setPreview(null)}>Close</button>
+              </div>
+              {preview.kind === 'image' && preview.dataUrl && <img src={preview.dataUrl} alt={preview.name} style={{ maxWidth: '100%', maxHeight: '62vh', objectFit: 'contain' }} />}
+              {preview.kind === 'pdf' && preview.dataUrl && <iframe title={preview.name} src={preview.dataUrl} sandbox="" style={{ width: '100%', height: '60vh', border: 0 }} />}
+              {preview.kind === 'text' && <pre style={{ margin: 0, overflow: 'auto', maxHeight: '62vh', fontSize: 12 }}>{preview.content || ''}</pre>}
+              {preview.kind === 'binary' && <p className="small faint">Binary file preview unavailable.</p>}
+            </div>
+          </div>
+        )}
         {browsing && <FolderBrowser source={source} start={target.distro ? wslRoot(target.distro) : undefined} onClose={() => setBrowsing(false)} onPick={(path) => { useFolder(path); setBrowsing(false); }} />}
       </div>
     </main>

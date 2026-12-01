@@ -290,7 +290,7 @@ export function DiffView({
                     </div>
                   </div>
                 )}
-                {pair.left?.kind === 'del' && renderCommentsFor('old', pair.left.line)}
+                {pair.left && (pair.left.kind === 'del' || pair.left.kind === 'ctx') && renderCommentsFor('old', pair.left.line)}
                 {pair.right && renderCommentsFor('new', pair.right.line)}
               </div>
             ))}

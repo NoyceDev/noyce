@@ -86,6 +86,15 @@ pub fn launch_command(
         "claude" | "claude-code" => "claude".to_owned(),
         "codex" => "codex".to_owned(),
         "antigravity" | "agy" => "agy".to_owned(),
+        "opencode" => "opencode".to_owned(),
+        other if other.starts_with("generic-cli:") => {
+            let bin = other.trim_start_matches("generic-cli:");
+            let argv = validate_generic_argv(bin, &[])?;
+            return Ok(LaunchCommand {
+                executable: argv.into_iter().next().unwrap_or_else(|| bin.to_owned()),
+                arguments: Vec::new(),
+            });
+        }
         "terminal" | "shell" => {
             return Ok({
                 let (executable, arguments) = gnomcode_platform::executables::terminal_shell();

@@ -48,11 +48,12 @@ export function Search({
   const [fileError, setFileError] = useState('');
   const [retryTick, setRetryTick] = useState(0);
   const input = useRef<HTMLInputElement>(null);
+  const activated = useRef(false);
 
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null;
     input.current?.focus();
-    return () => before?.focus();
+    return () => { if (!activated.current) before?.focus(); };
   }, []);
 
   const searcher = useMemo(
@@ -109,7 +110,16 @@ export function Search({
       activate: () => onOpen(c.id),
     })),
     files: workspace
-      ? files.map((f) => ({ path: f.path, name: f.name, activate: () => { void workspace.openFile(f.path); } }))
+      ? files.map((f) => ({
+          path: f.path,
+          name: f.name,
+          activate: () => {
+            activated.current = true;
+            void workspace.openFile(f.path).catch((err) => {
+              setFileError(err instanceof Error ? err.message : 'Could not open file.');
+            });
+          },
+        }))
       : [],
     commands: [...commands, ...(workspace?.commands ?? [])].map((c, idx) => ({
       id: c.id ?? `cmd-${idx}-${c.title}`,
