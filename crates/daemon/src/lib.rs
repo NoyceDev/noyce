@@ -23,6 +23,7 @@ pub mod pro;
 mod profiles;
 mod quick_actions;
 pub mod remote;
+mod remote_design;
 mod remote_trust;
 mod session_artifacts;
 mod session_changes;

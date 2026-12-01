@@ -43,6 +43,45 @@ export function BrowserSection({ source, chat, onToast }: {
   const [busy, setBusy] = useState(false);
 
   const bridge = getBridge();
+  const [remoteSession, setRemoteSession] = useState<{
+    host_device: string;
+    approved_origin: string;
+    current_url: string;
+    viewport: { width: number; height: number };
+    frame_seq: number;
+    last_latency_ms: number;
+  } | null>(null);
+  const [remoteStopped, setRemoteStopped] = useState('');
+
+  const startRemoteDesign = async () => {
+    setBusy(true);
+    setError('');
+    setRemoteStopped('');
+    try {
+      const reply = await source.command({
+        type: 'remote_design_start',
+        session_id: chat.id,
+        url: url.trim(),
+        viewport: { width: 1280, height: 800 },
+      }, 'remote_design_started', 10000);
+      setRemoteSession(reply.session as typeof remoteSession);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not start Remote Design Mode');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const revokeRemoteDesign = async () => {
+    setError('');
+    try {
+      const reply = await source.command({ type: 'remote_design_revoke', session_id: chat.id }, 'remote_design_stopped', 10000);
+      setRemoteSession(null);
+      setRemoteStopped(`Session stopped (${String(reply.reason || 'revoked')}). Use manual file/screenshot attachment in the composer as fallback.`);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not revoke session');
+    }
+  };
 
   const openOrNavigate = async () => {
     if (!bridge) return;
@@ -123,7 +162,28 @@ export function BrowserSection({ source, chat, onToast }: {
       {open && (
         <div style={{ display: 'grid', gap: 8, padding: '6px 4px 10px' }}>
           {!bridge ? (
-            <p className="ov-empty">Embedded browser and Design Mode require the Gnomcode desktop app.</p>
+            <div style={{ display: 'grid', gap: 6 }}>
+              <p className="faint small" style={{ margin: 0 }}>
+                Paired Remote Design Mode streams host-approved local previews over E2EE. Use composer attachments for manual screenshots.
+              </p>
+              <div className="row" style={{ gap: 6 }}>
+                <input type="url" aria-label="Approved preview URL" value={url} onChange={(e) => setUrl(e.target.value)} disabled={busy} style={{ flex: 1 }} />
+                <button type="button" className="btn sm" disabled={busy || !url.trim()} onClick={() => { void startRemoteDesign(); }}>
+                  {remoteSession ? 'Restart' : 'Start remote'}
+                </button>
+                {remoteSession && (
+                  <button type="button" className="btn sm" onClick={() => { void revokeRemoteDesign(); }}>Revoke</button>
+                )}
+              </div>
+              {remoteSession && (
+                <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 8, display: 'grid', gap: 4 }}>
+                  <span className="small">Host: <strong>{remoteSession.host_device}</strong> · {remoteSession.approved_origin}</span>
+                  <span className="faint small">Frame #{remoteSession.frame_seq} · {remoteSession.viewport.width}x{remoteSession.viewport.height} · {remoteSession.last_latency_ms}ms</span>
+                </div>
+              )}
+              {remoteStopped && <p className="faint small" role="status" style={{ margin: 0 }}>{remoteStopped}</p>}
+              {error && <p className="error" role="alert" style={{ margin: 0 }}>{error}</p>}
+            </div>
           ) : (
             <>
               <div className="row" style={{ gap: 6 }}>
