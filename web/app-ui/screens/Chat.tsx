@@ -18,6 +18,7 @@ import { DiffView } from '../ui/DiffView';
 import { DockTargets, MovePaneControl, OverviewDivider, OverviewLayout, paneLabels, PaneDragHandle, SplitDividers, startPaneDrag, usePaneDrop, useSplitPanes, type useWorkspaceLayout } from '../ui/WorkspaceLayout';
 import { Composer } from '../shell/Composer';
 import { SessionToolbar } from '../shell/SessionToolbar';
+import { TasksSection } from '../shell/TasksSection';
 import type { WorkspaceBridge } from '../shell/Search';
 import { changesFromFiles, changesFromStatus, diffStats } from '../data/local';
 import { Attachments, followLink, onlyWebLinks, splitAttachments, ActionsSection, ArtifactsSection, FilesSection, FileView, mentionFiles, previewLocalFile, QueueSection, SetupNotice, SourcesSection, TerminalPane, toPreview, useSetup, withAttachments, type Preview } from './ChatTools';
@@ -828,6 +829,7 @@ function Overview({ source, chat, messages, refreshKey = 0, position, layout, on
       <FilesSection source={source} chat={chat} onOpen={onPreview} />
       <SourcesSection source={source} chat={chat} messages={messages} onOpen={onPreview} />
       <ArtifactsSection source={source} chat={chat} onOpen={onPreview} />
+      <TasksSection source={source} chat={chat} onToast={onToast} />
 
       <div className="ov-sep" />
       <div className="ov-label">Subagents{chat.subagents.length ? ` · ${chat.subagents.length}` : ''}</div>

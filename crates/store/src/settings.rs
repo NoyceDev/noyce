@@ -425,6 +425,44 @@ impl Database {
             .optional()
             .map_err(Error::from)
     }
+
+    /// Reads a preference value by key.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if querying fails.
+    pub fn conn_query_pref(&self, key: &str) -> Result<Option<String>, Error> {
+        self.conn
+            .query_row(
+                "SELECT value FROM desktop_preferences WHERE key = ?1",
+                [key],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(Error::from)
+    }
+
+    /// Writes a preference value by key.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if persistence fails.
+    pub fn conn_execute_pref(&self, key: &str, value: &str) -> Result<(), Error> {
+        self.conn.execute(
+            "INSERT INTO desktop_preferences(key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [key, value],
+        )?;
+        Ok(())
+    }
+
+    /// Deletes a preference value by key.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if deletion fails.
+    pub fn conn_delete_pref(&self, key: &str) -> Result<(), Error> {
+        self.conn
+            .execute("DELETE FROM desktop_preferences WHERE key = ?1", [key])?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

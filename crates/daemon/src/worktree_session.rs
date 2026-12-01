@@ -197,13 +197,13 @@ pub(crate) fn diff_base(root: &Path, workspace: &Path) -> Option<String> {
         .filter(|sha| !sha.is_empty() && sha.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
-struct Output {
-    ok: bool,
-    stdout: String,
-    stderr: String,
+pub(crate) struct Output {
+    pub(crate) ok: bool,
+    pub(crate) stdout: String,
+    pub(crate) stderr: String,
 }
 
-async fn run(program: &str, dir: &Path, args: &[&str]) -> Result<Output, WorktreeError> {
+pub(crate) async fn run(program: &str, dir: &Path, args: &[&str]) -> Result<Output, WorktreeError> {
     let mut command = tokio::process::Command::new(program);
     command
         .args(args)
