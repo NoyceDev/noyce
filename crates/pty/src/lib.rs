@@ -3254,18 +3254,13 @@ fn binary_on_path(binary: &str) -> bool {
         return false;
     };
     std::env::split_paths(&path_var).any(|dir| {
-        if dir.join(binary).is_file() {
-            return true;
-        }
+        let found = dir.join(binary).is_file();
         #[cfg(windows)]
-        {
-            for ext in ["exe", "cmd", "bat"] {
-                if dir.join(format!("{binary}.{ext}")).is_file() {
-                    return true;
-                }
-            }
-        }
-        false
+        let found = found
+            || ["exe", "cmd", "bat"]
+                .iter()
+                .any(|ext| dir.join(format!("{binary}.{ext}")).is_file());
+        found
     })
 }
 
