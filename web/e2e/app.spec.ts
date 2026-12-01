@@ -1399,7 +1399,7 @@ test('responsive 3x3 grid supports independent per-row ratios, state-preserving 
   // 6. Axe WCAG 2.2 AA check
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
-  const axe = await new AxeBuilder({ page }).include('.search').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  const axe = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
   expect(axe.violations).toEqual([]);
 });
 
