@@ -1473,6 +1473,26 @@ mod gnomcode_home_tests {
     }
 }
 
+/// Returns candidate non-empty user process names for window-scoped desktop QA selection.
+#[must_use]
+pub fn list_candidate_windows() -> Vec<(String, String)> {
+    let mut system = sysinfo::System::new();
+    system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    for proc_info in system.processes().values() {
+        let name = proc_info.name().to_string_lossy().into_owned();
+        if !name.is_empty() && seen.insert(name.clone()) {
+            let title = name.trim_end_matches(".exe").to_owned();
+            out.push((name, title));
+        }
+        if out.len() >= 25 {
+            break;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod disk_space_tests {
     #[test]

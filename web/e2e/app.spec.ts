@@ -2242,3 +2242,47 @@ test('ios simulator: non-macOS capability fallback and simulator picker', async 
   expect(axe.violations).toEqual([]);
   await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/78a77224-2e61-44fc-8646-0be8b6fae4d1/ide-19-ios-simulator.png' });
 });
+
+test('desktop control: authorize window, capture, emergency stop, and axe pass', async ({ page, openApp }) => {
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    if (body.type === 'android_devices') {
+      return route.fulfill({ json: { type: 'android_devices', devices: [], default_serial: null } });
+    }
+    if (body.type === 'desktop_qa_windows') {
+      return route.fulfill({
+        json: {
+          type: 'desktop_qa_windows',
+          capability: { supported: true, platform: 'windows', note: 'Scoped to chosen non-elevated test window.' },
+          windows: [{ window_id: 'win-1', title: 'Sample App', process_name: 'sample.exe' }],
+        },
+      });
+    }
+    if (body.type === 'desktop_qa_authorize') {
+      return route.fulfill({ json: { type: 'desktop_qa_authorized', session: { window_id: 'win-1' } } });
+    }
+    if (body.type === 'desktop_qa_action') {
+      return route.fulfill({ json: { type: 'desktop_qa_action_ack', window_id: 'win-1', action: 'capture' } });
+    }
+    if (body.type === 'desktop_qa_stop') {
+      return route.fulfill({ json: { type: 'desktop_qa_stopped', emergency: true } });
+    }
+    return route.continue();
+  });
+
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await overview.getByRole('button', { name: /Devices/i }).click();
+  await overview.getByRole('button', { name: 'Desktop', exact: true }).click();
+  await overview.getByRole('button', { name: 'Authorize 10m' }).click();
+  await overview.getByRole('button', { name: 'Capture' }).click();
+  await expect(overview.getByText('Captured scoped window win-1.')).toBeVisible();
+
+  const axe = await new AxeBuilder({ page }).include('.overview').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/78a77224-2e61-44fc-8646-0be8b6fae4d1/ide-20-desktop-control.png' });
+
+  await overview.getByRole('button', { name: 'Emergency stop' }).click();
+  await expect(overview.getByText(/Emergency stop triggered/)).toBeVisible();
+});

@@ -17,15 +17,25 @@ interface IosSimulator {
   runtime: string;
 }
 
+interface DesktopWindow {
+  window_id: string;
+  title: string;
+  process_name: string;
+}
+
 export function DeviceSection({ source }: { source: Source }) {
   const [open, setOpen] = useState(false);
-  const [platform, setPlatform] = useState<'android' | 'ios'>('android');
+  const [platform, setPlatform] = useState<'android' | 'ios' | 'desktop'>('android');
   const [devices, setDevices] = useState<AndroidDevice[] | null>(null);
   const [serial, setSerial] = useState('');
   const [pkg, setPkg] = useState('dev.gnomcode.app');
   const [sims, setSims] = useState<IosSimulator[] | null>(null);
   const [udid, setUdid] = useState('');
   const [iosUnsupported, setIosUnsupported] = useState('');
+  const [windows, setWindows] = useState<DesktopWindow[] | null>(null);
+  const [winId, setWinId] = useState('');
+  const [winCapNote, setWinCapNote] = useState('');
+  const [winAuthorized, setWinAuthorized] = useState(false);
   const [unavailable, setUnavailable] = useState('');
   const [error, setError] = useState('');
   const [output, setOutput] = useState('');
@@ -57,7 +67,7 @@ export function DeviceSection({ source }: { source: Source }) {
           setDevices((prev) => prev ?? []);
         })
         .finally(() => setLoading(false));
-    } else {
+    } else if (platform === 'ios') {
       source.command({ type: 'ios_simulators' }, 'ios_simulators', 10000)
         .then((reply) => {
           if (reply.supported === false && typeof reply.unavailable === 'string') {
@@ -76,6 +86,20 @@ export function DeviceSection({ source }: { source: Source }) {
         .catch((cause) => {
           setError(cause instanceof Error ? cause.message : 'Could not discover iOS simulators');
           setSims((prev) => prev ?? []);
+        })
+        .finally(() => setLoading(false));
+    } else {
+      source.command({ type: 'desktop_qa_windows' }, 'desktop_qa_windows', 10000)
+        .then((reply) => {
+          const cap = reply.capability as { supported?: boolean; note?: string } | undefined;
+          setWinCapNote(cap?.note || '');
+          const list = Array.isArray(reply.windows) ? (reply.windows as DesktopWindow[]) : [];
+          setWindows(list);
+          if (list[0]?.window_id) setWinId((prev) => prev || list[0].window_id);
+        })
+        .catch((cause) => {
+          setError(cause instanceof Error ? cause.message : 'Could not list desktop windows');
+          setWindows((prev) => prev ?? []);
         })
         .finally(() => setLoading(false));
     }
@@ -127,17 +151,60 @@ export function DeviceSection({ source }: { source: Source }) {
     }
   };
 
+  const authorizeWindow = async () => {
+    const win = windows?.find((w) => w.window_id === winId);
+    if (!win) return;
+    setError('');
+    try {
+      await source.command({
+        type: 'desktop_qa_authorize',
+        window_id: win.window_id,
+        window_title: win.title,
+        process_name: win.process_name,
+      }, 'desktop_qa_authorized', 5000);
+      setWinAuthorized(true);
+      setOutput(`Authorized ${win.title} for 10 minutes.`);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not authorize window');
+    }
+  };
+
+  const captureWindow = async () => {
+    setError('');
+    try {
+      const reply = await source.command({
+        type: 'desktop_qa_action',
+        action: 'capture',
+      }, 'desktop_qa_action_ack', 5000);
+      setOutput(`Captured scoped window ${String(reply.window_id || '')}.`);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Desktop QA capture failed');
+    }
+  };
+
+  const emergencyStopWindow = async () => {
+    setError('');
+    try {
+      await source.command({ type: 'desktop_qa_stop', emergency: true }, 'desktop_qa_stopped', 5000);
+      setWinAuthorized(false);
+      setOutput('Emergency stop triggered. Desktop QA revoked.');
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not stop Desktop QA');
+    }
+  };
+
   return (
     <div>
       <button type="button" className="ov-row" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
         <Icon name="apps" /><span className="grow">Devices</span>
-        <span className="meta">{platform === 'android' ? 'Android' : 'iOS'}</span>
+        <span className="meta">{platform === 'android' ? 'Android' : platform === 'ios' ? 'iOS' : 'Desktop'}</span>
       </button>
       {open && (
         <div style={{ display: 'grid', gap: 8, padding: '6px 4px 10px' }}>
           <div className="row" style={{ gap: 6, alignItems: 'center' }}>
             <button type="button" className="btn sm" aria-pressed={platform === 'android'} onClick={() => { setPlatform('android'); setOutput(''); }}>Android</button>
             <button type="button" className="btn sm" aria-pressed={platform === 'ios'} onClick={() => { setPlatform('ios'); setOutput(''); }}>iOS</button>
+            <button type="button" className="btn sm" aria-pressed={platform === 'desktop'} onClick={() => { setPlatform('desktop'); setOutput(''); }}>Desktop</button>
             <span className="grow" />
             <button type="button" className="btn sm" disabled={loading} onClick={loadDevices}>Refresh</button>
           </div>
@@ -182,6 +249,32 @@ export function DeviceSection({ source }: { source: Source }) {
                   <div className="row" style={{ gap: 6 }}>
                     <button type="button" className="btn sm" disabled={!udid} onClick={() => { void runIos('launch'); }}>Launch</button>
                     <button type="button" className="btn sm" disabled={!udid} onClick={() => { void runIos('logs'); }}>Logs</button>
+                  </div>
+                </>
+              )}
+            </>
+          )}
+          {platform === 'desktop' && (
+            <>
+              {winCapNote && <p className="faint small" style={{ margin: 0 }}>{winCapNote}</p>}
+              {windows && windows.length === 0 && !error && (
+                <p className="ov-empty">No eligible desktop test windows found.</p>
+              )}
+              {windows && windows.length > 0 && (
+                <>
+                  <select aria-label="Desktop test window" style={{ minHeight: 28 }} value={winId} onChange={(e) => { setWinId(e.target.value); setWinAuthorized(false); }}>
+                    {windows.map((w) => (
+                      <option key={w.window_id} value={w.window_id}>{w.title} ({w.process_name})</option>
+                    ))}
+                  </select>
+                  <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                    <button type="button" className="btn sm" disabled={!winId} onClick={() => { void authorizeWindow(); }}>Authorize 10m</button>
+                    {winAuthorized && (
+                      <>
+                        <button type="button" className="btn sm" onClick={() => { void captureWindow(); }}>Capture</button>
+                        <button type="button" className="btn sm" onClick={() => { void emergencyStopWindow(); }}>Emergency stop</button>
+                      </>
+                    )}
                   </div>
                 </>
               )}
