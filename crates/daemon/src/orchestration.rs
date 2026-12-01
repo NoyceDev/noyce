@@ -184,6 +184,37 @@ fn recompute_plan_state(plan: &mut OrchestrationPlan) {
     }
 }
 
+fn maybe_record_budget_notice(db: &Database, plan: &OrchestrationPlan) {
+    let Some(budget) = plan.budget_usd.filter(|b| *b > 0.0) else {
+        return;
+    };
+    let settings = db.get_notification_settings().unwrap_or_default();
+    if !settings.budget_alert {
+        return;
+    }
+    let (event, key, msg) = if plan.spent_usd >= budget {
+        (
+            gnomcode_core::notifications::NotificationEventKind::BudgetExceeded,
+            format!("budget:exceeded:{}", plan.id),
+            "Orchestration budget limit reached.".to_owned(),
+        )
+    } else if plan.spent_usd >= budget * 0.8 {
+        (
+            gnomcode_core::notifications::NotificationEventKind::BudgetWarning,
+            format!("budget:warning:{}", plan.id),
+            "Orchestration budget is nearing its limit.".to_owned(),
+        )
+    } else {
+        return;
+    };
+    let payload = gnomcode_core::notifications::RedactedNotificationPayload {
+        event,
+        agent: "Gnomcode".to_owned(),
+        session_title: String::new(),
+    };
+    let _ = db.automation_notice_with_push(&key, "", &msg, &payload);
+}
+
 fn quota_exhausted_reason(db: &Database, plan: &OrchestrationPlan) -> Option<String> {
     if let Some(budget) = plan.budget_usd
         && plan.spent_usd >= budget
@@ -253,6 +284,7 @@ async fn run_plan(db: &Arc<Mutex<Database>>, plan_id: &str, spawn_real: bool) ->
             return json!({"type":"error","message":"Orchestration plan not found"});
         };
         let q = quota_exhausted_reason(&guard, &plan);
+        maybe_record_budget_notice(&guard, &plan);
         (plan, q)
     };
 

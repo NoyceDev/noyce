@@ -33,6 +33,8 @@ pub struct AutomationNotice {
 pub struct PendingPushNotice {
     /// Deduplication event ID.
     pub id: String,
+    /// Optional opaque conversation/session ID for deep-linking (never repo/transcript content).
+    pub conversation_id: String,
     /// Redacted notification metadata (`event`, `agent`, `session_title`), if recorded.
     pub payload: Option<gnomcode_core::notifications::RedactedNotificationPayload>,
 }
@@ -320,6 +322,7 @@ impl Database {
             settings.needs_attention = value["needs_attention"]
                 .as_bool()
                 .unwrap_or(settings.needs_attention);
+            settings.budget_alert = value["budget_alert"].as_bool().unwrap_or(true);
             settings.managed_only = value["managed_only"].as_bool().unwrap_or(false);
         }
         Ok(settings)
@@ -354,7 +357,7 @@ impl Database {
                 Utc::now().to_rfc3339()
             ],
         )?;
-        let filters = serde_json::json!({"session_stopped":s.session_stopped,"needs_attention":s.needs_attention,"managed_only":s.managed_only});
+        let filters = serde_json::json!({"session_stopped":s.session_stopped,"needs_attention":s.needs_attention,"budget_alert":s.budget_alert,"managed_only":s.managed_only});
         tx.execute("INSERT INTO desktop_preferences(key,value) VALUES ('notification_filters',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [filters.to_string()])?;
         tx.commit()?;
         Ok(())
@@ -377,18 +380,23 @@ impl Database {
     /// # Errors
     /// Returns an error if pending notices cannot be read.
     pub fn pending_push_notices_with_meta(&self) -> Result<Vec<PendingPushNotice>, Error> {
-        let mut query = self.conn.prepare("SELECT id, push_payload FROM automation_notice WHERE pushed=0 AND id NOT LIKE 'reset-ready:%' AND created_at>=?1 ORDER BY rowid LIMIT 5")?;
+        let mut query = self.conn.prepare("SELECT id, COALESCE(conversation_id, ''), push_payload FROM automation_notice WHERE pushed=0 AND id NOT LIKE 'reset-ready:%' AND created_at>=?1 ORDER BY rowid LIMIT 5")?;
         Ok(query
             .query_map([Utc::now().timestamp() - 120], |row| {
                 let id: String = row.get(0)?;
-                let raw_payload: Option<String> = row.get(1)?;
+                let conversation_id: String = row.get(1)?;
+                let raw_payload: Option<String> = row.get(2)?;
                 let payload = raw_payload.and_then(|json| {
                     serde_json::from_str::<
                             gnomcode_core::notifications::RedactedNotificationPayload,
                         >(&json)
                         .ok()
                 });
-                Ok(PendingPushNotice { id, payload })
+                Ok(PendingPushNotice {
+                    id,
+                    conversation_id,
+                    payload,
+                })
             })?
             .collect::<Result<Vec<_>, _>>()?)
     }
@@ -488,6 +496,7 @@ mod tests {
             managed_only: true,
             needs_attention: false,
             session_stopped: false,
+            budget_alert: false,
             limit_low: false,
             limit_reset: true,
         };
@@ -502,14 +511,22 @@ mod tests {
         assert!(
             db.automation_notice_with_push(
                 "completed:codex:s1",
-                "",
+                "conv-1",
                 "[Codex] Build suite: Turn finished",
                 &payload,
             )
             .expect("insert")
         );
+        // Stale notice (>120s old, e.g. from offline host) is suppressed from push queue.
+        db.conn
+            .execute(
+                "INSERT INTO automation_notice(id,conversation_id,message,created_at,pushed) VALUES ('stale:1','conv-1','Old',?1,0)",
+                [Utc::now().timestamp() - 300],
+            )
+            .expect("stale insert");
         let pending = db.pending_push_notices_with_meta().expect("pending");
         assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].conversation_id, "conv-1");
         assert_eq!(pending[0].payload, Some(payload));
     }
     #[test]

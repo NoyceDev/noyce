@@ -49,6 +49,10 @@ pub enum NotificationEventKind {
     SessionStopped,
     /// A session hit an error that needs the user.
     NeedsAttention,
+    /// An orchestration or session budget is nearing its limit.
+    BudgetWarning,
+    /// An orchestration or session budget reached its limit.
+    BudgetExceeded,
 }
 
 impl NotificationEventKind {
@@ -63,6 +67,8 @@ impl NotificationEventKind {
             Self::LimitRunningOut => "limit_running_out",
             Self::SessionStopped => "session_stopped",
             Self::NeedsAttention => "needs_attention",
+            Self::BudgetWarning => "budget_warning",
+            Self::BudgetExceeded => "budget_exceeded",
         }
     }
 
@@ -77,6 +83,8 @@ impl NotificationEventKind {
             Self::LimitRunningOut => "Runs out soon",
             Self::SessionStopped => "Agent stopped",
             Self::NeedsAttention => "Needs attention",
+            Self::BudgetWarning => "Budget warning",
+            Self::BudgetExceeded => "Budget limit reached",
         }
     }
 }
@@ -99,6 +107,8 @@ pub struct NotificationSettings {
     pub session_stopped: bool,
     /// Notify when a session reports an error.
     pub needs_attention: bool,
+    /// Notify when an orchestration or session budget nears or hits its limit.
+    pub budget_alert: bool,
     /// Restrict conversation alerts to Gnomcode-managed conversations; quota alerts stay separate.
     pub managed_only: bool,
 }
@@ -113,6 +123,7 @@ impl Default for NotificationSettings {
             limit_reset: true,
             session_stopped: true,
             needs_attention: true,
+            budget_alert: true,
             managed_only: false,
         }
     }
@@ -132,6 +143,9 @@ impl NotificationSettings {
             // Conversation lifecycle events can be configured independently.
             NotificationEventKind::SessionStopped => self.session_stopped,
             NotificationEventKind::NeedsAttention => self.needs_attention,
+            NotificationEventKind::BudgetWarning | NotificationEventKind::BudgetExceeded => {
+                self.budget_alert
+            }
         }
     }
 
@@ -1426,5 +1440,23 @@ mod tests {
                 .evaluate(&[waiting], &[low], &settings, t0 + Duration::seconds(2))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn budget_event_kinds_have_redacted_labels_and_opt_in_setting() {
+        let mut settings = NotificationSettings::default();
+        assert!(settings.is_enabled(NotificationEventKind::BudgetWarning));
+        assert!(settings.is_enabled(NotificationEventKind::BudgetExceeded));
+        assert_eq!(
+            NotificationEventKind::BudgetWarning.as_str(),
+            "budget_warning"
+        );
+        assert_eq!(
+            NotificationEventKind::BudgetExceeded.as_str(),
+            "budget_exceeded"
+        );
+        settings.budget_alert = false;
+        assert!(!settings.is_enabled(NotificationEventKind::BudgetWarning));
+        assert!(!settings.is_enabled(NotificationEventKind::BudgetExceeded));
     }
 }

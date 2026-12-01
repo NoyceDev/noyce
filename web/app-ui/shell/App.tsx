@@ -236,6 +236,21 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
     source.today().then(setToday).catch(() => undefined);
     source.projects().then(setProjects).catch(() => undefined);
   }, [source, link]);
+  useEffect(() => {
+    const sw = typeof navigator !== 'undefined' ? navigator.serviceWorker : undefined;
+    if (!sw) return;
+    const onMsg = (event: MessageEvent<{ type?: string; url?: string }>) => {
+      if (event.data?.type !== 'gnomcode:open-notification' || typeof event.data.url !== 'string') return;
+      const hashIdx = event.data.url.indexOf('#');
+      if (hashIdx >= 0 && !embedded) {
+        window.location.hash = event.data.url.slice(hashIdx);
+        setRoute(readRoute());
+      }
+      refresh();
+    };
+    sw.addEventListener('message', onMsg);
+    return () => sw.removeEventListener('message', onMsg);
+  }, [embedded, refresh]);
 
   // A chat just started has no history yet and is listed as a placeholder; refresh quickly for a while so
   // the real chat replaces it as soon as the agent writes its first lines.

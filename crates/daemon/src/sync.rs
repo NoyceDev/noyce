@@ -309,13 +309,22 @@ async fn push_notifications(
     let Some(brand) = gnomcode_core::branding::branding() else {
         return Ok(());
     };
+    push_notifications_to_url(client, db, auth, &brand.base_url).await
+}
+
+async fn push_notifications_to_url(
+    client: &reqwest::Client,
+    db: &Arc<Mutex<Database>>,
+    auth: &CloudAuth,
+    base_url: &str,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let shared = db.clone();
     let pending = tokio::task::spawn_blocking(move || {
         shared.blocking_lock().pending_push_notices_with_meta()
     })
     .await??;
     for notice in pending {
-        let body = match notice.payload {
+        let mut body = match notice.payload {
             Some(payload) => json!({
                 "event_id": notice.id,
                 "kind": "agent_event",
@@ -324,8 +333,16 @@ async fn push_notifications(
             }),
             None => json!({"event_id": notice.id, "kind": "agent_event"}),
         };
+        if !notice.conversation_id.is_empty()
+            && let Some(obj) = body.as_object_mut()
+        {
+            obj.insert(
+                "conversation_id".to_owned(),
+                Value::String(notice.conversation_id),
+            );
+        }
         let response = client
-            .post(format!("{}/api/push/send", brand.base_url))
+            .post(format!("{base_url}/api/push/send"))
             .bearer_auth(&auth.access_token)
             .json(&body)
             .send()
@@ -1285,5 +1302,106 @@ mod tests {
                 .last_usage_rowid,
             0
         );
+    }
+
+    #[tokio::test]
+    async fn push_notifications_handles_retry_revoked_pairing_and_duplicate_dedupe() {
+        use axum::{Json, Router, extract::State, http::StatusCode, routing::post};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let db = Database::open_in_memory().expect("db");
+        let payload = gnomcode_core::notifications::RedactedNotificationPayload {
+            event: gnomcode_core::notifications::NotificationEventKind::BudgetExceeded,
+            agent: "Gnomcode".to_owned(),
+            session_title: "Secret repo title".to_owned(),
+        };
+        assert!(
+            db.automation_notice_with_push("budget:p1", "sess-99", "Budget reached", &payload)
+                .expect("insert")
+        );
+        let shared = Arc::new(Mutex::new(db));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let app = Router::new()
+            .route(
+                "/api/push/send",
+                post(
+                    |State(calls): State<Arc<AtomicUsize>>, Json(body): Json<Value>| async move {
+                        assert_eq!(body["conversation_id"], "sess-99");
+                        assert_eq!(body["event"], "budget_exceeded");
+                        assert!(body.get("session_title").is_none());
+                        match calls.fetch_add(1, Ordering::SeqCst) {
+                            0 => (
+                                StatusCode::BAD_GATEWAY,
+                                Json(json!({"error":"Push service did not accept"})),
+                            ),
+                            1 => (StatusCode::UNAUTHORIZED, Json(json!({"error":"Revoked"}))),
+                            _ => (StatusCode::OK, Json(json!({"ok":true,"duplicate":true}))),
+                        }
+                    },
+                ),
+            )
+            .with_state(calls.clone());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.expect("serve");
+        });
+
+        let client = reqwest::Client::new();
+        let auth = CloudAuth {
+            user_id: "u1".to_owned(),
+            access_token: "tok".to_owned(),
+            base_url: format!("http://{addr}"),
+            public_key: "pk".to_owned(),
+        };
+
+        // 1st attempt: 502 transient error -> stays pending for retry
+        assert!(
+            push_notifications_to_url(&client, &shared, &auth, &auth.base_url)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            shared
+                .lock()
+                .await
+                .pending_push_notices_with_meta()
+                .expect("pending")
+                .len(),
+            1
+        );
+
+        // 2nd attempt: 401 revoked pairing -> stays pending, not marked pushed
+        assert!(
+            push_notifications_to_url(&client, &shared, &auth, &auth.base_url)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            shared
+                .lock()
+                .await
+                .pending_push_notices_with_meta()
+                .expect("pending")
+                .len(),
+            1
+        );
+
+        // 3rd attempt: 200 duplicate:true -> marked pushed
+        push_notifications_to_url(&client, &shared, &auth, &auth.base_url)
+            .await
+            .expect("ok");
+        assert!(
+            shared
+                .lock()
+                .await
+                .pending_push_notices_with_meta()
+                .expect("pending")
+                .is_empty()
+        );
+        server.abort();
     }
 }

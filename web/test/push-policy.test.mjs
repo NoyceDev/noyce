@@ -34,3 +34,30 @@ test('push notification request formats redacted event payload without chat cont
  assert.equal(ctx.exports.parsePushNotificationRequest({event_id:'bad',kind:'agent_event',event:'unknown_event'}),null);
  assert.equal(ctx.exports.parsePushNotificationRequest({event_id:'bad id!',kind:'agent_event'}),null);
 });
+test('push notification request supports budget events and safe conversation deep-link',()=>{
+ const ctx={exports:{},URL};vm.runInNewContext(code(),ctx);
+ const budget=ctx.exports.parsePushNotificationRequest({
+  event_id:'budget:plan1:80',
+  kind:'agent_event',
+  event:'budget_warning',
+  agent:'Gnomcode',
+  conversation_id:'sess-42'
+ });
+ assert.ok(budget);
+ assert.ok(budget.body.includes('Budget warning'));
+ assert.equal(budget.data.url,'/console#/chat/sess-42');
+ const exceeded=ctx.exports.parsePushNotificationRequest({
+  event_id:'budget:plan1:100',
+  kind:'agent_event',
+  event:'budget_exceeded'
+ });
+ assert.ok(exceeded);
+ assert.ok(exceeded.body.includes('Budget limit reached'));
+ assert.equal(exceeded.data.url,'/console');
+ assert.equal(ctx.exports.parsePushNotificationRequest({
+  event_id:'bad-conv',
+  kind:'agent_event',
+  event:'approval_waiting',
+  conversation_id:'../etc/passwd'
+ }),null);
+});
