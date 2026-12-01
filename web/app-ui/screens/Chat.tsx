@@ -18,6 +18,7 @@ import { DiffView } from '../ui/DiffView';
 import { DockTargets, MovePaneControl, OverviewDivider, OverviewLayout, paneLabels, PaneDragHandle, SplitDividers, startPaneDrag, usePaneDrop, useSplitPanes, type useWorkspaceLayout } from '../ui/WorkspaceLayout';
 import { Composer } from '../shell/Composer';
 import { BrowserSection } from '../shell/BrowserSection';
+import { DeviceSection } from '../shell/DeviceSection';
 import { OrchestrationSection } from '../shell/OrchestrationSection';
 import { SessionToolbar } from '../shell/SessionToolbar';
 import { TasksSection } from '../shell/TasksSection';
@@ -834,6 +835,7 @@ function Overview({ source, chat, messages, refreshKey = 0, position, layout, on
       <TasksSection source={source} chat={chat} onToast={onToast} />
       <OrchestrationSection source={source} chat={chat} onOpenChat={onOpenChat} onToast={onToast} />
       <BrowserSection source={source} chat={chat} onToast={onToast} />
+      <DeviceSection source={source} />
 
       <div className="ov-sep" />
       <div className="ov-label">Subagents{chat.subagents.length ? ` · ${chat.subagents.length}` : ''}</div>

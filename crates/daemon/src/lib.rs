@@ -5,6 +5,7 @@ mod account_devices;
 #[cfg(test)]
 mod agy_resume_tests;
 mod agy_usage;
+mod android;
 pub mod api;
 pub mod approvals;
 mod attachments;
