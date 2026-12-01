@@ -826,7 +826,8 @@ async fn remote_terminal(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
         else {
             return json!({"type":"error","message":"Terminal input must be 1-4096 bytes."});
         };
-        return match gnomcode_pty::send_input(&host, input.as_bytes()).await {
+        let request_id = request.get("request_id").and_then(Value::as_str);
+        return match gnomcode_pty::send_input_with_id(&host, input.as_bytes(), request_id).await {
             Ok(()) => {
                 json!({"type":"terminal_input_ack","session_id":id,"request_id":request["request_id"]})
             }

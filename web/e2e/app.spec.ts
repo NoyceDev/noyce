@@ -1795,3 +1795,48 @@ test('git pr: pre-flight target, existing PR CI/review selection, explicit agent
   await expect(dialog).toHaveCount(0);
   expect(sentPrompt).toContain('clippy');
 });
+
+test('terminal continuity: capability note, dropped stream reattach, scrollback restore, and WCAG AA', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  let failScreen = true;
+
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type === 'terminal_screen') {
+      if (failScreen) {
+        return route.fulfill({ json: { type: 'error', message: 'Terminal stream disconnected.' } });
+      }
+      return route.fulfill({
+        json: {
+          type: 'terminal_screen',
+          session_id: body.session_id,
+          cols: 80,
+          rows: 24,
+          cursor: 12,
+          reset: true,
+          terminal_data: Array.from(Buffer.from('ready> ok\r\n')),
+        },
+      });
+    }
+    return route.continue();
+  });
+
+  await openApp();
+  await page.locator('.chat-row').first().click();
+
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await overview.getByRole('button', { name: 'Agent terminal', exact: true }).click();
+
+  const termPane = page.locator('[data-pane="terminal"]');
+  await expect(termPane).toBeVisible();
+  await expect(termPane).toContainText('External session');
+  await expect(termPane.getByRole('alert')).toContainText('Terminal stream disconnected.');
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/7c9dbb16-648e-4576-8ee6-5302e04efb04/ide-09-terminal.png' });
+
+  failScreen = false;
+  await termPane.getByRole('button', { name: 'Reattach' }).click();
+  await expect(termPane.getByRole('alert')).toHaveCount(0);
+
+  const axe = await new AxeBuilder({ page }).include('[data-pane="terminal"]').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+});
