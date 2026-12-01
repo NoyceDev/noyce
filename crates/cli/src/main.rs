@@ -7,6 +7,7 @@
 
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
+mod ctl;
 mod evals;
 mod integrate;
 
@@ -178,6 +179,41 @@ enum Commands {
         #[arg(long)]
         set: Option<String>,
     },
+    /// Scriptable git worktree control against the running daemon.
+    Worktree {
+        #[command(subcommand)]
+        action: ctl::WorktreeAction,
+        #[command(flatten)]
+        opts: ctl::CtlGlobalOpts,
+    },
+    /// Scriptable session control against the running daemon.
+    Session {
+        #[command(subcommand)]
+        action: ctl::SessionAction,
+        #[command(flatten)]
+        opts: ctl::CtlGlobalOpts,
+    },
+    /// Scriptable worker orchestration control against the running daemon.
+    Worker {
+        #[command(subcommand)]
+        action: ctl::WorkerAction,
+        #[command(flatten)]
+        opts: ctl::CtlGlobalOpts,
+    },
+    /// Scriptable automation schedule control against the running daemon.
+    Schedule {
+        #[command(subcommand)]
+        action: ctl::ScheduleAction,
+        #[command(flatten)]
+        opts: ctl::CtlGlobalOpts,
+    },
+    /// Scriptable target, profile, and task queries against the running daemon.
+    Target {
+        #[command(subcommand)]
+        action: ctl::TargetAction,
+        #[command(flatten)]
+        opts: ctl::CtlGlobalOpts,
+    },
     /// Internal session host process.
     #[command(hide = true)]
     PtyHost {
@@ -253,6 +289,21 @@ async fn main() -> Result<()> {
         Commands::Switch { session_id, model } => cmd_switch(&session_id, &model, &db_path).await,
         Commands::Resume { session_id, prompt } => cmd_resume(&session_id, prompt, &db_path).await,
         Commands::Policy { set } => cmd_policy(set, &db_path).await,
+        Commands::Worktree { action, opts } => {
+            exit_ctl(ctl::run_ctl(ctl::CtlCommand::Worktree(action), opts).await)
+        }
+        Commands::Session { action, opts } => {
+            exit_ctl(ctl::run_ctl(ctl::CtlCommand::Session(action), opts).await)
+        }
+        Commands::Worker { action, opts } => {
+            exit_ctl(ctl::run_ctl(ctl::CtlCommand::Worker(action), opts).await)
+        }
+        Commands::Schedule { action, opts } => {
+            exit_ctl(ctl::run_ctl(ctl::CtlCommand::Schedule(action), opts).await)
+        }
+        Commands::Target { action, opts } => {
+            exit_ctl(ctl::run_ctl(ctl::CtlCommand::Target(action), opts).await)
+        }
         Commands::PtyHost {
             session_id,
             agent,
@@ -273,6 +324,14 @@ async fn main() -> Result<()> {
             )
             .await
         }
+    }
+}
+
+fn exit_ctl(code: i32) -> Result<()> {
+    if code == ctl::EXIT_OK {
+        Ok(())
+    } else {
+        std::process::exit(code);
     }
 }
 
