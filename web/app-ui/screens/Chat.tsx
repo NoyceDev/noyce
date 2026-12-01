@@ -14,6 +14,7 @@ import { SkChat, SkInline } from '../ui/Skeleton';
 import { Resizer, useStoredWidth } from '../ui/Resizer';
 import { WorkspaceToolControls, WorkspaceToolTabs } from '../ui/WorkspaceToolTabs';
 import { type ToolName, type WorkspacePane } from '../ui/workspace-layout';
+import { DiffView } from '../ui/DiffView';
 import { DockTargets, MovePaneControl, OverviewDivider, OverviewLayout, paneLabels, PaneDragHandle, SplitDividers, startPaneDrag, usePaneDrop, useSplitPanes, type useWorkspaceLayout } from '../ui/WorkspaceLayout';
 import { Composer } from '../shell/Composer';
 import type { WorkspaceBridge } from '../shell/Search';
@@ -311,6 +312,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, layout, onCh
   const [error, setError] = useState('');
   const scroller = useRef<HTMLDivElement>(null);
   const [openDiff, setOpenDiffState] = useState<Change | null>(null);
+  const [sessionChanges, setSessionChanges] = useState<Change[]>([]);
   const [previews, setPreviews] = useState<Preview[]>([]);
   const [activePreviewPath, setActivePreviewPath] = useState<string | null>(null);
   const preview = previews.find((item) => item.path === activePreviewPath) ?? previews.at(-1) ?? null;
@@ -648,7 +650,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, layout, onCh
               <button type="button" className="term-tab-x" aria-label={`Close ${item.name}`} onClick={() => closePreview(item.path)}><Icon name="close" size={12} /></button>
             </div>)}</div>}
             layoutControl={<><PaneDragHandle pane="file" />{visible === 'file' ? control : null}</>} />,
-          diff: openDiff && <DiffView change={openDiff} width={diffWidth} onClose={() => setOpenDiff(null)} layoutControl={<><PaneDragHandle pane="diff" />{visible === 'diff' ? control : null}</>} />,
+          diff: openDiff && <DiffView change={openDiff} changes={sessionChanges} onSelectChange={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))} storageKey={`gnomcode-diff-comments:${chat.workspace || chat.id}`} width={diffWidth} onClose={() => setOpenDiff(null)} onSendFeedback={watchOnly ? undefined : (feedback) => act(() => source.send(chat.id, feedback).then(() => load()))} layoutControl={<><PaneDragHandle pane="diff" />{visible === 'diff' ? control : null}</>} />,
         };
         return <>
           <Resizer width={toolIsVertical ? diffWidth : toolHeight} onChange={toolIsVertical ? setDiffWidth : setToolHeight}
@@ -672,34 +674,12 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, layout, onCh
       {panelOpen && (
         <>
           <OverviewDivider layout={layout} />
-          <Overview source={source} chat={chat} messages={messages} position={layout.maximized ? undefined : splitPanes.positions.overview} layout={layout} onOpenChat={onOpenChat} openFile={openDiff?.file ?? null} onOpenFile={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))} onPreview={openPreview} onTerminal={openTerminal} terminal={terminal} onToast={setToast} />
+          <Overview source={source} chat={chat} messages={messages} position={layout.maximized ? undefined : splitPanes.positions.overview} layout={layout} onOpenChat={onOpenChat} openFile={openDiff?.file ?? null} onOpenFile={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))} onChanges={setSessionChanges} onPreview={openPreview} onTerminal={openTerminal} terminal={terminal} onToast={setToast} />
         </>
       )}
       <SplitDividers layout={layout} colDividers={splitPanes.colDividers} rowDividers={splitPanes.rowDividers} />
       <DockTargets layout={layout} />
     </div>
-  );
-}
-
-/** One file's changes, with added and removed lines tinted. */
-function DiffView({ change, width, onClose, layoutControl }: { change: Change; width: number; onClose: () => void; layoutControl?: React.ReactNode }) {
-  const lines = change.patch.replace(/\n$/, '').split('\n');
-  return (
-    <section className="panel diff-pane" style={{ width }} aria-label={`Changes in ${change.file}`}>
-      <header className="diff-head">
-        {layoutControl}
-        <span className="grow ellipsis" title={change.file}><b>{change.file.split('/').pop()}</b> <span className="faint">{change.file}</span></span>
-        <span className="add">+{change.added}</span><span className="del">-{change.removed}</span>
-        <button type="button" className="icon-btn" aria-label="Close diff" onClick={onClose}><Icon name="close" size={16} /></button>
-      </header>
-      <pre className="diff-body">
-        <div className="diff-lines">
-          {lines.map((l, i) => (
-            <span key={i} className={l.startsWith('@@') ? 'hunk' : l.startsWith('+') ? 'ins' : l.startsWith('-') ? 'rem' : ''}>{l || ' '}{'\n'}</span>
-          ))}
-        </div>
-      </pre>
-    </section>
   );
 }
 
@@ -729,8 +709,15 @@ function SwitchButton({ source, chat, target, name, onDone, onError }: { source:
 
 const GIT_LETTER: Record<string, string> = { modified: 'M', added: 'A', untracked: 'U', deleted: 'D', renamed: 'R', copied: 'C', conflicted: '!' };
 
-function Overview({ source, chat, messages, position, layout, onOpenChat, openFile, onOpenFile, onPreview, onTerminal, terminal, onToast }: { source: Source; chat: ChatT; messages: Message[] | null; position?: CSSProperties; layout: ReturnType<typeof useWorkspaceLayout>; onOpenChat: (id: string) => void; openFile: string | null; onOpenFile: (c: Change) => void; onPreview: (p: Preview) => void; onTerminal: (kind: 'agent' | 'workspace') => void; terminal: null | 'agent' | 'workspace'; onToast: (m: string) => void }) {
-  const [changes, setChanges] = useState<Change[] | null>(null);
+function Overview({ source, chat, messages, position, layout, onOpenChat, openFile, onOpenFile, onChanges, onPreview, onTerminal, terminal, onToast }: { source: Source; chat: ChatT; messages: Message[] | null; position?: CSSProperties; layout: ReturnType<typeof useWorkspaceLayout>; onOpenChat: (id: string) => void; openFile: string | null; onOpenFile: (c: Change) => void; onChanges?: (c: Change[]) => void; onPreview: (p: Preview) => void; onTerminal: (kind: 'agent' | 'workspace') => void; terminal: null | 'agent' | 'workspace'; onToast: (m: string) => void }) {
+  const [changes, setChangesState] = useState<Change[] | null>(null);
+  const setChanges = useCallback((next: Change[] | null | ((prev: Change[] | null) => Change[] | null)) => {
+    setChangesState((prev) => {
+      const resolved = typeof next === 'function' ? next(prev) : next;
+      if (resolved) onChanges?.(resolved);
+      return resolved;
+    });
+  }, [onChanges]);
   const [branch, setBranch] = useState<string | null>(null);
   const [showFiles, setShowFiles] = useState(true);
   const [gitBranch, setGitBranch] = useState<GitBranch | null>(null);

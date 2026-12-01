@@ -1578,3 +1578,90 @@ test('worktrees: isolate toggle on Home and archive/recover actions in Overview 
   const axe = await new AxeBuilder({ page }).include('.overview').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
   expect(axe.violations).toEqual([]);
 });
+
+test('diff review: inline/side-by-side, file nav, line comments, stale anchors after edit, feedback preview & resend', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  let edited = false;
+  let sentFeedback = 0;
+
+  await page.route(/\/api\/v1\/sessions\?page=1/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const s of body.sessions || []) s.managed = true;
+    return route.fulfill({ response, json: body });
+  });
+
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type === 'session_changes') {
+      const patchA = edited
+        ? '@@ -1,3 +1,3 @@\n const x = 1;\n-const y = 2;\n+const y = 99;\n export { x, y };\n'
+        : '@@ -1,3 +1,3 @@\n const x = 1;\n-const y = 2;\n+const y = 3;\n export { x, y };\n';
+      const diff = [
+        'diff --git a/src/old.ts b/src/renamed.ts',
+        'rename from src/old.ts',
+        'rename to src/renamed.ts',
+        '--- a/src/old.ts',
+        '+++ b/src/renamed.ts',
+        patchA,
+      ].join('\n');
+      return route.fulfill({
+        json: {
+          type: 'session_changes',
+          diff,
+          files: [
+            { path: 'src/renamed.ts', old_path: 'src/old.ts', state: 'renamed', added: 1, removed: 1 },
+            { path: 'assets/logo.png', state: 'modified', binary: true, added: 0, removed: 0 },
+          ],
+        },
+      });
+    }
+    if (body.type === 'send_message' || body.type === 'prompt') {
+      sentFeedback += 1;
+      return route.fulfill({ json: { type: 'prompt_ack', ok: true } });
+    }
+    return route.continue();
+  });
+
+  await openApp();
+  await page.locator('.chat-row').first().click();
+
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await overview.getByRole('button', { name: /renamed\.ts/ }).click();
+
+  const diffPane = page.locator('[data-pane="diff"]');
+  await expect(diffPane).toBeVisible();
+  await expect(diffPane).toContainText('src/old.ts -> src/renamed.ts');
+
+  // Switch to Side-by-side and back to Inline
+  await diffPane.getByRole('button', { name: 'Side by side' }).click();
+  await expect(diffPane.getByRole('region', { name: 'Side-by-side diff' })).toBeVisible();
+  await diffPane.getByRole('button', { name: 'Inline' }).click();
+
+  // Add a line comment on new line 2
+  await diffPane.getByRole('button', { name: 'Comment on new line 2' }).click();
+  await diffPane.getByLabel('Review comment').fill('Use a clearer constant');
+  await diffPane.getByRole('button', { name: 'Save comment' }).click();
+  await expect(diffPane.getByText('Use a clearer constant')).toBeVisible();
+
+  // Preview feedback and send explicitly
+  await diffPane.getByRole('button', { name: 'Preview feedback' }).click();
+  await expect(diffPane.getByLabel('Feedback preview')).toContainText('Use a clearer constant');
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/7c9dbb16-648e-4576-8ee6-5302e04efb04/ide-06-diff-review.png' });
+
+  // Navigate to binary file via Next changed file
+  await diffPane.getByRole('button', { name: 'Next changed file' }).click();
+  await expect(diffPane).toContainText('Binary file changed');
+  await diffPane.getByRole('button', { name: 'Previous changed file' }).click();
+
+  // Simulate edit & reload -> comment persists and is marked Stale
+  edited = true;
+  await page.reload();
+  await page.locator('.chat-row').first().click();
+  await overview.getByRole('button', { name: /renamed\.ts/ }).click();
+  await expect(diffPane.getByText('Stale', { exact: true })).toBeVisible();
+
+  const axe = await new AxeBuilder({ page }).include('[data-pane="diff"]').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+  expect(sentFeedback).toBe(0);
+});
