@@ -3,7 +3,7 @@
 // and behave the same on desktop, web and phone because they go through the Source.
 import { validateAttachmentFiles } from './sources';
 import { useEffect, useRef, useState } from 'react';
-import type { Model, Project, ProviderLimits, Source } from '../data/source';
+import type { Model, Project, ProviderLimits, ProviderProfile, Source } from '../data/source';
 import { leftTone, when } from '../ui/format';
 import { Icon } from '../ui/Icon';
 import { SkRows } from '../ui/Skeleton';
@@ -21,7 +21,7 @@ function leftText(p: ProviderLimits): string | null {
 /** Where a new chat runs: this computer, or a WSL distribution on it. */
 export interface Target { distro: string | null; label: string }
 
-export interface SendOptions { files: File[]; dueAt?: number; effort?: string; signal?: AbortSignal }
+export interface SendOptions { files: File[]; dueAt?: number; effort?: string; profileId?: string; signal?: AbortSignal }
 
 type QuickAction = { id: string; label: string; prompt: string };
 
@@ -76,7 +76,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const [dragging, setDragging] = useState(false);
   const dragDepth = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
-  const [menu, setMenu] = useState<'agent' | 'folder' | 'target' | 'later' | 'effort' | null>(null);
+  const [menu, setMenu] = useState<'agent' | 'folder' | 'target' | 'later' | 'effort' | 'profile' | null>(null);
   const [usage, setUsage] = useState(false);
   const [actions, setActions] = useState<QuickAction[] | null>(null);
   const [mentions, setMentions] = useState<string[]>([]);
@@ -84,6 +84,13 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const [later, setLater] = useState('');
   const [models, setModels] = useState<Model[]>([]);
   const [genericClis, setGenericClis] = useState<{ id: string; label: string; binary: string; installed: boolean }[]>([]);
+  const [profiles, setProfiles] = useState<ProviderProfile[]>([]);
+  const [profileId, setProfileId] = useState<string | undefined>(undefined);
+  const [profileLabel, setProfileLabel] = useState('');
+  const [profileRoot, setProfileRoot] = useState('');
+  const [profileError, setProfileError] = useState('');
+  const [profileSaving, setProfileSaving] = useState(false);
+  const profileTrigger = useRef<HTMLButtonElement>(null);
   const [effortChoice, setEffortChoice] = useState<{ agent: string; model: string; value: string }>();
   const [effortError, setEffortError] = useState('');
   const [effortSaving, setEffortSaving] = useState(false);
@@ -139,12 +146,63 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
       })
       .catch(() => undefined);
   }, [source]);
+  useEffect(() => {
+    if (!chips) return;
+    source.command({ type: 'profiles' }, 'profiles', 5000)
+      .then((reply) => {
+        if (Array.isArray(reply.profiles)) setProfiles(reply.profiles as ProviderProfile[]);
+      })
+      .catch(() => undefined);
+  }, [source, chips]);
+
+  const agentProfiles = profiles.filter((p) => p.agent === agent);
+  const selectedProfile = agentProfiles.find((p) => p.id === profileId);
+
+  const saveProfile = async (): Promise<boolean> => {
+    setProfileError('');
+    setProfileSaving(true);
+    try {
+      const reply = await source.command({
+        type: 'save_profile',
+        label: profileLabel.trim(),
+        agent,
+        config_root: profileRoot.trim(),
+      }, 'save_profile_ack', 5000);
+      const saved = reply.profile as ProviderProfile | undefined;
+      if (saved) {
+        setProfiles((prev) => [...prev.filter((p) => p.id !== saved.id), saved]);
+        setProfileId(saved.id);
+        setProfileLabel('');
+        setProfileRoot('');
+      }
+      return true;
+    } catch (cause) {
+      setProfileError(cause instanceof Error ? cause.message : 'Could not save profile.');
+      return false;
+    } finally {
+      setProfileSaving(false);
+    }
+  };
+
+  const removeProfile = async (id: string): Promise<boolean> => {
+    setProfileError('');
+    try {
+      await source.command({ type: 'delete_profile', id }, 'delete_profile_ack', 5000);
+      setProfiles((prev) => prev.filter((p) => p.id !== id));
+      if (profileId === id) setProfileId(undefined);
+      return true;
+    } catch (cause) {
+      setProfileError(cause instanceof Error ? cause.message : 'Could not delete profile.');
+      return false;
+    }
+  };
 
   useEffect(() => {
     if (!menu) return;
     const close = (e: Event) => {
       if (e instanceof KeyboardEvent ? e.key === 'Escape' : !box.current?.contains(e.target as Node)) {
         if (menu === 'effort' && e instanceof KeyboardEvent) effortTrigger.current?.focus();
+        if (menu === 'profile' && e instanceof KeyboardEvent) profileTrigger.current?.focus();
         setMenu(null);
         setUsage(false);
       }
@@ -213,7 +271,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     setFileError('');
     const controller = new AbortController();
     abortRef.current = controller;
-    const result = onSend(value, { files, dueAt, effort: effortOnLaunch ? effort : undefined, signal: controller.signal });
+    const result = onSend(value, { files, dueAt, effort: effortOnLaunch ? effort : undefined, profileId: selectedProfile?.id, signal: controller.signal });
     if (result) {
       setSending(true);
       try {
@@ -453,6 +511,43 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             {effortChat && <p className="faint small">Applies the next time this chat resumes.</p>}
             {effortError && <p className="error" role="alert">{effortError}</p>}
             <button type="button" className="btn" disabled={effortSaving} onClick={() => { setMenu(null); effortTrigger.current?.focus(); }}>Done</button>
+          </div>}
+          {chips && !agent.startsWith('generic-cli:') && <button type="button" className="model-btn" ref={profileTrigger}
+            aria-haspopup="dialog" aria-expanded={menu === 'profile'} onClick={() => setMenu(menu === 'profile' ? null : 'profile')}>
+            {selectedProfile ? `Profile: ${selectedProfile.label}` : 'Profile'}
+          </button>}
+          {menu === 'profile' && chips && <div role="dialog" aria-label="Provider profile"
+            className="menu effort-menu" style={menuStyle}>
+            <label className="label">Account profile
+              <select aria-label="Account profile" value={selectedProfile?.id ?? ''} disabled={profileSaving}
+                onChange={(e) => setProfileId(e.target.value || undefined)}>
+                <option value="">Default CLI home</option>
+                {agentProfiles.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label} ({p.sign_in === 'signed_in' ? 'Signed in' : p.sign_in === 'signed_out' ? 'Sign in via CLI' : p.sign_in})
+                  </option>
+                ))}
+              </select>
+            </label>
+            {selectedProfile && <div className="row" style={{ gap: 8, alignItems: 'center' }}>
+              <span className="faint small ellipsis">{selectedProfile.config_root}</span>
+              <button type="button" className="btn sm" onClick={() => { void removeProfile(selectedProfile.id); }}>Remove</button>
+            </div>}
+            <div style={{ borderTop: '1px solid var(--border)', paddingTop: 8, marginTop: 4, display: 'grid', gap: 6 }}>
+              <label className="label">New profile label
+                <input type="text" placeholder="e.g. Work" value={profileLabel} onChange={(e) => setProfileLabel(e.target.value)} disabled={profileSaving} />
+              </label>
+              <label className="label">Config root path
+                <input type="text" placeholder="e.g. C:\Users\you\.claude-work" value={profileRoot} onChange={(e) => setProfileRoot(e.target.value)} disabled={profileSaving} />
+              </label>
+              <div className="row" style={{ gap: 8 }}>
+                <button type="button" className="btn sm" disabled={profileSaving || !profileLabel.trim() || !profileRoot.trim()}
+                  onClick={() => { void saveProfile(); }}>Add profile</button>
+                <button type="button" className="btn sm" disabled={profileSaving}
+                  onClick={() => { setMenu(null); profileTrigger.current?.focus(); }}>Done</button>
+              </div>
+            </div>
+            {profileError && <p className="error" role="alert">{profileError}</p>}
           </div>}
           <span className="grow" />
           {canSchedule && text.trim() && (

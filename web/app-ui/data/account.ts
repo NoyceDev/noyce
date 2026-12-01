@@ -152,8 +152,16 @@ export class AccountSource implements Source {
     await this.link.request({ type: 'approval', id, decision: allow ? 'approve' : 'deny', ...(allow && always === 'provider_session' && { scope: always }) }, 'approval_ack');
   }
 
-  async launch(agent: Agent, folder: string, model?: string, options?: { worktree?: boolean; effort?: string }): Promise<string> {
-    const reply = await this.link.request({ type: 'launch', agent, repo_path: folder, model, worktree: Boolean(options?.worktree), effort: options?.effort }, 'launch_ack', undefined, 60000);
+  async launch(agent: Agent, folder: string, model?: string, options?: { worktree?: boolean; effort?: string; profileId?: string }): Promise<string> {
+    const reply = await this.link.request({
+      type: 'launch',
+      agent,
+      repo_path: folder,
+      model,
+      worktree: Boolean(options?.worktree),
+      effort: options?.effort,
+      ...(options?.profileId ? { profile_id: options.profileId } : {}),
+    }, 'launch_ack', undefined, 60000);
     return typeof reply.session_id === 'string' ? reply.session_id : '';
   }
 

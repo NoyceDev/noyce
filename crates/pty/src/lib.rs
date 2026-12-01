@@ -548,6 +548,34 @@ pub async fn run_pty_host_resuming(
     resume_id: Option<&str>,
     effort: Option<&str>,
 ) -> Result<(), Error> {
+    run_pty_host_with_env(
+        session_id,
+        agent,
+        repo,
+        model,
+        override_command,
+        resume_id,
+        effort,
+        &[],
+    )
+    .await
+}
+
+/// Runs a host with optional native resume and explicit child environment overrides.
+///
+/// # Errors
+/// Returns an error if validation, process creation or host startup fails.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_pty_host_with_env(
+    session_id: &str,
+    agent: &str,
+    repo: &Path,
+    model: Option<&str>,
+    override_command: Option<(&str, &[&str])>,
+    resume_id: Option<&str>,
+    effort: Option<&str>,
+    env_overrides: &[(String, String)],
+) -> Result<(), Error> {
     if !valid_session_id(session_id) {
         return Err(Error::SessionNotFound(session_id.to_owned()));
     }
@@ -569,7 +597,7 @@ pub async fn run_pty_host_resuming(
         } else {
             let launch = launch_with_effort(agent, repo, model, resume_id, effort)?;
             if let Some((distro, cwd)) = wsl::target(repo) {
-                let wrapped = wsl::wrap(&distro, &cwd, &launch)?;
+                let wrapped = wsl::wrap_with_env(&distro, &cwd, &launch, env_overrides)?;
                 (wrapped.executable, wrapped.arguments)
             } else {
                 let (executable, mut arguments) =
@@ -584,6 +612,9 @@ pub async fn run_pty_host_resuming(
         // `wsl.exe --cd` sets the Linux folder; a UNC working directory is not valid here.
         if wsl::target(repo).is_none() {
             command.current_dir(repo);
+            for (key, value) in env_overrides {
+                command.env(key, value);
+            }
         }
         if matches!(agent, "claude" | "claude-code") {
             for key in gnomcode_platform::executables::CLAUDE_PARENT_ENV_VARS {
@@ -621,6 +652,9 @@ pub async fn run_pty_host_resuming(
         let mut command = portable_pty::CommandBuilder::new(cmd);
         command.args(&args);
         command.cwd(repo);
+        for (key, value) in env_overrides {
+            command.env(key, value);
+        }
         if matches!(agent, "claude" | "claude-code") {
             for key in gnomcode_platform::executables::CLAUDE_PARENT_ENV_VARS {
                 command.env_remove(key);
@@ -1611,7 +1645,7 @@ pub async fn launch_session(
     repo: &Path,
     model: Option<&str>,
 ) -> Result<SessionRecord, Error> {
-    launch_session_with_resume(session_id, agent, repo, model, None, None).await
+    launch_session_with_resume_and_env(session_id, agent, repo, model, None, None, &[]).await
 }
 
 /// Launches a session with the selected native thinking effort.
@@ -1622,7 +1656,23 @@ pub async fn launch_session_with_effort(
     model: Option<&str>,
     effort: Option<&str>,
 ) -> Result<SessionRecord, Error> {
-    launch_session_with_resume(session_id, agent, repo, model, None, effort).await
+    launch_session_with_resume_and_env(session_id, agent, repo, model, None, effort, &[]).await
+}
+
+/// Launches a session with native thinking effort and explicit environment overrides.
+///
+/// # Errors
+/// Returns [`Error`] if validation fails or spawning times out.
+pub async fn launch_session_with_env(
+    session_id: &str,
+    agent: &str,
+    repo: &Path,
+    model: Option<&str>,
+    effort: Option<&str>,
+    env_overrides: &[(String, String)],
+) -> Result<SessionRecord, Error> {
+    launch_session_with_resume_and_env(session_id, agent, repo, model, None, effort, env_overrides)
+        .await
 }
 
 /// Reopens an exact saved native session in an independent hosted terminal.
@@ -1649,16 +1699,42 @@ pub async fn resume_session_with_effort(
     native_id: &str,
     effort: Option<&str>,
 ) -> Result<SessionRecord, Error> {
-    launch_session_with_resume(session_id, agent, repo, None, Some(native_id), effort).await
+    launch_session_with_resume_and_env(session_id, agent, repo, None, Some(native_id), effort, &[])
+        .await
 }
 
-async fn launch_session_with_resume(
+/// Reopens an exact native session with effort and explicit environment overrides.
+///
+/// # Errors
+/// Returns an error if the effort is unsupported or the host cannot start.
+pub async fn resume_session_with_env(
+    session_id: &str,
+    agent: &str,
+    repo: &Path,
+    native_id: &str,
+    effort: Option<&str>,
+    env_overrides: &[(String, String)],
+) -> Result<SessionRecord, Error> {
+    launch_session_with_resume_and_env(
+        session_id,
+        agent,
+        repo,
+        None,
+        Some(native_id),
+        effort,
+        env_overrides,
+    )
+    .await
+}
+
+async fn launch_session_with_resume_and_env(
     session_id: &str,
     agent: &str,
     repo: &Path,
     model: Option<&str>,
     resume_id: Option<&str>,
     effort: Option<&str>,
+    env_overrides: &[(String, String)],
 ) -> Result<SessionRecord, Error> {
     if !valid_session_id(session_id) {
         return Err(Error::SessionNotFound(session_id.to_owned()));
@@ -1682,11 +1758,17 @@ async fn launch_session_with_resume(
     if let Some(effort) = effort {
         args.extend(["--effort".into(), effort.into()]);
     }
+    for (key, value) in env_overrides {
+        args.extend(["--env".into(), format!("{key}={value}")]);
+    }
 
     #[cfg(windows)]
     {
         let mut cmd = std::process::Command::new(exe);
         cmd.args(&args);
+        for (key, value) in env_overrides {
+            cmd.env(key, value);
+        }
         cmd.stdin(std::process::Stdio::null());
         cmd.stdout(std::process::Stdio::null());
         cmd.stderr(std::process::Stdio::null());
@@ -1697,6 +1779,9 @@ async fn launch_session_with_resume(
     {
         let mut cmd = std::process::Command::new(exe);
         cmd.args(&args);
+        for (key, value) in env_overrides {
+            cmd.env(key, value);
+        }
         cmd.stdin(std::process::Stdio::null());
         cmd.stdout(std::process::Stdio::null());
         cmd.stderr(std::process::Stdio::null());

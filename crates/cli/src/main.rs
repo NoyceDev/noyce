@@ -189,6 +189,8 @@ enum Commands {
         resume_session: Option<String>,
         #[arg(long)]
         effort: Option<String>,
+        #[arg(long = "env")]
+        env: Vec<String>,
     },
 }
 
@@ -258,6 +260,7 @@ async fn main() -> Result<()> {
             model,
             resume_session,
             effort,
+            env,
         } => {
             cmd_pty_host(
                 &session_id,
@@ -266,6 +269,7 @@ async fn main() -> Result<()> {
                 model.as_deref(),
                 resume_session.as_deref(),
                 effort.as_deref(),
+                &env,
             )
             .await
         }
@@ -1470,7 +1474,15 @@ async fn cmd_pty_host(
     model: Option<&str>,
     resume_session: Option<&str>,
     effort: Option<&str>,
+    env: &[String],
 ) -> Result<()> {
+    let env_pairs: Vec<(String, String)> = env
+        .iter()
+        .filter_map(|entry| {
+            let (k, v) = entry.split_once('=')?;
+            (!k.is_empty()).then(|| (k.to_owned(), v.to_owned()))
+        })
+        .collect();
     // Opt-in protocol mode (ADR 0057) applies to new launches only; the terminal stays the default.
     if resume_session.is_none() && gnomcode_pty::protocol_host::protocol_approvals_enabled(agent) {
         let daemon: gnomcode_pty::protocol_host::DaemonEndpoint = std::sync::Arc::new(|| {
@@ -1483,7 +1495,7 @@ async fn cmd_pty_host(
         .await
         .map_err(|e| anyhow::anyhow!("Protocol session host failed: {e}"));
     }
-    gnomcode_pty::run_pty_host_resuming(
+    gnomcode_pty::run_pty_host_with_env(
         session_id,
         agent,
         repo,
@@ -1491,6 +1503,7 @@ async fn cmd_pty_host(
         None,
         resume_session,
         effort,
+        &env_pairs,
     )
     .await
     .map_err(|e| anyhow::anyhow!("Session host failed: {e}"))

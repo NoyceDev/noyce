@@ -1485,3 +1485,216 @@ mod disk_space_tests {
         assert!(nested_bytes > 0);
     }
 }
+
+/// Returns the active default config root for `agent`, honoring provider env vars over home.
+#[must_use]
+pub fn default_profile_root(agent: &str) -> Option<PathBuf> {
+    let canonical = gnomcode_core::canonical_profile_agent(agent)?;
+    let env_key = gnomcode_core::provider_env_var(canonical)?;
+    if let Ok(value) = env::var(env_key)
+        && !value.trim().is_empty()
+    {
+        return Some(PathBuf::from(value));
+    }
+    let home = user_home_dir();
+    Some(match canonical {
+        "claude-code" => home.join(".claude"),
+        "codex" => home.join(".codex"),
+        "antigravity" => home.join(".gemini"),
+        "opencode" => home.join(".local").join("share").join("opencode"),
+        _ => return None,
+    })
+}
+
+/// Validates a provider profile's config root against agent and optional workspace boundaries.
+///
+/// Returns the resolved env-var value for launching the agent (translating same-distro WSL UNC
+/// paths to their Linux path when `workspace` is in WSL).
+///
+/// # Errors
+/// Returns a user-facing error if the path is invalid, unavailable, or crosses a Windows/WSL boundary.
+pub fn validate_profile_root(
+    agent: &str,
+    config_root: &str,
+    workspace: Option<&Path>,
+) -> Result<String, String> {
+    if gnomcode_core::canonical_profile_agent(agent).is_none() {
+        return Err(format!("Unsupported agent for profiles: {agent}"));
+    }
+    let trimmed = config_root.trim();
+    if trimmed.is_empty() || trimmed.bytes().any(|b| b < 0x20 || b == b'\0') {
+        return Err("Profile config root cannot be empty or contain control characters".to_owned());
+    }
+    if Path::new(trimmed)
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("Profile config root cannot contain '..' segments".to_owned());
+    }
+
+    if let Some((ws_distro, _)) =
+        workspace.and_then(|w| gnomcode_core::wsl::unc_to_linux(&w.to_string_lossy()))
+    {
+        if let Some((root_distro, linux_path)) = gnomcode_core::wsl::unc_to_linux(trimmed) {
+            if root_distro.eq_ignore_ascii_case(&ws_distro) {
+                return Ok(linux_path);
+            }
+            return Err(format!(
+                "Profile root belongs to WSL distro '{root_distro}', not '{ws_distro}'"
+            ));
+        }
+        if trimmed.starts_with('/') {
+            return Ok(trimmed.to_owned());
+        }
+        return Err("Windows profile path cannot be used with a WSL workspace".to_owned());
+    }
+
+    if gnomcode_core::wsl::distro_of(trimmed).is_some()
+        || (cfg!(windows) && trimmed.starts_with('/'))
+    {
+        return Err(
+            "WSL or Linux profile path cannot be used with a native Windows workspace".to_owned(),
+        );
+    }
+
+    let path = Path::new(trimmed);
+    if !path.is_absolute() {
+        return Err("Profile config root must be an absolute path".to_owned());
+    }
+    if !path.is_dir() {
+        return Err(format!("Profile config root is unavailable: {trimmed}"));
+    }
+    Ok(trimmed.to_owned())
+}
+
+/// Probes CLI-owned sign-in state for `config_root` without reading credentials or modifying config.
+#[must_use]
+pub fn probe_profile_sign_in(agent: &str, config_root: &str) -> gnomcode_core::ProfileSignInState {
+    use gnomcode_core::ProfileSignInState;
+    let Some(canonical) = gnomcode_core::canonical_profile_agent(agent) else {
+        return ProfileSignInState::Unknown;
+    };
+    let trimmed = config_root.trim();
+    if trimmed.is_empty() {
+        return ProfileSignInState::Unavailable;
+    }
+    if gnomcode_core::wsl::distro_of(trimmed).is_some()
+        || (cfg!(windows) && trimmed.starts_with('/'))
+    {
+        return ProfileSignInState::Unknown;
+    }
+    let root = Path::new(trimmed);
+    if !root.is_dir() {
+        return ProfileSignInState::Unavailable;
+    }
+    let markers: &[&str] = match canonical {
+        "claude-code" => &[".credentials.json", "credentials.json", ".claude.json"],
+        "codex" => &["auth.json"],
+        "antigravity" => &["oauth_creds.json", "antigravity"],
+        "opencode" => &["auth.json"],
+        _ => return ProfileSignInState::Unknown,
+    };
+    if markers.iter().any(|m| root.join(m).exists()) {
+        ProfileSignInState::SignedIn
+    } else {
+        ProfileSignInState::SignedOut
+    }
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+    use gnomcode_core::ProfileSignInState;
+
+    #[test]
+    fn validates_existing_profiles_and_probes_sign_in_without_modifying_config() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = dir.path().join("claude-work");
+        let personal = dir.path().join("claude-personal");
+        std::fs::create_dir_all(&work).expect("work dir");
+        std::fs::create_dir_all(&personal).expect("personal dir");
+        std::fs::write(work.join(".credentials.json"), "{}").expect("marker");
+
+        assert_eq!(
+            validate_profile_root("claude", work.to_str().unwrap(), Some(dir.path())).unwrap(),
+            work.to_str().unwrap()
+        );
+        assert_eq!(
+            probe_profile_sign_in("claude-code", work.to_str().unwrap()),
+            ProfileSignInState::SignedIn
+        );
+        assert_eq!(
+            probe_profile_sign_in("claude-code", personal.to_str().unwrap()),
+            ProfileSignInState::SignedOut
+        );
+
+        let missing = dir.path().join("does-not-exist");
+        assert!(validate_profile_root("claude", missing.to_str().unwrap(), None).is_err());
+        assert_eq!(
+            probe_profile_sign_in("claude-code", missing.to_str().unwrap()),
+            ProfileSignInState::Unavailable
+        );
+    }
+
+    #[test]
+    fn rejects_windows_wsl_boundary_crossings_and_relative_paths() {
+        assert!(validate_profile_root("codex", "relative/path", None).is_err());
+        let wsl_ws = Path::new(r"\\wsl.localhost\Ubuntu-22.04\home\dev\repo");
+        assert_eq!(
+            validate_profile_root(
+                "codex",
+                r"\\wsl.localhost\Ubuntu-22.04\home\dev\.codex-work",
+                Some(wsl_ws)
+            )
+            .unwrap(),
+            "/home/dev/.codex-work"
+        );
+        assert_eq!(
+            validate_profile_root("codex", "/home/dev/.codex-work", Some(wsl_ws)).unwrap(),
+            "/home/dev/.codex-work"
+        );
+        assert!(
+            validate_profile_root(
+                "codex",
+                r"\\wsl.localhost\Debian\home\dev\.codex-work",
+                Some(wsl_ws)
+            )
+            .is_err()
+        );
+        assert!(validate_profile_root("codex", r"C:\Users\dev\.codex", Some(wsl_ws)).is_err());
+        assert!(
+            validate_profile_root(
+                "codex",
+                r"\\wsl.localhost\Ubuntu-22.04\home\dev\.codex-work",
+                None
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn default_profile_root_honors_env_precedence() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        if std::env::var_os("GNOMCODE_TEST_PROFILE_PRECEDENCE").is_some() {
+            let resolved = default_profile_root("codex").expect("codex root");
+            assert_eq!(
+                resolved,
+                PathBuf::from(std::env::var("CODEX_HOME").unwrap())
+            );
+            return;
+        }
+        let custom = dir.path().join("custom-codex");
+        let output = std::process::Command::new(std::env::current_exe().expect("exe"))
+            .args([
+                "--exact",
+                "profile_tests::default_profile_root_honors_env_precedence",
+            ])
+            .env("GNOMCODE_TEST_PROFILE_PRECEDENCE", "1")
+            .env("HOME", dir.path())
+            .env("USERPROFILE", dir.path())
+            .env("CODEX_HOME", &custom)
+            .output()
+            .expect("child");
+        assert!(output.status.success());
+    }
+}

@@ -74,6 +74,9 @@ pub struct LaunchSessionRequest {
     /// Optional branch name for the worktree; defaults to `gnomcode/<session id>`.
     #[serde(default)]
     pub worktree_branch: Option<String>,
+    /// Optional provider account profile identifier.
+    #[serde(default)]
+    pub profile_id: Option<String>,
 }
 
 pub(super) async fn launch_session_handler(
@@ -140,12 +143,34 @@ pub(super) async fn launch_session_handler(
     let cwd = isolated
         .as_ref()
         .map_or_else(|| repo.to_path_buf(), |record| record.cwd.clone().into());
-    match gnomcode_pty::launch_session_with_effort(
+    let (bound_profile_id, env_overrides) = {
+        let guard = state.db.lock().await;
+        match crate::profiles::resolve_profile_env(
+            &guard,
+            &payload.agent,
+            &cwd,
+            payload.profile_id.as_deref(),
+        ) {
+            Ok(resolved) => resolved,
+            Err(message) => {
+                if let Some(isolated) = &isolated {
+                    crate::worktree_api::abort_launch(isolated).await;
+                }
+                return Ok((
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    Json(json!({"ok": false, "message": message})),
+                )
+                    .into_response());
+            }
+        }
+    };
+    match gnomcode_pty::launch_session_with_env(
         &session_id,
         &payload.agent,
         &cwd,
         payload.model.as_deref(),
         payload.effort.as_deref(),
+        &env_overrides,
     )
     .await
     {
@@ -162,6 +187,10 @@ pub(super) async fn launch_session_handler(
                 (payload.model.as_deref(), payload.effort.as_deref())
             {
                 db.save_chat_effort(&record.session_id, &record.agent, model, effort)
+                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            }
+            if let Some(pid) = bound_profile_id.as_deref() {
+                db.save_conversation_profile(&record.session_id, pid)
                     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
             }
             let mut body =

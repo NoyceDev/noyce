@@ -19,6 +19,7 @@ mod lsp;
 pub mod model_catalog;
 pub mod onboarding;
 pub mod pro;
+mod profiles;
 mod quick_actions;
 pub mod remote;
 mod remote_trust;
@@ -409,7 +410,7 @@ pub(crate) async fn ensure_conversation_running(
     db: &Mutex<Database>,
     id: &str,
 ) -> Result<gnomcode_pty::SessionRecord, HandoffError> {
-    let (native, agent, repo, model) = {
+    let (native, agent, repo, model, bound_profile) = {
         let guard = db.lock().await;
         let sessions = guard.list_active_sessions(usize::MAX)?;
         let hosted = gnomcode_pty::list_active_sessions();
@@ -430,7 +431,7 @@ pub(crate) async fn ensure_conversation_running(
         let native = mapping
             .as_ref()
             .map_or_else(|| Some(id.to_owned()), |(_, native, _)| native.clone());
-        if let Some(native) = native.as_deref() {
+        let (native, agent, repo, model) = if let Some(native) = native.as_deref() {
             let target = guard
                 .get_session_focus_target(native)?
                 .ok_or(HandoffError::MissingSession)?;
@@ -451,7 +452,12 @@ pub(crate) async fn ensure_conversation_running(
                 .conversation_launch(id)?
                 .ok_or(HandoffError::MissingSession)?;
             (None, launch.agent, launch.repo, launch.model)
-        }
+        };
+        let profile_id = guard.conversation_profile(id)?;
+        let (_, env_overrides) =
+            profiles::resolve_profile_env(&guard, &agent, Path::new(&repo), profile_id.as_deref())
+                .map_err(HandoffError::Launch)?;
+        (native, agent, repo, model, (profile_id, env_overrides))
     };
     let saved_effort = if let Some(model) = &model {
         db.lock().await.chat_effort(id, &agent, model)?
@@ -468,18 +474,28 @@ pub(crate) async fn ensure_conversation_running(
     let mut random = [0u8; 8];
     getrandom::fill(&mut random).map_err(|error| HandoffError::Launch(error.to_string()))?;
     let host = format!("resume-{}", u64::from_be_bytes(random));
+    let (bound_profile_id, env_overrides) = bound_profile;
     let record = if let Some(native) = native.as_deref() {
         let raw = native
             .strip_prefix(&format!("{agent}:"))
             .ok_or(HandoffError::UnsupportedTarget)?;
-        gnomcode_pty::resume_session_with_effort(&host, &agent, Path::new(&repo), raw, effort).await
+        gnomcode_pty::resume_session_with_env(
+            &host,
+            &agent,
+            Path::new(&repo),
+            raw,
+            effort,
+            &env_overrides,
+        )
+        .await
     } else {
-        gnomcode_pty::launch_session_with_effort(
+        gnomcode_pty::launch_session_with_env(
             &host,
             &agent,
             Path::new(&repo),
             model.as_deref(),
             effort,
+            &env_overrides,
         )
         .await
     }
@@ -487,6 +503,9 @@ pub(crate) async fn ensure_conversation_running(
     let guard = db.lock().await;
     guard.reattach_conversation(id, &host, native.as_deref())?;
     guard.save_conversation_launch(&host, &agent, &repo, model.as_deref())?;
+    if let Some(pid) = bound_profile_id.as_deref() {
+        guard.save_conversation_profile(&host, pid)?;
+    }
     Ok(record)
 }
 

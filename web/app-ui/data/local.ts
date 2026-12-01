@@ -346,8 +346,15 @@ export class LocalSource implements Source {
     await send(`/api/v1/approvals/${enc(id)}/decision`, 'POST', { decision: allow ? 'allow' : 'deny', scope: allow && always === 'provider_session' ? 'provider_session' : allow && always ? 'session' : 'once' });
   }
 
-  async launch(agent: Agent, folder: string, model?: string, options?: { worktree?: boolean; effort?: string }): Promise<string> {
-    const data = await send<{ session_id?: string; id?: string }>('/api/v1/sessions/launch', 'POST', { agent, repo_path: folder, model, worktree: Boolean(options?.worktree), effort: options?.effort });
+  async launch(agent: Agent, folder: string, model?: string, options?: { worktree?: boolean; effort?: string; profileId?: string }): Promise<string> {
+    const data = await send<{ session_id?: string; id?: string }>('/api/v1/sessions/launch', 'POST', {
+      agent,
+      repo_path: folder,
+      model,
+      worktree: Boolean(options?.worktree),
+      effort: options?.effort,
+      ...(options?.profileId ? { profile_id: options.profileId } : {}),
+    });
     return data.session_id || data.id || '';
   }
 
