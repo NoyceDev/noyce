@@ -7,7 +7,9 @@ const EVENT_LABELS:Record<string,string>={
   limit_running_out:'Runs out soon. Open Gnomcode to continue in another agent',
   limit_reset:'Limit reset',
   session_stopped:'Agent stopped',
-  needs_attention:'Needs attention'
+  needs_attention:'Needs attention',
+  budget_warning:'Budget warning',
+  budget_exceeded:'Budget limit reached'
 };
 
 export interface ParsedPushRequest {
@@ -30,13 +32,18 @@ export function parsePushNotificationRequest(value:unknown):ParsedPushRequest | 
   if(!value || typeof value!=='object')return null;
   const raw=value as Record<string,unknown>;
   if(typeof raw.event_id!=='string' || !/^[A-Za-z0-9:._-]{1,256}$/.test(raw.event_id) || raw.kind!=='agent_event')return null;
+  let targetUrl='/console';
+  if(raw.conversation_id!==undefined && raw.conversation_id!==null && raw.conversation_id!==''){
+    if(typeof raw.conversation_id!=='string' || !/^[A-Za-z0-9:._-]{1,128}$/.test(raw.conversation_id))return null;
+    targetUrl=`/console#/chat/${encodeURIComponent(raw.conversation_id)}`;
+  }
   if(raw.event===undefined){
     return {
       event_id:raw.event_id,
       title:'Gnomcode',
       body:'An agent needs your attention or finished its turn. Open Gnomcode for details.',
       tag:raw.event_id,
-      data:{url:'/console'}
+      data:{url:targetUrl}
     };
   }
   if(typeof raw.event!=='string' || !Object.prototype.hasOwnProperty.call(EVENT_LABELS,raw.event))return null;
@@ -50,7 +57,7 @@ export function parsePushNotificationRequest(value:unknown):ParsedPushRequest | 
     title:'Gnomcode',
     body:body.slice(0,240),
     tag:raw.event_id,
-    data:{url:'/console',event:raw.event}
+    data:{url:targetUrl,event:raw.event}
   };
 }
 

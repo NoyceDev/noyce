@@ -263,6 +263,7 @@ const NOTIFY: [string, string, string][] = [
   ['session_stopped', 'An agent stopped', 'When a running chat ends.'],
   ['limit_low', 'A limit is low or running out', 'Once per limit window.'],
   ['limit_reset', 'A limit reset', 'When you can use that agent again.'],
+  ['budget_alert', 'Budget warnings and limits', 'When an orchestration or session budget nears or hits its limit.'],
 ];
 
 /** Background notifications for this browser or phone (web push or the Android app). */

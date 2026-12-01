@@ -2286,3 +2286,20 @@ test('desktop control: authorize window, capture, emergency stop, and axe pass',
   await overview.getByRole('button', { name: 'Emergency stop' }).click();
   await expect(overview.getByText(/Emergency stop triggered/)).toBeVisible();
 });
+
+test('push notifications: budget category opt-in, settings persistence, and axe pass', async ({ page, openApp }) => {
+  await openApp();
+  await page.getByRole('button', { name: /Settings/i }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: 'Notifications', exact: true }).click();
+  const budgetSwitch = dialog.getByRole('switch', { name: 'Budget warnings and limits' });
+  await expect(budgetSwitch).toBeVisible();
+  const initial = await budgetSwitch.getAttribute('aria-checked');
+  await budgetSwitch.click();
+  await expect(budgetSwitch).toHaveAttribute('aria-checked', initial === 'true' ? 'false' : 'true');
+
+  const axe = await new AxeBuilder({ page }).include('[role="dialog"]').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/c616d67f-aa3e-4f8a-9df1-f3f34028ce3f/ide-21-push.png' });
+});

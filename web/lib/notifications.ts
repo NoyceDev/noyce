@@ -230,6 +230,11 @@ export async function subscribeToPushServer(): Promise<PushSubscriptionResult> {
     catch (err: unknown) { return { ok: false, error: err instanceof Error ? err.message : 'Notification setup failed.' }; }
   }
   if (!isNotificationSupported() || !('serviceWorker' in navigator)) {
+    const isIos = typeof navigator !== 'undefined' && /iPad|iPhone|iPod/.test(navigator.userAgent);
+    const standalone = typeof window !== 'undefined' && (window.matchMedia?.('(display-mode: standalone)').matches || (navigator as { standalone?: boolean }).standalone === true);
+    if (isIos && !standalone) {
+      return { ok: false, error: 'On iPhone/iPad, add Gnomcode to your Home Screen first to enable notifications.' };
+    }
     return { ok: false, error: 'Push notifications are not supported on this browser.' };
   }
 
