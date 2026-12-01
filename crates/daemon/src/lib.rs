@@ -12,6 +12,7 @@ mod attachments;
 mod automation;
 mod chat_images;
 mod continue_here;
+mod desktop_control;
 pub mod doctor;
 pub mod features;
 pub mod handoff_eval;
