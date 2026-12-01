@@ -262,7 +262,7 @@ export function BrowserSection({ source, chat, onToast }: {
           )}
           <div style={{ borderTop: '1px solid var(--border)', paddingTop: 8, display: 'grid', gap: 6 }}>
             <div className="row" style={{ gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-              <select aria-label="Playwright device preset" value={pwPreset} onChange={(e) => setPwPreset(e.target.value as 'desktop' | 'mobile' | 'tablet')}>
+              <select aria-label="Playwright device preset" style={{ minHeight: 28 }} value={pwPreset} onChange={(e) => setPwPreset(e.target.value as 'desktop' | 'mobile' | 'tablet')}>
                 <option value="desktop">Desktop (1280x800)</option>
                 <option value="mobile">Mobile (390x844)</option>
                 <option value="tablet">Tablet (768x1024)</option>
