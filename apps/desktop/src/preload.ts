@@ -1,5 +1,14 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
+export interface DesktopBrowserApi {
+  open(opts: { workspaceKey: string; url: string; bounds: { x: number; y: number; width: number; height: number } }): Promise<{ url: string; partition: string }>;
+  navigate(url: string): Promise<string>;
+  setBounds(bounds: { x: number; y: number; width: number; height: number }): Promise<void>;
+  setDesignMode(enabled: boolean): Promise<boolean>;
+  inspectLast(includeScreenshot: boolean): Promise<unknown>;
+  close(): Promise<void>;
+}
+
 export interface DesktopApi {
   setAppearance(theme: 'light' | 'dark'): Promise<void>;
   getVersion(): Promise<string>;
@@ -10,6 +19,7 @@ export interface DesktopApi {
   restartToUpdate(): Promise<boolean>;
   getLoginItem(): Promise<boolean>;
   setLoginItem(enabled: boolean): Promise<boolean>;
+  browser: DesktopBrowserApi;
 }
 
 const desktop: DesktopApi = Object.freeze({
@@ -24,6 +34,14 @@ const desktop: DesktopApi = Object.freeze({
   restartToUpdate: (): Promise<boolean> => ipcRenderer.invoke('desktop:restart-to-update'),
   getLoginItem: (): Promise<boolean> => ipcRenderer.invoke('desktop:get-login-item'),
   setLoginItem: (enabled: boolean): Promise<boolean> => ipcRenderer.invoke('desktop:set-login-item', enabled),
+  browser: Object.freeze({
+    open: (opts: { workspaceKey: string; url: string; bounds: { x: number; y: number; width: number; height: number } }) => ipcRenderer.invoke('desktop:browser-open', opts),
+    navigate: (url: string) => ipcRenderer.invoke('desktop:browser-navigate', url),
+    setBounds: (bounds: { x: number; y: number; width: number; height: number }) => ipcRenderer.invoke('desktop:browser-bounds', bounds),
+    setDesignMode: (enabled: boolean) => ipcRenderer.invoke('desktop:browser-design-mode', enabled),
+    inspectLast: (includeScreenshot: boolean) => ipcRenderer.invoke('desktop:browser-inspect', includeScreenshot),
+    close: () => ipcRenderer.invoke('desktop:browser-close'),
+  }),
 });
 contextBridge.exposeInMainWorld('gnomcodeDesktop', desktop);
 

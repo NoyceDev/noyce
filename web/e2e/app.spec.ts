@@ -2072,3 +2072,40 @@ test('orchestration: draft, run, provenance, cancel, and axe pass', async ({ pag
   await overview.getByRole('button', { name: 'Cancel' }).click();
   await expect(overview.getByText('cancelled').first()).toBeVisible();
 });
+
+test('embedded browser: unavailable outside desktop, and design mode inspect preview in desktop', async ({ page, openApp }) => {
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await overview.getByRole('button', { name: /Browser/i }).click();
+  await expect(overview.getByText('Embedded browser and Design Mode require the Gnomcode desktop app.')).toBeVisible();
+
+  await page.addInitScript(() => {
+    (window as unknown as Record<string, unknown>).gnomcodeDesktop = {
+      browser: {
+        open: async ({ url }: { url: string }) => ({ url, partition: 'persist:gnomcode-browser-test' }),
+        navigate: async (url: string) => url,
+        setDesignMode: async (enabled: boolean) => enabled,
+        inspectLast: async () => ({
+          selector: 'main > button.cta',
+          tagName: 'button',
+          markup: '<button class="cta">Save</button>',
+          styles: { display: 'inline-flex', color: 'rgb(255, 255, 255)' },
+        }),
+        close: async () => undefined,
+      },
+    };
+  });
+
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  await overview.getByRole('button', { name: /Browser/i }).click();
+  await overview.getByRole('button', { name: 'Open', exact: true }).click();
+  await overview.getByRole('button', { name: 'Design Mode', exact: true }).click();
+  await overview.getByRole('button', { name: 'Inspect selected' }).click();
+  await expect(overview.getByText('main > button.cta')).toBeVisible();
+
+  const axe = await new AxeBuilder({ page }).include('.overview').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/78a77224-2e61-44fc-8646-0be8b6fae4d1/ide-15-browser.png' });
+});
