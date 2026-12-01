@@ -308,13 +308,26 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, layout, onCh
   const [error, setError] = useState('');
   const scroller = useRef<HTMLDivElement>(null);
   const [openDiff, setOpenDiffState] = useState<Change | null>(null);
-  const [preview, setPreview] = useState<Preview | null>(null);
+  const [previews, setPreviews] = useState<Preview[]>([]);
+  const [activePreviewPath, setActivePreviewPath] = useState<string | null>(null);
+  const preview = previews.find((item) => item.path === activePreviewPath) ?? previews.at(-1) ?? null;
   const [terminal, setTerminalKind] = useState<null | 'agent' | 'workspace'>(null);
   const [activeTool, setActiveTool] = useState<ToolName>('file');
   const [dragToolDock, setDragToolDock] = useState(false);
   const { dock: toolDock, split: splitTools, order: toolOrder } = layout.tools;
   const setOpenDiff = (c: Change | null) => { setOpenDiffState(c); if (c) { setActiveTool('diff'); splitPanes.select('diff'); } };
-  const openPreview = (p: Preview) => { setPreview(p); setActiveTool('file'); splitPanes.select('file'); };
+  const openPreview = (p: Preview) => {
+    setPreviews((items) => items.some((item) => item.path === p.path) ? items.map((item) => item.path === p.path ? p : item) : [...items, p]);
+    setActivePreviewPath(p.path);
+    setActiveTool('file');
+    splitPanes.select('file');
+  };
+  const closePreview = (path: string) => {
+    const index = previews.findIndex((item) => item.path === path);
+    const next = previews.filter((item) => item.path !== path);
+    setPreviews(next);
+    if (path === activePreviewPath) setActivePreviewPath(next[Math.min(Math.max(index, 0), next.length - 1)]?.path ?? null);
+  };
   const openTerminal = (kind: 'agent' | 'workspace' = 'agent') => { setTerminalKind(kind); setActiveTool('terminal'); splitPanes.select('terminal'); };
   const [hostSetup, reloadSetup] = useSetup(source, chat);
   const setup = hostSetup?.nativeTerminal && !hostSetup.blocker && chat.state === 'waiting' && approvals.length === 0
@@ -577,7 +590,12 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, layout, onCh
           onDragDock={setDragToolDock} />;
         const tools = {
           terminal: terminal && <TerminalPane key={terminal} source={source} chat={chat} workspace={terminal === 'workspace'} onClose={() => setTerminalKind(null)} layoutControl={<><PaneDragHandle pane="terminal" />{visible === 'terminal' ? control : null}</>} />,
-          file: preview && <FileView source={source} chat={chat} preview={preview} width={diffWidth} onClose={() => setPreview(null)} onOpenFile={openPreview} layoutControl={<><PaneDragHandle pane="file" />{visible === 'file' ? control : null}</>} />,
+          file: preview && <FileView source={source} chat={chat} preview={preview} width={diffWidth} onClose={() => closePreview(preview.path)} onOpenFile={openPreview}
+            tabs={<div className="term-tabs" role="tablist" aria-label="Open files">{previews.map((item) => <div key={item.path} className="term-tab" data-active={item.path === preview.path || undefined}>
+              <button type="button" role="tab" aria-selected={item.path === preview.path} onClick={() => setActivePreviewPath(item.path)}>{item.name}</button>
+              <button type="button" className="term-tab-x" aria-label={`Close ${item.name}`} onClick={() => closePreview(item.path)}><Icon name="close" size={12} /></button>
+            </div>)}</div>}
+            layoutControl={<><PaneDragHandle pane="file" />{visible === 'file' ? control : null}</>} />,
           diff: openDiff && <DiffView change={openDiff} width={diffWidth} onClose={() => setOpenDiff(null)} layoutControl={<><PaneDragHandle pane="diff" />{visible === 'diff' ? control : null}</>} />,
         };
         return <>

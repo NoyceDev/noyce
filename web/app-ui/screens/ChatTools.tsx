@@ -9,6 +9,7 @@ import { Confirm } from '../ui/Confirm';
 import { when } from '../ui/format';
 import { Icon } from '../ui/Icon';
 import { ImageViewer } from '../ui/ImageViewer';
+import { MonacoEditor, type MonacoDiagnostic } from '../ui/MonacoEditor';
 import { saveToDevice } from '../ui/save';
 import { SkRows } from '../ui/Skeleton';
 
@@ -287,7 +288,7 @@ function CodeView({ text, language, path }: { text: string; language: string; pa
   );
 }
 
-export interface Preview { path: string; name: string; kind: string; language: string; content?: string; dataUrl?: string; truncated: boolean; /** A file in the chat's folder: it can be edited and opened in an IDE. */ inRepo?: boolean }
+export interface Preview { path: string; name: string; kind: string; language: string; content?: string; dataUrl?: string; revision?: string; truncated: boolean; /** A file in the chat's folder: it can be edited and opened in an IDE. */ inRepo?: boolean }
 
 /** Only real web addresses become links: "AGENTS.md" and "README.md" are file names, not domains. */
 export function onlyWebLinks(md: MarkdownIt): void {
@@ -333,7 +334,7 @@ export function followLink(event: { target: EventTarget | null; preventDefault: 
 }
 
 function toPreview(r: Reply): Preview {
-  return { path: str(r.path), name: str(r.name) || str(r.title) || str(r.path).split('/').pop() || '', kind: str(r.kind), language: str(r.language), content: typeof r.content === 'string' ? r.content : undefined, dataUrl: typeof r.data_url === 'string' ? r.data_url : undefined, truncated: Boolean(r.truncated) };
+  return { path: str(r.path), name: str(r.name) || str(r.title) || str(r.path).split('/').pop() || '', kind: str(r.kind), language: str(r.language), content: typeof r.content === 'string' ? r.content : undefined, dataUrl: typeof r.data_url === 'string' ? r.data_url : undefined, revision: typeof r.revision === 'string' ? r.revision : undefined, truncated: Boolean(r.truncated) };
 }
 
 const EDITABLE = new Set(['text', 'code', 'markdown', 'json', 'csv']);
@@ -341,34 +342,87 @@ const EDITABLE = new Set(['text', 'code', 'markdown', 'json', 'csv']);
 const md = new MarkdownIt({ html: false, linkify: true, highlight: (code, lang) => (isCode(lang, '') ? highlightLines(code, lang).join(String.fromCharCode(10)) : '') });
 onlyWebLinks(md);
 
-export function FileView({ source, chat, preview, width, onClose, onOpenFile, layoutControl }: { source: Source; chat: Chat; preview: Preview; width: number; onClose: () => void; onOpenFile?: (p: Preview) => void; layoutControl?: React.ReactNode }) {
+export function FileView({ source, chat, preview, width, onClose, onOpenFile, tabs, layoutControl }: { source: Source; chat: Chat; preview: Preview; width: number; onClose: () => void; onOpenFile?: (p: Preview) => void; tabs?: React.ReactNode; layoutControl?: React.ReactNode }) {
   const [draft, setDraft] = useState<string | null>(null);
   const [saved, setSaved] = useState(preview.content);
+  const [revision, setRevision] = useState(preview.revision);
   const [note, setNote] = useState('');
+  const [conflict, setConflict] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [diagnostics, setDiagnostics] = useState<MonacoDiagnostic[]>([]);
+  const diagnosticRequest = useRef('');
   const [source_, setSource] = useState(false);
-  const syntax = useRef<HTMLPreElement>(null);
-  useEffect(() => { setDraft(null); setSaved(preview.content); setNote(''); setSource(false); }, [preview]);
+  const draftKey = `gnomcode-file-draft:${chat.workspace || chat.id}:${preview.path}`;
+  useEffect(() => {
+    let restored: { content?: unknown; revision?: unknown } | null = null;
+    try { restored = JSON.parse(localStorage.getItem(draftKey) || 'null'); } catch { /* ignore damaged local recovery data */ }
+    const content = typeof restored?.content === 'string' ? restored.content : null;
+    const stale = content != null && typeof restored?.revision === 'string' && restored.revision !== preview.revision;
+    setDraft(content);
+    setSaved(preview.content);
+    setRevision(preview.revision);
+    setNote(content == null ? '' : stale ? 'Recovered unsaved changes, but the file also changed on disk.' : 'Recovered unsaved changes.');
+    setConflict(stale);
+    setDiagnostics([]);
+    setSource(false);
+  }, [draftKey, preview]);
+  useEffect(() => {
+    try {
+      if (draft == null) localStorage.removeItem(draftKey);
+      else localStorage.setItem(draftKey, JSON.stringify({ version: 1, content: draft, revision }));
+    } catch { /* editing still works when storage is unavailable */ }
+  }, [draft, draftKey, revision]);
   const canEdit = Boolean(preview.inRepo && saved != null && !preview.truncated && EDITABLE.has(preview.kind));
-  const highlightDraft = draft != null && draft.length <= 400_000 && isCode(preview.language, preview.path);
   const save = () => {
     if (draft == null || draft === saved || busy) return;
     setBusy(true);
-    source.command({ type: 'save_repo_file', session_id: chat.id, path: preview.path, content: draft }, 'save_repo_file_ack')
-      .then(() => { setSaved(draft); setDraft(null); setNote('Saved.'); })
+    source.command({ type: 'save_repo_file', session_id: chat.id, path: preview.path, content: draft, ...(revision && { expected_revision: revision }) }, 'save_repo_file_ack')
+      .then((reply) => { setSaved(draft); setRevision(str(reply.revision) || revision); setDraft(null); setConflict(false); setNote('Saved.'); })
+      .catch((e: Error) => { setConflict(e.message.startsWith('File changed on disk.')); setNote(e.message); })
+      .finally(() => setBusy(false));
+  };
+  const reload = () => {
+    setBusy(true);
+    try { localStorage.removeItem(draftKey); } catch { /* storage may be unavailable */ }
+    setDraft(null);
+    openWorkspaceFile(source, chat.hostedId || chat.id, preview.path, false)
+      .then((next) => onOpenFile?.(next))
       .catch((e: Error) => setNote(e.message))
       .finally(() => setBusy(false));
   };
   const openIde = () => source.command({ type: 'open_in_editor', session_id: chat.id, path: preview.path }, 'open_in_editor_ack')
     .then((r) => setNote(`Opened in ${str(r.app) || 'your editor'}.`))
     .catch((e: Error) => setNote(e.message));
+  const checkDiagnostics = () => {
+    const requestId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    diagnosticRequest.current = requestId;
+    setChecking(true); setNote('Starting rust-analyzer...');
+    source.command({ type: 'lsp_diagnostics', session_id: chat.id, path: preview.path, content: draft ?? saved ?? '', request_id: requestId, document_revision: requestId }, 'lsp_diagnostics', 30000)
+      .then((reply) => {
+        if (diagnosticRequest.current !== str(reply.document_revision)) return;
+        const next = Array.isArray(reply.diagnostics) ? reply.diagnostics as MonacoDiagnostic[] : [];
+        setDiagnostics(next);
+        setNote(next.length ? `${next.length} local ${next.length === 1 ? 'diagnostic' : 'diagnostics'}.` : 'No local diagnostics.');
+      })
+      .catch((error: Error) => { if (diagnosticRequest.current === requestId) setNote(error.message); })
+      .finally(() => { if (diagnosticRequest.current === requestId) setChecking(false); });
+  };
+  const cancelDiagnostics = () => {
+    const requestId = diagnosticRequest.current;
+    diagnosticRequest.current = '';
+    setChecking(false); setNote('Diagnostics cancelled.');
+    void source.command({ type: 'lsp_cancel', session_id: chat.id, request_id: requestId }, 'lsp_cancel_ack').catch(() => undefined);
+  };
   return (
     <section className="panel diff-pane" style={{ width }} aria-label={`File ${preview.name}`}>
+      {tabs}
       <header className="diff-head">
         <span className="grow ellipsis" title={preview.path}><b>{preview.name}</b>{preview.path !== preview.name && <span className="faint"> {preview.path}</span>}</span>
         {draft != null ? (
           <>
-            <button type="button" className="btn" onClick={() => setDraft(null)}>Cancel</button>
+            {preview.inRepo && preview.path.endsWith('.rs') && <button type="button" className="btn" onClick={checking ? cancelDiagnostics : checkDiagnostics}>{checking ? 'Cancel diagnostics' : 'Check diagnostics'}</button>}
+            <button type="button" className="btn" onClick={() => setDraft(null)}>Discard</button>
             <button type="button" className="btn primary" disabled={busy || draft === saved} onClick={save}>{busy ? 'Saving...' : 'Save'}</button>
           </>
         ) : (
@@ -382,17 +436,9 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, la
         {layoutControl}
         <button type="button" className="icon-btn" aria-label="Close file" onClick={onClose}><Icon name="close" size={16} /></button>
       </header>
-      {note && <p className="term-note" role="status">{note}</p>}
+      {note && <p className="term-note" role="status">{note}{conflict && <button type="button" className="btn" disabled={busy} onClick={reload}>Reload from disk</button>}</p>}
       {draft != null ? (
-        <div className="file-editor" data-highlight={highlightDraft || undefined}>
-          {highlightDraft && <pre ref={syntax} className="file-edit-syntax" aria-hidden="true" dangerouslySetInnerHTML={{
-            __html: highlightLines(draft, preview.language, preview.path).join('\n') + '\n',
-          }} />}
-          <textarea className="file-edit" value={draft} spellCheck={false} aria-label={`Edit ${preview.name}`} wrap={highlightDraft ? 'off' : 'soft'} readOnly={busy}
-            onChange={(e) => setDraft(e.target.value)}
-            onScroll={(e) => { syntax.current?.scrollTo(e.currentTarget.scrollLeft, e.currentTarget.scrollTop); }}
-            onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); save(); } }} />
-        </div>
+        <MonacoEditor value={draft} language={preview.language} path={preview.path} readOnly={busy} diagnostics={diagnostics} onChange={(value) => { diagnosticRequest.current = ''; setDiagnostics([]); setDraft(value); }} onSave={save} />
       )
         : preview.dataUrl && preview.kind === 'image' ? <ImageViewer src={preview.dataUrl} alt={preview.name} />
         : preview.dataUrl && preview.kind === 'pdf' ? <iframe className="file-frame" title={preview.name} src={preview.dataUrl} sandbox="" />
@@ -412,6 +458,7 @@ export function FilesSection({ source, chat, onOpen }: { source: Source; chat: C
   const [path, setPath] = useState('');
   const [entries, setEntries] = useState<Entry[] | null>(null);
   const [error, setError] = useState('');
+  const [scrollTop, setScrollTop] = useState(0);
   useEffect(() => {
     if (!open) return;
     setEntries(null); setError('');
@@ -429,7 +476,18 @@ export function FilesSection({ source, chat, onOpen }: { source: Source; chat: C
           {entries === null && <SkRows n={6} />}
           {error && <p className="ov-empty">{error}</p>}
           {entries?.length === 0 && !error && <p className="ov-empty">This folder is empty.</p>}
-          {entries?.map((e) => (
+          {entries && entries.length > 80 ? (
+            <div className="ov-tree-window" onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}>
+              <div style={{ height: entries.length * 32, position: 'relative' }}>
+                {entries.slice(Math.max(0, Math.floor(scrollTop / 32) - 5), Math.min(entries.length, Math.ceil((scrollTop + 320) / 32) + 5)).map((e, offset) => {
+                  const index = Math.max(0, Math.floor(scrollTop / 32) - 5) + offset;
+                  return <button key={e.path} type="button" className="ov-file" style={{ position: 'absolute', top: index * 32, width: '100%', height: 32 }} onClick={() => (e.kind === 'dir' ? setPath(e.path) : read(e.path))}>
+                    <Icon name={e.kind === 'dir' ? 'folder' : 'file'} size={14} /><span className="grow ellipsis">{e.name}</span>
+                  </button>;
+                })}
+              </div>
+            </div>
+          ) : entries?.map((e) => (
             <button key={e.path} type="button" className="ov-file" onClick={() => (e.kind === 'dir' ? setPath(e.path) : read(e.path))}>
               <Icon name={e.kind === 'dir' ? 'folder' : 'file'} size={14} /><span className="grow ellipsis">{e.name}</span>
             </button>

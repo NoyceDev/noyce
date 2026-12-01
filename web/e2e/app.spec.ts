@@ -593,20 +593,23 @@ test('links in a reply never replace the app: files open in the file pane, web l
   expect(page.url()).toBe(before);
 });
 
-test('an inline filename opens the matching file and editing retains live syntax colors', async ({ page, openApp }) => {
+test('an inline filename opens in Monaco and saves with the opened revision', async ({ page, openApp }) => {
   let saved: unknown;
   await page.route('**/api/v1/sessions/*/chat?*', (route) => route.fulfill({ json: [{
     event_id: 'file-link', role: 'assistant', created_at: new Date().toISOString(),
-    content: 'Open `Chat.tsx`. Use `npm test` to verify.',
+    content: 'Open `Chat.tsx` and `lib.rs`. Use `npm test` to verify.',
   }] }));
   await page.route('**/api/v1/command', (route) => {
     const body = route.request().postDataJSON();
     if (body.type === 'repo_file' && body.path === 'Chat.tsx' && body.lookup_by_name) {
-      return route.fulfill({ json: { type: 'repo_file', path: 'src/Chat.tsx', kind: 'code', language: 'typescript', content: 'const status = "ready";' } });
+      return route.fulfill({ json: { type: 'repo_file', path: 'src/Chat.tsx', kind: 'code', language: 'typescript', content: 'const status = "ready";', revision: 'opened-revision' } });
+    }
+    if (body.type === 'repo_file' && body.path === 'lib.rs' && body.lookup_by_name) {
+      return route.fulfill({ json: { type: 'repo_file', path: 'src/lib.rs', kind: 'code', language: 'rust', content: 'pub fn ready() {}', revision: 'lib-revision' } });
     }
     if (body.type === 'save_repo_file') {
-      saved = body.content;
-      return route.fulfill({ json: { type: 'save_repo_file_ack' } });
+      saved = body;
+      return route.fulfill({ json: { type: 'save_repo_file_ack', revision: 'saved-revision' } });
     }
     return route.continue();
   });
@@ -616,11 +619,68 @@ test('an inline filename opens the matching file and editing retains live syntax
   await page.getByRole('link', { name: 'Chat.tsx' }).click();
   const file = page.getByRole('region', { name: 'File Chat.tsx' });
   await file.getByRole('button', { name: 'Edit', exact: true }).click();
-  await expect(file.locator('.file-edit-syntax .tk-k')).toHaveText('const');
-  await file.getByRole('textbox', { name: 'Edit Chat.tsx' }).fill('let status = "saved";');
-  await expect(file.locator('.file-edit-syntax .tk-k')).toHaveText('let');
+  await expect(file.locator('.monaco-editor')).toBeVisible();
+  await file.locator('.monaco-editor').click();
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.insertText('let status = "saved";');
+  await page.getByRole('link', { name: 'lib.rs' }).click();
+  const tabs = page.getByRole('tablist', { name: 'Open files' });
+  await expect(tabs.getByRole('tab')).toHaveCount(2);
+  await tabs.getByRole('tab', { name: 'Chat.tsx' }).click();
+  const reopened = page.getByRole('region', { name: 'File Chat.tsx' });
+  await expect(reopened.locator('.view-lines')).toContainText('let status = "saved";');
+  await reopened.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect.poll(() => saved).toEqual(expect.objectContaining({
+    content: 'let status = "saved";', expected_revision: 'opened-revision',
+  }));
+});
+
+test('an external file change keeps the draft and reloads the disk copy on request', async ({ page, openApp }) => {
+  let reads = 0;
+  await page.route('**/api/v1/sessions/*/chat?*', (route) => route.fulfill({ json: [{
+    event_id: 'conflict-file-link', role: 'assistant', created_at: new Date().toISOString(),
+    content: 'Open `Chat.tsx`.',
+  }] }));
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type === 'repo_file') {
+      reads += 1;
+      return route.fulfill({ json: {
+        type: 'repo_file', path: 'src/Chat.tsx', name: 'Chat.tsx', kind: 'code',
+        language: 'typescript',
+        content: reads === 1 ? 'const opened = "text";' : 'const disk = "external";',
+        revision: reads === 1 ? 'opened-revision' : 'disk-revision',
+      } });
+    }
+    if (body.type === 'save_repo_file') {
+      return route.fulfill({ json: {
+        type: 'error', code: 'file_conflict',
+        message: 'File changed on disk. Review the latest version before saving.',
+      } });
+    }
+    return route.continue();
+  });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  await page.getByRole('link', { name: 'Chat.tsx' }).click();
+  const file = page.getByRole('region', { name: 'File Chat.tsx' });
+  await file.getByRole('button', { name: 'Edit', exact: true }).click();
+  const editor = file.locator('.monaco-editor');
+  await editor.click();
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.insertText('const local = "draft";');
   await file.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect.poll(() => saved).toBe('let status = "saved";');
+
+  await expect(editor.locator('.view-lines')).toContainText('const local = "draft";');
+  await expect(file.getByText('File changed on disk. Review the latest version before saving.')).toBeVisible();
+  await page.reload();
+  await page.locator('.chat-row').first().click();
+  await page.getByRole('link', { name: 'Chat.tsx' }).click();
+  const restored = page.getByRole('region', { name: 'File Chat.tsx' });
+  await expect(restored.getByText('Recovered unsaved changes, but the file also changed on disk.')).toBeVisible();
+  await expect(restored.locator('.view-lines')).toContainText('const local = "draft";');
+  await restored.getByRole('button', { name: 'Reload from disk' }).click();
+  await expect(restored.getByText('const disk = "external";')).toBeVisible();
 });
 
 test('an image opens in a viewer you can zoom with buttons, the wheel and a double-click, and move by dragging', async ({ page, openApp }) => {

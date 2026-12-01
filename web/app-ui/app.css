@@ -604,6 +604,8 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
 .working-step { font-size: var(--t-small); color: var(--faint); margin-top: 2px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 
 .file-editor { flex: 1; min-width: 0; min-height: 0; position: relative; background: var(--panel); }
+.file-monaco { flex: 1; min-width: 0; min-height: 0; }
+.ov-tree-window { max-height: 320px; overflow: auto; }
 .file-edit, .file-edit-syntax { position: absolute; inset: 0; margin: 0; width: 100%; height: 100%; padding: var(--s3) var(--s4); border: 0; background: transparent; color: var(--text); font: 13px/1.55 var(--mono); tab-size: 2; }
 .file-edit { resize: none; outline-offset: -2px; }
 .file-edit-syntax { overflow: scroll; pointer-events: none; white-space: pre; }
