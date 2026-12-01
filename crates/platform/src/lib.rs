@@ -299,6 +299,7 @@ pub fn agent_document_roots() -> Vec<PathBuf> {
                 }
             }
             AgentId::Antigravity => paths.push(root.path),
+            AgentId::OpenCode | AgentId::GenericCli => {}
         }
     }
     paths.sort();

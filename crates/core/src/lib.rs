@@ -66,6 +66,10 @@ pub enum AgentId {
     Codex,
     /// Google Antigravity (App, IDE & CLI).
     Antigravity,
+    /// OpenCode CLI.
+    OpenCode,
+    /// Generic argv-based CLI session.
+    GenericCli,
 }
 
 impl AgentId {
@@ -76,6 +80,8 @@ impl AgentId {
             Self::ClaudeCode => "claude-code",
             Self::Codex => "codex",
             Self::Antigravity => "antigravity",
+            Self::OpenCode => "opencode",
+            Self::GenericCli => "generic-cli",
         }
     }
 
@@ -86,6 +92,8 @@ impl AgentId {
             "claude-code" => Some(Self::ClaudeCode),
             "codex" => Some(Self::Codex),
             "antigravity" => Some(Self::Antigravity),
+            "opencode" => Some(Self::OpenCode),
+            "generic-cli" => Some(Self::GenericCli),
             _ => None,
         }
     }

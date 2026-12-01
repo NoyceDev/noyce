@@ -856,6 +856,10 @@ async fn remote_terminal(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
 pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value {
     match request.get("type").and_then(Value::as_str) {
         Some("terminal_screen" | "terminal_input") => remote_terminal(db, &request).await,
+        Some("generic_clis") => json!({
+            "type": "generic_clis",
+            "clis": gnomcode_pty::discover_generic_clis(),
+        }),
         Some("chat_image") => crate::chat_images::remote_command(db, &request).await,
         Some("agent_activity") => agent_activity(db, &request).await,
         Some("switch_target") => {

@@ -1005,6 +1005,9 @@ button.tool-line:hover { color: var(--text-2); }
     transition: inset 180ms cubic-bezier(0.2, 0, 0, 1), width 180ms cubic-bezier(0.2, 0, 0, 1), height 180ms cubic-bezier(0.2, 0, 0, 1);
   }
   .chat-workspace[data-resizing='true'] :is([data-pane], .split-pane-tabs) { transition: none; }
+  @media (prefers-reduced-motion: reduce) {
+    .chat-workspace[data-split-tree='true'] [data-pane] { transition: none; }
+  }
   .chat-workspace[data-split-tree='true'] .workspace-tool-panel > :is(.term-pane, .diff-pane) {
     border: 0; border-radius: 0; height: 100%;
   }
