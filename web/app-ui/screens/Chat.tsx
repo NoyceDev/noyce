@@ -317,6 +317,10 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, layout, onCh
   const [gitBranchInfo, setGitBranchInfo] = useState<GitBranch | null>(null);
   const [worktreeBranch, setWorktreeBranch] = useState<string | null>(null);
   const [changesTick, setChangesTick] = useState(0);
+  const handleBranchInfo = useCallback((b: GitBranch | null, wt: string | null) => {
+    setGitBranchInfo(b);
+    setWorktreeBranch(wt);
+  }, []);
   const [previews, setPreviews] = useState<Preview[]>([]);
   const [activePreviewPath, setActivePreviewPath] = useState<string | null>(null);
   const preview = previews.find((item) => item.path === activePreviewPath) ?? previews.at(-1) ?? null;
@@ -694,7 +698,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, layout, onCh
       {panelOpen && (
         <>
           <OverviewDivider layout={layout} />
-          <Overview source={source} chat={chat} messages={messages} refreshKey={changesTick} position={layout.maximized ? undefined : splitPanes.positions.overview} layout={layout} onOpenChat={onOpenChat} openFile={openDiff?.file ?? null} onOpenFile={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))} onChanges={setSessionChanges} onBranchInfo={(b, wt) => { setGitBranchInfo(b); setWorktreeBranch(wt); }} onPreview={openPreview} onTerminal={openTerminal} terminal={terminal} onToast={setToast} />
+          <Overview source={source} chat={chat} messages={messages} refreshKey={changesTick} position={layout.maximized ? undefined : splitPanes.positions.overview} layout={layout} onOpenChat={onOpenChat} openFile={openDiff?.file ?? null} onOpenFile={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))} onChanges={setSessionChanges} onBranchInfo={handleBranchInfo} onPreview={openPreview} onTerminal={openTerminal} terminal={terminal} onToast={setToast} />
         </>
       )}
       <SplitDividers layout={layout} colDividers={splitPanes.colDividers} rowDividers={splitPanes.rowDividers} />
