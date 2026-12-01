@@ -1410,8 +1410,11 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
         ) => crate::desktop_control::remote_command(&request).await,
         Some("host_capabilities") => json!({
             "type": "host_capabilities",
+            "version": env!("CARGO_PKG_VERSION"),
             "platform": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
+            "loopback_only": true,
+            "headless_ready": true,
             "features": {
                 "files": true,
                 "diffs": true,
@@ -2437,6 +2440,9 @@ mod tests {
         let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
         let reply = dispatch(&db, json!({"type": "host_capabilities"})).await;
         assert_eq!(reply["type"], "host_capabilities");
+        assert_eq!(reply["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(reply["loopback_only"], true);
+        assert_eq!(reply["headless_ready"], true);
         assert_eq!(reply["platform"], std::env::consts::OS);
         assert_eq!(reply["features"]["files"], true);
         assert_eq!(reply["features"]["approvals"], true);

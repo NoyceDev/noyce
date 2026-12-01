@@ -214,6 +214,11 @@ enum Commands {
         #[command(flatten)]
         opts: ctl::CtlGlobalOpts,
     },
+    /// Manage headless remote host identity, explicit enrollment, and revocation.
+    Host {
+        #[command(subcommand)]
+        action: HostAction,
+    },
     /// Internal session host process.
     #[command(hide = true)]
     PtyHost {
@@ -304,6 +309,7 @@ async fn main() -> Result<()> {
         Commands::Target { action, opts } => {
             exit_ctl(ctl::run_ctl(ctl::CtlCommand::Target(action), opts).await)
         }
+        Commands::Host { action } => cmd_host(action).await,
         Commands::PtyHost {
             session_id,
             agent,
@@ -1566,4 +1572,134 @@ async fn cmd_pty_host(
     )
     .await
     .map_err(|e| anyhow::anyhow!("Session host failed: {e}"))
+}
+
+#[derive(Subcommand, Debug)]
+enum HostAction {
+    /// Show host identity, version, capabilities, and paired devices.
+    Status,
+    /// Explicitly enroll this headless host for account-paired Remote access.
+    Enroll {
+        /// Required explicit confirmation to enable remote access on this host.
+        #[arg(long)]
+        confirm: bool,
+    },
+    /// Revoke a specific paired device or disable remote access on this host.
+    Revoke {
+        /// Optional 32-char hex device ID to remove; omit to revoke all and disable remote access.
+        #[arg(long)]
+        device: Option<String>,
+    },
+}
+
+async fn cmd_host(action: HostAction) -> Result<()> {
+    let endpoint = gnomcode_daemon::approvals::client::Endpoint::from_daemon_info().context(
+        "Gnomcode daemon is not running (daemon.json not found). Start with `gnomcode daemon`.",
+    )?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()?;
+    let base = format!("http://127.0.0.1:{}", endpoint.port);
+    match action {
+        HostAction::Status => {
+            let devices: serde_json::Value = client
+                .get(format!("{base}/api/v1/remote/devices"))
+                .bearer_auth(&endpoint.token)
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            let caps: serde_json::Value = client
+                .post(format!("{base}/api/v1/command"))
+                .bearer_auth(&endpoint.token)
+                .json(&serde_json::json!({"type": "host_capabilities"}))
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "loopback_port": endpoint.port,
+                    "capabilities": caps,
+                    "devices": devices,
+                }))?
+            );
+        }
+        HostAction::Enroll { confirm } => {
+            if !confirm {
+                anyhow::bail!(
+                    "Refusing implicit enrollment. Pass `--confirm` to enable remote access on this host."
+                );
+            }
+            let res: serde_json::Value = client
+                .post(format!("{base}/api/v1/remote/devices"))
+                .bearer_auth(&endpoint.token)
+                .json(&serde_json::json!({"type": "enable_account_access", "remote_access_confirmed": true}))
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            println!("{}", serde_json::to_string_pretty(&res)?);
+        }
+        HostAction::Revoke { device } => {
+            if let Some(device_id) = device {
+                let res: serde_json::Value = client
+                    .post(format!("{base}/api/v1/remote/devices"))
+                    .bearer_auth(&endpoint.token)
+                    .json(&serde_json::json!({"type": "remove_device", "device_id": device_id}))
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json()
+                    .await?;
+                println!("{}", serde_json::to_string_pretty(&res)?);
+            } else {
+                let revoked: serde_json::Value = client
+                    .post(format!("{base}/api/v1/remote/revoke"))
+                    .bearer_auth(&endpoint.token)
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json()
+                    .await?;
+                println!("{}", serde_json::to_string_pretty(&revoked)?);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod host_cli_tests {
+    use super::*;
+
+    #[test]
+    fn host_subcommand_parses_status_enroll_and_revoke() {
+        let enroll =
+            Cli::try_parse_from(["gnomcode", "host", "enroll", "--confirm"]).expect("parse");
+        assert!(matches!(
+            enroll.command,
+            Some(Commands::Host {
+                action: HostAction::Enroll { confirm: true }
+            })
+        ));
+        let revoke = Cli::try_parse_from([
+            "gnomcode",
+            "host",
+            "revoke",
+            "--device",
+            "0123456789abcdef0123456789abcdef",
+        ])
+        .expect("parse");
+        assert!(matches!(
+            revoke.command,
+            Some(Commands::Host {
+                action: HostAction::Revoke { device: Some(_) }
+            })
+        ));
+    }
 }
