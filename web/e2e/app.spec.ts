@@ -2000,3 +2000,75 @@ test('tasks view: pagination, forged link stripping, worktree preview, and axe p
   await overview.getByRole('button', { name: 'Linear', exact: true }).click();
   await expect(overview.getByText('Linear is not configured.')).toBeVisible();
 });
+
+test('orchestration: draft, run, provenance, cancel, and axe pass', async ({ page, openApp }) => {
+  let plans: Record<string, unknown>[] = [];
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    if (body.type === 'orchestration_list') {
+      return route.fulfill({ json: { type: 'orchestration_list', plans } });
+    }
+    if (body.type === 'orchestration_create') {
+      const plan = {
+        id: 'plan-1',
+        title: body.title,
+        repo_path: body.repo_path,
+        max_concurrency: body.max_concurrency,
+        spent_usd: 0,
+        state: 'draft',
+        workers: [{ id: 'w1', label: 'Worker 1', agent: 'claude-code', prompt: 'Do work', depends_on: [], status: 'pending', dispatched: false }],
+      };
+      plans = [plan];
+      return route.fulfill({ json: { type: 'orchestration_ack', plan } });
+    }
+    if (body.type === 'orchestration_run') {
+      const plan = {
+        id: 'plan-1',
+        title: 'Parallel check',
+        repo_path: '/tmp/repo',
+        max_concurrency: 2,
+        spent_usd: 0,
+        state: 'running',
+        workers: [{ id: 'w1', label: 'Worker 1', agent: 'claude-code', prompt: 'Do work', depends_on: [], status: 'running', dispatched: true, session_id: 'orch-plan-1-w1', provenance: 'session:orch-plan-1-w1 · branch:orch/plan-1-w1', output_summary: 'Checked 2 files' }],
+      };
+      plans = [plan];
+      return route.fulfill({ json: { type: 'orchestration_ack', plan } });
+    }
+    if (body.type === 'orchestration_cancel') {
+      const plan = {
+        id: 'plan-1',
+        title: 'Parallel check',
+        repo_path: '/tmp/repo',
+        max_concurrency: 2,
+        spent_usd: 0,
+        state: 'cancelled',
+        workers: [{ id: 'w1', label: 'Worker 1', agent: 'claude-code', prompt: 'Do work', depends_on: [], status: 'cancelled', dispatched: true }],
+      };
+      plans = [plan];
+      return route.fulfill({ json: { type: 'orchestration_ack', plan } });
+    }
+    return route.continue();
+  });
+
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await overview.getByRole('button', { name: /Orchestration/i }).click();
+  await expect(overview.getByText('No orchestration plans yet.')).toBeVisible();
+
+  await overview.getByLabel('Plan title').fill('Parallel check');
+  await overview.getByLabel('Worker prompt').fill('Audit API routes');
+  await overview.getByRole('button', { name: 'Draft plan' }).click();
+  await expect(overview.getByText('Parallel check')).toBeVisible();
+
+  await overview.getByRole('button', { name: 'Run' }).click();
+  await expect(overview.getByText(/session:orch-plan-1-w1/)).toBeVisible();
+  await expect(overview.getByText(/Untrusted output: Checked 2 files/)).toBeVisible();
+
+  const axe = await new AxeBuilder({ page }).include('.overview').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/78a77224-2e61-44fc-8646-0be8b6fae4d1/ide-13-orchestration.png' });
+
+  await overview.getByRole('button', { name: 'Cancel' }).click();
+  await expect(overview.getByText('cancelled').first()).toBeVisible();
+});
