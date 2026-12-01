@@ -145,11 +145,11 @@ export class AccountSource implements Source {
   async approvals(): Promise<Approval[]> {
     if (!this.live) return [];
     const reply = await this.link.request({ type: 'approvals' }, 'approvals');
-    return ((reply.items as { id: string; session_id: string; summary?: string; tool?: string }[]) || []).map((i) => ({ id: i.id, chatId: i.session_id, summary: i.summary || i.tool || 'The agent wants to continue' }));
+    return ((reply.items as { id: string; session_id: string; summary?: string; tool?: string; native_session_scope?: string }[]) || []).map((i) => ({ id: i.id, chatId: i.session_id, summary: i.summary || i.tool || 'The agent wants to continue', nativeSessionScope: i.native_session_scope }));
   }
 
-  async decide(id: string, allow: boolean): Promise<void> {
-    await this.link.request({ type: 'approval', id, decision: allow ? 'approve' : 'deny' }, 'approval_ack');
+  async decide(id: string, allow: boolean, always: boolean | "provider_session"): Promise<void> {
+    await this.link.request({ type: 'approval', id, decision: allow ? 'approve' : 'deny', ...(allow && always === 'provider_session' && { scope: always }) }, 'approval_ack');
   }
 
   async launch(agent: Agent, folder: string, model?: string, options?: { worktree?: boolean; effort?: string }): Promise<string> {

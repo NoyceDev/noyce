@@ -734,6 +734,7 @@ async fn answer_server_request<W: AsyncWrite + Unpin>(
         };
         term.emit(match outcome {
             ApprovalOutcome::Allow => "[ALLOW] approved once\r\n",
+            ApprovalOutcome::AllowForSession => "[ALLOW] approved for this provider session\r\n",
             ApprovalOutcome::Deny => "[DENY] denied\r\n",
             ApprovalOutcome::NoDecision => "[CANCEL] no decision; request cancelled\r\n",
         });

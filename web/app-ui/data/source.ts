@@ -70,6 +70,7 @@ export interface Approval {
   id: string;
   chatId: string;
   summary: string;
+  nativeSessionScope?: string;
 }
 
 interface ReasoningEffort {
@@ -192,7 +193,7 @@ export interface Source {
   changes(chatId: string): Promise<Change[]>;
   queue(chatId: string): Promise<{ id: string; text: string }[]>;
   approvals(): Promise<Approval[]>;
-  decide(id: string, allow: boolean, always: boolean): Promise<void>;
+  decide(id: string, allow: boolean, always: boolean | "provider_session"): Promise<void>;
   /** Starts a new chat in a folder; returns its id. */
   launch(agent: Agent, folder: string, model?: string, options?: { worktree?: boolean; effort?: string }): Promise<string>;
   /** Asks the desktop for a folder; null when cancelled or not available here. */

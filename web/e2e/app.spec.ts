@@ -1266,3 +1266,28 @@ test('new chats send a provider-reported effort and preserve the draft on launch
   await expect(page.getByRole('alert')).toContainText('Fixture launch rejected');
   await expect(message).toHaveValue('Keep this draft');
 });
+
+test('provider session approval shows exact scope and sends an explicit scoped decision', async ({ page, openApp }) => {
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const chatId = decodeURIComponent(new URL(page.url()).hash.split('/').at(-1)!);
+  const decisions: Record<string, unknown>[] = [];
+  await page.route('**/api/v1/approvals', (route) => route.fulfill({ json: { items: decisions.length ? [] : [
+    { id: 'scope-test', session_id: chatId, tool: 'Bash', summary: 'Run git status', native_session_scope: 'git status in C:/fixture' },
+  ] } }));
+  await page.route('**/api/v1/approvals/scope-test/decision', (route) => {
+    decisions.push(route.request().postDataJSON());
+    return route.fulfill({ json: { ok: true } });
+  });
+  await page.reload();
+  const choice = page.getByRole('button', { name: 'Allow this command for the session' });
+  await choice.click();
+  const dialog = page.getByRole('alertdialog');
+  await expect(dialog).toContainText('git status in C:/fixture');
+  await expect(dialog).toContainText('end the agent session');
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  expect(decisions).toEqual([]);
+  await choice.click();
+  await dialog.getByRole('button', { name: 'Allow for session' }).click();
+  await expect.poll(() => decisions).toEqual([{ decision: 'allow', scope: 'provider_session' }]);
+});

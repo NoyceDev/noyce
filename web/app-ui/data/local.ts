@@ -105,6 +105,7 @@ export type RawSession = {
   repo_path?: string | null;
   surface?: string | null;
   managed?: boolean;
+  hosted_id?: string | null;
   surface_label?: string | null;
   id: string;
   agent?: string;
@@ -154,6 +155,7 @@ function state(raw: RawSession): ChatState {
 export function chatFromRow(raw: RawSession): Chat {
   return {
     id: raw.id,
+    ...(raw.hosted_id && { hostedId: raw.hosted_id }),
     title: raw.title?.trim() || raw.name?.trim() || 'Untitled chat',
     archived: raw.archived,
     agent: (raw.agent || 'unknown') as Agent,
@@ -332,12 +334,12 @@ export class LocalSource implements Source {
   }
 
   async approvals(): Promise<Approval[]> {
-    const data = await get<{ items?: { id: string; session_id: string; summary?: string; tool?: string }[] }>('/api/v1/approvals');
-    return (data.items || []).map((i) => ({ id: i.id, chatId: i.session_id, summary: i.summary || i.tool || 'The agent wants to continue' }));
+    const data = await get<{ items?: { id: string; session_id: string; summary?: string; tool?: string; native_session_scope?: string }[] }>('/api/v1/approvals');
+    return (data.items || []).map((i) => ({ id: i.id, chatId: i.session_id, summary: i.summary || i.tool || 'The agent wants to continue', nativeSessionScope: i.native_session_scope }));
   }
 
-  async decide(id: string, allow: boolean, always: boolean): Promise<void> {
-    await send(`/api/v1/approvals/${enc(id)}/decision`, 'POST', { decision: allow ? 'allow' : 'deny', scope: allow && always ? 'session' : 'once' });
+  async decide(id: string, allow: boolean, always: boolean | "provider_session"): Promise<void> {
+    await send(`/api/v1/approvals/${enc(id)}/decision`, 'POST', { decision: allow ? 'allow' : 'deny', scope: allow && always === 'provider_session' ? 'provider_session' : allow && always ? 'session' : 'once' });
   }
 
   async launch(agent: Agent, folder: string, model?: string, options?: { worktree?: boolean; effort?: string }): Promise<string> {

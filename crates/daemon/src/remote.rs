@@ -1258,6 +1258,39 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
             "schedule" | "schedules" | "cancel_schedule" | "update_schedule" | "send_now"
             | "notices" | "routing" | "resume_on_reset",
         ) => crate::automation::command(db, request.clone()).await,
+        Some("end_approval_session") => {
+            let _control = crate::CONVERSATION_CONTROL.lock().await;
+            let Some(id) = request["session_id"]
+                .as_str()
+                .filter(|id| !id.is_empty() && id.len() <= 128)
+            else {
+                return json!({"type":"error","message":"Choose a managed chat."});
+            };
+            let Ok(hosted) = gnomcode_pty::try_list_active_sessions() else {
+                return json!({"type":"error","message":"Could not verify the agent session. Try again."});
+            };
+            let record = {
+                let db = db.lock().await;
+                let Ok(sessions) = db.list_active_sessions(usize::MAX) else {
+                    return json!({"type":"error","message":"Could not verify the agent session. Try again."});
+                };
+                match conversation_host(&db, id, &sessions, &hosted) {
+                    Ok(Some(record)) => record,
+                    _ => {
+                        return json!({"type":"error","message":"No running agent session was found."});
+                    }
+                }
+            };
+            if gnomcode_pty::stop_session(&record.session_id)
+                .await
+                .is_err()
+                || gnomcode_pty::is_pid_alive(record.child_pid)
+            {
+                return json!({"type":"error","message":"Agent exit could not be confirmed. Check the native terminal."});
+            }
+            crate::approvals::global().revoke(&record.session_id);
+            json!({"type":"end_approval_session_ack","session_id":id})
+        }
         Some("approvals" | "approval") => crate::approvals::remote_command(&request),
         Some("repo_files" | "repo_file" | "save_repo_file" | "open_in_editor") => {
             crate::workspace_files::remote_command(db, &request).await
@@ -1991,6 +2024,7 @@ pub(crate) fn conversation_sessions(
             fields.extend(extra);
         }
         row["hosted"] = json!(host.is_some());
+        row["hosted_id"] = json!(host.map(|record| record.session_id.as_str()));
         // Started or continued in Gnomcode, so it can take messages; others are watched only.
         row["managed"] = json!(managed);
         if let Some(session) = observed {
@@ -2902,6 +2936,76 @@ mod tests {
             serde_json::from_str(chunk["data"].as_str().expect("data")).expect("sessions");
         assert_eq!(sessions["type"], "sessions");
         assert_eq!(sessions["sessions"], json!([]));
+        let registry = crate::approvals::global();
+        let scoped = registry
+            .create_scoped(
+                "codex",
+                "fixture-host",
+                "Bash",
+                "git status",
+                90,
+                Some("git status in C:/fixture"),
+            )
+            .expect("scope fixture");
+        let unrelated = registry
+            .create("codex", "fixture-host", "Bash", "git diff", 90)
+            .expect("unrelated fixture");
+        for (request, expected_type) in [
+            (json!({"type":"approvals"}), "approvals"),
+            (
+                json!({"type":"approval","id":scoped.id,"decision":"approve","scope":"provider_session"}),
+                "approval_ack",
+            ),
+            (
+                json!({"type":"approval","id":unrelated.id,"decision":"approve","scope":"provider_session"}),
+                "error",
+            ),
+        ] {
+            let frame = phone_channel
+                .seal(&serde_json::to_vec(&request).expect("approval request"))
+                .expect("seal");
+            phone_socket
+                .send(Message::Binary(
+                    serde_json::to_vec(&frame).expect("frame").into(),
+                ))
+                .await
+                .expect("send");
+            let bytes = phone_socket
+                .next()
+                .await
+                .expect("approval reply")
+                .expect("frame")
+                .into_data();
+            let reply: EncryptedRemoteFrame = serde_json::from_slice(&bytes).expect("frame");
+            let chunk: Value =
+                serde_json::from_slice(&phone_channel.open(&reply).expect("decrypt"))
+                    .expect("chunk");
+            let reply: Value = serde_json::from_str(chunk["data"].as_str().expect("data"))
+                .expect("approval reply");
+            assert_eq!(reply["type"], expected_type);
+            if expected_type == "approvals" {
+                assert!(
+                    reply["items"]
+                        .as_array()
+                        .expect("items")
+                        .iter()
+                        .any(|item| item["id"] == scoped.id
+                            && item["native_session_scope"] == "git status in C:/fixture")
+                );
+            }
+        }
+        assert_eq!(
+            registry.wait(&scoped.id).await,
+            crate::approvals::Outcome::AllowForProviderSession
+        );
+        assert!(
+            registry
+                .pending()
+                .iter()
+                .any(|item| item.id == unrelated.id)
+        );
+        registry.cancel(&unrelated.id);
+
         let folder = tempfile::tempdir().expect("workspace browser root");
         std::fs::create_dir(folder.path().join("sample-workspace")).expect("workspace");
         std::fs::write(folder.path().join("private.txt"), "must not be returned").expect("file");

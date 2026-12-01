@@ -917,3 +917,14 @@ button.tool-line:hover { color: var(--text-2); }
   .workspace-tool-tabs ~ .workspace-tool-body .workspace-tool-panel > :is(.term-pane, .diff-pane) { top: 97px; }
   .workspace-tool-group[data-split] .workspace-tool-panel[data-inactive='true'] { display: none; }
 }
+
+.chat-approval-settings { position: relative; width: max-content; margin-block-end: var(--s2); }
+.chat-approval-settings > summary { list-style: none; }
+.chat-approval-settings > summary::-webkit-details-marker { display: none; }
+.chat-approval-menu {
+  position: absolute; inset: auto auto calc(100% + var(--s2)) 0; z-index: 8;
+  width: min(300px, 82vw); display: grid; gap: var(--s2); padding: var(--s3);
+  background: var(--panel); border: 1px solid var(--line-strong); border-radius: var(--r-md);
+}
+.chat-approval-menu p { margin: 0; color: var(--text-2); }
+.chat-approval-menu button { justify-self: start; }

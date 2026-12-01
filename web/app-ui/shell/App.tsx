@@ -60,13 +60,13 @@ function ApprovalBar({ source, chats, activeChat, onOpen }: { source: Source; ch
     return () => { live = false; window.clearInterval(timer); };
   }, [source]);
   // The chat you are looking at already shows its own approvals.
-  const shown = pending.filter((a) => a.chatId !== activeChat).slice(0, 3);
+  const shown = pending.filter((a) => a.chatId !== activeChat && !chats?.some((chat) => chat.id === activeChat && chat.hostedId === a.chatId)).slice(0, 3);
   if (!shown.length) return null;
   const decide = (a: Approval, allow: boolean) => source.decide(a.id, allow, false).then(() => setPending((p) => p.filter((x) => x.id !== a.id))).catch(() => undefined);
   return (
     <section className="approval-bar" aria-label="Waiting for you">
       {shown.map((a) => {
-        const chat = chats?.find((c) => c.id === a.chatId);
+        const chat = chats?.find((c) => c.id === a.chatId || c.hostedId === a.chatId);
         return (
           <div key={a.id} className="approval-row" role="group" aria-label={`Approval for ${chat?.title || 'a chat'}`}>
             <div className="grow">

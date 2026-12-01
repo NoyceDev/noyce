@@ -6,6 +6,7 @@ import { type CSSProperties, useCallback, useEffect, useLayoutEffect, useMemo, u
 import { CHAT_PAGE, type Approval, type Change, type GitBranch, type Chat as ChatT, type Message, type Model, type ProviderLimits, type Source } from '../data/source';
 import { ago, stamp, when } from '../ui/format';
 import { Icon } from '../ui/Icon';
+import { Confirm } from '../ui/Confirm';
 import { CopyButton, copyText } from '../ui/Copy';
 import { useRefreshOnReturn } from '../ui/live';
 import { SkChat, SkInline } from '../ui/Skeleton';
@@ -301,6 +302,9 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, layout, onCh
   }, [loaded, sentAt]);
   const messages = useMemo(() => (loaded === null ? null : [...loaded, ...pending.filter((p) => !arrived(p))]), [loaded, pending, arrived]);
   const [approvals, setApprovals] = useState<Approval[]>([]);
+  const [approveScope, setApproveScope] = useState<Approval | null>(null);
+  const [endingApprovalSession, setEndingApprovalSession] = useState(false);
+  const visibleScope = approveScope && approvals.some((approval) => approval.id === approveScope.id) ? approveScope : null;
   const [error, setError] = useState('');
   const scroller = useRef<HTMLDivElement>(null);
   const [openDiff, setOpenDiffState] = useState<Change | null>(null);
@@ -329,8 +333,8 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, layout, onCh
     // Only the newest request may set the messages: an older, slower answer must not replace a newer one.
     const seq = ++loadSeq.current;
     source.messages(chat.id).then((m) => { if (seq !== loadSeq.current) return; setLatest(m); if (!pagedOlder.current) setMore(m.length >= CHAT_PAGE); }).catch(() => { if (seq === loadSeq.current) setLatest((m) => m ?? []); });
-    source.approvals().then((all) => setApprovals(all.filter((a) => a.chatId === chat.id))).catch(() => undefined);
-  }, [source, chat.id]);
+    source.approvals().then((all) => setApprovals(all.filter((a) => a.chatId === chat.id || a.chatId === chat.hostedId))).catch(() => undefined);
+  }, [source, chat.id, chat.hostedId]);
 
   useRefreshOnReturn(load);
   // Only a different chat starts from a blank conversation. Its state changing (a turn ending, or
@@ -455,7 +459,8 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, layout, onCh
                 <span className="grow">{a.summary}</span>
                 <button type="button" className="btn primary" onClick={() => act(() => source.decide(a.id, true, false))}>Allow</button>
                 <button type="button" className="btn" onClick={() => act(() => source.decide(a.id, false, false))}>Deny</button>
-                {!source.connection && <button type="button" className="btn" onClick={() => act(() => source.decide(a.id, true, true))}>Always in this chat</button>}
+                {a.nativeSessionScope ? <button type="button" className="btn" onClick={() => setApproveScope(a)}>Allow this command for the session</button>
+                  : !source.connection && <button type="button" className="btn" onClick={() => act(() => source.decide(a.id, true, true))}>Always in this chat</button>}
               </div>
             ))}
 
@@ -469,7 +474,34 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, layout, onCh
           </div>
         </div>
 
+        {visibleScope && <Confirm title="Allow this command for the agent session?"
+          body={`${visibleScope.nativeSessionScope}. To revoke it, end the agent session from Approval settings.`}
+          action="Allow for session" onCancel={() => setApproveScope(null)}
+          onConfirm={() => {
+            setApproveScope(null);
+            void act(() => source.decide(visibleScope.id, true, 'provider_session'));
+          }} />}
+        {endingApprovalSession && <Confirm title="End this agent session?"
+          body="This stops the current agent and clears its session approvals. The chat history stays available."
+          action="End session" onCancel={() => setEndingApprovalSession(false)}
+          onConfirm={() => {
+            setEndingApprovalSession(false);
+            void act(async () => {
+              await source.command({ type: 'end_approval_session', session_id: chat.id }, 'end_approval_session_ack');
+              setToast('Agent session ended. Session approvals cleared.');
+              reloadSetup();
+            });
+          }} />}
         <div className="chat-composer">
+          {!watchOnly && <details className="chat-approval-settings">
+            <summary className="btn"><Icon name="settings" size={14} />Approval settings</summary>
+            <div className="chat-approval-menu">
+              <strong>Ask for approval</strong>
+              <p>Allow once applies to the current request. When the provider offers an exact command scope, you can also approve it until the agent session ends.</p>
+              <button type="button" className="btn" onClick={() => openTerminal()}>Review in agent terminal</button>
+              {chat.managed && <button type="button" className="btn" onClick={() => setEndingApprovalSession(true)}>End agent session to clear approvals</button>}
+            </div>
+          </details>}
           {setup && <div className="composer-notice"><SetupNotice source={source} chat={chat} setup={setup} onDone={() => { reloadSetup(); load(); }} onTerminal={() => openTerminal()} /></div>}
           {error && <div className="composer-notice"><p className="error" role="alert">{error}</p></div>}
           {watchOnly ? (
