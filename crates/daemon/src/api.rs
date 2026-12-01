@@ -159,6 +159,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/wsl/distros", get(wsl_distros_handler))
         .route("/api/v1/wsl/integrate", post(wsl_integrate_handler))
         .route(
+            "/api/v1/sessions/{id}/worktree",
+            get(crate::worktree_api::status_handler),
+        )
+        .route(
             "/api/v1/sessions/{id}/worktree/merge",
             post(crate::worktree_api::merge_handler),
         )
@@ -169,6 +173,14 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/sessions/{id}/worktree/open-pr",
             post(crate::worktree_api::open_pr_handler),
+        )
+        .route(
+            "/api/v1/sessions/{id}/worktree/archive",
+            post(crate::worktree_api::archive_handler),
+        )
+        .route(
+            "/api/v1/sessions/{id}/worktree/recover",
+            post(crate::worktree_api::recover_handler),
         )
         .route("/api/v1/sessions/{id}/stop", post(stop_session_handler))
         .route(

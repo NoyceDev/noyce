@@ -47,6 +47,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
 
   const [model, setModel] = useState<string | null>(null);
   const [compareWith, setCompareWith] = useState('');
+  const [worktree, setWorktree] = useState(false);
   const waiting = (chats || []).find((c) => c.state === 'waiting');
   const recent = (chats || []).filter((c) => c !== waiting).sort((a, b) => (Date.parse(b.lastAt) || 0) - (Date.parse(a.lastAt) || 0))[0];
 
@@ -68,7 +69,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
         onCompare(first, second);
         return true;
       }
-      const id = await source.launch(agent, where, model ?? undefined, { effort });
+      const id = await source.launch(agent, where, model ?? undefined, { effort, ...(worktree ? { worktree: true } : {}) });
       if (!id) throw new Error('The agent did not start. Check that it is installed and signed in.');
       await source.send(id, await withAttachments(source, id, text, files));
       onLaunched(id);
@@ -102,15 +103,23 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
         </div>
       </div>
       <div className="composer-wrap">
-        {onCompare && (
-          <label className="compare-pick faint small">
-            Compare with
-            <select value={compareWith} onChange={(e) => setCompareWith(e.target.value)} aria-label="Compare with another agent">
-              <option value="">Off</option>
-              {(['claude-code', 'codex', 'antigravity'] as const).filter((a) => a !== agent).map((a) => <option key={a} value={a}>{a === 'claude-code' ? 'Claude Code' : a === 'codex' ? 'Codex' : 'Antigravity'}</option>)}
-            </select>
-          </label>
-        )}
+        <div className="row-actions" style={{ justifyContent: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
+          {onCompare && (
+            <label className="compare-pick faint small">
+              Compare with
+              <select value={compareWith} onChange={(e) => setCompareWith(e.target.value)} aria-label="Compare with another agent">
+                <option value="">Off</option>
+                {(['claude-code', 'codex', 'antigravity'] as const).filter((a) => a !== agent).map((a) => <option key={a} value={a}>{a === 'claude-code' ? 'Claude Code' : a === 'codex' ? 'Codex' : 'Antigravity'}</option>)}
+              </select>
+            </label>
+          )}
+          {!compareWith && (
+            <label className="compare-pick faint small">
+              <input type="checkbox" checked={worktree} onChange={(e) => setWorktree(e.target.checked)} />
+              Isolate in worktree
+            </label>
+          )}
+        </div>
         {error && <p className="error" role="alert" style={{ marginBottom: 10 }}>{error}</p>}
         <Composer
           source={source}

@@ -669,6 +669,8 @@ export function ActionsSection({ source, chat, branch, onDone }: { source: Sourc
           <p className="ov-empty">Working on branch <b>{branch}</b>.</p>
           <button type="button" className="ov-row" disabled={!!busy} onClick={() => setConfirm('merge')}><Icon name="diff" /><span className="grow">Merge into the project</span></button>
           <button type="button" className="ov-row" disabled={!!busy} onClick={() => run('pr', { type: 'worktree_open_pr', session_id: chat.id }, 'worktree_action_ack', (r) => str(r.message, 'Pull request opened.'))}><Icon name="external" /><span className="grow">{busy === 'pr' ? 'Opening...' : 'Open a pull request'}</span></button>
+          <button type="button" className="ov-row" disabled={!!busy} onClick={() => run('archive', { type: 'worktree_archive', session_id: chat.id }, 'worktree_action_ack', (r) => str(r.message, 'Worktree archived.'))}><Icon name="folder" /><span className="grow">{busy === 'archive' ? 'Archiving...' : 'Archive worktree'}</span></button>
+          <button type="button" className="ov-row" disabled={!!busy} onClick={() => run('recover', { type: 'worktree_recover', session_id: chat.id }, 'worktree_action_ack', (r) => str(r.message, 'Worktree recovered.'))}><Icon name="back" /><span className="grow">{busy === 'recover' ? 'Recovering...' : 'Recover worktree'}</span></button>
           <button type="button" className="ov-row danger" disabled={!!busy} onClick={() => setConfirm('discard')}><Icon name="trash" /><span className="grow">Discard the branch</span></button>
         </>
       )}

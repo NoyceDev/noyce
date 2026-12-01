@@ -15,6 +15,7 @@ use thiserror::Error;
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_BRANCH_CHARS: usize = 120;
+static CREATE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// A refusal or failure, worded for the person using the app.
 #[derive(Debug, Error)]
@@ -29,6 +30,8 @@ pub(crate) enum WorktreeError {
     InvalidBranch(String),
     #[error("The branch \"{0}\" already exists. Pick another branch name.")]
     BranchExists(String),
+    #[error("A worktree for \"{0}\" already exists.")]
+    AlreadyExists(String),
     #[error("git is not installed or not on PATH.")]
     GitMissing,
     #[error("git: {0}")]
@@ -66,7 +69,8 @@ impl WorktreeError {
             | Self::BaseNotCheckedOut { .. }
             | Self::DirtyRepo { .. }
             | Self::Conflicts(_)
-            | Self::BranchExists(_) => StatusCode::CONFLICT,
+            | Self::BranchExists(_)
+            | Self::AlreadyExists(_) => StatusCode::CONFLICT,
             Self::NotGit
             | Self::NoCommits
             | Self::DetachedHead
@@ -96,6 +100,25 @@ pub(crate) struct WorktreeRecord {
     /// Commit the worktree was cut from; the review diff is taken against it.
     pub(crate) base_commit: String,
     pub(crate) created_at: String,
+    #[serde(default)]
+    pub(crate) owner_kind: Option<String>,
+    #[serde(default)]
+    pub(crate) archived: bool,
+}
+
+/// Live status of a managed worktree, including outside-app changes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct WorktreeStatus {
+    pub(crate) session_id: String,
+    pub(crate) exists: bool,
+    pub(crate) branch: String,
+    pub(crate) expected_branch: String,
+    pub(crate) base_branch: String,
+    pub(crate) base_commit: String,
+    pub(crate) dirty: bool,
+    pub(crate) ahead: u64,
+    pub(crate) archived: bool,
+    pub(crate) branch_changed: bool,
 }
 
 /// Where managed worktrees and their records live.
@@ -250,6 +273,10 @@ pub(crate) async fn create(
     if !valid_session_id(session_id) {
         return Err(WorktreeError::Io("invalid session id".into()));
     }
+    let _create_guard = CREATE_LOCK.lock().await;
+    if load_record(root, session_id).is_some() {
+        return Err(WorktreeError::AlreadyExists(session_id.to_owned()));
+    }
     let top = git(repo_path, &["rev-parse", "--show-toplevel"])
         .await
         .map_err(|error| match error {
@@ -329,6 +356,8 @@ pub(crate) async fn create(
         base_branch,
         base_commit,
         created_at: chrono::Utc::now().to_rfc3339(),
+        owner_kind: Some("session".to_owned()),
+        archived: false,
     };
     if let Err(error) = save_record(root, &record) {
         let _ = remove_worktree(root, &record, true).await;
@@ -503,6 +532,89 @@ pub(crate) async fn discard(root: &Path, record: &WorktreeRecord) -> Result<(), 
     remove_worktree(root, record, true).await
 }
 
+/// Inspects a worktree on disk to detect dirty state, ahead commits, or outside-app changes.
+pub(crate) async fn inspect(record: &WorktreeRecord) -> WorktreeStatus {
+    let path = Path::new(&record.path);
+    if !path.is_dir() {
+        return WorktreeStatus {
+            session_id: record.session_id.clone(),
+            exists: false,
+            branch: record.branch.clone(),
+            expected_branch: record.branch.clone(),
+            base_branch: record.base_branch.clone(),
+            base_commit: record.base_commit.clone(),
+            dirty: false,
+            ahead: 0,
+            archived: record.archived,
+            branch_changed: false,
+        };
+    }
+    let current_branch = git(path, &["symbolic-ref", "--short", "-q", "HEAD"])
+        .await
+        .unwrap_or_else(|_| "HEAD (detached)".to_owned());
+    let dirty = git(path, &["status", "--porcelain"])
+        .await
+        .map(|out| !out.is_empty())
+        .unwrap_or(false);
+    let ahead = git(
+        path,
+        &[
+            "rev-list",
+            "--count",
+            &format!("{}..HEAD", record.base_commit),
+        ],
+    )
+    .await
+    .ok()
+    .and_then(|s| s.parse().ok())
+    .unwrap_or(0);
+    let branch_changed = current_branch != record.branch;
+    WorktreeStatus {
+        session_id: record.session_id.clone(),
+        exists: true,
+        branch: current_branch,
+        expected_branch: record.branch.clone(),
+        base_branch: record.base_branch.clone(),
+        base_commit: record.base_commit.clone(),
+        dirty,
+        ahead,
+        archived: record.archived,
+        branch_changed,
+    }
+}
+
+/// Marks a worktree as archived while preserving its branch and checkout on disk.
+pub(crate) fn archive(
+    root: &Path,
+    record: &WorktreeRecord,
+) -> Result<WorktreeRecord, WorktreeError> {
+    let mut updated = record.clone();
+    updated.archived = true;
+    save_record(root, &updated)?;
+    Ok(updated)
+}
+
+/// Reconciles outside-app worktree deletion or branch changes without touching unrelated checkouts.
+pub(crate) async fn recover(
+    root: &Path,
+    record: &WorktreeRecord,
+) -> Result<Option<WorktreeRecord>, WorktreeError> {
+    let path = Path::new(&record.path);
+    if !path.is_dir() {
+        let _ = run("git", Path::new(&record.repo), &["worktree", "prune"]).await;
+        remove_record(root, &record.session_id);
+        return Ok(None);
+    }
+    let status = inspect(record).await;
+    if status.branch_changed && status.branch != "HEAD (detached)" {
+        let mut updated = record.clone();
+        updated.branch = status.branch;
+        save_record(root, &updated)?;
+        return Ok(Some(updated));
+    }
+    Ok(Some(record.clone()))
+}
+
 fn first_url(text: &str) -> Option<String> {
     text.split_whitespace()
         .find(|word| word.starts_with("https://"))
@@ -609,6 +721,8 @@ mod tests {
             base_branch: "main".into(),
             base_commit: "0".repeat(40),
             created_at: String::new(),
+            owner_kind: None,
+            archived: false,
         };
         assert!(discard(root.path(), &record).await.is_err());
         assert!(victim.path().join("keep.txt").exists());
@@ -938,5 +1052,101 @@ mod tests {
         assert!(load_record(root.path(), "").is_none());
         assert!(!valid_session_id(".hidden"));
         assert!(valid_session_id("claude-123"));
+    }
+
+    #[tokio::test]
+    async fn competing_creates_serialize_and_reject_duplicate() {
+        let repo = repo();
+        let root = tempfile::tempdir().expect("root");
+        let (first, second) = tokio::join!(
+            create(root.path(), repo.path(), "race-1", Some("feat/race")),
+            create(root.path(), repo.path(), "race-1", Some("feat/race")),
+        );
+        assert!(
+            first.is_ok() ^ second.is_ok(),
+            "exactly one create must win"
+        );
+        let err = first.err().or_else(|| second.err()).expect("loser error");
+        assert!(matches!(
+            err,
+            WorktreeError::AlreadyExists(_) | WorktreeError::BranchExists(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn linked_checkout_and_unrelated_worktrees_are_preserved() {
+        let main_repo = repo();
+        let linked = tempfile::tempdir().expect("linked");
+        let linked_path = linked.path().join("linked-wt");
+        sh(
+            main_repo.path(),
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "feat/linked",
+                &linked_path.to_string_lossy(),
+            ],
+        );
+        let unrelated = tempfile::tempdir().expect("unrelated");
+        let unrelated_path = unrelated.path().join("keep-me");
+        sh(
+            main_repo.path(),
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "feat/unrelated",
+                &unrelated_path.to_string_lossy(),
+            ],
+        );
+        let root = tempfile::tempdir().expect("root");
+        let record = create(root.path(), &linked_path, "linked-1", None)
+            .await
+            .expect("create from linked checkout");
+        assert_eq!(record.base_branch, "feat/linked");
+        discard(root.path(), &record).await.expect("discard");
+        assert!(linked_path.is_dir());
+        assert!(unrelated_path.is_dir());
+    }
+
+    #[tokio::test]
+    async fn inspect_archive_and_recover_handle_outside_app_changes() {
+        let repo = repo();
+        let root = tempfile::tempdir().expect("root");
+        let record = create(root.path(), repo.path(), "rec-1", None)
+            .await
+            .expect("create");
+        std::fs::write(Path::new(&record.path).join("dirty.txt"), "wip").expect("write");
+        let status = inspect(&record).await;
+        assert!(status.exists && status.dirty && !status.branch_changed);
+
+        let archived = archive(root.path(), &record).expect("archive");
+        assert!(archived.archived);
+        assert!(Path::new(&record.path).is_dir());
+
+        sh(
+            Path::new(&record.path),
+            &["checkout", "-b", "outside/branch"],
+        );
+        let changed = inspect(&archived).await;
+        assert!(changed.branch_changed);
+        assert_eq!(changed.branch, "outside/branch");
+
+        let reconciled = recover(root.path(), &archived)
+            .await
+            .expect("recover")
+            .expect("still present");
+        assert_eq!(reconciled.branch, "outside/branch");
+
+        std::fs::remove_dir_all(&reconciled.path).expect("delete outside app");
+        assert!(!inspect(&reconciled).await.exists);
+        assert!(
+            recover(root.path(), &reconciled)
+                .await
+                .expect("prune")
+                .is_none()
+        );
+        assert!(load_record(root.path(), "rec-1").is_none());
     }
 }
