@@ -512,7 +512,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             {effortError && <p className="error" role="alert">{effortError}</p>}
             <button type="button" className="btn" disabled={effortSaving} onClick={() => { setMenu(null); effortTrigger.current?.focus(); }}>Done</button>
           </div>}
-          {chips && !agent.startsWith('generic-cli:') && <button type="button" className="model-btn" ref={profileTrigger}
+          {chips && !agent.startsWith('generic-cli:') && <button type="button" className="btn sm" ref={profileTrigger}
             aria-haspopup="dialog" aria-expanded={menu === 'profile'} onClick={() => setMenu(menu === 'profile' ? null : 'profile')}>
             {selectedProfile ? `Profile: ${selectedProfile.label}` : 'Profile'}
           </button>}
