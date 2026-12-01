@@ -1402,3 +1402,58 @@ test('responsive 3x3 grid supports independent per-row ratios, state-preserving 
   const axe = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
   expect(axe.violations).toEqual([]);
 });
+
+test('quick open (Ctrl+P) and command palette (Ctrl+Shift+P) index files, preserve drafts across tab switches, and meet WCAG AA', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type === 'repo_files') {
+      return route.fulfill({ json: { type: 'repo_files', entries: [{ name: 'PaletteTarget.tsx', path: 'src/PaletteTarget.tsx', kind: 'file' }] } });
+    }
+    if (body.type === 'repo_file' && body.path === 'src/PaletteTarget.tsx') {
+      return route.fulfill({ json: { type: 'repo_file', path: 'src/PaletteTarget.tsx', kind: 'code', language: 'typescript', content: 'export const ok = true;\n', revision: 'rev-1' } });
+    }
+    return route.continue();
+  });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+
+  // Open Quick Open with Ctrl+P and open a workspace file
+  await page.keyboard.press('Control+p');
+  const quickOpen = page.getByRole('dialog', { name: 'Quick open' });
+  await expect(quickOpen).toBeVisible();
+  await quickOpen.getByRole('textbox', { name: 'Quick open' }).fill('PaletteTarget');
+  const fileOption = quickOpen.getByRole('option', { name: /PaletteTarget\.tsx/ });
+  await expect(fileOption).toBeVisible();
+  await expect(quickOpen.getByRole('status')).toContainText('result');
+  await fileOption.click();
+
+  // Edit in Monaco, switch to Terminal tab, then re-activate via Quick Open without losing draft
+  await page.locator('[data-pane="file"]').getByRole('button', { name: 'Edit', exact: true }).click();
+  const editor = page.locator('[data-pane="file"] .monaco-editor');
+  await expect(editor).toBeVisible();
+  await editor.click();
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('// qo-draft');
+
+  await page.getByRole('complementary', { name: 'Overview' }).getByRole('button', { name: 'Agent terminal', exact: true }).click();
+  await expect(page.locator('[data-pane="terminal"]')).toBeVisible();
+
+  await page.keyboard.press('Control+p');
+  await page.getByRole('dialog', { name: 'Quick open' }).getByRole('textbox', { name: 'Quick open' }).fill('PaletteTarget');
+  await page.getByRole('dialog', { name: 'Quick open' }).getByRole('option', { name: /Open tab/ }).click();
+  await expect(page.locator('[data-pane="file"]')).toContainText('// qo-draft');
+
+  // Open Command Palette with Ctrl+Shift+P, check Axe, then Escape restores focus
+  const searchBtn = page.getByRole('button', { name: 'Search' });
+  await searchBtn.focus();
+  await page.keyboard.press('Control+Shift+P');
+  const cmdPalette = page.getByRole('dialog', { name: 'Command palette' });
+  await expect(cmdPalette).toBeVisible();
+  await expect(cmdPalette.getByRole('option', { name: /Reset workspace layout/ })).toBeVisible();
+  const axe = await new AxeBuilder({ page }).include('.search').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+  await page.keyboard.press('Escape');
+  await expect(cmdPalette).toHaveCount(0);
+  await expect(searchBtn).toBeFocused();
+});

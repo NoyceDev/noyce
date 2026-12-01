@@ -333,7 +333,7 @@ export function followLink(event: { target: EventTarget | null; preventDefault: 
     .catch((error: Error) => options.onError(error.message || `Could not open ${path}.`));
 }
 
-function toPreview(r: Reply): Preview {
+export function toPreview(r: Reply): Preview {
   return { path: str(r.path), name: str(r.name) || str(r.title) || str(r.path).split('/').pop() || '', kind: str(r.kind), language: str(r.language), content: typeof r.content === 'string' ? r.content : undefined, dataUrl: typeof r.data_url === 'string' ? r.data_url : undefined, revision: typeof r.revision === 'string' ? r.revision : undefined, truncated: Boolean(r.truncated) };
 }
 

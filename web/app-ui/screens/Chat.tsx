@@ -16,8 +16,9 @@ import { WorkspaceToolControls, WorkspaceToolTabs } from '../ui/WorkspaceToolTab
 import { type ToolName, type WorkspacePane } from '../ui/workspace-layout';
 import { DockTargets, MovePaneControl, OverviewDivider, OverviewLayout, paneLabels, PaneDragHandle, SplitDividers, startPaneDrag, usePaneDrop, useSplitPanes, type useWorkspaceLayout } from '../ui/WorkspaceLayout';
 import { Composer } from '../shell/Composer';
+import type { WorkspaceBridge } from '../shell/Search';
 import { changesFromFiles, changesFromStatus, diffStats } from '../data/local';
-import { Attachments, followLink, onlyWebLinks, splitAttachments, ActionsSection, ArtifactsSection, FilesSection, FileView, mentionFiles, QueueSection, SetupNotice, TerminalPane, useSetup, withAttachments, type Preview } from './ChatTools';
+import { Attachments, followLink, onlyWebLinks, splitAttachments, ActionsSection, ArtifactsSection, FilesSection, FileView, mentionFiles, QueueSection, SetupNotice, TerminalPane, toPreview, useSetup, withAttachments, type Preview } from './ChatTools';
 
 // html: false escapes any HTML in agent output, so rendering it is safe.
 // Code blocks in replies get the same colors as files.
@@ -266,7 +267,7 @@ function Working({ source, chat, messages }: { source: Source; chat: ChatT; mess
   );
 }
 
-export function Chat({ source, chat, limits, onOpenChat, panelOpen, layout, onChanged }: {
+export function Chat({ source, chat, limits, onOpenChat, panelOpen, layout, onChanged, workspaceBridgeRef }: {
   source: Source;
   chat: ChatT;
   limits: ProviderLimits[] | null;
@@ -275,6 +276,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, layout, onCh
   layout: ReturnType<typeof useWorkspaceLayout>;
   /** Tells the shell to reload the chat list after an action (e.g. a switch changes the agent). */
   onChanged?: () => void;
+  workspaceBridgeRef?: React.MutableRefObject<WorkspaceBridge | null>;
 }) {
   const [latest, setLatest] = useState<Message[] | null>(null);
   // Older pages, loaded as the reader scrolls toward the top.
@@ -355,6 +357,42 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, layout, onCh
   }, []);
   const splitPanes = useSplitPanes(layout, panes, activeTool, maxCols);
   const paneDrop = usePaneDrop(panes, (pane, target, placement) => { layout.move(pane, target, placement); splitPanes.select(pane); });
+
+  useEffect(() => {
+    if (!workspaceBridgeRef) return;
+    workspaceBridgeRef.current = {
+      chatId: chat.id,
+      openTabs: previews.map((p) => ({ path: p.path, name: p.name })),
+      panes,
+      searchDir: (dir) => source.command({ type: 'repo_files', session_id: chat.id, path: dir }, 'repo_files')
+        .then((r) => (r.entries as { name: string; path: string; kind: string }[]) || []),
+      activateTab: (path) => {
+        setActivePreviewPath(path);
+        setActiveTool('file');
+        splitPanes.select('file');
+      },
+      openFile: async (path) => {
+        const r = await source.command({ type: 'repo_file', session_id: chat.id, path }, 'repo_file');
+        openPreview({ ...toPreview(r), inRepo: true });
+      },
+      activatePane: (pane) => {
+        if (pane === 'file' || pane === 'diff' || pane === 'terminal') setActiveTool(pane);
+        splitPanes.select(pane);
+      },
+      commands: [
+        { id: 'layout-reset', title: 'Reset workspace layout', detail: 'Layout', action: () => { layout.setMaximized(false); layout.reset(); } },
+        ...(layout.canUndo ? [{ id: 'layout-undo', title: 'Undo workspace layout', detail: 'Layout', action: () => layout.undo() }] : []),
+        { id: 'layout-maximize', title: layout.maximized ? 'Restore overview' : 'Maximize overview', detail: 'Layout', action: () => layout.setMaximized(!layout.maximized) },
+        ...(['left', 'right', 'top', 'bottom'] as const).map((edge) => ({
+          id: `layout-dock-${edge}`,
+          title: `Dock overview ${edge}`,
+          detail: 'Layout',
+          action: () => layout.setDock(edge),
+        })),
+      ],
+    };
+    return () => { workspaceBridgeRef.current = null; };
+  });
   const atBottom = useRef(true);
 
   const loadSeq = useRef(0);
