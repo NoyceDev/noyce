@@ -24,6 +24,7 @@ export function SessionToolbar({
   changes,
   gitBranch,
   worktreeBranch,
+  hasOrigin: hasOriginProp,
   onOpenDiff,
   onOpenSources,
   onOpenTerminal,
@@ -37,6 +38,7 @@ export function SessionToolbar({
   changes: Change[];
   gitBranch: GitBranch | null;
   worktreeBranch: string | null;
+  hasOrigin?: boolean;
   onOpenDiff: (c: Change) => void;
   onOpenSources: () => void;
   onOpenTerminal: () => void;
@@ -94,7 +96,7 @@ export function SessionToolbar({
   }, [menuOpen]);
 
   const branch = worktreeBranch || gitBranch?.name || '';
-  const hasOrigin = Boolean(gitBranch?.upstream) || Boolean(worktreeBranch);
+  const hasOrigin = hasOriginProp ?? Boolean(gitBranch?.upstream);
   const isDirty = changes.length > 0;
   const isDetached = branch === 'HEAD (detached)' || branch === '';
   const added = changes.reduce((sum, c) => sum + c.added, 0);
@@ -148,7 +150,7 @@ export function SessionToolbar({
     }
   };
 
-  const runGit = async (req: Record<string, unknown>, fallbackMsg: string) => {
+  const runGit = async (req: Record<string, unknown>, fallbackMsg: string): Promise<boolean> => {
     setBusy(true);
     setError('');
     try {
@@ -161,8 +163,10 @@ export function SessionToolbar({
       setCommitMsg('');
       setBranchInput('');
       onRefresh();
+      return true;
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Git action failed.');
+      return false;
     } finally {
       setBusy(false);
     }
@@ -445,7 +449,7 @@ export function SessionToolbar({
                       onSubmit={(e) => {
                         e.preventDefault();
                         void runGit({ type: 'git_open_pr', session_id: chat.id, title: prTitle, body: prBody, base: prBase }, 'Pull request opened.')
-                          .then(() => { if (!error) setPrOpen(false); });
+                          .then((ok) => { if (ok) setPrOpen(false); });
                       }}
                     >
                       <label className="small">

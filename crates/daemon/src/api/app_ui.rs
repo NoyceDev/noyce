@@ -3,7 +3,7 @@
 use axum::{http::header, response::IntoResponse};
 
 const APP_HTML: &str = include_str!("../app-ui.html");
-const CSP: &str = "default-src 'self'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+const CSP: &str = "default-src 'self'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
 
 /// Serves the app page with the marketing site address injected.
 pub(super) async fn page_handler() -> impl IntoResponse {

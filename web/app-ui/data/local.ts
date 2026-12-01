@@ -262,7 +262,11 @@ export class LocalSource implements Source {
     // A chat Gnomcode just started has no history yet; list it so it opens right away
     // (the same rule the Remote session list uses).
     for (const h of hosted.sessions || []) {
-      if (chats.some((c) => c.id === h.session_id) || !['claude', 'claude-code', 'codex', 'antigravity', 'agy'].includes(h.agent)) continue;
+      if (
+        chats.some((c) => c.id === h.session_id)
+        || (!['claude', 'claude-code', 'codex', 'antigravity', 'agy', 'opencode'].includes(h.agent)
+          && !h.agent.startsWith('generic-cli:'))
+      ) continue;
       // Once the agent has written its own history the chat is already listed: keep one row,
       // and remember the hosted id so a chat opened by that id stays open.
       const known = h.native_id ? chats.find((c) => c.id === h.native_id || c.id.endsWith(`:${h.native_id}`)) : undefined;

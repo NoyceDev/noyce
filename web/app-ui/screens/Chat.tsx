@@ -269,12 +269,13 @@ function Working({ source, chat, messages }: { source: Source; chat: ChatT; mess
   );
 }
 
-export function Chat({ source, chat, limits, onOpenChat, panelOpen, layout, onChanged, workspaceBridgeRef }: {
+export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel, layout, onChanged, workspaceBridgeRef }: {
   source: Source;
   chat: ChatT;
   limits: ProviderLimits[] | null;
   onOpenChat: (id: string) => void;
   panelOpen: boolean;
+  onOpenPanel?: () => void;
   layout: ReturnType<typeof useWorkspaceLayout>;
   /** Tells the shell to reload the chat list after an action (e.g. a switch changes the agent). */
   onChanged?: () => void;
@@ -316,10 +317,12 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, layout, onCh
   const [sessionChanges, setSessionChanges] = useState<Change[]>([]);
   const [gitBranchInfo, setGitBranchInfo] = useState<GitBranch | null>(null);
   const [worktreeBranch, setWorktreeBranch] = useState<string | null>(null);
+  const [hasOrigin, setHasOrigin] = useState<boolean | undefined>(undefined);
   const [changesTick, setChangesTick] = useState(0);
-  const handleBranchInfo = useCallback((b: GitBranch | null, wt: string | null) => {
+  const handleBranchInfo = useCallback((b: GitBranch | null, wt: string | null, origin?: boolean) => {
     setGitBranchInfo(b);
     setWorktreeBranch(wt);
+    setHasOrigin(origin);
   }, []);
   const [previews, setPreviews] = useState<Preview[]>([]);
   const [activePreviewPath, setActivePreviewPath] = useState<string | null>(null);
@@ -374,7 +377,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, layout, onCh
       chatId: chat.id,
       openTabs: previews.map((p) => ({ path: p.path, name: p.name })),
       panes,
-      searchDir: (dir) => source.command({ type: 'repo_files', session_id: chat.id, path: dir }, 'repo_files')
+      searchDir: (dir) => source.command({ type: 'repo_files', session_id: chat.id, path: dir, recursive: dir === '' }, 'repo_files')
         .then((r) => (r.entries as { name: string; path: string; kind: string }[]) || []),
       activateTab: (path) => {
         setActivePreviewPath(path);
@@ -523,10 +526,11 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, layout, onCh
           changes={sessionChanges}
           gitBranch={gitBranchInfo}
           worktreeBranch={worktreeBranch}
+          hasOrigin={hasOrigin}
           onOpenDiff={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))}
           onOpenSources={() => {
-            if (!panelOpen) onOpenChat(chat.id);
-            document.querySelector('[data-pane="overview"]')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            if (!panelOpen) onOpenPanel?.();
+            window.setTimeout(() => document.querySelector('[data-pane="overview"]')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 0);
           }}
           onOpenTerminal={() => openTerminal('workspace')}
           onSendFeedback={watchOnly ? undefined : (feedback) => act(() => source.send(chat.id, feedback).then(() => load()))}
@@ -734,7 +738,7 @@ function SwitchButton({ source, chat, target, name, onDone, onError }: { source:
 
 const GIT_LETTER: Record<string, string> = { modified: 'M', added: 'A', untracked: 'U', deleted: 'D', renamed: 'R', copied: 'C', conflicted: '!' };
 
-function Overview({ source, chat, messages, refreshKey = 0, position, layout, onOpenChat, openFile, onOpenFile, onChanges, onBranchInfo, onPreview, onTerminal, terminal, onToast }: { source: Source; chat: ChatT; messages: Message[] | null; refreshKey?: number; position?: CSSProperties; layout: ReturnType<typeof useWorkspaceLayout>; onOpenChat: (id: string) => void; openFile: string | null; onOpenFile: (c: Change) => void; onChanges?: (c: Change[]) => void; onBranchInfo?: (b: GitBranch | null, wt: string | null) => void; onPreview: (p: Preview) => void; onTerminal: (kind: 'agent' | 'workspace') => void; terminal: null | 'agent' | 'workspace'; onToast: (m: string) => void }) {
+function Overview({ source, chat, messages, refreshKey = 0, position, layout, onOpenChat, openFile, onOpenFile, onChanges, onBranchInfo, onPreview, onTerminal, terminal, onToast }: { source: Source; chat: ChatT; messages: Message[] | null; refreshKey?: number; position?: CSSProperties; layout: ReturnType<typeof useWorkspaceLayout>; onOpenChat: (id: string) => void; openFile: string | null; onOpenFile: (c: Change) => void; onChanges?: (c: Change[]) => void; onBranchInfo?: (b: GitBranch | null, wt: string | null, origin?: boolean) => void; onPreview: (p: Preview) => void; onTerminal: (kind: 'agent' | 'workspace') => void; terminal: null | 'agent' | 'workspace'; onToast: (m: string) => void }) {
   const [changes, setChangesState] = useState<Change[] | null>(null);
   const setChanges = useCallback((next: Change[] | null | ((prev: Change[] | null) => Change[] | null)) => {
     setChangesState((prev) => {
@@ -764,11 +768,23 @@ function Overview({ source, chat, messages, refreshKey = 0, position, layout, on
         }
         const nextWt = typeof r.branch === 'string' ? r.branch : null;
         const nextGit = r.git_branch && typeof r.git_branch === 'object' ? (r.git_branch as GitBranch) : null;
+        const nextHasOrigin = typeof r.has_origin === 'boolean' ? r.has_origin : undefined;
         setBranch(nextWt);
         setGitBranch(nextGit);
-        onBranchInfo?.(nextGit, nextWt);
+        onBranchInfo?.(nextGit, nextWt, nextHasOrigin);
       })
-      .catch(() => source.changes(chat.id).then(setChanges).catch(() => setChanges((c) => c ?? [])));
+      .catch(() => {
+        void source.changes(chat.id).then(setChanges).catch(() => setChanges((c) => c ?? []));
+        void source.command({ type: 'worktree_status', session_id: chat.id }, 'worktree_status', 10000)
+          .then((ws) => {
+            const nextWt = typeof ws.branch === 'string' ? ws.branch : null;
+            if (nextWt) {
+              setBranch(nextWt);
+              onBranchInfo?.(null, nextWt, false);
+            }
+          })
+          .catch(() => undefined);
+      });
   }, [source, chat.id, onBranchInfo]);
   useEffect(() => { setChanges(null); }, [chat.id]);
   useEffect(() => { loadChanges(); }, [loadChanges, chat.lastAt, refreshKey]);

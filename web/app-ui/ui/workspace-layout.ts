@@ -358,12 +358,14 @@ export function computeGridLayout(grid: GridModel, open: ReadonlySet<WorkspacePa
   if (maxCols < 3) {
     const compacted: GridCell[] = [];
     for (let r = 0; r < 3; r++) {
+      const spanningAbove = compacted.filter((c) => c.row < r && c.row + c.rowSpan > r).length;
+      const slots = Math.max(1, maxCols - spanningAbove);
       const rowCells = visible.filter((c) => c.row === r).sort((a, b) => a.col - b.col);
-      if (rowCells.length <= maxCols) {
+      if (rowCells.length <= slots) {
         compacted.push(...rowCells);
       } else {
-        compacted.push(...rowCells.slice(0, maxCols));
-        const extra = rowCells.slice(maxCols);
+        compacted.push(...rowCells.slice(0, slots));
+        const extra = rowCells.slice(slots);
         const last = compacted[compacted.length - 1];
         last.tabs = [...last.tabs, ...extra.flatMap((c) => c.tabs)];
       }

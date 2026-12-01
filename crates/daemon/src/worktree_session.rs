@@ -1598,6 +1598,32 @@ mod tests {
         assert_eq!(status.checks[0].conclusion, "FAILURE");
         assert_eq!(status.reviews.len(), 1);
         assert_eq!(status.reviews[0].author, "alice");
+
+        let gh_revoked = if cfg!(windows) {
+            let p = tools.path().join("gh-revoked.cmd");
+            std::fs::write(&p, "@echo off\r\necho To get started with GitHub CLI, please run: gh auth login 1>&2\r\nexit /b 4\r\n").expect("cmd");
+            p.to_string_lossy().into_owned()
+        } else {
+            let p = tools.path().join("gh-revoked.sh");
+            std::fs::write(&p, "#!/bin/sh\necho 'To get started with GitHub CLI, please run: gh auth login' >&2\nexit 4\n").expect("sh");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let mut perms = std::fs::metadata(&p).expect("meta").permissions();
+                perms.set_mode(0o755);
+                std::fs::set_permissions(&p, perms).expect("chmod");
+            }
+            p.to_string_lossy().into_owned()
+        };
+        let revoked = git_pr_status(repo.path(), &gh_revoked)
+            .await
+            .expect("revoked auth status");
+        assert!(
+            revoked
+                .gh_error
+                .as_deref()
+                .is_some_and(|e| e.contains("gh auth login"))
+        );
     }
 
     #[tokio::test]

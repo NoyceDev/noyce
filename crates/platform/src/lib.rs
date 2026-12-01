@@ -343,6 +343,14 @@ pub fn discover_agent_roots() -> Vec<AgentRoot> {
     let antigravity_ide_root = gemini_base.join("antigravity-ide").join("brain");
     let antigravity_cli_root = gemini_base.join("antigravity-cli").join("brain");
 
+    let opencode_root = env::var("OPENCODE_HOME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map_or_else(
+            || home.join(".local").join("share").join("opencode"),
+            PathBuf::from,
+        );
+
     let mut roots = vec![
         AgentRoot {
             agent: AgentId::ClaudeCode,
@@ -373,6 +381,11 @@ pub fn discover_agent_roots() -> Vec<AgentRoot> {
             agent: AgentId::Antigravity,
             exists: antigravity_cli_root.exists(),
             path: antigravity_cli_root,
+        },
+        AgentRoot {
+            agent: AgentId::OpenCode,
+            exists: opencode_root.exists(),
+            path: opencode_root,
         },
     ];
     // Running WSL distros only (ADR 0060); stopped ones are never touched.

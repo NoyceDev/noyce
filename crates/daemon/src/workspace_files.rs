@@ -186,6 +186,76 @@ fn list_workspace_dir(root: &Path, rel_raw: &str) -> Result<WorkspaceListing, Fi
     })
 }
 
+fn list_workspace_files_recursive(
+    root: &Path,
+    rel_raw: &str,
+) -> Result<WorkspaceListing, FileAccessError> {
+    let rel = validate_relative_path(rel_raw, true)?;
+    let (canonical_root, canonical_dir) = canonical_confined_path(root, &rel)?;
+    if !canonical_dir.is_dir() {
+        return Err(FileAccessError::BadPath("Target is not a directory"));
+    }
+    let mut entries = Vec::new();
+    let mut queue = std::collections::VecDeque::new();
+    queue.push_back((canonical_dir, rel.to_string_lossy().replace('\\', "/")));
+    let mut truncated = false;
+    while let Some((dir_path, dir_rel)) = queue.pop_front() {
+        let Ok(read_dir) = std::fs::read_dir(&dir_path) else {
+            continue;
+        };
+        for item in read_dir.flatten() {
+            let name = item.file_name().to_string_lossy().into_owned();
+            if matches!(
+                name.as_str(),
+                ".git" | "node_modules" | "target" | ".next" | "dist"
+            ) {
+                continue;
+            }
+            let Ok(canonical_entry) = item.path().canonicalize() else {
+                continue;
+            };
+            if !canonical_entry.starts_with(&canonical_root) {
+                continue;
+            }
+            let Ok(metadata) = std::fs::metadata(&canonical_entry) else {
+                continue;
+            };
+            let entry_rel = if dir_rel.is_empty() {
+                name.clone()
+            } else {
+                format!("{dir_rel}/{name}")
+            };
+            if metadata.is_dir() {
+                queue.push_back((canonical_entry, entry_rel));
+            } else if metadata.is_file() {
+                if entries.len() >= MAX_LIST_ENTRIES {
+                    truncated = true;
+                    break;
+                }
+                entries.push(WorkspaceEntry {
+                    name,
+                    path: entry_rel,
+                    kind: "file",
+                    size: Some(metadata.len()),
+                });
+            }
+        }
+        if truncated {
+            break;
+        }
+    }
+    entries.sort_by(|a, b| {
+        a.path
+            .to_ascii_lowercase()
+            .cmp(&b.path.to_ascii_lowercase())
+    });
+    Ok(WorkspaceListing {
+        path: rel.to_string_lossy().replace('\\', "/"),
+        entries,
+        truncated,
+    })
+}
+
 /// Largest file the editor saves; bigger files are only previewed.
 const MAX_SAVE_BYTES: usize = 1024 * 1024;
 
@@ -495,8 +565,15 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
     let session_owned = session_id.to_owned();
     match request_type {
         "repo_files" => {
-            match tokio::task::spawn_blocking(move || list_workspace_dir(&workspace, &rel_path))
-                .await
+            let recursive = request["recursive"].as_bool() == Some(true);
+            match tokio::task::spawn_blocking(move || {
+                if recursive {
+                    list_workspace_files_recursive(&workspace, &rel_path)
+                } else {
+                    list_workspace_dir(&workspace, &rel_path)
+                }
+            })
+            .await
             {
                 Ok(Ok(listing)) => json!({
                     "type": "repo_files",
