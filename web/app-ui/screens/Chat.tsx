@@ -18,7 +18,7 @@ import { DockTargets, MovePaneControl, OverviewDivider, OverviewLayout, paneLabe
 import { Composer } from '../shell/Composer';
 import type { WorkspaceBridge } from '../shell/Search';
 import { changesFromFiles, changesFromStatus, diffStats } from '../data/local';
-import { Attachments, followLink, onlyWebLinks, splitAttachments, ActionsSection, ArtifactsSection, FilesSection, FileView, mentionFiles, QueueSection, SetupNotice, TerminalPane, toPreview, useSetup, withAttachments, type Preview } from './ChatTools';
+import { Attachments, followLink, onlyWebLinks, splitAttachments, ActionsSection, ArtifactsSection, FilesSection, FileView, mentionFiles, previewLocalFile, QueueSection, SetupNotice, SourcesSection, TerminalPane, toPreview, useSetup, withAttachments, type Preview } from './ChatTools';
 
 // html: false escapes any HTML in agent output, so rendering it is safe.
 // Code blocks in replies get the same colors as files.
@@ -606,8 +606,9 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, layout, onCh
             running={chat.state === 'running' && !setup?.blocker}
             sendBlocked={Boolean(setup?.blocker)}
             onStop={() => act(() => source.interrupt(chat.id))}
-            onSend={(text, { files, dueAt }) => act(async () => {
-              const message = await withAttachments(source, chat.id, text, files);
+            onPreviewFile={(file) => { void previewLocalFile(file).then(openPreview).catch((e: Error) => setError(e.message)); }}
+            onSend={(text, { files, dueAt, signal }) => act(async () => {
+              const message = await withAttachments(source, chat.id, text, files, signal);
               if (dueAt) {
                 await source.command({ type: 'schedule', session_id: chat.id, id: `s-${Date.now().toString(36)}`, text: message, due_at: dueAt }, 'schedule_ack');
                 setToast(`Scheduled for ${new Date(dueAt * 1000).toLocaleString()}.`);
@@ -671,7 +672,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, layout, onCh
       {panelOpen && (
         <>
           <OverviewDivider layout={layout} />
-          <Overview source={source} chat={chat} position={layout.maximized ? undefined : splitPanes.positions.overview} layout={layout} onOpenChat={onOpenChat} openFile={openDiff?.file ?? null} onOpenFile={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))} onPreview={openPreview} onTerminal={openTerminal} terminal={terminal} onToast={setToast} />
+          <Overview source={source} chat={chat} messages={messages} position={layout.maximized ? undefined : splitPanes.positions.overview} layout={layout} onOpenChat={onOpenChat} openFile={openDiff?.file ?? null} onOpenFile={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))} onPreview={openPreview} onTerminal={openTerminal} terminal={terminal} onToast={setToast} />
         </>
       )}
       <SplitDividers layout={layout} colDividers={splitPanes.colDividers} rowDividers={splitPanes.rowDividers} />
@@ -728,7 +729,7 @@ function SwitchButton({ source, chat, target, name, onDone, onError }: { source:
 
 const GIT_LETTER: Record<string, string> = { modified: 'M', added: 'A', untracked: 'U', deleted: 'D', renamed: 'R', copied: 'C', conflicted: '!' };
 
-function Overview({ source, chat, position, layout, onOpenChat, openFile, onOpenFile, onPreview, onTerminal, terminal, onToast }: { source: Source; chat: ChatT; position?: CSSProperties; layout: ReturnType<typeof useWorkspaceLayout>; onOpenChat: (id: string) => void; openFile: string | null; onOpenFile: (c: Change) => void; onPreview: (p: Preview) => void; onTerminal: (kind: 'agent' | 'workspace') => void; terminal: null | 'agent' | 'workspace'; onToast: (m: string) => void }) {
+function Overview({ source, chat, messages, position, layout, onOpenChat, openFile, onOpenFile, onPreview, onTerminal, terminal, onToast }: { source: Source; chat: ChatT; messages: Message[] | null; position?: CSSProperties; layout: ReturnType<typeof useWorkspaceLayout>; onOpenChat: (id: string) => void; openFile: string | null; onOpenFile: (c: Change) => void; onPreview: (p: Preview) => void; onTerminal: (kind: 'agent' | 'workspace') => void; terminal: null | 'agent' | 'workspace'; onToast: (m: string) => void }) {
   const [changes, setChanges] = useState<Change[] | null>(null);
   const [branch, setBranch] = useState<string | null>(null);
   const [showFiles, setShowFiles] = useState(true);
@@ -794,6 +795,7 @@ function Overview({ source, chat, position, layout, onOpenChat, openFile, onOpen
         );
       })}
       <FilesSection source={source} chat={chat} onOpen={onPreview} />
+      <SourcesSection source={source} chat={chat} messages={messages} onOpen={onPreview} />
       <ArtifactsSection source={source} chat={chat} onOpen={onPreview} />
 
       <div className="ov-sep" />
