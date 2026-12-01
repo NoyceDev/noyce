@@ -23,9 +23,34 @@ interface DesktopWindow {
   process_name: string;
 }
 
+interface SshTarget {
+  id: string;
+  host: string;
+  user?: string | null;
+  port?: number | null;
+  cwd: string;
+}
+
+interface SshTunnel {
+  id: string;
+  target_id: string;
+  host: string;
+  local_port: number;
+  remote_port: number;
+  status: 'active' | 'stale';
+}
+
 export function DeviceSection({ source }: { source: Source }) {
   const [open, setOpen] = useState(false);
-  const [platform, setPlatform] = useState<'android' | 'ios' | 'desktop'>('android');
+  const [platform, setPlatform] = useState<'android' | 'ios' | 'desktop' | 'ssh'>('android');
+  const [sshTargets, setSshTargets] = useState<SshTarget[] | null>(null);
+  const [sshTunnels, setSshTunnels] = useState<SshTunnel[]>([]);
+  const [sshHost, setSshHost] = useState('');
+  const [sshUser, setSshUser] = useState('');
+  const [sshCwd, setSshCwd] = useState('/workspace');
+  const [sshTargetId, setSshTargetId] = useState('');
+  const [localPort, setLocalPort] = useState('18080');
+  const [remotePort, setRemotePort] = useState('3000');
   const [devices, setDevices] = useState<AndroidDevice[] | null>(null);
   const [serial, setSerial] = useState('');
   const [pkg, setPkg] = useState('dev.gnomcode.app');
@@ -88,7 +113,7 @@ export function DeviceSection({ source }: { source: Source }) {
           setSims((prev) => prev ?? []);
         })
         .finally(() => setLoading(false));
-    } else {
+    } else if (platform === 'desktop') {
       source.command({ type: 'desktop_qa_windows' }, 'desktop_qa_windows', 10000)
         .then((reply) => {
           const cap = reply.capability as { supported?: boolean; note?: string } | undefined;
@@ -100,6 +125,19 @@ export function DeviceSection({ source }: { source: Source }) {
         .catch((cause) => {
           setError(cause instanceof Error ? cause.message : 'Could not list desktop windows');
           setWindows((prev) => prev ?? []);
+        })
+        .finally(() => setLoading(false));
+    } else {
+      source.command({ type: 'ssh_targets' }, 'ssh_targets', 10000)
+        .then((reply) => {
+          const list = Array.isArray(reply.targets) ? (reply.targets as SshTarget[]) : [];
+          setSshTargets(list);
+          setSshTunnels(Array.isArray(reply.tunnels) ? (reply.tunnels as SshTunnel[]) : []);
+          if (list[0]?.id) setSshTargetId((prev) => prev || list[0].id);
+        })
+        .catch((cause) => {
+          setError(cause instanceof Error ? cause.message : 'Could not load SSH targets');
+          setSshTargets((prev) => prev ?? []);
         })
         .finally(() => setLoading(false));
     }
@@ -193,18 +231,69 @@ export function DeviceSection({ source }: { source: Source }) {
     }
   };
 
+  const saveSshTarget = async (): Promise<boolean> => {
+    setError('');
+    try {
+      const reply = await source.command({
+        type: 'ssh_target_save',
+        host: sshHost.trim(),
+        user: sshUser.trim() || undefined,
+        cwd: sshCwd.trim(),
+      }, 'ssh_target_saved', 5000);
+      const list = Array.isArray(reply.targets) ? (reply.targets as SshTarget[]) : [];
+      setSshTargets(list);
+      const saved = reply.target as SshTarget | undefined;
+      if (saved?.id) setSshTargetId(saved.id);
+      setSshHost('');
+      setOutput(`Saved SSH target ${saved?.host || ''}.`);
+      return true;
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not save SSH target');
+      return false;
+    }
+  };
+
+  const openSshTunnel = async (): Promise<boolean> => {
+    if (!sshTargetId) return false;
+    setError('');
+    try {
+      await source.command({
+        type: 'ssh_tunnel_open',
+        target_id: sshTargetId,
+        local_port: Number(localPort),
+        remote_port: Number(remotePort),
+      }, 'ssh_tunnel_opened', 10000);
+      loadDevices();
+      return true;
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not open loopback tunnel');
+      return false;
+    }
+  };
+
+  const closeSshTunnel = async (id: string) => {
+    setError('');
+    try {
+      await source.command({ type: 'ssh_tunnel_close', id }, 'ssh_tunnel_closed', 5000);
+      loadDevices();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not close tunnel');
+    }
+  };
+
   return (
     <div>
       <button type="button" className="ov-row" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
         <Icon name="apps" /><span className="grow">Devices</span>
-        <span className="meta">{platform === 'android' ? 'Android' : platform === 'ios' ? 'iOS' : 'Desktop'}</span>
+        <span className="meta">{platform === 'android' ? 'Android' : platform === 'ios' ? 'iOS' : platform === 'ssh' ? 'SSH' : 'Desktop'}</span>
       </button>
       {open && (
         <div style={{ display: 'grid', gap: 8, padding: '6px 4px 10px' }}>
-          <div className="row" style={{ gap: 6, alignItems: 'center' }}>
+          <div className="row" style={{ gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
             <button type="button" className="btn sm" aria-pressed={platform === 'android'} onClick={() => { setPlatform('android'); setOutput(''); }}>Android</button>
             <button type="button" className="btn sm" aria-pressed={platform === 'ios'} onClick={() => { setPlatform('ios'); setOutput(''); }}>iOS</button>
             <button type="button" className="btn sm" aria-pressed={platform === 'desktop'} onClick={() => { setPlatform('desktop'); setOutput(''); }}>Desktop</button>
+            <button type="button" className="btn sm" aria-pressed={platform === 'ssh'} onClick={() => { setPlatform('ssh'); setOutput(''); }}>SSH</button>
             <span className="grow" />
             <button type="button" className="btn sm" disabled={loading} onClick={loadDevices}>Refresh</button>
           </div>
@@ -278,6 +367,38 @@ export function DeviceSection({ source }: { source: Source }) {
                   </div>
                 </>
               )}
+            </>
+          )}
+          {platform === 'ssh' && (
+            <>
+              <div style={{ display: 'grid', gap: 6 }}>
+                <input type="text" aria-label="SSH host" value={sshHost} onChange={(e) => setSshHost(e.target.value)} placeholder="devbox.example.com" />
+                <div className="row" style={{ gap: 6 }}>
+                  <input type="text" aria-label="SSH user" value={sshUser} onChange={(e) => setSshUser(e.target.value)} placeholder="user (optional)" style={{ flex: 1 }} />
+                  <input type="text" aria-label="Remote workspace path" value={sshCwd} onChange={(e) => setSshCwd(e.target.value)} placeholder="/workspace" style={{ flex: 1 }} />
+                </div>
+                <button type="button" className="btn sm" disabled={!sshHost.trim()} onClick={() => { void saveSshTarget(); }}>Add SSH target</button>
+              </div>
+              {sshTargets && sshTargets.length > 0 && (
+                <>
+                  <select aria-label="Saved SSH target" style={{ minHeight: 28 }} value={sshTargetId} onChange={(e) => setSshTargetId(e.target.value)}>
+                    {sshTargets.map((t) => (
+                      <option key={t.id} value={t.id}>{t.user ? `${t.user}@${t.host}` : t.host} ({t.cwd})</option>
+                    ))}
+                  </select>
+                  <div className="row" style={{ gap: 6 }}>
+                    <input type="number" aria-label="Local loopback port" value={localPort} onChange={(e) => setLocalPort(e.target.value)} style={{ width: 90 }} />
+                    <input type="number" aria-label="Remote port" value={remotePort} onChange={(e) => setRemotePort(e.target.value)} style={{ width: 90 }} />
+                    <button type="button" className="btn sm" disabled={!sshTargetId} onClick={() => { void openSshTunnel(); }}>Forward 127.0.0.1</button>
+                  </div>
+                </>
+              )}
+              {sshTunnels.map((tun) => (
+                <div key={tun.id} className="row" style={{ gap: 6, alignItems: 'center' }}>
+                  <span className="grow small">127.0.0.1:{tun.local_port} -&gt; {tun.host}:{tun.remote_port} ({tun.status})</span>
+                  <button type="button" className="btn sm" onClick={() => { void closeSshTunnel(tun.id); }}>Close</button>
+                </div>
+              ))}
             </>
           )}
           {output && <pre style={{ margin: 0, fontSize: '0.78em', overflow: 'auto', maxHeight: 110 }}>{output}</pre>}

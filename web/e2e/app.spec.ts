@@ -2315,3 +2315,20 @@ test('mobile companion: narrow viewport layout, host capabilities, and axe pass'
   expect(axe.violations).toEqual([]);
   await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/c616d67f-aa3e-4f8a-9df1-f3f34028ce3f/ide-22-mobile.png' });
 });
+
+test('ssh workspaces: save target against real daemon and axe pass', async ({ page, openApp }) => {
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await overview.getByRole('button', { name: /Devices/i }).click();
+  await overview.getByRole('button', { name: 'SSH', exact: true }).click();
+  await overview.getByLabel('SSH host').fill('buildbox.internal');
+  await overview.getByLabel('SSH user').fill('dev');
+  await overview.getByLabel('Remote workspace path').fill('/srv/repo');
+  await overview.getByRole('button', { name: 'Add SSH target' }).click();
+  await expect(overview.getByText('Saved SSH target buildbox.internal.')).toBeVisible();
+
+  const axe = await new AxeBuilder({ page }).include('.overview').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/c616d67f-aa3e-4f8a-9df1-f3f34028ce3f/ide-24-ssh.png' });
+});

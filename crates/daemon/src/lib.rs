@@ -32,6 +32,7 @@ mod remote_trust;
 mod session_artifacts;
 mod session_changes;
 mod session_setup;
+mod ssh;
 pub mod sync;
 mod tasks;
 pub mod update;
