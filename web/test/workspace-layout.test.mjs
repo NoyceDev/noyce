@@ -49,3 +49,15 @@ test('workspace presets save tool placement and migrate Overview-only entries', 
   assert.deepEqual(readLayout(JSON.stringify(old)).tree, mixed.tree);
   assert.equal(readLayout(JSON.stringify(old)).tools, undefined);
 });
+
+test('moving a tool into a nested split persists and grouping collapses the empty split', async () => {
+  const { movePane } = await import('../app-ui/ui/workspace-layout.ts');
+  const layout = movePane(defaultLayout, 'terminal', 'overview', 'bottom');
+  assert.equal(layout.splitTree.axis, 'row');
+  assert.equal(layout.splitTree.second.axis, 'column');
+  assert.deepEqual(layout.splitTree.second.first.tabs, ['overview']);
+  assert.deepEqual(layout.splitTree.second.second.tabs, ['terminal']);
+  assert.deepEqual(readLayout(JSON.stringify(layout)), layout);
+  const grouped = movePane(layout, 'terminal', 'overview', 'tab');
+  assert.deepEqual(grouped.splitTree.second.tabs, ['overview', 'terminal']);
+});

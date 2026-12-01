@@ -1,16 +1,17 @@
-import { useId, useRef, type ReactNode, type DragEvent } from 'react';
+import { useId, useRef, type CSSProperties, type ReactNode, type DragEvent } from 'react';
 import { Icon } from './Icon';
 import { moveTool, type DockEdge, type ToolName } from './workspace-layout';
 
 const labels: Record<ToolName, string> = { file: 'File', diff: 'Diff', terminal: 'Terminal' };
 
-export function WorkspaceToolTabs({ tools, order, active, activate, reorder, split }: {
+export function WorkspaceToolTabs({ tools, order, active, activate, reorder, split, positions }: {
   tools: Partial<Record<ToolName, ReactNode>>;
   order: ToolName[];
   active: ToolName;
   activate: (tool: ToolName) => void;
   reorder: (order: ToolName[]) => void;
   split: boolean;
+  positions?: Partial<Record<ToolName, CSSProperties>>;
 }) {
   const id = useId();
   const buttons = useRef<Partial<Record<ToolName, HTMLButtonElement | null>>>({});
@@ -42,7 +43,7 @@ export function WorkspaceToolTabs({ tools, order, active, activate, reorder, spl
         }}>{labels[tool]}</button>)}
     </div>}
     <div className="workspace-tool-body">
-    {visible.map((tool) => <div className="workspace-tool-panel" key={tool} data-inactive={tool !== active}
+    {visible.map((tool) => <div className="workspace-tool-panel" key={tool} data-pane={tool} style={positions?.[tool]} data-inactive={tool !== active}
       role={visible.length > 1 ? 'tabpanel' : undefined}
       aria-labelledby={visible.length > 1 ? `${id}-tab-${tool}` : undefined}
       id={`${id}-panel-${tool}`}>{tools[tool]}</div>)}

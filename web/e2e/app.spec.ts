@@ -1291,3 +1291,39 @@ test('provider session approval shows exact scope and sends an explicit scoped d
   await dialog.getByRole('button', { name: 'Allow for session' }).click();
   await expect.poll(() => decisions).toEqual([{ decision: 'allow', scope: 'provider_session' }]);
 });
+
+test('dragging a panel creates a nested split and can move it into another tab group', async ({ page, openApp }) => {
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const show = page.getByRole('button', { name: 'Show overview' });
+  if (await show.isVisible()) await show.click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await overview.getByRole('button', { name: 'Agent terminal', exact: true }).click();
+  const terminal = page.locator('[data-pane="terminal"]');
+  const handle = terminal.getByTitle('Drag Terminal');
+  const bounds = (await overview.boundingBox())!;
+  await handle.dragTo(overview, { targetPosition: { x: bounds.width / 2, y: bounds.height - 12 } });
+  const divider = page.getByRole('separator', { name: 'Resize Overview and Terminal' });
+  await expect(divider).toHaveAttribute('aria-orientation', 'horizontal');
+  await divider.press('ArrowDown');
+  await expect(divider).toHaveAttribute('aria-valuenow', '62');
+  const chat = page.getByRole('region', { name: 'Conversation' });
+  await handle.dragTo(chat);
+  const tabs = page.getByRole('group', { name: 'Grouped panes' });
+  await expect(tabs.getByRole('button', { name: 'Terminal' })).toHaveAttribute('aria-pressed', 'true');
+  await tabs.getByRole('button', { name: 'Chat' }).click();
+  await expect(chat).toBeVisible();
+  await expect(terminal).toBeHidden();
+  await tabs.getByRole('button', { name: 'Terminal' }).dragTo(overview, { targetPosition: { x: 12, y: bounds.height / 2 } });
+  await expect(page.getByRole('separator', { name: 'Resize Terminal and Overview' })).toBeVisible();
+  await page.reload();
+  await expect(page.locator('.chat-workspace')).toHaveAttribute('data-split-tree', 'true');
+
+  const move = page.getByLabel('Move workspace pane', { exact: true });
+  await move.focus();
+  await page.keyboard.press('Enter');
+  await page.getByRole('combobox', { name: 'Placement', exact: true }).selectOption('top');
+  await page.getByRole('button', { name: 'Move pane', exact: true }).press('Enter');
+  await expect(move).toBeFocused();
+  await expect(page.getByRole('separator', { name: 'Resize Chat and Overview' })).toHaveAttribute('aria-orientation', 'horizontal');
+});
