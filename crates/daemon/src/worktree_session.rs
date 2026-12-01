@@ -615,6 +615,116 @@ pub(crate) async fn recover(
     Ok(Some(record.clone()))
 }
 
+/// Stages all workspace changes and creates a commit with `message`.
+pub(crate) async fn git_commit(workspace: &Path, message: &str) -> Result<String, WorktreeError> {
+    let trimmed = message.trim();
+    if trimmed.is_empty() {
+        return Err(WorktreeError::Git("Commit message cannot be empty.".into()));
+    }
+    let top = git(workspace, &["rev-parse", "--show-toplevel"])
+        .await
+        .map_err(|e| match e {
+            WorktreeError::GitMissing => e,
+            _ => WorktreeError::NotGit,
+        })?;
+    let top = PathBuf::from(top);
+    if git(&top, &["status", "--porcelain"]).await?.is_empty() {
+        return Err(WorktreeError::Git("No changes to commit.".into()));
+    }
+    git(&top, &["add", "-A"]).await?;
+    git(&top, &["commit", "-q", "-m", trimmed]).await?;
+    git(&top, &["rev-parse", "--short", "HEAD"]).await
+}
+
+/// Pushes the active branch to `origin` without `--force`.
+pub(crate) async fn git_push(workspace: &Path) -> Result<String, WorktreeError> {
+    let top = git(workspace, &["rev-parse", "--show-toplevel"])
+        .await
+        .map_err(|e| match e {
+            WorktreeError::GitMissing => e,
+            _ => WorktreeError::NotGit,
+        })?;
+    let top = PathBuf::from(top);
+    if !git_succeeds(&top, &["remote", "get-url", "origin"]).await? {
+        return Err(WorktreeError::NoRemote);
+    }
+    let branch = git(&top, &["symbolic-ref", "--short", "-q", "HEAD"])
+        .await
+        .map_err(|_| WorktreeError::DetachedHead)?;
+    git(&top, &["push", "-u", "origin", &branch]).await?;
+    Ok(branch)
+}
+
+/// Switches to `branch` (or creates it when `create` is true), refusing dirty checkouts.
+pub(crate) async fn git_switch_branch(
+    workspace: &Path,
+    branch: &str,
+    create_new: bool,
+) -> Result<String, WorktreeError> {
+    let name = branch.trim();
+    if name.is_empty()
+        || name.chars().count() > MAX_BRANCH_CHARS
+        || name.starts_with('-')
+        || !git_succeeds(workspace, &["check-ref-format", "--branch", name]).await?
+    {
+        return Err(WorktreeError::InvalidBranch(
+            name.chars().take(60).collect(),
+        ));
+    }
+    let top = git(workspace, &["rev-parse", "--show-toplevel"])
+        .await
+        .map_err(|e| match e {
+            WorktreeError::GitMissing => e,
+            _ => WorktreeError::NotGit,
+        })?;
+    let top = PathBuf::from(top);
+    if !git(&top, &["status", "--porcelain"]).await?.is_empty() {
+        return Err(WorktreeError::DirtyRepo {
+            repo: top.to_string_lossy().into_owned(),
+        });
+    }
+    if create_new {
+        git(&top, &["checkout", "-b", name]).await?;
+    } else {
+        git(&top, &["checkout", name]).await?;
+    }
+    Ok(name.to_owned())
+}
+
+/// Pushes the active branch and opens a GitHub PR via `gh` for any clean/committed checkout.
+pub(crate) async fn git_open_pr(workspace: &Path, gh: &str) -> Result<String, WorktreeError> {
+    let top = git(workspace, &["rev-parse", "--show-toplevel"])
+        .await
+        .map_err(|e| match e {
+            WorktreeError::GitMissing => e,
+            _ => WorktreeError::NotGit,
+        })?;
+    let top = PathBuf::from(top);
+    let branch = git_push(&top).await?;
+    let pr = run(gh, &top, &["pr", "create", "--fill", "--head", &branch]).await;
+    match pr {
+        Ok(out) if out.ok => Ok(first_url(&out.stdout)
+            .or_else(|| first_url(&out.stderr))
+            .unwrap_or_else(|| out.stdout.clone())),
+        Ok(out) => {
+            let text = if out.stderr.is_empty() {
+                out.stdout
+            } else {
+                out.stderr
+            };
+            if text.contains("not logged") || text.contains("auth login") {
+                Err(WorktreeError::GhUnavailable)
+            } else if let Some(url) = first_url(&text) {
+                Ok(url)
+            } else {
+                Err(WorktreeError::PullRequest(last_line(&text)))
+            }
+        }
+        Err(WorktreeError::GitMissing) => Err(WorktreeError::GhUnavailable),
+        Err(error) => Err(error),
+    }
+}
+
 fn first_url(text: &str) -> Option<String> {
     text.split_whitespace()
         .find(|word| word.starts_with("https://"))
@@ -1148,5 +1258,45 @@ mod tests {
                 .is_none()
         );
         assert!(load_record(root.path(), "rec-1").is_none());
+    }
+
+    #[tokio::test]
+    async fn git_commit_and_switch_branch_enforce_clean_checkout() {
+        let repo = repo();
+        assert!(git_commit(repo.path(), "empty").await.is_err());
+
+        std::fs::write(repo.path().join("src/lib.rs"), "fn b() {}\n").expect("dirty");
+        assert!(matches!(
+            git_switch_branch(repo.path(), "feat/next", true).await,
+            Err(WorktreeError::DirtyRepo { .. })
+        ));
+
+        let sha = git_commit(repo.path(), "update lib").await.expect("commit");
+        assert!(!sha.is_empty());
+        let branch = git_switch_branch(repo.path(), "feat/next", true)
+            .await
+            .expect("switch");
+        assert_eq!(branch, "feat/next");
+    }
+
+    #[tokio::test]
+    async fn git_push_requires_origin_and_refuses_detached_head() {
+        let repo = repo();
+        assert!(matches!(
+            git_push(repo.path()).await,
+            Err(WorktreeError::NoRemote)
+        ));
+
+        let remote = tempfile::tempdir().expect("remote");
+        sh(remote.path(), &["init", "-q", "--bare"]);
+        sh(
+            repo.path(),
+            &["remote", "add", "origin", &remote.path().to_string_lossy()],
+        );
+        sh(repo.path(), &["checkout", "--detach", "HEAD"]);
+        assert!(matches!(
+            git_push(repo.path()).await,
+            Err(WorktreeError::DetachedHead)
+        ));
     }
 }

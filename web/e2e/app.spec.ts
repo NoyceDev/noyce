@@ -1665,3 +1665,54 @@ test('diff review: inline/side-by-side, file nav, line comments, stale anchors a
   expect(axe.violations).toEqual([]);
   expect(sentFeedback).toBe(0);
 });
+
+test('session toolbar: git menu states, dirty switch guard, failed push, narrow viewport, and WCAG AA', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type === 'session_changes') {
+      return route.fulfill({
+        json: {
+          type: 'session_changes',
+          diff: 'diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-old\n+new\n',
+          files: [{ path: 'a.ts', state: 'modified', added: 1, removed: 1 }],
+          git_branch: { name: 'feat/demo', upstream: 'origin/feat/demo', ahead: 1, behind: 0 },
+        },
+      });
+    }
+    if (body.type === 'git_push') {
+      return route.fulfill({ json: { type: 'error', message: 'Remote rejected push (non-fast-forward).' } });
+    }
+    return route.continue();
+  });
+
+  await openApp();
+  await page.locator('.chat-row').first().click();
+
+  const toolbar = page.getByRole('region', { name: 'Session Git and Sources' });
+  await expect(toolbar.getByText('feat/demo')).toBeVisible();
+  await expect(toolbar.getByRole('button', { name: /View 1 changed files/ })).toBeVisible();
+
+  await toolbar.getByRole('button', { name: 'Git' }).click();
+  const menu = page.getByRole('menu', { name: 'Session Git actions' });
+  await expect(menu).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: /Switch branch/ })).toBeDisabled();
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/7c9dbb16-648e-4576-8ee6-5302e04efb04/ide-07-session-toolbar.png' });
+
+  // Failed push surfaces inline error
+  await menu.getByRole('menuitem', { name: 'Push' }).click();
+  await expect(menu.getByRole('alert')).toContainText('Remote rejected push');
+
+  // Escape closes menu
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
+
+  // Narrow viewport 390px has no horizontal overflow
+  await page.setViewportSize({ width: 390, height: 844 });
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+  expect(overflow).toBe(false);
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const axe = await new AxeBuilder({ page }).include('.session-toolbar').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+});

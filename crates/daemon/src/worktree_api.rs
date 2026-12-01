@@ -282,6 +282,12 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             Err(error) => json!({"type": "error", "message": error.to_string()}),
         };
     }
+    if matches!(
+        kind,
+        "git_commit" | "git_push" | "git_switch_branch" | "git_open_pr" | "worktree_move"
+    ) {
+        return git_remote_command(db, request, kind, id).await;
+    }
     let action = match kind {
         "worktree_merge" => Action::Merge,
         "worktree_discard" => Action::Discard,
@@ -300,6 +306,89 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             reply
         }
         Err(error) => json!({"type":"error","message":error.to_string()}),
+    }
+}
+
+async fn git_remote_command(
+    db: &Arc<Mutex<Database>>,
+    request: &Value,
+    kind: &str,
+    id: &str,
+) -> Value {
+    let workspace = {
+        let guard = db.lock().await;
+        match crate::workspace_files::resolve_session_workspace(&guard, id) {
+            Ok(path) => path,
+            Err(message) => return json!({"type": "error", "message": message}),
+        }
+    };
+    let result: Result<(String, Option<String>), WorktreeError> = match kind {
+        "git_commit" => {
+            let msg = request.get("message").and_then(Value::as_str).unwrap_or("");
+            wt::git_commit(&workspace, msg)
+                .await
+                .map(|sha| (format!("Committed {sha}."), None))
+        }
+        "git_push" => wt::git_push(&workspace)
+            .await
+            .map(|branch| (format!("Pushed {branch} to origin."), None)),
+        "git_switch_branch" => {
+            let branch = request.get("branch").and_then(Value::as_str).unwrap_or("");
+            let create = request
+                .get("create")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            wt::git_switch_branch(&workspace, branch, create)
+                .await
+                .map(|b| (format!("Switched to branch {b}."), None))
+        }
+        "git_open_pr" => wt::git_open_pr(&workspace, "gh")
+            .await
+            .map(|url| ("Pull request ready:".to_owned(), Some(url))),
+        "worktree_move" => {
+            let branch = request.get("branch").and_then(Value::as_str);
+            let root = wt::managed_root();
+            match wt::create(&root, &workspace, id, branch).await {
+                Ok(record) => {
+                    let guard = db.lock().await;
+                    if let (Ok(Some((host, _, _))), Ok(Some(launch))) =
+                        (guard.conversation_target(id), guard.conversation_launch(id))
+                    {
+                        let _ = guard.save_conversation_launch(
+                            &host,
+                            &launch.agent,
+                            &record.cwd,
+                            launch.model.as_deref(),
+                        );
+                    }
+                    Ok((
+                        format!(
+                            "Moved session to worktree branch {}. Resume to continue in the worktree.",
+                            record.branch
+                        ),
+                        None,
+                    ))
+                }
+                Err(error) => Err(error),
+            }
+        }
+        _ => Err(WorktreeError::Git("Unknown git action".into())),
+    };
+    match result {
+        Ok((message, url)) => {
+            let mut body = json!({
+                "type": "git_action_ack",
+                "session_id": id,
+                "action": kind,
+                "ok": true,
+                "message": message,
+            });
+            if let Some(url) = url {
+                body["url"] = json!(url);
+            }
+            body
+        }
+        Err(error) => json!({"type": "error", "message": error.to_string()}),
     }
 }
 
