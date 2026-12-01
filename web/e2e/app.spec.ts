@@ -2208,3 +2208,37 @@ test('android device: defaults to emulator, runs logs, and passes axe', async ({
   expect(axe.violations).toEqual([]);
   await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/78a77224-2e61-44fc-8646-0be8b6fae4d1/ide-18-android.png' });
 });
+
+test('ios simulator: non-macOS capability fallback and simulator picker', async ({ page, openApp }) => {
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    if (body.type === 'android_devices') {
+      return route.fulfill({ json: { type: 'android_devices', devices: [], default_serial: null } });
+    }
+    if (body.type === 'ios_simulators') {
+      return route.fulfill({
+        json: {
+          type: 'ios_simulators',
+          supported: false,
+          platform: 'windows',
+          paired_mac_fallback: true,
+          simulators: [],
+          default_udid: null,
+          unavailable: 'iOS Simulator requires macOS with Xcode. Switch to a paired Mac host in Remote as fallback.',
+        },
+      });
+    }
+    return route.continue();
+  });
+
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await overview.getByRole('button', { name: /Devices/i }).click();
+  await overview.getByRole('button', { name: 'iOS', exact: true }).click();
+  await expect(overview.getByText(/paired Mac host in Remote/i)).toBeVisible();
+
+  const axe = await new AxeBuilder({ page }).include('.overview').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/78a77224-2e61-44fc-8646-0be8b6fae4d1/ide-19-ios-simulator.png' });
+});
