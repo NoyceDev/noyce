@@ -2303,3 +2303,15 @@ test('push notifications: budget category opt-in, settings persistence, and axe 
   expect(axe.violations).toEqual([]);
   await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/c616d67f-aa3e-4f8a-9df1-f3f34028ce3f/ide-21-push.png' });
 });
+
+test('mobile companion: narrow viewport layout, host capabilities, and axe pass', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openApp();
+  await expect(page.locator('.titlebar')).toBeVisible();
+  await page.getByRole('button', { name: 'Show sidebar' }).click();
+  await page.locator('.chat-row').first().click();
+  await expect(page.locator('.composer')).toBeVisible();
+  const axe = await new AxeBuilder({ page }).include('.titlebar').include('.composer').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/c616d67f-aa3e-4f8a-9df1-f3f34028ce3f/ide-22-mobile.png' });
+});

@@ -147,8 +147,29 @@ function AccountWeb({ source }: { source: Source }) {
           <button type="button" className="btn outline" disabled={busy} onClick={async () => { setBusy(true); try { await source.account?.signOut(); } finally { window.location.assign('/auth'); } }}>Sign out</button>
         </div>
       </Group>
-      {link && <Group title="Desktop">
-        <div className="set-row"><div className="grow"><div>{link.desktopName || 'Your desktop'}</div><div className="set-desc">{STATE[link.state] || link.state}</div></div></div>
+      {link && <Group title="Active host">
+        <div className="set-row">
+          <div className="grow">
+            <div>{link.desktopName || 'Your desktop'}</div>
+            <div className="set-desc">
+              {STATE[link.state] || link.state}
+              {link.capabilities ? ` · ${link.capabilities.platform} (${Object.entries(link.capabilities.features).filter(([, v]) => v).map(([k]) => k).join(', ')})` : ''}
+            </div>
+          </div>
+        </div>
+        {(link.hosts || []).map((host) => (
+          <div key={host.id} className="set-row">
+            <div className="grow">
+              <div>{host.name}</div>
+              <div className="set-desc">{host.online ? 'Online' : 'Offline'}{!host.remoteEnabled ? ' · Remote off' : ''}</div>
+            </div>
+            {host.id === link.desktopId ? (
+              <span className="badge">Active</span>
+            ) : (
+              <button type="button" className="btn outline" disabled={!host.remoteEnabled} onClick={() => link.selectHost?.(host.id)}>Switch</button>
+            )}
+          </div>
+        ))}
       </Group>}
     </>
   );

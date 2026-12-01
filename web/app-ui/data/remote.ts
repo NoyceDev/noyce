@@ -5,6 +5,7 @@ import { createChannel, generateKeyPair } from '../../lib/remote-crypto.mjs';
 import { deviceProof, enrollmentDevice, forgetDevice, rememberDevice, savedDevice, type DeviceOffer } from '../../lib/remote-device';
 import { remoteRequestParts } from '../../lib/remote-upload.mjs';
 import { supabase } from '../../lib/supabase';
+import { parseHostCapabilities, pickActiveHost, type HostCapabilities, type PairedHost } from './host-selection';
 
 export type LinkState = 'signed-out' | 'finding' | 'no-desktop' | 'approving' | 'connecting' | 'ready' | 'offline';
 
@@ -28,9 +29,15 @@ export function within<T>(promise: Promise<T>, ms: number): Promise<T> {
   return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
 }
 
+const ACTIVE_HOST_KEY = 'gnomcode-active-host';
+const ONLINE_WINDOW_MS = 120_000;
+
 export class RemoteLink {
   state: LinkState = 'finding';
   desktopName = '';
+  desktopId = '';
+  hosts: PairedHost[] = [];
+  capabilities: HostCapabilities | null = null;
   reason = '';
   private listeners = new Set<() => void>();
   private socket: WebSocket | null = null;
@@ -55,6 +62,20 @@ export class RemoteLink {
   reconnect() {
     this.reason = '';
     this.failures = 0;
+    void this.connect();
+  }
+
+  /** Switches the active paired desktop host and reconnects immediately. */
+  selectHost(desktopId: string) {
+    if (!desktopId || desktopId === this.desktopId) return;
+    try { localStorage.setItem(ACTIVE_HOST_KEY, desktopId); } catch { /* storage unavailable */ }
+    this.desktopId = desktopId;
+    const match = this.hosts.find((h) => h.id === desktopId);
+    if (match) this.desktopName = match.name;
+    this.capabilities = null;
+    this.reason = '';
+    this.failures = 0;
+    this.listeners.forEach((fn) => fn());
     void this.connect();
   }
 
@@ -139,8 +160,23 @@ export class RemoteLink {
   private async findOffer(owner: string): Promise<{ offer: DeviceOffer; name: string } | null> {
     const hosts = await supabase.from('spawnt_desktops').select('id,name,last_seen_at,remote_enabled').eq('user_id', owner).abortSignal(AbortSignal.timeout(10000));
     if (hosts.error) throw new Error('Directory unavailable');
-    const desktop = [...(hosts.data || [])].filter((h) => h.remote_enabled).sort((a, b) => Date.parse(b.last_seen_at) - Date.parse(a.last_seen_at))[0];
+    const nowMs = Date.now();
+    this.hosts = [...(hosts.data || [])]
+      .sort((a, b) => Date.parse(b.last_seen_at) - Date.parse(a.last_seen_at))
+      .map((h) => ({
+        id: h.id,
+        name: h.name || 'Your desktop',
+        lastSeenAt: h.last_seen_at,
+        online: Number.isFinite(Date.parse(h.last_seen_at)) && nowMs - Date.parse(h.last_seen_at) < ONLINE_WINDOW_MS,
+        remoteEnabled: Boolean(h.remote_enabled),
+      }));
+    let preferredId = this.desktopId;
+    if (!preferredId) {
+      try { preferredId = localStorage.getItem(ACTIVE_HOST_KEY) || ''; } catch { preferredId = ''; }
+    }
+    const desktop = pickActiveHost(this.hosts, preferredId || null);
     if (!desktop) return null;
+    this.desktopId = desktop.id;
     this.desktopName = desktop.name || 'Your desktop';
     for (let attempt = 0; attempt < 10; attempt++) {
       let saved = await within(enrollmentDevice(owner, desktop.id), 10000);
@@ -225,7 +261,11 @@ export class RemoteLink {
           if (reply.type === 'trusted' && typeof reply.secret === 'string') {
             proofKey = await rememberDevice(link, reply.secret);
             this.set('ready');
-          } else if (reply.type === 'resumed') this.set('ready');
+            void this.refreshCapabilities();
+          } else if (reply.type === 'resumed') {
+            this.set('ready');
+            void this.refreshCapabilities();
+          }
           else if (reply.type === 'resume_rejected') {
             await forgetDevice(session.user.id, link.desktop_id);
             ws.close();
@@ -248,5 +288,16 @@ export class RemoteLink {
       this.set('offline');
       this.retry = setTimeout(() => void this.connect(), 15000);
     }
+  }
+
+  private async refreshCapabilities() {
+    try {
+      const reply = await this.request({ type: 'host_capabilities' }, 'host_capabilities', undefined, 5000);
+      const parsed = parseHostCapabilities(reply);
+      if (parsed) {
+        this.capabilities = parsed;
+        this.listeners.forEach((fn) => fn());
+      }
+    } catch { /* older daemon without host_capabilities */ }
   }
 }

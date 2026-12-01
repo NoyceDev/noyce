@@ -165,14 +165,22 @@ export interface DesktopApi {
   file(path: string): Promise<Blob>;
 }
 
+import type { HostCapabilities, PairedHost } from './host-selection';
+export type { HostCapabilities, PairedHost };
+
 /** How the account source reaches the desktop; absent for the local source. */
 export interface Connection {
   readonly state: 'signed-out' | 'finding' | 'no-desktop' | 'approving' | 'connecting' | 'ready' | 'offline';
   readonly desktopName: string;
+  readonly desktopId?: string;
+  readonly hosts?: PairedHost[];
+  readonly capabilities?: HostCapabilities | null;
   /** Why the link is not ready, in plain words (empty when it is, or when nothing is known). */
   readonly reason?: string;
   /** Drops the current link and builds a new one now. */
   reconnect?(): void;
+  /** Switches to another paired desktop host. */
+  selectHost?(desktopId: string): void;
   onChange(fn: () => void): () => void;
 }
 
