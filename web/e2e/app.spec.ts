@@ -1542,3 +1542,39 @@ test('sources: validation, isolated markdown/pdf/image previews before send, can
   const axe = await new AxeBuilder({ page }).include('.chat-composer').include('.overview').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
   expect(axe.violations).toEqual([]);
 });
+
+test('worktrees: isolate toggle on Home and archive/recover actions in Overview meet WCAG AA', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type === 'session_changes') {
+      return route.fulfill({ json: { type: 'session_changes', branch: 'gnomcode/wt-demo', files: [] } });
+    }
+    if (body.type === 'worktree_archive') {
+      return route.fulfill({ json: { type: 'worktree_action_ack', ok: true, message: 'Archived worktree gnomcode/wt-demo.' } });
+    }
+    if (body.type === 'worktree_recover') {
+      return route.fulfill({ json: { type: 'worktree_action_ack', ok: true, message: 'Recovered worktree on branch gnomcode/wt-demo.' } });
+    }
+    return route.continue();
+  });
+
+  await openApp();
+  const isolate = page.getByLabel('Isolate in worktree');
+  await expect(isolate).toBeVisible();
+  await isolate.check();
+  await expect(isolate).toBeChecked();
+
+  await page.locator('.chat-row').first().click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await expect(overview.getByText('gnomcode/wt-demo').first()).toBeVisible();
+  await expect(overview.getByRole('button', { name: 'Archive worktree' })).toBeVisible();
+  await expect(overview.getByRole('button', { name: 'Recover worktree' })).toBeVisible();
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/7c9dbb16-648e-4576-8ee6-5302e04efb04/ide-05-worktrees.png' });
+
+  await overview.getByRole('button', { name: 'Archive worktree' }).click();
+  await expect(page.getByText('Archived worktree gnomcode/wt-demo.')).toBeVisible();
+
+  const axe = await new AxeBuilder({ page }).include('.overview').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+});

@@ -24,6 +24,8 @@ pub(crate) enum Action {
     Merge,
     Discard,
     OpenPr,
+    Archive,
+    Recover,
 }
 
 impl Action {
@@ -32,6 +34,8 @@ impl Action {
             Self::Merge => "merge",
             Self::Discard => "discard",
             Self::OpenPr => "open_pr",
+            Self::Archive => "archive",
+            Self::Recover => "recover",
         }
     }
 }
@@ -109,7 +113,7 @@ pub(crate) async fn perform(
 ) -> Result<Outcome, WorktreeError> {
     let _one_at_a_time = ACTIONS.lock().await;
     let record = find(db, root, id).await?;
-    if action != Action::OpenPr && busy(&record) {
+    if matches!(action, Action::Merge | Action::Discard) && busy(&record) {
         return Err(WorktreeError::InUse);
     }
     let outcome = match action {
@@ -148,6 +152,23 @@ pub(crate) async fn perform(
                 ..Outcome::default()
             }
         }
+        Action::Archive => {
+            wt::archive(root, &record)?;
+            Outcome {
+                message: format!("Archived worktree {}.", record.branch),
+                ..Outcome::default()
+            }
+        }
+        Action::Recover => match wt::recover(root, &record).await? {
+            Some(updated) => Outcome {
+                message: format!("Recovered worktree on branch {}.", updated.branch),
+                ..Outcome::default()
+            },
+            None => Outcome {
+                message: format!("Cleaned up missing worktree {}.", record.branch),
+                ..Outcome::default()
+            },
+        },
     };
     Ok(outcome)
 }
@@ -207,6 +228,43 @@ pub(crate) async fn open_pr_handler(
     http_action(headers, state, id, Action::OpenPr).await
 }
 
+/// `POST /api/v1/sessions/{id}/worktree/archive`.
+pub(crate) async fn archive_handler(
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    State(state): State<AppState>,
+) -> Result<Response, StatusCode> {
+    http_action(headers, state, id, Action::Archive).await
+}
+
+/// `POST /api/v1/sessions/{id}/worktree/recover`.
+pub(crate) async fn recover_handler(
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    State(state): State<AppState>,
+) -> Result<Response, StatusCode> {
+    http_action(headers, state, id, Action::Recover).await
+}
+
+/// `GET /api/v1/sessions/{id}/worktree`.
+pub(crate) async fn status_handler(
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    State(state): State<AppState>,
+) -> Result<Response, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    Ok(match find(&state.db, &wt::managed_root(), &id).await {
+        Ok(record) => {
+            Json(json!({"ok": true, "worktree": wt::inspect(&record).await})).into_response()
+        }
+        Err(error) => (
+            error.status(),
+            Json(json!({"ok": false, "message": error.to_string()})),
+        )
+            .into_response(),
+    })
+}
+
 /// E2EE Remote worktree requests and the `session_changes` alias.
 pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
     let kind = request
@@ -216,10 +274,20 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
     let Some(id) = request.get("session_id").and_then(Value::as_str) else {
         return json!({"type":"error","message":"Choose a session first."});
     };
+    if kind == "worktree_status" {
+        return match find(db, &wt::managed_root(), id).await {
+            Ok(record) => {
+                json!({"type": "worktree_status", "session_id": id, "worktree": wt::inspect(&record).await})
+            }
+            Err(error) => json!({"type": "error", "message": error.to_string()}),
+        };
+    }
     let action = match kind {
         "worktree_merge" => Action::Merge,
         "worktree_discard" => Action::Discard,
         "worktree_open_pr" => Action::OpenPr,
+        "worktree_archive" => Action::Archive,
+        "worktree_recover" => Action::Recover,
         "session_changes" => return session_changes(db, request, id).await,
         _ => return json!({"type":"error","message":"Unknown worktree request."}),
     };
@@ -473,6 +541,8 @@ mod tests {
             base_branch: "main".into(),
             base_commit: "abc".into(),
             created_at: String::new(),
+            owner_kind: None,
+            archived: false,
         };
         let fields = fields(&record);
         assert_eq!(fields["worktree"], true);
