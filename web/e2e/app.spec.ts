@@ -2174,3 +2174,37 @@ test('playwright preset: enable mobile preset, run QA check, remove preset, and 
   await overview.getByRole('button', { name: 'Remove preset' }).click();
   await expect(overview.getByText('Playwright MCP preset removed.')).toBeVisible();
 });
+
+test('android device: defaults to emulator, runs logs, and passes axe', async ({ page, openApp }) => {
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    if (body.type === 'android_devices') {
+      return route.fulfill({
+        json: {
+          type: 'android_devices',
+          default_serial: 'emulator-5554',
+          devices: [
+            { serial: 'R5CT12345', state: 'device', kind: 'device', model: 'Pixel 7' },
+            { serial: 'emulator-5554', state: 'device', kind: 'emulator', model: 'sdk_gphone64' },
+          ],
+        },
+      });
+    }
+    if (body.type === 'android_action') {
+      return route.fulfill({ json: { type: 'android_action_ack', serial: body.serial, action: 'logs', lines: ['I/ActivityManager: Displayed dev.gnomcode.app'] } });
+    }
+    return route.continue();
+  });
+
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await overview.getByRole('button', { name: /Devices/i }).click();
+  await expect(overview.getByLabel('Android device')).toHaveValue('emulator-5554');
+  await overview.getByRole('button', { name: 'Logs', exact: true }).click();
+  await expect(overview.getByText(/Displayed dev\.gnomcode\.app/)).toBeVisible();
+
+  const axe = await new AxeBuilder({ page }).include('.overview').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/78a77224-2e61-44fc-8646-0be8b6fae4d1/ide-18-android.png' });
+});
