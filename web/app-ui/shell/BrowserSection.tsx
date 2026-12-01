@@ -52,6 +52,43 @@ export function BrowserSection({ source, chat, onToast }: {
     last_latency_ms: number;
   } | null>(null);
   const [remoteStopped, setRemoteStopped] = useState('');
+  const [pwPreset, setPwPreset] = useState<'desktop' | 'mobile' | 'tablet'>('desktop');
+  const [pwEnabled, setPwEnabled] = useState(false);
+  const [pwResult, setPwResult] = useState<string>('');
+
+  const configurePlaywright = async (enable: boolean) => {
+    setError('');
+    try {
+      await source.command({
+        type: 'playwright_configure',
+        enabled: enable,
+        device_preset: pwPreset,
+        approved_origin: url.trim(),
+      }, 'playwright_configure_ack', 5000);
+      setPwEnabled(enable);
+      if (!enable) setPwResult('Playwright MCP preset removed.');
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not update Playwright preset');
+    }
+  };
+
+  const runPlaywrightQa = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      const reply = await source.command({
+        type: 'playwright_run',
+        target_url: url.trim(),
+        device_preset: pwPreset,
+      }, 'playwright_run_ack', 15000);
+      const vp = reply.viewport as { width: number; height: number } | undefined;
+      setPwResult(`QA ${String(reply.status)} (${vp?.width ?? 1280}x${vp?.height ?? 800}) · console errors: ${(reply.console_errors as unknown[] | undefined)?.length ?? 0}`);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Playwright QA failed');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const startRemoteDesign = async () => {
     setBusy(true);
@@ -223,6 +260,24 @@ export function BrowserSection({ source, chat, onToast }: {
               )}
             </>
           )}
+          <div style={{ borderTop: '1px solid var(--border)', paddingTop: 8, display: 'grid', gap: 6 }}>
+            <div className="row" style={{ gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+              <select aria-label="Playwright device preset" value={pwPreset} onChange={(e) => setPwPreset(e.target.value as 'desktop' | 'mobile' | 'tablet')}>
+                <option value="desktop">Desktop (1280x800)</option>
+                <option value="mobile">Mobile (390x844)</option>
+                <option value="tablet">Tablet (768x1024)</option>
+              </select>
+              <button type="button" className="btn sm" onClick={() => { void configurePlaywright(!pwEnabled); }}>
+                {pwEnabled ? 'Remove preset' : 'Enable Playwright'}
+              </button>
+              {pwEnabled && (
+                <button type="button" className="btn sm" disabled={busy} onClick={() => { void runPlaywrightQa(); }}>
+                  Run QA check
+                </button>
+              )}
+            </div>
+            {pwResult && <p className="faint small" style={{ margin: 0 }}>{pwResult}</p>}
+          </div>
         </div>
       )}
     </div>

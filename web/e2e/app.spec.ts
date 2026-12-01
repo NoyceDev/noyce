@@ -2138,3 +2138,39 @@ test('embedded browser: remote design mode outside desktop, and design mode insp
   expect(axe.violations).toEqual([]);
   await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/78a77224-2e61-44fc-8646-0be8b6fae4d1/ide-15-browser.png' });
 });
+
+test('playwright preset: enable mobile preset, run QA check, remove preset, and axe pass', async ({ page, openApp }) => {
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    if (body.type === 'playwright_configure') {
+      return route.fulfill({ json: { type: 'playwright_configure_ack', enabled: body.enabled, removed: !body.enabled } });
+    }
+    if (body.type === 'playwright_run') {
+      return route.fulfill({
+        json: {
+          type: 'playwright_run_ack',
+          status: 'completed',
+          viewport: { width: 390, height: 844 },
+          console_errors: [],
+        },
+      });
+    }
+    return route.continue();
+  });
+
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await overview.getByRole('button', { name: /Browser/i }).click();
+  await overview.getByLabel('Playwright device preset').selectOption('mobile');
+  await overview.getByRole('button', { name: 'Enable Playwright' }).click();
+  await overview.getByRole('button', { name: 'Run QA check' }).click();
+  await expect(overview.getByText('QA completed (390x844) · console errors: 0')).toBeVisible();
+
+  const axe = await new AxeBuilder({ page }).include('.overview').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/78a77224-2e61-44fc-8646-0be8b6fae4d1/ide-17-playwright.png' });
+
+  await overview.getByRole('button', { name: 'Remove preset' }).click();
+  await expect(overview.getByText('Playwright MCP preset removed.')).toBeVisible();
+});
