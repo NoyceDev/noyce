@@ -1840,3 +1840,58 @@ test('terminal continuity: capability note, dropped stream reattach, scrollback 
   const axe = await new AxeBuilder({ page }).include('[data-pane="terminal"]').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
   expect(axe.violations).toEqual([]);
 });
+
+test('bento grid: every panel and split has zero overlap after layout settles', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type === 'session_changes') {
+      return route.fulfill({
+        json: {
+          type: 'session_changes',
+          diff: 'diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-old\n+new\n',
+          files: [{ path: 'a.ts', state: 'modified', added: 1, removed: 1 }],
+        },
+      });
+    }
+    if (body.type === 'repo_files') {
+      return route.fulfill({ json: { type: 'repo_files', entries: [{ name: 'a.ts', path: 'a.ts', kind: 'file' }] } });
+    }
+    if (body.type === 'repo_file') {
+      return route.fulfill({ json: { type: 'repo_file', path: 'a.ts', kind: 'code', language: 'typescript', content: 'export const a = 1;\n', revision: 'r1' } });
+    }
+    return route.continue();
+  });
+
+  await openApp();
+  await page.locator('.chat-row').first().click();
+
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await overview.getByRole('button', { name: 'Files', exact: true }).click();
+  await overview.getByRole('button', { name: 'a.ts', exact: true }).click();
+  await overview.getByRole('button', { name: /a\.ts/ }).first().click();
+  await overview.getByRole('button', { name: 'Agent terminal', exact: true }).click();
+
+  // Wait for any layout transition/resize to settle and assert zero bounding-box overlap among visible [data-pane] panels
+  await page.waitForTimeout(250);
+  const boxes = await page.evaluate(() => {
+    return Array.from(document.querySelectorAll('.chat-workspace [data-pane]'))
+      .filter((el) => getComputedStyle(el).visibility !== 'hidden' && (el as HTMLElement).offsetWidth > 0 && (el as HTMLElement).offsetHeight > 0)
+      .map((el) => {
+        const r = el.getBoundingClientRect();
+        return { pane: el.getAttribute('data-pane'), left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+      });
+  });
+  expect(boxes.length).toBeGreaterThanOrEqual(2);
+  for (let i = 0; i < boxes.length; i++) {
+    for (let j = i + 1; j < boxes.length; j++) {
+      const a = boxes[i];
+      const b = boxes[j];
+      const overlapsX = a.left < b.right - 1 && a.right > b.left + 1;
+      const overlapsY = a.top < b.bottom - 1 && a.bottom > b.top + 1;
+      expect(overlapsX && overlapsY, `${a.pane} overlaps ${b.pane}`).toBe(false);
+    }
+  }
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/7c9dbb16-648e-4576-8ee6-5302e04efb04/ide-10-bento-check.png' });
+});

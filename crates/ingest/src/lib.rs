@@ -10,6 +10,7 @@ use gnomcode_adapters::{
     antigravity::{AntigravityAdapter, extract_conversation_id},
     claude::ClaudeAdapter,
     codex::{CodexAdapter, codex_session_id_from_path},
+    opencode::OpenCodeAdapter,
 };
 use gnomcode_core::{AgentId, Project, Session, Surface};
 use gnomcode_platform::{
@@ -117,6 +118,8 @@ fn is_agent_log_file(agent: AgentId, path: &Path) -> bool {
                     .and_then(|s| s.to_str())
                     .is_some_and(|n| n == "transcript.jsonl")
         }
+        AgentId::OpenCode => ext.eq_ignore_ascii_case("jsonl"),
+        AgentId::GenericCli => false,
     }
 }
 
@@ -443,6 +446,8 @@ fn ingest_files(
             AgentId::Antigravity => Box::new(AntigravityAdapter::new().with_usage_from_trajectory(
                 agy.usage_from_trajectory(db, extract_conversation_id(&path_str)),
             )),
+            AgentId::OpenCode => Box::new(OpenCodeAdapter::new()),
+            AgentId::GenericCli => continue,
         };
 
         let parsed_len = if archived {

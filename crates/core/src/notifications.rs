@@ -199,6 +199,8 @@ const fn agent_id_display(agent: AgentId) -> &'static str {
         AgentId::ClaudeCode => "Claude Code",
         AgentId::Codex => "Codex",
         AgentId::Antigravity => "Antigravity",
+        AgentId::OpenCode => "OpenCode",
+        AgentId::GenericCli => "Generic CLI",
     }
 }
 

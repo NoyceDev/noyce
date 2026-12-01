@@ -43,6 +43,9 @@ pub enum Error {
     /// Model argument is invalid or unsafe.
     #[error("invalid or unsafe model argument: {0}")]
     InvalidModel(String),
+    /// Generic CLI executable or argument is unsafe.
+    #[error("unsafe CLI argument: {0}")]
+    UnsafeFlag(String),
     /// I/O error.
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
@@ -3224,5 +3227,145 @@ mod launch_effort_tests {
             .expect("dedup ok");
         assert!(rx.try_recv().is_err());
         server.abort();
+    }
+}
+
+/// Capability summary for an installed generic argv-based CLI tool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GenericCliSpec {
+    /// Stable tool identifier.
+    pub id: String,
+    /// Human-readable display name.
+    pub name: String,
+    /// Executable name resolved on `PATH`.
+    pub binary: String,
+    /// Whether the binary is currently installed on `PATH`.
+    pub installed: bool,
+    /// Generic CLIs always support raw PTY terminal streaming.
+    pub raw_terminal: bool,
+    /// Generic CLIs do not invent structured token/quota usage.
+    pub structured_usage: bool,
+    /// Generic CLIs do not advertise native structured resume unless backed by an adapter.
+    pub resume: bool,
+}
+
+fn binary_on_path(binary: &str) -> bool {
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&path_var).any(|dir| {
+        if dir.join(binary).is_file() {
+            return true;
+        }
+        #[cfg(windows)]
+        {
+            for ext in ["exe", "cmd", "bat"] {
+                if dir.join(format!("{binary}.{ext}")).is_file() {
+                    return true;
+                }
+            }
+        }
+        false
+    })
+}
+
+/// Validates a generic CLI binary and argv list, rejecting shell metacharacters, path traversal,
+/// permission-escalation flags, and missing binaries.
+///
+/// # Errors
+/// Returns [`Error`] if the binary or arguments are unsafe or the binary is not on `PATH`.
+pub fn validate_generic_argv(program: &str, args: &[&str]) -> Result<Vec<String>, Error> {
+    let bin = program.trim();
+    if bin.is_empty()
+        || bin.contains(['/', '\\', '|', '&', ';', '$', '`', '>', '<', '\n', '\r'])
+        || bin.contains("..")
+    {
+        return Err(Error::UnsafeFlag(format!(
+            "Unsafe CLI executable name: {program}"
+        )));
+    }
+    let mut validated = Vec::with_capacity(args.len() + 1);
+    validated.push(bin.to_owned());
+    for arg in args {
+        if arg.contains(['|', '&', ';', '$', '`', '\n', '\r', '\0']) {
+            return Err(Error::UnsafeFlag(format!(
+                "Shell metacharacters are not allowed in generic CLI arguments: {arg}"
+            )));
+        }
+        let lower = arg.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "--dangerously-skip-permissions" | "--yolo" | "--allow-all" | "--approve-all"
+        ) {
+            return Err(Error::UnsafeFlag(format!(
+                "Permission escalation flag is not allowed: {arg}"
+            )));
+        }
+        validated.push((*arg).to_owned());
+    }
+    if !binary_on_path(bin) {
+        return Err(Error::Process(format!(
+            "CLI binary \"{bin}\" is not installed or not on PATH."
+        )));
+    }
+    Ok(validated)
+}
+
+/// Discovers installed generic CLI tools and their honest PTY-only capabilities.
+#[must_use]
+pub fn discover_generic_clis() -> Vec<GenericCliSpec> {
+    [
+        ("opencode", "OpenCode", "opencode"),
+        ("aider", "Aider", "aider"),
+        ("goose", "Goose", "goose"),
+        ("cline", "Cline", "cline"),
+        ("gemini", "Gemini CLI", "gemini"),
+    ]
+    .into_iter()
+    .map(|(id, name, binary)| GenericCliSpec {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        binary: binary.to_owned(),
+        installed: binary_on_path(binary),
+        raw_terminal: true,
+        structured_usage: false,
+        resume: false,
+    })
+    .collect()
+}
+
+#[cfg(test)]
+mod generic_cli_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_missing_binaries_and_malicious_argv() {
+        assert!(matches!(
+            validate_generic_argv("../evil", &[]),
+            Err(Error::UnsafeFlag(_))
+        ));
+        assert!(matches!(
+            validate_generic_argv("opencode", &["--yolo"]),
+            Err(Error::UnsafeFlag(_))
+        ));
+        assert!(matches!(
+            validate_generic_argv("opencode", &["foo;rm -rf /"]),
+            Err(Error::UnsafeFlag(_))
+        ));
+        assert!(matches!(
+            validate_generic_argv("definitely-missing-cli-xyz-123", &["--help"]),
+            Err(Error::Process(_))
+        ));
+    }
+
+    #[test]
+    fn discover_generic_clis_reports_honest_capabilities() {
+        let list = discover_generic_clis();
+        assert!(list.iter().any(|c| c.id == "opencode"));
+        for item in list {
+            assert!(item.raw_terminal);
+            assert!(!item.structured_usage);
+            assert!(!item.resume);
+        }
     }
 }
