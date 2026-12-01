@@ -2073,12 +2073,41 @@ test('orchestration: draft, run, provenance, cancel, and axe pass', async ({ pag
   await expect(overview.getByText('cancelled').first()).toBeVisible();
 });
 
-test('embedded browser: unavailable outside desktop, and design mode inspect preview in desktop', async ({ page, openApp }) => {
+test('embedded browser: remote design mode outside desktop, and design mode inspect preview in desktop', async ({ page, openApp }) => {
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    if (body.type === 'remote_design_start') {
+      if (String(body.url || '').includes('evil.com')) {
+        return route.fulfill({ json: { type: 'error', message: 'Blocked navigation to evil.com' } });
+      }
+      return route.fulfill({
+        json: {
+          type: 'remote_design_started',
+          session: { host_device: 'dev-laptop', approved_origin: 'http://localhost:3000', current_url: body.url, viewport: { width: 1280, height: 800 }, frame_seq: 1, last_latency_ms: 18 },
+        },
+      });
+    }
+    if (body.type === 'remote_design_revoke') {
+      return route.fulfill({ json: { type: 'remote_design_stopped', reason: 'revoked' } });
+    }
+    return route.continue();
+  });
+
   await openApp();
   await page.locator('.chat-row').first().click();
   const overview = page.getByRole('complementary', { name: 'Overview' });
   await overview.getByRole('button', { name: /Browser/i }).click();
-  await expect(overview.getByText('Embedded browser and Design Mode require the Gnomcode desktop app.')).toBeVisible();
+  await expect(overview.getByText(/Paired Remote Design Mode/i)).toBeVisible();
+  await overview.getByLabel('Approved preview URL').fill('https://evil.com');
+  await overview.getByRole('button', { name: 'Start remote' }).click();
+  await expect(overview.getByRole('alert')).toContainText('Blocked navigation');
+
+  await overview.getByLabel('Approved preview URL').fill('http://localhost:3000');
+  await overview.getByRole('button', { name: 'Start remote' }).click();
+  await expect(overview.getByText('dev-laptop')).toBeVisible();
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/78a77224-2e61-44fc-8646-0be8b6fae4d1/ide-16-remote-design.png' });
+  await overview.getByRole('button', { name: 'Revoke' }).click();
+  await expect(overview.getByText(/Session stopped \(revoked\)/)).toBeVisible();
 
   await page.addInitScript(() => {
     (window as unknown as Record<string, unknown>).gnomcodeDesktop = {
