@@ -18,6 +18,7 @@ mod interrupt;
 mod lsp;
 pub mod model_catalog;
 pub mod onboarding;
+mod orchestration;
 pub mod pro;
 mod profiles;
 mod quick_actions;
