@@ -795,6 +795,57 @@ pub struct EncryptedRemoteFrame {
     pub ciphertext: String,
 }
 
+/// A named provider account profile bound to a CLI-owned configuration root.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderProfile {
+    /// Stable profile identifier.
+    pub id: String,
+    /// Human-readable label (e.g. "Work", "Personal").
+    pub label: String,
+    /// Canonical agent identifier (`claude-code`, `codex`, `antigravity`, `opencode`).
+    pub agent: String,
+    /// Validated path to the CLI-owned config root directory.
+    pub config_root: String,
+}
+
+/// Read-only sign-in visibility for a CLI-owned provider config root.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProfileSignInState {
+    /// CLI-owned credential marker is present in the config root.
+    SignedIn,
+    /// Config root exists, but no CLI-owned credential marker was found.
+    SignedOut,
+    /// Config root path is missing or inaccessible.
+    Unavailable,
+    /// Sign-in state cannot be probed (e.g. unmounted remote/WSL root).
+    Unknown,
+}
+
+/// Normalizes an agent alias to the canonical profile agent identifier.
+#[must_use]
+pub fn canonical_profile_agent(agent: &str) -> Option<&'static str> {
+    match agent {
+        "claude" | "claude-code" => Some("claude-code"),
+        "codex" => Some("codex"),
+        "antigravity" | "agy" => Some("antigravity"),
+        "opencode" => Some("opencode"),
+        _ => None,
+    }
+}
+
+/// Returns the provider environment variable that overrides the CLI config root.
+#[must_use]
+pub fn provider_env_var(agent: &str) -> Option<&'static str> {
+    match canonical_profile_agent(agent)? {
+        "claude-code" => Some("CLAUDE_CONFIG_DIR"),
+        "codex" => Some("CODEX_HOME"),
+        "antigravity" => Some("GEMINI_HOME"),
+        "opencode" => Some("OPENCODE_HOME"),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

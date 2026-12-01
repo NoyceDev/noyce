@@ -26,6 +26,18 @@ export interface Chat {
   subagents: Chat[];
   costUsd?: number;
   costBasis?: Trust;
+  profileId?: string;
+  profileLabel?: string;
+}
+
+export interface ProviderProfile {
+  id: string;
+  label: string;
+  agent: string;
+  config_root: string;
+  env_var: string;
+  status: 'ready' | 'unavailable';
+  sign_in: 'signed_in' | 'signed_out' | 'unavailable' | 'unknown';
 }
 
 export interface LimitWindow {
@@ -195,7 +207,7 @@ export interface Source {
   approvals(): Promise<Approval[]>;
   decide(id: string, allow: boolean, always: boolean | "provider_session"): Promise<void>;
   /** Starts a new chat in a folder; returns its id. */
-  launch(agent: Agent, folder: string, model?: string, options?: { worktree?: boolean; effort?: string }): Promise<string>;
+  launch(agent: Agent, folder: string, model?: string, options?: { worktree?: boolean; effort?: string; profileId?: string }): Promise<string>;
   /** Asks the desktop for a folder; null when cancelled or not available here. */
   chooseFolder(): Promise<string | null>;
   /** Recent projects with their folders, most recent first. */

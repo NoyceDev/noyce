@@ -1895,3 +1895,64 @@ test('bento grid: every panel and split has zero overlap after layout settles', 
   }
   await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/7c9dbb16-648e-4576-8ee6-5302e04efb04/ide-10-bento-check.png' });
 });
+
+test('provider profiles: select, add with error recovery, launch with profile_id, and axe pass', async ({ page, openApp }) => {
+  let savedLaunch: Record<string, unknown> | null = null;
+  const profilesList: Record<string, unknown>[] = [
+    { id: 'work-claude', label: 'Work', agent: 'claude-code', config_root: 'C:/Users/dev/.claude-work', env_var: 'CLAUDE_CONFIG_DIR', status: 'ready', sign_in: 'signed_in' },
+  ];
+
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    if (body.type === 'profiles') {
+      return route.fulfill({ json: { type: 'profiles', profiles: profilesList, defaults: [] } });
+    }
+    if (body.type === 'save_profile') {
+      if (String(body.config_root || '').includes('missing')) {
+        return route.fulfill({ json: { type: 'error', message: 'Profile config root is unavailable' } });
+      }
+      const created = { id: 'personal-claude', label: body.label, agent: body.agent, config_root: body.config_root, env_var: 'CLAUDE_CONFIG_DIR', status: 'ready', sign_in: 'signed_out' };
+      profilesList.push(created);
+      return route.fulfill({ json: { type: 'save_profile_ack', profile: created } });
+    }
+    if (body.type === 'delete_profile') {
+      return route.fulfill({ json: { type: 'delete_profile_ack', id: body.id, deleted: true } });
+    }
+    return route.continue();
+  });
+
+  await page.route('**/api/v1/sessions/launch', async (route) => {
+    savedLaunch = route.request().postDataJSON() as Record<string, unknown>;
+    return route.fulfill({ json: { session_id: 'claude-code:prof-1' } });
+  });
+
+  await openApp();
+  await page.getByRole('button', { name: 'Profile', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Provider profile' });
+  await expect(dialog).toBeVisible();
+
+  const axe = await new AxeBuilder({ page }).include('[role="dialog"]').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+
+  // Error keeps dialog open and shows alert
+  await dialog.getByLabel('New profile label').fill('Personal');
+  await dialog.getByLabel('Config root path').fill('C:/missing-dir');
+  await dialog.getByRole('button', { name: 'Add profile' }).click();
+  await expect(dialog.getByRole('alert')).toContainText('unavailable');
+  await expect(dialog).toBeVisible();
+
+  // Valid save selects new profile
+  await dialog.getByLabel('Config root path').fill('C:/Users/dev/.claude-personal');
+  await dialog.getByRole('button', { name: 'Add profile' }).click();
+  await expect(dialog.getByLabel('Account profile')).toHaveValue('personal-claude');
+
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/78a77224-2e61-44fc-8646-0be8b6fae4d1/ide-11-profiles.png' });
+
+  await dialog.getByRole('button', { name: 'Done' }).click();
+  await expect(page.getByRole('button', { name: 'Profile: Personal' })).toBeVisible();
+
+  // Launch carries profile_id
+  await page.getByPlaceholder(/Ask/i).fill('Check profile launch');
+  await page.getByRole('button', { name: 'Send', exact: true }).click();
+  await expect.poll(() => savedLaunch?.profile_id).toBe('personal-claude');
+});

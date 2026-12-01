@@ -662,7 +662,7 @@ async fn run_connection(
                 };
                 let request_type = value.get("type").cloned().unwrap_or(Value::Null);
                 if request_type.as_str()==Some("interrupt") {room.activity().await;}
-                if matches!(request_type.as_str(),Some("terminal_screen"|"terminal_input"|"activity"|"prompt"|"launch"|"switch"|"workspaces"|"schedule"|"cancel_schedule"|"send_now"|"resume_on_reset"|"approval"|"repo_files"|"repo_file"|"save_repo_file"|"workspace_terminal"|"close_workspace_terminal"|"changes"|"artifacts"|"upload_attachment"|"quick_actions"|"continue_here"|"worktree_status"|"worktree_merge"|"worktree_discard"|"worktree_open_pr"|"worktree_archive"|"worktree_recover"|"git_pr_status"|"git_commit"|"git_push"|"git_switch_branch"|"git_open_pr"|"worktree_move"|"approvals"|"trust_folder")) {room.activity().await;}
+                if matches!(request_type.as_str(),Some("terminal_screen"|"terminal_input"|"activity"|"prompt"|"launch"|"switch"|"workspaces"|"schedule"|"cancel_schedule"|"send_now"|"resume_on_reset"|"approval"|"repo_files"|"repo_file"|"save_repo_file"|"workspace_terminal"|"close_workspace_terminal"|"changes"|"artifacts"|"upload_attachment"|"quick_actions"|"continue_here"|"worktree_status"|"worktree_merge"|"worktree_discard"|"worktree_open_pr"|"worktree_archive"|"worktree_recover"|"git_pr_status"|"git_commit"|"git_push"|"git_switch_branch"|"git_open_pr"|"worktree_move"|"approvals"|"trust_folder"|"profiles"|"save_profile"|"delete_profile")) {room.activity().await;}
                 if request_type.as_str()==Some("activity") {continue;}
                 let mut response = if matches!(request_type.as_str(),Some("devices")) {
                     if let Some(controller)=room.controller.upgrade() { controller.command(value).await } else {json!({"type":"error","message":"Update your desktop to manage devices."})}
@@ -1137,6 +1137,14 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
             {
                 return json!({"type":"error","message":"This model does not support that thinking effort."});
             }
+            let profile_id = request.get("profile_id").and_then(Value::as_str);
+            let (bound_profile_id, env_overrides) = {
+                let guard = db.lock().await;
+                match crate::profiles::resolve_profile_env(&guard, agent, repo, profile_id) {
+                    Ok(resolved) => resolved,
+                    Err(message) => return json!({"type":"error","message":message}),
+                }
+            };
             let session_id = format!(
                 "{}-{}",
                 agent,
@@ -1159,8 +1167,15 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
             let cwd = isolated
                 .as_ref()
                 .map_or_else(|| repo.to_path_buf(), |record| record.cwd.clone().into());
-            match gnomcode_pty::launch_session_with_effort(&session_id, agent, &cwd, model, effort)
-                .await
+            match gnomcode_pty::launch_session_with_env(
+                &session_id,
+                agent,
+                &cwd,
+                model,
+                effort,
+                &env_overrides,
+            )
+            .await
             {
                 Ok(record) => {
                     let db = db.lock().await;
@@ -1180,12 +1195,18 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
                                     effort,
                                 )?;
                             }
+                            if let Some(pid) = bound_profile_id.as_deref() {
+                                db.save_conversation_profile(&record.session_id, pid)?;
+                            }
                             Ok(())
                         });
                     if saved.is_err() {
                         return json!({"type":"error","message":"Agent started but its conversation could not be saved. Check your laptop before retrying."});
                     }
                     let mut ack = json!({"type":"launch_ack","session_id":record.session_id,"agent":record.agent});
+                    if let Some(pid) = bound_profile_id {
+                        ack["profile_id"] = json!(pid);
+                    }
                     crate::wsl_launch::annotate(&mut ack, repo, starting);
                     if let (Some(isolated), Some(fields)) = (&isolated, ack.as_object_mut())
                         && let Value::Object(extra) = crate::worktree_api::fields(isolated)
@@ -1357,6 +1378,9 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
             | "worktree_archive" | "worktree_recover" | "git_pr_status" | "git_commit" | "git_push"
             | "git_switch_branch" | "git_open_pr" | "worktree_move" | "session_changes",
         ) => crate::worktree_api::remote_command(db, &request).await,
+        Some("profiles" | "save_profile" | "delete_profile") => {
+            crate::profiles::remote_command(db, &request).await
+        }
         Some("resume_session") => {
             let Some(id) = request
                 .get("session_id")
@@ -1369,7 +1393,8 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
                 Ok(_) => json!({"type":"resume_session_ack","session_id":id}),
                 Err(
                     error @ (crate::HandoffError::UnsupportedTarget
-                    | crate::HandoffError::ImportedSession),
+                    | crate::HandoffError::ImportedSession
+                    | crate::HandoffError::Launch(_)),
                 ) => json!({"type":"error","message":error.to_string()}),
                 Err(_) => {
                     json!({"type":"error","message":"Could not resume this conversation. Check the agent on your laptop and try again."})
@@ -2177,6 +2202,12 @@ pub(crate) fn conversation_sessions(
             && observed.and_then(|session| session.model.as_deref()) != Some(model.as_str())
         {
             row["requested_model"] = json!(model);
+        }
+        if let Ok(Some(pid)) = db.conversation_profile(&root) {
+            row["profile_id"] = json!(pid);
+            if let Ok(Some(profile)) = db.get_provider_profile(&pid) {
+                row["profile_label"] = json!(profile.label);
+            }
         }
         if !visible
             .iter()
