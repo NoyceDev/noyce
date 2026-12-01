@@ -254,9 +254,9 @@ export function TerminalPane({ source, chat, workspace = false, onClose, layoutC
   return (
     <section className="panel term-pane" aria-label={workspace ? 'Workspace terminal' : 'Agent terminal'}>
       <header className="diff-head">
+        {layoutControl}
         <span className="grow ellipsis"><b>{workspace ? 'Workspace terminal' : 'Agent terminal'}</b> <span className="faint">{chat.project}</span></span>
         {workspace && <button type="button" className="icon-btn" aria-label="New terminal" title="New terminal" onClick={() => open(true)}><Icon name="plus" size={16} /></button>}
-        {layoutControl}
         <button type="button" className="icon-btn" aria-label="Hide terminal" title="Hide (shells keep running)" onClick={onClose}><Icon name="close" size={16} /></button>
       </header>
       {workspace && shells && shells.length > 0 && (
@@ -418,6 +418,7 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, ta
     <section className="panel diff-pane" style={{ width }} aria-label={`File ${preview.name}`}>
       {tabs}
       <header className="diff-head">
+        {layoutControl}
         <span className="grow ellipsis" title={preview.path}><b>{preview.name}</b>{preview.path !== preview.name && <span className="faint"> {preview.path}</span>}</span>
         {draft != null ? (
           <>
@@ -433,7 +434,6 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, ta
             {(preview.dataUrl || saved != null) && <button type="button" className="icon-btn" aria-label="Save to device" title="Save to device" onClick={() => saveToDevice(preview.name, { dataUrl: preview.dataUrl, text: saved }).then((r) => setNote(r === 'failed' ? 'Could not save this file.' : r === 'shared' ? '' : `Saved ${preview.name}.`))}><Icon name="download" size={16} /></button>}
           </>
         )}
-        {layoutControl}
         <button type="button" className="icon-btn" aria-label="Close file" onClick={onClose}><Icon name="close" size={16} /></button>
       </header>
       {note && <p className="term-note" role="status">{note}{conflict && <button type="button" className="btn" disabled={busy} onClick={reload}>Reload from disk</button>}</p>}

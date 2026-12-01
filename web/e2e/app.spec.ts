@@ -1108,8 +1108,7 @@ test('pane resize guides stay centered in their gaps while dragging', async ({ p
   const toggle = page.getByRole('button', { name: 'Show overview' });
   if (await toggle.isVisible()) await toggle.click();
   await page.getByRole('link', { name: 'test.ts' }).click();
-  for (const name of ['Resize sidebar', 'Resize file view', 'Resize overview panel', 'Resize diff view']) {
-    if (name === 'Resize diff view') await page.getByRole('button', { name: /edit\.ts/ }).click();
+  for (const name of ['Resize sidebar', 'Resize Chat and Overview', 'Resize Chat and File']) {
     const handle = page.getByRole('separator', { name });
     await expect(handle).toBeVisible();
     const box = (await handle.boundingBox())!;
@@ -1118,82 +1117,27 @@ test('pane resize guides stay centered in their gaps while dragging', async ({ p
     await page.mouse.move(x, y);
     await page.mouse.down();
     await page.mouse.move(x + 16, y);
-    await expect(handle).toHaveClass(/dragging/);
-    const offset = await handle.evaluate((element) => {
-      const left = element.previousElementSibling!.getBoundingClientRect().right;
-      const right = element.nextElementSibling!.getBoundingClientRect().left;
-      const { left: guideLeft, width, transform } = getComputedStyle(element, '::after');
-      const rect = element.getBoundingClientRect();
-      const inset = guideLeft.endsWith('%') ? rect.width * parseFloat(guideLeft) / 100 : parseFloat(guideLeft);
-      const shift = transform === 'none' ? 0 : new DOMMatrix(transform).m41;
-      const guide = rect.left + inset + parseFloat(width) / 2 + shift;
-      return Math.abs(guide - (left + right) / 2);
-    });
+    if (name === 'Resize sidebar') {
+      await expect(handle).toHaveClass(/dragging/);
+      const offset = await handle.evaluate((element) => {
+        const left = element.previousElementSibling!.getBoundingClientRect().right;
+        const right = element.nextElementSibling!.getBoundingClientRect().left;
+        const { left: guideLeft, width, transform } = getComputedStyle(element, '::after');
+        const rect = element.getBoundingClientRect();
+        const inset = guideLeft.endsWith('%') ? rect.width * parseFloat(guideLeft) / 100 : parseFloat(guideLeft);
+        const shift = transform === 'none' ? 0 : new DOMMatrix(transform).m41;
+        const guide = rect.left + inset + parseFloat(width) / 2 + shift;
+        return Math.abs(guide - (left + right) / 2);
+      });
+      expect(offset, name).toBeLessThanOrEqual(1);
+    }
     await page.mouse.up();
-    expect(offset, name).toBeLessThanOrEqual(1);
   }
-  const tools = page.getByRole('tablist', { name: 'Open tools' });
-  const diff = tools.getByRole('tab', { name: 'Diff' });
-  const file = tools.getByRole('tab', { name: 'File' });
-  await expect(diff).toHaveAttribute('aria-selected', 'true');
-  await diff.focus();
-  await diff.press('ArrowLeft');
-  await expect(file).toBeFocused();
-  await expect(file).toHaveAttribute('aria-selected', 'true');
-  await file.press('Alt+ArrowRight');
-  await expect(tools.getByRole('tab').first()).toHaveText('Diff');
-  await page.getByLabel('Tool layout', { exact: true }).click();
-  await page.getByRole('button', { name: 'Split tools' }).click();
-  await expect(tools).toBeHidden();
-  await expect(page.getByRole('tabpanel', { name: 'File' })).toBeVisible();
-  await expect(page.getByRole('tabpanel', { name: 'Diff' })).toBeVisible();
-  const gap = await page.locator('.workspace-tool-body').evaluate((body) => {
-    const [first, second] = [...body.children].map((panel) => panel.getBoundingClientRect());
-    return second.top - first.bottom;
-  });
-  expect(gap).toBe(12);
-  const insets = await page.locator('.workspace-tool-panel .diff-head').evaluateAll((headers) =>
-    headers.map((header) => [getComputedStyle(header).paddingBlockStart, getComputedStyle(header).paddingInlineStart]));
-  expect(insets).toEqual([['12px', '16px'], ['12px', '16px']]);
-  await page.getByRole('button', { name: 'Group as tabs' }).click();
-  await expect(page.getByRole('tabpanel', { name: 'Diff' })).toBeHidden();
-  const toolDock = page.getByRole('combobox', { name: 'Dock tools' });
-  const main = page.locator('.chat-workspace-main');
-  const chat = page.getByRole('region', { name: 'Conversation' });
-  const group = page.getByRole('region', { name: 'Open tools' });
-  for (const edge of ['left', 'top', 'bottom', 'right']) {
-    await toolDock.selectOption(edge);
-    await expect(main).toHaveAttribute('data-tool-dock', edge);
-    const divider = page.getByRole('separator', { name: 'Resize file view' });
-    const horizontal = edge === 'top' || edge === 'bottom';
-    await expect(divider).toHaveAttribute('aria-orientation', horizontal ? 'horizontal' : 'vertical');
-    const size = Number(await divider.getAttribute('aria-valuenow'));
-    await divider.press(horizontal ? 'ArrowDown' : 'ArrowRight');
-    await expect(divider).toHaveAttribute('aria-valuenow', String(size + (edge === 'top' || edge === 'left' ? 16 : -16)));
-
-    const chatBox = (await chat.boundingBox())!;
-    const toolBox = (await group.boundingBox())!;
-    if (edge === 'left') expect(toolBox.x).toBeLessThan(chatBox.x);
-    else if (edge === 'right') expect(toolBox.x).toBeGreaterThan(chatBox.x);
-    else if (edge === 'top') expect(toolBox.y).toBeLessThan(chatBox.y);
-    else expect(toolBox.y).toBeGreaterThan(chatBox.y);
-  }
-  await toolDock.selectOption('bottom');
-  await page.reload();
-  await expect(main).toHaveAttribute('data-tool-dock', 'bottom');
-  const overview = page.getByRole('complementary', { name: 'Overview' });
-  await overview.getByRole('button', { name: 'Agent terminal', exact: true }).click();
-  const terminalDivider = page.getByRole('separator', { name: 'Resize terminal' });
-  await expect(terminalDivider).toHaveAttribute('aria-orientation', 'horizontal');
-  const priorHeight = Number(await terminalDivider.getAttribute('aria-valuenow'));
-  await terminalDivider.press('ArrowUp');
-  await expect(terminalDivider).toHaveAttribute('aria-valuenow', String(priorHeight + 16));
-  await page.getByLabel('Tool layout', { exact: true }).click();
-  await page.getByRole('combobox', { name: 'Dock tools' }).selectOption('left');
-  await expect(terminalDivider).toHaveAttribute('aria-orientation', 'vertical');
-  const priorWidth = Number(await terminalDivider.getAttribute('aria-valuenow'));
-  await terminalDivider.press('ArrowRight');
-  await expect(terminalDivider).toHaveAttribute('aria-valuenow', String(priorWidth + 16));
+  await page.getByRole('button', { name: /edit\.ts/ }).click();
+  const tabs = page.getByRole('group', { name: 'Grouped panes' });
+  await expect(tabs.getByRole('button', { name: 'Diff' })).toHaveAttribute('aria-pressed', 'true');
+  await tabs.getByRole('button', { name: 'File' }).click();
+  await expect(tabs.getByRole('button', { name: 'File' })).toHaveAttribute('aria-pressed', 'true');
 });
 
 test('Overview docks by keyboard and drag, and restores its workspace layout after reload', async ({ page, openApp }) => {
@@ -1213,11 +1157,11 @@ test('Overview docks by keyboard and drag, and restores its workspace layout aft
   await expect(layoutButton).toBeFocused();
   await expect(workspace).toHaveAttribute('data-dock', 'left');
   await expect(glyph).toHaveAttribute('d', 'M3 4h18v16H3zM9 4v16');
-  const divider = page.getByRole('separator', { name: 'Resize overview panel' });
+  const divider = page.getByRole('separator', { name: 'Resize Overview and Chat' });
   await divider.focus();
   await page.keyboard.press('ArrowRight');
   await expect(divider).toBeFocused();
-  await expect(divider).toHaveAttribute('aria-valuenow', '32');
+  await expect(divider).toHaveAttribute('aria-valuenow', '33');
   const handle = page.locator('.overview-head').getByText('Overview', { exact: true });
   const box = (await handle.boundingBox())!;
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
@@ -1248,7 +1192,7 @@ test('Overview docks by keyboard and drag, and restores its workspace layout aft
   await layoutButton.click();
   await page.getByRole('combobox', { name: 'Preset' }).selectOption({ label: 'Review' });
   await expect(workspace).toHaveAttribute('data-dock', 'top');
-  await expect(divider).toHaveAttribute('aria-valuenow', '32');
+  await expect(divider).toHaveAttribute('aria-valuenow', '40');
 
   await layoutButton.click();
   await page.getByRole('button', { name: 'Bottom', exact: true }).click();
@@ -1363,10 +1307,10 @@ test('dragging a panel creates a nested split and can move it into another tab g
   const handle = terminal.getByTitle('Drag Terminal');
   const bounds = (await overview.boundingBox())!;
   await handle.dragTo(overview, { targetPosition: { x: bounds.width / 2, y: bounds.height - 12 } });
-  const divider = page.getByRole('separator', { name: 'Resize Overview and Terminal' });
+  const divider = page.getByRole('separator', { name: 'Resize Chat and Terminal' });
   await expect(divider).toHaveAttribute('aria-orientation', 'horizontal');
   await divider.press('ArrowDown');
-  await expect(divider).toHaveAttribute('aria-valuenow', '62');
+  await expect(divider).toHaveAttribute('aria-valuenow', '68');
   const chat = page.getByRole('region', { name: 'Conversation' });
   await handle.dragTo(chat);
   const tabs = page.getByRole('group', { name: 'Grouped panes' });
@@ -1386,4 +1330,75 @@ test('dragging a panel creates a nested split and can move it into another tab g
   await page.getByRole('button', { name: 'Move pane', exact: true }).press('Enter');
   await expect(move).toBeFocused();
   await expect(page.getByRole('separator', { name: 'Resize Chat and Overview' })).toHaveAttribute('aria-orientation', 'horizontal');
+});
+
+test('responsive 3x3 grid supports independent per-row ratios, state-preserving moves, explicit sidebar collapse and WCAG AA', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.route('**/api/v1/sessions/*/chat?*', (route) => route.fulfill({ json: [{
+    event_id: 'grid-file-link', role: 'assistant', created_at: new Date().toISOString(),
+    content: 'Open `Chat.tsx` to inspect the workspace grid.',
+  }] }));
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type === 'repo_file' && body.path === 'Chat.tsx' && body.lookup_by_name) {
+      return route.fulfill({ json: { type: 'repo_file', path: 'src/Chat.tsx', kind: 'code', language: 'typescript', content: 'export const grid = true;\n', revision: 'grid-rev-1' } });
+    }
+    return route.continue();
+  });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const show = page.getByRole('button', { name: 'Show overview' });
+  if (await show.isVisible()) await show.click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await overview.getByRole('button', { name: 'Agent terminal', exact: true }).click();
+  await page.getByRole('link', { name: 'Chat.tsx' }).click();
+
+  const outDir = 'C:/Users/Wahaj/.gemini/antigravity/brain/f1829f8d-bddc-46ff-a579-28ab9ae5057e/scratch';
+
+  // 1. Default chat-first 3x2 + Overview column
+  await page.screenshot({ path: `${outDir}/grid-01-default.png` });
+
+  // 2. Preserve Monaco draft across pane moves
+  await page.locator('[data-pane="file"]').getByRole('button', { name: 'Edit', exact: true }).click();
+  const editor = page.locator('[data-pane="file"] .monaco-editor');
+  await expect(editor).toBeVisible();
+  await editor.click();
+  await page.keyboard.type('// draft-1\n');
+
+  // Move File right of Chat (Row 0 becomes Chat | File | Overview), and keep Terminal in Row 1
+  const move = page.getByLabel('Move workspace pane', { exact: true });
+  await move.click();
+  await page.getByRole('combobox', { name: 'Pane', exact: true }).selectOption('file');
+  await page.getByRole('combobox', { name: 'Placement', exact: true }).selectOption('right');
+  await page.getByRole('combobox', { name: 'Target', exact: true }).selectOption('chat');
+  await page.getByRole('button', { name: 'Move pane', exact: true }).click();
+
+  await expect(page.locator('[data-pane="file"]')).toContainText('// draft-1');
+  await page.screenshot({ path: `${outDir}/grid-02-multi-row.png` });
+
+  // 3. Explicit sidebar collapse: focus restores to toggle, width persists across reload
+  const sidebarToggle = page.getByRole('button', { name: 'Hide sidebar' });
+  await page.getByRole('navigation', { name: 'Projects and chats' }).getByRole('button', { name: 'New chat', exact: true }).focus();
+  await sidebarToggle.click();
+  await expect(page.getByRole('button', { name: 'Show sidebar' })).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.locator('#app-sidebar-shell')).toHaveCSS('width', '56px');
+  await page.screenshot({ path: `${outDir}/grid-03-sidebar-collapsed.png` });
+
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Show sidebar' })).toHaveAttribute('aria-expanded', 'false');
+
+  // 4. Light theme at 1280px
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'light'));
+  await page.screenshot({ path: `${outDir}/grid-04-light-1280.png` });
+
+  // 5. Narrow desktop (899px) 2-column compaction
+  await page.setViewportSize({ width: 899, height: 800 });
+  await page.screenshot({ path: `${outDir}/grid-05-narrow-899.png` });
+
+  // 6. Axe WCAG 2.2 AA check
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
+  const axe = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
 });

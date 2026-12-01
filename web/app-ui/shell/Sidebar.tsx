@@ -103,12 +103,13 @@ export function Sidebar({ chats, projects, searchContent, width, view, chatId, o
 
   return (
     <nav className="sidebar" style={{ width }} aria-label="Projects and chats">
-      <button type="button" className="nav-row" aria-current={view === 'home' ? 'page' : undefined} onClick={() => onNavigate('home')}>
-        <Icon name="plus" />New chat
+      <button type="button" className="nav-row" title="New chat" aria-label="New chat" aria-current={view === 'home' ? 'page' : undefined} onClick={() => onNavigate('home')}>
+        <Icon name="plus" size={18} /><span className="nav-label">New chat</span>
       </button>
-      <button type="button" className="nav-row" aria-current={view === 'insights' ? 'page' : undefined} onClick={() => onNavigate('insights')}><Icon name="insights" />Insights</button>
-      <button type="button" className="nav-row" aria-current={view === 'automations' ? 'page' : undefined} onClick={() => onNavigate('automations')}><Icon name="clock" />Automations</button>
+      <button type="button" className="nav-row" title="Insights" aria-label="Insights" aria-current={view === 'insights' ? 'page' : undefined} onClick={() => onNavigate('insights')}><Icon name="insights" size={18} /><span className="nav-label">Insights</span></button>
+      <button type="button" className="nav-row" title="Automations" aria-label="Automations" aria-current={view === 'automations' ? 'page' : undefined} onClick={() => onNavigate('automations')}><Icon name="clock" size={18} /><span className="nav-label">Automations</span></button>
 
+      <div className="sidebar-tree-wrap">
       <div className="section-head">
         <span>{archivedChats ? 'Archived chats' : 'Projects'}</span>
         <button type="button" className="btn" aria-pressed={archivedChats} onClick={() => setArchivedChats(!archivedChats)}>
@@ -191,8 +192,9 @@ export function Sidebar({ chats, projects, searchContent, width, view, chatId, o
           </button>
         )}
       </div>
+      </div>
 
-      <button type="button" className="nav-row" style={{ height: 40 }} onClick={onSettings}><Icon name="settings" />Settings</button>
+      <button type="button" className="nav-row" title="Settings" aria-label="Settings" style={{ height: 40 }} onClick={onSettings}><Icon name="settings" size={18} /><span className="nav-label">Settings</span></button>
       {confirm && (
         <Confirm
           title={`Delete ${confirm.chats.length} ${confirm.chats.length === 1 ? 'chat' : 'chats'} in ${confirm.project}?`}

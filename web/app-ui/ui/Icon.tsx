@@ -9,6 +9,7 @@ const PATHS: Record<string, string> = {
   'overview-top': 'M3 4h18v16H3zM3 10h18',
   'overview-bottom': 'M3 4h18v16H3zM3 14h18',
   layout: 'M4 4h16v16H4zM12 4v16M4 12h16',
+  grip: 'M9 6h.01M9 12h.01M9 18h.01M15 6h.01M15 12h.01M15 18h.01',
   back: 'M19 12H5M11 6l-6 6 6 6',
   forward: 'M5 12h14M13 6l6 6-6 6',
   search: 'M11 5a6 6 0 1 0 0 12 6 6 0 0 0 0-12zM20 20l-4.5-4.5',

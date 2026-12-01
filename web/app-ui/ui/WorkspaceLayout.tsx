@@ -1,6 +1,24 @@
 import { useEffect, useId, useRef, useState, type CSSProperties, type DragEvent, type PointerEvent } from 'react';
 import { Icon } from './Icon';
-import { defaultLayout, dockOverview, readLayout, readNamedLayouts, readToolDock, readToolOrder, movePane, visibleSplitTree, resizePaneSplit, firstPane, type SplitTree, type WorkspacePane, type DockEdge, type ToolLayout } from './workspace-layout';
+import {
+  computeGridLayout,
+  defaultLayout,
+  dockOverview,
+  readLayout,
+  readNamedLayouts,
+  readToolDock,
+  readToolOrder,
+  resizeGridColumn,
+  resizeGridRow,
+  movePane,
+  type ColDivider,
+  type DockEdge,
+  type Layout,
+  type Placement,
+  type RowDivider,
+  type ToolLayout,
+  type WorkspacePane,
+} from './workspace-layout';
 
 const edges: DockEdge[] = ['left', 'right', 'top', 'bottom'];
 const presets: { label: string; edge: DockEdge; ratio: number }[] = [
@@ -9,7 +27,7 @@ const presets: { label: string; edge: DockEdge; ratio: number }[] = [
   { label: 'Stacked', edge: 'bottom', ratio: 0.35 },
 ];
 
-function loadLayout(workspace: string, key: string) {
+function loadLayout(workspace: string, key: string): Layout {
   const layout = readLayout(localStorage.getItem(key));
   if (layout.version !== 1) return layout;
   const dock = localStorage.getItem('gnomcode-tool-dock:' + workspace);
@@ -18,37 +36,61 @@ function loadLayout(workspace: string, key: string) {
   if (dock === null && split === null && order === null) return layout;
   let parsed: unknown;
   try { parsed = JSON.parse(order ?? 'null'); } catch { /* use default ordering */ }
-  return { ...layout, version: 2 as const, tools: { dock: readToolDock(dock), split: split === 'true', order: readToolOrder(parsed) } };
+  return readLayout(JSON.stringify({
+    ...layout,
+    version: 2,
+    tools: { dock: readToolDock(dock), split: split === 'true', order: readToolOrder(parsed) },
+  }));
 }
 
 export function useWorkspaceLayout(workspace: string) {
   const key = 'gnomcode-workspace-layout:' + workspace;
   const presetsKey = 'gnomcode-workspace-presets:' + workspace;
   const [named, setNamed] = useState<ReturnType<typeof readNamedLayouts>>([]);
-  const [saved, setSaved] = useState(() => {
+  const [saved, setSaved] = useState<Layout>(() => {
     try { return loadLayout(workspace, key); } catch { return defaultLayout; }
   });
+  const [undoStack, setUndoStack] = useState<Layout[]>([]);
   const [maximized, setMaximized] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [saveError, setSaveError] = useState(false);
+
   useEffect(() => {
     try { setSaved(loadLayout(workspace, key)); } catch { setSaved(defaultLayout); }
     try { setNamed(readNamedLayouts(localStorage.getItem(presetsKey))); } catch { setNamed([]); }
+    setUndoStack([]);
     setMaximized(false);
     setSaveError(false);
   }, [workspace, key, presetsKey]);
 
   const { axis, first, ratio } = saved.tree;
   const edge = edges[(axis === 'column' ? 2 : 0) + (first === 'overview' ? 0 : 1)];
-  const apply = (layout: typeof saved) => {
+
+  const apply = (layout: Layout, recordUndo = true) => {
+    if (recordUndo) {
+      setUndoStack((prev) => [...prev.slice(-9), saved]);
+    }
     setSaved(layout);
     try { localStorage.setItem(key, JSON.stringify(layout)); setSaveError(false); }
     catch { setSaveError(true); }
   };
+
+  const undo = () => {
+    setUndoStack((prev) => {
+      if (!prev.length) return prev;
+      const previous = prev[prev.length - 1];
+      setSaved(previous);
+      try { localStorage.setItem(key, JSON.stringify(previous)); setSaveError(false); }
+      catch { setSaveError(true); }
+      return prev.slice(0, -1);
+    });
+  };
+
   const tools: ToolLayout = saved.tools ?? { dock: 'right', split: false, order: readToolOrder(null) };
-  const setDock = (next: DockEdge, nextRatio = ratio) => apply({ ...saved, version: saved.tools ? 2 : 1, splitTree: undefined, tree: dockOverview(next, nextRatio).tree });
-  const setTools = (update: Partial<ToolLayout>) => apply({ ...saved, version: 2, splitTree: undefined, tools: { ...tools, ...update } });
-  const reset = () => apply({ ...defaultLayout, version: 2 });
+  const setDock = (next: DockEdge, nextRatio = ratio) => apply(dockOverview(next, nextRatio));
+  const setTools = (update: Partial<ToolLayout>) => apply({ ...saved, tools: { ...tools, ...update } });
+  const reset = () => apply(defaultLayout);
+
   const savePreset = (name: string) => {
     const next = [...named, { name, layout: saved }];
     try { localStorage.setItem(presetsKey, JSON.stringify(next)); }
@@ -57,7 +99,27 @@ export function useWorkspaceLayout(workspace: string) {
     setSaveError(false);
     return true;
   };
-  return { move: (pane: WorkspacePane, target: WorkspacePane, placement: DockEdge | 'tab') => apply(movePane(saved, pane, target, placement)), edge, ratio, maximized, setMaximized, dragging, setDragging, setDock, saveError, named, saved, apply, savePreset, tools, setTools, reset };
+
+  return {
+    move: (pane: WorkspacePane, target: WorkspacePane, placement: Placement) => apply(movePane(saved, pane, target, placement)),
+    edge,
+    ratio,
+    maximized,
+    setMaximized,
+    dragging,
+    setDragging,
+    setDock,
+    saveError,
+    named,
+    saved,
+    apply,
+    undo,
+    canUndo: undoStack.length > 0,
+    savePreset,
+    tools,
+    setTools,
+    reset,
+  };
 }
 
 type LayoutControls = ReturnType<typeof useWorkspaceLayout>;
@@ -72,7 +134,8 @@ export function OverviewLayout({ layout }: { layout: LayoutControls }) {
   const close = () => { setOpen(false); setNaming(false); setName(''); trigger.current?.focus(); };
   return <>
     <div className="overview-head">
-      <div className="ov-label" draggable
+      <PaneDragHandle pane="overview" />
+      <div className="ov-label grow" draggable
         onDragStart={(e) => { e.dataTransfer.setData('text/plain', 'Overview'); setOpen(false); layout.setDragging(true); }}
         onDragEnd={() => layout.setDragging(false)}>Overview</div>
       <button type="button" ref={trigger} className="icon-btn overview-layout-toggle" aria-label="Overview layout"
@@ -120,6 +183,7 @@ export function OverviewLayout({ layout }: { layout: LayoutControls }) {
         <button type="button" className="btn" onClick={() => { layout.setMaximized(!layout.maximized); close(); }}>
           {layout.maximized ? 'Restore' : 'Maximize'}
         </button>
+        {layout.canUndo && <button type="button" className="btn" onClick={() => { layout.undo(); close(); }}>Undo layout</button>}
         <button type="button" className="btn" onClick={() => { layout.setMaximized(false); layout.reset(); close(); }}>Reset layout</button>
       </div>
     </div>}
@@ -173,13 +237,15 @@ export const paneLabels: Record<WorkspacePane, string> = {
   chat: 'Chat', overview: 'Overview', file: 'File', diff: 'Diff', terminal: 'Terminal',
 };
 
-export function MovePaneControl({ panes, move }: {
+export function MovePaneControl({ panes, move, canUndo, onUndo }: {
   panes: WorkspacePane[];
   move: LayoutControls['move'];
+  canUndo?: boolean;
+  onUndo?: () => void;
 }) {
   const [pane, setPane] = useState<WorkspacePane>('chat');
   const [target, setTarget] = useState<WorkspacePane>('overview');
-  const [placement, setPlacement] = useState<DockEdge | 'tab'>('right');
+  const [placement, setPlacement] = useState<Placement>('right');
   const details = useRef<HTMLDetailsElement>(null);
   const trigger = useRef<HTMLElement>(null);
   const close = () => {
@@ -197,61 +263,51 @@ export function MovePaneControl({ panes, move }: {
       <label className="workspace-tool-dock">Pane<select value={pane} onChange={(event) => setPane(event.target.value as WorkspacePane)}>
         {panes.map((item) => <option key={item} value={item}>{paneLabels[item]}</option>)}
       </select></label>
-      <label className="workspace-tool-dock">Placement<select value={placement} onChange={(event) => setPlacement(event.target.value as DockEdge | 'tab')}>
+      <label className="workspace-tool-dock">Placement<select value={placement} onChange={(event) => setPlacement(event.target.value as Placement)}>
         <option value="left">Left of</option><option value="right">Right of</option>
-        <option value="top">Above</option><option value="bottom">Below</option><option value="tab">Tab with</option>
+        <option value="top">Above</option><option value="bottom">Below</option>
+        <option value="tab">Tab with</option><option value="swap">Swap with</option>
       </select></label>
       <label className="workspace-tool-dock">Target<select value={target} onChange={(event) => setTarget(event.target.value as WorkspacePane)}>
         {panes.map((item) => <option key={item} value={item}>{paneLabels[item]}</option>)}
       </select></label>
-      <button type="submit" className="btn" disabled={pane === target || !panes.includes(pane) || !panes.includes(target)}>Move pane</button>
+      <div style={{ display: 'flex', gap: 'var(--s2)' }}>
+        <button type="submit" className="btn" disabled={pane === target || !panes.includes(pane) || !panes.includes(target)}>Move pane</button>
+        {canUndo && onUndo && <button type="button" className="btn" onClick={() => { onUndo(); close(); }}>Undo</button>}
+      </div>
     </form>
   </details>;
 }
 
-export function useSplitPanes(layout: LayoutControls, panes: WorkspacePane[], preferred: WorkspacePane) {
+export function useSplitPanes(layout: LayoutControls, panes: WorkspacePane[], preferred: WorkspacePane, maxCols = 3) {
   const [selected, setSelected] = useState<WorkspacePane[]>([]);
-  const dividers: { first: WorkspacePane; second: WorkspacePane; vertical: boolean; span: number; ratio: number; position: CSSProperties }[] = [];
+  const computed = computeGridLayout(layout.saved.grid, new Set(panes), maxCols);
   const positions: Partial<Record<WorkspacePane, CSSProperties>> = {};
   const groups: { tabs: WorkspacePane[]; active: WorkspacePane; position: CSSProperties }[] = [];
-  const tree = layout.saved.splitTree;
-  const visible = tree && visibleSplitTree(tree, new Set(panes));
-  const visit = (node: SplitTree, x: number, y: number, w: number, h: number) => {
-    if ('tabs' in node) {
-      const active = selected.find((pane) => node.tabs.includes(pane)) ?? node.tabs.find((pane) => pane === preferred) ?? node.tabs[0];
-      const position = { left: x + '%', top: y + '%', width: w + '%', height: h + '%' };
-      for (const pane of node.tabs) {
-        positions[pane] = {
-          '--pane-left': position.left,
-          '--pane-top': node.tabs.length > 1 ? 'calc(' + y + '% + 36px)' : position.top,
-          '--pane-width': position.width,
-          '--pane-height': node.tabs.length > 1 ? 'max(0px, calc(' + h + '% - 36px))' : position.height,
-          '--pane-visibility': pane === active ? 'visible' : 'hidden',
-        } as CSSProperties;
-      }
-      if (node.tabs.length > 1) groups.push({ tabs: node.tabs, active, position });
-      return;
+
+  for (const cell of computed.cells) {
+    const active = selected.find((pane) => cell.tabs.includes(pane)) ?? cell.tabs.find((pane) => pane === preferred) ?? cell.tabs[0];
+    const position = { left: cell.x + '%', top: cell.y + '%', width: cell.w + '%', height: cell.h + '%' };
+    for (const pane of cell.tabs) {
+      positions[pane] = {
+        '--pane-left': position.left,
+        '--pane-top': cell.tabs.length > 1 ? 'calc(' + cell.y + '% + 40px)' : position.top,
+        '--pane-width': position.width,
+        '--pane-height': cell.tabs.length > 1 ? 'max(0px, calc(' + cell.h + '% - 44px))' : position.height,
+        '--pane-visibility': pane === active ? 'visible' : 'hidden',
+        ...(cell.tabs.length > 1 ? { borderTop: 0, borderRadius: '0 0 10px 10px', height: 'max(0px, calc(' + cell.h + '% - 44px))', top: 'calc(' + cell.y + '% + 40px)' } : {}),
+      } as CSSProperties;
     }
-    const vertical = node.axis === 'row';
-    dividers.push({
-      first: firstPane(node.first), second: firstPane(node.second), ratio: node.ratio,
-      vertical, span: vertical ? w : h,
-      position: vertical
-        ? { left: (x + w * node.ratio) + '%', top: y + '%', height: h + '%' }
-        : { left: x + '%', top: (y + h * node.ratio) + '%', width: w + '%' },
-    });
-    if (vertical) {
-      const width = w * node.ratio;
-      visit(node.first, x, y, width, h);
-      visit(node.second, x + width, y, w - width, h);
-    } else {
-      const height = h * node.ratio;
-      visit(node.first, x, y, w, height);
-      visit(node.second, x, y + height, w, h - height);
-    }
+    if (cell.tabs.length > 1) groups.push({ tabs: cell.tabs, active, position });
+  }
+
+  return {
+    positions,
+    groups,
+    colDividers: computed.colDividers,
+    rowDividers: computed.rowDividers,
+    select: (pane: WorkspacePane) => setSelected((list) => [pane, ...list.filter((item) => item !== pane)]),
   };
-  if (visible) visit(visible, 0, 0, 100, 100);
-  return { positions, groups, dividers, select: (pane: WorkspacePane) => setSelected((list) => [pane, ...list.filter((item) => item !== pane)]) };
 }
 
 const paneDragType = 'application/x-gnomcode-workspace-pane';
@@ -264,16 +320,32 @@ export function startPaneDrag(event: DragEvent, pane: WorkspacePane) {
 export function PaneDragHandle({ pane }: { pane: WorkspacePane }) {
   const label = 'Drag ' + paneLabels[pane];
   return <span className="pane-drag-handle" title={label} aria-hidden="true" draggable
-    onDragStart={(event) => startPaneDrag(event, pane)}><Icon name="layout" size={14} /></span>;
+    onDragStart={(event) => startPaneDrag(event, pane)}><Icon name="grip" size={14} /></span>;
 }
 
+const placementText: Record<Placement, string> = {
+  left: 'Dock left',
+  right: 'Dock right',
+  top: 'Dock above',
+  bottom: 'Dock below',
+  tab: 'Join tab group',
+  swap: 'Swap panes',
+};
+
 export function usePaneDrop(panes: WorkspacePane[], move: LayoutControls['move']) {
-  const [hint, setHint] = useState<{ pane: WorkspacePane; placement: DockEdge | 'tab' }>();
+  const [hint, setHint] = useState<{ pane: WorkspacePane; placement: Placement; label: string }>();
+  useEffect(() => {
+    if (!hint) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setHint(undefined); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [hint]);
+
   const target = (event: DragEvent) => {
     if (!event.dataTransfer.types.includes(paneDragType) || !(event.target instanceof Element)) return;
     const group = event.target.closest<HTMLElement>('[data-tab-pane]');
     const tab = panes.find((item) => item === group?.dataset.tabPane);
-    if (tab) return { pane: tab, placement: 'tab' as const };
+    if (tab) return { pane: tab, placement: 'tab' as const, label: placementText.tab };
     const element = event.target.closest<HTMLElement>('[data-pane]');
     const pane = panes.find((item) => item === element?.dataset.pane);
     if (!element || !pane) return;
@@ -281,10 +353,12 @@ export function usePaneDrop(panes: WorkspacePane[], move: LayoutControls['move']
     const x = (event.clientX - bounds.left) / bounds.width;
     const y = (event.clientY - bounds.top) / bounds.height;
     const nearest = Math.min(x, y, 1 - x, 1 - y);
-    const placement: DockEdge | 'tab' = nearest >= 0.25 ? 'tab'
+    const placement: Placement = nearest >= 0.34 ? 'tab'
+      : nearest >= 0.2 ? 'swap'
       : nearest === x ? 'left' : nearest === y ? 'top' : nearest === 1 - x ? 'right' : 'bottom';
-    return { pane, placement };
+    return { pane, placement, label: placementText[placement] };
   };
+
   return { hint, events: {
     onDragOver: (event: DragEvent) => {
       const next = target(event);
@@ -307,39 +381,78 @@ export function usePaneDrop(panes: WorkspacePane[], move: LayoutControls['move']
   } };
 }
 
-export function SplitDividers({ layout, dividers }: {
+export function SplitDividers({ layout, colDividers, rowDividers }: {
   layout: LayoutControls;
-  dividers: ReturnType<typeof useSplitPanes>['dividers'];
+  colDividers: ColDivider[];
+  rowDividers: RowDivider[];
 }) {
   const pointer = useRef<{ start: number; ratio: number; span: number } | undefined>(undefined);
-  return dividers.map(({ first, second, vertical, span, ratio, position }) => {
-    const resize = (next: number) => {
-      const node = layout.saved.splitTree;
-      if (node) layout.apply({ ...layout.saved, splitTree: resizePaneSplit(node, first, second, next) });
-    };
-    return <button key={first + ':' + second} type="button" role="separator"
-      aria-label={'Resize ' + paneLabels[first] + ' and ' + paneLabels[second]}
-      aria-valuemin={15} aria-valuemax={85} aria-valuenow={Math.round(ratio * 100)}
-      aria-orientation={vertical ? 'vertical' : 'horizontal'} className="resizer split-pane-divider" style={position}
-      onPointerDown={(event) => {
-        if (event.button !== 0) return;
-        const bounds = event.currentTarget.parentElement?.getBoundingClientRect();
-        const size = bounds && (vertical ? bounds.width : bounds.height) * span / 100;
-        if (!size) return;
-        pointer.current = { start: vertical ? event.clientX : event.clientY, ratio, span: size };
-        event.currentTarget.setPointerCapture(event.pointerId);
-      }}
-      onPointerMove={(event) => {
-        const start = pointer.current;
-        if (start && event.currentTarget.hasPointerCapture(event.pointerId)) {
-          resize(start.ratio + ((vertical ? event.clientX : event.clientY) - start.start) / start.span);
-        }
-      }}
-      onLostPointerCapture={() => { pointer.current = undefined; }}
-      onKeyDown={(event) => {
-        const direction = event.key === (vertical ? 'ArrowRight' : 'ArrowDown') ? 1
-          : event.key === (vertical ? 'ArrowLeft' : 'ArrowUp') ? -1 : 0;
-        if (direction) { event.preventDefault(); resize(ratio + direction * 0.02); }
-      }} />;
-  });
+  return <>
+    {colDividers.map((d) => {
+      const resize = (next: number, undo = false) => {
+        layout.apply({ ...layout.saved, grid: resizeGridColumn(layout.saved.grid, d.row, d.index, next) }, undo);
+      };
+      return <button key={`col-${d.row}-${d.index}-${d.leftPane}-${d.rightPane}`} type="button" role="separator"
+        aria-label={'Resize ' + paneLabels[d.leftPane] + ' and ' + paneLabels[d.rightPane]}
+        aria-valuemin={15} aria-valuemax={85} aria-valuenow={Math.round(d.ratio * 100)}
+        aria-orientation="vertical" className="resizer split-pane-divider"
+        style={{ left: d.x + '%', top: d.y + '%', height: d.h + '%' }}
+        onPointerDown={(event) => {
+          if (event.button !== 0) return;
+          const bounds = event.currentTarget.parentElement?.getBoundingClientRect();
+          if (!bounds?.width) return;
+          event.currentTarget.closest('.chat-workspace')?.setAttribute('data-resizing', 'true');
+          pointer.current = { start: event.clientX, ratio: d.ratio, span: bounds.width * 0.5 };
+          event.currentTarget.setPointerCapture(event.pointerId);
+        }}
+        onPointerMove={(event) => {
+          const start = pointer.current;
+          if (start && event.currentTarget.hasPointerCapture(event.pointerId)) {
+            resize(start.ratio + (event.clientX - start.start) / start.span);
+          }
+        }}
+        onLostPointerCapture={(event) => {
+          pointer.current = undefined;
+          event.currentTarget.closest('.chat-workspace')?.removeAttribute('data-resizing');
+        }}
+        onKeyDown={(event) => {
+          const direction = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
+          if (direction) { event.preventDefault(); resize(d.ratio + direction * 0.03, true); }
+          else if (event.key === 'Home') { event.preventDefault(); resize(0.5, true); }
+        }} />;
+    })}
+    {rowDividers.map((d) => {
+      const resize = (next: number, undo = false) => {
+        layout.apply({ ...layout.saved, grid: resizeGridRow(layout.saved.grid, d.row, next) }, undo);
+      };
+      return <button key={`row-${d.row}-${d.topPane}-${d.bottomPane}`} type="button" role="separator"
+        aria-label={'Resize ' + paneLabels[d.topPane] + ' and ' + paneLabels[d.bottomPane]}
+        aria-valuemin={15} aria-valuemax={85} aria-valuenow={Math.round(d.ratio * 100)}
+        aria-orientation="horizontal" className="resizer split-pane-divider"
+        style={{ left: d.x + '%', top: d.y + '%', width: d.w + '%' }}
+        onPointerDown={(event) => {
+          if (event.button !== 0) return;
+          const bounds = event.currentTarget.parentElement?.getBoundingClientRect();
+          if (!bounds?.height) return;
+          event.currentTarget.closest('.chat-workspace')?.setAttribute('data-resizing', 'true');
+          pointer.current = { start: event.clientY, ratio: d.ratio, span: bounds.height * 0.5 };
+          event.currentTarget.setPointerCapture(event.pointerId);
+        }}
+        onPointerMove={(event) => {
+          const start = pointer.current;
+          if (start && event.currentTarget.hasPointerCapture(event.pointerId)) {
+            resize(start.ratio + (event.clientY - start.start) / start.span);
+          }
+        }}
+        onLostPointerCapture={(event) => {
+          pointer.current = undefined;
+          event.currentTarget.closest('.chat-workspace')?.removeAttribute('data-resizing');
+        }}
+        onKeyDown={(event) => {
+          const direction = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
+          if (direction) { event.preventDefault(); resize(d.ratio + direction * 0.03, true); }
+          else if (event.key === 'Home') { event.preventDefault(); resize(0.5, true); }
+        }} />;
+    })}
+  </>;
 }

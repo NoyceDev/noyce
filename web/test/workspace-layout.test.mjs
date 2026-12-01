@@ -1,6 +1,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { defaultLayout, readLayout, dockOverview } from '../app-ui/ui/workspace-layout.ts';
+import {
+  defaultLayout,
+  readLayout,
+  dockOverview,
+  readNamedLayouts,
+  readToolOrder,
+  moveTool,
+  movePane,
+  computeGridLayout,
+  resizeGridColumn,
+  resizeGridRow,
+} from '../app-ui/ui/workspace-layout.ts';
 
 test('old, malformed and duplicate-pane layouts recover to the default', () => {
   for (const value of ['', '{}', '{"version":0}', '{"version":1,"tree":{"axis":"column","first":"chat","second":"chat","ratio":0.5}}']) {
@@ -18,8 +29,7 @@ test('all dock directions round-trip with a bounded split ratio', () => {
   }
 });
 
-test('named presets retain valid layouts and skip malformed entries', async () => {
-  const { readNamedLayouts } = await import('../app-ui/ui/workspace-layout.ts');
+test('named presets retain valid layouts and skip malformed entries', () => {
   const layout = dockOverview('bottom', 0.42);
   assert.deepEqual(readNamedLayouts(JSON.stringify([
     { name: '  Review  ', layout },
@@ -30,8 +40,7 @@ test('named presets retain valid layouts and skip malformed entries', async () =
   assert.deepEqual(readNamedLayouts('invalid'), []);
 });
 
-test('tool tabs retain their order and can move by either direction', async () => {
-  const { readToolOrder, moveTool } = await import('../app-ui/ui/workspace-layout.ts');
+test('tool tabs retain their order and can move by either direction', () => {
   const order = readToolOrder(['terminal', 'file', 'file', 'unknown']);
   assert.deepEqual(order, ['terminal', 'file', 'diff']);
   assert.deepEqual(moveTool(order, 'diff', 'terminal'), ['diff', 'terminal', 'file']);
@@ -39,25 +48,107 @@ test('tool tabs retain their order and can move by either direction', async () =
   assert.deepEqual(readToolOrder(null), ['file', 'diff', 'terminal']);
 });
 
-test('workspace presets save tool placement and migrate Overview-only entries', async () => {
-  const { readNamedLayouts } = await import('../app-ui/ui/workspace-layout.ts');
+test('workspace presets migrate v1 and v2 Overview/tool entries into v4 grid', () => {
   const tools = { dock: 'bottom', split: true, order: ['diff', 'terminal', 'file'] };
   const mixed = { ...dockOverview('top', 0.35), version: 2, tools };
-  assert.deepEqual(readLayout(JSON.stringify(mixed)).tools, tools);
-  assert.deepEqual(readNamedLayouts(JSON.stringify([{ name: 'Review', layout: mixed }]))[0].layout.tools, tools);
+  const migrated = readLayout(JSON.stringify(mixed));
+  assert.equal(migrated.version, 4);
+  assert.ok(migrated.grid.cells.length >= 2);
+  assert.deepEqual(readNamedLayouts(JSON.stringify([{ name: 'Review', layout: mixed }]))[0].layout.version, 4);
   const old = { version: 1, tree: mixed.tree };
-  assert.deepEqual(readLayout(JSON.stringify(old)).tree, mixed.tree);
-  assert.equal(readLayout(JSON.stringify(old)).tools, undefined);
+  assert.equal(readLayout(JSON.stringify(old)).version, 4);
 });
 
-test('moving a tool into a nested split persists and grouping collapses the empty split', async () => {
-  const { movePane } = await import('../app-ui/ui/workspace-layout.ts');
-  const layout = movePane(defaultLayout, 'terminal', 'overview', 'bottom');
-  assert.equal(layout.splitTree.axis, 'row');
-  assert.equal(layout.splitTree.second.axis, 'column');
-  assert.deepEqual(layout.splitTree.second.first.tabs, ['overview']);
-  assert.deepEqual(layout.splitTree.second.second.tabs, ['terminal']);
-  assert.deepEqual(readLayout(JSON.stringify(layout)), layout);
-  const grouped = movePane(layout, 'terminal', 'overview', 'tab');
-  assert.deepEqual(grouped.splitTree.second.tabs, ['overview', 'terminal']);
+test('default chat-first grid collapses empty tool row and spans Overview when tools open', () => {
+  const chatOnly = computeGridLayout(defaultLayout.grid, new Set(['chat', 'overview']));
+  assert.equal(chatOnly.cells.length, 2);
+  assert.equal(chatOnly.cells.find((c) => c.tabs.includes('chat'))?.h, 100);
+  assert.equal(chatOnly.cells.find((c) => c.tabs.includes('overview'))?.h, 100);
+
+  const withTool = computeGridLayout(defaultLayout.grid, new Set(['chat', 'overview', 'terminal']));
+  assert.equal(withTool.cells.length, 3);
+  const chatRect = withTool.cells.find((c) => c.tabs.includes('chat'));
+  const termRect = withTool.cells.find((c) => c.tabs.includes('terminal'));
+  const ovRect = withTool.cells.find((c) => c.tabs.includes('overview'));
+  assert.ok(chatRect && termRect && ovRect);
+  assert.equal(chatRect.y, 0);
+  assert.ok(chatRect.h > 50 && chatRect.h < 80);
+  assert.equal(termRect.y, chatRect.h);
+  assert.equal(ovRect.h, 100);
+});
+
+test('rows retain independent per-row column ratios and independent row heights', () => {
+  const grid = {
+    rowWeights: [0.5, 0.3, 0.2],
+    rowColWeights: [
+      [0.5, 0.3, 0.2],
+      [0.25, 0.75],
+      [1],
+    ],
+    cells: [
+      { row: 0, col: 0, rowSpan: 1, colSpan: 1, tabs: ['chat'] },
+      { row: 0, col: 1, rowSpan: 1, colSpan: 1, tabs: ['file'] },
+      { row: 0, col: 2, rowSpan: 1, colSpan: 1, tabs: ['overview'] },
+      { row: 1, col: 0, rowSpan: 1, colSpan: 1, tabs: ['diff'] },
+      { row: 1, col: 1, rowSpan: 1, colSpan: 1, tabs: ['terminal'] },
+    ],
+  };
+  const open = new Set(['chat', 'file', 'overview', 'diff', 'terminal']);
+  const computed = computeGridLayout(grid, open);
+  const r0c0 = computed.cells.find((c) => c.tabs.includes('chat'));
+  const r0c1 = computed.cells.find((c) => c.tabs.includes('file'));
+  const r0c2 = computed.cells.find((c) => c.tabs.includes('overview'));
+  const r1c0 = computed.cells.find((c) => c.tabs.includes('diff'));
+  const r1c1 = computed.cells.find((c) => c.tabs.includes('terminal'));
+  assert.equal(Math.round(r0c0.w), 50);
+  assert.equal(Math.round(r0c1.w), 30);
+  assert.equal(Math.round(r0c2.w), 20);
+  assert.equal(Math.round(r1c0.w), 25);
+  assert.equal(Math.round(r1c1.w), 75);
+  assert.equal(Math.round(r0c0.h), 63);
+  assert.equal(Math.round(r1c0.h), 38);
+});
+
+test('resizing columns and rows enforces minimums and round-trips through persistence', () => {
+  let layout = movePane(defaultLayout, 'terminal', 'chat', 'right');
+  layout = movePane(layout, 'file', 'chat', 'bottom');
+  const resizedCol = resizeGridColumn(layout.grid, 0, 0, 0.99);
+  const computedCol = computeGridLayout(resizedCol, new Set(['chat', 'terminal', 'overview', 'file']));
+  const term = computedCol.cells.find((c) => c.tabs.includes('terminal'));
+  assert.ok(term && term.w >= 14.9);
+
+  const resizedRow = resizeGridRow(resizedCol, 0, 0.1);
+  const computedRow = computeGridLayout(resizedRow, new Set(['chat', 'terminal', 'overview', 'file']));
+  const chat = computedRow.cells.find((c) => c.tabs.includes('chat'));
+  assert.ok(chat && chat.h >= 14.9);
+
+  const saved = { ...layout, grid: resizedRow };
+  assert.deepEqual(readLayout(JSON.stringify(saved)), saved);
+});
+
+test('movePane supports tab, swap, and edge docking while enforcing max 3x3', () => {
+  const placed = movePane(defaultLayout, 'terminal', 'overview', 'bottom');
+  assert.equal(placed.version, 4);
+  assert.deepEqual(readLayout(JSON.stringify(placed)), placed);
+
+  const swapped = movePane(placed, 'terminal', 'chat', 'swap');
+  const termCell = swapped.grid.cells.find((c) => c.tabs.includes('terminal'));
+  const chatCell = swapped.grid.cells.find((c) => c.tabs.includes('chat'));
+  assert.equal(termCell.row, 0);
+  assert.ok(chatCell.row >= 1);
+
+  const grouped = movePane(swapped, 'terminal', 'overview', 'tab');
+  const ovCell = grouped.grid.cells.find((c) => c.tabs.includes('overview'));
+  assert.ok(ovCell.tabs.includes('terminal'));
+});
+
+test('narrow desktop reduction limits columns to 2 without mutating saved grid', () => {
+  let layout = movePane(defaultLayout, 'file', 'chat', 'right');
+  layout = movePane(layout, 'diff', 'chat', 'right');
+  const compact = computeGridLayout(layout.grid, new Set(['chat', 'file', 'diff', 'overview']), 2);
+  const row0 = compact.cells.filter((c) => c.row === 0);
+  assert.ok(row0.length <= 2, `expected <= 2 cells in row 0, got ${row0.length}`);
+  for (const cell of compact.cells) {
+    assert.ok(cell.w >= 15, `expected cell width >= 15% in 2-col mode, got ${cell.w}`);
+  }
 });
