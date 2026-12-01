@@ -3,6 +3,7 @@
 import { highlightLines, isCode } from '../ui/highlight';
 import MarkdownIt from 'markdown-it';
 import { type CSSProperties, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { CHAT_PAGE, type Approval, type Change, type GitBranch, type Chat as ChatT, type Message, type Model, type ProviderLimits, type Source } from '../data/source';
 import { ago, stamp, when } from '../ui/format';
 import { Icon } from '../ui/Icon';
@@ -343,7 +344,16 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, layout, onCh
   if (preview) panes.push('file');
   if (openDiff) panes.push('diff');
   if (terminal) panes.push('terminal');
-  const splitPanes = useSplitPanes(layout, panes, activeTool);
+  const [maxCols, setMaxCols] = useState(() => (typeof matchMedia === 'function' && matchMedia('(max-width: 1099px)').matches ? 2 : 3));
+  useEffect(() => {
+    if (typeof matchMedia !== 'function') return;
+    const mq = matchMedia('(max-width: 1099px)');
+    const sync = () => setMaxCols(mq.matches ? 2 : 3);
+    sync();
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, []);
+  const splitPanes = useSplitPanes(layout, panes, activeTool, maxCols);
   const paneDrop = usePaneDrop(panes, (pane, target, placement) => { layout.move(pane, target, placement); splitPanes.select(pane); });
   const atBottom = useRef(true);
 
@@ -442,12 +452,15 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, layout, onCh
     });
   };
 
+  const titlebarSlot = typeof document === 'undefined' ? null : document.getElementById('titlebar-workspace-actions');
+  const moveControl = <MovePaneControl panes={panes} move={(pane, target, placement) => { layout.move(pane, target, placement); splitPanes.select(pane); }} canUndo={layout.canUndo} onUndo={layout.undo} />;
+
   return (
-    <div className="chat-workspace" {...paneDrop.events} data-drop-pane={paneDrop.hint?.pane} data-drop-placement={paneDrop.hint?.placement} data-dock={layout.edge} data-overview={panelOpen}
-      data-split-tree={Boolean(layout.saved.splitTree) && !layout.maximized} data-maximized={panelOpen && layout.maximized} style={{ '--overview-size': layout.ratio * 100 + '%' } as CSSProperties}>
-            <MovePaneControl panes={panes} move={(pane, target, placement) => { layout.move(pane, target, placement); splitPanes.select(pane); }} />
+    <div className="chat-workspace" {...paneDrop.events} data-drop-pane={paneDrop.hint?.pane} data-drop-placement={paneDrop.hint?.placement} data-drop-label={paneDrop.hint?.label} data-dock={layout.edge} data-overview={panelOpen}
+      data-split-tree={String(!layout.maximized)} data-maximized={panelOpen && layout.maximized} style={{ '--overview-size': layout.ratio * 100 + '%' } as CSSProperties}>
+      {titlebarSlot ? createPortal(moveControl, titlebarSlot) : moveControl}
       {splitPanes.groups.map(({ tabs, active, position }) => (
-        <div key={tabs[0]} className="split-pane-tabs" style={{ left: position.left, top: position.top, width: position.width }} role="group" aria-label="Grouped panes" data-tab-pane={active}>
+        <div key={tabs[0]} className="split-pane-tabs" style={{ left: `calc(${position.left} + 4px)`, top: `calc(${position.top} + 4px)`, width: `calc(${position.width} - 8px)` }} role="group" aria-label="Grouped panes" data-tab-pane={active}>
           {tabs.map((pane) => <button type="button" key={pane} className="btn" aria-pressed={active === pane} data-tab-pane={pane} draggable onDragStart={(event) => startPaneDrag(event, pane)}
             onClick={() => splitPanes.select(pane)}>{paneLabels[pane]}</button>)}
         </div>
@@ -623,7 +636,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, layout, onCh
           <Overview source={source} chat={chat} position={layout.maximized ? undefined : splitPanes.positions.overview} layout={layout} onOpenChat={onOpenChat} openFile={openDiff?.file ?? null} onOpenFile={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))} onPreview={openPreview} onTerminal={openTerminal} terminal={terminal} onToast={setToast} />
         </>
       )}
-      <SplitDividers layout={layout} dividers={splitPanes.dividers} />
+      <SplitDividers layout={layout} colDividers={splitPanes.colDividers} rowDividers={splitPanes.rowDividers} />
       <DockTargets layout={layout} />
     </div>
   );
@@ -635,9 +648,9 @@ function DiffView({ change, width, onClose, layoutControl }: { change: Change; w
   return (
     <section className="panel diff-pane" style={{ width }} aria-label={`Changes in ${change.file}`}>
       <header className="diff-head">
+        {layoutControl}
         <span className="grow ellipsis" title={change.file}><b>{change.file.split('/').pop()}</b> <span className="faint">{change.file}</span></span>
         <span className="add">+{change.added}</span><span className="del">-{change.removed}</span>
-        {layoutControl}
         <button type="button" className="icon-btn" aria-label="Close diff" onClick={onClose}><Icon name="close" size={16} /></button>
       </header>
       <pre className="diff-body">
@@ -716,7 +729,6 @@ function Overview({ source, chat, position, layout, onOpenChat, openFile, onOpen
 
   return (
     <aside className="panel overview" data-pane="overview" style={position} aria-label="Overview">
-      <PaneDragHandle pane="overview" />
       <OverviewLayout layout={layout} />
       <button type="button" className="ov-row" aria-pressed={terminal === 'agent'} onClick={() => onTerminal('agent')}><Icon name="terminal" /><span className="grow">Agent terminal</span></button>
       <button type="button" className="ov-row" aria-pressed={terminal === 'workspace'} onClick={() => onTerminal('workspace')}><Icon name="terminal" /><span className="grow">Workspace terminal</span></button>

@@ -1,7 +1,7 @@
 // The app frame shared by desktop, web and phone. Navigation lives in the URL hash so
 // Back/Forward and reloads keep your place.
 import { getNotificationPermission, requestNotificationPermission, triggerServerPushTest } from '../../lib/notifications';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { type CSSProperties, useCallback, useEffect, useRef, useState } from 'react';
 import type { Approval, Chat as ChatItem, Project, ProviderLimits, Source, Today } from '../data/source';
 import { money, compact } from '../ui/format';
 import { Icon, Mark } from '../ui/Icon';
@@ -152,7 +152,25 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
   const [sidebarWidth, setSidebarWidth] = useStoredWidth('gnomcode-app-sidebar', 300, 220, 460);
   // On a phone the sidebar and overview are full-screen sheets, closed until asked for.
   const phone = () => typeof matchMedia === 'function' && matchMedia('(max-width: 760px)').matches;
-  const [sidebarOpen, setSidebarOpen] = useState(() => !phone());
+  const [sidebarOpen, setSidebarOpen] = useState(() => {
+    if (phone()) return false;
+    try { return localStorage.getItem('gnomcode-app-sidebar-open') !== 'closed'; } catch { return true; }
+  });
+  useEffect(() => {
+    if (phone()) return;
+    try { localStorage.setItem('gnomcode-app-sidebar-open', sidebarOpen ? 'open' : 'closed'); } catch { /* storage unavailable */ }
+  }, [sidebarOpen]);
+  const sidebarToggleRef = useRef<HTMLButtonElement>(null);
+  const sidebarShellRef = useRef<HTMLDivElement>(null);
+  const toggleSidebar = () => {
+    setSidebarOpen((open) => {
+      const next = !open;
+      if (!next && sidebarShellRef.current?.querySelector('.sidebar-tree-wrap')?.contains(document.activeElement)) {
+        window.requestAnimationFrame(() => sidebarToggleRef.current?.focus());
+      }
+      return next;
+    });
+  };
   const [settingsOpen, setSettingsOpen] = useState(false);
   const closeSettings = useCallback(() => setSettingsOpen(false), []);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -265,7 +283,7 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
     <div className="app">
       <header className="titlebar">
         <Mark />
-        <button type="button" className="icon-btn" style={{ marginLeft: 12 }} aria-label={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'} aria-pressed={sidebarOpen} onClick={() => setSidebarOpen((v) => !v)}><Icon name="sidebar" size={18} /></button>
+        <button type="button" ref={sidebarToggleRef} className="icon-btn" style={{ marginLeft: 12 }} aria-label={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'} aria-expanded={sidebarOpen} aria-controls="app-sidebar-shell" aria-pressed={sidebarOpen} onClick={toggleSidebar}><Icon name="sidebar" size={18} /></button>
         <button type="button" className="icon-btn" aria-label="Back" onClick={() => (embedded ? go('home') : window.history.back())}><Icon name="back" size={18} /></button>
         {!embedded && <button type="button" className="icon-btn" aria-label="Forward" onClick={() => window.history.forward()}><Icon name="forward" size={18} /></button>}
         <button type="button" className="icon-btn" aria-label="Search" aria-keyshortcuts="Control+K" title="Search (Ctrl+K)" onClick={() => setSearchOpen(true)}><Icon name="search" size={18} /></button>
@@ -273,6 +291,7 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
         {current && route.view === 'chat' && <ChatActions key={current.id} chat={current} source={source} onChanged={chatChanged} />}
         <span className="spacer" />
         {today && <span className="today">Today {money(today.costUsd, today.basis)} · {compact(today.tokens)} tokens</span>}
+        <span id="titlebar-workspace-actions" className="titlebar-workspace-actions" />
         {route.view === 'chat' && current && (
           <button type="button" className="icon-btn" aria-label={panelOpen ? 'Hide overview' : 'Show overview'} aria-pressed={panelOpen} onClick={() => setPanelOpen((v) => !v)}><Icon name={`overview-${workspaceLayout.edge}`} size={18} /></button>
         )}
@@ -290,16 +309,15 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
           {source.connection?.reconnect && <button type="button" className="btn" onClick={() => source.connection!.reconnect!()}>Reconnect</button>}
         </div>
       )}
-      <div className="body">
-        {sidebarOpen && (
-          <>
-            <Sidebar source={source} onChanged={chatChanged} chats={chats} projects={projects} searchContent={searchContent} width={sidebarWidth}
-              onNewChatIn={(p) => { setStartIn(p); go('home'); }}
-              onArchive={(p, archived) => source.archiveProject(p.id, archived).then(refresh).then(() => setToast(archived ? `${p.name} archived. Its usage still counts in Insights.` : `${p.name} restored.`)).catch((e: Error) => setToast(e.message))}
-              onDeleteChats={(list) => Promise.all(list.map((c) => source.deleteChat(c.id))).then(refresh).then(() => setToast(`${list.length} ${list.length === 1 ? 'chat' : 'chats'} deleted. Usage totals are unchanged.`)).catch((e: Error) => setToast(e.message))} view={route.view} chatId={route.chatId} onNavigate={(v) => go(v)} onOpenChat={(id) => go('chat', id)} onSettings={() => setSettingsOpen(true)} />
-            <Resizer width={sidebarWidth} onChange={setSidebarWidth} side="left" label="Resize sidebar" />
-          </>
-        )}
+      <div className="body" data-sidebar-open={sidebarOpen}>
+        <div id="app-sidebar-shell" ref={sidebarShellRef} className="sidebar-shell" data-collapsed={!sidebarOpen}
+          style={{ '--sidebar-width': sidebarWidth + 'px' } as CSSProperties}>
+          <Sidebar source={source} onChanged={chatChanged} chats={chats} projects={projects} searchContent={searchContent} width={sidebarWidth}
+            onNewChatIn={(p) => { setStartIn(p); go('home'); }}
+            onArchive={(p, archived) => source.archiveProject(p.id, archived).then(refresh).then(() => setToast(archived ? `${p.name} archived. Its usage still counts in Insights.` : `${p.name} restored.`)).catch((e: Error) => setToast(e.message))}
+            onDeleteChats={(list) => Promise.all(list.map((c) => source.deleteChat(c.id))).then(refresh).then(() => setToast(`${list.length} ${list.length === 1 ? 'chat' : 'chats'} deleted. Usage totals are unchanged.`)).catch((e: Error) => setToast(e.message))} view={route.view} chatId={route.chatId} onNavigate={(v) => go(v)} onOpenChat={(id) => go('chat', id)} onSettings={() => setSettingsOpen(true)} />
+        </div>
+        {sidebarOpen && <Resizer width={sidebarWidth} onChange={setSidebarWidth} side="left" label="Resize sidebar" />}
         {route.view === 'home' && (
           <Home key={startIn?.folder || 'home'} startIn={startIn} source={source} name={name} chats={chats?.filter((chat) => !chat.archived) ?? null} limits={limits} agent={agent} onAgent={setAgent} onOpenChat={(id) => go('chat', id)} onLaunched={(id) => { refresh(); setLaunchedAt(Date.now()); go('chat', id); }} onCompare={(a, b) => { refresh(); setLaunchedAt(Date.now()); go('compare', `${a},${b}`); }} />
         )}

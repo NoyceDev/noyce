@@ -56,7 +56,7 @@ export function MonacoEditor({ value, language, path, readOnly, diagnostics = []
       minimap: { enabled: false },
       readOnly,
       scrollBeyondLastLine: false,
-      theme: document.documentElement.dataset.theme === 'light' ? 'vs' : 'vs-dark',
+      theme: (document.documentElement.dataset.theme === 'light' || (!document.documentElement.dataset.theme && window.matchMedia?.('(prefers-color-scheme: light)').matches)) ? 'vs' : 'vs-dark',
     });
     editor.current = instance;
     const content = instance.onDidChangeModelContent(() => change.current(instance.getValue()));
