@@ -443,7 +443,7 @@ pub(crate) async fn ensure_conversation_running(
                 Some(native.to_owned()),
                 target.agent,
                 target.repo_root.ok_or(HandoffError::MissingSession)?,
-                None,
+                guard.get_session_model(native),
             )
         } else {
             let launch = guard
@@ -452,6 +452,18 @@ pub(crate) async fn ensure_conversation_running(
             (None, launch.agent, launch.repo, launch.model)
         }
     };
+    let saved_effort = if let Some(model) = &model {
+        db.lock().await.chat_effort(id, &agent, model)?
+    } else {
+        None
+    };
+    let effort = if let Some(effort) = saved_effort.as_deref()
+        && crate::api::allows_effort(&agent, model.as_deref(), effort).await
+    {
+        Some(effort)
+    } else {
+        None
+    };
     let mut random = [0u8; 8];
     getrandom::fill(&mut random).map_err(|error| HandoffError::Launch(error.to_string()))?;
     let host = format!("resume-{}", u64::from_be_bytes(random));
@@ -459,9 +471,16 @@ pub(crate) async fn ensure_conversation_running(
         let raw = native
             .strip_prefix(&format!("{agent}:"))
             .ok_or(HandoffError::UnsupportedTarget)?;
-        gnomcode_pty::resume_session(&host, &agent, Path::new(&repo), raw).await
+        gnomcode_pty::resume_session_with_effort(&host, &agent, Path::new(&repo), raw, effort).await
     } else {
-        gnomcode_pty::launch_session(&host, &agent, Path::new(&repo), model.as_deref()).await
+        gnomcode_pty::launch_session_with_effort(
+            &host,
+            &agent,
+            Path::new(&repo),
+            model.as_deref(),
+            effort,
+        )
+        .await
     }
     .map_err(|error| HandoffError::Launch(error.to_string()))?;
     let guard = db.lock().await;
@@ -744,6 +763,9 @@ pub fn prepare_handoff(
 
 /// Derives a bounded display-only label without adding chat text to sync metadata.
 pub(crate) fn conversation_title(db: &Database, session_id: &str) -> Option<String> {
+    if let Ok((Some(title), _)) = db.chat_presentation(session_id) {
+        return Some(title);
+    }
     let source = db.conversation_source(session_id).ok()?;
     db.conversation_title_candidates(&source)
         .ok()?

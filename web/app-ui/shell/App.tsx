@@ -17,6 +17,8 @@ import { Compare } from '../screens/Compare';
 import { Insights } from '../screens/Insights';
 import { Automations } from '../screens/Automations';
 import { Sidebar } from './Sidebar';
+import { ChatActions } from '../ui/ChatActions';
+import { useWorkspaceLayout } from '../ui/WorkspaceLayout';
 
 type Route = { view: 'home' | 'chat' | 'insights' | 'automations' | 'compare'; chatId: string | null };
 
@@ -58,13 +60,13 @@ function ApprovalBar({ source, chats, activeChat, onOpen }: { source: Source; ch
     return () => { live = false; window.clearInterval(timer); };
   }, [source]);
   // The chat you are looking at already shows its own approvals.
-  const shown = pending.filter((a) => a.chatId !== activeChat).slice(0, 3);
+  const shown = pending.filter((a) => a.chatId !== activeChat && !chats?.some((chat) => chat.id === activeChat && chat.hostedId === a.chatId)).slice(0, 3);
   if (!shown.length) return null;
   const decide = (a: Approval, allow: boolean) => source.decide(a.id, allow, false).then(() => setPending((p) => p.filter((x) => x.id !== a.id))).catch(() => undefined);
   return (
     <section className="approval-bar" aria-label="Waiting for you">
       {shown.map((a) => {
-        const chat = chats?.find((c) => c.id === a.chatId);
+        const chat = chats?.find((c) => c.id === a.chatId || c.hostedId === a.chatId);
         return (
           <div key={a.id} className="approval-row" role="group" aria-label={`Approval for ${chat?.title || 'a chat'}`}>
             <div className="grow">
@@ -242,6 +244,7 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
   seenList.current = chats;
   const kept = shown.current && shown.current.route === route.chatId && shown.current.misses < 2 ? shown.current.chat : null;
   const current = found || kept;
+  const workspaceLayout = useWorkspaceLayout(current?.workspace || current?.id || '');
 
   if (link === 'signed-out') {
     return (
@@ -254,6 +257,10 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
     );
   }
 
+  const chatChanged = async (id: string, action: string) => {
+    if ((action === 'delete' || action === 'archive') && current?.id === id) go('home');
+    await refresh();
+  };
   return (
     <div className="app">
       <header className="titlebar">
@@ -263,14 +270,18 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
         {!embedded && <button type="button" className="icon-btn" aria-label="Forward" onClick={() => window.history.forward()}><Icon name="forward" size={18} /></button>}
         <button type="button" className="icon-btn" aria-label="Search" aria-keyshortcuts="Control+K" title="Search (Ctrl+K)" onClick={() => setSearchOpen(true)}><Icon name="search" size={18} /></button>
         {current && <div className="crumb"><span>{current.project}</span><span aria-hidden="true">/</span><b>{current.title}</b></div>}
+        {current && route.view === 'chat' && <ChatActions key={current.id} chat={current} source={source} onChanged={chatChanged} />}
         <span className="spacer" />
         {today && <span className="today">Today {money(today.costUsd, today.basis)} · {compact(today.tokens)} tokens</span>}
         {route.view === 'chat' && current && (
-          <button type="button" className="icon-btn" aria-label={panelOpen ? 'Hide overview' : 'Show overview'} aria-pressed={panelOpen} onClick={() => setPanelOpen((v) => !v)}><Icon name="panel" size={18} /></button>
+          <button type="button" className="icon-btn" aria-label={panelOpen ? 'Hide overview' : 'Show overview'} aria-pressed={panelOpen} onClick={() => setPanelOpen((v) => !v)}><Icon name={`overview-${workspaceLayout.edge}`} size={18} /></button>
         )}
       </header>
 
-      {searchOpen && <Search chats={(chats || []).flatMap((c) => [c, ...c.subagents])} onOpen={(id) => go('chat', id)} onClose={() => setSearchOpen(false)} />}
+      {searchOpen && <Search chats={(chats || []).filter((c) => !c.archived).flatMap((c) => [c, ...c.subagents])} commands={current ? [{
+        title: panelOpen ? 'Hide overview' : 'Show overview',
+        action: () => setPanelOpen((open) => !open),
+      }] : undefined} onOpen={(id) => go('chat', id)} onClose={() => setSearchOpen(false)} />}
       {link === 'ready' && source.connection && <NotifyPrompt />}
       {link === 'ready' && <ApprovalBar source={source} chats={chats} activeChat={route.chatId} onOpen={(id) => go('chat', id)} />}
       {link !== 'ready' && LINK_TEXT[link] && (
@@ -282,7 +293,7 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
       <div className="body">
         {sidebarOpen && (
           <>
-            <Sidebar chats={chats} projects={projects} searchContent={searchContent} width={sidebarWidth}
+            <Sidebar source={source} onChanged={chatChanged} chats={chats} projects={projects} searchContent={searchContent} width={sidebarWidth}
               onNewChatIn={(p) => { setStartIn(p); go('home'); }}
               onArchive={(p, archived) => source.archiveProject(p.id, archived).then(refresh).then(() => setToast(archived ? `${p.name} archived. Its usage still counts in Insights.` : `${p.name} restored.`)).catch((e: Error) => setToast(e.message))}
               onDeleteChats={(list) => Promise.all(list.map((c) => source.deleteChat(c.id))).then(refresh).then(() => setToast(`${list.length} ${list.length === 1 ? 'chat' : 'chats'} deleted. Usage totals are unchanged.`)).catch((e: Error) => setToast(e.message))} view={route.view} chatId={route.chatId} onNavigate={(v) => go(v)} onOpenChat={(id) => go('chat', id)} onSettings={() => setSettingsOpen(true)} />
@@ -290,9 +301,9 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
           </>
         )}
         {route.view === 'home' && (
-          <Home key={startIn?.folder || 'home'} startIn={startIn} source={source} name={name} chats={chats} limits={limits} agent={agent} onAgent={setAgent} onOpenChat={(id) => go('chat', id)} onLaunched={(id) => { refresh(); setLaunchedAt(Date.now()); go('chat', id); }} onCompare={(a, b) => { refresh(); setLaunchedAt(Date.now()); go('compare', `${a},${b}`); }} />
+          <Home key={startIn?.folder || 'home'} startIn={startIn} source={source} name={name} chats={chats?.filter((chat) => !chat.archived) ?? null} limits={limits} agent={agent} onAgent={setAgent} onOpenChat={(id) => go('chat', id)} onLaunched={(id) => { refresh(); setLaunchedAt(Date.now()); go('chat', id); }} onCompare={(a, b) => { refresh(); setLaunchedAt(Date.now()); go('compare', `${a},${b}`); }} />
         )}
-        {route.view === 'chat' && current && <Chat key={route.chatId || current.id} source={source} chat={current} limits={limits} onOpenChat={(id) => go('chat', id)} panelOpen={panelOpen} onChanged={refresh} />}
+        {route.view === 'chat' && current && <Chat key={route.chatId || current.id} source={source} chat={current} limits={limits} onOpenChat={(id) => go('chat', id)} panelOpen={panelOpen} layout={workspaceLayout} onChanged={refresh} />}
         {route.view === 'chat' && !current && (
           <main className="panel empty" style={{ flex: 1 }}>{chats === null ? <div style={{ width: 'min(720px, 100%)', margin: '0 auto', alignSelf: 'flex-start', padding: 28 }}><SkChat /></div> : 'This chat is not on this computer.'}</main>
         )}

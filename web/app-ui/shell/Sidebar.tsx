@@ -3,6 +3,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { type Chat, type Project, isHiddenProject } from '../data/source';
 import { Confirm } from '../ui/Confirm';
+import { ChatActions } from '../ui/ChatActions';
+import type { Source } from '../data/source';
 import { ago } from '../ui/format';
 import { Icon } from '../ui/Icon';
 import { SkRows } from '../ui/Skeleton';
@@ -15,8 +17,10 @@ const STATES: [string, string][] = [['all', 'Any status'], ['running', 'Running'
 
 type Group = { project: string; chats: Chat[]; latest: number };
 
-export function Sidebar({ chats, projects, searchContent, width, view, chatId, onNavigate, onOpenChat, onSettings, onNewChatIn, onArchive, onDeleteChats }: {
+export function Sidebar({ chats, projects, searchContent, width, view, chatId, onNavigate, onOpenChat, onSettings, onNewChatIn, onArchive, onDeleteChats, source, onChanged }:  {
   chats: Chat[] | null;
+  source: Source;
+  onChanged: (id: string, action: string) => Promise<unknown>;
   /** Finds chats by what was said in them (the desktop searches its local history). */
   searchContent?: (query: string) => Promise<{ id: string; snippet: string }[]>;
   width: number;
@@ -30,6 +34,7 @@ export function Sidebar({ chats, projects, searchContent, width, view, chatId, o
   onArchive: (p: Project, archived: boolean) => void;
   onDeleteChats: (chats: Chat[]) => void;
 }) {
+  const [archivedChats, setArchivedChats] = useState(false);
   const [showTemp, setShowTemp] = usePref('show-temp-folders', false);
   const [showArchived, setShowArchived] = usePref('show-archived-projects', false);
   const [agentFilter, setAgentFilter] = usePref('sidebar-agent', 'all');
@@ -69,6 +74,7 @@ export function Sidebar({ chats, projects, searchContent, width, view, chatId, o
     const q = query.trim().toLowerCase();
     const map = new Map<string, Group>();
     for (const c of chats || []) {
+      if (Boolean(c.archived) !== archivedChats) continue;
       if (agentFilter !== 'all' && c.agent !== agentFilter) continue;
       if (stateFilter !== 'all' && c.state !== stateFilter) continue;
       if (q && !`${c.title} ${c.project}`.toLowerCase().includes(q) && !found.has(c.id)) continue;
@@ -86,7 +92,7 @@ export function Sidebar({ chats, projects, searchContent, width, view, chatId, o
       hiddenTemp: showTemp ? 0 : all.filter(isTemp).length,
       hiddenArchived: showArchived ? 0 : all.filter((g) => !isTemp(g) && isArchived(g)).length,
     };
-  }, [chats, showTemp, showArchived, byName, agentFilter, stateFilter, query, sort, found]);
+  }, [chats, archivedChats, showTemp, showArchived, byName, agentFilter, stateFilter, query, sort, found]);
   useEffect(() => setProjectLimit(PROJECT_PAGE), [agentFilter, stateFilter, query, sort]);
   useEffect(() => {
     if (!filterOpen) return;
@@ -104,7 +110,10 @@ export function Sidebar({ chats, projects, searchContent, width, view, chatId, o
       <button type="button" className="nav-row" aria-current={view === 'automations' ? 'page' : undefined} onClick={() => onNavigate('automations')}><Icon name="clock" />Automations</button>
 
       <div className="section-head">
-        <span>Projects</span>
+        <span>{archivedChats ? 'Archived chats' : 'Projects'}</span>
+        <button type="button" className="btn" aria-pressed={archivedChats} onClick={() => setArchivedChats(!archivedChats)}>
+          {archivedChats ? 'Active chats' : 'Archived'}
+        </button>
         <button type="button" className="icon-btn filter-btn" data-on={filtering || undefined} aria-label="Filter and sort chats" aria-haspopup="dialog" aria-expanded={filterOpen} onClick={() => setFilterOpen((v) => !v)}>
           <Icon name="filter" size={15} />
         </button>
@@ -156,12 +165,14 @@ export function Sidebar({ chats, projects, searchContent, width, view, chatId, o
                 )}
               </div>
               {isOpen && list.map((c) => (
-                <button key={c.id} type="button" className="chat-row" aria-current={chatId === c.id || (chatId && chatId === c.hostedId) ? 'page' : undefined} onClick={() => onOpenChat(c.id)}>
+                <div className="chat-row-wrap" key={c.id}><button type="button" className="chat-row" aria-current={chatId === c.id || (chatId && chatId === c.hostedId) ? 'page' : undefined} onClick={() => onOpenChat(c.id)}>
                   <span className={`dot ${c.state === 'idle' ? 'none' : c.state}`} aria-label={c.state === 'idle' ? undefined : c.state === 'running' ? 'Running' : 'Needs you'} />
                   <span className="title">{c.title}</span>
                   <span className="when">{ago(c.lastAt)}</span>
                   {found.get(c.id) && <span className="hit">{found.get(c.id)}</span>}
                 </button>
+                  <ChatActions chat={c} source={source} onChanged={onChanged} />
+                </div>
               ))}
               {isOpen && g.chats.length > PER_PROJECT && !expanded[g.project] && (
                 <button type="button" className="hidden-note" style={{ paddingLeft: 40 }} onClick={() => setExpanded({ ...expanded, [g.project]: true })}>

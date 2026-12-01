@@ -7,6 +7,11 @@ import { leftTone, when } from '../ui/format';
 import { Icon } from '../ui/Icon';
 import { SkRows } from '../ui/Skeleton';
 
+function effortLabel(value: string): string {
+  return ({ low: 'Light', xhigh: 'Extra high' } as Record<string, string>)[value]
+    ?? value[0].toUpperCase() + value.slice(1);
+}
+
 function leftText(p: ProviderLimits): string | null {
   const pct = p.headline?.leftPct;
   return pct == null ? p.note : `${Math.round(pct)}% left`;
@@ -15,14 +20,14 @@ function leftText(p: ProviderLimits): string | null {
 /** Where a new chat runs: this computer, or a WSL distribution on it. */
 export interface Target { distro: string | null; label: string }
 
-export interface SendOptions { files: File[]; dueAt?: number }
+export interface SendOptions { files: File[]; dueAt?: number; effort?: string }
 
 type QuickAction = { id: string; label: string; prompt: string };
 
 // Unsent text per chat. It outlives the box, so a list refresh that rebuilds the chat never loses a draft.
 const drafts = new Map<string, string>();
 
-export function Composer({ source, limits, agent, model = null, onAgent, project, placeholder, onSend, running = false, onStop, chips = true, projects = [], onProject, onBrowse, busy = false, sendBlocked = false, mention, target, onTarget, canSchedule = false, draftKey = 'new' }: {
+export function Composer({ source, limits, agent, model = null, onAgent, project, placeholder, onSend, running = false, onStop, chips = true, projects = [], onProject, onBrowse, busy = false, sendBlocked = false, mention, target, onTarget, canSchedule = false, effortOnLaunch = false, effortChat, draftKey = 'new' }: {
   source: Source;
   limits: ProviderLimits[] | null;
   agent: string;
@@ -47,6 +52,8 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   target?: Target;
   onTarget?: (t: Target) => void;
   canSchedule?: boolean;
+  effortOnLaunch?: boolean;
+  effortChat?: string;
   /** Which chat the unsent text belongs to. */
   draftKey?: string;
 }) {
@@ -63,18 +70,57 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     if (el && text && !el.value) el.value = text;
   }, []);
   const [files, setFiles] = useState<File[]>([]);
-  const [menu, setMenu] = useState<'agent' | 'folder' | 'target' | 'later' | null>(null);
+  const [menu, setMenu] = useState<'agent' | 'folder' | 'target' | 'later' | 'effort' | null>(null);
   const [usage, setUsage] = useState(false);
   const [actions, setActions] = useState<QuickAction[] | null>(null);
   const [mentions, setMentions] = useState<string[]>([]);
   const [distros, setDistros] = useState<{ name: string; label: string }[] | null>(null);
   const [later, setLater] = useState('');
   const [models, setModels] = useState<Model[]>([]);
+  const [effortChoice, setEffortChoice] = useState<{ agent: string; model: string; value: string }>();
+  const [effortError, setEffortError] = useState('');
+  const [effortSaving, setEffortSaving] = useState(false);
+  const effortTrigger = useRef<HTMLButtonElement>(null);
   const box = useRef<HTMLDivElement>(null);
   const area = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const current = limits?.find((p) => p.provider === agent) || null;
   const currentModel = models.find((m) => m.agent === agent && m.id === model) || null;
+
+  const levels = effortOnLaunch || effortChat ? currentModel?.reasoningEffort?.levels ?? [] : [];
+  const effort = effortChoice && effortChoice.agent === agent && effortChoice.model === model &&
+    levels.includes(effortChoice.value) ? effortChoice.value : undefined;
+
+  useEffect(() => {
+    setEffortChoice(undefined);
+    setEffortError('');
+    if (!effortChat || !model) return;
+    let current = true;
+    source.command({ type: 'chat_effort', session_id: effortChat, agent, model }, 'chat_effort_ack')
+      .then((reply) => {
+        if (current && typeof reply.effort === 'string') setEffortChoice({ agent, model, value: reply.effort });
+      })
+      .catch(() => undefined);
+    return () => { current = false; };
+  }, [source, agent, model, effortOnLaunch, effortChat]);
+
+  const chooseEffort = async (value: string) => {
+    if (!model) return;
+    setEffortError('');
+    if (!effortChat) { setEffortChoice(value ? { agent, model, value } : undefined); return; }
+    setEffortSaving(true);
+    try {
+      const reply = await source.command(
+        { type: 'chat_effort', session_id: effortChat, agent, model, effort: value || null },
+        'chat_effort_ack',
+      );
+      setEffortChoice(typeof reply.effort === 'string' ? { agent, model, value: reply.effort } : undefined);
+    } catch (cause) {
+      setEffortError(cause instanceof Error ? cause.message : 'Could not save thinking effort.');
+    } finally {
+      setEffortSaving(false);
+    }
+  };
 
   useEffect(() => { source.models().then(setModels).catch(() => undefined); }, [source]);
 
@@ -82,6 +128,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     if (!menu) return;
     const close = (e: Event) => {
       if (e instanceof KeyboardEvent ? e.key === 'Escape' : !box.current?.contains(e.target as Node)) {
+        if (menu === 'effort' && e instanceof KeyboardEvent) effortTrigger.current?.focus();
         setMenu(null);
         setUsage(false);
       }
@@ -140,7 +187,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     const value = text.trim();
     if (!value && files.length === 0) return;
     setMenu(null);
-    const result = onSend(value, { files, dueAt });
+    const result = onSend(value, { files, dueAt, effort: effortOnLaunch ? effort : undefined });
     if (result) {
       setSending(true);
       try {
@@ -310,6 +357,23 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             {current && leftText(current) && <span className="sub ellipsis">· {leftText(current)}</span>}
             <Icon name="chevronDown" size={14} />
           </button>
+          {levels.length > 0 && <button type="button" className="model-btn" ref={effortTrigger}
+            aria-haspopup="dialog" aria-expanded={menu === 'effort'} onClick={() => setMenu(menu === 'effort' ? null : 'effort')}>
+            {effort ? effortLabel(effort) : 'Select effort'}
+          </button>}
+          {menu === 'effort' && levels.length > 0 && <div role="dialog" aria-label="Thinking effort"
+            className="menu effort-menu" style={menuStyle}>
+            <label className="label">{currentModel?.name}
+              <select aria-label="Thinking effort" autoFocus value={effort ?? ''} disabled={effortSaving}
+                onChange={(event) => { void chooseEffort(event.target.value); }}>
+                <option value="">Provider default{currentModel?.reasoningEffort?.default ? ' · ' + effortLabel(currentModel.reasoningEffort.default) : ''}</option>
+                {levels.map((level) => <option key={level} value={level}>{effortLabel(level)}</option>)}
+              </select>
+            </label>
+            {effortChat && <p className="faint small">Applies the next time this chat resumes.</p>}
+            {effortError && <p className="error" role="alert">{effortError}</p>}
+            <button type="button" className="btn" disabled={effortSaving} onClick={() => { setMenu(null); effortTrigger.current?.focus(); }}>Done</button>
+          </div>}
           <span className="grow" />
           {canSchedule && text.trim() && (
             <button type="button" className="icon-btn" aria-label="Send later" aria-expanded={menu === 'later'} onClick={() => setMenu(menu === 'later' ? null : 'later')}><Icon name="clock" size={17} /></button>

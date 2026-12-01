@@ -66,6 +66,8 @@ pub struct LaunchSessionRequest {
     pub repo_path: String,
     /// Optional model identifier.
     pub model: Option<String>,
+    /// The model's advertised native thinking effort.
+    pub effort: Option<String>,
     /// Run the agent in its own git worktree on a new branch (ADR 0051).
     #[serde(default)]
     pub worktree: bool,
@@ -80,6 +82,15 @@ pub(super) async fn launch_session_handler(
     Json(payload): Json<LaunchSessionRequest>,
 ) -> Result<axum::response::Response, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
+    if let Some(effort) = &payload.effort
+        && !crate::api::allows_effort(&payload.agent, payload.model.as_deref(), effort).await
+    {
+        return Ok((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"message":"This model does not support that thinking effort."})),
+        )
+            .into_response());
+    }
     let session_id = format!(
         "{}-{}",
         payload.agent,
@@ -129,21 +140,30 @@ pub(super) async fn launch_session_handler(
     let cwd = isolated
         .as_ref()
         .map_or_else(|| repo.to_path_buf(), |record| record.cwd.clone().into());
-    match gnomcode_pty::launch_session(&session_id, &payload.agent, &cwd, payload.model.as_deref())
-        .await
+    match gnomcode_pty::launch_session_with_effort(
+        &session_id,
+        &payload.agent,
+        &cwd,
+        payload.model.as_deref(),
+        payload.effort.as_deref(),
+    )
+    .await
     {
         Ok(record) => {
-            state
-                .db
-                .lock()
-                .await
-                .save_conversation_launch(
-                    &record.session_id,
-                    &record.agent,
-                    &record.repo_path,
-                    record.model.as_deref(),
-                )
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            let db = state.db.lock().await;
+            db.save_conversation_launch(
+                &record.session_id,
+                &record.agent,
+                &record.repo_path,
+                record.model.as_deref(),
+            )
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            if let (Some(model), Some(effort)) =
+                (payload.model.as_deref(), payload.effort.as_deref())
+            {
+                db.save_chat_effort(&record.session_id, &record.agent, model, effort)
+                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            }
             let mut body =
                 serde_json::to_value(&record).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
             if let (Some(isolated), Some(fields)) = (&isolated, body.as_object_mut())
@@ -479,6 +499,7 @@ pub(super) async fn list_hosted_sessions_handler(
                 "session_id": root,
                 "agent": r.agent,
                 "title": title,
+                "archived": db.chat_presentation(&root).is_ok_and(|(_, archived)| archived),
                 "repo_path": r.repo_path,
                 "model": pending.or(observed).or(r.model.as_ref()),
                 "model_observed": pending.is_none() && observed.is_some(),
@@ -898,6 +919,10 @@ pub(super) async fn list_sessions_handler(
             );
             let mut row = serde_json::to_value(&s).unwrap_or_default();
             row["managed"] = serde_json::json!(managed);
+            row["archived"] = serde_json::json!(
+                db.chat_presentation(&s.id)
+                    .is_ok_and(|(_, archived)| archived)
+            );
             row
         })
         .collect();

@@ -227,7 +227,7 @@ function XTermView({ source, terminalId }: { source: Source; terminalId: string 
 }
 
 /** The agent's own terminal, or the chat's workspace shells as tabs (new, switch, close). */
-export function TerminalPane({ source, chat, workspace = false, onClose }: { source: Source; chat: Chat; workspace?: boolean; onClose: () => void }) {
+export function TerminalPane({ source, chat, workspace = false, onClose, layoutControl }: { source: Source; chat: Chat; workspace?: boolean; onClose: () => void; layoutControl?: React.ReactNode }) {
   const chatId = chat.hostedId || chat.id;
   const [shells, setShells] = useState<string[] | null>(workspace ? null : [chatId]);
   const [active, setActive] = useState<string | null>(workspace ? null : chatId);
@@ -255,6 +255,7 @@ export function TerminalPane({ source, chat, workspace = false, onClose }: { sou
       <header className="diff-head">
         <span className="grow ellipsis"><b>{workspace ? 'Workspace terminal' : 'Agent terminal'}</b> <span className="faint">{chat.project}</span></span>
         {workspace && <button type="button" className="icon-btn" aria-label="New terminal" title="New terminal" onClick={() => open(true)}><Icon name="plus" size={16} /></button>}
+        {layoutControl}
         <button type="button" className="icon-btn" aria-label="Hide terminal" title="Hide (shells keep running)" onClick={onClose}><Icon name="close" size={16} /></button>
       </header>
       {workspace && shells && shells.length > 0 && (
@@ -340,7 +341,7 @@ const EDITABLE = new Set(['text', 'code', 'markdown', 'json', 'csv']);
 const md = new MarkdownIt({ html: false, linkify: true, highlight: (code, lang) => (isCode(lang, '') ? highlightLines(code, lang).join(String.fromCharCode(10)) : '') });
 onlyWebLinks(md);
 
-export function FileView({ source, chat, preview, width, onClose, onOpenFile }: { source: Source; chat: Chat; preview: Preview; width: number; onClose: () => void; onOpenFile?: (p: Preview) => void }) {
+export function FileView({ source, chat, preview, width, onClose, onOpenFile, layoutControl }: { source: Source; chat: Chat; preview: Preview; width: number; onClose: () => void; onOpenFile?: (p: Preview) => void; layoutControl?: React.ReactNode }) {
   const [draft, setDraft] = useState<string | null>(null);
   const [saved, setSaved] = useState(preview.content);
   const [note, setNote] = useState('');
@@ -378,6 +379,7 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile }: 
             {(preview.dataUrl || saved != null) && <button type="button" className="icon-btn" aria-label="Save to device" title="Save to device" onClick={() => saveToDevice(preview.name, { dataUrl: preview.dataUrl, text: saved }).then((r) => setNote(r === 'failed' ? 'Could not save this file.' : r === 'shared' ? '' : `Saved ${preview.name}.`))}><Icon name="download" size={16} /></button>}
           </>
         )}
+        {layoutControl}
         <button type="button" className="icon-btn" aria-label="Close file" onClick={onClose}><Icon name="close" size={16} /></button>
       </header>
       {note && <p className="term-note" role="status">{note}</p>}

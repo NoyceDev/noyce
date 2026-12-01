@@ -17,6 +17,8 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 pub enum ApprovalOutcome {
     /// Approved once by the user.
     Allow,
+    /// The explicitly approved native command for this provider session.
+    AllowForSession,
     /// Denied by the user.
     Deny,
     /// No decision (no listener, expired, or cancelled): never auto-allow.
@@ -36,6 +38,8 @@ pub struct CodexApprovalRequest {
     pub summary: String,
     /// Raw `permissions` object when `method == "item/permissions/requestApproval"`.
     pub requested_permissions: Option<Value>,
+    /// Exact display scope when the provider explicitly offers a session choice.
+    pub session_scope: Option<String>,
 }
 
 /// Extracts an ADR 0032 approval request from a Codex `app-server` JSON-RPC server request.
@@ -49,6 +53,9 @@ pub fn parse_server_request(msg: &Value) -> Option<CodexApprovalRequest> {
     let method = msg.get("method").and_then(Value::as_str)?;
     let params = msg.get("params").unwrap_or(&Value::Null);
 
+    let session_scope = (method == "item/commandExecution/requestApproval")
+        .then(|| command_session_scope(params))
+        .flatten();
     match method {
         "item/commandExecution/requestApproval" | "execCommandApproval" => {
             let command = params
@@ -77,6 +84,7 @@ pub fn parse_server_request(msg: &Value) -> Option<CodexApprovalRequest> {
                 tool: "Bash".to_owned(),
                 summary: redact_summary("Bash", &command),
                 requested_permissions: None,
+                session_scope,
             })
         }
         "item/fileChange/requestApproval" | "applyPatchApproval" => {
@@ -91,6 +99,7 @@ pub fn parse_server_request(msg: &Value) -> Option<CodexApprovalRequest> {
                 tool: "Edit".to_owned(),
                 summary: redact_summary("Edit", detail),
                 requested_permissions: None,
+                session_scope: None,
             })
         }
         "item/permissions/requestApproval" => {
@@ -104,10 +113,41 @@ pub fn parse_server_request(msg: &Value) -> Option<CodexApprovalRequest> {
                 tool: "Permissions".to_owned(),
                 summary: redact_summary("Permissions", detail),
                 requested_permissions: params.get("permissions").cloned(),
+                session_scope: None,
             })
         }
         _ => None,
     }
+}
+
+fn command_session_scope(params: &Value) -> Option<String> {
+    if params["kind"] != "command"
+        || [
+            "networkApprovalContext",
+            "additionalPermissions",
+            "approvalId",
+            "proposedNetworkPolicyAmendments",
+        ]
+        .iter()
+        .any(|key| !params[*key].is_null())
+        || !params["availableDecisions"]
+            .as_array()?
+            .iter()
+            .any(|choice| choice == "acceptForSession")
+    {
+        return None;
+    }
+    let command = params["command"].as_str()?.trim();
+    let cwd = params["cwd"].as_str()?.trim();
+    if command.is_empty() || cwd.is_empty() || params["command"] != command || params["cwd"] != cwd
+    {
+        return None;
+    }
+    let scope = format!("{command} in {cwd}");
+    (redact_summary("", &scope) == scope
+        && gnomcode_core::redact::redact_chat_content(&scope) == scope
+        && !scope.chars().any(char::is_control))
+    .then_some(scope)
 }
 
 /// Builds the JSON-RPC response payload for a Codex `app-server` approval request.
@@ -119,6 +159,10 @@ pub fn build_approval_response(req: &CodexApprovalRequest, outcome: ApprovalOutc
         "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
             let decision = match outcome {
                 ApprovalOutcome::Allow => "accept",
+                ApprovalOutcome::AllowForSession if req.session_scope.is_some() => {
+                    "acceptForSession"
+                }
+                ApprovalOutcome::AllowForSession => "cancel",
                 ApprovalOutcome::Deny => "decline",
                 ApprovalOutcome::NoDecision => "cancel",
             };
@@ -128,7 +172,7 @@ pub fn build_approval_response(req: &CodexApprovalRequest, outcome: ApprovalOutc
             let decision = match outcome {
                 ApprovalOutcome::Allow => "approved",
                 ApprovalOutcome::Deny => "denied",
-                ApprovalOutcome::NoDecision => "abort",
+                ApprovalOutcome::NoDecision | ApprovalOutcome::AllowForSession => "abort",
             };
             json!({ "decision": decision })
         }
@@ -138,7 +182,9 @@ pub fn build_approval_response(req: &CodexApprovalRequest, outcome: ApprovalOutc
                     .requested_permissions
                     .clone()
                     .unwrap_or_else(|| json!({})),
-                ApprovalOutcome::Deny | ApprovalOutcome::NoDecision => json!({}),
+                ApprovalOutcome::Deny
+                | ApprovalOutcome::NoDecision
+                | ApprovalOutcome::AllowForSession => json!({}),
             };
             json!({ "permissions": permissions })
         }
@@ -257,6 +303,7 @@ pub async fn request_daemon_approval(
             "session_id": session_id,
             "tool": req.tool,
             "summary": req.summary,
+            "native_session_scope": req.session_scope,
         }))
         .send()
         .await
@@ -286,6 +333,9 @@ pub async fn request_daemon_approval(
     };
     match waited.get("outcome").and_then(Value::as_str) {
         Some("allow") => ApprovalOutcome::Allow,
+        Some("allow_provider_session") if req.session_scope.is_some() => {
+            ApprovalOutcome::AllowForSession
+        }
         Some("deny") => ApprovalOutcome::Deny,
         _ => ApprovalOutcome::NoDecision,
     }
@@ -371,5 +421,49 @@ mod tests {
         assert_eq!(lines[0]["result"]["decision"], json!("accept"));
         assert_eq!(lines[1]["id"], json!(8));
         assert_eq!(lines[1]["result"]["decision"], json!("decline"));
+    }
+}
+
+#[cfg(test)]
+mod native_scope_tests {
+    use super::*;
+
+    #[test]
+    fn exact_session_choice_requires_an_advertised_plain_command() {
+        let mut message = json!({"id":1,"method":"item/commandExecution/requestApproval","params":{
+            "kind":"command","command":"git status","cwd":"C:/fixture","availableDecisions":["accept","acceptForSession","decline"]
+        }});
+        let request = parse_server_request(&message).unwrap();
+        assert_eq!(
+            request.session_scope.as_deref(),
+            Some("git status in C:/fixture")
+        );
+        assert_eq!(
+            build_approval_response(&request, ApprovalOutcome::AllowForSession)["result"]["decision"],
+            "acceptForSession"
+        );
+        message["params"]["networkApprovalContext"] = json!({"host":"example.invalid"});
+        let network = parse_server_request(&message).unwrap();
+        assert!(network.session_scope.is_none());
+        assert_eq!(
+            build_approval_response(&network, ApprovalOutcome::AllowForSession)["result"]["decision"],
+            "cancel"
+        );
+        message["params"]["networkApprovalContext"] = Value::Null;
+        message["params"]["command"] = json!("git  status");
+        assert!(
+            parse_server_request(&message)
+                .unwrap()
+                .session_scope
+                .is_none()
+        );
+        message["params"]["command"] = json!("git status");
+        message["params"]["availableDecisions"] = Value::Null;
+        assert!(
+            parse_server_request(&message)
+                .unwrap()
+                .session_scope
+                .is_none()
+        );
     }
 }

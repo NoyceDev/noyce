@@ -70,7 +70,7 @@ test('a chat opens with its messages and the overview panel toggles', async ({ p
   await expect(page).toHaveURL(/#\/chat\//);
   await expect(page.getByRole('region', { name: 'Conversation' })).toBeVisible();
   await expect(page.locator('.crumb')).toBeVisible();
-  const toggle = page.getByRole('button', { name: /overview/i });
+  const toggle = page.getByRole('button', { name: /^(Show|Hide) overview$/i });
   const overview = page.getByRole('complementary', { name: 'Overview' });
   const before = await overview.isVisible();
   await toggle.click();
@@ -1072,4 +1072,258 @@ test('pane resize guides stay centered in their gaps while dragging', async ({ p
     await page.mouse.up();
     expect(offset, name).toBeLessThanOrEqual(1);
   }
+  const tools = page.getByRole('tablist', { name: 'Open tools' });
+  const diff = tools.getByRole('tab', { name: 'Diff' });
+  const file = tools.getByRole('tab', { name: 'File' });
+  await expect(diff).toHaveAttribute('aria-selected', 'true');
+  await diff.focus();
+  await diff.press('ArrowLeft');
+  await expect(file).toBeFocused();
+  await expect(file).toHaveAttribute('aria-selected', 'true');
+  await file.press('Alt+ArrowRight');
+  await expect(tools.getByRole('tab').first()).toHaveText('Diff');
+  await page.getByLabel('Tool layout', { exact: true }).click();
+  await page.getByRole('button', { name: 'Split tools' }).click();
+  await expect(tools).toBeHidden();
+  await expect(page.getByRole('tabpanel', { name: 'File' })).toBeVisible();
+  await expect(page.getByRole('tabpanel', { name: 'Diff' })).toBeVisible();
+  const gap = await page.locator('.workspace-tool-body').evaluate((body) => {
+    const [first, second] = [...body.children].map((panel) => panel.getBoundingClientRect());
+    return second.top - first.bottom;
+  });
+  expect(gap).toBe(12);
+  const insets = await page.locator('.workspace-tool-panel .diff-head').evaluateAll((headers) =>
+    headers.map((header) => [getComputedStyle(header).paddingBlockStart, getComputedStyle(header).paddingInlineStart]));
+  expect(insets).toEqual([['12px', '16px'], ['12px', '16px']]);
+  await page.getByRole('button', { name: 'Group as tabs' }).click();
+  await expect(page.getByRole('tabpanel', { name: 'Diff' })).toBeHidden();
+  const toolDock = page.getByRole('combobox', { name: 'Dock tools' });
+  const main = page.locator('.chat-workspace-main');
+  const chat = page.getByRole('region', { name: 'Conversation' });
+  const group = page.getByRole('region', { name: 'Open tools' });
+  for (const edge of ['left', 'top', 'bottom', 'right']) {
+    await toolDock.selectOption(edge);
+    await expect(main).toHaveAttribute('data-tool-dock', edge);
+    const divider = page.getByRole('separator', { name: 'Resize file view' });
+    const horizontal = edge === 'top' || edge === 'bottom';
+    await expect(divider).toHaveAttribute('aria-orientation', horizontal ? 'horizontal' : 'vertical');
+    const size = Number(await divider.getAttribute('aria-valuenow'));
+    await divider.press(horizontal ? 'ArrowDown' : 'ArrowRight');
+    await expect(divider).toHaveAttribute('aria-valuenow', String(size + (edge === 'top' || edge === 'left' ? 16 : -16)));
+
+    const chatBox = (await chat.boundingBox())!;
+    const toolBox = (await group.boundingBox())!;
+    if (edge === 'left') expect(toolBox.x).toBeLessThan(chatBox.x);
+    else if (edge === 'right') expect(toolBox.x).toBeGreaterThan(chatBox.x);
+    else if (edge === 'top') expect(toolBox.y).toBeLessThan(chatBox.y);
+    else expect(toolBox.y).toBeGreaterThan(chatBox.y);
+  }
+  await toolDock.selectOption('bottom');
+  await page.reload();
+  await expect(main).toHaveAttribute('data-tool-dock', 'bottom');
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await overview.getByRole('button', { name: 'Agent terminal', exact: true }).click();
+  const terminalDivider = page.getByRole('separator', { name: 'Resize terminal' });
+  await expect(terminalDivider).toHaveAttribute('aria-orientation', 'horizontal');
+  const priorHeight = Number(await terminalDivider.getAttribute('aria-valuenow'));
+  await terminalDivider.press('ArrowUp');
+  await expect(terminalDivider).toHaveAttribute('aria-valuenow', String(priorHeight + 16));
+  await page.getByLabel('Tool layout', { exact: true }).click();
+  await page.getByRole('combobox', { name: 'Dock tools' }).selectOption('left');
+  await expect(terminalDivider).toHaveAttribute('aria-orientation', 'vertical');
+  const priorWidth = Number(await terminalDivider.getAttribute('aria-valuenow'));
+  await terminalDivider.press('ArrowRight');
+  await expect(terminalDivider).toHaveAttribute('aria-valuenow', String(priorWidth + 16));
+});
+
+test('Overview docks by keyboard and drag, and restores its workspace layout after reload', async ({ page, openApp }) => {
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const show = page.getByRole('button', { name: 'Show overview' });
+  if (await show.isVisible()) await show.click();
+  const workspace = page.locator('.chat-workspace');
+  const glyph = page.getByRole('button', { name: 'Hide overview', exact: true }).locator('svg path');
+  const layoutButton = page.getByRole('button', { name: 'Overview layout' });
+  await expect(page.getByRole('group', { name: 'Dock Overview' })).toBeHidden();
+  await layoutButton.focus();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('button', { name: 'Left', exact: true })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(layoutButton).toBeFocused();
+  await expect(workspace).toHaveAttribute('data-dock', 'left');
+  await expect(glyph).toHaveAttribute('d', 'M3 4h18v16H3zM9 4v16');
+  const divider = page.getByRole('separator', { name: 'Resize overview panel' });
+  await divider.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(divider).toBeFocused();
+  await expect(divider).toHaveAttribute('aria-valuenow', '32');
+  const handle = page.locator('.overview-head').getByText('Overview', { exact: true });
+  const box = (await handle.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + 12, box.y + box.height / 2, { steps: 3 });
+  const top = (await page.locator('.dock-targets [data-edge="top"]').boundingBox())!;
+  await page.mouse.move(top.x + top.width / 2, top.y + top.height / 2, { steps: 4 });
+  await page.mouse.up();
+  await expect(workspace).toHaveAttribute('data-dock', 'top');
+  await expect(glyph).toHaveAttribute('d', 'M3 4h18v16H3zM3 10h18');
+  await layoutButton.click();
+  await page.getByRole('button', { name: 'Save as preset' }).click();
+  const name = page.getByRole('textbox', { name: 'Preset name' });
+  await expect(name).toBeFocused();
+  await name.fill('Review');
+  await name.press('Enter');
+  await expect(layoutButton).toBeFocused();
+  await page.reload();
+  await expect(workspace).toHaveAttribute('data-dock', 'top');
+  await layoutButton.click();
+  await page.getByRole('button', { name: 'Maximize', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Conversation' })).toBeHidden();
+  await layoutButton.click();
+  await page.getByRole('button', { name: 'Reset layout', exact: true }).click();
+  await expect(workspace).toHaveAttribute('data-dock', 'right');
+  await expect(glyph).toHaveAttribute('d', 'M3 4h18v16H3zM15 4v16');
+  await expect(page.getByRole('region', { name: 'Conversation' })).toBeVisible();
+  await layoutButton.click();
+  await page.getByRole('combobox', { name: 'Preset' }).selectOption({ label: 'Review' });
+  await expect(workspace).toHaveAttribute('data-dock', 'top');
+  await expect(divider).toHaveAttribute('aria-valuenow', '32');
+
+  await layoutButton.click();
+  await page.getByRole('button', { name: 'Bottom', exact: true }).click();
+  await expect(workspace).toHaveAttribute('data-dock', 'bottom');
+  await expect(glyph).toHaveAttribute('d', 'M3 4h18v16H3zM3 14h18');
+  await page.getByRole('button', { name: 'Hide overview', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Show overview', exact: true }).locator('svg path')).toHaveAttribute('d', 'M3 4h18v16H3zM3 14h18');
+  await page.getByRole('button', { name: 'Show overview', exact: true }).click();
+
+  const sessionsUrl = /\/api\/v1\/sessions\?page=1/;
+  await page.route(sessionsUrl, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const session of body.sessions) session.repo_path = '/fixtures/different-workspace';
+    await route.fulfill({ response, json: body });
+  });
+  await page.reload();
+  await expect(workspace).toHaveAttribute('data-dock', 'right');
+  await layoutButton.click();
+  await expect(page.getByRole('combobox', { name: 'Preset' }).locator('option').filter({ hasText: 'Review' })).toHaveCount(0);
+});
+
+test('chat actions rename, archive, restore and delete a fixture chat', async ({ page, openApp }) => {
+  await openApp();
+  const sidebar = page.getByRole('navigation', { name: 'Projects and chats' });
+  await sidebar.locator('.chat-row-wrap summary').first().click();
+  await page.getByRole('button', { name: 'Rename', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Chat title' }).fill('Local QA chat');
+  await page.getByRole('button', { name: 'Save title' }).click();
+  const action = page.getByLabel('Actions for Local QA chat', { exact: true });
+  await expect(action).toBeVisible();
+  await page.reload();
+  await action.click();
+  await page.getByRole('button', { name: 'Archive', exact: true }).click();
+  await expect(action).toBeHidden();
+  await sidebar.getByRole('button', { name: 'Archived', exact: true }).click();
+  await action.click();
+  await page.getByRole('button', { name: 'Restore', exact: true }).click();
+  await expect(action).toBeHidden();
+  await sidebar.getByRole('button', { name: 'Active chats', exact: true }).click();
+  await action.click();
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel' }).click();
+  await expect(action).toBeVisible();
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await page.getByRole('button', { name: 'Delete chat', exact: true }).click();
+  await expect(action).toBeHidden();
+  await page.reload();
+  await expect(action).toBeHidden();
+});
+
+test('new chats send a provider-reported effort and preserve the draft on launch rejection', async ({ page, openApp }) => {
+  const launch: Record<string, unknown>[] = [];
+  await page.route('**/api/v1/model-catalog', (route) => route.fulfill({ json: { providers: [
+    { agent: 'codex', models: [{ model: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol', reasoning_effort: { levels: ['low', 'high'], default: 'low' } }] },
+  ] } }));
+  await page.route('**/api/v1/sessions/launch', (route) => {
+    launch.push(route.request().postDataJSON());
+    return route.fulfill({ status: 400, json: { message: 'Fixture launch rejected' } });
+  });
+  await openApp();
+  await page.locator('.model-btn').first().click();
+  const menu = page.getByRole('menu', { name: 'Agent' });
+  if (!(await menu.getByRole('menuitemradio', { name: 'GPT-6.2 Sol' }).isVisible())) {
+    await menu.getByRole('menuitemradio', { name: /Codex/ }).first().click();
+  }
+  await menu.getByRole('menuitemradio', { name: 'GPT-6.2 Sol' }).click();
+  await page.getByRole('button', { name: 'Select effort' }).click();
+  await page.getByRole('combobox', { name: 'Thinking effort' }).selectOption({ label: 'Light' });
+  await page.getByRole('button', { name: 'Done', exact: true }).click();
+  const message = page.getByRole('textbox', { name: 'Message' });
+  await message.fill('Keep this draft');
+  await page.getByRole('button', { name: 'Send', exact: true }).click();
+  await expect.poll(() => launch.at(-1)).toMatchObject({ agent: 'codex', model: 'gpt-6.2-sol', effort: 'low' });
+  await expect(page.getByRole('alert')).toContainText('Fixture launch rejected');
+  await expect(message).toHaveValue('Keep this draft');
+});
+
+test('provider session approval shows exact scope and sends an explicit scoped decision', async ({ page, openApp }) => {
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const chatId = decodeURIComponent(new URL(page.url()).hash.split('/').at(-1)!);
+  const decisions: Record<string, unknown>[] = [];
+  await page.route('**/api/v1/approvals', (route) => route.fulfill({ json: { items: decisions.length ? [] : [
+    { id: 'scope-test', session_id: chatId, tool: 'Bash', summary: 'Run git status', native_session_scope: 'git status in C:/fixture' },
+  ] } }));
+  await page.route('**/api/v1/approvals/scope-test/decision', (route) => {
+    decisions.push(route.request().postDataJSON());
+    return route.fulfill({ json: { ok: true } });
+  });
+  await page.reload();
+  const choice = page.getByRole('button', { name: 'Allow this command for the session' });
+  await choice.click();
+  const dialog = page.getByRole('alertdialog');
+  await expect(dialog).toContainText('git status in C:/fixture');
+  await expect(dialog).toContainText('end the agent session');
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  expect(decisions).toEqual([]);
+  await choice.click();
+  await dialog.getByRole('button', { name: 'Allow for session' }).click();
+  await expect.poll(() => decisions).toEqual([{ decision: 'allow', scope: 'provider_session' }]);
+});
+
+test('dragging a panel creates a nested split and can move it into another tab group', async ({ page, openApp }) => {
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const show = page.getByRole('button', { name: 'Show overview' });
+  if (await show.isVisible()) await show.click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await overview.getByRole('button', { name: 'Agent terminal', exact: true }).click();
+  const terminal = page.locator('[data-pane="terminal"]');
+  const handle = terminal.getByTitle('Drag Terminal');
+  const bounds = (await overview.boundingBox())!;
+  await handle.dragTo(overview, { targetPosition: { x: bounds.width / 2, y: bounds.height - 12 } });
+  const divider = page.getByRole('separator', { name: 'Resize Overview and Terminal' });
+  await expect(divider).toHaveAttribute('aria-orientation', 'horizontal');
+  await divider.press('ArrowDown');
+  await expect(divider).toHaveAttribute('aria-valuenow', '62');
+  const chat = page.getByRole('region', { name: 'Conversation' });
+  await handle.dragTo(chat);
+  const tabs = page.getByRole('group', { name: 'Grouped panes' });
+  await expect(tabs.getByRole('button', { name: 'Terminal' })).toHaveAttribute('aria-pressed', 'true');
+  await tabs.getByRole('button', { name: 'Chat' }).click();
+  await expect(chat).toBeVisible();
+  await expect(terminal).toBeHidden();
+  await tabs.getByRole('button', { name: 'Terminal' }).dragTo(overview, { targetPosition: { x: 12, y: bounds.height / 2 } });
+  await expect(page.getByRole('separator', { name: 'Resize Terminal and Overview' })).toBeVisible();
+  await page.reload();
+  await expect(page.locator('.chat-workspace')).toHaveAttribute('data-split-tree', 'true');
+
+  const move = page.getByLabel('Move workspace pane', { exact: true });
+  await move.focus();
+  await page.keyboard.press('Enter');
+  await page.getByRole('combobox', { name: 'Placement', exact: true }).selectOption('top');
+  await page.getByRole('button', { name: 'Move pane', exact: true }).press('Enter');
+  await expect(move).toBeFocused();
+  await expect(page.getByRole('separator', { name: 'Resize Chat and Overview' })).toHaveAttribute('aria-orientation', 'horizontal');
 });

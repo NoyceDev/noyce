@@ -8,6 +8,7 @@ export type ChatState = 'running' | 'waiting' | 'idle';
 export type Trust = 'exact' | 'api' | 'estimated' | 'unknown';
 
 export interface Chat {
+  archived?: boolean;
   id: string;
   title: string;
   agent: Agent;
@@ -19,6 +20,7 @@ export interface Chat {
   /** The id Gnomcode gave the chat when it started it, before the agent's own history existed. */
   hostedId?: string;
   project: string;
+  workspace?: string;
   state: ChatState;
   lastAt: string;
   subagents: Chat[];
@@ -68,12 +70,35 @@ export interface Approval {
   id: string;
   chatId: string;
   summary: string;
+  nativeSessionScope?: string;
+}
+
+interface ReasoningEffort {
+  levels: string[];
+  default?: string | null;
+}
+
+export interface ProviderModels {
+  agent: string;
+  models?: { model: string; display_name: string; reasoning_effort?: ReasoningEffort }[];
 }
 
 export interface Model {
   agent: Agent;
   id: string;
   name: string;
+  reasoningEffort?: ReasoningEffort;
+}
+
+export function catalogModels(providers: ProviderModels[] = []): Model[] {
+  return providers.flatMap(({ agent, models = [] }) =>
+    models.filter(({ model }) => model !== '@default').map(({ model, display_name, reasoning_effort }) => ({
+      agent: agent === 'claude' ? 'claude-code' : agent,
+      id: model,
+      name: display_name,
+      ...(reasoning_effort && { reasoningEffort: reasoning_effort }),
+    })),
+  );
 }
 
 export interface Change {
@@ -168,9 +193,9 @@ export interface Source {
   changes(chatId: string): Promise<Change[]>;
   queue(chatId: string): Promise<{ id: string; text: string }[]>;
   approvals(): Promise<Approval[]>;
-  decide(id: string, allow: boolean, always: boolean): Promise<void>;
+  decide(id: string, allow: boolean, always: boolean | "provider_session"): Promise<void>;
   /** Starts a new chat in a folder; returns its id. */
-  launch(agent: Agent, folder: string, model?: string, options?: { worktree?: boolean }): Promise<string>;
+  launch(agent: Agent, folder: string, model?: string, options?: { worktree?: boolean; effort?: string }): Promise<string>;
   /** Asks the desktop for a folder; null when cancelled or not available here. */
   chooseFolder(): Promise<string | null>;
   /** Recent projects with their folders, most recent first. */

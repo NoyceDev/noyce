@@ -107,6 +107,41 @@ pub fn launch_command(
     })
 }
 
+fn launch_with_effort(
+    agent: &str,
+    repo: &Path,
+    model: Option<&str>,
+    resume_id: Option<&str>,
+    effort: Option<&str>,
+) -> Result<LaunchCommand, Error> {
+    let mut launch = match resume_id {
+        Some(id) => resume_command(agent, repo, id)?,
+        None => launch_command(agent, repo, model)?,
+    };
+    if let Some(effort) = effort {
+        validate_effort(agent, effort)?;
+        launch
+            .arguments
+            .extend(["-c".into(), format!("model_reasoning_effort=\"{effort}\"")]);
+    }
+    Ok(launch)
+}
+
+fn validate_effort(agent: &str, effort: &str) -> Result<(), Error> {
+    if agent == "codex"
+        && matches!(
+            effort,
+            "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra"
+        )
+    {
+        Ok(())
+    } else {
+        Err(Error::Process(
+            "This agent does not support that thinking effort.".into(),
+        ))
+    }
+}
+
 /// Information about an independently running PTY session.
 ///
 /// # Errors
@@ -484,7 +519,7 @@ pub async fn run_pty_host(
     model: Option<&str>,
     override_command: Option<(&str, &[&str])>,
 ) -> Result<(), Error> {
-    run_pty_host_resuming(session_id, agent, repo, model, override_command, None).await
+    run_pty_host_resuming(session_id, agent, repo, model, override_command, None, None).await
 }
 
 /// Runs a host with an optional official native resume command.
@@ -498,6 +533,7 @@ pub async fn run_pty_host_resuming(
     model: Option<&str>,
     override_command: Option<(&str, &[&str])>,
     resume_id: Option<&str>,
+    effort: Option<&str>,
 ) -> Result<(), Error> {
     if !valid_session_id(session_id) {
         return Err(Error::SessionNotFound(session_id.to_owned()));
@@ -518,10 +554,7 @@ pub async fn run_pty_host_resuming(
         let (cmd, args) = if let Some((c, a)) = override_command {
             (c.to_owned(), a.iter().map(|s| (*s).to_owned()).collect())
         } else {
-            let launch = match resume_id {
-                Some(id) => resume_command(agent, repo, id)?,
-                None => launch_command(agent, repo, model)?,
-            };
+            let launch = launch_with_effort(agent, repo, model, resume_id, effort)?;
             if let Some((distro, cwd)) = wsl::target(repo) {
                 let wrapped = wsl::wrap(&distro, &cwd, &launch)?;
                 (wrapped.executable, wrapped.arguments)
@@ -559,10 +592,7 @@ pub async fn run_pty_host_resuming(
         let (cmd, args) = if let Some((c, a)) = override_command {
             (c.to_owned(), a.iter().map(|s| (*s).to_owned()).collect())
         } else {
-            let launch = match resume_id {
-                Some(id) => resume_command(agent, repo, id)?,
-                None => launch_command(agent, repo, model)?,
-            };
+            let launch = launch_with_effort(agent, repo, model, resume_id, effort)?;
             (launch.executable, launch.arguments)
         };
 
@@ -1552,7 +1582,18 @@ pub async fn launch_session(
     repo: &Path,
     model: Option<&str>,
 ) -> Result<SessionRecord, Error> {
-    launch_session_with_resume(session_id, agent, repo, model, None).await
+    launch_session_with_resume(session_id, agent, repo, model, None, None).await
+}
+
+/// Launches a session with the selected native thinking effort.
+pub async fn launch_session_with_effort(
+    session_id: &str,
+    agent: &str,
+    repo: &Path,
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> Result<SessionRecord, Error> {
+    launch_session_with_resume(session_id, agent, repo, model, None, effort).await
 }
 
 /// Reopens an exact saved native session in an independent hosted terminal.
@@ -1565,7 +1606,21 @@ pub async fn resume_session(
     repo: &Path,
     native_id: &str,
 ) -> Result<SessionRecord, Error> {
-    launch_session_with_resume(session_id, agent, repo, None, Some(native_id)).await
+    resume_session_with_effort(session_id, agent, repo, native_id, None).await
+}
+
+/// Reopens an exact native session with an explicitly selected effort.
+///
+/// # Errors
+/// Returns an error if the effort is unsupported or the host cannot start.
+pub async fn resume_session_with_effort(
+    session_id: &str,
+    agent: &str,
+    repo: &Path,
+    native_id: &str,
+    effort: Option<&str>,
+) -> Result<SessionRecord, Error> {
+    launch_session_with_resume(session_id, agent, repo, None, Some(native_id), effort).await
 }
 
 async fn launch_session_with_resume(
@@ -1574,14 +1629,12 @@ async fn launch_session_with_resume(
     repo: &Path,
     model: Option<&str>,
     resume_id: Option<&str>,
+    effort: Option<&str>,
 ) -> Result<SessionRecord, Error> {
     if !valid_session_id(session_id) {
         return Err(Error::SessionNotFound(session_id.to_owned()));
     }
-    let _ = launch_command(agent, repo, model)?;
-    if let Some(id) = resume_id {
-        let _ = resume_command(agent, repo, id)?;
-    }
+    let _ = launch_with_effort(agent, repo, model, resume_id, effort)?;
     let exe = std::env::current_exe().map_err(Error::Io)?;
 
     let mut args = vec![
@@ -1595,6 +1648,10 @@ async fn launch_session_with_resume(
     }
     if let Some(id) = resume_id {
         args.extend(["--resume-session".to_owned(), id.to_owned()]);
+    }
+
+    if let Some(effort) = effort {
+        args.extend(["--effort".into(), effort.into()]);
     }
 
     #[cfg(windows)]
@@ -3038,5 +3095,31 @@ mod tests {
             &ready_rows,
             sb.limit_message.is_some()
         ));
+    }
+}
+
+#[cfg(test)]
+mod launch_effort_tests {
+    use super::*;
+
+    #[test]
+    fn codex_effort_uses_a_bounded_native_argument() {
+        let repo = tempfile::tempdir().unwrap();
+        let launch =
+            launch_with_effort("codex", repo.path(), Some("gpt-6.2-sol"), None, Some("low"))
+                .unwrap();
+        assert_eq!(
+            launch.arguments,
+            [
+                "--model",
+                "gpt-6.2-sol",
+                "-c",
+                "model_reasoning_effort=\"low\""
+            ]
+        );
+        for bad in ["other", "low\"\nsandbox_mode=\"danger-full-access"] {
+            assert!(launch_with_effort("codex", repo.path(), None, None, Some(bad)).is_err());
+        }
+        assert!(launch_with_effort("antigravity", repo.path(), None, None, Some("low")).is_err());
     }
 }
