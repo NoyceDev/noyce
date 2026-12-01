@@ -17,6 +17,7 @@ import { type ToolName, type WorkspacePane } from '../ui/workspace-layout';
 import { DiffView } from '../ui/DiffView';
 import { DockTargets, MovePaneControl, OverviewDivider, OverviewLayout, paneLabels, PaneDragHandle, SplitDividers, startPaneDrag, usePaneDrop, useSplitPanes, type useWorkspaceLayout } from '../ui/WorkspaceLayout';
 import { Composer } from '../shell/Composer';
+import { SessionToolbar } from '../shell/SessionToolbar';
 import type { WorkspaceBridge } from '../shell/Search';
 import { changesFromFiles, changesFromStatus, diffStats } from '../data/local';
 import { Attachments, followLink, onlyWebLinks, splitAttachments, ActionsSection, ArtifactsSection, FilesSection, FileView, mentionFiles, previewLocalFile, QueueSection, SetupNotice, SourcesSection, TerminalPane, toPreview, useSetup, withAttachments, type Preview } from './ChatTools';
@@ -313,6 +314,13 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, layout, onCh
   const scroller = useRef<HTMLDivElement>(null);
   const [openDiff, setOpenDiffState] = useState<Change | null>(null);
   const [sessionChanges, setSessionChanges] = useState<Change[]>([]);
+  const [gitBranchInfo, setGitBranchInfo] = useState<GitBranch | null>(null);
+  const [worktreeBranch, setWorktreeBranch] = useState<string | null>(null);
+  const [changesTick, setChangesTick] = useState(0);
+  const handleBranchInfo = useCallback((b: GitBranch | null, wt: string | null) => {
+    setGitBranchInfo(b);
+    setWorktreeBranch(wt);
+  }, []);
   const [previews, setPreviews] = useState<Preview[]>([]);
   const [activePreviewPath, setActivePreviewPath] = useState<string | null>(null);
   const preview = previews.find((item) => item.path === activePreviewPath) ?? previews.at(-1) ?? null;
@@ -508,6 +516,22 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, layout, onCh
       <div className="chat-workspace-main" data-tool-dock={toolDock}>
       <section className="panel chat" data-pane="chat" style={splitPanes.positions.chat} aria-label="Conversation">
         <PaneDragHandle pane="chat" />
+        <SessionToolbar
+          source={source}
+          chat={chat}
+          messages={messages}
+          changes={sessionChanges}
+          gitBranch={gitBranchInfo}
+          worktreeBranch={worktreeBranch}
+          onOpenDiff={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))}
+          onOpenSources={() => {
+            if (!panelOpen) onOpenChat(chat.id);
+            document.querySelector('[data-pane="overview"]')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          }}
+          onOpenTerminal={() => openTerminal('workspace')}
+          onRefresh={() => setChangesTick((t) => t + 1)}
+          onToast={setToast}
+        />
         <AskRail scroller={scroller} asks={(messages || []).filter((m) => m.role === 'user' && m.text.trim())} />
         <div className="chat-scroll" ref={scroller} onScroll={(e) => {
           const el = e.currentTarget;
@@ -674,7 +698,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, layout, onCh
       {panelOpen && (
         <>
           <OverviewDivider layout={layout} />
-          <Overview source={source} chat={chat} messages={messages} position={layout.maximized ? undefined : splitPanes.positions.overview} layout={layout} onOpenChat={onOpenChat} openFile={openDiff?.file ?? null} onOpenFile={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))} onChanges={setSessionChanges} onPreview={openPreview} onTerminal={openTerminal} terminal={terminal} onToast={setToast} />
+          <Overview source={source} chat={chat} messages={messages} refreshKey={changesTick} position={layout.maximized ? undefined : splitPanes.positions.overview} layout={layout} onOpenChat={onOpenChat} openFile={openDiff?.file ?? null} onOpenFile={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))} onChanges={setSessionChanges} onBranchInfo={handleBranchInfo} onPreview={openPreview} onTerminal={openTerminal} terminal={terminal} onToast={setToast} />
         </>
       )}
       <SplitDividers layout={layout} colDividers={splitPanes.colDividers} rowDividers={splitPanes.rowDividers} />
@@ -709,7 +733,7 @@ function SwitchButton({ source, chat, target, name, onDone, onError }: { source:
 
 const GIT_LETTER: Record<string, string> = { modified: 'M', added: 'A', untracked: 'U', deleted: 'D', renamed: 'R', copied: 'C', conflicted: '!' };
 
-function Overview({ source, chat, messages, position, layout, onOpenChat, openFile, onOpenFile, onChanges, onPreview, onTerminal, terminal, onToast }: { source: Source; chat: ChatT; messages: Message[] | null; position?: CSSProperties; layout: ReturnType<typeof useWorkspaceLayout>; onOpenChat: (id: string) => void; openFile: string | null; onOpenFile: (c: Change) => void; onChanges?: (c: Change[]) => void; onPreview: (p: Preview) => void; onTerminal: (kind: 'agent' | 'workspace') => void; terminal: null | 'agent' | 'workspace'; onToast: (m: string) => void }) {
+function Overview({ source, chat, messages, refreshKey = 0, position, layout, onOpenChat, openFile, onOpenFile, onChanges, onBranchInfo, onPreview, onTerminal, terminal, onToast }: { source: Source; chat: ChatT; messages: Message[] | null; refreshKey?: number; position?: CSSProperties; layout: ReturnType<typeof useWorkspaceLayout>; onOpenChat: (id: string) => void; openFile: string | null; onOpenFile: (c: Change) => void; onChanges?: (c: Change[]) => void; onBranchInfo?: (b: GitBranch | null, wt: string | null) => void; onPreview: (p: Preview) => void; onTerminal: (kind: 'agent' | 'workspace') => void; terminal: null | 'agent' | 'workspace'; onToast: (m: string) => void }) {
   const [changes, setChangesState] = useState<Change[] | null>(null);
   const setChanges = useCallback((next: Change[] | null | ((prev: Change[] | null) => Change[] | null)) => {
     setChangesState((prev) => {
@@ -737,13 +761,16 @@ function Overview({ source, chat, messages, position, layout, onOpenChat, openFi
           const parsed = diffStats(diff);
           setChanges(parsed.length === 0 && typeof r.status === 'string' ? changesFromStatus(r.status) : parsed);
         }
-        setBranch(typeof r.branch === 'string' ? r.branch : null);
-        setGitBranch(r.git_branch && typeof r.git_branch === 'object' ? (r.git_branch as GitBranch) : null);
+        const nextWt = typeof r.branch === 'string' ? r.branch : null;
+        const nextGit = r.git_branch && typeof r.git_branch === 'object' ? (r.git_branch as GitBranch) : null;
+        setBranch(nextWt);
+        setGitBranch(nextGit);
+        onBranchInfo?.(nextGit, nextWt);
       })
       .catch(() => source.changes(chat.id).then(setChanges).catch(() => setChanges((c) => c ?? [])));
-  }, [source, chat.id]);
+  }, [source, chat.id, onBranchInfo]);
   useEffect(() => { setChanges(null); }, [chat.id]);
-  useEffect(() => { loadChanges(); }, [loadChanges, chat.lastAt]);
+  useEffect(() => { loadChanges(); }, [loadChanges, chat.lastAt, refreshKey]);
   useEffect(() => {
     const timer = window.setInterval(loadChanges, chat.state === 'running' ? 5000 : 20000);
     return () => window.clearInterval(timer);

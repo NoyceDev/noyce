@@ -319,6 +319,16 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
 .limit .left.danger { color: var(--danger); }
 .menu .foot { padding: 6px 12px 2px; color: var(--faint); font-size: 12.5px; }
 
+.session-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 8px var(--s4); border-bottom: 1px solid var(--line); background: var(--panel); position: relative; z-index: 6; }
+.st-left, .st-right { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
+.st-repo, .st-branch { display: inline-flex; align-items: center; gap: 5px; font-size: var(--t-small); color: var(--text-2); max-width: 180px; }
+.st-branch { padding: 2px 8px; border-radius: 999px; background: var(--raised); border: 1px solid var(--line); font-family: var(--mono); font-size: 12px; }
+.st-diff-btn { display: inline-flex; align-items: center; gap: 6px; font-family: var(--mono); }
+.st-diff-btn .add { color: color-mix(in srgb, var(--ok) 80%, var(--text)); }
+.st-menu { right: 0; top: calc(100% + 6px); width: 280px; }
+.st-subpanel { padding: 8px 10px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; }
+.st-subpanel input[type="text"] { width: 100%; padding: 6px 8px; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--panel); color: var(--text); font: inherit; }
+
 /* Chat */
 /* The chat never gets narrower than a readable column; side panes give way first. */
 .chat { flex: 1 1 420px; min-width: 420px; display: flex; flex-direction: column; overflow: hidden; }
