@@ -133,11 +133,21 @@ const LINK_TEXT: Record<string, string> = {
  */
 export function App({ source, embedded = false }: { source: Source; embedded?: boolean }) {
   const [link, setLink] = useState(source.connection?.state ?? 'ready');
+  const [hostSnap, setHostSnap] = useState(() => ({
+    name: source.connection?.desktopName || '',
+    id: source.connection?.desktopId || '',
+    hosts: source.connection?.hosts || [],
+    caps: source.connection?.capabilities || null,
+  }));
   useEffect(() => {
-    const off = source.connection?.onChange(() => setLink(source.connection!.state));
-    // The link may have settled (for example on "signed out") before this subscribed.
-    if (source.connection) setLink(source.connection.state);
-    return off;
+    const c = source.connection;
+    if (!c) return;
+    const sync = () => {
+      setLink(c.state);
+      setHostSnap({ name: c.desktopName, id: c.desktopId || '', hosts: c.hosts || [], caps: c.capabilities || null });
+    };
+    sync();
+    return c.onChange(sync);
   }, [source]);
   const [route, setRoute] = useState<Route>(() => (embedded ? { view: 'home', chatId: null } : readRoute()));
   const go = (view: string, id?: string) => {
@@ -313,6 +323,29 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
         {current && <div className="crumb"><span>{current.project}</span><span aria-hidden="true">/</span><b>{current.title}</b></div>}
         {current && route.view === 'chat' && <ChatActions key={current.id} chat={current} source={source} onChanged={chatChanged} />}
         <span className="spacer" />
+        {source.connection && (
+          <div className="host-pill" data-testid="active-host-pill" data-state={link}>
+            <span className={`host-dot ${link === 'ready' ? 'online' : 'offline'}`} aria-hidden="true" />
+            {hostSnap.hosts.length > 1 && source.connection.selectHost ? (
+              <select
+                className="host-select"
+                aria-label="Active host"
+                value={hostSnap.id}
+                onChange={(e) => { source.connection?.selectHost?.(e.target.value); refresh(); }}
+              >
+                {hostSnap.hosts.map((h) => (
+                  <option key={h.id} value={h.id} disabled={!h.remoteEnabled}>
+                    {h.name}{h.online ? '' : ' (offline)'}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <button type="button" className="host-btn" onClick={() => setSettingsOpen(true)} title={hostSnap.caps ? `${hostSnap.caps.platform} (${hostSnap.caps.arch})` : undefined}>
+                {hostSnap.name || 'No host'}
+              </button>
+            )}
+          </div>
+        )}
         {today && <span className="today">Today {money(today.costUsd, today.basis)} · {compact(today.tokens)} tokens</span>}
         <span id="titlebar-workspace-actions" className="titlebar-workspace-actions" />
         {route.view === 'chat' && current && (

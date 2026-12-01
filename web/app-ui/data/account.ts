@@ -29,6 +29,7 @@ export class AccountSource implements Source {
   };
   private snapshot: Snapshot | null = null;
   private snapshotAt = 0;
+  private snapshotHostId = '';
 
   constructor() {
     this.link.start();
@@ -38,14 +39,18 @@ export class AccountSource implements Source {
     return this.link.state === 'ready';
   }
 
-  /** The newest snapshot any of the user's desktops published, cached for 20 seconds. */
+  /** The newest snapshot for the selected desktop (or newest desktop), cached for 20 seconds. */
   private async snap(): Promise<Snapshot> {
-    if (this.snapshot && Date.now() - this.snapshotAt < 20000) return this.snapshot;
+    const activeHostId = this.link.desktopId || '';
+    if (this.snapshot && this.snapshotHostId === activeHostId && Date.now() - this.snapshotAt < 20000) return this.snapshot;
     const { data: { session } } = await supabase.auth.getSession();
     if (!session) throw new Error('Sign in to see your desktop.');
-    const { data, error } = await supabase.from('spawnt_desktops').select('live_snapshot,last_seen_at').eq('user_id', session.user.id).order('last_seen_at', { ascending: false }).limit(1);
+    let query = supabase.from('spawnt_desktops').select('live_snapshot,last_seen_at').eq('user_id', session.user.id);
+    if (activeHostId) query = query.eq('id', activeHostId);
+    const { data, error } = await query.order('last_seen_at', { ascending: false }).limit(1);
     if (error) throw new Error('Your account could not be reached.');
     this.snapshot = (data?.[0]?.live_snapshot as Snapshot) || {};
+    this.snapshotHostId = activeHostId;
     this.snapshotAt = Date.now();
     // The Android home-screen widgets read this copy (a no-op outside the app).
     const s = this.snapshot;
