@@ -498,6 +498,7 @@ struct HostState {
     resize: Arc<dyn Fn(u16, u16) + Send + Sync>,
     protocol: bool,
     turn: Option<TurnControl>,
+    recent_input_ids: Arc<Mutex<std::collections::VecDeque<String>>>,
 }
 
 pub(crate) struct PtyInput {
@@ -798,6 +799,7 @@ pub(crate) async fn serve_host(parts: HostParts<'_>) -> Result<(), Error> {
         resize,
         protocol,
         turn,
+        recent_input_ids: Arc::new(Mutex::new(std::collections::VecDeque::new())),
     });
 
     let app = Router::new()
@@ -1193,6 +1195,21 @@ async fn host_input_handler(
     }
     if body.is_empty() {
         return StatusCode::BAD_REQUEST;
+    }
+    if let Some(request_id) = headers
+        .get("x-gnomcode-request-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|id| !id.is_empty() && id.len() <= 128)
+        && let Ok(mut seen) = state.recent_input_ids.lock()
+    {
+        if seen.iter().any(|existing| existing == request_id) {
+            return StatusCode::OK;
+        }
+        if seen.len() >= 128 {
+            seen.pop_front();
+        }
+        seen.push_back(request_id.to_owned());
     }
 
     if !state.protocol
@@ -1945,13 +1962,30 @@ pub async fn terminal_output(
 /// # Errors
 /// Returns [`Error`] if the host cannot acknowledge the input.
 pub async fn send_input(record: &SessionRecord, input: &[u8]) -> Result<(), Error> {
-    let response = reqwest::Client::builder()
+    send_input_with_id(record, input, None).await
+}
+
+/// Queues terminal input with an optional idempotency `request_id` to prevent double input.
+///
+/// # Errors
+/// Returns [`Error`] if the host cannot acknowledge the input.
+pub async fn send_input_with_id(
+    record: &SessionRecord,
+    input: &[u8],
+    request_id: Option<&str>,
+) -> Result<(), Error> {
+    let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(3))
         .build()
-        .map_err(|error| Error::Process(error.to_string()))?
+        .map_err(|error| Error::Process(error.to_string()))?;
+    let mut req = client
         .post(format!("http://127.0.0.1:{}/input", record.port))
         .bearer_auth(&record.token)
-        .body(input.to_vec())
+        .body(input.to_vec());
+    if let Some(id) = request_id.filter(|id| !id.is_empty()) {
+        req = req.header("x-gnomcode-request-id", id);
+    }
+    let response = req
         .send()
         .await
         .map_err(|error| Error::Process(error.to_string()))?;
@@ -2010,6 +2044,7 @@ mod tests {
             stopping: Arc::new(AtomicBool::new(false)),
             resize: Arc::new(|_, _| {}),
             turn: None,
+            recent_input_ids: Arc::new(Mutex::new(std::collections::VecDeque::new())),
         });
         let mut headers = HeaderMap::new();
         headers.insert("host", "127.0.0.1:41738".parse().expect("host"));
@@ -2093,6 +2128,7 @@ mod tests {
                 stopping: Arc::new(AtomicBool::new(false)),
                 resize: Arc::new(|_, _| {}),
                 turn,
+                recent_input_ids: Arc::new(Mutex::new(std::collections::VecDeque::new())),
             })
         };
         let mut headers = HeaderMap::new();
@@ -2132,6 +2168,7 @@ mod tests {
             stopping: Arc::new(AtomicBool::new(false)),
             resize: Arc::new(|_, _| {}),
             turn: None,
+            recent_input_ids: Arc::new(Mutex::new(std::collections::VecDeque::new())),
         });
         let mut headers = HeaderMap::new();
         headers.insert("host", "127.0.0.1:41738".parse().expect("host"));
@@ -2198,6 +2235,7 @@ mod tests {
             stopping: Arc::new(AtomicBool::new(false)),
             resize: Arc::new(|_, _| {}),
             turn: None,
+            recent_input_ids: Arc::new(Mutex::new(std::collections::VecDeque::new())),
         });
         let mut headers = HeaderMap::new();
         headers.insert("host", "127.0.0.1:41738".parse().expect("host"));
@@ -2408,6 +2446,7 @@ mod tests {
                 stopping: Arc::new(AtomicBool::new(false)),
                 resize: Arc::new(|_, _| {}),
                 turn: None,
+                recent_input_ids: Arc::new(Mutex::new(std::collections::VecDeque::new())),
             });
             let mut headers = HeaderMap::new();
             headers.insert("host", "127.0.0.1:41738".parse().expect("host"));
@@ -2444,6 +2483,7 @@ mod tests {
             stopping: Arc::new(AtomicBool::new(false)),
             resize: Arc::new(|_, _| {}),
             turn: None,
+            recent_input_ids: Arc::new(Mutex::new(std::collections::VecDeque::new())),
         });
         let mut headers = HeaderMap::new();
         headers.insert("host", "127.0.0.1:41738".parse().expect("host"));
@@ -2524,6 +2564,7 @@ mod tests {
             stopping: Arc::new(AtomicBool::new(false)),
             resize: Arc::new(|_, _| {}),
             turn: None,
+            recent_input_ids: Arc::new(Mutex::new(std::collections::VecDeque::new())),
         });
         state
             .scrollback
@@ -2981,6 +3022,7 @@ mod tests {
             stopping: Arc::new(AtomicBool::new(false)),
             resize: Arc::new(|_, _| {}),
             turn: None,
+            recent_input_ids: Arc::new(Mutex::new(std::collections::VecDeque::new())),
         });
         let mut headers = HeaderMap::new();
         headers.insert("host", "127.0.0.1:41738".parse().expect("host"));
@@ -3121,5 +3163,66 @@ mod launch_effort_tests {
             assert!(launch_with_effort("codex", repo.path(), None, None, Some(bad)).is_err());
         }
         assert!(launch_with_effort("antigravity", repo.path(), None, None, Some("low")).is_err());
+    }
+
+    #[tokio::test]
+    async fn duplicate_terminal_input_request_id_is_deduplicated() {
+        let (output_tx, _) = broadcast::channel(8);
+        let (input_tx, input_rx) = std::sync::mpsc::channel();
+        let state = Arc::new(HostState {
+            agent: "terminal".into(),
+            token: "tok".into(),
+            session_id: "dedup-test".into(),
+            child_pid: 0,
+            scrollback: Arc::new(Mutex::new(Scrollback::new(64))),
+            output_tx,
+            input_tx,
+            stopping: Arc::new(AtomicBool::new(false)),
+            resize: Arc::new(|_, _| {}),
+            protocol: false,
+            turn: None,
+            recent_input_ids: Arc::new(Mutex::new(std::collections::VecDeque::new())),
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener");
+        let port = listener.local_addr().expect("addr").port();
+        let app = Router::new()
+            .route("/input", post(host_input_handler))
+            .with_state(state);
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.expect("server") });
+        let record = SessionRecord {
+            session_id: "dedup-test".into(),
+            agent: "terminal".into(),
+            repo_path: ".".into(),
+            model: None,
+            host_pid: 0,
+            child_pid: 0,
+            port,
+            token: "tok".into(),
+            started_at: String::new(),
+            native_id: None,
+        };
+        let r1 = record.clone();
+        let first =
+            tokio::spawn(async move { send_input_with_id(&r1, b"ls\n", Some("req-1")).await });
+        let (msg, rx) = tokio::task::spawn_blocking(move || {
+            let m = input_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("first");
+            (m, input_rx)
+        })
+        .await
+        .expect("recv");
+        assert_eq!(msg.bytes, b"ls\n");
+        let _ = msg.written.expect("ack").send(true);
+        first.await.expect("join").expect("ok");
+
+        // Second send with same request_id succeeds without queuing duplicate bytes.
+        send_input_with_id(&record, b"ls\n", Some("req-1"))
+            .await
+            .expect("dedup ok");
+        assert!(rx.try_recv().is_err());
+        server.abort();
     }
 }

@@ -144,6 +144,7 @@ function XTermView({ source, terminalId }: { source: Source; terminalId: string 
   const [error, setError] = useState('');
   // Set once the terminal is up; sends one of TERM_KEYS through the same ordered input as typing.
   const sendKey = useRef<(key: string) => void>(() => undefined);
+  const reattach = useRef<() => void>(() => undefined);
   useEffect(() => {
     let alive = true;
     let term: XTerm | null = null;
@@ -210,13 +211,24 @@ function XTermView({ source, terminalId }: { source: Source; terminalId: string 
           .finally(() => { if (alive) timer = window.setTimeout(poll, document.hidden ? 2000 : 350); });
       };
       poll();
+      reattach.current = () => {
+        window.clearTimeout(timer);
+        claim = true;
+        setError('');
+        poll();
+      };
     }).catch((e: Error) => setError(e.message));
-    return () => { alive = false; sendKey.current = () => undefined; window.clearTimeout(timer); observer.disconnect(); term?.dispose(); };
+    return () => { alive = false; sendKey.current = () => undefined; reattach.current = () => undefined; window.clearTimeout(timer); observer.disconnect(); term?.dispose(); };
   }, [source, terminalId]);
 
   return (
     <>
-      {error && <p className="term-note" role="status">{error}</p>}
+      {error && (
+        <p className="term-note" role="alert">
+          <span className="grow">{error}</span>
+          <button type="button" className="btn sm" onClick={() => reattach.current()}>Reattach</button>
+        </p>
+      )}
       <div ref={host} className="term-host" />
       {/* Shown on touch screens. A press must not take focus, or the phone keyboard closes. */}
       <div className="term-keys" role="toolbar" aria-label="Terminal keys">
@@ -260,6 +272,13 @@ export function TerminalPane({ source, chat, workspace = false, onClose, layoutC
         {workspace && <button type="button" className="icon-btn" aria-label="New terminal" title="New terminal" onClick={() => open(true)}><Icon name="plus" size={16} /></button>}
         <button type="button" className="icon-btn" aria-label="Hide terminal" title="Hide (shells keep running)" onClick={onClose}><Icon name="close" size={16} /></button>
       </header>
+      <p className="term-note small">
+        {workspace
+          ? 'Workspace shell · Independent from the agent process. Closing a tab ends that shell.'
+          : !chat.managed && !chat.hostedId
+            ? 'External session · Raw agent terminal is unavailable here. Use Workspace terminal or Continue in Gnomcode.'
+            : 'Agent terminal · Hiding this pane keeps the agent running. Use Stop in chat to end it.'}
+      </p>
       {workspace && shells && shells.length > 0 && (
         <div className="term-tabs" role="tablist" aria-label="Terminals">
           {shells.map((id, n) => (
