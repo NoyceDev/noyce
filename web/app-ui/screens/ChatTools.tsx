@@ -1,3 +1,4 @@
+import { attachmentPreviewKind, collectSessionSources } from '../shell/sources';
 import MarkdownIt from 'markdown-it';
 // Everything a chat can do beyond messages: the agent terminal, files, artifacts, the
 // queue and schedules, folder setup, resume and worktree actions. Every call goes through
@@ -498,6 +499,34 @@ export function FilesSection({ source, chat, onOpen }: { source: Source; chat: C
   );
 }
 
+export function SourcesSection({ source, chat, messages, onOpen }: { source: Source; chat: Chat; messages: { role: string; text: string }[] | null; onOpen: (p: Preview) => void }) {
+  const items = useMemo(() => collectSessionSources(messages || []), [messages]);
+  const [error, setError] = useState('');
+  const [lastPath, setLastPath] = useState('');
+  const open = (path: string) => {
+    setError('');
+    setLastPath(path);
+    openWorkspaceFile(source, chat.hostedId || chat.id, path)
+      .then(onOpen)
+      .catch((e: Error) => setError(e.message || `Could not open ${path}.`));
+  };
+  return (
+    <>
+      <div className="ov-sep" />
+      <div className="ov-label">Sources{items.length ? ` · ${items.length}` : ''}</div>
+      {error && <p className="ov-empty" role="alert">{error}</p>}
+      {error && lastPath && <button type="button" className="ov-file" onClick={() => open(lastPath)}>Retry opening source</button>}
+      {items.length === 0 && <p className="ov-empty">Files attached to this chat appear here.</p>}
+      {items.map((item) => (
+        <button key={item.path} type="button" className="ov-file" title={item.path} onClick={() => open(item.path)}>
+          <Icon name="attach" size={14} /><span className="grow ellipsis">{item.name}</span>
+          {item.kind !== 'text' && <span className="meta">{item.kind}</span>}
+        </button>
+      ))}
+    </>
+  );
+}
+
 export function ArtifactsSection({ source, chat, onOpen }: { source: Source; chat: Chat; onOpen: (p: Preview) => void }) {
   const [items, setItems] = useState<Reply[] | null>(null);
   const [all, setAll] = useState(false);
@@ -659,21 +688,49 @@ export function ActionsSection({ source, chat, branch, onDone }: { source: Sourc
 
 /* ---------- Attachments ---------- */
 
-function base64(file: File): Promise<string> {
+function readDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result).split(',')[1] || '');
+    reader.onload = () => resolve(String(reader.result || ''));
     reader.onerror = () => reject(new Error(`${file.name} could not be read.`));
     reader.readAsDataURL(file);
   });
 }
 
+function abortable<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(new Error('Upload cancelled.'));
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(new Error('Upload cancelled.'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => { signal.removeEventListener('abort', onAbort); resolve(value); },
+      (err) => { signal.removeEventListener('abort', onAbort); reject(err); },
+    );
+  });
+}
+
+/** Builds an isolated local preview for a file selected before send. */
+export async function previewLocalFile(file: File): Promise<Preview> {
+  const { kind, language } = attachmentPreviewKind(file.name);
+  if (kind === 'image' || kind === 'pdf') {
+    return { path: file.name, name: file.name, kind, language, dataUrl: await readDataUrl(file), truncated: false, inRepo: false };
+  }
+  return { path: file.name, name: file.name, kind, language, content: await file.text(), truncated: false, inRepo: false };
+}
+
 /** Copies files into the chat's folder on the desktop and returns the message to send. */
-export async function withAttachments(source: Source, chatId: string, text: string, files: File[]): Promise<string> {
+export async function withAttachments(source: Source, chatId: string, text: string, files: File[], signal?: AbortSignal): Promise<string> {
   if (files.length === 0) return text;
   const paths: string[] = [];
   for (const file of files) {
-    const reply = await source.command({ type: 'upload_attachment', session_id: chatId, request_id: `a-${Date.now().toString(36)}-${paths.length}`, filename: file.name, mime_type: file.type, size: file.size, data_base64: await base64(file) }, 'attachment_ack', 120000);
+    if (signal?.aborted) throw new Error('Upload cancelled.');
+    const dataUrl = await abortable(readDataUrl(file), signal);
+    const data_base64 = dataUrl.split(',')[1] || '';
+    const reply = await abortable(
+      source.command({ type: 'upload_attachment', session_id: chatId, request_id: `a-${Date.now().toString(36)}-${paths.length}`, filename: file.name, mime_type: file.type, size: file.size, data_base64 }, 'attachment_ack', 120000),
+      signal,
+    );
     paths.push(str(reply.workspace_path, file.name));
   }
   const list = paths.map((p) => `- ${p}`).join('\n');

@@ -1,6 +1,7 @@
 // The message box. The agent picker shows every provider's limits where you choose.
 // Attach files, "/" for quick actions, "@" to mention a file, and send later all live here,
 // and behave the same on desktop, web and phone because they go through the Source.
+import { validateAttachmentFiles } from './sources';
 import { useEffect, useRef, useState } from 'react';
 import type { Model, Project, ProviderLimits, Source } from '../data/source';
 import { leftTone, when } from '../ui/format';
@@ -20,14 +21,14 @@ function leftText(p: ProviderLimits): string | null {
 /** Where a new chat runs: this computer, or a WSL distribution on it. */
 export interface Target { distro: string | null; label: string }
 
-export interface SendOptions { files: File[]; dueAt?: number; effort?: string }
+export interface SendOptions { files: File[]; dueAt?: number; effort?: string; signal?: AbortSignal }
 
 type QuickAction = { id: string; label: string; prompt: string };
 
 // Unsent text per chat. It outlives the box, so a list refresh that rebuilds the chat never loses a draft.
 const drafts = new Map<string, string>();
 
-export function Composer({ source, limits, agent, model = null, onAgent, project, placeholder, onSend, running = false, onStop, chips = true, projects = [], onProject, onBrowse, busy = false, sendBlocked = false, mention, target, onTarget, canSchedule = false, effortOnLaunch = false, effortChat, draftKey = 'new' }: {
+export function Composer({ source, limits, agent, model = null, onAgent, project, placeholder, onSend, onPreviewFile, running = false, onStop, chips = true, projects = [], onProject, onBrowse, busy = false, sendBlocked = false, mention, target, onTarget, canSchedule = false, effortOnLaunch = false, effortChat, draftKey = 'new' }: {
   source: Source;
   limits: ProviderLimits[] | null;
   agent: string;
@@ -37,6 +38,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   project: string | null;
   placeholder: string;
   onSend: (text: string, options: SendOptions) => void | Promise<boolean>;
+  onPreviewFile?: (file: File) => void;
   running?: boolean;
   onStop?: () => void;
   /** Where a new chat runs; hidden inside an existing chat. */
@@ -70,6 +72,10 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     if (el && text && !el.value) el.value = text;
   }, []);
   const [files, setFiles] = useState<File[]>([]);
+  const [fileError, setFileError] = useState('');
+  const [dragging, setDragging] = useState(false);
+  const dragDepth = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
   const [menu, setMenu] = useState<'agent' | 'folder' | 'target' | 'later' | 'effort' | null>(null);
   const [usage, setUsage] = useState(false);
   const [actions, setActions] = useState<QuickAction[] | null>(null);
@@ -182,19 +188,32 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     }
   }, [menu, distros, source]);
 
+  const addFiles = (incoming: File[]) => {
+    if (incoming.length === 0) return;
+    const { accepted, errors } = validateAttachmentFiles(files, incoming);
+    setFileError(errors.join(' '));
+    if (accepted.length > 0) setFiles((prev) => [...prev, ...accepted]);
+  };
+
   const send = async (dueAt?: number) => {
     if (busy || sending || (sendBlocked && !dueAt)) return;
     const value = text.trim();
     if (!value && files.length === 0) return;
     setMenu(null);
-    const result = onSend(value, { files, dueAt, effort: effortOnLaunch ? effort : undefined });
+    setFileError('');
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const result = onSend(value, { files, dueAt, effort: effortOnLaunch ? effort : undefined, signal: controller.signal });
     if (result) {
       setSending(true);
       try {
         if (!(await result)) return;
       } finally {
+        abortRef.current = null;
         setSending(false);
       }
+    } else {
+      abortRef.current = null;
     }
     if ((drafts.get(draftKey) ?? '') === text) put('');
     setFiles((current) => current.filter((file) => !files.includes(file)));
@@ -317,7 +336,33 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
         </div>
       )}
 
-      <div className="composer">
+      <div
+        className="composer"
+        data-dragging={dragging ? 'true' : undefined}
+        onDragEnter={(e) => {
+          if (!e.dataTransfer.types.includes('Files')) return;
+          e.preventDefault();
+          dragDepth.current += 1;
+          setDragging(true);
+        }}
+        onDragOver={(e) => {
+          if (!e.dataTransfer.types.includes('Files')) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'copy';
+        }}
+        onDragLeave={() => {
+          if (dragDepth.current <= 0) return;
+          dragDepth.current -= 1;
+          if (dragDepth.current === 0) setDragging(false);
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          dragDepth.current = 0;
+          setDragging(false);
+          addFiles(Array.from(e.dataTransfer.files || []));
+        }}
+      >
+        {dragging && <div className="composer-drop" aria-hidden="true">Drop files to attach</div>}
         {chips && (
           <div className="chips">
             <button type="button" className="chip" aria-haspopup="menu" aria-expanded={menu === 'target'} onClick={() => setMenu(menu === 'target' ? null : 'target')}><Icon name={target?.distro ? 'terminal' : 'computer'} size={15} /><span className="ellipsis">{target?.label || 'This computer'}</span><Icon name="chevronDown" size={13} /></button>
@@ -327,12 +372,20 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
         {files.length > 0 && (
           <ul className="attachments" aria-label="Attached files">
             {files.map((f, i) => (
-              <li key={`${f.name}-${i}`} className="attachment"><Icon name="file" size={14} /><span className="ellipsis">{f.name}</span>
-                <button type="button" className="icon-btn" aria-label={`Remove ${f.name}`} onClick={() => setFiles(files.filter((_, j) => j !== i))}><Icon name="close" size={13} /></button>
+              <li key={`${f.name}-${f.size}-${i}`} className="attachment">
+                {onPreviewFile ? (
+                  <button type="button" className="attach-preview" aria-label={`Preview ${f.name}`} onClick={() => onPreviewFile(f)}>
+                    <Icon name="file" size={14} /><span className="ellipsis">{f.name}</span>
+                  </button>
+                ) : (
+                  <><Icon name="file" size={14} /><span className="ellipsis">{f.name}</span></>
+                )}
+                <button type="button" className="icon-btn" aria-label={`Remove ${f.name}`} onClick={() => { setFiles(files.filter((_, j) => j !== i)); setFileError(''); }}><Icon name="close" size={13} /></button>
               </li>
             ))}
           </ul>
         )}
+        {fileError && <p className="composer-file-error error" role="alert">{fileError}</p>}
         <label htmlFor="composer-input" className="sr">Message</label>
         <textarea
           id="composer-input"
@@ -340,7 +393,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           rows={1}
           placeholder={placeholder}
           onChange={(e) => setText(e.target.value)}
-          onPaste={(e) => { const pasted = Array.from(e.clipboardData.files); if (pasted.length) { e.preventDefault(); setFiles((f) => [...f, ...pasted]); } }}
+          onPaste={(e) => { const pasted = Array.from(e.clipboardData.files); if (pasted.length) { e.preventDefault(); addFiles(pasted); } }}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault();
@@ -349,7 +402,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             }
           }}
         />
-        <input ref={picker} type="file" multiple hidden onChange={(e) => { const chosen = Array.from(e.target.files || []); if (chosen.length) setFiles((f) => [...f, ...chosen]); e.target.value = ''; }} />
+        <input ref={picker} type="file" multiple hidden accept=".png,.jpg,.jpeg,.webp,.gif,.txt,.md,.log,.json,.csv,.pdf" onChange={(e) => { addFiles(Array.from(e.target.files || [])); e.target.value = ''; }} />
         <div className="bar">
           <button type="button" className="icon-btn" aria-label="Attach files" onClick={() => picker.current?.click()}><Icon name="attach" size={17} /></button>
           <button type="button" className="model-btn" aria-haspopup="menu" aria-expanded={menu === 'agent'} onClick={() => setMenu(menu === 'agent' ? null : 'agent')}>
@@ -377,6 +430,9 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           <span className="grow" />
           {canSchedule && text.trim() && (
             <button type="button" className="icon-btn" aria-label="Send later" aria-expanded={menu === 'later'} onClick={() => setMenu(menu === 'later' ? null : 'later')}><Icon name="clock" size={17} /></button>
+          )}
+          {sending && files.length > 0 && (
+            <button type="button" className="btn sm" aria-label="Cancel upload" onClick={() => abortRef.current?.abort()}>Cancel</button>
           )}
           {running && !text.trim() && files.length === 0 && onStop ? (
             <button type="button" className="send stop" aria-label="Stop the agent" onClick={onStop}><span className="stop-square" /></button>

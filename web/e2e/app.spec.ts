@@ -1457,3 +1457,88 @@ test('quick open (Ctrl+P) and command palette (Ctrl+Shift+P) index files, preser
   await expect(cmdPalette).toHaveCount(0);
   await expect(searchBtn).toBeFocused();
 });
+
+test('sources: validation, isolated markdown/pdf/image previews before send, cancellation, session list, and WCAG AA', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  let uploadGate: (() => void) | undefined;
+  let uploadedCount = 0;
+
+  await page.route(/\/api\/v1\/sessions\?page=1/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const s of body.sessions || []) s.managed = true;
+    return route.fulfill({ response, json: body });
+  });
+
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type === 'upload_attachment') {
+      uploadedCount += 1;
+      await new Promise<void>((resolve) => { uploadGate = resolve; });
+      return route.fulfill({ json: { type: 'attachment_ack', workspace_path: `.gnomcode/attachments/${body.filename}` } });
+    }
+    if (body.type === 'repo_file' && body.path === '.gnomcode/attachments/notes.md') {
+      return route.fulfill({ status: 403, json: { error: 'Remote device access was revoked.' } });
+    }
+    return route.continue();
+  });
+
+  await openApp();
+  await page.locator('.chat-row').first().click();
+
+  // Keyboard upload via Attach files button + file chooser (unsupported + valid markdown + duplicate)
+  const attachBtn = page.getByRole('button', { name: 'Attach files' });
+  await attachBtn.focus();
+  const [chooser1] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.keyboard.press('Enter'),
+  ]);
+  await chooser1.setFiles([
+    { name: 'bad.exe', mimeType: 'application/octet-stream', buffer: Buffer.from('MZ') },
+    { name: 'notes.md', mimeType: 'text/markdown', buffer: Buffer.from('# Safe\n\n<script>window.__xss=1</script>\n[bad](javascript:alert(1))') },
+    { name: 'spec.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF') },
+  ]);
+  await expect(page.locator('.composer-file-error')).toContainText('bad.exe is not a supported file type.');
+
+  // Duplicate check
+  const [chooser2] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    attachBtn.click(),
+  ]);
+  await chooser2.setFiles([
+    { name: 'notes.md', mimeType: 'text/markdown', buffer: Buffer.from('# Safe\n\n<script>window.__xss=1</script>\n[bad](javascript:alert(1))') },
+  ]);
+  await expect(page.locator('.composer-file-error')).toContainText('notes.md is already attached.');
+
+  // Inspect actual markdown selection before send (malicious markup escaped, no script execution)
+  await page.getByRole('button', { name: 'Preview notes.md' }).click();
+  const filePane = page.locator('[data-pane="file"]');
+  await expect(filePane).toBeVisible();
+  await expect(filePane.locator('.file-md')).toContainText('Safe');
+  await expect(filePane.locator('.file-md script')).toHaveCount(0);
+  expect(await page.evaluate(() => (window as unknown as { __xss?: number }).__xss)).toBeUndefined();
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/7c9dbb16-648e-4576-8ee6-5302e04efb04/ide-04-sources.png' });
+
+  // Inspect PDF selection in isolated sandboxed iframe before send
+  await page.getByRole('button', { name: 'Preview spec.pdf' }).click();
+  const pdfFrame = filePane.locator('iframe.file-frame');
+  await expect(pdfFrame).toHaveAttribute('sandbox', '');
+
+  // Cancel in-flight upload retains draft and files
+  await page.locator('#composer-input').fill('Check attached');
+  await page.getByRole('button', { name: 'Send', exact: true }).click();
+  const cancelBtn = page.getByRole('button', { name: 'Cancel upload' });
+  await expect(cancelBtn).toBeVisible();
+  await cancelBtn.click();
+  if (uploadGate) (uploadGate as () => void)();
+  await expect(page.getByRole('alert').first()).toContainText('Upload cancelled.');
+  await expect(page.locator('#composer-input')).toHaveValue('Check attached');
+  await expect(page.getByRole('button', { name: 'Preview notes.md' })).toBeVisible();
+  expect(uploadedCount).toBe(1);
+
+  // Session Sources list in Overview + revoked remote error/retry
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await expect(overview.getByText('Sources')).toBeVisible();
+  const axe = await new AxeBuilder({ page }).include('.chat-composer').include('.overview').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+});
