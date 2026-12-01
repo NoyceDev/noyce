@@ -5,6 +5,18 @@ import { collectSessionSources } from './sources';
 
 type GitActionPanel = 'commit' | 'switch' | 'move' | 'env' | null;
 
+interface PrCheck { name: string; status: string; conclusion: string; details_url: string }
+interface PrReview { author: string; state: string; body: string }
+interface PrStatusData {
+  branch: string;
+  remote: string | null;
+  dirty: boolean;
+  existing_pr: { number: number; url: string; state: string; title: string; base_branch: string } | null;
+  checks: PrCheck[];
+  reviews: PrReview[];
+  gh_error: string | null;
+}
+
 export function SessionToolbar({
   source,
   chat,
@@ -15,6 +27,7 @@ export function SessionToolbar({
   onOpenDiff,
   onOpenSources,
   onOpenTerminal,
+  onSendFeedback,
   onRefresh,
   onToast,
 }: {
@@ -27,11 +40,19 @@ export function SessionToolbar({
   onOpenDiff: (c: Change) => void;
   onOpenSources: () => void;
   onOpenTerminal: () => void;
+  onSendFeedback?: (text: string) => Promise<boolean>;
   onRefresh: () => void;
   onToast: (m: string) => void;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [panel, setPanel] = useState<GitActionPanel>(null);
+  const [prOpen, setPrOpen] = useState(false);
+  const [prStatus, setPrStatus] = useState<PrStatusData | null>(null);
+  const [prTitle, setPrTitle] = useState('');
+  const [prBody, setPrBody] = useState('');
+  const [prBase, setPrBase] = useState('main');
+  const [selectedChecks, setSelectedChecks] = useState<Record<number, boolean>>({});
+  const [selectedReviews, setSelectedReviews] = useState<Record<number, boolean>>({});
   const [commitMsg, setCommitMsg] = useState('');
   const [branchInput, setBranchInput] = useState('');
   const [createBranch, setCreateBranch] = useState(false);
@@ -43,6 +64,8 @@ export function SessionToolbar({
   useEffect(() => {
     setMenuOpen(false);
     setPanel(null);
+    setPrOpen(false);
+    setPrStatus(null);
     setError('');
     setCommitMsg('');
     setBranchInput('');
@@ -78,6 +101,52 @@ export function SessionToolbar({
   const removed = changes.reduce((sum, c) => sum + c.removed, 0);
   const sourcesCount = collectSessionSources(messages || []).length;
   const repoLabel = chat.project || (chat.workspace ? chat.workspace.split(/[\\/]/).filter(Boolean).pop() : 'Workspace');
+
+  const openPrDialog = async () => {
+    setMenuOpen(false);
+    setPanel(null);
+    setPrOpen(true);
+    setBusy(true);
+    setError('');
+    setSelectedChecks({});
+    setSelectedReviews({});
+    try {
+      const reply = await source.command({ type: 'git_pr_status', session_id: chat.id }, 'git_pr_status', 30000);
+      const pr = reply.pr as PrStatusData | undefined;
+      if (pr) {
+        setPrStatus(pr);
+        if (pr.existing_pr?.base_branch) setPrBase(pr.existing_pr.base_branch);
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not inspect PR status.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const sendSelectedPrFeedback = async () => {
+    if (!onSendFeedback || !prStatus) return;
+    const lines: string[] = [];
+    prStatus.checks.forEach((c, idx) => {
+      if (selectedChecks[idx]) {
+        lines.push(`- CI check \`${c.name}\`: ${c.conclusion || c.status}${c.details_url ? ` (${c.details_url})` : ''}`);
+      }
+    });
+    prStatus.reviews.forEach((r, idx) => {
+      if (selectedReviews[idx]) {
+        lines.push(`- Review by @${r.author} (${r.state}, untrusted external text): ${r.body}`);
+      }
+    });
+    if (lines.length === 0) return;
+    setBusy(true);
+    setError('');
+    try {
+      const ok = await onSendFeedback(`PR #${prStatus.existing_pr?.number ?? ''} checks and review feedback:\n${lines.join('\n')}`);
+      if (ok) setPrOpen(false);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const runGit = async (req: Record<string, unknown>, fallbackMsg: string) => {
     setBusy(true);
@@ -191,9 +260,9 @@ export function SessionToolbar({
               className="menu-item"
               disabled={isDetached || !hasOrigin || busy}
               title={!hasOrigin ? 'No origin remote configured' : undefined}
-              onClick={() => void runGit({ type: 'git_open_pr', session_id: chat.id }, 'Pull request opened.')}
+              onClick={() => void openPrDialog()}
             >
-              <span className="grow">Create pull request</span>
+              <span className="grow">Create pull request...</span>
               {!hasOrigin && <span className="sub">No origin</span>}
             </button>
 
@@ -310,6 +379,104 @@ export function SessionToolbar({
           </div>
         )}
       </div>
+
+      {prOpen && (
+        <div className="modal-backdrop" onPointerDown={(e) => { if (e.target === e.currentTarget) setPrOpen(false); }}>
+          <div className="modal browser" role="dialog" aria-modal="true" aria-labelledby="pr-dialog-title">
+            <header className="diff-head">
+              <h2 id="pr-dialog-title" className="grow">Pull request &amp; CI review</h2>
+              <button type="button" className="icon-btn" aria-label="Close pull request dialog" onClick={() => setPrOpen(false)}>
+                <Icon name="close" size={16} />
+              </button>
+            </header>
+            <div style={{ padding: 14, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {prStatus ? (
+                <>
+                  <p className="small">
+                    Branch <b>{prStatus.branch}</b> {'->'} <b>{prBase}</b>
+                    {prStatus.remote ? ` (${prStatus.remote})` : ' (no origin remote)'}
+                  </p>
+                  {prStatus.gh_error && <p className="error small" role="alert">{prStatus.gh_error}</p>}
+                  {prStatus.existing_pr ? (
+                    <>
+                      <p className="small">
+                        Existing PR <b>#{prStatus.existing_pr.number}</b> ({prStatus.existing_pr.state}):{' '}
+                        <a href={prStatus.existing_pr.url} target="_blank" rel="noopener noreferrer">{prStatus.existing_pr.title || prStatus.existing_pr.url}</a>
+                      </p>
+                      {prStatus.checks.length > 0 && (
+                        <div>
+                          <div className="ov-label">CI checks</div>
+                          {prStatus.checks.map((c, idx) => (
+                            <label key={`${c.name}-${idx}`} className="check-item small" style={{ display: 'flex', gap: 8, alignItems: 'center', padding: '4px 0' }}>
+                              <input type="checkbox" checked={Boolean(selectedChecks[idx])} onChange={(e) => setSelectedChecks((s) => ({ ...s, [idx]: e.target.checked }))} />
+                              <span className="grow">{c.name}</span>
+                              <span className="meta">{c.conclusion || c.status}</span>
+                            </label>
+                          ))}
+                        </div>
+                      )}
+                      {prStatus.reviews.length > 0 && (
+                        <div>
+                          <div className="ov-label">Review feedback (untrusted external text)</div>
+                          {prStatus.reviews.map((r, idx) => (
+                            <label key={`${r.author}-${idx}`} className="check-item small" style={{ display: 'flex', gap: 8, alignItems: 'flex-start', padding: '4px 0' }}>
+                              <input type="checkbox" checked={Boolean(selectedReviews[idx])} onChange={(e) => setSelectedReviews((s) => ({ ...s, [idx]: e.target.checked }))} />
+                              <span className="grow"><b>@{r.author}</b> ({r.state}): {r.body}</span>
+                            </label>
+                          ))}
+                        </div>
+                      )}
+                      {onSendFeedback && (prStatus.checks.length > 0 || prStatus.reviews.length > 0) && (
+                        <div className="row-actions">
+                          <button
+                            type="button"
+                            className="btn primary sm"
+                            disabled={busy || (!Object.values(selectedChecks).some(Boolean) && !Object.values(selectedReviews).some(Boolean))}
+                            onClick={() => void sendSelectedPrFeedback()}
+                          >
+                            Send selected to agent
+                          </button>
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <form
+                      style={{ display: 'flex', flexDirection: 'column', gap: 8 }}
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void runGit({ type: 'git_open_pr', session_id: chat.id, title: prTitle, body: prBody, base: prBase }, 'Pull request opened.')
+                          .then(() => { if (!error) setPrOpen(false); });
+                      }}
+                    >
+                      <label className="small">
+                        Target branch
+                        <input type="text" value={prBase} onChange={(e) => setPrBase(e.target.value)} style={{ width: '100%', marginTop: 4 }} />
+                      </label>
+                      <label className="small">
+                        PR title
+                        <input type="text" value={prTitle} onChange={(e) => setPrTitle(e.target.value)} placeholder="Short summary" style={{ width: '100%', marginTop: 4 }} />
+                      </label>
+                      <label className="small">
+                        PR description
+                        <textarea rows={3} value={prBody} onChange={(e) => setPrBody(e.target.value)} placeholder="Changes and verification" style={{ width: '100%', marginTop: 4 }} />
+                      </label>
+                      <div className="row-actions">
+                        <button type="button" className="btn sm" onClick={() => setPrOpen(false)}>Cancel</button>
+                        <button type="submit" className="btn primary sm" disabled={busy || !prStatus.remote}>
+                          {busy ? 'Creating...' : 'Create pull request'}
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                </>
+              ) : (
+                <p className="small">{busy ? 'Checking branch and GitHub status...' : 'Could not load PR status.'}</p>
+              )}
+              {error && <p className="error small" role="alert">{error}</p>}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

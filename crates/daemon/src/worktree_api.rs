@@ -284,7 +284,12 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
     }
     if matches!(
         kind,
-        "git_commit" | "git_push" | "git_switch_branch" | "git_open_pr" | "worktree_move"
+        "git_pr_status"
+            | "git_commit"
+            | "git_push"
+            | "git_switch_branch"
+            | "git_open_pr"
+            | "worktree_move"
     ) {
         return git_remote_command(db, request, kind, id).await;
     }
@@ -322,6 +327,12 @@ async fn git_remote_command(
             Err(message) => return json!({"type": "error", "message": message}),
         }
     };
+    if kind == "git_pr_status" {
+        return match wt::git_pr_status(&workspace, "gh").await {
+            Ok(pr) => json!({"type": "git_pr_status", "session_id": id, "pr": pr}),
+            Err(error) => json!({"type": "error", "message": error.to_string()}),
+        };
+    }
     let result: Result<(String, Option<String>), WorktreeError> = match kind {
         "git_commit" => {
             let msg = request.get("message").and_then(Value::as_str).unwrap_or("");
@@ -342,9 +353,14 @@ async fn git_remote_command(
                 .await
                 .map(|b| (format!("Switched to branch {b}."), None))
         }
-        "git_open_pr" => wt::git_open_pr(&workspace, "gh")
-            .await
-            .map(|url| ("Pull request ready:".to_owned(), Some(url))),
+        "git_open_pr" => {
+            let title = request.get("title").and_then(Value::as_str);
+            let body = request.get("body").and_then(Value::as_str);
+            let base = request.get("base").and_then(Value::as_str);
+            wt::git_open_pr_with_draft(&workspace, "gh", title, body, base)
+                .await
+                .map(|url| ("Pull request ready:".to_owned(), Some(url)))
+        }
         "worktree_move" => {
             let branch = request.get("branch").and_then(Value::as_str);
             let root = wt::managed_root();
