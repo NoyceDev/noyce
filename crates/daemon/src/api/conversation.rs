@@ -73,7 +73,9 @@ pub(crate) fn validate_search_params(
     if let Some(p) = project
         && p.chars().count() > MAX_SEARCH_FILTER_CHARS
     {
-        return Err("Project filter is too long. Pick a project from the list and try again.".to_owned());
+        return Err(
+            "Project filter is too long. Pick a project from the list and try again.".to_owned(),
+        );
     }
     let agent = match agent.map(str::trim).filter(|s| !s.is_empty()) {
         Some(a) => {

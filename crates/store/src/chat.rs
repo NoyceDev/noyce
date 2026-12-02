@@ -130,9 +130,16 @@ pub fn escape_fts_query(query: &str) -> Option<String> {
 fn format_fts_snippet(raw: &str) -> String {
     // Redact the plain text first. If anything was redacted, drop the highlight
     // markers entirely rather than let them hide a token-shaped secret.
-    let plain: String = raw.chars().filter(|c| *c != '\x02' && *c != '\x03').collect();
+    let plain: String = raw
+        .chars()
+        .filter(|c| *c != '\x02' && *c != '\x03')
+        .collect();
     let redacted = gnomcode_core::redact::redact_chat_content(&plain);
-    let source = if redacted == plain { raw } else { redacted.as_str() };
+    let source = if redacted == plain {
+        raw
+    } else {
+        redacted.as_str()
+    };
     let mut out = String::with_capacity(source.len() + 16);
     for ch in source.chars() {
         match ch {
@@ -203,10 +210,9 @@ impl Database {
                  WHERE rowid > ?1 AND rowid <= ?2 \
                  ORDER BY rowid ASC LIMIT ?3",
             )?;
-            let mapped = stmt.query_map(
-                params![cursor, target, batch_size as i64],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )?;
+            let mapped = stmt.query_map(params![cursor, target, batch_size as i64], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?;
             let mut buf = Vec::new();
             for item in mapped {
                 buf.push(item?);
@@ -287,9 +293,7 @@ impl Database {
             .filter(|s| !s.is_empty())
         {
             let idx = bind_values.len() + 1;
-            where_clauses.push(format!(
-                "(p.id = ?{idx} OR LOWER(p.name) = LOWER(?{idx}))"
-            ));
+            where_clauses.push(format!("(p.id = ?{idx} OR LOWER(p.name) = LOWER(?{idx}))"));
             bind_values.push(project.to_owned().into());
         }
         if let Some(agent) = filters
