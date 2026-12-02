@@ -1008,10 +1008,12 @@ pub(crate) struct PrReviewItem {
 /// Pre-flight PR, remote, target, CI check, and review status for a checkout.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct PrStatus {
+    pub(crate) forge: crate::forge::ForgeKind,
     pub(crate) branch: String,
     pub(crate) remote: Option<String>,
     pub(crate) dirty: bool,
     pub(crate) existing_pr: Option<PrSummary>,
+    pub(crate) approvals: Option<crate::forge::PrApprovals>,
     pub(crate) checks: Vec<PrCheckItem>,
     pub(crate) reviews: Vec<PrReviewItem>,
     pub(crate) gh_error: Option<String>,
@@ -1148,11 +1150,48 @@ pub(crate) async fn git_pr_status(workspace: &Path, gh: &str) -> Result<PrStatus
     let dirty = !git(&top, &["status", "--porcelain"]).await?.is_empty();
 
     let mut existing_pr = None;
+    let mut approvals = None;
     let mut checks = Vec::new();
     let mut reviews = Vec::new();
     let mut gh_error = None;
 
-    if remote.is_some() {
+    let detected = remote
+        .as_deref()
+        .map(|url| crate::forge::detect_forge(url, None));
+    let forge = detected
+        .as_ref()
+        .map_or(crate::forge::ForgeKind::Unknown, |d| d.kind);
+
+    if let Some(ref detected_forge) = detected
+        && detected_forge.kind == crate::forge::ForgeKind::Bitbucket
+    {
+        match crate::forge::load_bitbucket_config() {
+            Some(cfg) => {
+                match crate::forge::bitbucket_pr_status(
+                    &detected_forge.api_base,
+                    &detected_forge.project_path,
+                    &branch,
+                    &cfg.username,
+                    &cfg.token,
+                )
+                .await
+                {
+                    Ok(pr) => {
+                        existing_pr = pr.existing_pr;
+                        approvals = pr.approvals;
+                        checks = pr.checks;
+                        reviews = pr.reviews;
+                    }
+                    Err(err) => {
+                        gh_error = Some(err.to_string());
+                    }
+                }
+            }
+            None => {
+                gh_error = Some(crate::forge::ForgeError::BitbucketMissingCredentials.to_string());
+            }
+        }
+    } else if remote.is_some() {
         match run(
             gh,
             &top,
@@ -1197,10 +1236,12 @@ pub(crate) async fn git_pr_status(workspace: &Path, gh: &str) -> Result<PrStatus
     }
 
     Ok(PrStatus {
+        forge,
         branch,
         remote,
         dirty,
         existing_pr,
+        approvals,
         checks,
         reviews,
         gh_error,
@@ -1231,10 +1272,38 @@ pub(crate) async fn git_open_pr_with_draft(
         ));
     }
     let branch = git_push(&top).await?;
-    let mut args = vec!["pr", "create", "--head", &branch];
     let title_trimmed = title.map(str::trim).filter(|s| !s.is_empty());
     let body_trimmed = body.map(str::trim).filter(|s| !s.is_empty());
     let base_trimmed = base.map(str::trim).filter(|s| !s.is_empty());
+
+    if status.forge == crate::forge::ForgeKind::Bitbucket {
+        let cfg = crate::forge::load_bitbucket_config().ok_or_else(|| {
+            WorktreeError::PullRequest(
+                crate::forge::ForgeError::BitbucketMissingCredentials.to_string(),
+            )
+        })?;
+        let remote_url = status.remote.as_deref().unwrap_or("");
+        let detected = crate::forge::detect_forge(remote_url, None);
+        let target = base_trimmed.unwrap_or("main");
+        return crate::forge::bitbucket_create_pr(
+            &detected.api_base,
+            &detected.project_path,
+            &cfg.username,
+            &cfg.token,
+            &branch,
+            target,
+            title_trimmed.unwrap_or(&branch),
+            body_trimmed.unwrap_or(""),
+        )
+        .await
+        .map_err(|err| {
+            WorktreeError::PullRequest(format!(
+                "Pushed {branch} to origin, but pull request creation failed: {err}"
+            ))
+        });
+    }
+
+    let mut args = vec!["pr", "create", "--head", &branch];
     if let Some(t) = title_trimmed {
         args.extend(["--title", t]);
         args.extend(["--body", body_trimmed.unwrap_or("")]);
@@ -1285,10 +1354,104 @@ fn first_url(text: &str) -> Option<String> {
         .map(|word| word.trim_end_matches(['.', ',', ')']).to_owned())
 }
 
-/// Pushes the session branch (never forced) and opens a pull request with `gh`.
+/// Merges an open Pull Request for the current branch on Bitbucket Cloud or GitHub.
+pub(crate) async fn git_merge_pr(
+    workspace: &Path,
+    gh: &str,
+    pr_number: Option<u64>,
+    message: Option<&str>,
+) -> Result<String, WorktreeError> {
+    let status = git_pr_status(workspace, gh).await?;
+    let pr_id = pr_number
+        .or_else(|| status.existing_pr.as_ref().map(|p| p.number))
+        .ok_or_else(|| {
+            WorktreeError::PullRequest(
+                "No open pull request was found for this branch. Create a pull request first, then try merging again.".into(),
+            )
+        })?;
+
+    if status.forge == crate::forge::ForgeKind::Bitbucket {
+        let cfg = crate::forge::load_bitbucket_config().ok_or_else(|| {
+            WorktreeError::PullRequest(
+                crate::forge::ForgeError::BitbucketMissingCredentials.to_string(),
+            )
+        })?;
+        let remote_url = status.remote.as_deref().unwrap_or("");
+        let detected = crate::forge::detect_forge(remote_url, None);
+        let outcome = crate::forge::bitbucket_merge_pr(
+            &detected.api_base,
+            &detected.project_path,
+            pr_id,
+            &cfg.username,
+            &cfg.token,
+            message,
+        )
+        .await
+        .map_err(|err| WorktreeError::PullRequest(err.to_string()))?;
+        return Ok(match (outcome.queued, outcome.commit) {
+            (true, _) => format!(
+                "Merge of Bitbucket pull request #{pr_id} started. Bitbucket finishes it in the background, so reopen this panel in a moment to confirm."
+            ),
+            (false, Some(sha)) => format!("Merged Bitbucket pull request #{pr_id} ({sha})."),
+            (false, None) => format!("Merged Bitbucket pull request #{pr_id}."),
+        });
+    }
+
+    if status.forge == crate::forge::ForgeKind::Gitlab {
+        return Err(WorktreeError::PullRequest(
+            "Merging from Gnomcode is supported for GitHub and Bitbucket Cloud only, and this remote is GitLab. Merge the pull request on your forge's website instead.".into(),
+        ));
+    }
+
+    let top = PathBuf::from(git(workspace, &["rev-parse", "--show-toplevel"]).await?);
+    let pr_arg = pr_id.to_string();
+    let out = run(gh, &top, &["pr", "merge", &pr_arg, "--merge"]).await?;
+    if out.ok {
+        Ok(format!("Merged pull request #{pr_id}."))
+    } else {
+        let text = if out.stderr.is_empty() {
+            out.stdout
+        } else {
+            out.stderr
+        };
+        Err(WorktreeError::PullRequest(last_line(&text)))
+    }
+}
+
+/// Pushes the session branch (never forced) and opens a pull request with `gh` or Bitbucket API.
 /// Returns the pull request URL. The worktree stays in place.
 pub(crate) async fn open_pr(record: &WorktreeRecord, gh: &str) -> Result<String, WorktreeError> {
     let path = Path::new(&record.path);
+    let remote = git(path, &["remote", "get-url", "origin"]).await.ok();
+    if let Some(ref remote_url) = remote {
+        let detected = crate::forge::detect_forge(remote_url, None);
+        if detected.kind == crate::forge::ForgeKind::Bitbucket {
+            let cfg = crate::forge::load_bitbucket_config().ok_or_else(|| {
+                WorktreeError::PullRequest(
+                    crate::forge::ForgeError::BitbucketMissingCredentials.to_string(),
+                )
+            })?;
+            commit_all(record).await?;
+            if commits_ahead(record).await? == 0 {
+                return Err(WorktreeError::PullRequest(
+                    "this worktree has no changes yet".into(),
+                ));
+            }
+            git(path, &["push", "-u", "origin", &record.branch]).await?;
+            return crate::forge::bitbucket_create_pr(
+                &detected.api_base,
+                &detected.project_path,
+                &cfg.username,
+                &cfg.token,
+                &record.branch,
+                &record.base_branch,
+                &record.branch,
+                "",
+            )
+            .await
+            .map_err(|err| WorktreeError::PullRequest(err.to_string()));
+        }
+    }
     let ready = match run(gh, path, &["auth", "status"]).await {
         Ok(out) => out.ok,
         Err(WorktreeError::GitMissing) => false,

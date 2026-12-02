@@ -22,6 +22,7 @@ mod desktop_control;
 mod dictation;
 pub mod doctor;
 pub mod features;
+pub(crate) mod forge;
 mod git_exclude;
 pub mod handoff_eval;
 pub mod hibernation;

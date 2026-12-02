@@ -321,6 +321,7 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             | "git_sync"
             | "git_switch_branch"
             | "git_open_pr"
+            | "git_merge_pr"
             | "worktree_move"
     ) {
         return git_remote_command(db, request, kind, id).await;
@@ -444,6 +445,13 @@ async fn git_remote_command(
                 }
                 Err(error) => Err(error),
             }
+        }
+        "git_merge_pr" => {
+            let pr_number = request.get("pr_number").and_then(Value::as_u64);
+            let message = request.get("message").and_then(Value::as_str);
+            wt::git_merge_pr(&workspace, "gh", pr_number, message)
+                .await
+                .map(|msg| (msg, None))
         }
         "worktree_move" => {
             let branch = request.get("branch").and_then(Value::as_str);

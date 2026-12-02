@@ -277,6 +277,14 @@ pub fn build_router(state: AppState) -> Router {
             post(slack_test_message_handler),
         )
         .route(
+            "/api/v1/settings/bitbucket",
+            get(bitbucket_settings_get_handler).post(bitbucket_settings_post_handler),
+        )
+        .route(
+            "/api/v1/settings/bitbucket/test",
+            post(bitbucket_settings_test_handler),
+        )
+        .route(
             "/api/v1/pricing/custom",
             get(custom_pricing_get_handler)
                 .post(custom_pricing_post_handler)

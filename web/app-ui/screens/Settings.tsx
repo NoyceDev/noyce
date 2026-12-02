@@ -16,7 +16,7 @@ import { Confirm } from '../ui/Confirm';
 import { GenericCliSettings } from './GenericCliSettings';
 import { SlackSettings } from './SlackSettings';
 
-const SECTIONS = ['General', 'Agents', 'Quick actions', 'Notifications', 'Slack', 'Devices and phone', 'Account', 'Appearance', 'Plugins', 'Security', 'Advanced', 'Diagnostics', 'About'] as const;
+const SECTIONS = ['General', 'Agents', 'Bitbucket', 'Quick actions', 'Notifications', 'Slack', 'Devices and phone', 'Account', 'Appearance', 'Plugins', 'Security', 'Advanced', 'Diagnostics', 'About'] as const;
 export type SettingsSection = (typeof SECTIONS)[number];
 type Section = SettingsSection;
 /** What the website and phone can change; the rest is set on the desktop itself. */
@@ -137,6 +137,7 @@ export function Settings({ source, onClose, initial, onLaunched }: { source: Sou
               {section === 'General' && api && <General api={api} />}
               {section === 'Agents' && api && <><Agents api={api} />{source.kind === 'local' && onLaunched && <GenericCliSettings api={api} source={source} onLaunched={onLaunched} />}</>}
               {section === 'Slack' && api && <SlackSettings api={api} />}
+              {section === 'Bitbucket' && api && <BitbucketSettings api={api} />}
               {section === 'Devices and phone' && api && <Devices api={api} onOpenAccount={() => setSection('Account')} />}
               {section === 'Account' && api && <Account api={api} />}
               {section === 'Appearance' && <Appearance />}
@@ -959,6 +960,182 @@ function About({ api }: { api: DesktopApi }) {
       <Row title="Update automatically" desc="Downloads new versions in the background.">
         <Switch label="Update automatically" on={Boolean(u.value?.auto_update_enabled)} onChange={(on) => u.save(() => api.post('settings/update', { enabled: on }))} />
       </Row>
+    </Group>
+  );
+}
+
+interface BitbucketStatus {
+  configured: boolean;
+  workspace: string;
+  username: string;
+}
+
+function BitbucketSettings({ api }: { api: DesktopApi }) {
+  const { value, error: loadError, reload } = useSetting<BitbucketStatus>(api, 'settings/bitbucket');
+  const [workspace, setWorkspace] = useState('');
+  const [username, setUsername] = useState('');
+  const [token, setToken] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [err, setErr] = useState('');
+
+  useEffect(() => {
+    if (value) {
+      setWorkspace(value.workspace || '');
+      setUsername(value.username || '');
+    }
+  }, [value]);
+
+  if (!value && !loadError) return <SkSettings rows={3} />;
+
+  const saveCredentials = async () => {
+    setBusy(true);
+    setErr('');
+    setNotice('');
+    try {
+      await api.post('settings/bitbucket', {
+        workspace: workspace.trim(),
+        username: username.trim(),
+        token,
+      });
+      setToken('');
+      setNotice('Bitbucket credentials saved in owner-private local storage.');
+      reload();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Could not save Bitbucket credentials.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const testConnection = async () => {
+    setBusy(true);
+    setErr('');
+    setNotice('');
+    try {
+      const res = await api.post<{ ok: boolean; message?: string }>('settings/bitbucket/test', {
+        workspace: workspace.trim(),
+        username: username.trim(),
+        token,
+      });
+      setNotice(res.message || 'Connected to Bitbucket Cloud.');
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Could not connect to Bitbucket Cloud.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const clearCredentials = async () => {
+    setBusy(true);
+    setErr('');
+    setNotice('');
+    try {
+      await api.post('settings/bitbucket', { clear: true });
+      setWorkspace('');
+      setUsername('');
+      setToken('');
+      setNotice('Bitbucket credentials removed.');
+      reload();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Could not remove Bitbucket credentials.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const canTest = Boolean((username.trim() && token.trim()) || value?.configured);
+
+  return (
+    <Group title="Bitbucket Cloud connection">
+      <Row
+        title="Workspace"
+        desc="Optional default Bitbucket workspace slug (for example, acme). Repository remotes override this automatically."
+      >
+        <input
+          id="bitbucket-workspace"
+          aria-label="Bitbucket workspace"
+          type="text"
+          value={workspace}
+          onChange={(e) => setWorkspace(e.target.value)}
+          placeholder="my-workspace"
+          style={{ width: '100%', maxWidth: 260 }}
+        />
+      </Row>
+      <Row
+        title="Atlassian email or username"
+        desc="API tokens sign in with your Atlassian account email. Older credentials use your Bitbucket username."
+      >
+        <input
+          id="bitbucket-username"
+          aria-label="Bitbucket Atlassian email or username"
+          type="text"
+          value={username}
+          onChange={(e) => setUsername(e.target.value)}
+          placeholder="you@example.com"
+          autoComplete="username"
+          style={{ width: '100%', maxWidth: 260 }}
+        />
+      </Row>
+      <Row
+        title="API token"
+        desc={
+          value?.configured
+            ? 'Saved in an owner-only file on this computer. Enter a new API token to replace it. Scopes needed: read:repository, read:pullrequest, write:pullrequest, read:pipeline.'
+            : 'Saved in an owner-only file on this computer and never logged. Create an API token in your Atlassian account with read:repository, read:pullrequest, write:pullrequest, and read:pipeline scopes.'
+        }
+      >
+        <div style={{ width: '100%', maxWidth: 260 }}>
+          <PasswordInput
+            id="bitbucket-token"
+            aria-label="Bitbucket API token"
+            value={token}
+            onChange={(e) => setToken(e.target.value)}
+            placeholder={value?.configured ? 'Saved (enter to replace)' : 'ATBB...'}
+            autoComplete="off"
+          />
+        </div>
+      </Row>
+      <div className="set-row">
+        <div className="row-actions" style={{ flexWrap: 'wrap', gap: 8 }}>
+          <button
+            type="button"
+            className="btn primary sm"
+            disabled={busy || !username.trim() || !token.trim()}
+            onClick={() => void saveCredentials()}
+          >
+            {busy ? 'Working...' : 'Save credentials'}
+          </button>
+          <button
+            type="button"
+            className="btn sm"
+            disabled={busy || !canTest}
+            onClick={() => void testConnection()}
+          >
+            Test connection
+          </button>
+          {value?.configured && (
+            <button
+              type="button"
+              className="btn sm"
+              disabled={busy}
+              onClick={() => void clearCredentials()}
+            >
+              Remove credentials
+            </button>
+          )}
+        </div>
+      </div>
+      {(loadError || err) && (
+        <div className="set-row">
+          <p className="error small" role="alert">{err || loadError}</p>
+        </div>
+      )}
+      {notice && (
+        <div className="set-row">
+          <p className="small" role="status">{notice}</p>
+        </div>
+      )}
     </Group>
   );
 }

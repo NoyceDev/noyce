@@ -3,17 +3,26 @@ import { createPortal } from 'react-dom';
 import type { Change, Chat, GitBranch, Source } from '../data/source';
 import { BranchPicker } from './BranchPicker';
 import { Icon } from '../ui/Icon';
+import { forgeLabels, type ForgeKind } from './forge';
 import { collectSessionSources } from './sources';
 
 type GitActionPanel = 'commit' | 'move' | 'env' | null;
 
 interface PrCheck { name: string; status: string; conclusion: string; details_url: string }
 interface PrReview { author: string; state: string; body: string }
+interface PrApprovals {
+  approved: boolean;
+  approved_count: number;
+  approvals_required: number;
+  approved_by: string[];
+}
 interface PrStatusData {
+  forge?: ForgeKind;
   branch: string;
   remote: string | null;
   dirty: boolean;
   existing_pr: { number: number; url: string; state: string; title: string; base_branch: string } | null;
+  approvals?: PrApprovals | null;
   checks: PrCheck[];
   reviews: PrReview[];
   gh_error: string | null;
@@ -56,6 +65,7 @@ export function SessionToolbar({
   const [panel, setPanel] = useState<GitActionPanel>(null);
   const [prOpen, setPrOpen] = useState(false);
   const [prStatus, setPrStatus] = useState<PrStatusData | null>(null);
+  const [confirmMerge, setConfirmMerge] = useState(false);
   const [prTitle, setPrTitle] = useState('');
   const [prBody, setPrBody] = useState('');
   const [prBase, setPrBase] = useState('main');
@@ -147,6 +157,7 @@ export function SessionToolbar({
     setMenuOpen(false);
     setPanel(null);
     setPrOpen(true);
+    setConfirmMerge(false);
     setPrStatus(null);
     setPrTitle('');
     setPrBody('');
@@ -432,11 +443,14 @@ export function SessionToolbar({
         />
       )}
       {prOpen && createPortal(
+        (() => {
+          const fl = forgeLabels(prStatus?.forge);
+          return (
         <div className="modal-backdrop" onPointerDown={(e) => { if (e.target === e.currentTarget) closePr(); }}>
           <div ref={prDialog} className="modal browser" role="dialog" aria-modal="true" aria-labelledby="pr-dialog-title">
             <header className="diff-head">
-              <h2 id="pr-dialog-title" className="grow">Pull request &amp; CI review</h2>
-              <button type="button" className="icon-btn" aria-label="Close pull request dialog" onClick={closePr}>
+              <h2 id="pr-dialog-title" className="grow">{fl.requestLabel} &amp; CI review</h2>
+              <button type="button" className="icon-btn" aria-label={`Close ${fl.requestLabel.toLowerCase()} dialog`} onClick={closePr}>
                 <Icon name="close" size={16} />
               </button>
             </header>
@@ -451,12 +465,19 @@ export function SessionToolbar({
                   {prStatus.existing_pr ? (
                     <>
                       <p className="small">
-                        Existing PR <b>#{prStatus.existing_pr.number}</b> ({prStatus.existing_pr.state}):{' '}
+                        Existing {fl.shortLabel} <b>{fl.numberPrefix}{prStatus.existing_pr.number}</b> ({prStatus.existing_pr.state}):{' '}
                         <a href={prStatus.existing_pr.url} target="_blank" rel="noopener noreferrer">{prStatus.existing_pr.title || prStatus.existing_pr.url}</a>
                       </p>
+                      {prStatus.approvals && (
+                        <p className="small">
+                          Approvals: <b>{prStatus.approvals.approved_count}{prStatus.approvals.approvals_required ? ` / ${prStatus.approvals.approvals_required}` : ''}</b>{' '}
+                          ({prStatus.approvals.approved ? 'Approved' : 'Pending'}
+                          {prStatus.approvals.approved_by.length > 0 ? ` by ${prStatus.approvals.approved_by.map((u) => `@${u}`).join(', ')}` : ''})
+                        </p>
+                      )}
                       {prStatus.checks.length > 0 && (
                         <div>
-                          <div className="ov-label">CI checks</div>
+                          <div className="ov-label">{fl.checksLabel}</div>
                           {prStatus.checks.map((c, idx) => (
                             <label key={`${c.name}-${idx}`} className="check-item small" style={{ display: 'flex', gap: 8, alignItems: 'center', padding: '4px 0' }}>
                               <input className="control-check" type="checkbox" checked={Boolean(selectedChecks[idx])} onChange={(e) => setSelectedChecks((s) => ({ ...s, [idx]: e.target.checked }))} />
@@ -468,7 +489,7 @@ export function SessionToolbar({
                       )}
                       {prStatus.reviews.length > 0 && (
                         <div>
-                          <div className="ov-label">Review feedback (untrusted external text)</div>
+                          <div className="ov-label">{fl.commentsLabel}</div>
                           {prStatus.reviews.map((r, idx) => (
                             <label key={`${r.author}-${idx}`} className="check-item small" style={{ display: 'flex', gap: 8, alignItems: 'flex-start', padding: '4px 0' }}>
                               <input className="control-check" type="checkbox" checked={Boolean(selectedReviews[idx])} onChange={(e) => setSelectedReviews((s) => ({ ...s, [idx]: e.target.checked }))} />
@@ -477,8 +498,8 @@ export function SessionToolbar({
                           ))}
                         </div>
                       )}
-                      {onSendFeedback && (prStatus.checks.length > 0 || prStatus.reviews.length > 0) && (
-                        <div className="row-actions">
+                      <div className="row-actions" style={{ flexWrap: 'wrap', gap: 8 }}>
+                        {onSendFeedback && (prStatus.checks.length > 0 || prStatus.reviews.length > 0) && (
                           <button
                             type="button"
                             className="btn primary sm"
@@ -487,8 +508,40 @@ export function SessionToolbar({
                           >
                             Send selected to agent
                           </button>
-                        </div>
-                      )}
+                        )}
+                        {prStatus.existing_pr.state === 'OPEN' && prStatus.forge !== 'gitlab' && (
+                          confirmMerge ? (
+                            <>
+                              <span className="small" role="alert">
+                                Merge {fl.requestLabel.toLowerCase()} #{prStatus.existing_pr.number} into {prStatus.existing_pr.base_branch || 'its base branch'}?
+                              </span>
+                              <button
+                                type="button"
+                                className="btn primary sm"
+                                disabled={busy}
+                                onClick={() => {
+                                  setConfirmMerge(false);
+                                  void runGit(
+                                    { type: 'git_merge_pr', session_id: chat.id, pr_number: prStatus.existing_pr?.number },
+                                    `${fl.requestLabel} merge requested.`,
+                                  ).then((ok) => {
+                                    if (ok) void openPrDialog();
+                                  });
+                                }}
+                              >
+                                Confirm merge
+                              </button>
+                              <button type="button" className="btn sm" disabled={busy} onClick={() => setConfirmMerge(false)}>
+                                Cancel
+                              </button>
+                            </>
+                          ) : (
+                            <button type="button" className="btn sm" disabled={busy} onClick={() => setConfirmMerge(true)}>
+                              Merge {fl.requestLabel.toLowerCase()}
+                            </button>
+                          )
+                        )}
+                      </div>
                     </>
                   ) : (
                     <form
@@ -496,7 +549,7 @@ export function SessionToolbar({
                       onSubmit={(e) => {
                         e.preventDefault();
                         if (!prBase.trim() || prBase.trim() === prStatus.branch || !prTitle.trim()) return;
-                        void runGit({ type: 'git_open_pr', session_id: chat.id, title: prTitle, body: prBody, base: prBase }, 'Pull request opened.')
+                        void runGit({ type: 'git_open_pr', session_id: chat.id, title: prTitle, body: prBody, base: prBase }, `${fl.requestLabel} opened.`)
                           .then((ok) => { if (ok) closePr(); });
                       }}
                     >
@@ -505,30 +558,32 @@ export function SessionToolbar({
                         <input type="text" value={prBase} onChange={(e) => setPrBase(e.target.value)} style={{ width: '100%', marginTop: 4 }} />
                       </label>
                       <label className="small">
-                        PR title
+                        {fl.shortLabel} title
                         <input type="text" value={prTitle} onChange={(e) => setPrTitle(e.target.value)} placeholder="Short summary" style={{ width: '100%', marginTop: 4 }} />
                       </label>
                       <label className="small">
-                        PR description
+                        {fl.shortLabel} description
                         <textarea rows={3} value={prBody} onChange={(e) => setPrBody(e.target.value)} placeholder="Changes and verification" style={{ width: '100%', marginTop: 4 }} />
                       </label>
                       {prBase.trim() === prStatus.branch && <p className="error small" role="status">Choose a target branch different from the source branch.</p>}
                       <div className="row-actions">
                         <button type="button" className="btn sm" onClick={closePr}>Cancel</button>
                         <button type="submit" className="btn primary sm" disabled={busy || !prStatus.remote || !prTitle.trim() || !prBase.trim() || prBase.trim() === prStatus.branch}>
-                          {busy ? 'Creating...' : 'Create pull request'}
+                          {busy ? 'Creating...' : `Create ${fl.requestLabel.toLowerCase()}`}
                         </button>
                       </div>
                     </form>
                   )}
                 </>
               ) : (
-                <p className="small">{busy ? 'Checking branch and GitHub status...' : 'Could not load PR status.'}</p>
+                <p className="small">{busy ? 'Checking branch and forge status...' : 'Could not load pull request status.'}</p>
               )}
               {error && <p className="error small" role="alert">{error}</p>}
             </div>
           </div>
-        </div>, document.body
+        </div>
+          );
+        })(), document.body
       )}
       {/* An action run from the toolbar itself (sync) has no menu to hold its error. */}
       {error && !menuOpen && !prOpen && (
