@@ -2384,3 +2384,22 @@ test('plugins: preview, install, remove, rollback against real daemon and axe pa
   await dialog.getByRole('button', { name: 'Remove' }).click();
   await expect(dialog.getByText('No declarative plugins installed')).toBeVisible();
 });
+
+test('automations: create, pause, cancel scheduled prompt against real daemon and axe pass', async ({ page, openApp }) => {
+  await openApp();
+  await page.getByRole('button', { name: 'Automations' }).click();
+  await expect(page.getByRole('heading', { name: 'Scheduled prompts & repo triggers' })).toBeVisible();
+  await page.getByLabel('Schedule name').fill('Nightly check');
+  await page.getByLabel('Repository path').fill('/repo');
+  await page.getByLabel('Maintenance prompt').fill('Check CI status');
+  await page.getByRole('button', { name: 'Add schedule' }).click();
+  await expect(page.getByText('Nightly check · interval')).toBeVisible();
+
+  const axe = await new AxeBuilder({ page }).include('#auto-title').include('[aria-label="Scheduled prompts and repo triggers"]').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/c616d67f-aa3e-4f8a-9df1-f3f34028ce3f/ide-29-automation.png' });
+
+  await page.getByRole('button', { name: 'Pause' }).first().click();
+  await expect(page.getByRole('button', { name: 'Resume' }).first()).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel' }).first().click();
+});
