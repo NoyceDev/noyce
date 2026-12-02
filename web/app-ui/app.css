@@ -1158,3 +1158,7 @@ button.tool-line:hover { color: var(--text-2); }
 .bubble-wrap.queued:hover .queued-actions,
 .bubble-wrap.queued:focus-within .queued-actions,
 .bubble-wrap.queued.tapped .queued-actions { display: flex; }
+
+.img-viewer, .img-stage { contain: layout paint; }
+.workspace-pane [hidden] { display: none !important; }
+.chat-workspace[data-split-tree='true'] .overview-head .ov-label { cursor: default; }
