@@ -150,14 +150,23 @@ for (const width of [1440, 390]) {
       } } });
     });
 
+    // The daemon is shared by both viewport runs, so start each run with no saved bookmarks.
+    const library = async (data: Record<string, unknown>) => (await page.request.post(`${daemon.base}/api/v1/command`, {
+      headers: { Authorization: `Bearer ${daemon.token}` }, data: { type: 'browser_library', ...data },
+    })).json();
+    for (const entry of ((await library({ action: 'bookmark_list', query: '' })).entries ?? []) as { url: string }[]) {
+      await library({ action: 'bookmark_remove', url: entry.url });
+    }
+
     await openApp();
     if (phone) await page.getByRole('button', { name: 'Chats', exact: true }).click();
     const changes = page.waitForResponse((response) => response.url().endsWith('/api/v1/command') && response.request().postDataJSON()?.type === 'session_changes');
     await page.locator('.chat-row').first().click();
-    await changes;
     const pane = page.getByRole('region', { name: 'Browser preview' });
     const address = pane.getByRole('textbox', { name: 'Address or search' });
+    // On a phone the session changes load when the overview opens, not when the chat opens.
     if (phone) await page.getByRole('button', { name: 'Show overview', exact: true }).click();
+    await changes;
     await page.getByRole('button', { name: /Open worktree preview/ }).click();
     const reopen = async () => {
       if (!phone) return;
@@ -233,7 +242,8 @@ for (const width of [1440, 390]) {
     // A page asking for a new window becomes a tab.
     await page.evaluate(() => (window as unknown as { __events: unknown[] }).__events.push({ kind: 'tab', url: 'https://popup.test/' }));
     if (phone) await pane.getByRole('button', { name: /^Tabs \(\d+\)$/ }).click();
-    await expect(pane.getByRole('button', { name: 'popup.test', exact: true }).or(pane.getByRole('button', { name: /Title of/ }).last())).toBeVisible();
+    await expect(pane.getByRole('button', { name: /^(popup\.test|Title of \/)$/ })).toBeVisible();
+    if (phone) await pane.getByRole('button', { name: /^(popup\.test|Title of \/)$/ }).click();
     await expect(address).toHaveValue('https://popup.test/');
 
     // Downloads list with progress, cancel, open and show in folder.

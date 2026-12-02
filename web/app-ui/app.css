@@ -468,6 +468,7 @@ details[open] > .control-disclosure::before { transform: rotate(45deg); }
 .del { color: var(--danger); font-size: var(--t-small); }
 
 /* Modal and settings */
+.modal-backdrop.browser-clear-backdrop { z-index: 80; }
 .modal-backdrop { position: fixed; inset: 0; z-index: 50; background: rgba(0, 0, 0, 0.55); display: flex; align-items: center; justify-content: center; padding: var(--s6); }
 .modal { background: var(--panel); border: 1px solid var(--line-strong); border-radius: var(--r-lg); box-shadow: var(--shadow); outline: none; }
 .port-sheet[open] { display: flex; flex-direction: column; width: min(520px, calc(100% - 2 * var(--s4))); max-height: min(680px, 85dvh); box-sizing: border-box; padding: 0; color: var(--text); }

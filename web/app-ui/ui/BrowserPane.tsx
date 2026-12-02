@@ -566,7 +566,7 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
         </div>}
       </div>
       <button type="button" className="btn sm browser-star" aria-pressed={bookmarked} aria-label={bookmarked ? 'Remove bookmark' : 'Bookmark this page'} title={bookmarked ? 'Remove bookmark' : 'Bookmark this page'}
-        disabled={!allowedBrowserUrl(tab.url)} onClick={() => onBookmark(navigation.title ?? '', navigation.favicon ?? '')}><Icon name="star" size={14} /></button>
+        disabled={!allowedBrowserUrl(tab.url) || (!!bridge && navigation.url !== tab.url)} onClick={() => onBookmark(navigation.title ?? '', navigation.favicon ?? '')}><Icon name="star" size={14} /></button>
       {zoomLevel !== 1 && <button type="button" className="btn sm" title="Reset zoom for this site" aria-label={`Zoom ${Math.round(zoomLevel * 100)} percent, reset`} onClick={() => zoom('reset')}>{Math.round(zoomLevel * 100)}%</button>}
       <button type="submit" className="btn sm">Open</button>
       <div className="browser-tools">
@@ -726,10 +726,10 @@ function ClearDataDialog({ library, bridge, onDone, onCancel }: { library: Libra
     }
   };
   const toggle = (label: string, value: boolean, set: (value: boolean) => void, hint: string, disabled = false) => <div className="set-row browser-clear-row">
-    <div className="grow"><div id={`clear-${label}`}>{label}</div><div className="small faint">{hint}</div></div>
-    <button type="button" role="switch" className="switch" aria-checked={value} aria-labelledby={`clear-${label}`} disabled={disabled} onClick={() => set(!value)}><span /></button>
+    <div className="grow"><div id={`clear-${label.toLowerCase().replace(/\s+/g, '-')}`}>{label}</div><div className="small faint">{hint}</div></div>
+    <button type="button" role="switch" className="switch" aria-checked={value} aria-labelledby={`clear-${label.toLowerCase().replace(/\s+/g, '-')}`} disabled={disabled} onClick={() => set(!value)}><span /></button>
   </div>;
-  return createPortal(<div className="modal-backdrop" onPointerDown={(event) => { if (event.target === event.currentTarget) onCancel(); }}>
+  return createPortal(<div className="modal-backdrop browser-clear-backdrop" onPointerDown={(event) => { if (event.target === event.currentTarget) onCancel(); }}>
     <div className="modal confirm browser-clear" role="alertdialog" aria-modal="true" aria-labelledby="clear-title" aria-describedby="clear-body">
       <h2 id="clear-title">Clear browsing data</h2>
       <p id="clear-body">This removes the selected data from the Gnomcode browser only. Your Chrome and the rest of Gnomcode are not touched. It cannot be undone.</p>
