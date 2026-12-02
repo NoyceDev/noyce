@@ -18,6 +18,7 @@ import { Compare } from '../screens/Compare';
 import { Insights } from '../screens/Insights';
 import { Automations } from '../screens/Automations';
 import { Sidebar } from './Sidebar';
+import { conflictIndex, entriesOf, type ConflictEntry } from '../ui/conflicts';
 import { ChatActions } from '../ui/ChatActions';
 import { hostSwitchRows } from '../data/host-selection';
 import { useWorkspaceLayout } from '../ui/WorkspaceLayout';
@@ -175,6 +176,20 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
     else hashGo(view, id);
   };
   const [chats, setChats] = useState<ChatItem[] | null>(null);
+  // Predicted merge conflicts between worktrees, shown as a badge on the chats involved.
+  const [conflicts, setConflicts] = useState<Map<string, ConflictEntry>>(new Map());
+  useEffect(() => {
+    let live = true;
+    const poll = () => {
+      if (document.visibilityState !== 'visible') return;
+      source.command({ type: 'conflicts' }, 'conflicts', 15000)
+        .then((r) => { if (live) setConflicts(conflictIndex(entriesOf(r))); })
+        .catch(() => undefined);
+    };
+    poll();
+    const timer = window.setInterval(poll, 30000);
+    return () => { live = false; window.clearInterval(timer); };
+  }, [source]);
   const [limits, setLimits] = useState<ProviderLimits[] | null>(null);
   const [limitsError, setLimitsError] = useState('');
   const [today, setToday] = useState<Today | null>(null);
@@ -425,7 +440,7 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
       <div className="body" data-sidebar-open={sidebarOpen}>
         <div id="app-sidebar-shell" ref={sidebarShellRef} className="sidebar-shell" data-collapsed={!sidebarOpen}
           style={{ '--sidebar-width': sidebarWidth + 'px' } as CSSProperties}>
-          <Sidebar source={source} onChanged={chatChanged} chats={chats} projects={projects} searchContent={searchContent} width={sidebarWidth}
+          <Sidebar conflicts={conflicts} source={source} onChanged={chatChanged} chats={chats} projects={projects} searchContent={searchContent} width={sidebarWidth}
             onNewChatIn={(p) => { setStartIn(p); go('home'); }}
             onArchive={(p, archived) => source.archiveProject(p.id, archived).then(refresh).then(() => setToast(archived ? `${p.name} archived. Its usage still counts in Insights.` : `${p.name} restored.`)).catch((e: Error) => setToast(e.message))}
             onDeleteChats={(list) => Promise.all(list.map((c) => source.deleteChat(c.id))).then(refresh).then(() => setToast(`${list.length} ${list.length === 1 ? 'chat' : 'chats'} deleted. Usage totals are unchanged.`)).catch((e: Error) => setToast(e.message))} view={route.view} chatId={route.chatId} onNavigate={(v) => go(v)} onOpenChat={(id) => go('chat', id)} onSettings={() => setSettingsOpen(true)} />

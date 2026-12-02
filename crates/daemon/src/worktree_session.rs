@@ -206,6 +206,16 @@ pub(crate) struct Output {
 }
 
 pub(crate) async fn run(program: &str, dir: &Path, args: &[&str]) -> Result<Output, WorktreeError> {
+    run_env(program, dir, args, &[]).await
+}
+
+/// Like [`run`], with extra environment variables for this one command.
+pub(crate) async fn run_env(
+    program: &str,
+    dir: &Path,
+    args: &[&str],
+    envs: &[(&str, &str)],
+) -> Result<Output, WorktreeError> {
     let native = gnomcode_platform::executables::workspace_command(program, dir, args)
         .map_err(|error| WorktreeError::Io(error.to_string()))?;
     let mut command = tokio::process::Command::from(native);
@@ -213,6 +223,7 @@ pub(crate) async fn run(program: &str, dir: &Path, args: &[&str]) -> Result<Outp
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_MERGE_AUTOEDIT", "no")
         .env("LC_ALL", "C")
+        .envs(envs.iter().copied())
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())

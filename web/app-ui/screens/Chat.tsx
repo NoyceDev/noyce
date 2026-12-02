@@ -16,6 +16,7 @@ import { WorkspaceToolControls, WorkspaceToolTabs } from '../ui/WorkspaceToolTab
 import { type ToolName, type WorkspacePane } from '../ui/workspace-layout';
 import { BrowserPane } from '../ui/BrowserPane';
 import { DiffView } from '../ui/DiffView';
+import { ConflictsSection } from '../shell/ConflictsSection';
 import { DockTargets, MovePaneControl, OverviewDivider, OverviewLayout, paneLabels, PaneDragHandle, SplitDividers, startPaneDrag, usePaneDrop, useSplitPanes, type useWorkspaceLayout } from '../ui/WorkspaceLayout';
 import { Composer } from '../shell/Composer';
 import { BrowserSection } from '../shell/BrowserSection';
@@ -1047,6 +1048,7 @@ function Overview({ source, chat, messages, refreshKey = 0, position, layout, on
           </button>
         );
       })}
+      <ConflictsSection source={source} chat={chat} changes={changes} onOpenFile={onOpenFile} onOpenChat={onOpenChat} onToast={onToast} />
       <FilesSection source={source} chat={chat} onOpen={onPreview} />
       <SourcesSection source={source} chat={chat} messages={messages} onOpen={onPreview} />
       <ArtifactsSection source={source} chat={chat} onOpen={onPreview} />

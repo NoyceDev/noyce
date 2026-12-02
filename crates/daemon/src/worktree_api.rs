@@ -62,7 +62,7 @@ impl Outcome {
 }
 
 /// Finds the worktree record for a session id, a conversation id or its current host.
-async fn find(
+pub(crate) async fn find(
     db: &Mutex<Database>,
     root: &Path,
     id: &str,

@@ -1434,6 +1434,9 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
             | "git_sync" | "git_branches" | "git_switch_branch" | "git_open_pr" | "worktree_move"
             | "session_changes",
         ) => crate::worktree_api::remote_command(db, &request).await,
+        Some("conflicts" | "conflict_notify") => {
+            crate::conflicts::remote_command(db, &request).await
+        }
         Some("profiles" | "save_profile" | "delete_profile") => {
             crate::profiles::remote_command(db, &request).await
         }
