@@ -429,9 +429,11 @@ export function SplitDividers({ layout, colDividers, rowDividers, highlightEdge 
         }}
         onPointerMove={(event) => {
           const start = pointer.current;
-          if (start && event.currentTarget.hasPointerCapture(event.pointerId)) {
-            resize(start.ratio + (event.clientX - start.start) / start.span);
-          }
+          if (!start || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+          const next = start.ratio + (event.clientX - start.start) / start.span;
+          if (next < 0.08 && d.leftPane !== 'chat') { pointer.current = undefined; layout.closePane(d.leftPane); return; }
+          if (next > 0.92 && d.rightPane !== 'chat') { pointer.current = undefined; layout.closePane(d.rightPane); return; }
+          resize(next);
         }}
         onLostPointerCapture={(event) => {
           pointer.current = undefined;
@@ -467,9 +469,11 @@ export function SplitDividers({ layout, colDividers, rowDividers, highlightEdge 
         }}
         onPointerMove={(event) => {
           const start = pointer.current;
-          if (start && event.currentTarget.hasPointerCapture(event.pointerId)) {
-            resize(start.ratio + (event.clientY - start.start) / start.span);
-          }
+          if (!start || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+          const next = start.ratio + (event.clientY - start.start) / start.span;
+          if (next < 0.08 && d.topPane !== 'chat') { pointer.current = undefined; layout.closePane(d.topPane); return; }
+          if (next > 0.92 && d.bottomPane !== 'chat') { pointer.current = undefined; layout.closePane(d.bottomPane); return; }
+          resize(next);
         }}
         onLostPointerCapture={(event) => {
           pointer.current = undefined;

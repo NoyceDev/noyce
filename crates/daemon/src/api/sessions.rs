@@ -582,16 +582,20 @@ pub struct UpdateQueuedPromptRequest {
 
 fn validate_prompt_text(raw: &str) -> Result<&str, &'static str> {
     let text = raw.trim();
-    if text.is_empty()
-        || text.encode_utf16().count() > 4000
-        || text
-            .chars()
-            .any(|character| character.is_control() && !matches!(character, '\n' | '\t'))
-        || text.starts_with('/')
+    if text.is_empty() {
+        return Err("Message cannot be empty.");
+    }
+    if text.encode_utf16().count() > 100_000 {
+        return Err("Message is too long (max 100,000 characters).");
+    }
+    if text
+        .chars()
+        .any(|character| character.is_control() && !matches!(character, '\n' | '\t' | '\r'))
     {
-        return Err(
-            "Use a nonempty message up to 4000 characters without native slash commands or control characters.",
-        );
+        return Err("Message contains unsupported control characters.");
+    }
+    if text.starts_with('/') {
+        return Err("Native slash commands (/...) are not supported here.");
     }
     Ok(text)
 }
