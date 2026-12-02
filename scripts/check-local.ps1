@@ -1,7 +1,8 @@
 # Runs on Windows what CI runs, so a change is checked before it is pushed.
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-local.ps1 [-SkipE2E] [-E2EGrep <pattern>] [-Quick] [-RustPackages a,b] [-E2ESpecs e2e/x.spec.ts,e2e/y.spec.ts]
-# -Quick: fmt and clippy for the workspace, tests only for -RustPackages, and only the -E2ESpecs
-# spec files (plus app.spec smoke tests). CI on the integration branch runs everything.
+# -Quick: skips Rust entirely when the branch changes no .rs or Cargo files; otherwise fmt, plus
+# clippy and tests only for -RustPackages. E2E runs only the -E2ESpecs spec files.
+# CI on the integration branch runs everything.
 # Several worktrees may share one CARGO_TARGET_DIR. The build that produces the
 # gnomcode binary under test runs under a lock and the binary is copied out, so
 # parallel checks never test each other's builds.
@@ -24,9 +25,22 @@ function Step($name, [scriptblock]$body) {
 }
 
 if ($Quick) {
-  Step 'cargo fmt' { cargo fmt --all --check }
-  Step 'cargo clippy' { cargo clippy --workspace --all-targets -- -D warnings 2>&1 | Select-Object -Last 15 }
-  foreach ($pkg in $RustPackages) { Step "cargo test -p $pkg" { cargo test -p $pkg 2>&1 | Select-String -Pattern 'test result|FAILED|panicked' } }
+  # Files this branch changes against the integration branch, committed or not.
+  $changed = @(git diff --name-only origin/next...HEAD 2>$null) + @(git status --porcelain 2>$null | ForEach-Object { $_.Substring(3) })
+  $rustChanged = @($changed | Where-Object { $_ -match '\.rs$|Cargo\.(toml|lock)$' }).Count -gt 0
+  if (-not $rustChanged) {
+    Write-Host '==> Rust: no .rs or Cargo changes, skipping fmt, clippy and tests (CI on next runs them)'
+  } else {
+    Step 'cargo fmt' { cargo fmt --all --check }
+    if ($RustPackages.Count) {
+      $pkgArgs = $RustPackages | ForEach-Object { '-p', $_ }
+      Step 'cargo clippy (changed packages)' { cargo clippy @pkgArgs --all-targets -- -D warnings 2>&1 | Select-Object -Last 15 }
+    } else {
+      Write-Host '    No -RustPackages given: pass the changed crates so clippy and tests can run on them'
+      $script:failed += 'rust packages not given'
+    }
+    foreach ($pkg in $RustPackages) { Step "cargo test -p $pkg" { cargo test -p $pkg 2>&1 | Select-String -Pattern 'test result|FAILED|panicked' } }
+  }
 } else {
   Step 'rust quality gate' { powershell -NoProfile -ExecutionPolicy Bypass -File .agents/skills/rust-quality-gate/scripts/check.ps1 }
 }
