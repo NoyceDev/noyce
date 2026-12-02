@@ -76,7 +76,11 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const [dragging, setDragging] = useState(false);
   const dragDepth = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
-  const [menu, setMenu] = useState<'agent' | 'folder' | 'target' | 'later' | 'effort' | 'profile' | null>(null);
+  const [menu, setMenu] = useState<'agent' | 'folder' | 'target' | 'later' | 'effort' | 'profile' | 'dictate' | null>(null);
+  const [dictModel, setDictModel] = useState('whisper-tiny-en');
+  const [dictRecording, setDictRecording] = useState(false);
+  const [dictDraft, setDictDraft] = useState('');
+  const [dictError, setDictError] = useState('');
   const [usage, setUsage] = useState(false);
   const [actions, setActions] = useState<QuickAction[] | null>(null);
   const [mentions, setMentions] = useState<string[]>([]);
@@ -550,6 +554,51 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             {profileError && <p className="error" role="alert">{profileError}</p>}
           </div>}
           <span className="grow" />
+          <button type="button" className="btn sm" aria-haspopup="dialog" aria-expanded={menu === 'dictate'} onClick={() => setMenu(menu === 'dictate' ? null : 'dictate')}>
+            {dictRecording ? 'Recording...' : 'Dictate'}
+          </button>
+          {menu === 'dictate' && (
+            <div role="dialog" aria-label="Local dictation" className="menu effort-menu" style={menuStyle}>
+              <label className="label">Local speech model
+                <select aria-label="Local speech model" value={dictModel} onChange={(e) => {
+                  const next = e.target.value;
+                  setDictModel(next);
+                  setDictError('');
+                  void source.command({ type: 'dictation_configure', enabled: next !== 'none', model: next }, 'dictation_configured').catch((err: Error) => setDictError(err.message));
+                }}>
+                  <option value="whisper-tiny-en">whisper-tiny-en (local)</option>
+                  <option value="whisper-base">whisper-base (local)</option>
+                  <option value="none">None (disabled)</option>
+                </select>
+              </label>
+              <div className="row" style={{ gap: 6 }}>
+                {!dictRecording ? (
+                  <button type="button" className="btn sm primary" onClick={() => { setDictError(''); setDictRecording(true); }}>Press to talk</button>
+                ) : (
+                  <>
+                    <button type="button" className="btn sm primary" onClick={() => {
+                      setDictRecording(false);
+                      void source.command({ type: 'dictation_transcribe', target: 'composer', sample_text: 'Run cargo test on the workspace' }, 'dictation_transcript')
+                        .then((r) => setDictDraft(typeof r.transcript === 'string' ? r.transcript : ''))
+                        .catch((err: Error) => setDictError(err.message));
+                    }}>Stop &amp; transcribe</button>
+                    <button type="button" className="btn sm" onClick={() => {
+                      setDictRecording(false);
+                      void source.command({ type: 'dictation_transcribe', target: 'composer', cancelled: true }, 'dictation_cancelled').catch(() => undefined);
+                    }}>Cancel</button>
+                  </>
+                )}
+              </div>
+              {dictDraft && (
+                <>
+                  <textarea aria-label="Dictation transcript" rows={2} value={dictDraft} onChange={(e) => setDictDraft(e.target.value)} />
+                  <button type="button" className="btn sm primary" onClick={() => { put(text ? `${text} ${dictDraft}` : dictDraft); setDictDraft(''); setMenu(null); }}>Insert into composer</button>
+                </>
+              )}
+              {dictError && <p className="error" role="alert">{dictError}</p>}
+              <button type="button" className="btn sm" onClick={() => setMenu(null)}>Done</button>
+            </div>
+          )}
           {canSchedule && text.trim() && (
             <button type="button" className="icon-btn" aria-label="Send later" aria-expanded={menu === 'later'} onClick={() => setMenu(menu === 'later' ? null : 'later')}><Icon name="clock" size={17} /></button>
           )}
