@@ -1,5 +1,6 @@
 # Rust
 /target/
+/target-e2e/
 **/*.rs.bk
 
 # Node / web
