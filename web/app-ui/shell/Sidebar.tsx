@@ -174,6 +174,7 @@ export function Sidebar({ chats, projects, searchContent, width, view, chatId, o
                   <span className={`dot ${dotState(c)}`} aria-label={dotState(c) === 'none' ? undefined : dotState(c) === 'running' ? 'Running' : 'Needs you'} />
                   <span className="title">{c.title}</span>
                   {(() => { const cf = conflicts?.get(c.id) ?? (c.hostedId ? conflicts?.get(c.hostedId) : undefined); return cf ? <span className="cf-badge" title={badgeTitle(cf)}>{badgeLabel(cf)}</span> : null; })()}
+                  {c.hibernated && <span className="hibernated-badge">Hibernated</span>}
                   <span className="when">{ago(c.lastAt)}</span>
                   {found.get(c.id) && <span className="hit">{found.get(c.id)}</span>}
                 </button>

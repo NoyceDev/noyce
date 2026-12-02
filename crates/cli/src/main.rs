@@ -1137,6 +1137,7 @@ async fn cmd_daemon(db_path: &std::path::Path, port: u16, open: bool) -> Result<
         gnomcode_daemon::DaemonOrchestrator::new(db_path, std::time::Duration::from_secs(2))
             .context("failed to initialize daemon orchestrator")?;
     let _reconciler_handle = orchestrator.spawn_reconciler();
+    let _hibernation_handle = orchestrator.spawn_hibernation_reaper();
     let _automation_handle = orchestrator.spawn_automation();
     let _conflicts_handle = orchestrator.spawn_conflicts();
     let _vendor_limits_handle = gnomcode_daemon::vendor_limits::spawn(orchestrator.db());

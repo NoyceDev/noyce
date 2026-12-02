@@ -35,12 +35,20 @@ export function Switch({ on, label, onChange, disabled }: { on: boolean; label: 
   return <button type="button" role="switch" aria-checked={on} aria-label={label} className="switch" disabled={disabled} onClick={() => onChange(!on)}><span /></button>;
 }
 
-export function Segmented<T extends string>({ value, options, label, onChange }: { value: T; options: [T, string][]; label: string; onChange: (v: T) => void }) {
+export function Segmented<T extends string>({ value, options, label, onChange, disabled }: { value: T; options: [T, string][]; label: string; onChange: (v: T) => void; disabled?: boolean }) {
   return (
     <div role="radiogroup" aria-label={label} className="segmented">
-      {options.map(([v, text]) => <button key={v} type="button" className="segment-btn" role="radio" aria-checked={value === v} onClick={() => onChange(v)}>{text}</button>)}
+      {options.map(([v, text]) => <button key={v} type="button" className="segment-btn" role="radio" aria-checked={value === v} disabled={disabled} onClick={() => onChange(v)}>{text}</button>)}
     </div>
   );
+}
+
+const HIBERNATE_STEPS: [string, string][] = [['15', '15 min'], ['30', '30 min'], ['60', '60 min'], ['120', '2 hr']];
+/** The presets, plus the saved value when it came from elsewhere (an older build or the API). */
+function hibernationOptions(minutes: number): [string, string][] {
+  if (HIBERNATE_STEPS.some(([v]) => v === String(minutes))) return HIBERNATE_STEPS;
+  const label = minutes % 60 === 0 ? `${minutes / 60} hr` : `${minutes} min`;
+  return ([...HIBERNATE_STEPS, [String(minutes), label]] as [string, string][]).sort((a, b) => Number(a[0]) - Number(b[0]));
 }
 
 function Group({ title, children }: { title?: string; children: ReactNode }) {
@@ -305,6 +313,7 @@ function General({ api }: { api: DesktopApi }) {
   const routing = useSetting<{ policy: string; fallback_order: string[]; fallback_models?: Record<string, string> }>(api, 'routing/policy');
   const catalog = useSetting<{ providers?: { agent: string; models?: { model: string; display_name: string }[] }[] }>(api, 'model-catalog');
   const notify = useSetting<Record<string, boolean | number>>(api, 'settings/notifications');
+  const hibernation = useSetting<{ enabled: boolean; idle_minutes: number }>(api, 'settings/hibernation');
   const [login, setLogin] = useState<boolean | null>(null);
   const [loginError, setLoginError] = useState('');
   const bridge = (window as { gnomcodeDesktop?: { getLoginItem?: () => Promise<boolean>; setLoginItem?: (on: boolean) => Promise<boolean> } }).gnomcodeDesktop;
@@ -359,6 +368,29 @@ function General({ api }: { api: DesktopApi }) {
             <button type="button" className="btn outline" onClick={notify.reload}>Retry</button>
           ) : <SkInline w={44} />}
         </Row>
+      </Group>
+      <Group title="Session hibernation">
+        <Row title="Auto-hibernate idle sessions" desc="Stops idle agent processes to free memory. Working sessions, pending approvals, and queued messages are never hibernated. Text you are still typing is not tracked, so send or clear a draft before stepping away.">
+          {hibernation.value ? (
+            <Switch
+              label="Auto-hibernate idle sessions"
+              on={Boolean(hibernation.value.enabled)}
+              onChange={(enabled) => hibernation.save(() => api.post('settings/hibernation', { ...hibernation.value, enabled }))}
+            />
+          ) : hibernation.error ? (
+            <button type="button" className="btn outline" onClick={hibernation.reload}>Retry</button>
+          ) : <SkInline w={44} />}
+        </Row>
+        <Row title="Hibernate after" desc="Idle time before a managed session is hibernated.">
+          <Segmented
+            label="Hibernate after"
+            value={String(hibernation.value?.idle_minutes ?? 30)}
+            disabled={hibernation.value ? !hibernation.value.enabled : false}
+            options={hibernationOptions(hibernation.value?.idle_minutes ?? 30)}
+            onChange={(v) => hibernation.save(() => api.post('settings/hibernation', { enabled: hibernation.value?.enabled ?? true, idle_minutes: Number(v) }))}
+          />
+        </Row>
+        {hibernation.error && <p className="error small" role="alert">{hibernation.error}</p>}
       </Group>
       {(login !== null || loginReadError) && (
         <Group title="Desktop">

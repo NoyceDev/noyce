@@ -3,7 +3,7 @@ import type { Chat, Source } from '../data/source';
 import { Confirm } from './Confirm';
 import { Icon } from './Icon';
 
-type Action = 'rename' | 'archive' | 'restore' | 'delete';
+type Action = 'rename' | 'archive' | 'restore' | 'delete' | 'hibernate' | 'wake';
 
 export function ChatActions({ chat, source, onChanged, phoneItems }: {
   chat: Chat;
@@ -32,10 +32,15 @@ export function ChatActions({ chat, source, onChanged, phoneItems }: {
     setBusy(true);
     setError('');
     try {
-      await source.command({
-        type: 'chat_presentation', session_id: chat.id, action,
-        ...(action === 'rename' && { title: title.trim() }),
-      }, 'chat_presentation_ack');
+      if (action === 'hibernate' || action === 'wake') {
+        if (!source.desktop) throw new Error('Connect to your desktop to hibernate or wake sessions.');
+        await source.desktop.post(`sessions/${encodeURIComponent(chat.id)}/${action}`, {});
+      } else {
+        await source.command({
+          type: 'chat_presentation', session_id: chat.id, action,
+          ...(action === 'rename' && { title: title.trim() }),
+        }, 'chat_presentation_ack');
+      }
       await onChanged(chat.id, action);
       close();
     } catch (cause) {
@@ -65,6 +70,12 @@ export function ChatActions({ chat, source, onChanged, phoneItems }: {
       </form> : <>
         <button type="button" className="menu-item" disabled={busy}
           onClick={() => { setTitle(chat.title); setRenaming(true); }}>Rename</button>
+        {source.desktop && chat.managed !== false && (
+          <button type="button" className="menu-item" disabled={busy}
+            onClick={() => void apply(chat.hibernated ? 'wake' : 'hibernate')}>
+            {chat.hibernated ? 'Wake session' : 'Hibernate'}
+          </button>
+        )}
         <button type="button" className="menu-item" disabled={busy}
           onClick={() => void apply(chat.archived ? 'restore' : 'archive')}>{chat.archived ? 'Restore' : 'Archive'}</button>
         <button type="button" className="menu-item danger" disabled={busy} onClick={() => setConfirming(true)}>Delete</button>

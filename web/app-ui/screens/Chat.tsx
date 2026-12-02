@@ -880,6 +880,26 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
             </div>
           </details>}
           {setup && <div className="composer-notice"><SetupNotice source={source} chat={chat} setup={setup} onDone={() => { reloadSetup(); load(); }} onTerminal={() => openTerminal()} /></div>}
+          {chat.hibernated && (
+            <div className="hibernated-banner" role="status">
+              <span className="hibernated-badge">Hibernated</span>
+              <span className="grow">
+                Session paused to save memory
+                {chat.freedMemoryBytes ? ` (${Math.max(1, Math.round(chat.freedMemoryBytes / (1024 * 1024)))} MB freed)` : ''}.
+                {' '}{source.desktop ? 'Send a message or press Wake to resume.' : 'Send a message to wake it.'}
+              </span>
+              {source.desktop && <button
+                type="button"
+                className="btn primary"
+                onClick={() => act(() => source.desktop!.post<{ notice?: string | null }>(`sessions/${encodeURIComponent(chat.id)}/wake`, {}).then((res) => {
+                  if (res?.notice) setToast(res.notice);
+                  load();
+                }))}
+              >
+                Wake session
+              </button>}
+            </div>
+          )}
           {error && <div className="composer-notice"><p className="error" role="alert">{error}</p></div>}
           {chat.agent === 'generic-cli' ? (
             <div className="watch-bar">

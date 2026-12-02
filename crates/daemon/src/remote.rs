@@ -1532,7 +1532,20 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
                 id: id.to_owned(),
                 done: false,
             });
-            let delivered = crate::deliver_conversation_prompt(db, session_id, text).await;
+            let woke = match crate::hibernation::wake_for_prompt(db, session_id).await {
+                Ok(woke) => woke,
+                Err((_, message)) => return json!({"type":"error","message":message}),
+            };
+            let mut delivered = crate::deliver_conversation_prompt(db, session_id, text).await;
+            if woke.is_some() {
+                for _ in 0..20 {
+                    if !matches!(delivered, Err(crate::HandoffError::NotReady)) {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    delivered = crate::deliver_conversation_prompt(db, session_id, text).await;
+                }
+            }
             if let Some(mut guard) = guard.take() {
                 guard.done = true;
                 crate::settle_prompt_id(session_id, &guard.id, delivered.is_ok().then_some("sent"));
@@ -1542,7 +1555,8 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
                     "type": "prompt_ack",
                     "session_id": session_id,
                     "status": "sent",
-                    "id": prompt_id
+                    "id": prompt_id,
+                    "notice": woke.flatten()
                 }),
                 Err(error @ (crate::HandoffError::Busy | crate::HandoffError::NotReady)) => {
                     queue_or_reject_prompt(db, session_id, text, prompt_id, queue_if_busy, error)

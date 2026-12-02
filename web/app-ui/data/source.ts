@@ -31,6 +31,15 @@ export interface Chat {
   costBasis?: Trust;
   profileId?: string;
   profileLabel?: string;
+  /** True when the session's PTY process was stopped to free memory. */
+  hibernated?: boolean;
+  /** Resident memory freed when hibernated, in bytes, if measurable. */
+  freedMemoryBytes?: number | null;
+}
+
+export interface HibernationSettings {
+  enabled: boolean;
+  idle_minutes: number;
 }
 
 export interface ProviderProfile {
