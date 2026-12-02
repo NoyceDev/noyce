@@ -803,8 +803,8 @@ mod tests {
         };
         let reply = event("reply", gnomcode_core::ChatRole::Assistant, "Done.", 0);
         db.commit_batch_with_chat(
-            &[project.clone()],
-            &[session.clone()],
+            std::slice::from_ref(&project),
+            std::slice::from_ref(&session),
             &[],
             &[],
             &[],
