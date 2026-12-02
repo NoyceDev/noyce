@@ -271,6 +271,16 @@ pub trait ForgeProvider: Send + Sync {
         head_branch: &'a str,
         req: &'a CreatePrRequest,
     ) -> ForgeFuture<'a, CreatedPr>;
+    /// Merge an open PR. Only ever called after an explicit user click, or for a lead chat
+    /// the user turned auto-merge on for.
+    fn merge_pr<'a>(&'a self, _workspace: &'a Path, _number: u64) -> ForgeFuture<'a, ()> {
+        Box::pin(async {
+            Err(PrLoopError::new(
+                "merge_unsupported",
+                "This forge cannot merge from Gnomcode. Why: merging is only built for GitHub. Recovery: merge the pull request on the forge's website.",
+            ))
+        })
+    }
     /// PR number, state and URL for every branch with a PR (open, merged or
     /// closed), keyed by head branch. Used to show the stack rebase hint.
     fn branch_pr_states<'a>(
@@ -423,6 +433,37 @@ impl ForgeProvider for GitHubForge {
                 ));
             }
             Ok(parse_pr_list_json(&out.stdout))
+        })
+    }
+
+    fn merge_pr<'a>(&'a self, workspace: &'a Path, number: u64) -> ForgeFuture<'a, ()> {
+        Box::pin(async move {
+            let number = number.to_string();
+            let out = worktree_session::run(
+                &self.gh_bin,
+                workspace,
+                &["pr", "merge", number.as_str(), "--squash"],
+            )
+            .await
+            .map_err(|err| {
+                PrLoopError::new(
+                    "pr_merge_failed",
+                    format!(
+                        "Could not merge pull request #{number}: {err}. Why: the GitHub CLI (gh) could not run. Recovery: install gh and run 'gh auth login', then press Merge again."
+                    ),
+                )
+            })?;
+            if out.ok {
+                Ok(())
+            } else {
+                Err(PrLoopError::new(
+                    "pr_merge_failed",
+                    format!(
+                        "Pull request #{number} was not merged: {}. Why: GitHub refused it (failing required checks, a review requirement or a conflict). Recovery: fix that on the pull request, then press Merge again.",
+                        out.stderr.lines().last().unwrap_or("no reason given")
+                    ),
+                ))
+            }
         })
     }
 

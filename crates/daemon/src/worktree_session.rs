@@ -471,7 +471,7 @@ pub(crate) async fn abort_launch(root: &Path, record: &WorktreeRecord) {
 }
 
 /// Saves the agent's uncommitted work on the session branch. Returns whether a commit was made.
-async fn commit_all(record: &WorktreeRecord) -> Result<bool, WorktreeError> {
+pub(crate) async fn commit_all(record: &WorktreeRecord) -> Result<bool, WorktreeError> {
     let path = Path::new(&record.path);
     if git(path, &["status", "--porcelain"]).await?.is_empty() {
         return Ok(false);
@@ -496,7 +496,7 @@ async fn commit_all(record: &WorktreeRecord) -> Result<bool, WorktreeError> {
     Ok(true)
 }
 
-async fn commits_ahead(record: &WorktreeRecord) -> Result<u64, WorktreeError> {
+pub(crate) async fn commits_ahead(record: &WorktreeRecord) -> Result<u64, WorktreeError> {
     let range = format!("{}..{}", record.base_commit, record.branch);
     git(Path::new(&record.path), &["rev-list", "--count", &range])
         .await?

@@ -1626,6 +1626,17 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
             | "pr_loop_build_fix_prompt",
         ) => crate::pr_loop::remote_command(db, &request).await,
         Some(
+            "workers_list"
+            | "workers_start"
+            | "workers_retry"
+            | "workers_stop"
+            | "workers_step"
+            | "workers_auto_merge"
+            | "workers_settings"
+            | "workers_settings_save"
+            | "workers_of",
+        ) => crate::workers::remote_command(db, &request).await,
+        Some(
             "remote_design_start"
             | "remote_design_status"
             | "remote_design_frame"

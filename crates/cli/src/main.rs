@@ -1146,6 +1146,7 @@ async fn cmd_daemon(db_path: &std::path::Path, port: u16, open: bool) -> Result<
     let _hibernation_handle = orchestrator.spawn_hibernation_reaper();
     let _automation_handle = orchestrator.spawn_automation();
     let _conflicts_handle = orchestrator.spawn_conflicts();
+    let _workers_handle = orchestrator.spawn_workers();
     let _vendor_limits_handle = gnomcode_daemon::vendor_limits::spawn(orchestrator.db());
     let remote = Arc::new(gnomcode_daemon::remote::RemoteManager::new());
     let restore_remote = remote.clone();

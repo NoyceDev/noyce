@@ -33,7 +33,7 @@ mod automation;
 mod conversation;
 mod doctor;
 mod files;
-mod generic_cli;
+pub(crate) mod generic_cli;
 mod handoff;
 mod models;
 mod pricing;

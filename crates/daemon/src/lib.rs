@@ -54,6 +54,7 @@ pub mod sync;
 mod tasks;
 pub mod update;
 pub mod vendor_limits;
+mod workers;
 pub(crate) mod workspace_files;
 mod worktree_api;
 mod worktree_ports;
@@ -1224,6 +1225,11 @@ impl DaemonOrchestrator {
     /// Starts cross-worktree conflict prediction (ADR 0067): debounced after changes, and on a timer.
     pub fn spawn_conflicts(&self) -> JoinHandle<()> {
         conflicts::spawn()
+    }
+
+    /// Starts watching lead-chat workers: finish, stall and failure detection and their pipeline.
+    pub fn spawn_workers(&self) -> JoinHandle<()> {
+        workers::spawn(Arc::clone(&self.db))
     }
 
     /// Returns a clone of the database lock for use by API handlers.

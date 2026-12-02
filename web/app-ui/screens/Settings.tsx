@@ -14,6 +14,7 @@ import { bytes, reason } from '../ui/format';
 import { notifyDesktopAccountChanged, onDesktopAccountChanged } from '../ui/account-status';
 import { Confirm } from '../ui/Confirm';
 import { GenericCliSettings } from './GenericCliSettings';
+import { WorkersSettings } from './WorkersSettings';
 import { SlackSettings } from './SlackSettings';
 
 const SECTIONS = ['General', 'Agents', 'Bitbucket', 'Quick actions', 'Notifications', 'Slack', 'Devices and phone', 'Account', 'Appearance', 'Plugins', 'Security', 'Advanced', 'Diagnostics', 'About'] as const;
@@ -135,7 +136,7 @@ export function Settings({ source, onClose, initial, onLaunched }: { source: Sou
           ) : (
             <>
               {section === 'General' && api && <General api={api} />}
-              {section === 'Agents' && api && <><Agents api={api} />{source.kind === 'local' && onLaunched && <GenericCliSettings api={api} source={source} onLaunched={onLaunched} />}</>}
+              {section === 'Agents' && api && <><Agents api={api} />{source.kind === 'local' && onLaunched && <GenericCliSettings api={api} source={source} onLaunched={onLaunched} />}{source.kind === 'local' && <WorkersSettings source={source} />}</>}
               {section === 'Slack' && api && <SlackSettings api={api} />}
               {section === 'Bitbucket' && api && <BitbucketSettings api={api} />}
               {section === 'Devices and phone' && api && <Devices api={api} onOpenAccount={() => setSection('Account')} />}
