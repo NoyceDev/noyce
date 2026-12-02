@@ -916,30 +916,12 @@ pub(crate) fn conversation_title(db: &Database, session_id: &str) -> Option<Stri
         .ok()?
         .into_iter()
         .find_map(|text| {
-            let clean = gnomcode_core::redact::clean_user_text(&text);
-            if matches!(
-                clean.trim().to_ascii_lowercase().as_str(),
+            let title = gnomcode_core::chat_title::title_from_prompt(&text)?;
+            (!matches!(
+                title.to_ascii_lowercase().as_str(),
                 "unknown" | "untitled session"
-            ) {
-                return None;
-            }
-            let clean = if clean
-                .trim_start()
-                .starts_with("# Files pasted by the user:")
-                || clean
-                    .trim_start()
-                    .starts_with("# Files mentioned by the user:")
-            {
-                clean
-                    .split_once("## My request:")
-                    .map_or("", |(_, request)| request)
-            } else {
-                clean
-            };
-            clean
-                .lines()
-                .find(|line| !line.trim().is_empty())
-                .map(|line| line.trim().chars().take(72).collect())
+            ))
+            .then_some(title)
         })
 }
 
@@ -1351,6 +1333,69 @@ mod tests {
             Some("Fix reconnect")
         );
     }
+    /// IDE chats used to be titled "<ide_opened_file>..." or "<pasted_content ...", and titles a
+    /// source app had already saved with that markup must read cleanly without user action.
+    #[test]
+    fn conversation_titles_skip_ide_and_pasted_markup_including_stored_ones() {
+        use gnomcode_adapters::{FileCtx, SourceAdapter, codex::CodexAdapter};
+        let bytes = b"{\"type\":\"session_meta\",\"timestamp\":\"2026-10-26T12:00:00Z\",\"payload\":{\"id\":\"wrapped\",\"cwd\":\"/workspace\",\"title\":\"<pasted_content id=\\\"p9\\\">\\nnpm ERR! code ERESOLVE\\n</pasted_content>\"}}\n";
+        let batch = CodexAdapter::new().parse(&FileCtx::default(), bytes);
+        let mut db = gnomcode_store::Database::open_in_memory().expect("database");
+        db.commit_batch_with_chat(
+            &batch.projects,
+            &batch.sessions,
+            &[],
+            &[],
+            &[],
+            &gnomcode_store::SourceCheckpoint {
+                file_path: "fixture".into(),
+                last_read_offset: 0,
+                file_size: 0,
+                fingerprint: "fixture".into(),
+                last_ingested_at: chrono::Utc::now(),
+            },
+            &batch.chat_events,
+        )
+        .expect("fixture");
+        assert_eq!(
+            super::conversation_title(&db, "codex:wrapped").as_deref(),
+            Some("Pasted text: npm ERR! code ERESOLVE")
+        );
+        let mut ide = batch.sessions[0].clone();
+        ide.id = "codex:ide".into();
+        ide.title = None;
+        db.commit_batch(
+            &[],
+            &[ide],
+            &[],
+            &[],
+            &[],
+            &gnomcode_store::SourceCheckpoint {
+                file_path: "ide".into(),
+                last_read_offset: 0,
+                file_size: 0,
+                fingerprint: "ide".into(),
+                last_ingested_at: chrono::Utc::now(),
+            },
+        )
+        .expect("ide session");
+        db.insert_chat_event(&gnomcode_core::ChatEvent {
+            event_id: "codex:ide:opening".into(),
+            session_id: "codex:ide".into(),
+            turn_index: 0,
+            role: gnomcode_core::ChatRole::User,
+            content: "<ide_opened_file>The user opened the file c:\\repo\\src\\cart.ts in the IDE. This may or may not be related to the current task.</ide_opened_file>\nAdd a unit test for the cart total".into(),
+            tool_name: None,
+            status: None,
+            created_at: chrono::Utc::now(),
+        })
+        .expect("opening message");
+        assert_eq!(
+            super::conversation_title(&db, "codex:ide").as_deref(),
+            Some("Add a unit test for the cart total")
+        );
+    }
+
     #[test]
     fn handoff_preparation_includes_repository_and_redacted_chat() {
         use gnomcode_core::{

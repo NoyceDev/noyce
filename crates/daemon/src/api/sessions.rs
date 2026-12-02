@@ -612,7 +612,11 @@ pub(super) async fn list_hosted_sessions_handler(
                 .and_then(|launch| launch.model);
             let pending = requested.as_ref().filter(|model| Some(*model) != observed);
             let title = crate::conversation_title(&db, &root)
-                .or_else(|| native.and_then(|session| session.title.clone()))
+                .or_else(|| {
+                    native.and_then(|session| {
+                        gnomcode_core::chat_title::clean_title(session.title.as_deref())
+                    })
+                })
                 .unwrap_or_else(|| {
                     std::path::Path::new(&r.repo_path).file_name().map_or_else(
                         || "New conversation".to_owned(),
@@ -1050,7 +1054,8 @@ pub(super) async fn list_sessions_handler(
 
     let host = gnomcode_platform::hostname();
     for s in &mut sessions {
-        s.title = crate::conversation_title(&db, &s.id).or(s.title.take());
+        s.title = crate::conversation_title(&db, &s.id)
+            .or_else(|| gnomcode_core::chat_title::clean_title(s.title.as_deref()));
         if s.device_name.is_none() {
             s.device_name = Some(host.clone());
         }
