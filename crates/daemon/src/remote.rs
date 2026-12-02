@@ -2026,9 +2026,6 @@ fn legacy_tool_session(id: &str) -> bool {
     })
 }
 
-/// Maximum nested subagents listed per conversation; `subagent_count` still counts them all.
-const NESTED_SUBAGENT_LIMIT: usize = 50;
-
 /// Nests each subagent row under its parent as `subagents`, `subagent_count` and
 /// `subagents_ongoing`. A subagent is ongoing while its displayed state is a running one.
 /// Each child gets a Rust-derived `name`, and a parent that is not itself busy reports
@@ -2090,7 +2087,6 @@ pub(crate) fn nest_subagents(rows: &mut [Value]) {
                 step: "Running a subagent".to_owned(),
             });
         }
-        nested.truncate(NESTED_SUBAGENT_LIMIT);
         row["subagents"] = json!(nested);
     }
 }

@@ -2834,4 +2834,21 @@ test('a subagent chat names its parent and opens it; the parent lists its subage
   await expect(subagents.getByRole('button', { name: /Review the tests/ })).toBeVisible();
   await openApp('#/chat/orphan');
   await expect(page.getByRole('region', { name: 'Parent chat' })).toContainText('Parent chat unavailable');
+  await expect(page.getByRole('region', { name: 'Parent chat' }).getByRole('button', { name: 'Refresh chats' })).toBeVisible();
+
+  await page.setViewportSize({ width: 390, height: 800 });
+  await openApp('#/chat/c1');
+  const phone = page.getByRole('region', { name: 'Parent chat' });
+  const open = phone.getByRole('button', { name: 'Open parent chat' });
+  expect((await open.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  const axe = await new AxeBuilder({ page }).include('[aria-label="Parent chat"]').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+  await open.focus();
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(/#\/chat\/p1/);
+  const summary = page.locator('details.chat-subagents summary');
+  await summary.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('details.chat-subagents')).toHaveAttribute('open', '');
 });
