@@ -501,7 +501,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
     source.messages(chat.id).then((m) => {
       if (seq !== loadSeq.current) return;
       const sel = typeof window !== 'undefined' ? window.getSelection() : null;
-      if (sel && !sel.isCollapsed) return;
+      if (sel && !sel.isCollapsed && scroller.current?.contains(sel.anchorNode)) return;
       setLatest(m);
       if (!pagedOlder.current) setMore(m.length >= CHAT_PAGE);
     }).catch(() => { if (seq === loadSeq.current) setLatest((m) => m ?? []); });
@@ -662,7 +662,11 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
                 m={b.m}
                 onOpen={openPreview}
                 queued={b.m.id.startsWith('local-') ? {
-                  onSendNow: () => act(() => source.send(chat.id, b.m.text).then(() => load())),
+                  onSendNow: () => act(async () => {
+                    if (chat.state === 'running') await source.interrupt(chat.id).catch(() => undefined);
+                    await source.send(chat.id, b.m.text);
+                    load();
+                  }),
                   onEdit: () => {
                     setPending((list) => list.filter((p) => p.id !== b.m.id));
                     window.dispatchEvent(new CustomEvent('gnomcode:edit-draft', { detail: { chatId: chat.id, text: b.m.text } }));
