@@ -4,6 +4,7 @@ import type { Chat, Project, ProviderLimits, Source } from '../data/source';
 import { Mark } from '../ui/Icon';
 import { Composer, type SendOptions, type Target } from '../shell/Composer';
 import { FolderBrowser, previewLocalFile, withAttachments, type Preview } from './ChatTools';
+import { reason } from '../ui/format';
 
 /** A Linux path inside a WSL distribution, as the Windows share path the agent launcher takes. */
 function wslFolder(distro: string, path: string): string {
@@ -162,7 +163,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
           projects={target.distro ? [] : projects}
           onProject={setFolder}
           onBrowse={() => {
-            if (nativePicker && !target.distro) source.chooseFolder().then((path) => path && useFolder(path)).catch((e: Error) => setError(`Could not open the folder picker: ${e.message || 'no answer'}. Type the folder instead.`));
+            if (nativePicker && !target.distro) source.chooseFolder().then((path) => path && useFolder(path)).catch((e: Error) => setError(`Could not open the folder picker: ${reason(e, 'no answer')}. Type the folder instead.`));
             else setBrowsing(true);
           }}
           busy={busy}

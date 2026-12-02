@@ -4,7 +4,7 @@
 import { validateAttachmentFiles } from './sources';
 import { useEffect, useRef, useState } from 'react';
 import type { Model, Project, ProviderLimits, ProviderProfile, Source } from '../data/source';
-import { leftTone, when } from '../ui/format';
+import { leftTone, when, reason } from '../ui/format';
 import { Icon } from '../ui/Icon';
 import { SkRows } from '../ui/Skeleton';
 
@@ -164,7 +164,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     }
   };
 
-  useEffect(() => { source.models().then((m) => { setModels(m); setModelsError(''); }).catch((e: Error) => setModelsError(`Could not load the model list: ${e.message || 'no answer'}. The agent's default model is used.`)); }, [source]);
+  useEffect(() => { source.models().then((m) => { setModels(m); setModelsError(''); }).catch((e: Error) => setModelsError(`Could not load the model list: ${reason(e, 'no answer')}. The agent's default model is used.`)); }, [source]);
   useEffect(() => {
     source.command({ type: 'generic_clis' }, 'generic_clis', 5000)
       .then((reply) => {

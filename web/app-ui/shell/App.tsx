@@ -3,7 +3,7 @@
 import { getNotificationPermission, requestNotificationPermission, triggerServerPushTest } from '../../lib/notifications';
 import { type CSSProperties, useCallback, useEffect, useRef, useState } from 'react';
 import type { Approval, Chat as ChatItem, Project, ProviderLimits, Source, Today } from '../data/source';
-import { money, compact, ago } from '../ui/format';
+import { money, compact, ago, reason } from '../ui/format';
 import { Icon, Mark } from '../ui/Icon';
 import { SkChat } from '../ui/Skeleton';
 import { Search, type WorkspaceBridge } from './Search';
@@ -72,7 +72,7 @@ function ApprovalBar({ source, chats, activeChat, onOpen }: { source: Source; ch
   const decide = (a: Approval, allow: boolean) => {
     setFailed('');
     source.decide(a.id, allow, false).then(() => setPending((p) => p.filter((x) => x.id !== a.id)))
-      .catch((e: Error) => setFailed(`Could not ${allow ? 'allow' : 'deny'} that request: ${e.message || 'the computer did not answer'}. It is still waiting; open the chat to answer it there.`));
+      .catch((e: Error) => setFailed(`Could not ${allow ? 'allow' : 'deny'} that request: ${reason(e, 'the computer did not answer')}. It is still waiting; open the chat to answer it there.`));
   };
   return (
     <section className="approval-bar" aria-label="Waiting for you">
@@ -127,7 +127,7 @@ function NotifyPrompt() {
           if (granted) void triggerServerPushTest().catch(() => undefined);
           else setNote('Not allowed. You can turn this on later in Settings, Notifications.');
         } catch (e) {
-          setNote(`Could not turn on notifications: ${(e as Error)?.message || 'the browser refused'}. Try again from Settings, Notifications.`);
+          setNote(`Could not turn on notifications: ${reason(e, 'the browser refused')}. Try again from Settings, Notifications.`);
         } finally {
           done();
         }

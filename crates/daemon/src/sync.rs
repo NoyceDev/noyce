@@ -153,12 +153,25 @@ fn build_remote_snapshot(db: &Database) -> Result<Value, gnomcode_store::Error> 
     let (_, active_count) =
         db.list_sessions_paginated_with_hosts(None, Some("active"), &live_hosted, 0, 1)?;
     let activity_heatmap = db.activity_heatmap(Utc::now().date_naive())?;
+    // Per-range totals from the same report the desktop shows, so Remote never sums a partial list.
+    let mut projects_by_timeline = serde_json::Map::new();
+    for range in ["today", "7d", "30d", "all"] {
+        // Names and totals only: the report's id can be derived from a local path.
+        let projects: Vec<Value> = db
+            .generate_project_report(range, None, None)?
+            .into_iter()
+            .take(50)
+            .map(|p| json!({"name": p.name, "sessions": p.sessions, "total_tokens": p.total_tokens, "cost_usd": p.cost_usd}))
+            .collect();
+        projects_by_timeline.insert(range.into(), json!(projects));
+    }
     Ok(json!({
         "generated_at": Utc::now().to_rfc3339(),
         "timeline": today,
         "roi_by_timeline":roi_by_timeline,
         "timelines": { "today": today, "7d": week, "30d": month, "month": calendar_month, "all": all },
         "activity_heatmap": activity_heatmap,
+        "projects_by_timeline": projects_by_timeline,
         "sessions": sessions,
         "quota": crate::api::quota_views(synced_quota(db.get_latest_quota_snapshots()?)),
         "active_count": active_count,
@@ -1097,6 +1110,7 @@ mod tests {
                 "activity_heatmap",
                 "generated_at",
                 "ongoing_count",
+                "projects_by_timeline",
                 "quota",
                 "roi_by_timeline",
                 "sessions",

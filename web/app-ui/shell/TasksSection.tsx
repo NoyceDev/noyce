@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { Chat, Source } from '../data/source';
 import { Icon } from '../ui/Icon';
 import { SkRows } from '../ui/Skeleton';
+import { reason } from '../ui/format';
 
 interface TaskItem {
   id: string;
@@ -110,7 +111,7 @@ export function TasksSection({ source, chat, onToast }: {
           context: String(reply.context || ''),
         });
       })
-      .catch((e: Error) => setError(`Could not load this task: ${e.message || 'no answer'}.`));
+      .catch((e: Error) => setError(`Could not load this task: ${reason(e, 'no answer')}.`));
   };
 
   const startWorktree = async () => {

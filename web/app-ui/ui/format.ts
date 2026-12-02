@@ -64,3 +64,9 @@ export function leftTone(pct: number | null): 'ok' | 'warn' | 'danger' | '' {
   if (pct < 30) return 'warn';
   return 'ok';
 }
+
+/** An error's message without trailing punctuation, so it can sit inside a sentence. */
+export function reason(e: unknown, fallback: string): string {
+  const text = (e instanceof Error ? e.message : '').trim().replace(/[.\s]+$/, '');
+  return text || fallback;
+}

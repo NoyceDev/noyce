@@ -7,7 +7,7 @@ import { highlightLines, isCode } from '../ui/highlight';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Chat, Reply, Source } from '../data/source';
 import { Confirm } from '../ui/Confirm';
-import { when } from '../ui/format';
+import { when, reason } from '../ui/format';
 import { Icon } from '../ui/Icon';
 import { ImageViewer } from '../ui/ImageViewer';
 import { MonacoEditor, type MonacoDiagnostic } from '../ui/MonacoEditor';
@@ -908,7 +908,7 @@ export function Attachments({ source, chat, files, onOpen }: { source: Source; c
     }
     return () => { alive = false; };
   }, [source, chat.id, files]);
-  const open = (path: string) => { setFailed(''); source.command({ type: 'repo_file', session_id: chat.id, path }, 'repo_file').then((r) => onOpen({ ...toPreview(r), inRepo: true })).catch((e: Error) => setFailed(`Could not open ${path.split('/').pop() || path}: ${e.message || 'no answer'}. It may have been moved or deleted.`)); };
+  const open = (path: string) => { setFailed(''); source.command({ type: 'repo_file', session_id: chat.id, path }, 'repo_file').then((r) => onOpen({ ...toPreview(r), inRepo: true })).catch((e: Error) => setFailed(`Could not open ${path.split('/').pop() || path}: ${reason(e, 'no answer')}. It may have been moved or deleted.`)); };
   return (
     <div className="attachments">
       {files.map((path) => {

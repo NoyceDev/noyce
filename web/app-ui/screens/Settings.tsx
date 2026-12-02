@@ -9,6 +9,7 @@ import { applyAccent, applyContrast, applyThemeMode, readAccent, readContrast, r
 import { usePref } from '../ui/prefs';
 import { AppLockSettings } from '../../components/AppLockGate';
 import { disableDeviceNotifications, getNotificationPermission, requestNotificationPermission, triggerServerPushTest } from '../../lib/notifications';
+import { reason } from '../ui/format';
 
 const SECTIONS = ['General', 'Agents', 'Quick actions', 'Notifications', 'Devices and phone', 'Account', 'Appearance', 'Plugins', 'Security', 'Advanced', 'Diagnostics', 'About'] as const;
 type Section = (typeof SECTIONS)[number];
@@ -298,7 +299,7 @@ function General({ api }: { api: DesktopApi }) {
   const [loginError, setLoginError] = useState('');
   const bridge = (window as { gnomcodeDesktop?: { getLoginItem?: () => Promise<boolean>; setLoginItem?: (on: boolean) => Promise<boolean> } }).gnomcodeDesktop;
   const [loginReadError, setLoginReadError] = useState('');
-  useEffect(() => { bridge?.getLoginItem?.().then(setLogin).catch((e: Error) => setLoginReadError(`Could not read the Open at login setting: ${e?.message || 'the system refused'}.`)); }, [bridge]);
+  useEffect(() => { bridge?.getLoginItem?.().then(setLogin).catch((e: Error) => setLoginReadError(`Could not read the Open at login setting: ${reason(e, 'the system refused')}.`)); }, [bridge]);
   if (routing.value === null && !routing.error) return <SkSettings rows={4} />;
   if (routing.value === null) return <div><p className="error" role="alert">{routing.error} Check that the desktop is running, then retry.</p><button type="button" className="btn outline" onClick={routing.reload}>Retry</button></div>;
 
@@ -353,7 +354,7 @@ function General({ api }: { api: DesktopApi }) {
       {(login !== null || loginReadError) && (
         <Group title="Desktop">
           <Row title="Open at login" desc="Start Gnomcode when you sign in to this computer.">
-            <Switch label="Open at login" disabled={login === null} on={Boolean(login)} onChange={(on) => { setLoginError(''); bridge?.setLoginItem?.(on).then(setLogin).catch((e: Error) => setLoginError(`Could not change Open at login: ${e.message || 'the system refused'}.`)); }} />
+            <Switch label="Open at login" disabled={login === null} on={Boolean(login)} onChange={(on) => { setLoginError(''); bridge?.setLoginItem?.(on).then(setLogin).catch((e: Error) => setLoginError(`Could not change Open at login: ${reason(e, 'the system refused')}.`)); }} />
           </Row>
           {loginReadError && <p className="error small" role="alert">{loginReadError}</p>}
           {loginError && <p className="error small" role="alert">{loginError}</p>}
@@ -458,7 +459,7 @@ function Notifications({ source }: { source: Source }) {
       setValue(previous);
       const key = Object.keys(patch)[0];
       const now = patch[key] ? 'off' : 'on';
-      setError(`Could not save: ${e.message || 'the desktop did not answer'}. Still ${now}.`);
+      setError(`Could not save: ${reason(e, 'the desktop did not answer')}. Still ${now}.`);
     });
   };
   const n = { value, error };
