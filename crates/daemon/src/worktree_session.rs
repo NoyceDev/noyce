@@ -15,6 +15,7 @@ use thiserror::Error;
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_BRANCH_CHARS: usize = 120;
+static CHECKOUT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static CREATE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// A refusal or failure, worded for the person using the app.
@@ -679,20 +680,20 @@ pub(crate) async fn git_sync(workspace: &Path) -> Result<String, WorktreeError> 
     let branch = git(&top, &["symbolic-ref", "--short", "-q", "HEAD"])
         .await
         .map_err(|_| WorktreeError::DetachedHead)?;
-    let Ok(upstream) = git(
+    let (remote, merge) = tracked_upstream(&top, &branch).await?;
+    let upstream = git(
         &top,
         &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
     )
     .await
-    else {
-        return Err(WorktreeError::Git(format!(
-            "{branch} does not track a remote branch yet. Use Push to publish it first."
-        )));
-    };
-    let remote = upstream.split('/').next().unwrap_or("origin").to_owned();
+    .unwrap_or_else(|_| format!("{remote}/{}", short_branch(&merge)));
     git(&top, &["fetch", "--quiet", &remote])
         .await
-        .map_err(|e| WorktreeError::Git(format!("Could not fetch from {remote}: {e}")))?;
+        .map_err(|e| {
+            WorktreeError::Git(format!(
+                "Could not fetch from {remote}: {e}. Check your network and your access to {remote}, then sync again."
+            ))
+        })?;
     let counts = git(
         &top,
         &["rev-list", "--left-right", "--count", "HEAD...@{u}"],
@@ -723,9 +724,15 @@ pub(crate) async fn git_sync(workspace: &Path) -> Result<String, WorktreeError> 
         ));
     }
     if ahead > 0 {
-        git(&top, &["push", "--quiet"])
+        // Always to the tracked remote and branch, never wherever push.default would choose.
+        let refspec = format!("HEAD:{merge}");
+        git(&top, &["push", "--quiet", &remote, &refspec])
             .await
-            .map_err(|e| WorktreeError::Git(format!("Could not push to {upstream}: {e}")))?;
+            .map_err(|e| {
+                WorktreeError::Git(format!(
+                    "Could not push to {upstream}: {e}. Check your access to {remote}, then sync again."
+                ))
+            })?;
         return Ok(format!(
             "Pushed {ahead} commit{} to {upstream}.",
             if ahead == 1 { "" } else { "s" }
@@ -734,8 +741,37 @@ pub(crate) async fn git_sync(workspace: &Path) -> Result<String, WorktreeError> 
     Ok(format!("{branch} is up to date with {upstream}."))
 }
 
-/// Switches to `branch` (or creates it when `create` is true), refusing dirty checkouts.
-pub(crate) async fn git_branches(workspace: &Path) -> Result<Vec<String>, WorktreeError> {
+/// The remote and the full upstream ref (`refs/heads/...`) that `branch` tracks, read from its
+/// own configuration so remote and branch names with slashes stay whole.
+async fn tracked_upstream(top: &Path, branch: &str) -> Result<(String, String), WorktreeError> {
+    let setting = |key: &str| format!("branch.{branch}.{key}");
+    let remote = git(top, &["config", "--get", &setting("remote")]).await;
+    let merge = git(top, &["config", "--get", &setting("merge")]).await;
+    let (Ok(remote), Ok(merge)) = (remote, merge) else {
+        return Err(WorktreeError::Git(format!(
+            "{branch} does not track a remote branch yet. Use Push to publish it first."
+        )));
+    };
+    if remote == "." {
+        return Err(WorktreeError::Git(format!(
+            "{branch} tracks the local branch {}, not a remote one, so there is nothing to sync. Use Push to publish it to a remote first.",
+            short_branch(&merge)
+        )));
+    }
+    if remote.is_empty() || remote.starts_with('-') || !merge.starts_with("refs/heads/") {
+        return Err(WorktreeError::Git(format!(
+            "{branch} tracks an upstream Gnomcode cannot read ({remote} {merge}). Set it again with git branch --set-upstream-to in a terminal, then sync."
+        )));
+    }
+    Ok((remote, merge))
+}
+
+fn short_branch(merge: &str) -> &str {
+    merge.strip_prefix("refs/heads/").unwrap_or(merge)
+}
+
+/// Lists cached local and remote branches and reports whether the checkout has changes.
+pub(crate) async fn git_branches(workspace: &Path) -> Result<(Vec<String>, bool), WorktreeError> {
     let refs = git(
         workspace,
         &[
@@ -746,19 +782,88 @@ pub(crate) async fn git_branches(workspace: &Path) -> Result<Vec<String>, Worktr
         ],
     )
     .await?;
-    Ok(refs
+    let branches = refs
         .lines()
         .filter(|name| !name.ends_with("/HEAD"))
         .map(str::to_owned)
-        .collect())
+        .collect();
+    let dirty = !git(workspace, &["status", "--porcelain"]).await?.is_empty();
+    Ok((branches, dirty))
 }
 
-/// Switches branch (or creates a new one), refusing dirty checkouts.
+async fn require_idle_checkout(top: &Path) -> Result<(), WorktreeError> {
+    if gnomcode_pty::try_list_active_sessions()
+        .map_err(|error| WorktreeError::Io(error.to_string()))?
+        .iter()
+        .any(|record| {
+            crate::agent_for_model("@default", Some(&record.agent)).is_some()
+                && same_or_inside(Path::new(&record.repo_path), top)
+        })
+    {
+        return Err(WorktreeError::InUse);
+    }
+    Ok(())
+}
+
+async fn stash_changes(workspace: &Path) -> Result<Option<String>, WorktreeError> {
+    if git(workspace, &["status", "--porcelain"]).await?.is_empty() {
+        return Ok(None);
+    }
+    let label = format!(
+        "Gnomcode branch picker {}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    );
+    git(workspace, &["stash", "push", "--include-untracked", "-m", &label])
+        .await
+        .map_err(|error| WorktreeError::Git(format!(
+            "Could not stash your changes. {error}. Check Git status and the stash list before retrying."
+        )))?;
+    let entries = git(workspace, &["stash", "list", "--format=%H %gs"]).await?;
+    entries
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .find(|(_, subject)| subject.ends_with(&label))
+        .map(|(sha, _)| Some(sha.to_owned()))
+        .ok_or_else(|| WorktreeError::Git(
+            "Could not locate the new stash. Check Git status and the stash list before retrying.".into()
+        ))
+}
+
+/// Transfers working changes into a new session worktree, retaining the stash as a backup.
+pub(crate) async fn move_changes_to_worktree(
+    root: &Path,
+    workspace: &Path,
+    session_id: &str,
+) -> Result<WorktreeRecord, WorktreeError> {
+    let _checkout_guard = CHECKOUT_LOCK.lock().await;
+    let top = PathBuf::from(git(workspace, &["rev-parse", "--show-toplevel"]).await?);
+    require_idle_checkout(&top).await?;
+    let record = create(root, workspace, session_id, None).await?;
+    let stash = stash_changes(&top).await.map_err(|error| {
+        WorktreeError::Git(format!(
+            "The worktree was created at {}, but the transfer stopped. {error}",
+            record.path
+        ))
+    })?;
+    if let Some(stash) = stash {
+        git(Path::new(&record.path), &["stash", "apply", "--index", &stash])
+            .await
+            .map_err(|error| WorktreeError::Git(format!(
+                "Could not apply the changes in {}. {error}. Your changes are saved in stash {stash}. Check the new worktree for conflicts before restoring the stash.",
+                record.path
+            )))?;
+    }
+    Ok(record)
+}
+
+/// Switches branch, optionally stashing dirty changes, or creates a branch at HEAD.
 pub(crate) async fn git_switch_branch(
     workspace: &Path,
     branch: &str,
     create_new: bool,
+    stash_first: bool,
 ) -> Result<String, WorktreeError> {
+    let _checkout_guard = CHECKOUT_LOCK.lock().await;
     let name = branch.trim();
     if name.is_empty()
         || name.chars().count() > MAX_BRANCH_CHARS
@@ -776,25 +881,35 @@ pub(crate) async fn git_switch_branch(
             _ => WorktreeError::NotGit,
         })?;
     let top = PathBuf::from(top);
-    if gnomcode_pty::try_list_active_sessions()
-        .map_err(|error| WorktreeError::Io(error.to_string()))?
-        .iter()
-        .any(|record| {
-            crate::agent_for_model("@default", Some(&record.agent)).is_some()
-                && same_or_inside(Path::new(&record.repo_path), &top)
-        })
-    {
-        return Err(WorktreeError::InUse);
-    }
-    if !git(&top, &["status", "--porcelain"]).await?.is_empty() {
-        return Err(WorktreeError::DirtyRepo {
-            repo: top.to_string_lossy().into_owned(),
-        });
-    }
+    require_idle_checkout(&top).await?;
     if create_new {
         git(&top, &["switch", "-c", name]).await?;
-    } else if !git_succeeds(
-        &top,
+        return git(&top, &["branch", "--show-current"]).await;
+    }
+    let stash = if stash_first {
+        stash_changes(&top).await?
+    } else {
+        if !git(&top, &["status", "--porcelain"]).await?.is_empty() {
+            return Err(WorktreeError::DirtyRepo {
+                repo: top.to_string_lossy().into_owned(),
+            });
+        }
+        None
+    };
+    if let Err(error) = switch_existing_branch(&top, name).await {
+        return Err(match stash {
+            Some(sha) => WorktreeError::Git(format!(
+                "Could not switch to {name}. {error}. Your changes are saved in stash {sha}. Check Git status, then restore them on your original branch with git stash apply --index {sha}."
+            )),
+            None => error,
+        });
+    }
+    git(&top, &["branch", "--show-current"]).await
+}
+
+async fn switch_existing_branch(top: &Path, name: &str) -> Result<(), WorktreeError> {
+    if !git_succeeds(
+        top,
         &[
             "show-ref",
             "--verify",
@@ -804,7 +919,7 @@ pub(crate) async fn git_switch_branch(
     )
     .await?
         && git_succeeds(
-            &top,
+            top,
             &[
                 "show-ref",
                 "--verify",
@@ -814,11 +929,11 @@ pub(crate) async fn git_switch_branch(
         )
         .await?
     {
-        git(&top, &["switch", "--track", name]).await?;
+        git(top, &["switch", "--track", name]).await?;
     } else {
-        git(&top, &["switch", name]).await?;
+        git(top, &["switch", name]).await?;
     }
-    git(&top, &["branch", "--show-current"]).await
+    Ok(())
 }
 
 /// Structured summary of an existing GitHub pull request.
@@ -1212,6 +1327,30 @@ mod tests {
         sh(dir.path(), &["add", "-A"]);
         sh(dir.path(), &["commit", "-q", "-m", "init"]);
         dir
+    }
+
+    #[tokio::test]
+    async fn tracked_upstream_refuses_remotes_and_refs_git_would_read_as_options() {
+        let dir = repo();
+        sh(dir.path(), &["config", "branch.main.remote", "-oops"]);
+        sh(
+            dir.path(),
+            &["config", "branch.main.merge", "refs/heads/main"],
+        );
+        let error = super::tracked_upstream(dir.path(), "main")
+            .await
+            .expect_err("option-like remote");
+        assert!(error.to_string().contains("cannot read"), "{error}");
+
+        sh(dir.path(), &["config", "branch.main.remote", "origin"]);
+        sh(
+            dir.path(),
+            &["config", "branch.main.merge", "--upload-pack=x"],
+        );
+        let error = super::tracked_upstream(dir.path(), "main")
+            .await
+            .expect_err("ref outside refs/heads");
+        assert!(error.to_string().contains("cannot read"), "{error}");
     }
 
     #[tokio::test]
@@ -1662,7 +1801,8 @@ mod tests {
         let repo = repo();
         sh(repo.path(), &["branch", "feature/picker"]);
         let before = sh(repo.path(), &["branch", "--show-current"]);
-        let branches = git_branches(repo.path()).await.expect("list branches");
+        let (branches, dirty) = git_branches(repo.path()).await.expect("list branches");
+        assert!(!dirty);
         assert!(branches.iter().any(|name| name == "feature/picker"));
         assert_eq!(sh(repo.path(), &["branch", "--show-current"]), before);
     }
@@ -1678,7 +1818,7 @@ mod tests {
             repo.path(),
             &["update-ref", "refs/remotes/origin/remote-work", "HEAD"],
         );
-        let branch = git_switch_branch(repo.path(), "origin/remote-work", false)
+        let branch = git_switch_branch(repo.path(), "origin/remote-work", false, false)
             .await
             .expect("switch");
         assert_eq!(branch, "remote-work");
@@ -1695,16 +1835,81 @@ mod tests {
 
         std::fs::write(repo.path().join("src/lib.rs"), "fn b() {}\n").expect("dirty");
         assert!(matches!(
-            git_switch_branch(repo.path(), "feat/next", true).await,
+            git_switch_branch(repo.path(), "feat/next", false, false).await,
             Err(WorktreeError::DirtyRepo { .. })
         ));
 
+        sh(repo.path(), &["branch", "feat/next"]);
         let sha = git_commit(repo.path(), "update lib").await.expect("commit");
         assert!(!sha.is_empty());
-        let branch = git_switch_branch(repo.path(), "feat/next", true)
+        let branch = git_switch_branch(repo.path(), "feat/next", false, false)
             .await
             .expect("switch");
         assert_eq!(branch, "feat/next");
+    }
+
+    #[tokio::test]
+    async fn create_branch_keeps_staged_and_untracked_changes() {
+        let repo = repo();
+        std::fs::write(repo.path().join("src/lib.rs"), "fn changed() {}\n").expect("tracked");
+        sh(repo.path(), &["add", "src/lib.rs"]);
+        std::fs::write(repo.path().join("new.txt"), "draft").expect("untracked");
+        let status = sh(repo.path(), &["status", "--porcelain"]);
+        let branch = git_switch_branch(repo.path(), "feat/draft", true, false)
+            .await
+            .expect("create with changes");
+        assert_eq!(branch, "feat/draft");
+        assert_eq!(sh(repo.path(), &["status", "--porcelain"]), status);
+    }
+
+    #[tokio::test]
+    async fn stash_switch_keeps_a_recoverable_backup_even_if_switch_fails() {
+        let repo = repo();
+        let original = sh(repo.path(), &["branch", "--show-current"]);
+        let draft = repo.path().join("draft.txt");
+        std::fs::write(&draft, "untracked").expect("draft");
+        let (_, dirty) = git_branches(repo.path()).await.expect("list branches");
+        assert!(dirty);
+
+        let error = git_switch_branch(repo.path(), "missing-branch", false, true)
+            .await
+            .expect_err("missing branch");
+        assert!(error.to_string().contains("saved in stash"));
+        assert_eq!(sh(repo.path(), &["branch", "--show-current"]), original);
+        sh(repo.path(), &["stash", "apply", "--index", "stash@{0}"]);
+        assert_eq!(
+            std::fs::read_to_string(&draft).expect("restored draft"),
+            "untracked"
+        );
+
+        sh(repo.path(), &["branch", "target"]);
+        let branch = git_switch_branch(repo.path(), "target", false, true)
+            .await
+            .expect("stash and switch");
+        assert_eq!(branch, "target");
+        assert!(!draft.exists());
+    }
+
+    #[tokio::test]
+    async fn moving_dirty_changes_preserves_index_and_original_branch() {
+        let repo = repo();
+        let root = tempfile::tempdir().expect("worktree root");
+        let original = sh(repo.path(), &["branch", "--show-current"]);
+        std::fs::write(repo.path().join("src/lib.rs"), "fn changed() {}\n").expect("tracked");
+        sh(repo.path(), &["add", "src/lib.rs"]);
+        std::fs::write(repo.path().join("draft.txt"), "untracked").expect("draft");
+        let status = sh(repo.path(), &["status", "--porcelain"]);
+
+        let moved = move_changes_to_worktree(root.path(), repo.path(), "move-test")
+            .await
+            .expect("move");
+        assert_eq!(
+            sh(Path::new(&moved.path), &["status", "--porcelain"]),
+            status
+        );
+        assert_eq!(sh(repo.path(), &["branch", "--show-current"]), original);
+        assert!(sh(repo.path(), &["status", "--porcelain"]).is_empty());
+        assert!(!sh(repo.path(), &["stash", "list"]).is_empty());
     }
 
     #[tokio::test]
@@ -1782,6 +1987,53 @@ mod tests {
                 .to_string()
                 .contains("have diverged (1 to push, 1 to pull)"),
             "{diverged}"
+        );
+    }
+
+    #[tokio::test]
+    async fn git_sync_uses_the_tracked_remote_and_branch_even_with_slashes() {
+        let repo = repo();
+        let remote = tempfile::tempdir().expect("remote");
+        sh(remote.path(), &["init", "-q", "--bare"]);
+        let url = remote.path().to_string_lossy().into_owned();
+        // A remote whose name has a slash, and a local branch that tracks an upstream branch of
+        // another name (also with a slash). A bare `git push` with push.default=current would
+        // publish a new "work" branch instead of updating feature/x.
+        sh(repo.path(), &["remote", "add", "team/fork", &url]);
+        sh(repo.path(), &["push", "-q", "team/fork", "main:feature/x"]);
+        sh(repo.path(), &["checkout", "-q", "-b", "work"]);
+        sh(
+            repo.path(),
+            &["branch", "-q", "--set-upstream-to=team/fork/feature/x"],
+        );
+        sh(repo.path(), &["config", "push.default", "current"]);
+        assert!(
+            git_sync(repo.path())
+                .await
+                .expect("sync")
+                .contains("up to date with team/fork/feature/x")
+        );
+        std::fs::write(repo.path().join("c.txt"), "c\n").expect("c");
+        sh(repo.path(), &["add", "-A"]);
+        sh(repo.path(), &["commit", "-q", "-m", "local"]);
+        assert_eq!(
+            git_sync(repo.path()).await.expect("push"),
+            "Pushed 1 commit to team/fork/feature/x."
+        );
+        let head = sh(repo.path(), &["rev-parse", "HEAD"]);
+        assert_eq!(sh(remote.path(), &["rev-parse", "feature/x"]), head);
+        let heads = sh(
+            remote.path(),
+            &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
+        );
+        assert!(!heads.lines().any(|name| name == "work"), "{heads}");
+
+        // Tracking a local branch (remote ".") has nothing to fetch or push to.
+        sh(repo.path(), &["branch", "-q", "--set-upstream-to=main"]);
+        let local = git_sync(repo.path()).await.expect_err("local upstream");
+        assert!(
+            local.to_string().contains("tracks the local branch main"),
+            "{local}"
         );
     }
 

@@ -712,25 +712,43 @@ fn chunk_response(value: &Value) -> Result<Vec<Value>, serde_json::Error> {
 /// Why the chat's hosted agent last ended, and whether Gnomcode restarted it; `exit` is null
 /// when none was recorded, or while a host Gnomcode did not restart runs the chat.
 async fn agent_exit(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
-    let id = request["session_id"].as_str().unwrap_or("");
-    let hosted = gnomcode_pty::list_active_sessions();
-    let (running, host) = {
-        let guard = db.lock().await;
-        let sessions = guard.list_active_sessions(usize::MAX).unwrap_or_default();
-        let running = conversation_host(&guard, id, &sessions, &hosted)
-            .ok()
-            .flatten()
-            .is_some();
-        let host = guard
-            .conversation_target(id)
-            .ok()
-            .flatten()
-            .map_or_else(|| id.to_owned(), |(host, _, _)| host);
-        (running, host)
-    };
-    // After an automatic restart the new host runs, and the chat still says what happened.
-    let exit = gnomcode_pty::read_exit_info(&host).filter(|exit| !running || exit.resumed);
+    let id = request["session_id"].as_str().unwrap_or("").to_owned();
+    // Listing hosts, the host lookup (which runs Git) and reading the exit file all block, so
+    // they run on the blocking pool instead of stalling the async runtime.
+    let database = Arc::clone(db);
+    let lookup = id.clone();
+    let exit = tokio::task::spawn_blocking(move || {
+        let hosted = gnomcode_pty::list_active_sessions();
+        let guard = database.blocking_lock();
+        agent_exit_info(&guard, &lookup, &hosted, gnomcode_pty::read_exit_info)
+    })
+    .await
+    .unwrap_or_else(|error| {
+        tracing::warn!(%error, "reading the agent exit reason failed");
+        None
+    });
     json!({"type": "agent_exit", "session_id": id, "exit": exit})
+}
+
+/// The recorded end of the chat's latest host, hidden while a host Gnomcode did not restart
+/// runs the chat. After an automatic restart the new host runs and the chat still says why.
+fn agent_exit_info(
+    db: &Database,
+    id: &str,
+    hosted: &[gnomcode_pty::SessionRecord],
+    read_exit: impl FnOnce(&str) -> Option<gnomcode_pty::ExitInfo>,
+) -> Option<gnomcode_pty::ExitInfo> {
+    let sessions = db.list_active_sessions(usize::MAX).unwrap_or_default();
+    let running = conversation_host(db, id, &sessions, hosted)
+        .ok()
+        .flatten()
+        .is_some();
+    let host = db
+        .conversation_target(id)
+        .ok()
+        .flatten()
+        .map_or_else(|| id.to_owned(), |(host, _, _)| host);
+    read_exit(&host).filter(|exit| !running || exit.resumed)
 }
 
 /// The newest step shown in a hosted agent's terminal, in plain words, for the working line.
@@ -2121,7 +2139,7 @@ pub(crate) fn conversation_page(mut rows: Vec<Value>, query: &Value) -> Value {
 
 fn remote_sessions(sessions: &[Session], hosted: &[gnomcode_pty::SessionRecord]) -> Vec<Value> {
     let mut visible = sessions.iter().filter(|session| !legacy_tool_session(&session.id)).map(|session| {
-        json!({"id":session.id,"title":session.title,"agent":session.agent,"model":session.model,"state":session.state,"started_at":session.started_at,"last_event_at":session.last_event_at,"parent_session_id":session.parent_session_id,"project_id":session.project_id})
+        json!({"id":session.id,"title":gnomcode_core::chat_title::clean_title(session.title.as_deref()),"agent":session.agent,"model":session.model,"state":session.state,"started_at":session.started_at,"last_event_at":session.last_event_at,"parent_session_id":session.parent_session_id,"project_id":session.project_id})
     }).collect::<Vec<_>>();
     for record in hosted {
         if !matches!(
@@ -2662,6 +2680,50 @@ fn pick_unique_binding_candidate<'s>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_exit_reports_the_latest_host_and_hides_it_while_a_host_runs() {
+        let db = Database::open_in_memory().expect("db");
+        let stopped = gnomcode_pty::ExitInfo {
+            reason: gnomcode_pty::ExitReason::Stopped,
+            at: "2026-12-02T10:00:00Z".into(),
+            resumed: false,
+            resume_error: None,
+        };
+        let mut asked = None;
+        let exit = agent_exit_info(&db, "exit-chat", &[], |host| {
+            asked = Some(host.to_owned());
+            Some(stopped.clone())
+        });
+        assert_eq!(asked.as_deref(), Some("exit-chat"));
+        assert_eq!(exit, Some(stopped.clone()));
+        let running = gnomcode_pty::SessionRecord {
+            session_id: "exit-chat".into(),
+            agent: "codex".into(),
+            repo_path: String::new(),
+            model: None,
+            host_pid: std::process::id(),
+            child_pid: std::process::id(),
+            port: 1,
+            token: "t".into(),
+            started_at: String::new(),
+            native_id: None,
+        };
+        let hosted = std::slice::from_ref(&running);
+        assert_eq!(
+            agent_exit_info(&db, "exit-chat", hosted, |_| Some(stopped.clone())),
+            None,
+            "a host Gnomcode did not restart runs the chat"
+        );
+        let resumed = gnomcode_pty::ExitInfo {
+            resumed: true,
+            ..stopped
+        };
+        assert_eq!(
+            agent_exit_info(&db, "exit-chat", hosted, |_| Some(resumed.clone())),
+            Some(resumed)
+        );
+    }
 
     #[tokio::test]
     async fn provider_usage_reports_every_provider_not_just_the_open_conversation() {
