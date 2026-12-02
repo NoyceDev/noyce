@@ -87,15 +87,89 @@ pub(super) async fn command_handler(
     let kind = request
         .get("type")
         .and_then(Value::as_str)
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .to_owned();
+    let kind = kind.as_str();
     if kind.is_empty() || kind == "devices" {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let mut response = crate::remote::dispatch(&state.db, request.clone()).await;
+    let mut response = if matches!(kind, "browser_agent" | "browser_poll" | "browser_reply") {
+        crate::browser_commands::handle(request.clone()).await
+    } else if kind == "browser_library" {
+        tokio::task::spawn_blocking(move || browser_library(&state.db.blocking_lock(), &request))
+            .await
+            .unwrap_or_else(|_| browser_library_error())
+    } else {
+        crate::remote::dispatch(&state.db, request.clone()).await
+    };
     if response.get("type").and_then(Value::as_str) == Some("error") {
         response["request_type"] = json!(kind);
     }
     Ok(Json(response))
+}
+
+fn browser_library_error() -> Value {
+    json!({"type":"error","message":"Could not update or read browser history because the local store rejected the request. Check that Gnomcode is running and try again."})
+}
+
+fn browser_library(db: &gnomcode_store::Database, request: &Value) -> Value {
+    let result = match request["action"].as_str() {
+        Some("list") => db
+            .browser_history(request["query"].as_str().unwrap_or_default().trim())
+            .map(|entries| json!({"type":"browser_library","entries":entries})),
+        Some("clear") => match request["since"].as_i64() {
+            Some(since) if since >= 0 => db
+                .clear_browser_history(since)
+                .map(|()| json!({"type":"browser_library"})),
+            _ => return browser_library_error(),
+        },
+        Some("bookmark_list") => db
+            .bookmarks(request["query"].as_str().unwrap_or_default().trim())
+            .map(|entries| json!({"type":"browser_library","entries":entries})),
+        Some("bookmark_remove") => match request["url"].as_str() {
+            Some(url) if url.len() <= 2048 => db
+                .remove_bookmark(url)
+                .map(|()| json!({"type":"browser_library"})),
+            _ => return browser_library_error(),
+        },
+        Some("bookmark_save") => {
+            let Ok(bookmark) =
+                serde_json::from_value::<gnomcode_store::Bookmark>(request["bookmark"].clone())
+            else {
+                return browser_library_error();
+            };
+            if bookmark.title.len() > 4096
+                || bookmark.favicon.len() > 2048
+                || bookmark.url.len() > 2048
+                || bookmark.time < 0
+                || !(bookmark.url.starts_with("https://") || bookmark.url.starts_with("http://"))
+            {
+                return browser_library_error();
+            }
+            db.save_bookmark(&bookmark)
+                .map(|()| json!({"type":"browser_library"}))
+        }
+        Some("record" | "update") => {
+            let Ok(visit) =
+                serde_json::from_value::<gnomcode_store::BrowserVisit>(request["visit"].clone())
+            else {
+                return browser_library_error();
+            };
+            if visit.id.len() != 36
+                || visit.title.len() > 4096
+                || visit.favicon.len() > 2048
+                || visit.url.len() > 2048
+                || visit.time < 0
+                || !(visit.url.starts_with("https://") || visit.url.starts_with("http://"))
+            {
+                return browser_library_error();
+            }
+            db.record_browser_visit(&visit, request["action"] == "record")
+                .map(|()| json!({"type":"browser_library"}))
+        }
+        _ => return browser_library_error(),
+    };
+    result.unwrap_or_else(|_| browser_library_error())
 }
 
 #[cfg(test)]
@@ -108,6 +182,135 @@ mod tests {
     use std::sync::Arc;
     use tokio::sync::Mutex;
     use tower::ServiceExt as _;
+
+    #[tokio::test]
+    async fn browser_library_stores_history_and_bookmarks_and_rejects_bad_input() {
+        let db = Database::open_in_memory().expect("database");
+        let visit = json!({"id":"11111111-1111-1111-1111-111111111111","url":"https://a.test/","title":"A","favicon":"","time":5});
+        assert_eq!(
+            browser_library(&db, &json!({"action":"record","visit":visit}))["type"],
+            "browser_library"
+        );
+        assert_eq!(
+            browser_library(&db, &json!({"action":"list","query":"a.test"}))["entries"]
+                .as_array()
+                .expect("list")
+                .len(),
+            1
+        );
+        let bookmark = json!({"url":"https://a.test/","title":"A","favicon":"","time":6});
+        assert_eq!(
+            browser_library(&db, &json!({"action":"bookmark_save","bookmark":bookmark}))["type"],
+            "browser_library"
+        );
+        assert_eq!(
+            browser_library(&db, &json!({"action":"bookmark_list","query":""}))["entries"]
+                .as_array()
+                .expect("list")
+                .len(),
+            1
+        );
+        let unsafe_bookmark = json!({"url":"javascript:1","title":"x","favicon":"","time":6});
+        assert_eq!(
+            browser_library(
+                &db,
+                &json!({"action":"bookmark_save","bookmark":unsafe_bookmark})
+            )["type"],
+            "error"
+        );
+        assert_eq!(
+            browser_library(
+                &db,
+                &json!({"action":"bookmark_remove","url":"https://a.test/"})
+            )["type"],
+            "browser_library"
+        );
+        assert_eq!(
+            browser_library(&db, &json!({"action":"bookmark_list","query":""}))["entries"]
+                .as_array()
+                .expect("list")
+                .len(),
+            0
+        );
+        assert_eq!(
+            browser_library(&db, &json!({"action":"clear","since":0}))["type"],
+            "browser_library"
+        );
+        assert_eq!(
+            browser_library(&db, &json!({"action":"list","query":""}))["entries"]
+                .as_array()
+                .expect("list")
+                .len(),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn browser_commands_are_claimed_once_by_the_matching_session() {
+        let submit = tokio::spawn(crate::browser_commands::handle(json!({
+            "type": "browser_agent", "session_id": "browser-test", "action": "open", "url": "http://localhost:3000"
+        })));
+        tokio::task::yield_now().await;
+        let poll = |session_id| {
+            crate::browser_commands::handle(json!({
+                "type": "browser_poll", "session_id": session_id
+            }))
+        };
+        assert_eq!(poll("other").await["request"], Value::Null);
+        let request = poll("browser-test").await["request"].clone();
+        assert_eq!(request["url"], "http://localhost:3000");
+        assert_eq!(poll("browser-test").await["request"], Value::Null);
+        let reply = crate::browser_commands::handle(json!({
+            "type": "browser_reply", "session_id": "browser-test", "id": request["id"], "stopped": true
+        })).await;
+        assert_eq!(reply["type"], "browser_reply");
+        assert_eq!(submit.await.expect("submit")["type"], "error");
+    }
+
+    #[tokio::test]
+    async fn browser_command_rejects_unsafe_addresses() {
+        let result = crate::browser_commands::handle(json!({
+            "type": "browser_agent", "session_id": "test", "action": "open", "url": "file:///tmp/page"
+        })).await;
+        assert_eq!(result["type"], "error");
+    }
+
+    #[tokio::test]
+    async fn browser_poll_requires_the_local_bearer_token() {
+        let app = build_router(AppState {
+            db: Arc::new(Mutex::new(Database::open_in_memory().expect("database"))),
+            bearer_token: "local-test-token".to_owned(),
+            orchestrator: None,
+            remote: Arc::new(crate::remote::RemoteManager::new()),
+        });
+        let request = |auth| {
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/command")
+                .header("host", "127.0.0.1:41738")
+                .header("authorization", auth)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"type":"browser_poll","session_id":"browser-auth"}"#,
+                ))
+                .expect("request")
+        };
+        assert_eq!(
+            app.clone()
+                .oneshot(request("Bearer wrong"))
+                .await
+                .expect("response")
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            app.oneshot(request("Bearer local-test-token"))
+                .await
+                .expect("response")
+                .status(),
+            StatusCode::OK
+        );
+    }
 
     #[tokio::test]
     async fn workspace_browser_requires_auth_and_lists_directories() {

@@ -14,6 +14,7 @@ mod automation;
 mod automation_runs;
 mod bot_memory;
 mod bots;
+mod browser_commands;
 mod chat_images;
 mod cloud_worktree;
 mod conflicts;

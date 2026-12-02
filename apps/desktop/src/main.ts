@@ -1,5 +1,8 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, session, shell, Tray, WebContentsView, type MenuItemConstructorOptions } from 'electron';
-import { clampBrowserBounds, EmbeddedBrowserController } from './browser';
+import { clampBrowserBounds, EmbeddedBrowserController, isAllowedBrowserNavigation } from './browser';
+import { configureBrowserProfile, type BrowserProfile } from './browser-session';
+import { randomUUID } from 'node:crypto';
+import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import squirrelStartup from 'electron-squirrel-startup';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { get, type IncomingMessage } from 'node:http';
@@ -18,6 +21,7 @@ let quitting = false;
 let daemonPort = 0;
 let spawnedDaemon: ChildProcess | null = null;
 const retainedNotifications=new Set<Notification>();
+let browserProfile: BrowserProfile | null = null;
 let trayMenuOpen = false;
 let trayMenuKey = '';
 let trayLimitsTooltip: string | null = null;
@@ -258,17 +262,24 @@ async function start(): Promise<void> {
     if (!quitting && tray) { event.preventDefault(); current.hide(); }
   });
   const browserPanes = new Map<string, EmbeddedBrowserController>();
-  const browserFor = (paneId: unknown = 'default') => {
+  const browserFor = (paneId: unknown = 'default', create = false) => {
     if (typeof paneId !== 'string' || !/^[a-zA-Z0-9:_-]{1,80}$/.test(paneId)) throw new Error('Invalid browser pane');
     let controller = browserPanes.get(paneId);
     if (!controller) {
-      if (browserPanes.size >= 81) throw new Error('Close a browser pane before opening another');
-      controller = new EmbeddedBrowserController(current, (opts) => new WebContentsView(opts));
+      if (!create) throw new Error('The browser action could not run because the tab is closed. Open a tab and try again.');
+      if (browserPanes.size >= 81) throw new Error('Could not open the tab because the browser view limit was reached. Close an existing pane and try again.');
+      browserProfile ??= configureBrowserProfile(() => window);
+      controller = new EmbeddedBrowserController(current, (opts) => new WebContentsView(opts), browserProfile.hooks);
       browserPanes.set(paneId, controller);
     }
     return controller;
   };
-  current.on('closed', () => { for (const pane of browserPanes.values()) pane.close(); browserPanes.clear(); });
+  const clearBrowserPanes = () => { for (const pane of browserPanes.values()) pane.close(); browserPanes.clear(); };
+  current.on('closed', clearBrowserPanes);
+  current.webContents.on('did-start-navigation', (details) => {
+    if (details.isMainFrame && !details.isSameDocument) clearBrowserPanes();
+  });
+  current.webContents.on('render-process-gone', clearBrowserPanes);
   const assertMainSender = (event: Electron.IpcMainInvokeEvent): void => {
     if (event.sender !== current.webContents || event.senderFrame !== current.webContents.mainFrame || !isDaemonNavigation(event.senderFrame.url, daemonPort)) {
       throw new Error('Invalid IPC sender');
@@ -279,7 +290,9 @@ async function start(): Promise<void> {
     const o = (opts && typeof opts === 'object' ? opts : {}) as Record<string, unknown>;
     const bounds = clampBrowserBounds(o.bounds);
     if (!bounds || typeof o.url !== 'string') throw new Error('Invalid browser open parameters');
-    return browserFor(o.paneId).open(typeof o.workspaceKey === 'string' ? o.workspaceKey : 'default', o.url, bounds);
+    const workspaceKey = typeof o.workspaceKey === 'string' ? o.workspaceKey : 'default';
+    browserProfile ??= configureBrowserProfile(() => window);
+    return browserFor(o.paneId, true).open(workspaceKey, o.url, bounds);
   });
   ipcMain.handle('desktop:browser-navigate', async (event, url: unknown, paneId?: unknown) => {
     assertMainSender(event);
@@ -313,8 +326,67 @@ async function start(): Promise<void> {
   ipcMain.handle('desktop:browser-state', (event, paneId?: unknown) => { assertMainSender(event); return browserFor(paneId).state(); });
   ipcMain.handle('desktop:browser-history', (event, action: unknown, paneId?: unknown) => {
     assertMainSender(event);
-    if (action !== 'back' && action !== 'forward' && action !== 'reload') throw new Error('Invalid navigation action');
+    if (action !== 'back' && action !== 'forward' && action !== 'reload' && action !== 'stop') throw new Error('Invalid navigation action');
     browserFor(paneId).history(action);
+  });
+  ipcMain.handle('desktop:browser-proof', async (event, action: unknown, paneId?: unknown) => {
+    assertMainSender(event);
+    if (action !== 'text' && action !== 'screenshot') throw new Error('Unknown browser proof action');
+    const controller = browserFor(paneId);
+    if (action === 'text') return controller.pageProof(action);
+    const image = await controller.pageProof(action);
+    try {
+      let folder = await realpath(app.getPath('home'));
+      for (const name of ['.gnomcode', 'proof', 'browser']) {
+        folder = path.join(folder, name);
+        try {
+          await mkdir(folder, { mode: 0o700 });
+        } catch (cause) {
+          if ((cause as NodeJS.ErrnoException).code !== 'EEXIST') throw cause;
+        }
+        if (path.relative(folder, await realpath(folder))) throw new Error('Proof folder points elsewhere');
+      }
+      const file = path.join(folder, `${randomUUID()}.png`);
+      await writeFile(file, image, { flag: 'wx', mode: 0o600 });
+      return file;
+    } catch (cause) {
+      throw new Error('Could not save the screenshot because the proof folder is unavailable. Check write access and free space under .gnomcode, then retry.', { cause });
+    }
+  });
+  const profile = () => (browserProfile ??= configureBrowserProfile(() => window));
+  ipcMain.handle('desktop:browser-find', (event, paneId: unknown, query: unknown, forward: unknown, next: unknown) => {
+    assertMainSender(event);
+    if (typeof query !== 'string') throw new Error('Invalid search text');
+    browserFor(paneId).findInPage(query, forward !== false, next === true);
+  });
+  ipcMain.handle('desktop:browser-find-stop', (event, paneId: unknown) => { assertMainSender(event); browserFor(paneId).stopFind(); });
+  ipcMain.handle('desktop:browser-zoom', (event, paneId: unknown, direction: unknown) => {
+    assertMainSender(event);
+    if (direction !== 'in' && direction !== 'out' && direction !== 'reset') throw new Error('Invalid zoom action');
+    return browserFor(paneId).zoom(direction);
+  });
+  ipcMain.handle('desktop:browser-print', (event, paneId: unknown) => { assertMainSender(event); browserFor(paneId).print(); });
+  ipcMain.handle('desktop:browser-devtools', (event, paneId: unknown) => { assertMainSender(event); browserFor(paneId).toggleDevTools(); });
+  ipcMain.handle('desktop:browser-downloads', (event) => { assertMainSender(event); return profile().downloads.list(); });
+  const downloadId = (id: unknown) => { if (typeof id !== 'string' || id.length > 64) throw new Error('Invalid download'); return id; };
+  ipcMain.handle('desktop:browser-download-cancel', (event, id: unknown) => { assertMainSender(event); profile().cancelDownload(downloadId(id)); });
+  ipcMain.handle('desktop:browser-download-open', (event, id: unknown) => { assertMainSender(event); return profile().openDownload(downloadId(id)); });
+  ipcMain.handle('desktop:browser-download-show', (event, id: unknown) => { assertMainSender(event); profile().showDownload(downloadId(id)); });
+  ipcMain.handle('desktop:browser-download-clear', (event) => { assertMainSender(event); profile().downloads.clearFinished(); });
+  ipcMain.handle('desktop:browser-clear-data', async (event, options: unknown) => {
+    assertMainSender(event);
+    const o = (options && typeof options === 'object' ? options : {}) as Record<string, unknown>;
+    if (typeof o.since !== 'number' || !Number.isFinite(o.since) || o.since < 0 || o.since > Date.now() + 60_000 || typeof o.cookies !== 'boolean' || typeof o.cache !== 'boolean') {
+      throw new Error('Could not clear browsing data because the request was not valid. Choose a time range and try again.');
+    }
+    try { await profile().clearData({ since: o.since, cookies: o.cookies, cache: o.cache }); }
+    catch (cause) { throw new Error('Could not clear cookies or cache because the browser profile is busy. Close open pages and try again.', { cause }); }
+  });
+  ipcMain.handle('desktop:browser-external', async (event, url: unknown) => {
+    assertMainSender(event);
+    if (!isAllowedBrowserNavigation(url)) throw new Error('Could not open the system browser because the address is unsupported. Enter an HTTP or HTTPS address without credentials.');
+    try { await shell.openExternal(url); }
+    catch { throw new Error('Could not open the system browser because the device did not accept the link. Check your default browser or copy the address.'); }
   });
   ipcMain.handle('desktop:set-appearance', (event, theme: unknown, ...extra: unknown[]) => {
     if (extra.length || !['light','dark'].includes(String(theme)) || typeof theme !== 'string' || event.sender !== current.webContents || event.senderFrame !== current.webContents.mainFrame || !isDaemonNavigation(event.senderFrame.url, daemonPort)) throw new Error('Invalid IPC sender or appearance');

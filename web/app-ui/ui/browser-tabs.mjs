@@ -1,0 +1,133 @@
+const limit = 9;
+const addressError = 'Could not open this address because it is invalid or uses an unsupported protocol. Enter an HTTP or HTTPS address without credentials, or type a search.';
+
+/** @param {unknown} value @returns {value is string} */
+export function allowedBrowserUrl(value) {
+  if (typeof value !== 'string' || value.length > 2048 || !/^https?:\/\//i.test(value)) return false;
+  try {
+    const url = new URL(value);
+    return !!url.hostname && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
+/** @param {string} input */
+export function browserAddress(input) {
+  const value = input.trim();
+  const local = /^(localhost|127(?:\.\d{1,3}){3}|\[::1\])(?=[:/?#]|$)/i.test(value);
+  const host = /^(?:[\w-]+\.)+[\w-]+(?=[:/?#]|$)/.test(value);
+  const scheme = /^[a-z][a-z0-9+.-]*:/i.test(value);
+  const target = local ? 'http://' + value
+    : host ? 'https://' + value
+    : scheme ? value
+    : 'https://www.google.com/search?' + new URLSearchParams({ q: value });
+  if (!value || !allowedBrowserUrl(target)) throw new Error(addressError);
+  return new URL(target).href;
+}
+
+/** @typedef {{ id: string, url: string }} BrowserTab */
+
+/** @param {{ tabs?: unknown, active?: unknown } | null} saved */
+export function restoreBrowserTabs(saved) {
+  /** @type {BrowserTab[]} */
+  const tabs = [];
+  if (Array.isArray(saved?.tabs)) {
+    for (const tab of saved.tabs.slice(0, limit)) {
+      if (typeof tab?.id === 'string' && /^[\w-]{1,40}$/.test(tab.id)
+        && (tab.url === '' || allowedBrowserUrl(tab.url)) && !tabs.some(({ id }) => id === tab.id)) {
+        tabs.push({ id: tab.id, url: tab.url });
+      }
+    }
+  }
+  return { tabs, active: tabs.find(({ id }) => id === saved?.active)?.id ?? tabs[0]?.id ?? '' };
+}
+
+/** @template {BrowserTab} T @param {T[]} tabs @param {string} id @param {number} offset */
+export function moveBrowserTab(tabs, id, offset) {
+  const from = tabs.findIndex((tab) => tab.id === id);
+  const to = from + offset;
+  if (from < 0 || to < 0 || to >= tabs.length) return tabs;
+  const next = [...tabs];
+  next.splice(to, 0, ...next.splice(from, 1));
+  return next;
+}
+
+const hour = 3_600_000;
+const ranges = { hour, day: 24 * hour, week: 7 * 24 * hour };
+
+/** Earliest time to clear for a range; 0 means all time. @param {string} range @param {number} now */
+export function clearCutoff(range, now) {
+  if (range === 'all') return 0;
+  if (!(range in ranges)) throw new Error('Could not clear browsing data because the time range is unknown. Choose last hour, last day, last week or all time.');
+  return now - ranges[/** @type {'hour'|'day'|'week'} */ (range)];
+}
+
+/** @typedef {{ id: string, url: string, title: string, favicon: string, time: number }} Visit */
+/** @typedef {{ url: string, title: string, favicon: string, time: number }} Bookmark */
+
+/**
+ * Address-bar suggestions: bookmarks first, then recent history, without duplicates.
+ * @param {string} draft @param {Visit[]} history @param {Bookmark[]} bookmarks @param {number} [max]
+ * @returns {{ url: string, title: string, favicon: string, kind: 'bookmark' | 'history' }[]}
+ */
+export function suggestAddresses(draft, history, bookmarks, max = 6) {
+  const needle = draft.trim().toLowerCase();
+  if (!needle) return [];
+  const seen = new Set();
+  const out = [];
+  for (const [kind, list] of /** @type {const} */ ([['bookmark', bookmarks], ['history', history]])) {
+    for (const item of list) {
+      if (out.length >= max) return out;
+      if (!allowedBrowserUrl(item.url) || seen.has(item.url)) continue;
+      if (!item.url.toLowerCase().includes(needle) && !item.title.toLowerCase().includes(needle)) continue;
+      seen.add(item.url);
+      out.push({ url: item.url, title: item.title, favicon: item.favicon, kind });
+    }
+  }
+  return out;
+}
+
+/** History split into Today, Yesterday and dated groups, newest first. @param {Visit[]} entries @param {number} now */
+export function groupHistory(entries, now) {
+  const day = (/** @type {number} */ time) => { const d = new Date(time); return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(); };
+  const today = day(now);
+  /** @type {{ label: string, entries: Visit[] }[]} */
+  const groups = [];
+  for (const entry of entries) {
+    const start = day(entry.time);
+    const label = start === today ? 'Today' : start === day(today - 1) ? 'Yesterday'
+      : new Date(start).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+    const last = groups[groups.length - 1];
+    if (last?.label === label) last.entries.push(entry); else groups.push({ label, entries: [entry] });
+  }
+  return groups;
+}
+
+/** @param {number} bytes */
+export function formatBytes(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+  return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+}
+
+/** @param {{ state: string, received: number, total: number }} download */
+export function downloadStatus({ state, received, total }) {
+  if (state === 'completed') return `Done, ${formatBytes(received)}`;
+  if (state === 'cancelled') return 'Cancelled';
+  if (state === 'interrupted') return 'Failed because the connection or disk stopped the transfer. Retry the download from the page or free disk space.';
+  return total > 0 ? `${Math.min(100, Math.floor((received / total) * 100))}% of ${formatBytes(total)}` : `${formatBytes(received)} downloaded`;
+}
+
+/** @param {string} url */
+export function siteLabel(url) {
+  if (!url) return 'New tab';
+  try { return new URL(url).host; } catch { return 'New tab'; }
+}
+
+/** @param {{ url: string, title: string, favicon: string }} tab @param {number} time @returns {Bookmark | null} */
+export function bookmarkFor(tab, time) {
+  if (!allowedBrowserUrl(tab.url)) return null;
+  return { url: tab.url, title: tab.title || siteLabel(tab.url), favicon: tab.favicon, time };
+}

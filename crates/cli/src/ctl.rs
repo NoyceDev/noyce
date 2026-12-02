@@ -1,6 +1,6 @@
 //! Scriptable typed CLI verbs for worktrees, sessions, workers, schedules, and targets (IDE Step 14).
 
-use clap::{Args, Subcommand};
+use clap::{Args, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -146,7 +146,31 @@ pub(crate) enum TargetAction {
     },
 }
 
+#[derive(Debug, Clone, ValueEnum)]
+pub(crate) enum BrowserAction {
+    Open,
+    List,
+    Text,
+    Screenshot,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct BrowserArgs {
+    /// Browser action to request.
+    pub action: BrowserAction,
+    /// ID of the chat open in Gnomcode Desktop.
+    #[arg(long)]
+    pub session: String,
+    /// HTTP or HTTPS address for opening a tab.
+    #[arg(long, required_if_eq("action", "open"))]
+    pub url: Option<String>,
+    /// Tab ID returned by the list action.
+    #[arg(long, required_if_eq_any([("action", "text"), ("action", "screenshot")]))]
+    pub tab: Option<String>,
+}
+
 pub(crate) enum CtlCommand {
+    Browser(BrowserArgs),
     Worktree(WorktreeAction),
     Session(SessionAction),
     Worker(WorkerAction),
@@ -157,6 +181,19 @@ pub(crate) enum CtlCommand {
 /// Builds `(payload, requires_confirmation)` for a typed CLI command.
 pub(crate) fn build_request(cmd: &CtlCommand) -> (Value, bool) {
     match cmd {
+        CtlCommand::Browser(args) => {
+            let action = match args.action {
+                BrowserAction::Open => "open",
+                BrowserAction::List => "list",
+                BrowserAction::Text => "text",
+                BrowserAction::Screenshot => "screenshot",
+            };
+            (
+                json!({"type": "browser_agent", "action": action, "session_id": args.session,
+                "url": args.url, "tab_id": args.tab}),
+                false,
+            )
+        }
         CtlCommand::Worktree(action) => match action {
             WorktreeAction::Status { session } => (
                 json!({"type": "worktree_status", "session_id": session}),
@@ -306,7 +343,12 @@ pub(crate) async fn execute_against(
     }
 
     let timeout = Duration::from_millis(opts.timeout_ms.clamp(100, 120_000));
-    let client = match reqwest::Client::builder().timeout(timeout).build() {
+    let client = match reqwest::Client::builder()
+        .timeout(timeout)
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+    {
         Ok(c) => c,
         Err(e) => {
             return (

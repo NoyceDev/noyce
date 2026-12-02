@@ -221,12 +221,19 @@ enum Commands {
         #[command(flatten)]
         opts: ctl::CtlGlobalOpts,
     },
+    /// Request a visible browser action in the open Gnomcode Desktop chat.
+    Browser {
+        #[command(flatten)]
+        args: ctl::BrowserArgs,
+        #[command(flatten)]
+        opts: ctl::CtlGlobalOpts,
+    },
     /// Manage headless remote host identity, explicit enrollment, and revocation.
     Host {
         #[command(subcommand)]
         action: HostAction,
     },
-    /// Run the narrowly scoped MCP stdio server (session status, quota, pending handoff proposals).
+    /// Run the local MCP server for browser actions, session status, quota and handoff proposals.
     McpServer,
     /// Attach, list, or review proof evidence (screenshots, test output, logs, traces).
     Proof {
@@ -323,6 +330,9 @@ async fn main() -> Result<()> {
         }
         Commands::Target { action, opts } => {
             exit_ctl(ctl::run_ctl(ctl::CtlCommand::Target(action), opts).await)
+        }
+        Commands::Browser { args, opts } => {
+            exit_ctl(ctl::run_ctl(ctl::CtlCommand::Browser(args), opts).await)
         }
         Commands::Host { action } => cmd_host(action).await,
         Commands::McpServer => {

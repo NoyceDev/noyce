@@ -19,6 +19,8 @@ use thiserror::Error;
 
 mod activity;
 mod automation;
+mod browser;
+pub use browser::{Bookmark, BrowserVisit};
 
 mod conversation;
 

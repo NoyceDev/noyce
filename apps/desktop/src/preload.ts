@@ -1,12 +1,30 @@
 import { contextBridge, ipcRenderer } from 'electron';
+import type { BrowserBounds, BrowserState } from './browser';
+import type { DownloadEntry } from './browser-profile';
 
 export interface DesktopBrowserApi {
-  open(opts: { workspaceKey: string; url: string; bounds: { x: number; y: number; width: number; height: number } }): Promise<{ url: string; partition: string }>;
-  navigate(url: string): Promise<string>;
-  setBounds(bounds: { x: number; y: number; width: number; height: number }): Promise<void>;
-  setDesignMode(enabled: boolean): Promise<boolean>;
-  inspectLast(includeScreenshot: boolean): Promise<unknown>;
-  close(): Promise<void>;
+  open(opts: { paneId?: string; workspaceKey: string; url: string; bounds: BrowserBounds }): Promise<{ url: string; partition: string }>;
+  navigate(url: string, paneId?: string): Promise<string>;
+  setBounds(bounds: BrowserBounds, paneId?: string): Promise<void>;
+  setDesignMode(enabled: boolean, paneId?: string): Promise<boolean>;
+  inspectLast(includeScreenshot: boolean, paneId?: string): Promise<unknown>;
+  close(paneId?: string): Promise<void>;
+  setVisible(visible: boolean, paneId?: string): Promise<void>;
+  state(paneId?: string): Promise<BrowserState>;
+  find(paneId: string, query: string, forward?: boolean, next?: boolean): Promise<void>;
+  stopFind(paneId: string): Promise<void>;
+  zoom(paneId: string, direction: 'in' | 'out' | 'reset'): Promise<number>;
+  print(paneId: string): Promise<void>;
+  devTools(paneId: string): Promise<void>;
+  downloads(): Promise<DownloadEntry[]>;
+  cancelDownload(id: string): Promise<void>;
+  openDownload(id: string): Promise<void>;
+  showDownload(id: string): Promise<void>;
+  clearFinishedDownloads(): Promise<void>;
+  clearData(options: { since: number; cookies: boolean; cache: boolean }): Promise<void>;
+  history(action: 'back' | 'forward' | 'reload' | 'stop', paneId?: string): Promise<void>;
+  proof(action: 'text' | 'screenshot', paneId: string): Promise<string>;
+  openExternal(url: string): Promise<void>;
 }
 
 export interface DesktopApi {
@@ -35,15 +53,28 @@ const desktop: DesktopApi = Object.freeze({
   getLoginItem: (): Promise<boolean> => ipcRenderer.invoke('desktop:get-login-item'),
   setLoginItem: (enabled: boolean): Promise<boolean> => ipcRenderer.invoke('desktop:set-login-item', enabled),
   browser: Object.freeze({
-    open: (opts: { paneId?: string; workspaceKey: string; url: string; bounds: { x: number; y: number; width: number; height: number } }) => ipcRenderer.invoke('desktop:browser-open', opts),
+    open: (opts: { paneId?: string; workspaceKey: string; url: string; bounds: BrowserBounds }) => ipcRenderer.invoke('desktop:browser-open', opts),
     navigate: (url: string, paneId?: string) => ipcRenderer.invoke('desktop:browser-navigate', url, paneId),
-    setBounds: (bounds: { x: number; y: number; width: number; height: number }, paneId?: string) => ipcRenderer.invoke('desktop:browser-bounds', bounds, paneId),
+    setBounds: (bounds: BrowserBounds, paneId?: string) => ipcRenderer.invoke('desktop:browser-bounds', bounds, paneId),
     setDesignMode: (enabled: boolean, paneId?: string) => ipcRenderer.invoke('desktop:browser-design-mode', enabled, paneId),
     inspectLast: (includeScreenshot: boolean, paneId?: string) => ipcRenderer.invoke('desktop:browser-inspect', includeScreenshot, paneId),
     close: (paneId?: string) => ipcRenderer.invoke('desktop:browser-close', paneId),
     setVisible: (visible: boolean, paneId?: string) => ipcRenderer.invoke('desktop:browser-visible', visible, paneId),
     state: (paneId?: string) => ipcRenderer.invoke('desktop:browser-state', paneId),
-    history: (action: 'back' | 'forward' | 'reload', paneId?: string) => ipcRenderer.invoke('desktop:browser-history', action, paneId),
+    history: (action: 'back' | 'forward' | 'reload' | 'stop', paneId?: string) => ipcRenderer.invoke('desktop:browser-history', action, paneId),
+    proof: (action: 'text' | 'screenshot', paneId: string) => ipcRenderer.invoke('desktop:browser-proof', action, paneId),
+    find: (paneId: string, query: string, forward?: boolean, next?: boolean) => ipcRenderer.invoke('desktop:browser-find', paneId, query, forward, next),
+    stopFind: (paneId: string) => ipcRenderer.invoke('desktop:browser-find-stop', paneId),
+    zoom: (paneId: string, direction: 'in' | 'out' | 'reset') => ipcRenderer.invoke('desktop:browser-zoom', paneId, direction),
+    print: (paneId: string) => ipcRenderer.invoke('desktop:browser-print', paneId),
+    devTools: (paneId: string) => ipcRenderer.invoke('desktop:browser-devtools', paneId),
+    downloads: () => ipcRenderer.invoke('desktop:browser-downloads'),
+    cancelDownload: (id: string) => ipcRenderer.invoke('desktop:browser-download-cancel', id),
+    openDownload: (id: string) => ipcRenderer.invoke('desktop:browser-download-open', id),
+    showDownload: (id: string) => ipcRenderer.invoke('desktop:browser-download-show', id),
+    clearFinishedDownloads: () => ipcRenderer.invoke('desktop:browser-download-clear'),
+    clearData: (options: { since: number; cookies: boolean; cache: boolean }) => ipcRenderer.invoke('desktop:browser-clear-data', options),
+    openExternal: (url: string) => ipcRenderer.invoke('desktop:browser-external', url),
   }),
 });
 contextBridge.exposeInMainWorld('gnomcodeDesktop', desktop);
