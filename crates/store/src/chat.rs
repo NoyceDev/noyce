@@ -465,6 +465,10 @@ impl Database {
             "DELETE FROM queued_message WHERE session_id=?1",
             [session_id],
         )?;
+        tx.execute(
+            "DELETE FROM desktop_preferences WHERE key='review_drafts:' || ?1",
+            [session_id],
+        )?;
         tx.commit()?;
         Ok(deleted)
     }
@@ -498,6 +502,7 @@ impl Database {
             "DELETE FROM queued_message WHERE session_id IN (?1, ?2)",
             params![session_id, host_id],
         )?;
+        tx.execute("DELETE FROM desktop_preferences WHERE key IN ('review_drafts:' || ?1, 'review_drafts:' || ?2)", params![session_id, host_id])?;
         tx.commit()?;
         Ok(deleted)
     }

@@ -27,6 +27,8 @@ export interface DiffComment {
   file: string;
   side: DiffSide;
   line: number;
+  endLine?: number;
+  quote?: string;
   baseRevision: string;
   hunkFingerprint: string;
   body: string;
@@ -210,25 +212,7 @@ export function formatReviewFeedback(comments: DiffComment[], staleIds: Set<stri
   if (comments.length === 0) return '';
   const lines = comments.map((c) => {
     const staleTag = staleIds.has(c.id) ? ' [stale]' : '';
-    return `- \`${c.file}\` (${c.side}:${c.line})${staleTag}: ${c.body}`;
+    return `- \`${c.file}\` (${c.side}:${c.line}${c.endLine ? `-${c.endLine}` : ''})${staleTag}: ${c.body}${c.quote !== undefined ? `\n${c.quote.split('\n').map((line) => `  > ${line}`).join('\n')}` : ''}`;
   });
   return `Diff review comments:\n${lines.join('\n')}`;
-}
-
-export function loadDiffComments(storageKey: string): DiffComment[] {
-  try {
-    const raw = JSON.parse(localStorage.getItem(storageKey) || '[]');
-    return Array.isArray(raw) ? raw : [];
-  } catch {
-    return [];
-  }
-}
-
-export function saveDiffComments(storageKey: string, comments: DiffComment[]): void {
-  try {
-    if (comments.length === 0) localStorage.removeItem(storageKey);
-    else localStorage.setItem(storageKey, JSON.stringify(comments));
-  } catch {
-    // Ignore storage unavailability; in-memory comments remain active.
-  }
 }

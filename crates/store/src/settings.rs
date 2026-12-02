@@ -39,6 +39,52 @@ impl Default for UserProfile {
 }
 
 impl Database {
+    /// Loads locally stored, unsent review comments for a session.
+    ///
+    /// # Errors
+    /// Returns an error if SQLite or the stored JSON cannot be read.
+    pub fn review_drafts(&self, session: &str) -> Result<serde_json::Value, Error> {
+        let raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM desktop_preferences WHERE key=?1",
+                [format!("review_drafts:{session}")],
+                |row| row.get(0),
+            )
+            .optional()?;
+        raw.map_or_else(
+            || Ok(serde_json::json!([])),
+            |value| Ok(serde_json::from_str(&value)?),
+        )
+    }
+
+    /// Replaces drafts only if the caller still holds the current snapshot.
+    ///
+    /// # Errors
+    /// Returns an error if the transaction or JSON serialization fails.
+    pub fn replace_review_drafts(
+        &self,
+        session: &str,
+        expected: &serde_json::Value,
+        comments: &serde_json::Value,
+    ) -> Result<bool, Error> {
+        let tx = self.conn.unchecked_transaction()?;
+        if &self.review_drafts(session)? != expected {
+            return Ok(false);
+        }
+        let key = format!("review_drafts:{session}");
+        if comments.as_array().is_some_and(Vec::is_empty) {
+            tx.execute("DELETE FROM desktop_preferences WHERE key=?1", [key])?;
+        } else {
+            tx.execute(
+                "INSERT INTO desktop_preferences(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                [key, serde_json::to_string(comments)?],
+            )?;
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
     /// Reads metadata-only quota notification episodes.
     ///
     /// # Errors
@@ -505,4 +551,29 @@ mod project_trust_tests {
         db.set_project_trusted("project-a", false).expect("revoke");
         assert!(db.trusted_projects().expect("list").is_empty());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn review_drafts_are_session_scoped_and_reject_stale_writes() {
+    let db = Database::open_in_memory().expect("database");
+    let empty = serde_json::json!([]);
+    let draft = serde_json::json!([{"id": "one"}]);
+    assert!(db.replace_review_drafts("a", &empty, &draft).expect("save"));
+    assert_eq!(db.review_drafts("a").expect("read"), draft);
+    assert_eq!(db.review_drafts("b").expect("read"), empty);
+    assert!(
+        !db.replace_review_drafts("a", &empty, &empty)
+            .expect("conflict")
+    );
+    assert!(
+        db.replace_review_drafts("a", &draft, &empty)
+            .expect("clear")
+    );
+    assert!(
+        db.replace_review_drafts("a", &empty, &draft)
+            .expect("save again")
+    );
+    db.delete_session_chat("a").expect("delete chat");
+    assert_eq!(db.review_drafts("a").expect("read after deletion"), empty);
 }

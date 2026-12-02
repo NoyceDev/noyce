@@ -1651,10 +1651,15 @@ test('worktrees: isolate toggle on Home and archive/recover actions in Overview 
   expect(axe.violations).toEqual([]);
 });
 
-test('diff review: inline/side-by-side, file nav, line comments, stale anchors after edit, feedback preview & resend', async ({ page, openApp }) => {
+test('diff review: inline/side-by-side, file nav, line comments, stale anchors after edit, phone sheet, edit/delete and send', async ({ page, openApp }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   let edited = false;
-  let sentFeedback = 0;
+  let sentFeedback = '';
+  let drafts: unknown[] = [];
+  await page.route('**/api/v1/sessions/*/prompt', async (route) => {
+    sentFeedback = String(route.request().postDataJSON().text || '');
+    return route.fulfill({ json: { ok: true } });
+  });
 
   await page.route(/\/api\/v1\/sessions\?page=1/, async (route) => {
     const response = await route.fetch();
@@ -1688,8 +1693,12 @@ test('diff review: inline/side-by-side, file nav, line comments, stale anchors a
         },
       });
     }
+    if (body.type === 'review_drafts') {
+      if (body.comments) drafts = body.comments;
+      return route.fulfill({ json: { type: 'review_drafts', comments: drafts } });
+    }
     if (body.type === 'send_message' || body.type === 'prompt') {
-      sentFeedback += 1;
+      sentFeedback = String(body.text || '');
       return route.fulfill({ json: { type: 'prompt_ack', ok: true } });
     }
     return route.continue();
@@ -1711,15 +1720,23 @@ test('diff review: inline/side-by-side, file nav, line comments, stale anchors a
   await diffPane.getByRole('button', { name: 'Inline' }).click();
 
   // Add a line comment on new line 2
+  await diffPane.getByRole('button', { name: 'Comment on new line 2' }).press('c');
+  const editor = page.getByRole('dialog', { name: 'Add review comment' });
+  await expect(editor).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(editor).toBeHidden();
+  await page.setViewportSize({ width: 390, height: 800 });
   await diffPane.getByRole('button', { name: 'Comment on new line 2' }).click();
-  await diffPane.getByLabel('Review comment').fill('Use a clearer constant');
-  await diffPane.getByRole('button', { name: 'Save comment' }).click();
+  const sheet = (await editor.boundingBox())!;
+  expect(sheet.x + sheet.width).toBeLessThanOrEqual(390);
+  await editor.getByLabel('Review comment').fill('Use a clearer constant');
+  await editor.getByRole('button', { name: 'Save comment' }).click();
+  await page.setViewportSize({ width: 1280, height: 800 });
   await expect(diffPane.getByText('Use a clearer constant')).toBeVisible();
 
   // Preview feedback and send explicitly
   await diffPane.getByRole('button', { name: 'Preview feedback' }).click();
   await expect(diffPane.getByLabel('Feedback preview')).toContainText('Use a clearer constant');
-  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/7c9dbb16-648e-4576-8ee6-5302e04efb04/ide-06-diff-review.png' });
 
   // Navigate to binary file via Next changed file
   await diffPane.getByRole('button', { name: 'Next changed file' }).click();
@@ -1735,7 +1752,27 @@ test('diff review: inline/side-by-side, file nav, line comments, stale anchors a
 
   const axe = await new AxeBuilder({ page }).include('[data-pane="diff"]').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
   expect(axe.violations).toEqual([]);
-  expect(sentFeedback).toBe(0);
+  await diffPane.getByRole('button', { name: 'Edit', exact: true }).click();
+  const edit = page.getByRole('dialog', { name: 'Edit review comment' });
+  await edit.getByLabel('Review comment').fill('Rename this constant');
+  await edit.getByRole('button', { name: 'Save comment' }).click();
+  await expect(diffPane.getByText('Rename this constant')).toBeVisible();
+  const first = (await diffPane.getByRole('button', { name: 'Comment on new line 2' }).boundingBox())!;
+  const last = (await diffPane.getByRole('button', { name: 'Comment on new line 3' }).boundingBox())!;
+  await page.mouse.move(first.x + first.width / 2, first.y + first.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(last.x + last.width / 2, last.y + last.height / 2, { steps: 4 });
+  await page.mouse.up();
+  await expect(editor).toContainText('new 2–3');
+  await editor.getByLabel('Review comment').fill('Discard me');
+  await editor.getByRole('button', { name: 'Save comment' }).click();
+  await diffPane.getByRole('listitem').filter({ hasText: 'Discard me' }).getByRole('button', { name: 'Delete' }).click();
+  await expect(diffPane.getByText('Discard me')).toBeHidden();
+  await diffPane.getByRole('button', { name: 'Send to agent' }).click();
+  await expect(diffPane.getByRole('list', { name: 'Pending review comments' })).toBeHidden();
+  expect(sentFeedback).toContain('Rename this constant');
+  expect(sentFeedback).toContain('> const y = 3;');
+  expect(drafts).toEqual([]);
 });
 
 test('session toolbar: git menu states, dirty switch guard, failed push, narrow viewport, and WCAG AA', async ({ page, openApp }) => {
@@ -1780,7 +1817,6 @@ test('session toolbar: git menu states, dirty switch guard, failed push, narrow 
   const menu = page.getByRole('menu', { name: 'Session Git actions' });
   await expect(menu).toBeVisible();
   await expect(menu.getByRole('menuitem', { name: /Switch branch/ })).toBeDisabled();
-  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/7c9dbb16-648e-4576-8ee6-5302e04efb04/ide-07-session-toolbar.png' });
 
   // Failed push surfaces inline error
   await menu.getByRole('menuitem', { name: 'Push' }).click();

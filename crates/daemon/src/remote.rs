@@ -877,6 +877,100 @@ async fn remote_terminal(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
     }
 }
 
+async fn review_drafts(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
+    let failure = |message: &str| json!({"type": "error", "message": message});
+    let Some(session) = request["session_id"]
+        .as_str()
+        .filter(|id| !id.is_empty() && id.len() <= 256)
+    else {
+        return failure("Review comments need a session ID. Reopen the session to try again.");
+    };
+    let db = db.lock().await;
+    if let Some(comments) = request.get("comments") {
+        let expected = &request["expected"];
+        let valid = comments.as_array().is_some_and(|items| {
+            items.len() <= 100
+                && items.iter().all(|item| {
+                    [
+                        "id",
+                        "file",
+                        "side",
+                        "hunkFingerprint",
+                        "baseRevision",
+                        "body",
+                        "createdAt",
+                    ]
+                    .iter()
+                    .all(|key| item[*key].as_str().is_some_and(|value| !value.is_empty()))
+                        && matches!(item["side"].as_str(), Some("old" | "new"))
+                        && item["line"].as_u64().is_some_and(|line| {
+                            line > 0
+                                && item
+                                    .get("endLine")
+                                    .is_none_or(|end| end.as_u64().is_some_and(|end| end >= line))
+                        })
+                        && item.get("quote").is_none_or(Value::is_string)
+                        && item.as_object().is_some_and(|fields| {
+                            fields.keys().all(|key| {
+                                matches!(
+                                    key.as_str(),
+                                    "id" | "file"
+                                        | "side"
+                                        | "hunkFingerprint"
+                                        | "baseRevision"
+                                        | "body"
+                                        | "createdAt"
+                                        | "line"
+                                        | "endLine"
+                                        | "quote"
+                                )
+                            })
+                        })
+                })
+        });
+        if !valid || !expected.is_array() || comments.to_string().len() > 256 * 1024 {
+            return failure(
+                "The review could not be saved because it exceeds the draft limits or has an invalid line. Use fewer or shorter comments, or select the line again.",
+            );
+        }
+        match db.replace_review_drafts(session, expected, comments) {
+            Ok(true) => {}
+            Ok(false) => {
+                return failure(
+                    "Review drafts changed in another view. Reopen the diff to load the latest drafts.",
+                );
+            }
+            Err(_) => {
+                return failure(
+                    "The local store could not save review comments. Check available disk space and retry.",
+                );
+            }
+        }
+    }
+    match db.review_drafts(session) {
+        Ok(comments) => {
+            json!({"type": "review_drafts", "session_id": session, "comments": comments})
+        }
+        Err(_) => {
+            failure("The local store could not read review comments. Reopen the session and retry.")
+        }
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn review_drafts_command_rejects_invalid_drafts() {
+    let db = Arc::new(Mutex::new(Database::open_in_memory().expect("database")));
+    let result = dispatch(
+        &db,
+        json!({"type":"review_drafts","session_id":"one","comments":[{"line":0}],"expected":[]}),
+    )
+    .await;
+    assert_eq!(result["type"], "error");
+    let result = dispatch(&db, json!({"type":"review_drafts","session_id":"one"})).await;
+    assert_eq!(result["comments"], json!([]));
+}
+
 pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value {
     match request.get("type").and_then(Value::as_str) {
         Some("terminal_screen" | "terminal_input") => remote_terminal(db, &request).await,
@@ -1497,6 +1591,7 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
             | "automation_job_trigger"
             | "automation_job_run",
         ) => crate::repo_triggers::remote_command(db, &request).await,
+        Some("review_drafts") => review_drafts(db, &request).await,
         Some("chat_queue_list") => {
             let Some(session_id) = request.get("session_id").and_then(Value::as_str) else {
                 return json!({ "type": "error", "message": "Missing session_id." });
