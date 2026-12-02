@@ -11,6 +11,7 @@ pub mod approvals;
 mod attachments;
 mod automation;
 mod chat_images;
+mod cloud_worktree;
 mod continue_here;
 mod desktop_control;
 pub mod doctor;
