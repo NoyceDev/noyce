@@ -1594,6 +1594,14 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
             | "orchestration_worker_update",
         ) => crate::orchestration::remote_command(db, &request).await,
         Some(
+            "pr_loop_status"
+            | "pr_loop_check_log"
+            | "pr_loop_draft"
+            | "pr_loop_create_stacked"
+            | "pr_loop_watch_config"
+            | "pr_loop_build_fix_prompt",
+        ) => crate::pr_loop::remote_command(db, &request).await,
+        Some(
             "remote_design_start"
             | "remote_design_status"
             | "remote_design_frame"
