@@ -140,14 +140,19 @@ fn launch_with_effort(
 }
 
 /// Arguments that let `agent` read one chat's attachment folder (kept in Gnomcode's data folder,
-/// outside the project) without a permission prompt. Claude Code and Antigravity take
-/// `--add-dir`; Codex already reads outside its workspace and its `--add-dir` would grant writes,
-/// so it gets nothing. A WSL agent sees the Windows folder through `/mnt/<drive>`.
+/// outside the project) without a permission prompt. Only Claude Code takes `--add-dir`: Codex
+/// already reads outside its workspace and its `--add-dir` would grant writes, and Antigravity's
+/// `agy` has no confirmed `--add-dir` (an unknown flag would stop every launch), so both get
+/// nothing and Antigravity may ask once before reading an attachment. A WSL agent sees the
+/// Windows folder through `/mnt/<drive>`.
 #[must_use]
 pub fn attachment_access_args(agent: &str, repo: &Path, dir: &Path) -> Vec<String> {
-    if !matches!(agent, "claude" | "claude-code" | "agy" | "antigravity") {
+    if !matches!(agent, "claude" | "claude-code") {
         return Vec::new();
     }
+    // shortcut: assumes the default `/mnt` automount root; a distro with a custom
+    // `automount.root` in wsl.conf is granted a `/mnt/...` path that does not exist there, so
+    // the grant does nothing and the agent asks once before reading an attachment.
     let path = if wsl::target(repo).is_some() {
         match gnomcode_platform::wsl::windows_to_wsl_path(&dir.to_string_lossy()) {
             Some(linux) => linux,
@@ -159,7 +164,34 @@ pub fn attachment_access_args(agent: &str, repo: &Path, dir: &Path) -> Vec<Strin
     vec!["--add-dir".to_owned(), path]
 }
 
-/// Appends [`attachment_access_args`] for this host's attachment folder, creating it first so
+fn attachment_key_path(sessions: &Path, host: &str) -> PathBuf {
+    sessions.join(format!("{host}.attachments"))
+}
+
+/// Records which chat's attachment folder `host` should grant when it starts: the chat's durable
+/// conversation id, so a resumed or continued chat keeps one folder whatever host runs it.
+/// Call before launching the host. Without it the host grants the folder named after itself.
+pub fn set_attachment_folder_key(host: &str, key: &str) {
+    if valid_session_id(host) {
+        set_attachment_folder_key_in(&sessions_dir(), host, key);
+    }
+}
+
+fn set_attachment_folder_key_in(sessions: &Path, host: &str, key: &str) {
+    let _ = fs::create_dir_all(sessions);
+    let _ =
+        gnomcode_platform::write_private_file(&attachment_key_path(sessions, host), key.as_bytes());
+}
+
+fn attachment_folder_key_in(sessions: &Path, host: &str) -> String {
+    fs::read_to_string(attachment_key_path(sessions, host))
+        .ok()
+        .map(|key| key.trim().to_owned())
+        .filter(|key| !key.is_empty())
+        .unwrap_or_else(|| host.to_owned())
+}
+
+/// Appends [`attachment_access_args`] for this chat's attachment folder, creating it first so
 /// the agent accepts it. If the folder cannot be made the agent still starts and asks before
 /// reading an attachment instead.
 fn with_attachment_access(
@@ -170,7 +202,7 @@ fn with_attachment_access(
 ) -> LaunchCommand {
     let dir = gnomcode_platform::session_attachments_dir_in(
         &gnomcode_platform::attachments_root(),
-        session_id,
+        &attachment_folder_key_in(&sessions_dir(), session_id),
     );
     let args = attachment_access_args(agent, repo, &dir);
     if !args.is_empty() && std::fs::create_dir_all(&dir).is_ok() {
@@ -343,6 +375,7 @@ pub fn remove_session_record(session_id: &str) {
 fn remove_session_files(path: &Path) {
     let _ = fs::remove_file(path);
     let _ = fs::remove_file(path.with_extension("pty.log"));
+    let _ = fs::remove_file(path.with_extension("attachments"));
 }
 
 /// Why a hosted agent ended, so the chat can say what happened.
@@ -3657,17 +3690,37 @@ mod attachment_access_tests {
     use super::*;
 
     #[test]
-    fn claude_and_antigravity_get_only_the_chat_attachment_folder() {
+    fn claude_gets_only_the_chat_attachment_folder() {
         let repo = tempfile::tempdir().unwrap();
         let dir = repo.path().join("attachments").join("host-1");
         let expected = vec!["--add-dir".to_owned(), dir.display().to_string()];
-        for agent in ["claude", "claude-code", "agy", "antigravity"] {
+        for agent in ["claude", "claude-code"] {
             assert_eq!(attachment_access_args(agent, repo.path(), &dir), expected);
         }
         // Codex reads outside the workspace without a prompt; its --add-dir grants writes.
-        for agent in ["codex", "opencode", "terminal"] {
+        // Antigravity's `agy` has no confirmed `--add-dir`, and an unknown flag would stop it.
+        for agent in ["codex", "agy", "antigravity", "opencode", "terminal"] {
             assert!(attachment_access_args(agent, repo.path(), &dir).is_empty());
         }
+    }
+
+    #[test]
+    fn a_host_grants_the_folder_of_the_chat_it_was_launched_for() {
+        let sessions = tempfile::tempdir().unwrap();
+        assert_eq!(
+            attachment_folder_key_in(sessions.path(), "host-b"),
+            "host-b"
+        );
+        set_attachment_folder_key_in(sessions.path(), "host-b", "claude-code:root-1");
+        assert_eq!(
+            attachment_folder_key_in(sessions.path(), "host-b"),
+            "claude-code:root-1"
+        );
+        remove_session_files(&sessions.path().join("host-b.json"));
+        assert_eq!(
+            attachment_folder_key_in(sessions.path(), "host-b"),
+            "host-b"
+        );
     }
 
     #[test]

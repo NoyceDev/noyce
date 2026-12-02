@@ -1011,8 +1011,7 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
                     }
                     match active_conversation_id(&db, id, &sessions, &hosted) {
                         Ok(native) => {
-                            let mut ids = db.conversation_member_ids(id).unwrap_or_default();
-                            ids.extend([id.to_owned(), native.clone()]);
+                            let ids = crate::attachments::chat_attachment_ids(&db, id, &native);
                             let deleted = db
                                 .delete_session_chat_with_host(&native, id)
                                 .and_then(|_| db.hide_conversation(id))

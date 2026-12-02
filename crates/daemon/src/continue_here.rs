@@ -148,6 +148,12 @@ pub(crate) async fn continue_here(
     let mut random = [0u8; 8];
     getrandom::fill(&mut random).map_err(|_| ContinueHereError::Launch)?;
     let host = format!("resume-{}", u64::from_be_bytes(random));
+    let conversation = db
+        .lock()
+        .await
+        .conversation_id(id)
+        .map_err(|_| ContinueHereError::Store)?;
+    gnomcode_pty::set_attachment_folder_key(&host, &conversation);
     let record = gnomcode_pty::resume_session(&host, &plan.agent, &plan.folder, &plan.native_id)
         .await
         .map_err(|_| ContinueHereError::Launch)?;

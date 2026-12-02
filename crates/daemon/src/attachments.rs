@@ -200,18 +200,12 @@ struct Staged {
     size: u64,
 }
 
-/// The attachment folder for `chat_id`: the Gnomcode host running the chat when there is one,
-/// because that host launched the agent with access to exactly that folder.
+/// The attachment folder for `chat_id`: the chat's durable conversation id, so one chat keeps
+/// one folder whichever host or native session runs it. Every host Gnomcode starts for the chat
+/// is told this key (`gnomcode_pty::set_attachment_folder_key`) and grants that folder.
 fn folder_key(db: &Database, chat_id: &str) -> String {
-    let hosted = gnomcode_pty::list_active_sessions();
-    if hosted.iter().any(|record| record.session_id == chat_id) {
-        return chat_id.to_owned();
-    }
-    let sessions = db.list_active_sessions(usize::MAX).unwrap_or_default();
-    crate::remote::conversation_host(db, chat_id, &sessions, &hosted)
-        .ok()
-        .flatten()
-        .map_or_else(|| chat_id.to_owned(), |record| record.session_id.clone())
+    db.conversation_id(chat_id)
+        .unwrap_or_else(|_| chat_id.to_owned())
 }
 
 /// The spelling of `path` the agent working in `workspace` can open: `/mnt/<drive>/...` for an
@@ -425,6 +419,17 @@ pub(crate) fn remove_chat_attachments(root: &Path, ids: &[&str]) -> usize {
     removed
 }
 
+/// Every ID whose attachment folder belongs to chat `id` (also known as `native`): its durable
+/// conversation id (where uploads go), each host and each native session. Read it before the
+/// chat's records are deleted.
+pub(crate) fn chat_attachment_ids(db: &Database, id: &str, native: &str) -> Vec<String> {
+    let mut ids = db.conversation_member_ids(id).unwrap_or_default();
+    ids.extend([folder_key(db, id), id.to_owned(), native.to_owned()]);
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
 /// [`remove_chat_attachments`] in Gnomcode's data folder, off the async runtime.
 pub(crate) async fn remove_chat_attachments_everywhere(ids: Vec<String>) {
     let _ = tokio::task::spawn_blocking(move || {
@@ -587,13 +592,24 @@ fn plain_files(dir: &Path) -> Vec<(PathBuf, u64)> {
         .collect()
 }
 
+/// Most project folders one listing looks at, so a long history cannot stall Settings.
+const MAX_LEGACY_CANDIDATES: usize = 500;
+
+/// False for a folder inside a WSL distro that is not running: looking there would boot it.
+fn worth_scanning(candidate: &str, running: &[String]) -> bool {
+    gnomcode_core::wsl::distro_of(candidate)
+        .is_none_or(|distro| running.iter().any(|name| name.eq_ignore_ascii_case(distro)))
+}
+
 /// Project folders among `candidates` that still contain `.gnomcode/attachments`, once each.
-pub(crate) fn list_legacy(candidates: &[String]) -> Vec<LegacyFolder> {
+/// Folders in WSL distros that are not in `running` are skipped, never probed.
+pub(crate) fn list_legacy(candidates: &[String], running: &[String]) -> Vec<LegacyFolder> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
-    for candidate in candidates {
+    for candidate in candidates.iter().take(MAX_LEGACY_CANDIDATES) {
         let path = Path::new(candidate);
-        if candidate.trim().is_empty() || !path.is_absolute() {
+        if candidate.trim().is_empty() || !path.is_absolute() || !worth_scanning(candidate, running)
+        {
             continue;
         }
         let Some(dir) = legacy_dir(path) else {
@@ -671,7 +687,7 @@ pub(crate) fn move_legacy(root: &Path, workspace: &Path) -> Result<LegacyOutcome
             n += 1;
         }
         let moved = std::fs::rename(&file, &target).is_ok()
-            || (std::fs::copy(&file, &target).is_ok() && std::fs::remove_file(&file).is_ok());
+            || copy_then_remove(&file, &target, |path| std::fs::remove_file(path));
         if moved {
             let _ = std::fs::OpenOptions::new()
                 .write(true)
@@ -684,6 +700,20 @@ pub(crate) fn move_legacy(root: &Path, workspace: &Path) -> Result<LegacyOutcome
     }
     remove_if_empty(workspace);
     Ok(outcome)
+}
+
+/// Copies `file` to `target` and removes `file` with `remove`. If either step fails the copy is
+/// deleted again, so the file is left only in the project and a retry does not duplicate it.
+fn copy_then_remove(
+    file: &Path,
+    target: &Path,
+    remove: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> bool {
+    if std::fs::copy(file, target).is_ok() && remove(file).is_ok() {
+        return true;
+    }
+    let _ = std::fs::remove_file(target);
+    false
 }
 
 /// Deletes the plain files of `<workspace>/.gnomcode/attachments`.
@@ -729,9 +759,19 @@ pub(crate) async fn legacy_list_handler(
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
     let candidates = known_folders(&state).await;
-    let folders = tokio::task::spawn_blocking(move || list_legacy(&candidates))
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let folders = tokio::task::spawn_blocking(move || {
+        let running = if candidates
+            .iter()
+            .any(|candidate| gnomcode_core::wsl::distro_of(candidate).is_some())
+        {
+            gnomcode_platform::wsl::running_distros()
+        } else {
+            Vec::new()
+        };
+        list_legacy(&candidates, &running)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(json!({
         "folders": folders,
         "data_folder": gnomcode_platform::attachments_root().display().to_string(),
@@ -921,6 +961,54 @@ mod tests {
         assert_eq!(rejected_ext["request_id"], "req-2");
     }
 
+    #[tokio::test]
+    async fn one_chat_keeps_one_folder_and_deleting_it_removes_that_folder() {
+        let repo = tempfile::tempdir().expect("repo");
+        let home = tempfile::tempdir().expect("home");
+        let db = seeded_db_with_session("codex:root-native", repo.path());
+        let upload = |chat: &'static str| {
+            let db = Arc::clone(&db);
+            let home = home.path().to_path_buf();
+            async move {
+                let ack = remote_command_in(&db, home, &json!({"type":"upload_attachment","session_id":chat,"request_id":"r","filename":"a.txt","mime_type":"text/plain","size":5,"data_base64":"aGVsbG8="})).await;
+                assert_eq!(ack["type"], "attachment_ack", "{ack}");
+                PathBuf::from(ack["workspace_path"].as_str().expect("path"))
+            }
+        };
+        // Attached before any Gnomcode host runs the chat.
+        let before_launch = upload("codex:root-native").await;
+        {
+            let guard = db.lock().await;
+            // Sending resumes it under a new host, as `ensure_conversation_running` does.
+            guard
+                .reattach_conversation("codex:root-native", "host-a", Some("codex:root-native"))
+                .expect("resume");
+            guard
+                .continue_conversation("host-a", "host-b")
+                .expect("continue");
+        }
+        // Attached again after the chat moved to another host: same folder.
+        let after_continue = upload("host-b").await;
+        assert_eq!(before_launch.parent(), after_continue.parent());
+        let folder = before_launch.parent().expect("folder").to_path_buf();
+        assert_eq!(
+            folder,
+            home.path().join(gnomcode_platform::attachment_folder_name(
+                &db.lock().await.conversation_id("host-b").expect("root")
+            ))
+        );
+
+        let ids = chat_attachment_ids(&*db.lock().await, "host-b", "codex:root-native");
+        assert_eq!(
+            remove_chat_attachments(
+                home.path(),
+                &ids.iter().map(String::as_str).collect::<Vec<_>>()
+            ),
+            1
+        );
+        assert!(!folder.exists(), "the deleted chat's attachments are gone");
+    }
+
     #[test]
     fn a_wsl_agent_gets_the_mnt_spelling() {
         let wsl = Path::new(r"\\wsl.localhost\Ubuntu\home\me\proj");
@@ -1022,13 +1110,16 @@ mod tests {
         std::fs::write(legacy.join("p-photo.png"), [0u8; 10]).unwrap();
         std::fs::write(legacy.join("q-notes.md"), "12345").unwrap();
         let a_path = a.path().display().to_string();
-        let listed = list_legacy(&[
-            a_path.clone(),
-            a_path.clone(),
-            b.path().display().to_string(),
-            "relative/folder".to_owned(),
-            String::new(),
-        ]);
+        let listed = list_legacy(
+            &[
+                a_path.clone(),
+                a_path.clone(),
+                b.path().display().to_string(),
+                "relative/folder".to_owned(),
+                String::new(),
+            ],
+            &[],
+        );
         assert_eq!(
             listed,
             vec![LegacyFolder {
@@ -1038,6 +1129,44 @@ mod tests {
             }]
         );
         assert!(legacy.join("p-photo.png").exists());
+    }
+
+    #[test]
+    fn folders_in_a_stopped_wsl_distro_are_not_probed() {
+        let running = ["Ubuntu".to_owned()];
+        assert!(worth_scanning(r"C:\work\proj", &running));
+        assert!(worth_scanning(
+            r"\\wsl.localhost\Ubuntu\home\me\proj",
+            &running
+        ));
+        assert!(worth_scanning(r"\\wsl$\ubuntu\home\me\proj", &running));
+        assert!(!worth_scanning(
+            r"\\wsl.localhost\Debian\home\me\proj",
+            &running
+        ));
+        assert!(!worth_scanning(r"\\wsl.localhost\Ubuntu\home\me", &[]));
+    }
+
+    #[test]
+    fn a_file_that_cannot_leave_the_project_is_not_copied_twice() {
+        let from_dir = tempfile::tempdir().expect("from");
+        let to_dir = tempfile::tempdir().expect("to");
+        let file = from_dir.path().join("a.txt");
+        std::fs::write(&file, "a").unwrap();
+        let target = to_dir.path().join("a.txt");
+        // The project copy is locked (for example open in another app on Windows).
+        let locked = |_: &Path| Err(std::io::Error::other("in use"));
+        assert!(!copy_then_remove(&file, &target, locked));
+        assert!(file.exists(), "the file stays in the project");
+        assert!(
+            !target.exists(),
+            "no copy is left behind for a retry to duplicate"
+        );
+        assert!(copy_then_remove(&file, &target, |path| {
+            std::fs::remove_file(path)
+        }));
+        assert!(!file.exists());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "a");
     }
 
     #[test]

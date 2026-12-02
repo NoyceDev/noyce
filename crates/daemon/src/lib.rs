@@ -433,6 +433,8 @@ pub(crate) struct PreparedSwitch {
     repo: String,
     model: String,
     native: Option<gnomcode_pty::SessionRecord>,
+    /// The chat's durable id, which names its attachment folder.
+    conversation: String,
 }
 
 pub(crate) static CONVERSATION_CONTROL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -600,6 +602,7 @@ pub(crate) async fn ensure_conversation_running(
     let mut random = [0u8; 8];
     getrandom::fill(&mut random).map_err(|error| HandoffError::Launch(error.to_string()))?;
     let host = format!("resume-{}", u64::from_be_bytes(random));
+    gnomcode_pty::set_attachment_folder_key(&host, &db.lock().await.conversation_id(id)?);
     let (bound_profile_id, env_overrides) = bound_profile;
     let record = if let Some(native) = native.as_deref() {
         let raw = native
@@ -853,6 +856,7 @@ pub(crate) fn prepare_switch(
         repo,
         model: target_model.to_owned(),
         native,
+        conversation: db.conversation_id(session_id)?,
     })
 }
 
@@ -862,6 +866,7 @@ pub(crate) async fn execute_switch(
         repo,
         model,
         native,
+        conversation,
     }: PreparedSwitch,
 ) -> Result<gnomcode_pty::SessionRecord, HandoffError> {
     if let Some(mut record) = native {
@@ -878,6 +883,7 @@ pub(crate) async fn execute_switch(
     let mut random = [0u8; 8];
     getrandom::fill(&mut random).map_err(|e| HandoffError::Launch(e.to_string()))?;
     let new_id = format!("switch-{}", u64::from_be_bytes(random));
+    gnomcode_pty::set_attachment_folder_key(&new_id, &conversation);
     let record = gnomcode_pty::launch_session(
         &new_id,
         agent,
