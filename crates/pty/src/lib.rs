@@ -429,7 +429,9 @@ fn take_lost_in(dir: &Path) -> Vec<SessionRecord> {
 
 /// Removes exit reasons older than [`EXIT_INFO_MAX_AGE`] so they do not build up. A reason
 /// written by this sweep is new, so automatic restart still reads it; one whose id has a host
-/// record again is kept.
+/// record again is kept. It runs on every lost-host sweep (the daemon's regular automation tick),
+/// so the folder stays bounded on long-running daemons. A chat idle longer than the max age
+/// therefore no longer shows why its agent ended; that is accepted.
 fn prune_old_exit_info(dir: &Path) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;

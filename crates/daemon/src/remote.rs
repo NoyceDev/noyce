@@ -723,8 +723,10 @@ async fn agent_exit(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
         agent_exit_info(&guard, &lookup, &hosted, gnomcode_pty::read_exit_info)
     })
     .await
-    .ok()
-    .flatten();
+    .unwrap_or_else(|error| {
+        tracing::warn!(%error, "reading the agent exit reason failed");
+        None
+    });
     json!({"type": "agent_exit", "session_id": id, "exit": exit})
 }
 

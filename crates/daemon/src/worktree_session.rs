@@ -1250,6 +1250,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn tracked_upstream_refuses_remotes_and_refs_git_would_read_as_options() {
+        let dir = repo();
+        sh(dir.path(), &["config", "branch.main.remote", "-oops"]);
+        sh(
+            dir.path(),
+            &["config", "branch.main.merge", "refs/heads/main"],
+        );
+        let error = super::tracked_upstream(dir.path(), "main")
+            .await
+            .expect_err("option-like remote");
+        assert!(error.to_string().contains("cannot read"), "{error}");
+
+        sh(dir.path(), &["config", "branch.main.remote", "origin"]);
+        sh(
+            dir.path(),
+            &["config", "branch.main.merge", "--upload-pack=x"],
+        );
+        let error = super::tracked_upstream(dir.path(), "main")
+            .await
+            .expect_err("ref outside refs/heads");
+        assert!(error.to_string().contains("cannot read"), "{error}");
+    }
+
+    #[tokio::test]
     async fn discard_refuses_records_that_point_outside_the_managed_folder() {
         let root = tempfile::tempdir().expect("root");
         let victim = tempfile::tempdir().expect("victim");
