@@ -370,6 +370,16 @@ impl Database {
             ))?;
         }
         self.conn.execute_batch("CREATE TABLE IF NOT EXISTS desktop_preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL);")?;
+        self.conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS browser_visit (
+                id TEXT PRIMARY KEY, url TEXT NOT NULL, title TEXT NOT NULL,
+                favicon TEXT NOT NULL, time INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS browser_visit_time ON browser_visit(time);
+            CREATE TABLE IF NOT EXISTS browser_bookmark (
+                url TEXT PRIMARY KEY, title TEXT NOT NULL, favicon TEXT NOT NULL, time INTEGER NOT NULL
+            );",
+        )?;
         // Projects the user archived (hidden from lists; their usage still counts).
         self.conn.execute_batch("CREATE TABLE IF NOT EXISTS archived_project (project_id TEXT PRIMARY KEY, archived_at TEXT NOT NULL);")?;
         // Older builds dated Antigravity turns with no recorded time at the Unix epoch, which

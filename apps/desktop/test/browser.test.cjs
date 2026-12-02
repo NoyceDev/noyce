@@ -7,7 +7,9 @@ const {
   sanitizeInspectedElement,
   clampBrowserBounds,
   EmbeddedBrowserController,
-} = require('../dist/browser.js');
+} = require(process.env.GNOMCODE_DESKTOP_TEST_DIST
+  ? require('node:path').join(process.env.GNOMCODE_DESKTOP_TEST_DIST, 'browser.js')
+  : '../dist/browser.js');
 
 test('independent browser panes retain their views and can hide behind app dialogs', async () => {
   const views = [];
@@ -24,6 +26,7 @@ test('independent browser panes retain their views and can hide behind app dialo
   await second.open('repo', 'http://localhost:3001', { x: 400, y: 0, width: 400, height: 400 });
   first.setVisible(false);
   assert.equal(views[0].visible, false);
+  second.setVisible(true);
   assert.equal(views[1].visible, true);
   assert.equal(second.state().url, 'http://localhost:3001');
   first.close();
@@ -39,23 +42,58 @@ test('browser navigation allows http/https and rejects file, script, and embedde
   assert.equal(isAllowedBrowserNavigation('https://user:pass@example.com/'), false);
 });
 
-test('a failed browser load removes its native view instead of covering the app', async () => {
+test('a failed load reports a recovery and can be retried in the same tab', async () => {
   let removed = 0;
   let closed = false;
   const host = { contentView: { addChildView() {}, removeChildView() { removed++; } } };
-  const controller = new EmbeddedBrowserController(host, () => ({ setBounds() {}, webContents: {
-    setWindowOpenHandler() {}, on() {}, async loadURL() { throw new Error('ERR_CONNECTION_REFUSED'); }, close() { closed = true; },
+  let tries = 0;
+  const controller = new EmbeddedBrowserController(host, () => ({ setBounds() {}, setVisible() {}, webContents: {
+    setWindowOpenHandler() {}, on() {}, async loadURL() { if (++tries === 1) throw new Error('ERR_CONNECTION_REFUSED'); },
+    getURL: () => 'http://localhost:3000', isLoading: () => false,
+    navigationHistory: { canGoBack: () => false, canGoForward: () => false }, close() { closed = true; },
   } }));
-  await assert.rejects(controller.open('repo', 'http://localhost:3000', { x: 0, y: 0, width: 400, height: 400 }));
+  await assert.rejects(controller.open('repo', 'http://localhost:3000', { x: 0, y: 0, width: 400, height: 400 }), /Start the development server/);
+  assert.equal(removed, 0);
+  assert.equal(await controller.navigate('http://localhost:3000'), 'http://localhost:3000');
+  assert.equal(controller.state().error, '');
+  controller.close();
   assert.equal(removed, 1);
   assert.equal(closed, true);
 });
 
-test('workspace partitions are isolated per workspace and never expose preload', () => {
+test('tab state orders and restores the selected tab', async () => {
+  const { moveBrowserTab, restoreBrowserTabs } = await import('../../../web/app-ui/ui/browser-tabs.mjs');
+  const tabs = [{ id: 'a', url: '' }, { id: 'b', url: 'http://localhost:3000' }];
+  assert.deepEqual(restoreBrowserTabs({ tabs: moveBrowserTab(tabs, 'b', -1), active: 'b' }), {
+    tabs: [tabs[1], tabs[0]], active: 'b',
+  });
+});
+
+test('stopping a tab discards an in-flight proof result', async () => {
+  let deliver;
+  let stopped = false;
+  const controller = new EmbeddedBrowserController({ contentView: { addChildView() {} } }, () => ({
+    setBounds() {}, setVisible() {},
+    webContents: {
+      setWindowOpenHandler() {}, on() {}, async loadURL() {},
+      getURL: () => 'http://localhost:3000', isLoading: () => false,
+      stop() { stopped = true; },
+      executeJavaScript: () => new Promise((resolve) => { deliver = resolve; }),
+    },
+  }));
+  await controller.open('repo', 'http://localhost:3000', { x: 0, y: 0, width: 400, height: 400 });
+  const proof = controller.pageProof('text');
+  controller.history('stop');
+  deliver('late proof');
+  await assert.rejects(proof, /tab changed or was stopped/);
+  assert.equal(stopped, true);
+});
+
+test('browser tabs share a dedicated persistent profile without preload', () => {
   const p1 = workspacePartition('/repo/alpha');
   const p2 = workspacePartition('/repo/beta');
-  assert.notEqual(p1, p2);
-  assert.ok(p1.startsWith('persist:gnomcode-browser-'));
+  assert.equal(p1, p2);
+  assert.equal(p1, 'persist:gnomcode-browser');
 
   const prefs = isolatedBrowserWebPreferences('/repo/alpha');
   assert.equal(prefs.preload, undefined);
@@ -81,4 +119,96 @@ test('inspected element payload is bounded and strips script tags', () => {
   assert.deepEqual(clampBrowserBounds({ x: -10, y: 5, width: 50, height: 9000 }), {
     x: 0, y: 5, width: 120, height: 4096,
   });
+});
+
+function fakePage(hooks) {
+  const handlers = {};
+  const calls = [];
+  const view = { setBounds() {}, setVisible() {}, webContents: {
+    setWindowOpenHandler(fn) { handlers.open = fn; },
+    on(name, fn) { handlers[name] = fn; },
+    async loadURL(url) { view.url = url; }, getURL: () => view.url || '', getTitle: () => 'Title', isLoading: () => false,
+    navigationHistory: { canGoBack: () => true, canGoForward: () => false },
+    setZoomFactor: (v) => calls.push(['zoom', v]), findInPage: (...a) => calls.push(['find', ...a]),
+    stopFindInPage: (a) => calls.push(['stopFind', a]), print: (_o, cb) => { calls.push(['print']); cb(false, 'no printer'); },
+    isDevToolsOpened: () => false, openDevTools: (o) => calls.push(['devtools', o.mode]), inspectElement: (x, y) => calls.push(['inspect', x, y]),
+    close() {}, stop() {}, reload: () => calls.push(['reload']),
+  } };
+  const controller = new EmbeddedBrowserController({ contentView: { addChildView() {}, removeChildView() {} } }, () => view, hooks);
+  return { controller, handlers, calls };
+}
+const box = { x: 0, y: 0, width: 400, height: 400 };
+
+test('target=_blank and window.open become tab events and unsafe ones are refused with a notice', async () => {
+  const { controller, handlers } = fakePage();
+  await controller.open('repo', 'http://localhost:3000', box);
+  assert.deepEqual(handlers.open({ url: 'https://a.test/popup' }), { action: 'deny' });
+  handlers.open({ url: 'file:///etc/passwd' });
+  const state = controller.state();
+  assert.deepEqual(state.events[0], { kind: 'tab', url: 'https://a.test/popup' });
+  assert.match(state.events[1].message, /unsupported address/);
+  assert.deepEqual(controller.state().events, []);
+});
+
+test('title, favicon and per-site zoom are reported and zoom shortcuts are remembered', async () => {
+  const { ZoomStore, JsonFile } = require(process.env.GNOMCODE_DESKTOP_TEST_DIST
+    ? require('node:path').join(process.env.GNOMCODE_DESKTOP_TEST_DIST, 'browser-profile.js') : '../dist/browser-profile.js');
+  const zoom = new ZoomStore(new JsonFile(null, () => ({})));
+  const { controller, handlers, calls } = fakePage({ zoom });
+  await controller.open('repo', 'http://localhost:3000', box);
+  handlers['page-favicon-updated']({}, ['data:image/png;base64,xx', 'http://localhost:3000/icon.png']);
+  let prevented = false;
+  handlers['before-input-event']({ preventDefault() { prevented = true; } }, { type: 'keyDown', key: '=', control: true });
+  assert.equal(prevented, true);
+  const state = controller.state();
+  assert.equal(state.title, 'Title');
+  assert.equal(state.favicon, 'http://localhost:3000/icon.png');
+  assert.equal(state.zoom, 1.1);
+  handlers['did-navigate']({}, 'http://localhost:3000/next');
+  assert.deepEqual(calls.filter((call) => call[0] === 'zoom').pop(), ['zoom', 1.1]);
+  handlers['before-input-event']({ preventDefault() {} }, { type: 'keyDown', key: 'f', control: true });
+  assert.deepEqual(controller.state().events, [{ kind: 'find' }]);
+});
+
+test('find in page searches, steps through matches and clears', async () => {
+  const { controller, handlers, calls } = fakePage();
+  await controller.open('repo', 'http://localhost:3000', box);
+  controller.findInPage('needle');
+  controller.findInPage('needle', false, true);
+  handlers['found-in-page']({}, { matches: 3, activeMatchOrdinal: 2, finalUpdate: true });
+  assert.deepEqual(controller.state().find, { query: 'needle', matches: 3, active: 2 });
+  controller.stopFind();
+  assert.deepEqual(calls.filter((call) => call[0] === 'find'), [['find', 'needle', { forward: true, findNext: false }], ['find', 'needle', { forward: false, findNext: true }]]);
+  assert.deepEqual(controller.state().find, { query: '', matches: 0, active: 0 });
+});
+
+test('print reports a recoverable notice and devtools open detached', async () => {
+  const { controller, calls } = fakePage();
+  await controller.open('repo', 'http://localhost:3000', box);
+  controller.print();
+  controller.toggleDevTools();
+  assert.match(controller.state().events[0].message, /printer reported "no printer"/);
+  assert.deepEqual(calls.filter((call) => call[0] === 'devtools'), [['devtools', 'detach']]);
+});
+
+test('the page context menu opens links as tabs, copies them and inspects', async () => {
+  let choice = 'open-link';
+  const copied = [];
+  const { controller, handlers, calls } = fakePage({ popupMenu: async () => choice, writeClipboard: (text) => copied.push(text) });
+  await controller.open('repo', 'http://localhost:3000', box);
+  const params = { linkURL: 'https://a.test/x', selectionText: '', isEditable: false, editFlags: {}, x: 4, y: 5 };
+  const run = async () => { handlers['context-menu']({}, params); await new Promise((resolve) => setImmediate(resolve)); };
+  await run();
+  choice = 'copy-link'; await run();
+  choice = 'inspect'; await run();
+  choice = 'reload'; await run();
+  assert.deepEqual(controller.state().events, [{ kind: 'tab', url: 'https://a.test/x' }]);
+  assert.deepEqual(copied, ['https://a.test/x']);
+  assert.deepEqual(calls.filter((call) => call[0] === 'inspect' || call[0] === 'reload'), [['inspect', 4, 5], ['reload']]);
+});
+
+test('agent page proof reads page text and a picture only, never cookies, storage or password fields', () => {
+  const source = require('node:fs').readFileSync(require('node:path').join(__dirname, '../src/browser.ts'), 'utf8');
+  const proof = source.slice(source.indexOf('async pageProof'), source.indexOf('async setDesignMode'));
+  for (const forbidden of ['cookie', 'localStorage', 'sessionStorage', 'indexedDB', 'password', '.value']) assert.equal(proof.includes(forbidden), false, forbidden);
 });

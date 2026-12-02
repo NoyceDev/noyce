@@ -1,0 +1,92 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const dist = (name) => require(process.env.GNOMCODE_DESKTOP_TEST_DIST
+  ? path.join(process.env.GNOMCODE_DESKTOP_TEST_DIST, name) : `../dist/${name}`);
+const { ZoomStore, PermissionStore, CookieClock, DownloadList, JsonFile, stepZoom, shortcutFor, contextMenuItems, siteKey, BROWSER_PARTITION } = dist('browser-profile.js');
+
+const tempFile = (name) => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gnomcode-profile-')), name);
+
+test('the profile is one persistent partition shared by every tab', () => {
+  assert.equal(BROWSER_PARTITION, 'persist:gnomcode-browser');
+});
+
+test('zoom steps like Chrome, is remembered per site and survives a restart', () => {
+  assert.equal(stepZoom(1, 'in'), 1.1);
+  assert.equal(stepZoom(1, 'out'), 0.9);
+  assert.equal(stepZoom(5, 'in'), 5);
+  const file = tempFile('zoom.json');
+  const zoom = new ZoomStore(new JsonFile(file, () => ({})));
+  assert.equal(zoom.step('https://a.test/x', 'in'), 1.1);
+  assert.equal(zoom.get('https://a.test/other'), 1.1);
+  assert.equal(zoom.get('https://b.test/'), 1);
+  const reopened = new ZoomStore(new JsonFile(file, () => ({})));
+  assert.equal(reopened.get('https://a.test/'), 1.1);
+  assert.equal(reopened.step('https://a.test/', 'reset'), 1);
+  assert.equal(new ZoomStore(new JsonFile(file, () => ({}))).get('https://a.test/'), 1);
+});
+
+test('a corrupt settings file reads as empty instead of breaking the browser', () => {
+  const file = tempFile('zoom.json');
+  fs.writeFileSync(file, '{not json');
+  assert.equal(new ZoomStore(new JsonFile(file, () => ({}))).get('https://a.test/'), 1);
+});
+
+test('permissions ask once, then remember the decision per origin', () => {
+  const file = tempFile('permissions.json');
+  const permissions = new PermissionStore(new JsonFile(file, () => ({})));
+  assert.equal(permissions.check('https://a.test', 'geolocation'), 'ask');
+  assert.equal(permissions.check('https://a.test', 'serial'), 'deny');
+  assert.equal(permissions.check('https://a.test', 'clipboard-sanitized-write'), 'allow');
+  permissions.remember('https://a.test', 'geolocation', 'deny');
+  const reopened = new PermissionStore(new JsonFile(file, () => ({})));
+  assert.equal(reopened.check('https://a.test', 'geolocation'), 'deny');
+  assert.equal(reopened.check('https://b.test', 'geolocation'), 'ask');
+});
+
+test('cookie clock lists only cookies first seen inside the cleared range', () => {
+  const clock = new CookieClock(new JsonFile(null, () => ({})));
+  clock.note(CookieClock.key({ domain: 'a.test', path: '/', name: 'old' }), 10);
+  clock.note(CookieClock.key({ domain: 'a.test', path: '/', name: 'new' }), 100);
+  clock.note(CookieClock.key({ domain: 'a.test', path: '/', name: 'new' }), 5);
+  assert.deepEqual(clock.since(50), ['a.test|/|new']);
+  clock.forget('a.test|/|new');
+  assert.deepEqual(clock.since(0), ['a.test|/|old']);
+});
+
+test('download list tracks progress, finishes once and keeps newest first', () => {
+  const list = new DownloadList();
+  list.add({ id: '1', name: 'a.zip', path: '/tmp/a.zip', total: 100, time: 1 });
+  list.add({ id: '2', name: 'b.zip', path: '/tmp/b.zip', total: 0, time: 2 });
+  list.update('1', { received: 40 });
+  assert.deepEqual(list.list().map((entry) => entry.id), ['2', '1']);
+  assert.equal(list.get('1').received, 40);
+  list.update('1', { state: 'cancelled' });
+  list.update('1', { state: 'completed', received: 100 });
+  assert.equal(list.get('1').state, 'cancelled');
+  list.clearFinished();
+  assert.deepEqual(list.list().map((entry) => entry.id), ['2']);
+});
+
+test('keyboard shortcuts map to browser actions only with the right modifiers', () => {
+  assert.equal(shortcutFor({ type: 'keyDown', key: 'f', control: true }), 'find');
+  assert.equal(shortcutFor({ type: 'keyDown', key: 'F', meta: true }), 'find');
+  assert.equal(shortcutFor({ type: 'keyDown', key: '=', control: true }), 'zoom-in');
+  assert.equal(shortcutFor({ type: 'keyDown', key: '-', control: true }), 'zoom-out');
+  assert.equal(shortcutFor({ type: 'keyDown', key: '0', control: true }), 'zoom-reset');
+  assert.equal(shortcutFor({ type: 'keyDown', key: 'p', control: true }), 'print');
+  assert.equal(shortcutFor({ type: 'keyDown', key: 'F12' }), 'devtools');
+  assert.equal(shortcutFor({ type: 'keyUp', key: 'f', control: true }), null);
+  assert.equal(shortcutFor({ type: 'keyDown', key: 'f' }), null);
+});
+
+test('context menu offers link, clipboard and inspect actions and refuses unsafe links', () => {
+  const labels = (params) => contextMenuItems(params).filter((item) => item.label).map((item) => item.label);
+  assert.deepEqual(labels({ linkURL: 'https://a.test/x', selectionText: 'hi' }), ['Open link in new tab', 'Copy link address', 'Copy', 'Back', 'Forward', 'Reload', 'Inspect']);
+  assert.deepEqual(labels({ linkURL: 'javascript:alert(1)' }), ['Back', 'Forward', 'Reload', 'Inspect']);
+  assert.ok(labels({ isEditable: true }).includes('Paste'));
+  assert.equal(contextMenuItems({ canGoBack: true }).find((item) => item.action === 'back').enabled, true);
+  assert.equal(siteKey('https://a.test:8080/x'), 'a.test:8080');
+});

@@ -39,6 +39,10 @@ const PATHS: Record<string, string> = {
   terminal: 'M4 5h16v14H4zM8 10l3 2-3 2M13 15h4',
   attach: 'M20 12l-8 8a5 5 0 01-7-7l9-9a3 3 0 014 4l-9 9a1 1 0 01-2-2l8-8',
   calendar: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4',
+  star: 'M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9-5.2-2.8-5.2 2.8 1-5.9-4.3-4.1 5.9-.8z',
+  reload: 'M20 12a8 8 0 1 1-2.5-5.8M20 4v5h-5',
+  stop: 'M6 6l12 12M18 6L6 18',
+  tools: 'M5 7h14M5 12h14M5 17h14',
 };
 
 export function Icon({ name, size = 16 }: { name: keyof typeof PATHS | string; size?: number }) {

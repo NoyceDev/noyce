@@ -1,0 +1,263 @@
+import path from 'node:path';
+import { test, expect } from './fixtures';
+
+for (const width of [1440, 390]) {
+  test(`browser tabs and agent requests at ${width}px`, async ({ page, openApp, daemon }) => {
+    const phone = width === 390;
+    await page.setViewportSize({ width, height: 844 });
+    await page.route('**/app/app.js', (route) => route.fulfill({
+      path: path.resolve(__dirname, '../../crates/daemon/src/app-ui.js'), contentType: 'text/javascript',
+    }));
+    await page.route('**/app/app.css', (route) => route.fulfill({
+      path: path.resolve(__dirname, '../app-ui/app.css'), contentType: 'text/css',
+    }));
+    await page.route('**/api/v1/command', (route) => {
+      if (route.request().postDataJSON().type === 'session_changes') {
+        return route.fulfill({ json: { type: 'session_changes', diff: '', preview_url: 'http://localhost:3021/' } });
+      }
+      return route.continue();
+    });
+    // Exercise the real daemon/renderer handshake using a stand-in for Electron IPC.
+    await page.addInitScript(() => {
+      const tabs = new Map<string, string>();
+      Object.defineProperty(window, 'gnomcodeDesktop', { value: { browser: {
+        open: async ({ paneId, url }: { paneId: string; url: string }) => { tabs.set(paneId, url); },
+        navigate: async (url: string, paneId: string) => { tabs.set(paneId, url); return url; },
+        setBounds: async () => {},
+        setVisible: async () => {},
+        history: async () => {},
+        state: async (paneId: string) => ({
+          url: tabs.get(paneId) || '', loading: false, canGoBack: false, canGoForward: false,
+        }),
+        close: async (paneId: string) => { tabs.delete(paneId); },
+      } } });
+    });
+
+    await openApp();
+    if (phone) await page.getByRole('button', { name: 'Chats', exact: true }).click();
+    const poll = page.waitForRequest((request) => request.method() === 'POST'
+      && request.url().endsWith('/api/v1/command') && request.postDataJSON().type === 'browser_poll');
+    await page.locator('.chat-row').first().click();
+    const sessionId = (await poll).postDataJSON().session_id;
+    const requestOpen = (url: string) => page.request.post(`${daemon.base}/api/v1/command`, {
+      headers: { Authorization: `Bearer ${daemon.token}` },
+      data: { type: 'browser_agent', session_id: sessionId, action: 'open', url },
+    }).then((response) => response.json());
+
+    const pane = page.getByRole('region', { name: 'Browser preview' });
+    const address = pane.getByRole('textbox', { name: 'Address or search' });
+    if (phone) await page.getByRole('button', { name: 'Show overview', exact: true }).click();
+    await page.getByRole('button', { name: /Open worktree preview/ }).click();
+    await expect(address).toHaveValue('http://localhost:3021/');
+
+    const stopped = requestOpen('http://localhost:4175/declined');
+    await expect(pane.getByText(/Agent requests.*declined/)).toBeVisible();
+    await pane.getByRole('button', { name: 'Stop agent action' }).click();
+    expect(await stopped).toMatchObject({ type: 'error', message: expect.stringContaining('stopped') });
+
+    const opened = requestOpen('http://localhost:4175/demo');
+    await expect(pane.getByText(/Agent requests.*demo/)).toBeVisible();
+    expect(await opened).toMatchObject({ type: 'browser_agent', result: { url: 'http://localhost:4175/demo' } });
+    await expect(address).toHaveCount(1);
+    await expect(address).toHaveValue('http://localhost:4175/demo');
+    if (phone) {
+      expect(await pane.boundingBox()).toEqual({ x: 0, y: 0, width: 390, height: 844 });
+      await pane.getByRole('button', { name: 'Tabs (2)', exact: true }).click();
+    }
+
+    const strip = pane.getByRole('group', { name: 'Browser tabs' });
+    await pane.getByRole('button', { name: 'New tab', exact: true }).last().click();
+    await address.fill('localhost:5173/second');
+    await address.press('Enter');
+    await expect(address).toHaveValue('http://localhost:5173/second');
+    if (phone) await pane.getByRole('button', { name: 'Tabs (3)', exact: true }).click();
+    await pane.getByRole('button', { name: 'Move left' }).click();
+    await expect(strip.locator('.browser-tab button:first-child')).toHaveText(['localhost:3021', 'localhost:5173', 'localhost:4175']);
+    await strip.getByRole('button', { name: 'localhost:4175', exact: true }).click();
+    await expect(address).toHaveValue('http://localhost:4175/demo');
+
+    await page.reload();
+    if (phone) {
+      await page.getByRole('button', { name: 'Show overview', exact: true }).click();
+      await page.getByRole('complementary', { name: 'Overview' }).getByRole('button', { name: 'Browser preview', exact: true }).click();
+    }
+    await expect(address).toHaveValue('http://localhost:4175/demo');
+    if (phone) await pane.getByRole('button', { name: 'Tabs (3)', exact: true }).click();
+    await expect(strip.locator('.browser-tab button:first-child')).toHaveText(['localhost:3021', 'localhost:5173', 'localhost:4175']);
+    await strip.getByRole('button', { name: 'Close tab 3, localhost:4175' }).click();
+    if (phone) await strip.getByRole('button', { name: 'localhost:5173', exact: true }).click();
+    await expect(address).toHaveValue('http://localhost:5173/second');
+    if (phone) {
+      await pane.getByRole('button', { name: 'Close preview' }).click();
+      await expect(pane).toBeHidden();
+      await page.getByRole('button', { name: 'Show overview', exact: true }).click();
+      await page.getByRole('complementary', { name: 'Overview' }).getByRole('button', { name: 'Browser preview', exact: true }).click();
+      await expect(address).toHaveValue('http://localhost:5173/second');
+    }
+  });
+}
+
+for (const width of [1440, 390]) {
+  test(`browser history, bookmarks, find, downloads and clearing at ${width}px`, async ({ page, openApp, daemon }) => {
+    const phone = width === 390;
+    await page.setViewportSize({ width, height: 844 });
+    await page.route('**/app/app.js', (route) => route.fulfill({
+      path: path.resolve(__dirname, '../../crates/daemon/src/app-ui.js'), contentType: 'text/javascript',
+    }));
+    await page.route('**/app/app.css', (route) => route.fulfill({
+      path: path.resolve(__dirname, '../app-ui/app.css'), contentType: 'text/css',
+    }));
+    await page.route('**/api/v1/command', (route) => {
+      if (route.request().postDataJSON().type === 'session_changes') {
+        return route.fulfill({ json: { type: 'session_changes', diff: '', preview_url: `http://localhost:3021/${width}` } });
+      }
+      return route.continue();
+    });
+    await page.addInitScript(() => {
+      const w = window as unknown as Record<string, unknown>;
+      const tabs = new Map<string, string>();
+      const events: unknown[] = [];
+      const calls: unknown[] = [];
+      const find = { query: '', matches: 0, active: 0 };
+      const downloads = [
+        { id: 'd1', name: 'report.zip', path: '/tmp/report.zip', received: 50, total: 200, state: 'progressing', time: 2 },
+        { id: 'd2', name: 'notes.pdf', path: '/tmp/notes.pdf', received: 2048, total: 2048, state: 'completed', time: 1 },
+      ];
+      w.__calls = calls;
+      w.__events = events;
+      Object.defineProperty(window, 'gnomcodeDesktop', { value: { browser: {
+        open: async ({ paneId, url }: { paneId: string; url: string }) => { tabs.set(paneId, url); },
+        navigate: async (url: string, paneId: string) => { tabs.set(paneId, url); return url; },
+        setBounds: async () => {}, setVisible: async () => {}, history: async () => {}, close: async (paneId: string) => { tabs.delete(paneId); },
+        state: async (paneId: string) => ({
+          url: tabs.get(paneId) || '', loading: false, canGoBack: false, canGoForward: false,
+          title: tabs.get(paneId) ? `Title of ${new URL(tabs.get(paneId)!).pathname}` : '', favicon: '', zoom: 1, find: { ...find }, events: events.splice(0),
+        }),
+        find: async (_pane: string, query: string, _forward: boolean, next: boolean) => {
+          calls.push(['find', query, next]);
+          find.query = query;
+          find.matches = query ? 3 : 0;
+          find.active = query ? (next ? (find.active % 3) + 1 : 1) : 0;
+        },
+        stopFind: async () => { calls.push(['stopFind']); find.query = ''; find.matches = 0; find.active = 0; },
+        zoom: async () => 1, print: async () => { calls.push(['print']); }, devTools: async () => { calls.push(['devtools']); },
+        downloads: async () => downloads.map((item) => ({ ...item })),
+        cancelDownload: async (id: string) => { calls.push(['cancel', id]); downloads[0].state = 'cancelled'; },
+        openDownload: async (id: string) => { calls.push(['open', id]); },
+        showDownload: async (id: string) => { calls.push(['show', id]); },
+        clearFinishedDownloads: async () => { calls.push(['clearFinished']); },
+        clearData: async (options: unknown) => { calls.push(['clearData', options]); },
+      } } });
+    });
+
+    await openApp();
+    if (phone) await page.getByRole('button', { name: 'Chats', exact: true }).click();
+    const changes = page.waitForResponse((response) => response.url().endsWith('/api/v1/command') && response.request().postDataJSON()?.type === 'session_changes');
+    await page.locator('.chat-row').first().click();
+    await changes;
+    const pane = page.getByRole('region', { name: 'Browser preview' });
+    const address = pane.getByRole('textbox', { name: 'Address or search' });
+    if (phone) await page.getByRole('button', { name: 'Show overview', exact: true }).click();
+    await page.getByRole('button', { name: /Open worktree preview/ }).click();
+    const reopen = async () => {
+      if (!phone) return;
+      await page.getByRole('button', { name: 'Show overview', exact: true }).click();
+      await page.getByRole('complementary', { name: 'Overview' }).getByRole('button', { name: 'Browser preview', exact: true }).click();
+    };
+    await expect(address).toHaveValue(`http://localhost:3021/${width}`);
+    const tools = async (item: string) => {
+      await pane.getByRole('button', { name: 'Browser tools' }).click();
+      await page.getByRole('menuitem', { name: item }).click();
+    };
+    const visit = async (url: string) => {
+      await address.fill(url);
+      await address.press('Enter');
+      await expect(address).toHaveValue(new RegExp(`${url.split('/').pop()}$`));
+    };
+    const calls = () => page.evaluate(() => (window as unknown as { __calls: unknown[] }).__calls);
+
+    // History is recorded in the daemon store and survives a reload.
+    await visit('localhost:4175/docs');
+    await visit('localhost:4175/pricing');
+    await expect.poll(async () => {
+      const reply = await page.request.post(`${daemon.base}/api/v1/command`, {
+        headers: { Authorization: `Bearer ${daemon.token}` }, data: { type: 'browser_library', action: 'list', query: 'localhost:4175' },
+      });
+      return ((await reply.json()).entries as { url: string }[]).map((entry) => entry.url).sort();
+    }).toEqual(['http://localhost:4175/docs', 'http://localhost:4175/pricing']);
+    await page.reload();
+    await reopen();
+    await tools('History');
+    const history = pane.getByRole('region', { name: 'History' });
+    await expect(history.getByRole('button', { name: /Title of \/docs/ })).toBeVisible();
+    await expect(history.getByRole('button', { name: /Title of \/pricing/ })).toBeVisible();
+    await expect(history.getByRole('heading', { name: 'Today' })).toBeVisible();
+    await history.getByRole('searchbox', { name: 'Search history' }).fill('docs');
+    await expect(history.getByRole('button', { name: /Title of \/pricing/ })).toHaveCount(0);
+    await history.getByRole('searchbox', { name: 'Search history' }).fill('zzz-no-such-page');
+    await expect(history.getByText('No pages match this search')).toBeVisible();
+    await history.getByRole('searchbox', { name: 'Search history' }).fill('docs');
+    await history.getByRole('button', { name: /Title of \/docs/ }).click();
+    await expect(address).toHaveValue('http://localhost:4175/docs');
+    await expect(history).toHaveCount(0);
+
+    // Bookmarks with a toggleable bar.
+    const bar = pane.getByRole('toolbar', { name: 'Bookmarks' });
+    await pane.getByRole('button', { name: 'Bookmark this page' }).click();
+    await expect(pane.getByRole('button', { name: 'Remove bookmark' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(bar.getByRole('button', { name: /Title of \/docs/ })).toBeVisible();
+    await tools('Hide bookmarks bar');
+    await expect(bar).toHaveCount(0);
+    await tools('Show bookmarks bar');
+    await expect(bar).toBeVisible();
+
+    // Address bar suggests from bookmarks and history.
+    await address.fill('pricing');
+    const suggestions = pane.getByRole('listbox', { name: /Suggestions/ });
+    await expect(suggestions.getByRole('option', { name: /Title of \/pricing/ })).toBeVisible();
+    await address.press('ArrowDown');
+    await address.press('Enter');
+    await expect(address).toHaveValue('http://localhost:4175/pricing');
+
+    // Find in page.
+    await tools('Find in page');
+    const find = pane.getByRole('search', { name: 'Find in page' });
+    await find.getByRole('textbox', { name: 'Find in page' }).fill('needle');
+    await expect(find.getByText('1 of 3')).toBeVisible();
+    await find.getByRole('button', { name: 'Next' }).click();
+    await expect(find.getByText('2 of 3')).toBeVisible();
+    await find.getByRole('button', { name: 'Close find' }).click();
+    await expect(find).toHaveCount(0);
+    expect(await calls()).toContainEqual(['stopFind']);
+
+    // A page asking for a new window becomes a tab.
+    await page.evaluate(() => (window as unknown as { __events: unknown[] }).__events.push({ kind: 'tab', url: 'https://popup.test/' }));
+    if (phone) await pane.getByRole('button', { name: /^Tabs \(\d+\)$/ }).click();
+    await expect(pane.getByRole('button', { name: 'popup.test', exact: true }).or(pane.getByRole('button', { name: /Title of/ }).last())).toBeVisible();
+    await expect(address).toHaveValue('https://popup.test/');
+
+    // Downloads list with progress, cancel, open and show in folder.
+    await tools('Downloads');
+    const downloads = pane.getByRole('region', { name: 'Downloads' });
+    await expect(downloads.getByRole('group', { name: 'report.zip' }).getByText('25% of 200 B')).toBeVisible();
+    await expect(downloads.getByRole('progressbar', { name: 'Progress of report.zip' })).toHaveAttribute('aria-valuenow', '25');
+    await downloads.getByRole('button', { name: 'Open' }).click();
+    await downloads.getByRole('group', { name: 'notes.pdf' }).getByRole('button', { name: 'Show in folder' }).click();
+    await downloads.getByRole('button', { name: 'Cancel' }).click();
+    await expect(downloads.getByRole('group', { name: 'report.zip' }).getByText('Cancelled')).toBeVisible();
+    expect(await calls()).toEqual(expect.arrayContaining([['open', 'd2'], ['show', 'd2'], ['cancel', 'd1']]));
+    await downloads.getByRole('button', { name: 'Back to page' }).click();
+
+    // Clear browsing data by range, with confirm.
+    await tools('Clear browsing data');
+    const dialog = page.getByRole('alertdialog', { name: 'Clear browsing data' });
+    await dialog.getByRole('button', { name: 'All time' }).click();
+    await dialog.getByRole('switch', { name: 'Cookies and site data' }).click();
+    await dialog.getByRole('button', { name: 'Clear data' }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(pane.getByText('Browsing data cleared.')).toBeVisible();
+    expect(await calls()).toContainEqual(['clearData', { since: 0, cookies: true, cache: false }]);
+    await tools('History');
+    await expect(pane.getByRole('region', { name: 'History' }).getByText('No history yet')).toBeVisible();
+  });
+}

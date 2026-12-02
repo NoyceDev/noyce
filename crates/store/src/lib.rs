@@ -18,6 +18,8 @@ use std::path::Path;
 use thiserror::Error;
 
 mod automation;
+mod browser;
+pub use browser::{Bookmark, BrowserVisit};
 
 mod conversation;
 
