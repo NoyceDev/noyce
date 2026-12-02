@@ -444,12 +444,20 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
         kind,
         "git_pr_status"
             | "git_branches"
+            | "git_stage"
+            | "git_unstage"
             | "git_commit"
             | "git_push"
             | "git_sync"
             | "git_switch_branch"
             | "git_open_pr"
             | "git_merge_pr"
+            | "git_stashes"
+            | "git_stash_apply"
+            | "git_stash_pop"
+            | "git_stash_drop"
+            | "git_log"
+            | "git_commit_diff"
             | "worktree_move"
     ) {
         return git_remote_command(db, request, kind, id).await;
@@ -518,7 +526,30 @@ async fn git_remote_command(
     if kind == "git_branches" {
         return match wt::git_branches(&workspace).await {
             Ok((branches, dirty)) => {
-                json!({"type": "git_branches", "branches": branches, "dirty": dirty})
+                let details = wt::git_branch_details(&workspace).await.unwrap_or_default();
+                json!({"type": "git_branches", "branches": branches, "dirty": dirty, "details": details})
+            }
+            Err(error) => json!({"type": "error", "message": error.to_string()}),
+        };
+    }
+    if kind == "git_stashes" {
+        return match wt::git_stashes(&workspace).await {
+            Ok(stashes) => json!({"type": "git_stashes", "session_id": id, "stashes": stashes}),
+            Err(error) => json!({"type": "error", "message": error.to_string()}),
+        };
+    }
+    if kind == "git_log" {
+        let limit = request.get("limit").and_then(Value::as_u64).unwrap_or(20) as usize;
+        return match wt::git_log(&workspace, limit).await {
+            Ok(commits) => json!({"type": "git_log", "session_id": id, "commits": commits}),
+            Err(error) => json!({"type": "error", "message": error.to_string()}),
+        };
+    }
+    if kind == "git_commit_diff" {
+        let sha = request.get("sha").and_then(Value::as_str).unwrap_or("");
+        return match wt::git_commit_diff(&workspace, sha).await {
+            Ok(diff) => {
+                json!({"type": "git_commit_diff", "session_id": id, "sha": sha, "diff": diff})
             }
             Err(error) => json!({"type": "error", "message": error.to_string()}),
         };
@@ -530,11 +561,66 @@ async fn git_remote_command(
         };
     }
     let result: Result<(String, Option<String>), WorktreeError> = match kind {
+        "git_stage" => {
+            let path = request.get("path").and_then(Value::as_str).unwrap_or("");
+            wt::git_stage(&workspace, path).await.map(|msg| (msg, None))
+        }
+        "git_unstage" => {
+            let path = request.get("path").and_then(Value::as_str).unwrap_or("");
+            wt::git_unstage(&workspace, path)
+                .await
+                .map(|msg| (msg, None))
+        }
         "git_commit" => {
             let msg = request.get("message").and_then(Value::as_str).unwrap_or("");
-            wt::git_commit(&workspace, msg)
+            let staged_only = request
+                .get("staged_only")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let push = request
+                .get("push")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            wt::git_commit_options(&workspace, msg, staged_only, push)
                 .await
-                .map(|sha| (format!("Committed {sha}."), None))
+                .map(|sha| {
+                    let text = if push {
+                        format!("Committed {sha} and pushed.")
+                    } else {
+                        format!("Committed {sha}.")
+                    };
+                    (text, None)
+                })
+        }
+        "git_stash_apply" => {
+            let reference = request
+                .get("reference")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let sha = request.get("sha").and_then(Value::as_str);
+            wt::git_stash_apply_checked(&workspace, reference, false, sha)
+                .await
+                .map(|msg| (msg, None))
+        }
+        "git_stash_pop" => {
+            let reference = request
+                .get("reference")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let sha = request.get("sha").and_then(Value::as_str);
+            wt::git_stash_apply_checked(&workspace, reference, true, sha)
+                .await
+                .map(|msg| (msg, None))
+        }
+        "git_stash_drop" => {
+            let reference = request
+                .get("reference")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let sha = request.get("sha").and_then(Value::as_str);
+            wt::git_stash_drop_checked(&workspace, reference, sha)
+                .await
+                .map(|msg| (msg, None))
         }
         "git_push" => wt::git_push(&workspace)
             .await

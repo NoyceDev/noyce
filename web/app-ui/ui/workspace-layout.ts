@@ -6,9 +6,9 @@ export type ToolLayout = { dock: DockEdge; split: boolean; order: ToolName[] };
 
 export const toolNames = ['file', 'diff', 'terminal'] as const;
 export type ToolName = typeof toolNames[number];
-export type WorkspacePane = Pane | ToolName | `terminal:${string}` | `file:${string}` | `browser:${string}`;
+export type WorkspacePane = Pane | ToolName | 'git' | `terminal:${string}` | `file:${string}` | `browser:${string}`;
 export const GRID_LIMIT = 9;
-const isPane = (value: unknown): value is WorkspacePane => typeof value === 'string' && (workspacePanes.includes(value as Pane | ToolName) || /^(terminal|file|browser):[^\x00-\x1f]{1,1024}$/.test(value));
+const isPane = (value: unknown): value is WorkspacePane => typeof value === 'string' && (value === 'git' || workspacePanes.includes(value as Pane | ToolName) || /^(terminal|file|browser):[^\x00-\x1f]{1,1024}$/.test(value));
 export const workspacePanes = ['chat', 'overview', ...toolNames] as const;
 
 export type SplitTree = { tabs: WorkspacePane[] } | {
