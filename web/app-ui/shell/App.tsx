@@ -1,5 +1,6 @@
 // The app frame shared by desktop, web and phone. Navigation lives in the URL hash so
 // Back/Forward and reloads keep your place.
+import { sidebarChatHits } from './message-search';
 import { Select, SelectOption } from '../ui/Select';
 import { getNotificationPermission, requestNotificationPermission, triggerServerPushTest } from '../../lib/notifications';
 import { type CSSProperties, useCallback, useEffect, useRef, useState } from 'react';
@@ -14,11 +15,14 @@ import { applyAccent, readAccent, syncNativeBars } from '../../lib/theme';
 import { Resizer, useStoredWidth } from '../ui/Resizer';
 import { Home } from '../screens/Home';
 import { Chat } from '../screens/Chat';
-import { Settings } from '../screens/Settings';
+import { Settings, type SettingsSection } from '../screens/Settings';
+import { desktopAccountState, onDesktopAccountChanged, shouldShowSignedOutBanner, type DesktopAccountSession, type DesktopAccountState } from '../ui/account-status';
 import { Compare } from '../screens/Compare';
 import { Insights } from '../screens/Insights';
 import { Automations } from '../screens/Automations';
 import { Sidebar } from './Sidebar';
+import { conflictIndex, entriesOf, type ConflictEntry } from '../ui/conflicts';
+import { ActivityPane } from './ActivityPane';
 import { ChatActions } from '../ui/ChatActions';
 import { hostSwitchRows } from '../data/host-selection';
 import { useWorkspaceLayout } from '../ui/WorkspaceLayout';
@@ -176,12 +180,28 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
     else hashGo(view, id);
   };
   const [chats, setChats] = useState<ChatItem[] | null>(null);
+  // Predicted merge conflicts between worktrees, shown as a badge on the chats involved.
+  const [conflicts, setConflicts] = useState<Map<string, ConflictEntry>>(new Map());
+  useEffect(() => {
+    let live = true;
+    const poll = () => {
+      if (document.visibilityState !== 'visible') return;
+      source.command({ type: 'conflicts' }, 'conflicts', 15000)
+        .then((r) => { if (live) setConflicts(conflictIndex(entriesOf(r))); })
+        .catch(() => undefined);
+    };
+    poll();
+    const timer = window.setInterval(poll, 30000);
+    return () => { live = false; window.clearInterval(timer); };
+  }, [source]);
   const [limits, setLimits] = useState<ProviderLimits[] | null>(null);
   const [limitsError, setLimitsError] = useState('');
   const [today, setToday] = useState<Today | null>(null);
   const [name, setName] = useState<string | null>(null);
   const [agent, setAgent] = useState('claude-code');
   const [sidebarWidth, setSidebarWidth] = useStoredWidth('gnomcode-app-sidebar', 300, 220, 460);
+  const [activityWidth, setActivityWidth] = useStoredWidth('gnomcode-app-activity', 340, 260, 520);
+  const [activityOpen, setActivityOpen] = useState(false);
   // On a phone the sidebar and overview are full-screen sheets, closed until asked for.
   const phone = () => typeof matchMedia === 'function' && matchMedia('(max-width: 760px)').matches;
   const [sidebarOpen, setSidebarOpen] = useState(() => {
@@ -204,8 +224,29 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
     });
   };
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const closeSettings = useCallback(() => setSettingsOpen(false), []);
+  const [settingsInitial, setSettingsInitial] = useState<SettingsSection | undefined>(undefined);
+  const openSettings = useCallback((section?: SettingsSection) => {
+    setSettingsInitial(section);
+    setSettingsOpen(true);
+  }, []);
+  const closeSettings = useCallback(() => {
+    setSettingsOpen(false);
+    setSettingsInitial(undefined);
+  }, []);
+  const [desktopAccount, setDesktopAccount] = useState<DesktopAccountState>(() => desktopAccountState(null));
+  const refreshDesktopAccount = useCallback(() => {
+    if (source.kind !== 'local' || !source.desktop) return;
+    source.desktop.get<DesktopAccountSession>('auth/session')
+      .then((session) => setDesktopAccount(desktopAccountState(session)))
+      .catch((e: unknown) => setDesktopAccount(desktopAccountState(null, e instanceof Error ? e.message : 'Could not check account status')));
+  }, [source]);
+  useEffect(() => {
+    if (source.kind !== 'local' || !source.desktop) return;
+    refreshDesktopAccount();
+    return onDesktopAccountChanged(refreshDesktopAccount);
+  }, [source, refreshDesktopAccount]);
   const [searchMode, setSearchMode] = useState<PaletteMode | null>(null);
+  const [focusEventId, setFocusEventId] = useState<string | null>(null);
   const workspaceBridgeRef = useRef<WorkspaceBridge | null>(null);
   // A chosen accent is derived for the current light, dark or high-contrast theme.
   useEffect(() => { applyAccent(readAccent()); }, []);
@@ -257,8 +298,8 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
 
   const searchContent = useCallback(async (query: string) => {
     const reply = await source.command({ type: 'search', query }, 'search', 15000);
-    const hits = (reply.hits as { session_id: string; snippet: string }[]) || [];
-    return hits.map((h) => ({ id: h.session_id, snippet: h.snippet }));
+    const hits = (reply.hits as { chat_id: string; snippet: string }[]) || [];
+    return sidebarChatHits(hits);
   }, [source]);
   const refresh = useCallback(() => {
     if (link === 'signed-out') return;
@@ -266,7 +307,8 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
     source.limits().then((l) => { setLimits(l); setLimitsError(''); }).catch((e: Error) => { setLimitsError(e.message || 'no answer'); setLimits((l) => l ?? []); });
     source.today().then(setToday).catch(() => undefined);
     source.projects().then(setProjects).catch(() => undefined);
-  }, [source, link]);
+    refreshDesktopAccount();
+  }, [source, link, refreshDesktopAccount]);
   useEffect(() => {
     const sw = typeof navigator !== 'undefined' ? navigator.serviceWorker : undefined;
     if (!sw) return;
@@ -386,6 +428,17 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
         )}
         {today && <span className="today">Today {money(today.costUsd, today.basis)} · {compact(today.tokens)} tokens</span>}
         <span id="titlebar-workspace-actions" className="titlebar-workspace-actions" />
+        <button
+          type="button"
+          className="icon-btn"
+          data-testid="activity-toggle"
+          aria-label={activityOpen ? 'Hide activity' : 'Show activity'}
+          title={activityOpen ? 'Hide activity' : 'Show activity'}
+          aria-pressed={activityOpen}
+          onClick={() => setActivityOpen((v) => !v)}
+        >
+          <Icon name="activity" size={18} />
+        </button>
         {route.view === 'chat' && current && (
           <button type="button" className="icon-btn" aria-label={panelOpen ? 'Hide overview' : 'Show overview'} aria-pressed={panelOpen} onClick={() => setPanelOpen((v) => !v)}><Icon name={`overview-${workspaceLayout.edge}`} size={18} /></button>
         )}
@@ -397,12 +450,14 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
           chats={(chats || []).filter((c) => !c.archived).flatMap((c) => [c, ...c.subagents])}
           projects={projects}
           workspace={route.view === 'chat' ? workspaceBridgeRef.current : null}
+          onSearchMessages={source.searchMessages ? (q, f) => source.searchMessages!(q, f) : undefined}
           commands={[
             { id: 'nav-home', title: 'New chat', detail: 'Navigation', action: () => go('home') },
             { id: 'nav-insights', title: 'Insights', detail: 'Navigation', action: () => go('insights') },
             { id: 'nav-automations', title: 'Automations', detail: 'Navigation', action: () => go('automations') },
             { id: 'nav-settings', title: 'Settings', detail: 'Navigation', action: () => setSettingsOpen(true) },
             { id: 'nav-sidebar', title: sidebarOpen ? 'Hide sidebar' : 'Show sidebar', detail: 'Navigation', action: toggleSidebar },
+            { id: 'nav-activity', title: activityOpen ? 'Hide activity' : 'Show activity', detail: 'Layout', action: () => setActivityOpen((open) => !open) },
             ...(current ? [{
               id: 'nav-overview',
               title: panelOpen ? 'Hide overview' : 'Show overview',
@@ -410,12 +465,31 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
               action: () => setPanelOpen((open) => !open),
             }] : []),
           ]}
-          onOpen={(id) => go('chat', id)}
+          onOpen={(id, eventId) => { setFocusEventId(eventId ?? null); go('chat', id); }}
           onOpenProject={(p) => { setStartIn(p); go('home'); }}
           onClose={() => setSearchMode(null)}
         />
       )}
       {link === 'ready' && source.connection && <NotifyPrompt />}
+      {shouldShowSignedOutBanner(source.kind, desktopAccount) && (
+        <section className="notice account-banner" role="status" aria-label="Account status">
+          <div className="grow">
+            <b>This desktop is signed out</b>
+            <div className="set-desc">Phone Remote and cloud sync of usage totals are paused until you sign in.</div>
+            <div className="set-desc-short">Phone Remote is paused</div>
+          </div>
+          <button type="button" className="btn primary" onClick={() => openSettings('Account')}>Sign in</button>
+        </section>
+      )}
+      {source.kind === 'local' && desktopAccount.status === 'error' && (
+        <section className="notice account-banner" role="status" aria-label="Account status">
+          <div className="grow">
+            <b>Could not read your account status</b>
+            <div className="set-desc">The desktop did not answer ({desktopAccount.error}), so Phone Remote may be paused. Retry, or check Settings, Diagnostics.</div>
+          </div>
+          <button type="button" className="btn primary" onClick={refreshDesktopAccount}>Retry</button>
+        </section>
+      )}
       {link === 'ready' && <ApprovalBar source={source} chats={chats} activeChat={route.chatId} onOpen={(id) => go('chat', id)} />}
       {link !== 'ready' && LINK_TEXT[link] && (
         <div className="link-bar" role="status">
@@ -426,22 +500,35 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
       <div className="body" data-sidebar-open={sidebarOpen}>
         <div id="app-sidebar-shell" ref={sidebarShellRef} className="sidebar-shell" data-collapsed={!sidebarOpen}
           style={{ '--sidebar-width': sidebarWidth + 'px' } as CSSProperties}>
-          <Sidebar source={source} onChanged={chatChanged} chats={chats} projects={projects} searchContent={searchContent} width={sidebarWidth}
+          <Sidebar conflicts={conflicts} source={source} onChanged={chatChanged} chats={chats} projects={projects} searchContent={searchContent} width={sidebarWidth}
             onNewChatIn={(p) => { setStartIn(p); go('home'); }}
             onArchive={(p, archived) => source.archiveProject(p.id, archived).then(refresh).then(() => setToast(archived ? `${p.name} archived. Its usage still counts in Insights.` : `${p.name} restored.`)).catch((e: Error) => setToast(e.message))}
-            onDeleteChats={(list) => Promise.all(list.map((c) => source.deleteChat(c.id))).then(refresh).then(() => setToast(`${list.length} ${list.length === 1 ? 'chat' : 'chats'} deleted. Usage totals are unchanged.`)).catch((e: Error) => setToast(e.message))} view={route.view} chatId={route.chatId} onNavigate={(v) => go(v)} onOpenChat={(id) => go('chat', id)} onSettings={() => setSettingsOpen(true)} />
+            onDeleteChats={(list) => Promise.all(list.map((c) => source.deleteChat(c.id))).then(refresh).then(() => setToast(`${list.length} ${list.length === 1 ? 'chat' : 'chats'} deleted. Usage totals are unchanged.`)).catch((e: Error) => setToast(e.message))} view={route.view} chatId={route.chatId} onNavigate={(v) => go(v)} onOpenChat={(id) => { setFocusEventId(null); go('chat', id); }} onSettings={() => setSettingsOpen(true)} />
         </div>
         {sidebarOpen && <Resizer width={sidebarWidth} onChange={setSidebarWidth} side="left" label="Resize sidebar" />}
         {route.view === 'home' && (
           <Home key={startIn?.folder || 'home'} startIn={startIn} source={source} name={name} chats={chats?.filter((chat) => !chat.archived) ?? null} limits={limits} agent={agent} onAgent={setAgent} onOpenChat={(id) => go('chat', id)} onLaunched={(id) => { refresh(); setLaunchedAt(Date.now()); go('chat', id); }} onCompare={(a, b) => { refresh(); setLaunchedAt(Date.now()); go('compare', `${a},${b}`); }} />
         )}
-        {route.view === 'chat' && current && <Chat key={route.chatId || current.id} source={source} chat={current} limits={limits} onOpenChat={(id) => go('chat', id)} panelOpen={panelOpen} onOpenPanel={() => setPanelOpen(true)} onClosePanel={() => setPanelOpen(false)} layout={workspaceLayout} onChanged={refresh} workspaceBridgeRef={workspaceBridgeRef} />}
+        {route.view === 'chat' && current && <Chat key={route.chatId || current.id} source={source} chat={current} limits={limits} onOpenChat={(id) => go('chat', id)} panelOpen={panelOpen} onOpenPanel={() => setPanelOpen(true)} onClosePanel={() => setPanelOpen(false)} layout={workspaceLayout} onChanged={refresh} workspaceBridgeRef={workspaceBridgeRef} focusEventId={focusEventId} onFocused={() => setFocusEventId(null)} />}
         {route.view === 'chat' && !current && (
           <main className="panel empty" style={{ flex: 1 }}>{chats === null ? <div style={{ width: 'min(720px, 100%)', margin: '0 auto', alignSelf: 'flex-start', padding: 28 }}><LoadingState loading what="the conversation" skeleton={<SkChat />} /></div> : 'This chat is not on this computer.'}</main>
         )}
         {route.view === 'compare' && route.chatId && route.chatId.split(',').length === 2 && <Compare source={source} ids={route.chatId.split(',') as [string, string]} chats={chats} onOpenChat={(id) => go('chat', id)} onChanged={refresh} onDone={() => go('home')} />}
         {route.view === 'insights' && <Insights source={source} limits={limits} limitsError={limitsError || undefined} onRetryLimits={refresh} />}
         {route.view === 'automations' && <Automations source={source} />}
+        {activityOpen && (
+          <>
+            <Resizer width={activityWidth} onChange={setActivityWidth} side="right" label="Resize activity" />
+            <div className="activity-shell" style={{ '--activity-width': activityWidth + 'px' } as CSSProperties}>
+              <ActivityPane
+                source={source}
+                onOpenChat={(id) => { if (phone()) setActivityOpen(false); go('chat', id); }}
+                onOpenDiff={(id) => { if (phone()) setActivityOpen(false); setPanelOpen(true); go('chat', id); }}
+                onClose={() => setActivityOpen(false)}
+              />
+            </div>
+          </>
+        )}
       </div>
 
       <nav className="tabs" aria-label="Main">
@@ -450,7 +537,7 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
         <button type="button" className="tab" aria-current={route.view === 'insights' && !sidebarOpen && !settingsOpen ? 'page' : undefined} onClick={() => { setSettingsOpen(false); go('insights'); }}><Icon name="insights" size={21} />Insights</button>
         <button type="button" className="tab" aria-current={settingsOpen ? 'page' : undefined} onClick={() => { setSidebarOpen(false); setSettingsOpen(true); }}><Icon name="settings" size={21} />Settings</button>
       </nav>
-      {settingsOpen && <Settings source={source} onClose={closeSettings} />}
+      {settingsOpen && <Settings source={source} onClose={closeSettings} initial={settingsInitial} />}
       {toast && <div className="toast" role="status" onAnimationEnd={() => setToast('')}>{toast}</div>}
     </div>
   );

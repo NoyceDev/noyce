@@ -513,7 +513,8 @@ test('overview pane scrolls vertically when content overflows', async ({ page, o
   expect(bounds.y + bounds.height).toBeLessThanOrEqual(650);
 });
 
-for (const [label, viewport] of [['desktop', { width: 1280, height: 800 }], ['390px phone', { width: 390, height: 800 }]] as const) {
+// Phones (760px and below) hide Add pane on purpose (see the phone toggles test above), so the narrowest reachable layout is checked instead.
+for (const [label, viewport] of [['desktop', { width: 1280, height: 800 }], ['narrowest width that offers Add pane (761px)', { width: 761, height: 800 }]] as const) {
   test(`add pane menu lists only running chats and keeps long titles on one line (${label})`, async ({ page, openApp }) => {
     await page.setViewportSize(viewport);
     const long = 'Investigate the intermittent checkout failure across every region and write a very long summary of what happened '.repeat(3).trim();

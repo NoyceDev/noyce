@@ -81,3 +81,14 @@ export function reason(e: unknown, fallback: string): string {
   const text = (e instanceof Error ? e.message : '').trim().replace(/[.\s]+$/, '');
   return text || fallback;
 }
+
+const AGENT_NAMES: Record<string, string> = {
+  'claude-code': 'Claude Code',
+  codex: 'Codex',
+  antigravity: 'Antigravity',
+};
+
+/** Friendly agent name for a provider slug; unknown slugs are shown as-is. */
+export function agentName(slug: string): string {
+  return AGENT_NAMES[slug] ?? slug;
+}

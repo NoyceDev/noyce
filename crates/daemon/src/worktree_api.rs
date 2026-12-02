@@ -62,7 +62,7 @@ impl Outcome {
 }
 
 /// Finds the worktree record for a session id, a conversation id or its current host.
-async fn find(
+pub(crate) async fn find(
     db: &Mutex<Database>,
     root: &Path,
     id: &str,
@@ -274,6 +274,27 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
     let Some(id) = request.get("session_id").and_then(Value::as_str) else {
         return json!({"type":"error","message":"Choose a session first."});
     };
+    if kind == "worktree_ports" {
+        let root = wt::managed_root();
+        let record = match find(db, &root, id).await {
+            Ok(record) => Some(record),
+            Err(_) => {
+                let workspace = {
+                    let db = db.lock().await;
+                    crate::workspace_files::resolve_session_workspace(&db, id).ok()
+                };
+                workspace
+                    .and_then(|workspace| gnomcode_pty::worktree_lane(&root, &workspace))
+                    .and_then(|lane| wt::load_record(&root, &lane))
+            }
+        };
+        let mut reply = match record {
+            Some(record) => crate::worktree_ports::inspect(root, record).await,
+            None => json!({"type":"worktree_ports","range":null,"previews":[],"busy":[]}),
+        };
+        reply["session_id"] = json!(id);
+        return reply;
+    }
     if kind == "worktree_status" {
         return match find(db, &wt::managed_root(), id).await {
             Ok(record) => {

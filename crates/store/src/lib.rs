@@ -17,6 +17,7 @@ use std::path::Path;
 
 use thiserror::Error;
 
+mod activity;
 mod automation;
 mod browser;
 pub use browser::{Bookmark, BrowserVisit};
@@ -24,7 +25,7 @@ pub use browser::{Bookmark, BrowserVisit};
 mod conversation;
 
 mod chat;
-pub use chat::QueuedMessage;
+pub use chat::{ChatSearchFilters, ChatSearchHit, ChatSearchPage, QueuedMessage, escape_fts_query};
 mod ingest;
 mod pricing;
 mod projects;
@@ -37,7 +38,9 @@ mod sessions;
 mod settings;
 mod trajectory;
 mod usage_sync;
+mod worktree_ports;
 
+pub use activity::{ActivityFeedRow, ActivitySessionRow};
 pub use automation::{AutomationNotice, PendingPushNotice, ScheduledMessage};
 
 pub use conversation::ConversationLaunch;
@@ -52,10 +55,16 @@ pub use sessions::*;
 pub use settings::*;
 pub use trajectory::{TrajectoryRows, read_trajectory, trajectory_max_generation};
 pub use usage_sync::{CloudSessionMeta, CloudUsageRecord, UsageSyncWatermark};
+pub use worktree_ports::{PortRange, WorktreePorts};
 
 /// Storage layer error type.
 #[derive(Debug, Error)]
 pub enum Error {
+    /// No port range remains for a new worktree.
+    #[error(
+        "Cannot assign development ports because all worktree ranges are reserved. Remove an unused worktree and retry."
+    )]
+    WorktreePortsExhausted,
     /// SQLite driver failure.
     #[error("sqlite error: {0}")]
     Sqlite(#[from] rusqlite::Error),

@@ -6,6 +6,7 @@ import { highlightLines, isCode } from '../ui/highlight';
 import MarkdownIt from 'markdown-it';
 import { type CSSProperties, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { limitsForOrigin, originOfWorkspace } from '../data/limits-origin';
 import { CHAT_PAGE, type Approval, type Change, type GitBranch, type Chat as ChatT, type Message, type Model, type ProviderLimits, type Source } from '../data/source';
 import { ago, stamp, when, reason } from '../ui/format';
 import { Icon } from '../ui/Icon';
@@ -18,7 +19,9 @@ import { WorkspaceToolControls, WorkspaceToolTabs } from '../ui/WorkspaceToolTab
 import { type ToolName, type WorkspacePane } from '../ui/workspace-layout';
 import { BrowserPane, desktopBrowser, type BrowserReply, type BrowserRequest } from '../ui/BrowserPane';
 import { allowedBrowserUrl } from '../ui/browser-tabs.mjs';
+import { PreviewPorts } from '../ui/PreviewPorts';
 import { DiffView } from '../ui/DiffView';
+import { ConflictsSection } from '../shell/ConflictsSection';
 import { DockTargets, MovePaneControl, OverviewDivider, OverviewLayout, paneLabels, PaneDragHandle, SplitDividers, startPaneDrag, usePaneDrop, useSplitPanes, type useWorkspaceLayout } from '../ui/WorkspaceLayout';
 import { Composer } from '../shell/Composer';
 import { BrowserSection } from '../shell/BrowserSection';
@@ -68,7 +71,7 @@ function ReplyMarkdown({ text, thought = false }: { text: string; thought?: bool
   }} />;
 }
 
-type Step = { tool: string; text: string };
+type Step = { id?: string; tool: string; text: string };
 type Block =
   | { kind: 'message'; m: Message }
   | { kind: 'thought'; m: Message }
@@ -88,7 +91,7 @@ function blocks(messages: Message[]): Block[] {
       let group = out[out.length - 1];
       if (group?.kind !== 'tools') { group = { kind: 'tools', steps: [], images: [] }; out.push(group); }
       if (m.tool === 'image') group.images.push({ id: m.id, count: Math.max(1, m.text.split('[Image]').length - 1) });
-      else group.steps.push({ tool: m.tool || 'Tool', text: m.text.trim() });
+      else group.steps.push({ id: m.id, tool: m.tool || 'Tool', text: m.text.trim() });
     } else if (m.thought) out.push({ kind: 'thought', m });
     else out.push({ kind: 'message', m });
   }
@@ -224,7 +227,7 @@ function UserMessage({ source, chat, m, onOpen }: { source: Source; chat: ChatT;
     return { ...split, body: lines.join('\n'), images };
   }, [m.text]);
   return (
-    <div className="bubble-wrap" data-ask={m.id}>
+    <div className="bubble-wrap" data-ask={m.id} data-event-id={m.id}>
       {images > 0 && <HistoryImages source={source} eventId={m.id} count={images} onOpen={onOpen} />}
       {body.trim() && <ClampedBubble text={body} />}
       {files.length > 0 && <Attachments source={source} chat={chat} files={files} onOpen={onOpen} />}
@@ -323,7 +326,7 @@ function Working({ source, chat, messages }: { source: Source; chat: ChatT; mess
   );
 }
 
-export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel, onClosePanel, layout, onChanged, workspaceBridgeRef }: {
+export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel, onClosePanel, layout, onChanged, workspaceBridgeRef, focusEventId, onFocused }: {
   source: Source;
   chat: ChatT;
   limits: ProviderLimits[] | null;
@@ -335,6 +338,9 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
   /** Tells the shell to reload the chat list after an action (e.g. a switch changes the agent). */
   onChanged?: () => void;
   workspaceBridgeRef?: React.MutableRefObject<WorkspaceBridge | null>;
+  /** Optional message event id to scroll into view and briefly highlight (e.g. from search). */
+  focusEventId?: string | null;
+  onFocused?: () => void;
 }) {
   const [latest, setLatest] = useState<Message[] | null>(null);
   const heldLatest = useRef<Message[] | null>(null);
@@ -345,6 +351,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
   const loadingOlder = useRef(false);
   const pagedOlder = useRef(false);
   const keepFrom = useRef<number | null>(null);
+
   // What you just sent shows at once, until the agent's own history has it.
   const [pending, setPending] = useState<Message[]>([]);
   useEffect(() => {
@@ -671,13 +678,32 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
     }).catch((e: Error) => { if (id === chat.id) setError(`Could not load older messages: ${reason(e, 'no answer')}. Scroll up again to retry.`); }).finally(() => { loadingOlder.current = false; });
   }, [messages, more, source, chat.id]);
 
+  // Jump to a message found in search: page older history in until it is loaded, then scroll once.
+  useEffect(() => {
+    if (!focusEventId || !latest) return;
+    const target = scroller.current?.querySelector(`[data-event-id="${CSS.escape(focusEventId)}"]`) as HTMLElement | null;
+    if (!target) {
+      if (more) loadOlder();
+      else {
+        setError('Could not find that message in this chat. It may have been removed. Open the chat and scroll up to look for it.');
+        onFocused?.();
+      }
+      return;
+    }
+    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    target.classList.add('msg-focus');
+    window.setTimeout(() => target.classList.remove('msg-focus'), 2200);
+    onFocused?.();
+  }, [focusEventId, latest, older, more, loadOlder, onFocused]);
+
   const view = useMemo(() => blocks(messages || []), [messages]);
   const emptyNow = messages !== null && messages.length === 0;
   noMessages.current = emptyNow;
   // A chat that cannot be sent to stays that way when a network wobble reloads its row without the flag.
   const watchOnly = (chat.managed ?? KNOWN_MANAGED.get(chat.id)) === false;
   useEffect(() => { if (chat.managed !== undefined) KNOWN_MANAGED.set(chat.id, chat.managed); }, [chat.id, chat.managed]);
-  const agentLimits = (() => { const own = (limits || []).filter((p) => p.provider === chat.agent); const m = /^[\\/]{2}wsl(?:\.localhost|\$)[\\/]([^\\/]+)/i.exec(chat.workspace || ''); const origin = m ? `wsl:${m[1]}` : ''; return (own.length > 1 && own.find((p) => p.origins?.includes(origin))) || own[0] || null; })();
+  const chatOrigin = originOfWorkspace(chat.workspace);
+  const agentLimits = limitsForOrigin(limits, chat.agent, chatOrigin);
   const runsOut = agentLimits?.headline?.runsOutAt ? Date.parse(agentLimits.headline.runsOutAt) : NaN;
   const soon = Number.isFinite(runsOut) && runsOut - Date.now() < 30 * 60000 && runsOut > Date.now();
   // Rust picks the suggestion from the user's fallback order.
@@ -686,7 +712,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
     if (!soon) return;
     source.suggestion(chat.agent).then(setSuggested).catch(() => setSuggested(null));
   }, [soon, source, chat.agent]);
-  const next = soon && suggested ? (limits || []).find((p) => p.provider === suggested) : undefined;
+  const next = soon && suggested ? limitsForOrigin(limits, suggested, chatOrigin) ?? undefined : undefined;
 
   /** Loads the diff of one file whose changes were listed without it, then opens it. */
   const openPendingChange = (c: Change) => {
@@ -760,6 +786,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
             window.setTimeout(() => document.querySelector('[data-pane="overview"]')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 0);
           }}
           onOpenTerminal={() => openTerminal('workspace')}
+          previewPorts={<PreviewPorts key={chat.id} source={source} sessionId={chat.hostedId || chat.id} onOpenPane={openBrowser} />}
           onSendFeedback={watchOnly ? undefined : (feedback) => act(() => source.send(chat.id, feedback).then(() => load()))}
           onRefresh={() => setChangesTick((t) => t + 1)}
           onToast={setToast}
@@ -776,7 +803,9 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
             {loadError && messages !== null && <p className="notice" role="alert"><span className="grow">{loadError}</span><button type="button" className="btn sm" onClick={load}>Retry</button></p>}
             {messages !== null && view.length === 0 && !loadError && chat.state !== 'running' && <p className="empty">No messages yet. Say what you want to build.</p>}
             {view.map((b, i) => b.kind === 'tools' ? (
-              <ToolGroup key={`t${i}`} source={source} steps={b.steps} images={b.images} onOpen={openPreview} />
+              <div key={`t${i}`} data-event-id={focusEventId && b.steps.some((s) => s.id === focusEventId) ? focusEventId : undefined}>
+                <ToolGroup source={source} steps={b.steps} images={b.images} onOpen={openPreview} />
+              </div>
             ) : b.kind === 'thought' ? (
               <ReplyMarkdown key={b.m.id} text={b.m.text} thought />
             ) : b.m.role === 'user' ? (
@@ -789,7 +818,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
 
               />
             ) : (
-              <div key={b.m.id} className="reply">
+              <div key={b.m.id} className="reply" data-event-id={b.m.id}>
                 <ReplyMarkdown text={b.m.text} />
                 <div className="reply-meta">
                   <CopyButton text={b.m.text} label="Copy reply" />
@@ -869,6 +898,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
             draftKey={chat.hostedId || chat.id}
             canSchedule
             limits={limits}
+            origin={chatOrigin}
             agent={chat.agent}
             model={chat.model ?? null}
             effortChat={chat.managed ? chat.id : undefined}
@@ -924,7 +954,17 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
           onDragDock={setDragToolDock} />;
         const tools = {
           terminal: terminal && <TerminalPane key={terminal} source={source} chat={chat} workspace={terminal === 'workspace'} onClose={() => setTerminalKind(null)} layoutControl={<><PaneDragHandle pane="terminal" />{visible === 'terminal' ? control : null}</>} />,
-          diff: openDiff && <DiffView change={openDiff} changes={sessionChanges} onSelectChange={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))} storageKey={`gnomcode-diff-comments:${chat.workspace || chat.id}`} width={diffWidth} onClose={() => setOpenDiff(null)} onSendFeedback={watchOnly ? undefined : (feedback) => act(() => source.send(chat.id, feedback).then(() => load()))} layoutControl={<><PaneDragHandle pane="diff" />{visible === 'diff' ? control : null}</>} />,
+          diff: openDiff && <DiffView key={chat.id} source={source} sessionId={chat.id} change={openDiff} changes={sessionChanges} onSelectChange={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))} width={diffWidth} onClose={() => setOpenDiff(null)} onSendFeedback={watchOnly ? undefined : (feedback, id) => act(async () => {
+            if (source.sendWithReceipt) {
+              const receipt = await source.sendWithReceipt(chat.id, feedback, id);
+              if (receipt.status === 'queued') {
+                setToast('Review comments queued for the next turn.');
+                window.dispatchEvent(new Event('gnomcode:queue-changed'));
+              }
+            } else {
+              await source.send(chat.id, feedback);
+            }
+          })} layoutControl={<><PaneDragHandle pane="diff" />{visible === 'diff' ? control : null}</>} />,
         };
         return <>
           <Resizer width={toolIsVertical ? diffWidth : toolHeight} onChange={toolIsVertical ? setDiffWidth : setToolHeight}
@@ -1097,6 +1137,7 @@ function Overview({ source, chat, messages, refreshKey = 0, position, layout, on
           </button>
         );
       })}
+      <ConflictsSection source={source} chat={chat} changes={changes} onOpenFile={onOpenFile} onOpenChat={onOpenChat} onToast={onToast} />
       <FilesSection source={source} chat={chat} onOpen={onPreview} />
       <SourcesSection source={source} chat={chat} messages={messages} onOpen={onPreview} />
       <ArtifactsSection source={source} chat={chat} onOpen={onPreview} />

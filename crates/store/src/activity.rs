@@ -1,0 +1,134 @@
+//! Cross-worktree activity feed queries (`SPEC` Plan item 9, ADR 0060).
+
+use super::*;
+
+/// Raw activity event row joined with its session and project metadata.
+#[derive(Debug, Clone)]
+pub struct ActivityFeedRow {
+    /// Unique row id from `activity_event`.
+    pub id: i64,
+    /// Owning session id.
+    pub session_id: String,
+    /// Agent slug (e.g. `claude-code`, `codex`, `antigravity`).
+    pub agent: String,
+    /// Human-readable session title, if set.
+    pub session_title: Option<String>,
+    /// Project display name.
+    pub project_name: String,
+    /// Project repository root path, if known.
+    pub repo_root: Option<String>,
+    /// Session state string (`running`, `waiting`, `idle`, `error`, etc.).
+    pub session_state: String,
+    /// ISO-8601 UTC timestamp of the event.
+    pub timestamp: String,
+    /// Raw activity kind (`tool_start`, `tool_end`, `turn_complete`, `error`, etc.).
+    pub kind: String,
+    /// Optional tool name associated with the event.
+    pub tool_name: Option<String>,
+    /// Redacted summary text, if present.
+    pub summary_redacted: Option<String>,
+}
+
+/// Summary row for a session so the feed can emit session lifecycle items
+/// (`started`, `input_waiting`, `finished`, `failed`) even when no `activity_event` row exists.
+#[derive(Debug, Clone)]
+pub struct ActivitySessionRow {
+    /// Owning session id.
+    pub session_id: String,
+    /// Agent slug.
+    pub agent: String,
+    /// Human-readable session title, if set.
+    pub session_title: Option<String>,
+    /// Project display name.
+    pub project_name: String,
+    /// Project repository root path, if known.
+    pub repo_root: Option<String>,
+    /// Session state string.
+    pub state: String,
+    /// ISO-8601 UTC timestamp when the session started.
+    pub started_at: String,
+    /// ISO-8601 UTC timestamp of the last observed event.
+    pub last_event_at: String,
+}
+
+impl Database {
+    /// Lists recent `activity_event` rows joined with session and project metadata, newest first.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite query fails.
+    pub fn list_activity_feed_rows(
+        &self,
+        limit: usize,
+        agent: Option<&str>,
+    ) -> Result<Vec<ActivityFeedRow>, Error> {
+        let cap = i64::try_from(limit.clamp(1, 500)).unwrap_or(500);
+        let mut stmt = self.conn.prepare(
+            "SELECT ae.id, ae.session_id, s.agent, s.title, p.display_name, p.repo_root,
+                    s.state, ae.timestamp, ae.kind, ae.tool_name, ae.summary_redacted
+             FROM activity_event ae
+             JOIN session s ON s.id = ae.session_id
+             JOIN project p ON p.id = s.project_id
+             WHERE (?2 IS NULL OR s.agent = ?2)
+             ORDER BY ae.timestamp DESC, ae.id DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![cap, agent], |row| {
+            Ok(ActivityFeedRow {
+                id: row.get(0)?,
+                session_id: row.get(1)?,
+                agent: row.get(2)?,
+                session_title: row.get(3)?,
+                project_name: row.get(4)?,
+                repo_root: row.get(5)?,
+                session_state: row.get(6)?,
+                timestamp: row.get(7)?,
+                kind: row.get(8)?,
+                tool_name: row.get(9)?,
+                summary_redacted: row.get(10)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Lists recent sessions joined with project metadata for lifecycle feed items, newest first.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite query fails.
+    pub fn list_activity_sessions(
+        &self,
+        limit: usize,
+        agent: Option<&str>,
+    ) -> Result<Vec<ActivitySessionRow>, Error> {
+        let cap = i64::try_from(limit.clamp(1, 200)).unwrap_or(200);
+        let mut stmt = self.conn.prepare(
+            "SELECT s.id, s.agent, s.title, p.display_name, p.repo_root,
+                    s.state, s.started_at, s.last_event_at
+             FROM session s
+             JOIN project p ON p.id = s.project_id
+             WHERE (?2 IS NULL OR s.agent = ?2)
+             ORDER BY s.last_event_at DESC, s.id DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![cap, agent], |row| {
+            Ok(ActivitySessionRow {
+                session_id: row.get(0)?,
+                agent: row.get(1)?,
+                session_title: row.get(2)?,
+                project_name: row.get(3)?,
+                repo_root: row.get(4)?,
+                state: row.get(5)?,
+                started_at: row.get(6)?,
+                last_event_at: row.get(7)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+}

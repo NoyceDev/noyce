@@ -53,7 +53,7 @@ export const desktopBrowser = () => typeof window === 'undefined' ? undefined
   : (window as unknown as { gnomcodeDesktop?: { browser?: BrowserBridge } }).gnomcodeDesktop?.browser;
 function paneCovered(target: HTMLElement) {
   const bounds = target.getBoundingClientRect();
-  return [...document.querySelectorAll('.modal-backdrop, .menu, details[open] > :not(summary), .chat-workspace[data-resizing="true"]')]
+  return [...document.querySelectorAll('.modal-backdrop, dialog[open], .menu, details[open] > :not(summary), .chat-workspace[data-resizing="true"]')]
     .some((element) => {
       const style = getComputedStyle(element);
       if (style.visibility === 'hidden' || (element.parentElement?.matches('details')

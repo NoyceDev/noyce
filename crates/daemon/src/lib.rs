@@ -17,6 +17,7 @@ mod bots;
 mod browser_commands;
 mod chat_images;
 mod cloud_worktree;
+mod conflicts;
 mod continue_here;
 mod desktop_control;
 mod dictation;
@@ -51,6 +52,7 @@ pub mod update;
 pub mod vendor_limits;
 pub(crate) mod workspace_files;
 mod worktree_api;
+mod worktree_ports;
 mod worktree_session;
 mod wsl_launch;
 
@@ -1155,6 +1157,26 @@ impl DaemonOrchestrator {
 
     /// Starts laptop-owned scheduling independently of slow ingestion passes.
     pub fn spawn_automation(&self) -> JoinHandle<()> {
+        let backfill_db = self.db.clone();
+        tokio::spawn(async move {
+            loop {
+                let guard = backfill_db.clone().lock_owned().await;
+                let step =
+                    tokio::task::spawn_blocking(move || guard.backfill_chat_fts_batch(500)).await;
+                match step {
+                    Ok(Ok(0)) => break,
+                    Ok(Ok(_)) => tokio::time::sleep(Duration::from_millis(25)).await,
+                    Ok(Err(err)) => {
+                        tracing::warn!(error = %err, "chat FTS backfill failed, retrying in 30s");
+                        tokio::time::sleep(Duration::from_secs(30)).await;
+                    }
+                    Err(_) => {
+                        tracing::warn!("chat FTS backfill task stopped, retrying in 30s");
+                        tokio::time::sleep(Duration::from_secs(30)).await;
+                    }
+                }
+            }
+        });
         let db = self.db.clone();
         tokio::spawn(async move {
             let guard = db.clone().lock_owned().await;
@@ -1179,6 +1201,11 @@ impl DaemonOrchestrator {
             };
             tokio::join!(workers, messages);
         })
+    }
+
+    /// Starts cross-worktree conflict prediction (ADR 0067): debounced after changes, and on a timer.
+    pub fn spawn_conflicts(&self) -> JoinHandle<()> {
+        conflicts::spawn()
     }
 
     /// Returns a clone of the database lock for use by API handlers.

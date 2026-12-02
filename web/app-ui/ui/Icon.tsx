@@ -43,6 +43,8 @@ const PATHS: Record<string, string> = {
   reload: 'M20 12a8 8 0 1 1-2.5-5.8M20 4v5h-5',
   stop: 'M6 6l12 12M18 6L6 18',
   tools: 'M5 7h14M5 12h14M5 17h14',
+  activity: 'M3 12h4l3-7 4 14 3-7h4',
+  refresh: 'M20 12a8 8 0 1 1-2.3-5.6L20 9m0-5v5h-5',
 };
 
 export function Icon({ name, size = 16 }: { name: keyof typeof PATHS | string; size?: number }) {

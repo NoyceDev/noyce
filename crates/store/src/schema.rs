@@ -428,6 +428,44 @@ impl Database {
             UPDATE session SET parent_session_id = NULL WHERE parent_session_id = id;
             UPDATE session SET title = NULL WHERE title = 'Subagent' AND parent_session_id IS NULL;
         "#)?;
+        let v18_exists: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=18)",
+            [],
+            |row| row.get(0),
+        )?;
+        if !v18_exists {
+            self.conn.execute_batch(
+                r#"
+                BEGIN;
+                CREATE VIRTUAL TABLE IF NOT EXISTS chat_event_fts USING fts5(
+                    content,
+                    tokenize='unicode61'
+                );
+                CREATE TABLE IF NOT EXISTS chat_fts_backfill (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    cursor_rowid INTEGER NOT NULL DEFAULT 0,
+                    target_rowid INTEGER NOT NULL DEFAULT 0,
+                    done INTEGER NOT NULL DEFAULT 0
+                );
+                INSERT OR IGNORE INTO chat_fts_backfill(id, cursor_rowid, target_rowid, done)
+                SELECT 1, 0, COALESCE(MAX(rowid), 0), CASE WHEN MAX(rowid) IS NULL THEN 1 ELSE 0 END
+                FROM chat_event;
+                CREATE TRIGGER IF NOT EXISTS chat_event_fts_ai AFTER INSERT ON chat_event BEGIN
+                    DELETE FROM chat_event_fts WHERE rowid = new.rowid;
+                    INSERT INTO chat_event_fts(rowid, content) VALUES (new.rowid, new.content);
+                END;
+                CREATE TRIGGER IF NOT EXISTS chat_event_fts_ad AFTER DELETE ON chat_event BEGIN
+                    DELETE FROM chat_event_fts WHERE rowid = old.rowid;
+                END;
+                CREATE TRIGGER IF NOT EXISTS chat_event_fts_au AFTER UPDATE OF content ON chat_event BEGIN
+                    DELETE FROM chat_event_fts WHERE rowid = old.rowid;
+                    INSERT INTO chat_event_fts(rowid, content) VALUES (new.rowid, new.content);
+                END;
+                INSERT INTO schema_migrations(version, applied_at) VALUES (18, datetime('now'));
+                COMMIT;
+                "#,
+            )?;
+        }
         Ok(())
     }
 }

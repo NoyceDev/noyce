@@ -10,6 +10,7 @@ import { ago } from '../ui/format';
 import { Icon } from '../ui/Icon';
 import { LoadingState, SkRows } from '../ui/Skeleton';
 import { usePref } from '../ui/prefs';
+import { badgeLabel, badgeTitle, type ConflictEntry } from '../ui/conflicts';
 
 const PER_PROJECT = 5;
 const PROJECT_PAGE = 12;
@@ -18,7 +19,9 @@ const STATES: [string, string][] = [['all', 'Any status'], ['running', 'Running'
 
 type Group = { project: string; chats: Chat[]; latest: number };
 
-export function Sidebar({ chats, projects, searchContent, width, view, chatId, onNavigate, onOpenChat, onSettings, onNewChatIn, onArchive, onDeleteChats, source, onChanged }:  {
+export function Sidebar({ chats, projects, searchContent, width, view, chatId, onNavigate, onOpenChat, onSettings, onNewChatIn, onArchive, onDeleteChats, source, onChanged, conflicts }:  {
+  /** Predicted merge conflicts by worktree session id. */
+  conflicts?: Map<string, ConflictEntry>;
   chats: Chat[] | null;
   source: Source;
   onChanged: (id: string, action: string) => Promise<unknown>;
@@ -170,6 +173,7 @@ export function Sidebar({ chats, projects, searchContent, width, view, chatId, o
                 <div className="chat-row-wrap" key={c.id}><button type="button" className="chat-row" aria-current={chatId === c.id || (chatId && chatId === c.hostedId) ? 'page' : undefined} onClick={() => onOpenChat(c.id)}>
                   <span className={`dot ${dotState(c)}`} aria-label={dotState(c) === 'none' ? undefined : dotState(c) === 'running' ? 'Running' : 'Needs you'} />
                   <span className="title">{c.title}</span>
+                  {(() => { const cf = conflicts?.get(c.id) ?? (c.hostedId ? conflicts?.get(c.hostedId) : undefined); return cf ? <span className="cf-badge" title={badgeTitle(cf)}>{badgeLabel(cf)}</span> : null; })()}
                   <span className="when">{ago(c.lastAt)}</span>
                   {found.get(c.id) && <span className="hit">{found.get(c.id)}</span>}
                 </button>

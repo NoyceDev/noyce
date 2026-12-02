@@ -26,6 +26,7 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 
 mod account;
+mod activity;
 mod app_ui;
 mod approvals;
 mod automation;
@@ -45,6 +46,7 @@ mod settings;
 mod sync;
 mod update;
 use account::*;
+pub use activity::*;
 pub use approvals::*;
 pub(crate) use automation::*;
 pub use conversation::*;
@@ -154,6 +156,7 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/v1/sessions", get(list_sessions_handler))
         .route("/api/v1/conversations", get(list_conversations_handler))
+        .route("/api/v1/search/messages", get(search_messages_handler))
         .route("/api/v1/sessions/hosted", get(list_hosted_sessions_handler))
         .route("/api/v1/sessions/launch", post(launch_session_handler))
         .route("/api/v1/wsl/distros", get(wsl_distros_handler))
@@ -212,6 +215,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/model-catalog", get(model_catalog_handler))
         .route("/api/v1/report", get(report_handler))
         .route("/api/v1/activity/heatmap", get(activity_heatmap_handler))
+        .route("/api/v1/activity/feed", get(activity_feed_handler))
         .route("/api/v1/projects", get(projects_handler))
         .route(
             "/api/v1/projects/{id}/archive",

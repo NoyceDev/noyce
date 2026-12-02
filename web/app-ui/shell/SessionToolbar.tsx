@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { Change, Chat, GitBranch, Source } from '../data/source';
 import { BranchPicker } from './BranchPicker';
@@ -31,6 +31,7 @@ export function SessionToolbar({
   onOpenDiff,
   onOpenSources,
   onOpenTerminal,
+  previewPorts,
   onSendFeedback,
   onRefresh,
   onToast,
@@ -46,6 +47,7 @@ export function SessionToolbar({
   onOpenDiff: (c: Change) => void;
   onOpenSources: () => void;
   onOpenTerminal: () => void;
+  previewPorts?: ReactNode;
   onSendFeedback?: (text: string) => Promise<boolean>;
   onRefresh: () => void;
   onToast: (m: string) => void;
@@ -244,6 +246,7 @@ export function SessionToolbar({
       </div>
 
       <div className="st-right">
+        {previewPorts}
         {gitBranch?.upstream && (
           <button
             type="button"
