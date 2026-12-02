@@ -22,6 +22,7 @@ mod automation;
 mod conversation;
 
 mod chat;
+pub use chat::QueuedMessage;
 mod ingest;
 mod pricing;
 mod projects;
