@@ -1904,6 +1904,7 @@ test('diff review: inline/side-by-side, file nav, line comments, stale anchors a
 
 test('session toolbar: git menu states, dirty switch guard, failed push, narrow viewport, and WCAG AA', async ({ page, openApp }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
+  let switchRequests = 0;
   await page.route('**/api/v1/command', async (route) => {
     const body = route.request().postDataJSON();
     if (body.type === 'session_changes') {
@@ -1915,6 +1916,13 @@ test('session toolbar: git menu states, dirty switch guard, failed push, narrow 
           git_branch: { name: 'feat/demo', upstream: 'origin/feat/demo', ahead: 1, behind: 0 },
         },
       });
+    }
+    if (body.type === 'git_branches') {
+      return route.fulfill({ json: { type: 'git_branches', branches: ['feat/demo', 'main'], dirty: true } });
+    }
+    if (body.type === 'git_switch_branch') {
+      switchRequests += 1;
+      return route.fulfill({ json: { type: 'git_action_ack', ok: true, message: 'Switched branch.' } });
     }
     if (body.type === 'git_push') {
       return route.fulfill({ json: { type: 'error', message: 'Remote rejected push (non-fast-forward).' } });
@@ -1943,7 +1951,22 @@ test('session toolbar: git menu states, dirty switch guard, failed push, narrow 
   await toolbar.getByRole('button', { name: 'Git' }).click();
   const menu = page.getByRole('menu', { name: 'Session Git actions' });
   await expect(menu).toBeVisible();
-  await expect(menu.getByRole('menuitem', { name: /Switch branch/ })).toBeDisabled();
+  // Switching with uncommitted changes is guarded inside the branch picker: it
+  // asks how to carry the work and never sends a switch until one is chosen.
+  await menu.getByRole('menuitem', { name: /Switch branch/ }).click();
+  const picker = page.getByRole('dialog', { name: 'Branches' });
+  await expect(picker).toBeVisible();
+  const search = picker.getByLabel('Find or create a branch');
+  await search.fill('main');
+  await search.press('ArrowDown');
+  await search.press('Enter');
+  await expect(picker.getByRole('button', { name: /Commit first/ })).toBeVisible();
+  expect(switchRequests).toBe(0);
+  await page.keyboard.press('Escape');
+  await expect(picker).toHaveCount(0);
+  expect(switchRequests).toBe(0);
+  await toolbar.getByRole('button', { name: 'Git', exact: true }).click();
+  await expect(menu).toBeVisible();
   await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/7c9dbb16-648e-4576-8ee6-5302e04efb04/ide-07-session-toolbar.png' });
 
   // Failed push surfaces inline error
