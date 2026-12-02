@@ -372,7 +372,7 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
 .stop-square { width: 11px; height: 11px; border-radius: 2px; background: var(--panel); }
 
 /* Overview panel */
-.overview { flex-shrink: 0; min-width: 220px; padding: var(--s3); display: flex; flex-direction: column; gap: 2px; overflow-y: auto; margin-left: var(--s3); }
+.overview { flex-shrink: 0; min-width: 220px; height: 100%; min-height: 0; padding: var(--s3); display: flex; flex-direction: column; gap: 2px; overflow-y: auto; margin-left: var(--s3); }
 .ov-label { padding: 6px 10px; color: var(--faint); font-size: var(--t-small); }
 .ov-row { min-height: 36px; width: 100%; display: flex; align-items: center; gap: 10px; padding: 0 10px; border: 0; border-radius: var(--r-sm); background: transparent; text-align: left; }
 .ov-row:hover { background: var(--hover); }
@@ -1151,3 +1151,9 @@ button.tool-line:hover { color: var(--text-2); }
 .app textarea:not(:where(.composer *, .monaco-editor *, .file-editor)) { box-sizing: border-box; width: 100%; min-height: calc(var(--control-height) * 2); padding: var(--s3); border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--raised); color: var(--text); font: inherit; line-height: 1.5; resize: vertical; }
 .segmented { box-sizing: border-box; height: var(--control-height); padding: 0; border: 0; gap: 0; }
 .segmented button { box-sizing: border-box; height: var(--control-height); min-height: var(--control-height); }
+
+.bubble-wrap.queued { position: relative; }
+.queued-actions { display: none; align-items: center; gap: 4px; justify-content: flex-end; margin-top: 4px; }
+.bubble-wrap.queued:hover .queued-actions,
+.bubble-wrap.queued:focus-within .queued-actions,
+.bubble-wrap.queued.tapped .queued-actions { display: flex; }
