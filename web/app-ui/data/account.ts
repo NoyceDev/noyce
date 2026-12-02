@@ -5,7 +5,7 @@ import { publishWidgetSnapshot } from '../../lib/widget-bridge';
 import { forgetDevice } from '../../lib/remote-device';
 import { RemoteLink } from './remote';
 import { chatFromRow, limitsFromViews, type RawProvider, type RawSession, type RawWindow } from './local';
-import { CHAT_PAGE, catalogModels, isHiddenProject, type ProviderModels, type Agent, type Approval, type Change, type Chat, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust } from './source';
+import { CHAT_PAGE, catalogModels, isHiddenProject, projectTotals, type ProviderModels, type Agent, type Approval, type Change, type Chat, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust } from './source';
 import { diffStats } from './local';
 
 type Snapshot = {
@@ -222,24 +222,9 @@ export class AccountSource implements Source {
     const t = s.timelines?.[range === 'all' ? 'all' : range] || {};
     const basis = (t.cost_basis || 'estimated') as Trust;
     const roi = new Map((s.roi_by_timeline?.[range]?.roi_by_provider || []).map((r) => [r.provider, r]));
-    const projects = new Map<string, { chats: number; tokens: number; costUsd: number }>();
     // Desktops from 1.4.1 send the real per-range totals; older ones only the newest sessions.
     const reported = s.projects_by_timeline?.[range === 'all' ? 'all' : range];
-    for (const row of reported || []) {
-      if (isHiddenProject(row.name)) continue;
-      // Two folders can share a name; add them up rather than let the later, smaller row replace the first.
-      const p = projects.get(row.name) || { chats: 0, tokens: 0, costUsd: 0 };
-      projects.set(row.name, { chats: p.chats + row.sessions, tokens: p.tokens + (row.total_tokens || 0), costUsd: p.costUsd + (row.cost_usd || 0) });
-    }
-    for (const row of reported ? [] : s.sessions || []) {
-      const name = row.project_name || 'No project';
-      if (isHiddenProject(name)) continue;
-      const p = projects.get(name) || { chats: 0, tokens: 0, costUsd: 0 };
-      p.chats++;
-      p.tokens += row.total_tokens || 0;
-      p.costUsd += row.total_cost_usd || 0;
-      projects.set(name, p);
-    }
+    const projects = projectTotals(reported || (s.sessions || []).map((row) => ({ name: row.project_name || 'No project', sessions: 1, total_tokens: row.total_tokens, cost_usd: row.total_cost_usd })));
     return {
       tokens: t.total_tokens ?? 0,
       costUsd: t.total_cost_usd ?? 0,
@@ -252,7 +237,7 @@ export class AccountSource implements Source {
         const r = roi.get(p.provider);
         return { name: p.provider, costUsd: p.total_cost_usd, basis, planUsd: r?.monthly_plan_usd ?? r?.plan_usd ?? 0, multiplier: r && r.plan_usd > 0 ? r.multiplier : null };
       }),
-      projects: [...projects.entries()].sort((a, b) => b[1].costUsd - a[1].costUsd).slice(0, 12).map(([name, p]) => ({ name, ...p })),
+      projects,
     };
   }
 }

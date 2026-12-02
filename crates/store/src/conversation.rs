@@ -423,7 +423,8 @@ impl Database {
             WHERE s.title IS NOT NULL AND trim(s.title)<>''
             ORDER BY m.position,s.started_at,s.id LIMIT 1
         "#, [root], |row| row.get(0)).optional()?;
-        Ok(title.map(|title| gnomcode_core::redact::redact_chat_content(&title)))
+        Ok(gnomcode_core::chat_title::clean_title(title.as_deref())
+            .map(|title| gnomcode_core::redact::redact_chat_content(&title)))
     }
 
     /// Reads the first retained user request across a continuous conversation, without a page cap.
@@ -998,6 +999,28 @@ mod tests {
         assert!(events[1].content.contains("Subagent report"));
         assert_eq!(events[2].role, ChatRole::User);
         assert_eq!(events[2].content, "Real user question");
+    }
+
+    /// A title stored with pasted or IDE markup reads cleanly for handoffs without a repair step.
+    #[test]
+    fn stored_conversation_title_is_cleaned_on_read() {
+        let db = Database::open_in_memory().expect("db");
+        db.conn
+            .execute(
+                "INSERT INTO project(id,canonical_key,repo_root,name) VALUES ('p','p','fixture','p')",
+                [],
+            )
+            .expect("project");
+        db.conn
+            .execute(
+                "INSERT INTO session(id,agent,surface,project_id,state,started_at,last_event_at,title) VALUES ('claude:t','claude-code','cli','p','idle','2026-10-30T00:00:00Z','2026-10-30T00:00:00Z','<ide_opened_file>The user opened the file a.ts in the IDE.</ide_opened_file> Explain the retry loop')",
+                [],
+            )
+            .expect("session");
+        assert_eq!(
+            db.conversation_title("claude:t").expect("title").as_deref(),
+            Some("Explain the retry loop")
+        );
     }
 }
 

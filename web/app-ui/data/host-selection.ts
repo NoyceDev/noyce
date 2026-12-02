@@ -38,3 +38,20 @@ export function parseHostCapabilities(reply: Record<string, unknown> | null | un
     features,
   };
 }
+
+export interface HostSwitchRow { id: string; name: string; status: string; current: boolean; disabled: boolean }
+
+/**
+ * The rows of the phone sheet's computer switcher: one per paired desktop, the active one marked.
+ * Empty with a single desktop, where the sheet shows that computer alone and nothing to switch to.
+ */
+export function hostSwitchRows(hosts: PairedHost[], activeId: string, link: string): HostSwitchRow[] {
+  if (hosts.length < 2) return [];
+  return hosts.map((h) => {
+    const current = h.id === activeId;
+    const status = !h.remoteEnabled ? 'Remote is off'
+      : current ? (link === 'ready' ? 'Connected' : 'Connecting')
+      : h.online ? 'Online' : 'Offline';
+    return { id: h.id, name: h.name, status, current, disabled: !h.remoteEnabled };
+  });
+}

@@ -15,6 +15,8 @@
 }
 
 :root {
+  /* Height of the top bar; on a phone it grows by the status-bar inset (viewport-fit=cover). */
+  --top-bar: 52px;
   --canvas: #07080b;
   --panel: #0d1015;
   --raised: #12161d;
@@ -471,14 +473,14 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
 .mobile-tool-nav { display: none; }
 @media (max-width: 899px) { .automation-choices { grid-template-columns: 1fr; gap: var(--s3); } }
 @media (max-width: 760px) {
-  .mobile-tool-nav { display: flex; align-items: center; gap: var(--s3); position: fixed; top: 52px; left: 0; right: 0; height: 44px; padding-inline: var(--s2); background: var(--panel); z-index: 45; border-bottom: 1px solid var(--line); }
+  .mobile-tool-nav { display: flex; align-items: center; gap: var(--s3); position: fixed; top: var(--top-bar); left: 0; right: 0; height: 44px; padding-inline: var(--s2); background: var(--panel); z-index: 45; border-bottom: 1px solid var(--line); }
   .chat-workspace .pane-actions, .titlebar .history-button { display: none; }
   .titlebar .host-pill { max-width: 140px; min-width: 0; }
   .chat-workspace[data-split-tree='true'] [data-pane] { display: var(--pane-mobile-display, flex) !important; }
   .chat-workspace .chat { padding-top: 0; }
-  .chat-workspace :is(.overview, .diff-pane, .term-pane) { top: 96px; }
-  .chat-workspace .overview { top: 52px; }
-  .chat-workspace .instance-pane > .browser-pane { position: fixed; inset: 96px 0 calc(64px + env(safe-area-inset-bottom)); width: auto; height: auto; background: var(--panel); z-index: 30; }
+  .chat-workspace :is(.overview, .diff-pane, .term-pane) { top: calc(var(--top-bar) + 44px); }
+  .chat-workspace .overview { top: var(--top-bar); }
+  .chat-workspace .instance-pane > .browser-pane { position: fixed; inset: calc(var(--top-bar) + 44px) 0 calc(64px + env(safe-area-inset-bottom)); width: auto; height: auto; background: var(--panel); z-index: 30; }
 }
 .page-head h1, .page-inner > h1 { flex: 1; margin: 0; font-size: var(--t-title); font-weight: 600; }
 .page h2 { margin: 0 0 10px; font-size: 15px; font-weight: 600; }
@@ -520,7 +522,7 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
   .sidebar-shell { display: contents; }
   .sidebar-shell[data-collapsed='true'] { display: none; }
   .resizer { display: none; }
-  .sidebar, .overview, .diff-pane { position: fixed; top: 52px; bottom: calc(64px + env(safe-area-inset-bottom)); left: 0; right: 0; width: auto !important; max-width: none; margin: 0; z-index: 30; border-radius: 0; background: var(--canvas); }
+  .sidebar, .overview, .diff-pane { position: fixed; top: var(--top-bar); bottom: calc(64px + env(safe-area-inset-bottom)); left: 0; right: 0; width: auto !important; max-width: none; margin: 0; z-index: 30; border-radius: 0; background: var(--canvas); }
   .diff-pane { z-index: 31; }
   .panel { border-radius: 0; border-width: 0; }
   .tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); height: 64px; border-top: 1px solid var(--line); flex-shrink: 0; padding-bottom: env(safe-area-inset-bottom); }
@@ -530,7 +532,7 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
   .chat { min-width: 0; }
   .modal-backdrop { padding: 0; }
   /* Settings is a screen between the top bar and the tabs, not a sheet over them. */
-  .modal-backdrop:has(> .settings) { top: 52px; bottom: calc(64px + env(safe-area-inset-bottom)); background: var(--canvas); z-index: 35; }
+  .modal-backdrop:has(> .settings) { top: var(--top-bar); bottom: calc(64px + env(safe-area-inset-bottom)); background: var(--canvas); z-index: 35; }
   .settings { max-width: none; height: 100%; border: 0; border-radius: 0; box-shadow: none; flex-direction: column; background: var(--canvas); }
   .settings.has-section .set-nav { display: none; }
   .set-nav { width: auto; flex: 1; border-right: 0; padding: var(--s3) var(--s3) var(--s5); }
@@ -624,8 +626,7 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
 .browser-list .ov-file { padding-left: 10px; }
 .modal.browser .confirm-actions { padding: var(--s3); border-top: 1px solid var(--line); margin: 0; }
 @media (max-width: 760px) {
-  .term-pane { position: fixed; top: 52px; bottom: calc(64px + env(safe-area-inset-bottom)); left: 0; right: 0; margin: 0; min-width: 0; z-index: 32; border-radius: 0; background: var(--canvas); }
-  .menu { left: 0 !important; right: auto !important; width: calc(100vw - 24px) !important; }
+  .term-pane { position: fixed; top: var(--top-bar); bottom: calc(64px + env(safe-area-inset-bottom)); left: 0; right: 0; margin: 0; min-width: 0; z-index: 32; border-radius: 0; background: var(--canvas); }
   .menu.submenu { position: static; width: auto !important; margin-top: 6px; box-shadow: none; }
   .modal.browser { height: 100%; max-height: none; border-radius: 0; }
 }
@@ -790,7 +791,11 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
 .attach-chip { height: 30px; max-width: 240px; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; border-radius: 15px; border: 1px solid var(--line-strong); background: var(--raised); color: var(--text-2); font-size: var(--t-small); }
 @media (max-width: 720px) { .body:not(:has(> .sidebar)) { padding-left: 0; } }
 .watch-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 12px 14px 12px 16px; border: 1px dashed var(--line-strong); border-radius: 18px; color: var(--muted); background: var(--panel); }
-.watch-bar .grow { min-width: 200px; }
+.watch-bar .grow { min-width: 200px; overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+  .watch-bar .grow { flex: 1 1 0; min-width: 0; }
+  .watch-bar .btn { flex: 1 1 100%; justify-content: center; white-space: normal; }
+}
 .copy-btn[data-state='done'] { color: var(--ok); }
 .copy-check { display: inline-grid; animation: gc-check 320ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
 @keyframes gc-check { 0% { opacity: 0; transform: scale(0.4) rotate(-20deg); } 60% { opacity: 1; transform: scale(1.15); } 100% { transform: scale(1); } }
@@ -852,8 +857,9 @@ button.tool-line:hover { color: var(--text-2); }
 .menu-close { display: none; width: 36px; height: 36px; align-items: center; justify-content: center; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--muted); }
 @media (max-width: 760px) {
   .menu-backdrop { background: rgba(0, 0, 0, 0.35); }
-  .menu { position: fixed; left: 8px !important; right: 8px; bottom: 8px !important; top: auto !important; width: auto !important; min-width: 0; max-height: 72dvh; overflow-y: auto; z-index: 21; }
-  .menu-close { display: inline-flex; }
+  .menu { position: fixed; left: calc(8px + env(safe-area-inset-left)) !important; right: calc(8px + env(safe-area-inset-right)) !important; bottom: calc(8px + env(safe-area-inset-bottom)) !important; top: auto !important; width: auto !important; min-width: 0; max-height: 72dvh; overflow-y: auto; z-index: 21; }
+  .menu-head.label { padding: 4px 4px 4px 12px; color: var(--text); font-size: var(--t-body); font-weight: 600; }
+  .menu-close { display: inline-flex; width: 44px; height: 44px; }
   .menu .limits-pop { position: static; left: auto !important; width: auto !important; margin-top: 8px; box-shadow: none; border-color: var(--line); max-height: none; }
 }
 
@@ -1021,10 +1027,10 @@ button.tool-line:hover { color: var(--text-2); }
 .workspace-tool-tabs button[aria-selected='true'] { color: var(--text); background: var(--selected); }
 @media (max-width: 720px) {
   .workspace-tool-width { width: 0 !important; flex: 0 0 0; }
-  .workspace-tool-tabs { position: fixed; top: 52px; left: 0; right: 0; z-index: 34; padding: 0 var(--s2); background: var(--canvas); }
+  .workspace-tool-tabs { position: fixed; top: var(--top-bar); left: 0; right: 0; z-index: 34; padding: 0 var(--s2); background: var(--canvas); }
   .workspace-tool-tabs button { min-height: 44px; }
   .workspace-tool-controls { display: none; }
-  .workspace-tool-tabs ~ .workspace-tool-body .workspace-tool-panel > :is(.term-pane, .diff-pane) { top: 97px; }
+  .workspace-tool-tabs ~ .workspace-tool-body .workspace-tool-panel > :is(.term-pane, .diff-pane) { top: calc(var(--top-bar) + 45px); }
   .workspace-tool-group[data-split] .workspace-tool-panel[data-inactive='true'] { display: none; }
 }
 
@@ -1183,4 +1189,19 @@ button.tool-line:hover { color: var(--text-2); }
   .check-item label, label.check-item { min-height: 44px; display: flex; align-items: center; }
   .menu.agent-menu, .menu.mention-menu, .menu[aria-label="Quick actions"], .menu[aria-label="Folder"], .menu.submenu { max-width: calc(100vw - 24px) !important; width: auto; min-width: 0; box-sizing: border-box; }
   .menu.agent-menu, .menu.mention-menu, .menu[aria-label="Quick actions"] { width: calc(100vw - 24px) !important; }
+}
+
+/* Phone header. With a chat open the bar holds only the sidebar toggle, the chat title, the overview
+   toggle and the chat's overflow menu; search and the computer move into that menu, which opens as
+   a titled sheet. Elements marked sheet-only exist for that sheet and never show on a desktop. */
+@media (min-width: 761px) { .sheet-only { display: none !important; } }
+@media (max-width: 760px) {
+  :root { --top-bar: calc(52px + env(safe-area-inset-top)); }
+  .titlebar { height: var(--top-bar); padding: env(safe-area-inset-top) max(var(--s2), env(safe-area-inset-right)) 0 max(var(--s2), env(safe-area-inset-left)); }
+  .titlebar[data-chat='true'] > svg[role='img'], .titlebar[data-chat='true'] .bar-secondary, .titlebar[data-chat='true'] > .spacer { display: none; }
+  .titlebar[data-chat='true'] > .sidebar-toggle { margin-left: 0 !important; }
+  .titlebar[data-chat='true'] .crumb { flex: 1; min-width: 0; margin-left: var(--s1); }
+  .titlebar[data-chat='true'] .crumb b { font-weight: 600; }
+  .titlebar .chat-actions > summary { min-width: 44px; min-height: 44px; color: var(--muted); }
+  .titlebar .chat-actions > summary svg { width: 20px; height: 20px; stroke-width: 2.6; }
 }
