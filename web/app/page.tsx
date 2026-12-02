@@ -5,7 +5,7 @@ import { landingFaq } from "../lib/landing-faq";
 export const metadata = pageMetadata(
   "",
   "Gnomcode ADE: Open-Source Agentic Development Environment",
-  "Run Claude Code, Codex, Antigravity, and generic CLIs in parallel across isolated Git worktrees with Monaco, diff review, DAG orchestration, device QA, MCP, bots, and encrypted phone control."
+  "Open-source Agentic Development Environment for Claude Code, Codex & Antigravity with worktrees, Monaco, diff review, QA, and phone control."
 );
 
 const softwareApp = buildSoftwareAppJsonLd();
