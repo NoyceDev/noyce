@@ -1710,9 +1710,9 @@ test('sources: validation, isolated markdown/pdf/image previews before send, can
     if (body.type === 'upload_attachment') {
       uploadedCount += 1;
       await new Promise<void>((resolve) => { uploadGate = resolve; });
-      return route.fulfill({ json: { type: 'attachment_ack', workspace_path: `.gnomcode/attachments/${body.filename}` } });
+      return route.fulfill({ json: { type: 'attachment_ack', workspace_path: `C:\\Users\\me\\.gnomcode\\attachments\\chat\\${body.filename}` } });
     }
-    if (body.type === 'repo_file' && body.path === '.gnomcode/attachments/notes.md') {
+    if (body.type === 'repo_file' && body.path === 'C:\\Users\\me\\.gnomcode\\attachments\\chat\\notes.md') {
       return route.fulfill({ status: 403, json: { error: 'Remote device access was revoked.' } });
     }
     return route.continue();

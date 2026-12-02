@@ -10,7 +10,8 @@ import { applyAccent, applyContrast, applyThemeMode, readAccent, readContrast, r
 import { usePref } from '../ui/prefs';
 import { AppLockSettings } from '../../components/AppLockGate';
 import { disableDeviceNotifications, getNotificationPermission, requestNotificationPermission, triggerServerPushTest } from '../../lib/notifications';
-import { reason } from '../ui/format';
+import { bytes, reason } from '../ui/format';
+import { Confirm } from '../ui/Confirm';
 
 const SECTIONS = ['General', 'Agents', 'Quick actions', 'Notifications', 'Devices and phone', 'Account', 'Appearance', 'Plugins', 'Security', 'Advanced', 'Diagnostics', 'About'] as const;
 type Section = (typeof SECTIONS)[number];
@@ -762,8 +763,100 @@ function Advanced({ api }: { api: DesktopApi }) {
           <button type="button" className="btn outline" disabled={busy === 'reconcile'} onClick={() => { setBusy('reconcile'); api.post('reconcile').finally(() => setBusy('')); }}>{busy === 'reconcile' ? 'Reading...' : 'Re-read'}</button>
         </Row>
       </Group>
+      <ChatAttachments api={api} />
       {user.error && <p className="error">{user.error}</p>}
     </>
+  );
+}
+
+type LegacyFolder = { path: string; bytes: number; files: number };
+type LegacyAction = { kind: 'move' | 'delete'; folder: LegacyFolder };
+
+const folderName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() || path;
+const fileCount = (n: number) => `${n} ${n === 1 ? 'file' : 'files'}`;
+
+/**
+ * Where chat attachments live, and project folders that still hold attachments older builds
+ * saved in `.gnomcode/attachments`. Nothing is moved or deleted without an explicit confirm.
+ */
+function ChatAttachments({ api }: { api: DesktopApi }) {
+  const [list, setList] = useState<{ folders: LegacyFolder[]; data_folder: string } | null>(null);
+  const [loadError, setLoadError] = useState('');
+  const [asking, setAsking] = useState<LegacyAction | null>(null);
+  const [working, setWorking] = useState('');
+  const [error, setError] = useState('');
+  const [done, setDone] = useState('');
+  const load = useCallback(() => {
+    setLoadError('');
+    api.get<{ folders: LegacyFolder[]; data_folder: string }>('attachments/project-folders')
+      .then(setList)
+      .catch((e: unknown) => setLoadError(`Could not check your project folders for older attachments: ${reason(e, 'the desktop did not answer')}. Check that Gnomcode is running, then select Retry.`));
+  }, [api]);
+  useEffect(load, [load]);
+  const run = async ({ kind, folder }: LegacyAction) => {
+    setAsking(null);
+    setError('');
+    setDone('');
+    setWorking(folder.path);
+    try {
+      const r = await api.post<{ outcome?: { done: number; skipped: number } }>(`attachments/project-folders/${kind}`, { path: folder.path });
+      const n = r.outcome?.done ?? folder.files;
+      const left = r.outcome?.skipped ? ` ${fileCount(r.outcome.skipped)} that are links or folders were left in place.` : '';
+      setDone(`${kind === 'move' ? 'Moved' : 'Deleted'} ${fileCount(n)} from ${folderName(folder.path)}.${left}`);
+    } catch (e) {
+      setError(`Could not ${kind} the attachments in ${folderName(folder.path)}: ${reason(e, 'the desktop did not answer')}.`);
+    } finally {
+      setWorking('');
+      load();
+    }
+  };
+  const where = list?.data_folder ? ` (${list.data_folder})` : '';
+  return (
+    <Group title="Chat attachments">
+      <Row title="Kept outside your projects" desc={`Files you attach to a chat are saved in Gnomcode's own folder${where}, never in the project, so they cannot end up in a commit. They are deleted with their chat, or 30 days after you attach them.`} />
+      {!list && !loadError && <SkRows n={2} icon={false} />}
+      {loadError && (
+        <div className="set-row">
+          <p className="error small grow" role="alert">{loadError}</p>
+          <button type="button" className="btn outline" onClick={load}>Retry</button>
+        </div>
+      )}
+      {list && list.folders.length === 0 && <Row title="No older attachments in your projects" desc="Earlier versions of Gnomcode saved attachments in a project's .gnomcode/attachments folder. None of your projects have any left." />}
+      {list && list.folders.length > 0 && <Row title="Older attachments in your projects" desc="Earlier versions of Gnomcode saved attachments inside these project folders, in .gnomcode/attachments. Git may show them as new files. Move them to Gnomcode's folder, or delete them." />}
+      {list?.folders.map((f) => (
+        <Row key={f.path} title={folderName(f.path)} desc={`${f.path} · ${fileCount(f.files)}, ${bytes(f.bytes)}`}>
+          <div className="row-actions">
+            <button type="button" className="btn outline" disabled={Boolean(working)} onClick={() => setAsking({ kind: 'move', folder: f })}>{working === f.path ? 'Working...' : 'Move to Gnomcode'}</button>
+            <button type="button" className="btn outline danger" disabled={Boolean(working)} onClick={() => setAsking({ kind: 'delete', folder: f })}>Delete</button>
+          </div>
+        </Row>
+      ))}
+      {done && <div className="set-row"><p className="grow" role="status">{done}</p></div>}
+      {error && (
+        <div className="set-row">
+          <p className="error small grow" role="alert">{error}</p>
+          <button type="button" className="btn outline" onClick={load}>Refresh list</button>
+        </div>
+      )}
+      {asking && (asking.kind === 'move' ? (
+        <Confirm
+          tone="primary"
+          title={`Move attachments out of ${folderName(asking.folder.path)}?`}
+          body={`${fileCount(asking.folder.files)} (${bytes(asking.folder.bytes)}) in ${asking.folder.path}, in .gnomcode/attachments, move to Gnomcode's own folder and leave the project. Chats that show them still open them. Like new attachments, they are deleted after 30 days.`}
+          action="Move files"
+          onConfirm={() => run(asking)}
+          onCancel={() => setAsking(null)}
+        />
+      ) : (
+        <Confirm
+          title={`Delete attachments in ${folderName(asking.folder.path)}?`}
+          body={`${fileCount(asking.folder.files)} (${bytes(asking.folder.bytes)}) in ${asking.folder.path}, in .gnomcode/attachments, are deleted for good. Chats that showed them can no longer open them. This cannot be undone.`}
+          action="Delete files"
+          onConfirm={() => run(asking)}
+          onCancel={() => setAsking(null)}
+        />
+      ))}
+    </Group>
   );
 }
 
