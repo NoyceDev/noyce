@@ -341,13 +341,21 @@ fn exit_file_path(session_id: &str) -> PathBuf {
     sessions_dir().join(format!("{session_id}.exit"))
 }
 
+/// How long a recorded exit reason is kept for the chat to explain; older ones are pruned.
+pub const EXIT_INFO_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
 /// Records why a hosted session ended (owner-only file; no content, only the reason).
 pub fn write_exit_info(session_id: &str, info: &ExitInfo) {
+    write_exit_info_in(&sessions_dir(), session_id, info);
+}
+
+fn write_exit_info_in(dir: &Path, session_id: &str, info: &ExitInfo) {
     if !valid_session_id(session_id) {
         return;
     }
     if let Ok(bytes) = serde_json::to_vec(info) {
-        let _ = gnomcode_platform::write_private_file(&exit_file_path(session_id), &bytes);
+        let _ =
+            gnomcode_platform::write_private_file(&dir.join(format!("{session_id}.exit")), &bytes);
     }
 }
 
@@ -415,7 +423,36 @@ fn take_lost_in(dir: &Path) -> Vec<SessionRecord> {
         remove_session_files(&path);
         lost.push(record);
     }
+    prune_old_exit_info(dir);
     lost
+}
+
+/// Removes exit reasons older than [`EXIT_INFO_MAX_AGE`] so they do not build up. A reason
+/// written by this sweep is new, so automatic restart still reads it; one whose id has a host
+/// record again is kept.
+fn prune_old_exit_info(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for path in entries.flatten().map(|entry| entry.path()) {
+        let Some(id) = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(".exit"))
+        else {
+            continue;
+        };
+        if valid_session_id(id)
+            && !dir.join(format!("{id}.json")).exists()
+            && fs::metadata(&path)
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|time| time.elapsed().ok())
+                .is_some_and(|age| age > EXIT_INFO_MAX_AGE)
+        {
+            let _ = fs::remove_file(&path);
+        }
+    }
 }
 
 fn prune_orphaned_history(path: &Path) {
@@ -2048,9 +2085,30 @@ async fn launch_session_with_resume_and_env(
 /// # Errors
 /// Returns [`Error`] if the session cannot be contacted or stopped.
 pub async fn stop_session(session_id: &str) -> Result<(), Error> {
-    let record = load_session_record(session_id)?;
-    send_stop(&record).await?;
-    remove_session_record(session_id);
+    stop_session_in(&sessions_dir(), session_id).await
+}
+
+async fn stop_session_in(dir: &Path, session_id: &str) -> Result<(), Error> {
+    if !valid_session_id(session_id) {
+        return Err(Error::SessionNotFound(session_id.to_owned()));
+    }
+    let path = dir.join(format!("{session_id}.json"));
+    if !path.is_file() {
+        return Err(Error::SessionNotFound(session_id.to_owned()));
+    }
+    let record: SessionRecord = serde_json::from_str(&fs::read_to_string(&path)?)?;
+    if let Err(error) = send_stop(&record).await {
+        // A host still running that will not take the request keeps its record: nothing
+        // stopped. A host that already exited (the agent was quitting as Stop was pressed) is
+        // stopped; recording that keeps the sweep from treating it as lost and restarting it.
+        if is_pid_alive(record.host_pid) {
+            return Err(error);
+        }
+        if !dir.join(format!("{session_id}.exit")).exists() {
+            write_exit_info_in(dir, session_id, &exit_now(ExitReason::Stopped));
+        }
+    }
+    remove_session_files(&path);
     for _ in 0..40 {
         if !is_pid_alive(record.child_pid) {
             break;
@@ -2386,6 +2444,86 @@ mod tests {
             ExitReason::Exited
         );
         assert_eq!(classify_exit(false, None), ExitReason::Exited);
+    }
+
+    fn write_record(dir: &Path, id: &str, host_pid: u32) {
+        let record = SessionRecord {
+            session_id: id.into(),
+            agent: "claude-code".into(),
+            repo_path: String::new(),
+            model: None,
+            host_pid,
+            child_pid: 4_000_000_001,
+            port: 1,
+            token: "t".into(),
+            started_at: String::new(),
+            native_id: None,
+        };
+        fs::write(
+            dir.join(format!("{id}.json")),
+            serde_json::to_vec(&record).expect("json"),
+        )
+        .expect("write");
+    }
+
+    #[tokio::test]
+    async fn stopping_a_host_that_already_exited_is_a_stop_not_a_loss() {
+        let dir = tempfile::tempdir().expect("temp");
+        // The host died before it could answer the stop request (the agent was exiting) and
+        // left its record behind. Port 1 refuses the request.
+        write_record(dir.path(), "exiting", 4_000_000_000);
+        stop_session_in(dir.path(), "exiting")
+            .await
+            .expect("a host that is already gone counts as stopped");
+        assert!(!dir.path().join("exiting.json").exists());
+        let info: ExitInfo =
+            serde_json::from_slice(&fs::read(dir.path().join("exiting.exit")).expect("exit"))
+                .expect("parse");
+        assert_eq!(info.reason, ExitReason::Stopped);
+        assert!(
+            take_lost_in(dir.path()).is_empty(),
+            "a stopped chat is never offered for automatic restart"
+        );
+        assert!(matches!(
+            stop_session_in(dir.path(), "exiting").await,
+            Err(Error::SessionNotFound(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn stopping_a_live_host_that_does_not_answer_keeps_its_record() {
+        let dir = tempfile::tempdir().expect("temp");
+        write_record(dir.path(), "busy", std::process::id());
+        assert!(stop_session_in(dir.path(), "busy").await.is_err());
+        assert!(dir.path().join("busy.json").exists());
+        assert!(!dir.path().join("busy.exit").exists());
+    }
+
+    #[test]
+    fn old_exit_reasons_are_pruned_but_fresh_or_live_ones_kept() {
+        let dir = tempfile::tempdir().expect("temp");
+        let old = std::time::SystemTime::now() - EXIT_INFO_MAX_AGE - Duration::from_secs(60);
+        let age = |name: &str| {
+            fs::File::options()
+                .write(true)
+                .open(dir.path().join(name))
+                .expect("open")
+                .set_modified(old)
+                .expect("age");
+        };
+        for id in ["stale", "fresh", "running"] {
+            write_exit_info_in(dir.path(), id, &exit_now(ExitReason::Exited));
+        }
+        age("stale.exit");
+        age("running.exit");
+        // A host is running under this id again, so its reason may still be read.
+        write_record(dir.path(), "running", std::process::id());
+        fs::write(dir.path().join("notes.exit.txt"), b"x").expect("other");
+        assert!(take_lost_in(dir.path()).is_empty());
+        assert!(!dir.path().join("stale.exit").exists(), "old reason pruned");
+        assert!(dir.path().join("fresh.exit").exists());
+        assert!(dir.path().join("running.exit").exists());
+        assert!(dir.path().join("notes.exit.txt").exists());
     }
 
     #[test]

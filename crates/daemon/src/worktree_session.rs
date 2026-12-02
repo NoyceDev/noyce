@@ -679,20 +679,20 @@ pub(crate) async fn git_sync(workspace: &Path) -> Result<String, WorktreeError> 
     let branch = git(&top, &["symbolic-ref", "--short", "-q", "HEAD"])
         .await
         .map_err(|_| WorktreeError::DetachedHead)?;
-    let Ok(upstream) = git(
+    let (remote, merge) = tracked_upstream(&top, &branch).await?;
+    let upstream = git(
         &top,
         &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
     )
     .await
-    else {
-        return Err(WorktreeError::Git(format!(
-            "{branch} does not track a remote branch yet. Use Push to publish it first."
-        )));
-    };
-    let remote = upstream.split('/').next().unwrap_or("origin").to_owned();
+    .unwrap_or_else(|_| format!("{remote}/{}", short_branch(&merge)));
     git(&top, &["fetch", "--quiet", &remote])
         .await
-        .map_err(|e| WorktreeError::Git(format!("Could not fetch from {remote}: {e}")))?;
+        .map_err(|e| {
+            WorktreeError::Git(format!(
+                "Could not fetch from {remote}: {e}. Check your network and your access to {remote}, then sync again."
+            ))
+        })?;
     let counts = git(
         &top,
         &["rev-list", "--left-right", "--count", "HEAD...@{u}"],
@@ -723,15 +723,50 @@ pub(crate) async fn git_sync(workspace: &Path) -> Result<String, WorktreeError> 
         ));
     }
     if ahead > 0 {
-        git(&top, &["push", "--quiet"])
+        // Always to the tracked remote and branch, never wherever push.default would choose.
+        let refspec = format!("HEAD:{merge}");
+        git(&top, &["push", "--quiet", &remote, &refspec])
             .await
-            .map_err(|e| WorktreeError::Git(format!("Could not push to {upstream}: {e}")))?;
+            .map_err(|e| {
+                WorktreeError::Git(format!(
+                    "Could not push to {upstream}: {e}. Check your access to {remote}, then sync again."
+                ))
+            })?;
         return Ok(format!(
             "Pushed {ahead} commit{} to {upstream}.",
             if ahead == 1 { "" } else { "s" }
         ));
     }
     Ok(format!("{branch} is up to date with {upstream}."))
+}
+
+/// The remote and the full upstream ref (`refs/heads/...`) that `branch` tracks, read from its
+/// own configuration so remote and branch names with slashes stay whole.
+async fn tracked_upstream(top: &Path, branch: &str) -> Result<(String, String), WorktreeError> {
+    let setting = |key: &str| format!("branch.{branch}.{key}");
+    let remote = git(top, &["config", "--get", &setting("remote")]).await;
+    let merge = git(top, &["config", "--get", &setting("merge")]).await;
+    let (Ok(remote), Ok(merge)) = (remote, merge) else {
+        return Err(WorktreeError::Git(format!(
+            "{branch} does not track a remote branch yet. Use Push to publish it first."
+        )));
+    };
+    if remote == "." {
+        return Err(WorktreeError::Git(format!(
+            "{branch} tracks the local branch {}, not a remote one, so there is nothing to sync. Use Push to publish it to a remote first.",
+            short_branch(&merge)
+        )));
+    }
+    if remote.is_empty() || remote.starts_with('-') || !merge.starts_with("refs/heads/") {
+        return Err(WorktreeError::Git(format!(
+            "{branch} tracks an upstream Gnomcode cannot read ({remote} {merge}). Set it again with git branch --set-upstream-to in a terminal, then sync."
+        )));
+    }
+    Ok((remote, merge))
+}
+
+fn short_branch(merge: &str) -> &str {
+    merge.strip_prefix("refs/heads/").unwrap_or(merge)
 }
 
 /// Switches to `branch` (or creates it when `create` is true), refusing dirty checkouts.
@@ -1782,6 +1817,53 @@ mod tests {
                 .to_string()
                 .contains("have diverged (1 to push, 1 to pull)"),
             "{diverged}"
+        );
+    }
+
+    #[tokio::test]
+    async fn git_sync_uses_the_tracked_remote_and_branch_even_with_slashes() {
+        let repo = repo();
+        let remote = tempfile::tempdir().expect("remote");
+        sh(remote.path(), &["init", "-q", "--bare"]);
+        let url = remote.path().to_string_lossy().into_owned();
+        // A remote whose name has a slash, and a local branch that tracks an upstream branch of
+        // another name (also with a slash). A bare `git push` with push.default=current would
+        // publish a new "work" branch instead of updating feature/x.
+        sh(repo.path(), &["remote", "add", "team/fork", &url]);
+        sh(repo.path(), &["push", "-q", "team/fork", "main:feature/x"]);
+        sh(repo.path(), &["checkout", "-q", "-b", "work"]);
+        sh(
+            repo.path(),
+            &["branch", "-q", "--set-upstream-to=team/fork/feature/x"],
+        );
+        sh(repo.path(), &["config", "push.default", "current"]);
+        assert!(
+            git_sync(repo.path())
+                .await
+                .expect("sync")
+                .contains("up to date with team/fork/feature/x")
+        );
+        std::fs::write(repo.path().join("c.txt"), "c\n").expect("c");
+        sh(repo.path(), &["add", "-A"]);
+        sh(repo.path(), &["commit", "-q", "-m", "local"]);
+        assert_eq!(
+            git_sync(repo.path()).await.expect("push"),
+            "Pushed 1 commit to team/fork/feature/x."
+        );
+        let head = sh(repo.path(), &["rev-parse", "HEAD"]);
+        assert_eq!(sh(remote.path(), &["rev-parse", "feature/x"]), head);
+        let heads = sh(
+            remote.path(),
+            &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
+        );
+        assert!(!heads.lines().any(|name| name == "work"), "{heads}");
+
+        // Tracking a local branch (remote ".") has nothing to fetch or push to.
+        sh(repo.path(), &["branch", "-q", "--set-upstream-to=main"]);
+        let local = git_sync(repo.path()).await.expect_err("local upstream");
+        assert!(
+            local.to_string().contains("tracks the local branch main"),
+            "{local}"
         );
     }
 
