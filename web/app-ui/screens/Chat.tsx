@@ -833,7 +833,11 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
           <Overview source={source} chat={chat} messages={messages} refreshKey={changesTick} position={layout.maximized ? undefined : splitPanes.positions.overview} layout={layout} onOpenChat={onOpenChat} openFile={openDiff?.file ?? null} onOpenFile={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))} onChanges={setSessionChanges} onBranchInfo={handleBranchInfo} onPreview={openPreview} onBrowser={(url) => openBrowser(url || 'http://localhost:3000')} onTerminal={openTerminal} terminal={terminal} onToast={setToast} />
         </>
       )}
-      <SplitDividers highlightEdge={splitPanes.highlightEdge} layout={layout} colDividers={splitPanes.colDividers} rowDividers={splitPanes.rowDividers} />
+      <SplitDividers highlightEdge={splitPanes.highlightEdge} layout={layout} colDividers={splitPanes.colDividers} rowDividers={splitPanes.rowDividers} onClosePane={(pane) => {
+        if (pane.startsWith('terminal:')) setTerminalViews((views) => views.filter((item) => `terminal:${item.id}` !== pane));
+        else if (pane.startsWith('browser:')) setBrowserViews((views) => views.filter((item) => `browser:${item.id}` !== pane));
+        else if (pane === 'file' || pane === 'diff' || pane.startsWith('file:')) setOpenDiff(null);
+      }} />
       <DockTargets layout={layout} />
     </div>
   );
