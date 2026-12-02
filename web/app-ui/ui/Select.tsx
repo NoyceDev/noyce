@@ -106,6 +106,7 @@ export function Select({ id, className, style, 'aria-label': label, value, disab
         break;
       case 'Escape':
         if (!expanded) return;
+        event.stopPropagation();
         setOpen(false);
         break;
       case 'Tab':

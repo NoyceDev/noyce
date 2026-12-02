@@ -17,7 +17,7 @@ import { GenericCliSettings } from './GenericCliSettings';
 import { WorkersSettings } from './WorkersSettings';
 import { SlackSettings } from './SlackSettings';
 
-import { formatJiraError, isValidJiraSiteUrl, type JiraConfigPublic, type JiraProjectTransitions, type JiraTestResult } from '../ui/jira';
+import { formatJiraError, isValidJiraProjectKey, isValidJiraSiteUrl, type JiraConfigPublic, type JiraIssue, type JiraProjectTransitions, type JiraTestResult, type JiraTransition } from '../ui/jira';
 const SECTIONS = ['General', 'Agents', 'Bitbucket', 'GitLab', 'Jira', 'Quick actions', 'Notifications', 'Slack', 'Devices and phone', 'Account', 'Appearance', 'Plugins', 'Security', 'Advanced', 'Diagnostics', 'About'] as const;
 export type SettingsSection = (typeof SECTIONS)[number];
 type Section = SettingsSection;
@@ -1301,6 +1301,9 @@ function JiraSettings({ api }: { api: DesktopApi }) {
   const [projectKey, setProjectKey] = useState('');
   const [onPrOpen, setOnPrOpen] = useState('');
   const [onPrMerge, setOnPrMerge] = useState('');
+  const [available, setAvailable] = useState<{ project: string; sample: string; status: string; list: JiraTransition[] } | null>(null);
+  const [loadingTransitions, setLoadingTransitions] = useState(false);
+  const [names, setNames] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<'' | 'test' | 'save' | 'disconnect'>('');
   const [notice, setNotice] = useState('');
   const [err, setErr] = useState('');
@@ -1392,23 +1395,70 @@ function JiraSettings({ api }: { api: DesktopApi }) {
     }
   };
 
+  const loadTransitions = async () => {
+    setErr('');
+    setNotice('');
+    const key = projectKey.trim().toUpperCase();
+    if (!isValidJiraProjectKey(key)) {
+      setErr('Enter a Jira project key such as ENG: capital letters and digits, starting with a letter.');
+      return;
+    }
+    if (!cfg.value?.has_token) {
+      setErr('Connect Jira first: save your site URL, email and API token above, then load the transitions.');
+      return;
+    }
+    setLoadingTransitions(true);
+    setAvailable(null);
+    setOnPrOpen('');
+    setOnPrMerge('');
+    try {
+      const jql = `project = "${key}" ORDER BY updated DESC`;
+      const found = await api.get<{ issues: JiraIssue[] }>(`jira/issues?${new URLSearchParams({ jql, max_results: '1' })}`);
+      const sample = found.issues?.[0];
+      if (!sample) {
+        setErr(`Jira has no issues in ${key} to read transitions from. Check the project key, or create one issue in the project and try again.`);
+        return;
+      }
+      const res = await api.get<{ transitions: JiraTransition[] }>(`jira/issues/${encodeURIComponent(sample.key)}/transitions`);
+      if (!res.transitions?.length) {
+        setErr(`${sample.key} has no available transitions right now. Its workflow may be finished, or your account may not be allowed to move it. Try again after changing ${sample.key} in Jira.`);
+        return;
+      }
+      setAvailable({ project: key, sample: sample.key, status: sample.status, list: res.transitions });
+      setNames((prev) => ({ ...prev, ...Object.fromEntries(res.transitions.map((t) => [t.id, t.name])) }));
+    } catch (e) {
+      setErr(formatJiraError(e, 'Could not load Jira transitions. Check your connection in Settings > Jira and try again.'));
+    } finally {
+      setLoadingTransitions(false);
+    }
+  };
+
+  const transitionLabel = (id: string) => {
+    return names[id] ?? `transition ${id}`;
+  };
+
   const addRule = async () => {
     const key = projectKey.trim().toUpperCase();
-    if (!key) {
-      setErr('Enter a Jira project key (for example, ENG) to add a transition rule.');
+    if (!isValidJiraProjectKey(key)) {
+      setErr('Enter a Jira project key such as ENG: capital letters and digits, starting with a letter.');
+      return;
+    }
+    if (!onPrOpen && !onPrMerge) {
+      setErr('Pick at least one transition to apply, or leave this project without a rule.');
       return;
     }
     const next: Record<string, JiraProjectTransitions> = {
       ...transitions,
       [key]: {
-        ...(onPrOpen.trim() ? { on_pr_open: onPrOpen.trim() } : {}),
-        ...(onPrMerge.trim() ? { on_pr_merge: onPrMerge.trim() } : {}),
+        ...(onPrOpen ? { on_pr_open: onPrOpen } : {}),
+        ...(onPrMerge ? { on_pr_merge: onPrMerge } : {}),
       },
     };
     setTransitions(next);
     setProjectKey('');
     setOnPrOpen('');
     setOnPrMerge('');
+    setAvailable(null);
     if (siteUrl.trim() && email.trim()) {
       await saveConfig(next);
     }
@@ -1448,7 +1498,7 @@ function JiraSettings({ api }: { api: DesktopApi }) {
             onChange={(e) => setEmail(e.target.value)}
           />
         </Row>
-        <Row title="API token" desc="Stored in your OS-protected private credentials file, never in plain prefs or logs.">
+        <Row title="API token" desc="Stored in a private file on this computer, never in settings or logs.">
           <PasswordInput
             aria-label="Jira API token"
             placeholder={cfg.value?.has_token ? 'Saved (enter new token to replace)' : 'Paste Atlassian API token'}
@@ -1477,14 +1527,14 @@ function JiraSettings({ api }: { api: DesktopApi }) {
       {notice && <p className="status ok" role="status">{notice}</p>}
 
       <Group title="Automatic transitions per project">
-        <Row title="Transition rules" desc="Optional transition IDs to apply when a linked PR is opened or merged.">
+        <Row title="Transition rules" desc="Optionally move the linked Jira issue when its pull request is opened or merged. Load a project's transitions, then pick one for each event.">
           <span className="faint">{Object.keys(transitions).length} configured</span>
         </Row>
         {Object.entries(transitions).map(([key, rule]) => (
           <Row
             key={key}
             title={key}
-            desc={`On PR open: ${rule.on_pr_open || 'None'} · On PR merge: ${rule.on_pr_merge || 'None'}`}
+            desc={`On PR open: ${rule.on_pr_open ? transitionLabel(rule.on_pr_open) : 'nothing'} · On PR merge: ${rule.on_pr_merge ? transitionLabel(rule.on_pr_merge) : 'nothing'}`}
           >
             <button type="button" className="btn outline" onClick={() => void removeRule(key)}>Remove</button>
           </Row>
@@ -1496,28 +1546,31 @@ function JiraSettings({ api }: { api: DesktopApi }) {
             aria-label="Jira project key"
             placeholder="Project (e.g. ENG)"
             value={projectKey}
-            onChange={(e) => setProjectKey(e.target.value)}
+            onChange={(e) => { setProjectKey(e.target.value); setAvailable(null); setOnPrOpen(''); setOnPrMerge(''); }}
           />
-          <input
-            type="text"
-            className="input"
-            aria-label="Transition ID on PR open"
-            placeholder="PR open transition ID"
-            value={onPrOpen}
-            onChange={(e) => setOnPrOpen(e.target.value)}
-          />
-          <input
-            type="text"
-            className="input"
-            aria-label="Transition ID on PR merge"
-            placeholder="PR merge transition ID"
-            value={onPrMerge}
-            onChange={(e) => setOnPrMerge(e.target.value)}
-          />
-          <button type="button" className="btn" disabled={busy !== ''} onClick={() => void addRule()}>
-            Add rule
+          <button type="button" className="btn" disabled={busy !== '' || loadingTransitions || !projectKey.trim()} onClick={() => void loadTransitions()}>
+            {loadingTransitions ? 'Loading...' : 'Load transitions'}
           </button>
         </div>
+        {available && (
+          <>
+            <Row title="When a pull request is opened" desc={`Transitions available on ${available.sample}, which is "${available.status}".`}>
+              <Select aria-label="Transition when a pull request is opened" value={onPrOpen} onValueChange={setOnPrOpen}>
+                <SelectOption value="">Do nothing</SelectOption>
+                {available.list.map((t) => <SelectOption key={t.id} value={t.id}>{t.to_status ? `${t.name} (to ${t.to_status})` : t.name}</SelectOption>)}
+              </Select>
+            </Row>
+            <Row title="When a pull request is merged" desc="Jira only allows moves the issue's workflow permits at that moment.">
+              <Select aria-label="Transition when a pull request is merged" value={onPrMerge} onValueChange={setOnPrMerge}>
+                <SelectOption value="">Do nothing</SelectOption>
+                {available.list.map((t) => <SelectOption key={t.id} value={t.id}>{t.to_status ? `${t.name} (to ${t.to_status})` : t.name}</SelectOption>)}
+              </Select>
+            </Row>
+            <Row title={`Save rule for ${available.project}`} desc="Applies to every issue in this project that is linked to a session.">
+              <button type="button" className="btn primary" disabled={busy !== ''} onClick={() => void addRule()}>Add rule</button>
+            </Row>
+          </>
+        )}
       </Group>
     </>
   );

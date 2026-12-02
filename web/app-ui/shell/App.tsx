@@ -546,6 +546,7 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
           projects={projects}
           onClose={() => setJiraPickerOpen(false)}
           onOpenSettings={() => openSettings('Jira')}
+          onNotice={setToast}
           onStartedChat={(id) => { refresh(); setLaunchedAt(Date.now()); go('chat', id); }}
         />
       )}

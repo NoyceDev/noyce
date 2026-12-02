@@ -44,6 +44,7 @@ const PATHS: Record<string, string> = {
   stop: 'M6 6l12 12M18 6L6 18',
   tools: 'M5 7h14M5 12h14M5 17h14',
   activity: 'M3 12h4l3-7 4 14 3-7h4',
+  issue: 'M12 3l9 9-9 9-9-9zM12 8l4 4-4 4-4-4z',
   refresh: 'M20 12a8 8 0 1 1-2.3-5.6L20 9m0-5v5h-5',
 };
 

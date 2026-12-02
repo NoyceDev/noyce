@@ -17,11 +17,13 @@ async function get<T>(path: string, timeoutMs = 15000): Promise<T> {
   const text = await response.text();
   let data: any = {};
   if (text) {
-    try { data = JSON.parse(text); } catch { if (!response.ok) throw new Error(`Request failed (${response.status})`); }
+    try { data = JSON.parse(text); } catch { if (response.ok) throw new Error(`Request failed (${response.status}): the computer sent an unexpected answer.`); throw new Error(`Request failed (${response.status})`); }
   }
   if (!response.ok) {
     const msg = typeof data?.error === 'string' ? data.error : typeof data?.message === 'string' ? data.message : `Request failed (${response.status})`;
-    throw new Error(msg);
+    const failure = new Error(msg) as Error & { code?: string };
+    if (typeof data?.code === 'string') failure.code = data.code;
+    throw failure;
   }
   return data as T;
 }
@@ -37,7 +39,9 @@ async function send<T>(path: string, method: string, body?: unknown, timeoutMs =
   }
   if (!response.ok) {
     const msg = typeof data?.error === 'string' ? data.error : typeof data?.message === 'string' ? data.message : `Request failed (${response.status})`;
-    throw new Error(msg);
+    const failure = new Error(msg) as Error & { code?: string };
+    if (typeof data?.code === 'string') failure.code = data.code;
+    throw failure;
   }
   return data as T;
 }
@@ -444,12 +448,13 @@ export class LocalSource implements Source {
     await send(`/api/v1/approvals/${enc(id)}/decision`, 'POST', { decision: allow ? 'allow' : 'deny', scope: allow && always === 'provider_session' ? 'provider_session' : allow && always ? 'session' : 'once' });
   }
 
-  async launch(agent: Agent, folder: string, model?: string, options?: { worktree?: boolean; effort?: string; profileId?: string }): Promise<string> {
+  async launch(agent: Agent, folder: string, model?: string, options?: { worktree?: boolean; branch?: string; effort?: string; profileId?: string }): Promise<string> {
     const data = await send<{ session_id?: string; id?: string }>('/api/v1/sessions/launch', 'POST', {
       agent,
       repo_path: folder,
       model,
       worktree: Boolean(options?.worktree),
+      ...(options?.worktree && options?.branch ? { worktree_branch: options.branch } : {}),
       effort: options?.effort,
       ...(options?.profileId ? { profile_id: options.profileId } : {}),
     });

@@ -250,9 +250,8 @@ pub fn normalize_site_url(raw: &str) -> Result<String, JiraError> {
     }
     let lower = trimmed.to_ascii_lowercase();
     let is_https = lower.starts_with("https://");
-    let is_local_http =
-        lower.starts_with("http://127.0.0.1") || lower.starts_with("http://localhost");
-    if !is_https && !is_local_http {
+    let is_http = lower.starts_with("http://");
+    if !is_https && !is_http {
         return Err(JiraError::invalid_request(
             "site URL must start with https:// (for example, https://your-team.atlassian.net)",
         ));
@@ -260,11 +259,25 @@ pub fn normalize_site_url(raw: &str) -> Result<String, JiraError> {
     let host_part = trimmed
         .split_once("://")
         .map_or("", |(_, rest)| rest)
-        .split('/')
+        .split(['/', '?', '#'])
         .next()
         .unwrap_or("");
-    if host_part.is_empty() || host_part.contains(char::is_whitespace) {
+    if host_part.is_empty()
+        || host_part.contains(char::is_whitespace)
+        || host_part.contains('@')
+    {
         return Err(JiraError::invalid_request("site URL has an invalid host"));
+    }
+    if is_http {
+        let host = host_part
+            .rsplit_once(':')
+            .map_or(host_part, |(h, _)| h)
+            .to_ascii_lowercase();
+        if host != "localhost" && host != "127.0.0.1" {
+            return Err(JiraError::invalid_request(
+                "plain http:// is only allowed for localhost; use https:// (for example, https://your-team.atlassian.net)",
+            ));
+        }
     }
     Ok(trimmed.to_owned())
 }
@@ -289,6 +302,36 @@ pub fn branch_name_for_issue(key: &str) -> String {
     } else {
         trimmed
     }
+}
+
+/// Rebuilds a client-supplied session link so the stored URL always points at the configured site.
+fn trusted_link(site_url: &str, mut link: JiraSessionLink) -> JiraSessionLink {
+    link.url = format!("{}/browse/{}", site_url.trim_end_matches('/'), link.key);
+    link.pr_url = None;
+    if link.project_key.trim().is_empty() {
+        link.project_key = link.key.split('-').next().unwrap_or_default().to_owned();
+    }
+    link
+}
+
+/// Whether a connection test must refuse to reuse the saved token for a different site.
+fn test_needs_fresh_token(saved_site: &str, requested_site: &str, has_new_token: bool) -> bool {
+    let norm = |s: &str| s.trim().trim_end_matches('/').to_ascii_lowercase();
+    !has_new_token && !saved_site.trim().is_empty() && norm(saved_site) != norm(requested_site)
+}
+
+/// Removes a session's Jira link (called when the session is deleted).
+pub(crate) fn forget_session_link(db: &Database, session_id: &str) {
+    if let Ok(mut links) = load_session_links(db)
+        && links.remove(session_id).is_some()
+    {
+        let _ = save_session_links(db, &links);
+    }
+}
+
+/// Removes every session's Jira link (called when Jira is disconnected).
+pub(crate) fn forget_all_session_links(db: &Database) {
+    let _ = save_session_links(db, &BTreeMap::new());
 }
 
 /// Builds the initial agent prompt from a Jira issue's key, summary, and description.
@@ -953,6 +996,7 @@ pub(crate) async fn put_config_handler(
         if let Err(err) = save_config(&db, &empty) {
             return err.into_response();
         }
+        forget_all_session_links(&db);
         return Json(JiraConfigPublic {
             site_url: String::new(),
             email: String::new(),
@@ -1023,7 +1067,14 @@ pub(crate) async fn test_connection_handler(
         let site_url = req
             .site_url
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or(saved.site_url);
+            .unwrap_or_else(|| saved.site_url.clone());
+        let has_new_token = req.api_token.as_deref().is_some_and(|t| !t.trim().is_empty());
+        if test_needs_fresh_token(&saved.site_url, &site_url, has_new_token) {
+            return JiraError::invalid_request(
+                "enter the API token again to test a different site, so the saved token is never sent to a new address",
+            )
+            .into_response();
+        }
         let email = req
             .email
             .filter(|s| !s.trim().is_empty())
@@ -1135,12 +1186,43 @@ pub(crate) async fn get_session_link_handler(
     if let Err(status) = validate_auth(&headers, &state.bearer_token) {
         return status.into_response();
     }
-    let db = state.db.lock().await;
-    let links = match load_session_links(&db) {
-        Ok(l) => l,
-        Err(err) => return err.into_response(),
+    let (link, client) = {
+        let db = state.db.lock().await;
+        let links = match load_session_links(&db) {
+            Ok(l) => l,
+            Err(err) => return err.into_response(),
+        };
+        let link = links.get(&id).cloned();
+        let client = link
+            .as_ref()
+            .and_then(|_| JiraClient::from_saved(&db, &default_credentials_path()).ok())
+            .map(|(client, _)| client);
+        (link, client)
     };
-    Json(json!({ "issue": links.get(&id) })).into_response()
+    let Some(mut link) = link else {
+        return Json(json!({ "issue": null })).into_response();
+    };
+    let Some(client) = client else {
+        return Json(json!({ "issue": link })).into_response();
+    };
+    // Refresh the status so the header never shows a stale "To Do" after a transition.
+    // Best effort and short: a slow or unreachable Jira keeps the last known status.
+    let jql = format!("key = \"{}\"", link.key);
+    let lookup = client.search_issues(&jql, 1);
+    if let Ok(Ok(found)) = tokio::time::timeout(std::time::Duration::from_secs(4), lookup).await
+        && let Some(issue) = found.into_iter().next()
+        && issue.status != link.status
+    {
+        link.status = issue.status;
+        let db = state.db.lock().await;
+        if let Ok(mut links) = load_session_links(&db)
+            && let Some(slot) = links.get_mut(&id)
+        {
+            slot.status.clone_from(&link.status);
+            let _ = save_session_links(&db, &links);
+        }
+    }
+    Json(json!({ "issue": link })).into_response()
 }
 
 /// `PUT /api/v1/sessions/{id}/jira`
@@ -1157,10 +1239,13 @@ pub(crate) async fn put_session_link_handler(
         Ok(k) => k,
         Err(err) => return err.into_response(),
     };
-    if link.project_key.trim().is_empty() {
-        link.project_key = link.key.split('-').next().unwrap_or_default().to_owned();
-    }
     let db = state.db.lock().await;
+    let site_url = match load_config(&db) {
+        Ok(cfg) if !cfg.site_url.is_empty() => cfg.site_url,
+        Ok(_) => return JiraError::not_configured().into_response(),
+        Err(err) => return err.into_response(),
+    };
+    let link = trusted_link(&site_url, link);
     let mut links = match load_session_links(&db) {
         Ok(l) => l,
         Err(err) => return err.into_response(),
@@ -1532,5 +1617,63 @@ mod tests {
         assert_eq!(recorded.len(), 2);
         assert!(recorded[0].contains("https://github.com/org/repo/pull/7"));
         assert_eq!(recorded[1], "transition:21");
+    }
+
+    #[test]
+    fn site_url_allows_plain_http_only_for_exact_local_hosts() {
+        assert!(normalize_site_url("https://acme.atlassian.net/").is_ok());
+        assert!(normalize_site_url("http://localhost:8080").is_ok());
+        assert!(normalize_site_url("http://127.0.0.1:9000").is_ok());
+        assert!(normalize_site_url("http://localhost").is_ok());
+        assert!(normalize_site_url("http://localhost.evil.com").is_err());
+        assert!(normalize_site_url("http://127.0.0.1.evil.com").is_err());
+        assert!(normalize_site_url("http://localhost@evil.com").is_err());
+        assert!(normalize_site_url("http://acme.atlassian.net").is_err());
+    }
+
+    #[test]
+    fn trusted_link_rebuilds_url_from_site_and_key() {
+        let client_link = JiraSessionLink {
+            key: "ENG-42".to_owned(),
+            summary: "Fix login".to_owned(),
+            status: "To Do".to_owned(),
+            url: "javascript:alert(1)".to_owned(),
+            project_key: String::new(),
+            pr_url: Some("javascript:alert(2)".to_owned()),
+        };
+        let link = trusted_link("https://acme.atlassian.net", client_link);
+        assert_eq!(link.url, "https://acme.atlassian.net/browse/ENG-42");
+        assert_eq!(link.project_key, "ENG");
+        assert_eq!(link.pr_url, None);
+    }
+
+    #[test]
+    fn forgetting_links_removes_one_session_or_all() {
+        let db = Database::open_in_memory().expect("db");
+        let link = |key: &str| JiraSessionLink {
+            key: key.to_owned(),
+            summary: "Private title".to_owned(),
+            status: "To Do".to_owned(),
+            url: String::new(),
+            project_key: "ENG".to_owned(),
+            pr_url: None,
+        };
+        let mut links = BTreeMap::new();
+        links.insert("a".to_owned(), link("ENG-1"));
+        links.insert("b".to_owned(), link("ENG-2"));
+        save_session_links(&db, &links).expect("save");
+        forget_session_link(&db, "a");
+        let left = load_session_links(&db).expect("load");
+        assert_eq!(left.keys().collect::<Vec<_>>(), vec!["b"]);
+        forget_all_session_links(&db);
+        assert!(load_session_links(&db).expect("load").is_empty());
+    }
+
+    #[test]
+    fn changed_site_url_needs_a_fresh_token() {
+        assert!(test_needs_fresh_token("https://a.atlassian.net", "https://b.atlassian.net", false));
+        assert!(!test_needs_fresh_token("https://a.atlassian.net", "https://a.atlassian.net/", false));
+        assert!(!test_needs_fresh_token("https://a.atlassian.net", "https://b.atlassian.net", true));
+        assert!(!test_needs_fresh_token("", "https://b.atlassian.net", false));
     }
 }

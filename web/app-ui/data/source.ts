@@ -379,7 +379,7 @@ export interface Source {
   activityFeed?(query?: ActivityFeedQuery): Promise<ActivityFeedPage>;
   decide(id: string, allow: boolean, always: boolean | "provider_session"): Promise<void>;
   /** Starts a new chat in a folder; returns its id. */
-  launch(agent: Agent, folder: string, model?: string, options?: { worktree?: boolean; effort?: string; profileId?: string }): Promise<string>;
+  launch(agent: Agent, folder: string, model?: string, options?: { worktree?: boolean; branch?: string; effort?: string; profileId?: string }): Promise<string>;
   /** Asks the desktop for a folder; null when cancelled or not available here. */
   chooseFolder(): Promise<string | null>;
   /** Recent projects with their folders, most recent first. */

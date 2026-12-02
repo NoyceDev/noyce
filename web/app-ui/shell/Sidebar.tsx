@@ -114,7 +114,7 @@ export function Sidebar({ chats, projects, searchContent, width, view, chatId, o
       <button type="button" className="nav-row" title="Insights" aria-label="Insights" aria-current={view === 'insights' ? 'page' : undefined} onClick={() => onNavigate('insights')}><Icon name="insights" size={18} /><span className="nav-label">Insights</span></button>
       <button type="button" className="nav-row" title="Automations" aria-label="Automations" aria-current={view === 'automations' ? 'page' : undefined} onClick={() => onNavigate('automations')}><Icon name="clock" size={18} /><span className="nav-label">Automations</span></button>
       {source.desktop && onOpenJira && (
-        <button type="button" className="nav-row" title="Jira issues" aria-label="Jira issues" onClick={onOpenJira}><Icon name="search" size={18} /><span className="nav-label">Jira issues</span></button>
+        <button type="button" className="nav-row" title="Jira issues" aria-label="Jira issues" onClick={onOpenJira}><Icon name="issue" size={18} /><span className="nav-label">Jira issues</span></button>
       )}
 
       <div className="sidebar-tree-wrap">

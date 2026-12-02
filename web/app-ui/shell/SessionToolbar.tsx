@@ -37,14 +37,12 @@ export function SessionToolbar({
   useEffect(() => {
     setJiraPickerOpen(false);
     const api = source.desktop;
-    if (!api) {
-      setJiraLink(null);
-      return;
-    }
+    setJiraLink(null);
+    if (!api) return;
     let live = true;
     api.get<{ issue: JiraSessionLink | null }>(`sessions/${encodeURIComponent(chat.id)}/jira`)
       .then((res) => { if (live) setJiraLink(res.issue ?? null); })
-      .catch(() => { if (live) setJiraLink(null); });
+      .catch(() => { /* keep what is shown: a brief daemon hiccup must not hide a real link */ });
     return () => { live = false; };
   }, [source.desktop, chat.id]);
 

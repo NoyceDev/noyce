@@ -80,18 +80,33 @@ export function buildJiraSearchParams(opts: {
 export function isValidJiraSiteUrl(raw: string): boolean {
   const trimmed = raw.trim().replace(/\/+$/, '');
   if (!trimmed) return false;
-  const lower = trimmed.toLowerCase();
-  const allowed =
-    lower.startsWith('https://') ||
-    lower.startsWith('http://127.0.0.1') ||
-    lower.startsWith('http://localhost');
-  if (!allowed) return false;
-  const host = trimmed.split('://')[1]?.split('/')[0] ?? '';
-  return Boolean(host) && !/\s/.test(host);
+  const match = /^(https?):\/\/([^/?#]*)/i.exec(trimmed);
+  if (!match) return false;
+  const host = match[2];
+  if (!host || /[\s@]/.test(host)) return false;
+  if (match[1].toLowerCase() === 'https') return true;
+  const bare = host.replace(/:\d+$/, '').toLowerCase();
+  return bare === 'localhost' || bare === '127.0.0.1';
+}
+
+/** Jira project keys are an uppercase letter followed by uppercase letters or digits. */
+export function isValidJiraProjectKey(raw: string): boolean {
+  return /^[A-Z][A-Z0-9]+$/.test(raw.trim().toUpperCase());
 }
 
 export function formatJiraError(err: unknown, fallback: string): string {
   if (err instanceof Error && err.message.trim()) return err.message.trim();
   if (typeof err === 'string' && err.trim()) return err.trim();
   return fallback;
+}
+
+/** The daemon's machine-readable code (for example jira_not_configured), when it sent one. */
+export function jiraErrorCode(err: unknown): string {
+  const code = (err as { code?: unknown } | null)?.code;
+  return typeof code === 'string' ? code : '';
+}
+
+/** Errors that the Jira settings screen can fix. */
+export function jiraErrorNeedsSettings(code: string): boolean {
+  return code === 'jira_not_configured' || code === 'jira_bad_token' || code === 'jira_site_unreachable';
 }

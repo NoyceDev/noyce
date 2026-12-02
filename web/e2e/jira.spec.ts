@@ -96,7 +96,9 @@ test('Jira issue picker filters issues, starts a chat, and shows linked issue in
     });
   });
 
+  let launchBody: Record<string, unknown> = {};
   await page.route('**/api/v1/sessions/launch', async (route) => {
+    launchBody = route.request().postDataJSON();
     await route.fulfill({ json: { id: 'jira-chat-42', session_id: 'jira-chat-42' } });
   });
 
@@ -129,10 +131,13 @@ test('Jira issue picker filters issues, starts a chat, and shows linked issue in
   await openApp();
   await page.getByRole('button', { name: 'Jira issues' }).click();
   await expect(page.getByRole('dialog', { name: 'Jira issues' })).toBeVisible();
-  const issueRow = page.getByRole('option', { name: /ENG-42/ });
+  const issueRow = page.getByRole('button', { name: /ENG-42/ });
   await expect(issueRow).toContainText('Fix login timeout');
 
-  await page.getByRole('button', { name: 'Start chat' }).click();
+  await expect(page.getByText('Branch: eng-42')).toBeVisible();
+  await page.getByRole('button', { name: 'Start in worktree' }).click();
+  await expect.poll(() => launchBody.worktree_branch).toBe('eng-42');
+  expect(launchBody.worktree).toBe(true);
   await expect.poll(() => sentPrompt).toContain('ENG-42: Fix login timeout');
   await expect.poll(() => sentPrompt).toContain('Retry after 30s when session expires.');
   await expect.poll(() => (linkedBySession['jira-chat-42'] as { key?: string } | undefined)?.key).toBe('ENG-42');
@@ -140,4 +145,38 @@ test('Jira issue picker filters issues, starts a chat, and shows linked issue in
   // A real session in the list shows the linked issue in its header.
   await page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row').first().click();
   await expect(page.getByTestId('session-jira-badge')).toContainText('ENG-42');
+});
+
+test('Jira transition rules are picked from the project, not typed as IDs', async ({ page, openApp }) => {
+  let saved: Record<string, unknown> = {
+    site_url: 'https://acme.atlassian.net',
+    email: 'ada@example.com',
+    has_token: true,
+    project_transitions: {},
+  };
+  await page.route('**/api/v1/jira/config', async (route) => {
+    const req = route.request();
+    if (req.method() === 'PUT') saved = { ...saved, ...req.postDataJSON() };
+    await route.fulfill({ json: saved });
+  });
+  await page.route('**/api/v1/jira/issues?*', async (route) => {
+    await route.fulfill({ json: { jql: '', issues: [{ key: 'ENG-7', summary: 'Sample', description: '', status: 'To Do', project_key: 'ENG', url: 'https://acme.atlassian.net/browse/ENG-7' }] } });
+  });
+  await page.route('**/api/v1/jira/issues/ENG-7/transitions', async (route) => {
+    await route.fulfill({ json: { transitions: [{ id: '21', name: 'Start progress', to_status: 'In Progress' }, { id: '31', name: 'Finish', to_status: 'Done' }] } });
+  });
+
+  await openApp();
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page.getByRole('button', { name: 'Jira', exact: true }).click();
+
+  await page.getByLabel('Jira project key').fill('eng');
+  await page.getByRole('button', { name: 'Load transitions' }).click();
+  await page.getByRole('button', { name: 'Transition when a pull request is opened' }).click();
+  await page.getByRole('option', { name: /Start progress/ }).click();
+  await page.getByRole('button', { name: 'Transition when a pull request is merged' }).click();
+  await page.getByRole('option', { name: /Finish/ }).click();
+  await page.getByRole('button', { name: 'Add rule' }).click();
+  await expect(page.getByRole('status')).toContainText('Jira settings saved.');
+  await expect.poll(() => JSON.stringify(saved.project_transitions)).toBe(JSON.stringify({ ENG: { on_pr_open: '21', on_pr_merge: '31' } }));
 });

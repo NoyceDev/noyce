@@ -6,6 +6,9 @@ import {
   buildJiraSearchParams,
   isValidJiraSiteUrl,
   formatJiraError,
+  isValidJiraProjectKey,
+  jiraErrorCode,
+  jiraErrorNeedsSettings,
 } from '../app-ui/ui/jira.ts';
 
 test('branchNameForIssue normalizes Jira keys into clean git branch names', () => {
@@ -53,4 +56,28 @@ test('formatJiraError preserves server error copy and falls back cleanly', () =>
     'Jira rejected your email or API token.',
   );
   assert.equal(formatJiraError(null, 'Could not connect.'), 'Could not connect.');
+});
+
+test('isValidJiraSiteUrl rejects look-alike local hosts and embedded credentials', () => {
+  assert.equal(isValidJiraSiteUrl('http://localhost.evil.com'), false);
+  assert.equal(isValidJiraSiteUrl('http://127.0.0.1.evil.com'), false);
+  assert.equal(isValidJiraSiteUrl('http://localhost@evil.com'), false);
+  assert.equal(isValidJiraSiteUrl('http://localhost:8080'), true);
+});
+
+test('isValidJiraProjectKey needs capitals and digits starting with a letter', () => {
+  assert.equal(isValidJiraProjectKey('ENG'), true);
+  assert.equal(isValidJiraProjectKey('eng2'), true);
+  assert.equal(isValidJiraProjectKey('Done'), true);
+  assert.equal(isValidJiraProjectKey('2ENG'), false);
+  assert.equal(isValidJiraProjectKey('E'), false);
+  assert.equal(isValidJiraProjectKey('EN G'), false);
+});
+
+test('error codes decide when the settings shortcut shows', () => {
+  const err = Object.assign(new Error('x'), { code: 'jira_not_configured' });
+  assert.equal(jiraErrorCode(err), 'jira_not_configured');
+  assert.equal(jiraErrorCode(new Error('x')), '');
+  assert.equal(jiraErrorNeedsSettings('jira_bad_token'), true);
+  assert.equal(jiraErrorNeedsSettings('jira_not_found'), false);
 });

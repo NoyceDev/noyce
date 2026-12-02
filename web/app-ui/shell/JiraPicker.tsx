@@ -7,6 +7,8 @@ import {
   buildJiraSearchParams,
   formatJiraError,
   initialPromptForIssue,
+  jiraErrorCode,
+  jiraErrorNeedsSettings,
   type JiraIssue,
   type JiraSessionLink,
 } from '../ui/jira';
@@ -19,6 +21,7 @@ export function JiraPicker({
   onOpenSettings,
   onStartedChat,
   onLinked,
+  onNotice,
 }: {
   source: Source;
   projects: Project[];
@@ -28,6 +31,8 @@ export function JiraPicker({
   onOpenSettings?: () => void;
   onStartedChat?: (chatId: string) => void;
   onLinked?: (link: JiraSessionLink) => void;
+  /** Shown as a toast after the picker closes, for example when a session started but only partly set up. */
+  onNotice?: (message: string) => void;
 }) {
   const api = source.desktop;
   const dialog = useRef<HTMLDivElement>(null);
@@ -41,6 +46,8 @@ export function JiraPicker({
   const [loading, setLoading] = useState(false);
   const [starting, setStarting] = useState<'' | 'chat' | 'worktree' | 'link'>('');
   const [error, setError] = useState('');
+  const [errorCode, setErrorCode] = useState('');
+  const customJql = showJql && jql.trim() !== '';
 
   useEffect(() => {
     if (!folder && projects[0]?.folder) setFolder(projects[0].folder);
@@ -50,6 +57,7 @@ export function JiraPicker({
     if (!api) return;
     setLoading(true);
     setError('');
+    setErrorCode('');
     try {
       const qs = buildJiraSearchParams({
         q: opts?.q ?? query,
@@ -64,6 +72,7 @@ export function JiraPicker({
       setIssues([]);
       setSelected(null);
       setError(formatJiraError(e, 'Could not load Jira issues. Check your Jira connection in Settings > Jira.'));
+      setErrorCode(jiraErrorCode(e));
     } finally {
       setLoading(false);
     }
@@ -77,7 +86,17 @@ export function JiraPicker({
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null;
     dialog.current?.focus();
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { onClose(); return; }
+      if (e.key !== 'Tab' || !dialog.current) return;
+      const focusable = Array.from(dialog.current.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])'));
+      if (focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const current = document.activeElement;
+      if (e.shiftKey && (current === first || current === dialog.current)) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && current === last) { e.preventDefault(); first.focus(); }
+    };
     window.addEventListener('keydown', onKey);
     return () => {
       window.removeEventListener('keydown', onKey);
@@ -105,12 +124,14 @@ export function JiraPicker({
     if (!sessionId) return;
     setStarting('link');
     setError('');
+    setErrorCode('');
     try {
       const linked = await linkIssue(sessionId, issue);
       onLinked?.(linked);
       onClose();
     } catch (e) {
       setError(formatJiraError(e, 'Could not link this Jira issue to the session. Try again.'));
+      setErrorCode(jiraErrorCode(e));
     } finally {
       setStarting('');
     }
@@ -124,17 +145,38 @@ export function JiraPicker({
     }
     setStarting(worktree ? 'worktree' : 'chat');
     setError('');
+    setErrorCode('');
+    let chatId = '';
     try {
-      const chatId = await source.launch('claude-code', targetFolder, undefined, { worktree });
-      await linkIssue(chatId, issue);
-      await source.send(chatId, initialPromptForIssue(issue));
-      onStartedChat?.(chatId);
-      onClose();
+      chatId = await source.launch('claude-code', targetFolder, undefined, {
+        worktree,
+        ...(worktree ? { branch: branchNameForIssue(issue.key) } : {}),
+      });
     } catch (e) {
-      setError(formatJiraError(e, 'Could not start a session from this Jira issue. Check that the folder is accessible and try again.'));
-    } finally {
+      setError(formatJiraError(e, 'Could not start a session from this Jira issue. Check that the folder is accessible, and that a branch named for this issue does not already exist, then try again.'));
+      setErrorCode(jiraErrorCode(e));
       setStarting('');
+      return;
     }
+    // The session exists from here on. Open it even if a later step fails, so a retry never
+    // creates a second, duplicate session.
+    let problem = '';
+    try {
+      await linkIssue(chatId, issue);
+    } catch (e) {
+      problem = `The session started but ${issue.key} could not be linked: ${formatJiraError(e, 'Jira did not answer.')} Use the Jira button in the session header to link it again.`;
+    }
+    if (!problem) {
+      try {
+        await source.send(chatId, initialPromptForIssue(issue));
+      } catch (e) {
+        problem = `The session started and ${issue.key} is linked, but the issue text could not be sent: ${formatJiraError(e, 'the agent did not answer.')} Paste the issue details into the chat to continue.`;
+      }
+    }
+    if (problem) onNotice?.(problem);
+    onStartedChat?.(chatId);
+    onClose();
+    setStarting('');
   };
 
   return (
@@ -159,6 +201,7 @@ export function JiraPicker({
             className="input grow"
             aria-label="Search Jira issues"
             placeholder="Filter by key or summary (e.g. ENG-42)"
+            disabled={customJql}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
@@ -166,6 +209,7 @@ export function JiraPicker({
             type="button"
             className="btn"
             aria-pressed={mineOnly}
+            disabled={customJql}
             onClick={() => {
               const next = !mineOnly;
               setMineOnly(next);
@@ -199,11 +243,14 @@ export function JiraPicker({
             />
           </div>
         )}
+        {customJql && (
+          <p className="set-desc jira-jql-note">Your JQL is being used, so the search box and Assigned to me are paused. Clear the JQL to use them again.</p>
+        )}
 
         {error && (
           <div className="jira-error-box" role="alert">
             <p className="error">{error}</p>
-            {onOpenSettings && error.toLowerCase().includes('settings') && (
+            {onOpenSettings && jiraErrorNeedsSettings(errorCode) && (
               <button type="button" className="btn outline" onClick={() => { onClose(); onOpenSettings(); }}>
                 Open Jira settings
               </button>
@@ -211,10 +258,13 @@ export function JiraPicker({
           </div>
         )}
 
-        <div className="jira-issue-list" role="listbox" aria-label="Jira issues">
+        <p className="sr-only" role="status" aria-live="polite">
+          {loading ? 'Loading Jira issues.' : issues === null ? '' : `${issues.length} ${issues.length === 1 ? 'issue' : 'issues'} found.`}
+        </p>
+        <div className="jira-issue-list" aria-label="Jira issues" aria-busy={loading}>
           {issues === null && <p className="set-desc">Loading issues...</p>}
           {issues !== null && issues.length === 0 && !error && (
-            <p className="empty">No Jira issues matched this filter.</p>
+            <p className="empty">No Jira issues matched this filter. Try a different search, or turn off Assigned to me.</p>
           )}
           {(issues || []).map((issue) => {
             const active = selected?.key === issue.key;
@@ -222,8 +272,7 @@ export function JiraPicker({
               <button
                 key={issue.key}
                 type="button"
-                role="option"
-                aria-selected={active}
+                aria-pressed={active}
                 className={`jira-issue-row${active ? ' active' : ''}`}
                 onClick={() => setSelected(issue)}
               >

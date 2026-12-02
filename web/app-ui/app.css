@@ -2427,6 +2427,7 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
 }
 
 /* Jira integration: settings, issue picker, and session header badge */
+.jira-jql-note { margin: 0 0 8px; }
 .jira-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .jira-rule-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .jira-rule-form .input { flex: 1 1 130px; min-width: 0; }
