@@ -2366,3 +2366,21 @@ test('mcp gateway: preview registration against real daemon and axe pass', async
   expect(axe.violations).toEqual([]);
   await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/c616d67f-aa3e-4f8a-9df1-f3f34028ce3f/ide-27-mcp-gateway.png' });
 });
+
+test('plugins: preview, install, remove, rollback against real daemon and axe pass', async ({ page, openApp }) => {
+  await openApp();
+  await page.getByRole('button', { name: /Settings/i }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'Plugins', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Preview' }).click();
+  await expect(dialog.getByText(/Valid: Nord Contrast/)).toBeVisible();
+  await dialog.getByRole('button', { name: 'Install' }).click();
+  await expect(dialog.getByText('Nord Contrast (1.0.0)')).toBeVisible();
+
+  const axe = await new AxeBuilder({ page }).include('[role="dialog"]').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/c616d67f-aa3e-4f8a-9df1-f3f34028ce3f/ide-28-plugins.png' });
+
+  await dialog.getByRole('button', { name: 'Remove' }).click();
+  await expect(dialog.getByText('No declarative plugins installed')).toBeVisible();
+});

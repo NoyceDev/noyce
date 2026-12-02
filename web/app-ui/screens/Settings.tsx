@@ -10,7 +10,7 @@ import { usePref } from '../ui/prefs';
 import { AppLockSettings } from '../../components/AppLockGate';
 import { disableDeviceNotifications, getNotificationPermission, requestNotificationPermission, triggerServerPushTest } from '../../lib/notifications';
 
-const SECTIONS = ['General', 'Agents', 'Quick actions', 'Notifications', 'Devices and phone', 'Account', 'Appearance', 'Security', 'Advanced', 'Diagnostics', 'About'] as const;
+const SECTIONS = ['General', 'Agents', 'Quick actions', 'Notifications', 'Devices and phone', 'Account', 'Appearance', 'Plugins', 'Security', 'Advanced', 'Diagnostics', 'About'] as const;
 type Section = (typeof SECTIONS)[number];
 /** What the website and phone can change; the rest is set on the desktop itself. */
 const ACCOUNT_SECTIONS: Section[] = ['Account', 'Appearance', 'Notifications', 'Quick actions', 'Security'];
@@ -107,8 +107,9 @@ export function Settings({ source, onClose, initial }: { source: Source; onClose
           {section === 'Notifications' && source.kind === 'account' && <DevicePush />}
           {section === 'Security' && (source.kind === 'account' ? <Group title="Lock this device"><div className="set-row"><AppLockSettings /></div></Group> : <p className="set-desc">Your desktop is protected by your computer's sign-in. App lock is available in the phone app and website.</p>)}
           {section === 'Quick actions' && <QuickActions source={source} />}
+          {section === 'Plugins' && <PluginsPanel source={source} />}
           {section === 'Notifications' && <Notifications source={source} />}
-          {['Security', 'Quick actions', 'Notifications'].includes(section) || (section === 'Account' && source.account) ? null : !api && section !== 'Appearance' ? (
+          {['Security', 'Quick actions', 'Notifications', 'Plugins'].includes(section) || (section === 'Account' && source.account) ? null : !api && section !== 'Appearance' ? (
             <p className="set-desc">Open Gnomcode on your desktop, or connect to it, to change this.</p>
           ) : (
             <>
@@ -125,6 +126,117 @@ export function Settings({ source, onClose, initial }: { source: Source; onClose
         </div>}
       </div>
     </div>
+  );
+}
+
+const SAMPLE_PLUGIN = `schema_version = 1
+id = "nord-contrast"
+name = "Nord Contrast"
+version = "1.0.0"
+capabilities = ["theme"]
+[theme]
+bg = "#0f1117"
+fg = "#e6e8ee"`;
+
+type InstalledPlugin = { manifest: { id: string; name: string; version: string; capabilities: string[] }; enabled: boolean; contrast_ratio?: number | null };
+
+function PluginsPanel({ source }: { source: Source }) {
+  const [plugins, setPlugins] = useState<InstalledPlugin[] | null>(null);
+  const [canRollback, setCanRollback] = useState(false);
+  const [manifest, setManifest] = useState(SAMPLE_PLUGIN);
+  const [preview, setPreview] = useState('');
+  const [error, setError] = useState('');
+
+  const load = useCallback(() => {
+    source.command({ type: 'plugin_list' }, 'plugin_list', 5000)
+      .then((r) => {
+        setPlugins(Array.isArray(r.plugins) ? (r.plugins as InstalledPlugin[]) : []);
+        setCanRollback(Boolean(r.can_rollback));
+      })
+      .catch((e: Error) => { setError(e.message); setPlugins((p) => p ?? []); });
+  }, [source]);
+
+  useEffect(() => { load(); }, [load]);
+
+  const doPreview = async () => {
+    setError(''); setPreview('');
+    try {
+      const r = await source.command({ type: 'plugin_preview', manifest }, 'plugin_preview', 5000);
+      const m = r.manifest as { name?: string; capabilities?: string[] } | undefined;
+      setPreview(`Valid: ${m?.name || ''} · capabilities: ${(m?.capabilities || []).join(', ')}${r.contrast_ratio ? ` · contrast ${String(r.contrast_ratio)}:1` : ''}`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Preview failed');
+    }
+  };
+
+  const doInstall = async () => {
+    setError('');
+    try {
+      await source.command({ type: 'plugin_install', manifest }, 'plugin_installed', 5000);
+      setPreview('');
+      load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Install failed');
+    }
+  };
+
+  const doToggle = async (id: string, enabled: boolean) => {
+    setError('');
+    try {
+      await source.command({ type: 'plugin_toggle', id, enabled }, 'plugin_toggled', 5000);
+      load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Toggle failed');
+    }
+  };
+
+  const doRemove = async (id: string) => {
+    setError('');
+    try {
+      await source.command({ type: 'plugin_remove', id }, 'plugin_removed', 5000);
+      load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Remove failed');
+    }
+  };
+
+  const doRollback = async () => {
+    setError('');
+    try {
+      await source.command({ type: 'plugin_rollback' }, 'plugin_rolled_back', 5000);
+      load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Rollback failed');
+    }
+  };
+
+  return (
+    <>
+      <Group title="Install declarative TOML plugin">
+        <div className="set-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }}>
+          <textarea aria-label="Plugin TOML manifest" rows={6} value={manifest} onChange={(e) => setManifest(e.target.value)} style={{ fontFamily: 'var(--mono)', fontSize: '0.85em', padding: 8 }} />
+          <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+            <button type="button" className="btn outline" onClick={() => { void doPreview(); }}>Preview</button>
+            <button type="button" className="btn primary" onClick={() => { void doInstall(); }}>Install</button>
+            {canRollback && <button type="button" className="btn outline" onClick={() => { void doRollback(); }}>Rollback</button>}
+          </div>
+          {preview && <p className="set-desc" style={{ margin: 0 }}>{preview}</p>}
+          {error && <p className="error" role="alert" style={{ margin: 0 }}>{error}</p>}
+        </div>
+      </Group>
+      <Group title="Installed plugins">
+        {plugins === null && <SkRows n={2} />}
+        {plugins && plugins.length === 0 && <Row title="No declarative plugins installed" desc="Themes, CLI presets, and built-in hook recipes appear here." />}
+        {(plugins || []).map((p) => (
+          <Row key={p.manifest.id} title={`${p.manifest.name} (${p.manifest.version})`} desc={p.manifest.capabilities.join(', ')}>
+            <div className="row" style={{ gap: 8 }}>
+              <Switch label={`Enable ${p.manifest.name}`} on={p.enabled} onChange={(next) => { void doToggle(p.manifest.id, next); }} />
+              <button type="button" className="btn outline" onClick={() => { void doRemove(p.manifest.id); }}>Remove</button>
+            </div>
+          </Row>
+        ))}
+      </Group>
+    </>
   );
 }
 
