@@ -19,6 +19,7 @@ import { Insights } from '../screens/Insights';
 import { Automations } from '../screens/Automations';
 import { Sidebar } from './Sidebar';
 import { ChatActions } from '../ui/ChatActions';
+import { hostSwitchRows } from '../data/host-selection';
 import { useWorkspaceLayout } from '../ui/WorkspaceLayout';
 
 type Route = { view: 'home' | 'chat' | 'insights' | 'automations' | 'compare'; chatId: string | null };
@@ -327,6 +328,7 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
     );
   }
 
+  const switchRows = hostSwitchRows(hostSnap.hosts, hostSnap.id, link);
   const chatChanged = async (id: string, action: string) => {
     if ((action === 'delete' || action === 'archive') && current?.id === id) go('home');
     await refresh();
@@ -344,10 +346,18 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
         {current && <div className="crumb"><span>{current.project}</span><span aria-hidden="true">/</span><b>{current.title}</b></div>}
         {current && route.view === 'chat' && <ChatActions key={current.id} chat={current} source={source} onChanged={chatChanged} phoneItems={(close) => <>
           <button type="button" className="menu-item" onClick={() => { close(); setSearchMode('search'); }}><Icon name="search" size={16} /><span className="grow">Search</span></button>
-          {source.connection && <button type="button" className="menu-item" onClick={() => { close(); setSettingsOpen(true); }}>
+          {source.connection && (switchRows.length && source.connection.selectHost ? <div role="group" aria-label="Computer">
+            <div className="label">Computer</div>
+            {switchRows.map((h) => <button key={h.id} type="button" className="menu-item" aria-current={h.current || undefined} disabled={h.disabled}
+              onClick={() => { close(); if (!h.current) { source.connection?.selectHost?.(h.id); refresh(); } }}>
+              <span className={`host-dot ${h.current ? (link === 'ready' ? 'online' : 'offline') : h.status === 'Online' ? 'online' : 'offline'}`} aria-hidden="true" />
+              <span className="grow ellipsis">{h.name}</span><span className="sub">{h.status}</span>
+              {h.current && <Icon name="check" size={16} />}
+            </button>)}
+          </div> : <button type="button" className="menu-item" onClick={() => { close(); setSettingsOpen(true); }}>
             <span className={`host-dot ${link === 'ready' ? 'online' : 'offline'}`} aria-hidden="true" />
             <span className="grow ellipsis">{hostSnap.name || 'No computer'}</span><span className="sub">{link === 'ready' ? 'Connected' : 'Offline'}</span>
-          </button>}
+          </button>)}
         </>} />}
         <span className="spacer" />
         {source.connection && (

@@ -54,7 +54,7 @@ export function ChatActions({ chat, source, onChanged, phoneItems }: {
     </summary>
     {/* On a phone the menu is a sheet: a dimmed backdrop closes it, a titled head names it. */}
     <div className="menu-backdrop sheet-only" aria-hidden="true" onPointerDown={close} />
-    <div className="menu folder-popup" aria-label="Chat actions">
+    <div className="menu folder-popup" role="group" aria-label="Chat actions">
       <div className="label menu-head sheet-only"><span className="grow">Chat actions</span><button type="button" className="menu-close" aria-label="Close menu" onClick={close}><Icon name="close" size={16} /></button></div>
       {!renaming && phoneItems && <div className="sheet-only">{phoneItems(close)}<hr /></div>}
       {renaming ? <form onSubmit={(event) => { event.preventDefault(); void apply('rename'); }}>

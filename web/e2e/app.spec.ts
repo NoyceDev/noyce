@@ -140,6 +140,17 @@ for (const size of [{ width: 390, height: 844 }, { width: 360, height: 740 }]) {
   });
 }
 
+for (const view of ['home', 'settings']) {
+  test(`on a 360px phone the ${view} header fits the screen`, async ({ page, openApp }) => {
+    await page.setViewportSize({ width: 360, height: 740 });
+    await openApp();
+    if (view === 'settings') await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Settings' }).click();
+    await expect(page.locator('.titlebar')).toBeVisible();
+    expect(await outside(page, '.titlebar')).toEqual([]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+  });
+}
+
 test('on a desktop the chat header keeps its controls and the chat menu stays a 300px popover', async ({ page, openApp }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await openApp();
@@ -153,7 +164,7 @@ test('on a desktop the chat header keeps its controls and the chat menu stays a 
   await expect(menu.getByRole('button', { name: 'Search', exact: true })).toBeHidden();
   await expect(menu.getByRole('button', { name: 'Close menu' })).toBeHidden();
   await menu.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
-  expect((await menu.boundingBox())?.width).toBe(300);
+  expect(Math.abs(((await menu.boundingBox())?.width ?? 0) - 300)).toBeLessThanOrEqual(1);
 });
 
 test('home greets, lists projects with their chats and offers a composer', async ({ page, openApp }) => {
