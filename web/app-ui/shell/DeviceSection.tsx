@@ -50,11 +50,22 @@ interface CloudEnv {
   access_bind: string;
 }
 
+interface McpGatewayItem {
+  id: string;
+  server: string;
+  tool: string;
+  risk: string;
+  summary: string;
+  status: string;
+}
+
 export function DeviceSection({ source }: { source: Source }) {
   const [open, setOpen] = useState(false);
-  const [platform, setPlatform] = useState<'android' | 'ios' | 'desktop' | 'ssh' | 'cloud'>('android');
+  const [platform, setPlatform] = useState<'android' | 'ios' | 'desktop' | 'ssh' | 'cloud' | 'mcp'>('android');
   const [cloudEnvs, setCloudEnvs] = useState<CloudEnv[] | null>(null);
   const [cloudPreview, setCloudPreview] = useState<string>('');
+  const [mcpItems, setMcpItems] = useState<McpGatewayItem[] | null>(null);
+  const [mcpPreview, setMcpPreview] = useState<string>('');
   const [sshTargets, setSshTargets] = useState<SshTarget[] | null>(null);
   const [sshTunnels, setSshTunnels] = useState<SshTunnel[]>([]);
   const [sshHost, setSshHost] = useState('');
@@ -152,7 +163,7 @@ export function DeviceSection({ source }: { source: Source }) {
           setSshTargets((prev) => prev ?? []);
         })
         .finally(() => setLoading(false));
-    } else {
+    } else if (platform === 'cloud') {
       source.command({ type: 'cloud_env_list' }, 'cloud_env_list', 10000)
         .then((reply) => {
           const list = Array.isArray(reply.envs) ? (reply.envs as CloudEnv[]) : [];
@@ -161,6 +172,17 @@ export function DeviceSection({ source }: { source: Source }) {
         .catch((cause) => {
           setError(cause instanceof Error ? cause.message : 'Could not load cloud environments');
           setCloudEnvs((prev) => prev ?? []);
+        })
+        .finally(() => setLoading(false));
+    } else {
+      source.command({ type: 'mcp_gateway_list' }, 'mcp_gateway_list', 10000)
+        .then((reply) => {
+          const list = Array.isArray(reply.items) ? (reply.items as McpGatewayItem[]) : [];
+          setMcpItems(list);
+        })
+        .catch((cause) => {
+          setError(cause instanceof Error ? cause.message : 'Could not load MCP gateway items');
+          setMcpItems((prev) => prev ?? []);
         })
         .finally(() => setLoading(false));
     }
@@ -334,11 +356,31 @@ export function DeviceSection({ source }: { source: Source }) {
     }
   };
 
+  const previewMcpRegistration = async () => {
+    setError('');
+    try {
+      const reply = await source.command({ type: 'mcp_preview_registration', agent: 'claude', server_name: 'gnomcode' }, 'mcp_preview_registration', 5000);
+      setMcpPreview(`Apply via CLI: ${String(reply.apply_command ?? 'gnomcode integrate claude --mcp')}`);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not preview MCP registration');
+    }
+  };
+
+  const authorizeMcpItem = async (id: string, allow: boolean) => {
+    setError('');
+    try {
+      await source.command({ type: 'mcp_gateway_authorize', id, allow }, 'mcp_gateway_authorized', 5000);
+      loadDevices();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not decide MCP gateway request');
+    }
+  };
+
   return (
     <div>
       <button type="button" className="ov-row" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
         <Icon name="apps" /><span className="grow">Devices</span>
-        <span className="meta">{platform === 'android' ? 'Android' : platform === 'ios' ? 'iOS' : platform === 'ssh' ? 'SSH' : platform === 'cloud' ? 'Cloud' : 'Desktop'}</span>
+        <span className="meta">{platform === 'android' ? 'Android' : platform === 'ios' ? 'iOS' : platform === 'ssh' ? 'SSH' : platform === 'cloud' ? 'Cloud' : platform === 'mcp' ? 'MCP' : 'Desktop'}</span>
       </button>
       {open && (
         <div style={{ display: 'grid', gap: 8, padding: '6px 4px 10px' }}>
@@ -348,6 +390,7 @@ export function DeviceSection({ source }: { source: Source }) {
             <button type="button" className="btn sm" aria-pressed={platform === 'desktop'} onClick={() => { setPlatform('desktop'); setOutput(''); }}>Desktop</button>
             <button type="button" className="btn sm" aria-pressed={platform === 'ssh'} onClick={() => { setPlatform('ssh'); setOutput(''); }}>SSH</button>
             <button type="button" className="btn sm" aria-pressed={platform === 'cloud'} onClick={() => { setPlatform('cloud'); setOutput(''); }}>Cloud</button>
+            <button type="button" className="btn sm" aria-pressed={platform === 'mcp'} onClick={() => { setPlatform('mcp'); setOutput(''); }}>MCP</button>
             <span className="grow" />
             <button type="button" className="btn sm" disabled={loading} onClick={loadDevices}>Refresh</button>
           </div>
@@ -466,6 +509,28 @@ export function DeviceSection({ source }: { source: Source }) {
                 <div key={env.id} className="row" style={{ gap: 6, alignItems: 'center' }}>
                   <span className="grow small">{env.provider} ({env.region}) · {env.state} · {env.cost_basis.toUpperCase()}</span>
                   <button type="button" className="btn sm" onClick={() => { void teardownCloudEnv(env.id); }}>Teardown</button>
+                </div>
+              ))}
+            </>
+          )}
+          {platform === 'mcp' && (
+            <>
+              <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                <button type="button" className="btn sm" onClick={() => { void previewMcpRegistration(); }}>Preview registration</button>
+              </div>
+              {mcpPreview && <p className="faint small" style={{ margin: 0 }}>{mcpPreview}</p>}
+              {mcpItems && mcpItems.length === 0 && !error && (
+                <p className="ov-empty">No pending MCP tool approvals.</p>
+              )}
+              {(mcpItems || []).map((item) => (
+                <div key={item.id} className="row" style={{ gap: 6, alignItems: 'center' }}>
+                  <span className="grow small">{item.summary} ({item.status})</span>
+                  {item.status === 'pending' && (
+                    <>
+                      <button type="button" className="btn sm" onClick={() => { void authorizeMcpItem(item.id, true); }}>Approve</button>
+                      <button type="button" className="btn sm" onClick={() => { void authorizeMcpItem(item.id, false); }}>Deny</button>
+                    </>
+                  )}
                 </div>
               ))}
             </>

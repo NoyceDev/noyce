@@ -114,6 +114,41 @@ pub(crate) fn apply_hooks(
     Ok(())
 }
 
+/// Adds or removes Gnomcode's `mcpServers.gnomcode` entry without touching other servers.
+///
+/// # Errors
+/// When `mcpServers` has an unexpected non-object shape.
+pub(crate) fn apply_mcp_server(settings: &mut Value, exe: &str, remove: bool) -> Result<()> {
+    if remove {
+        if let Some(servers) = settings
+            .get_mut("mcpServers")
+            .and_then(Value::as_object_mut)
+        {
+            servers.remove("gnomcode");
+            if servers.is_empty() {
+                settings
+                    .as_object_mut()
+                    .map(|root| root.remove("mcpServers"));
+            }
+        }
+        return Ok(());
+    }
+    if settings.get("mcpServers").is_none() {
+        settings["mcpServers"] = json!({});
+    }
+    let servers = settings["mcpServers"]
+        .as_object_mut()
+        .context("Claude mcpServers must be an object")?;
+    servers.insert(
+        "gnomcode".to_owned(),
+        json!({
+            "command": exe,
+            "args": ["mcp-server"],
+        }),
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -213,5 +248,22 @@ mod tests {
     fn malformed_event_is_an_error_not_a_rewrite() {
         let mut settings = json!({"hooks": {"PermissionRequest": "nope"}});
         assert!(apply_hooks(&mut settings, EXE, false, true).is_err());
+    }
+
+    #[test]
+    fn apply_mcp_server_installs_and_restores_without_touching_other_servers() {
+        let original = json!({"mcpServers": {"other": {"command": "node", "args": ["srv.js"]}}});
+        let mut settings = original.clone();
+        apply_mcp_server(&mut settings, EXE, false).unwrap();
+        assert_eq!(
+            settings["mcpServers"]["gnomcode"]["args"],
+            json!(["mcp-server"])
+        );
+        assert_eq!(
+            settings["mcpServers"]["other"],
+            original["mcpServers"]["other"]
+        );
+        apply_mcp_server(&mut settings, EXE, true).unwrap();
+        assert_eq!(settings, original);
     }
 }
