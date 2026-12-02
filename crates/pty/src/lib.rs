@@ -140,14 +140,13 @@ fn launch_with_effort(
 }
 
 /// Arguments that let `agent` read one chat's attachment folder (kept in Gnomcode's data folder,
-/// outside the project) without a permission prompt. Only Claude Code takes `--add-dir`: Codex
-/// already reads outside its workspace and its `--add-dir` would grant writes, and Antigravity's
-/// `agy` has no confirmed `--add-dir` (an unknown flag would stop every launch), so both get
-/// nothing and Antigravity may ask once before reading an attachment. A WSL agent sees the
-/// Windows folder through `/mnt/<drive>`.
+/// outside the project) without a permission prompt. Claude Code and Antigravity (`agy --help`
+/// lists `--add-dir`) take it; Codex already reads outside its workspace and its `--add-dir`
+/// would grant writes, and other agents are not known to accept it (an unknown flag would stop
+/// every launch), so they get nothing. A WSL agent sees the Windows folder through `/mnt/<drive>`.
 #[must_use]
 pub fn attachment_access_args(agent: &str, repo: &Path, dir: &Path) -> Vec<String> {
-    if !matches!(agent, "claude" | "claude-code") {
+    if !matches!(agent, "claude" | "claude-code" | "agy" | "antigravity") {
         return Vec::new();
     }
     // shortcut: assumes the default `/mnt` automount root; a distro with a custom
@@ -3694,12 +3693,12 @@ mod attachment_access_tests {
         let repo = tempfile::tempdir().unwrap();
         let dir = repo.path().join("attachments").join("host-1");
         let expected = vec!["--add-dir".to_owned(), dir.display().to_string()];
-        for agent in ["claude", "claude-code"] {
+        // `agy --help` (checked 2026-12-03) lists `--add-dir  Add a directory to the workspace`.
+        for agent in ["claude", "claude-code", "agy", "antigravity"] {
             assert_eq!(attachment_access_args(agent, repo.path(), &dir), expected);
         }
         // Codex reads outside the workspace without a prompt; its --add-dir grants writes.
-        // Antigravity's `agy` has no confirmed `--add-dir`, and an unknown flag would stop it.
-        for agent in ["codex", "agy", "antigravity", "opencode", "terminal"] {
+        for agent in ["codex", "opencode", "terminal"] {
             assert!(attachment_access_args(agent, repo.path(), &dir).is_empty());
         }
     }
