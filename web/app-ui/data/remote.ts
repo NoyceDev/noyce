@@ -6,6 +6,7 @@ import { deviceProof, enrollmentDevice, forgetDevice, rememberDevice, savedDevic
 import { remoteRequestParts } from '../../lib/remote-upload.mjs';
 import { supabase } from '../../lib/supabase';
 import { parseHostCapabilities, pickActiveHost, type HostCapabilities, type PairedHost } from './host-selection';
+import { ago } from '../ui/format';
 
 export type LinkState = 'signed-out' | 'finding' | 'no-desktop' | 'approving' | 'connecting' | 'ready' | 'offline';
 
@@ -182,7 +183,7 @@ export class RemoteLink {
   }
 
   /** Picks the newest desktop with account access on and returns its approved offer. */
-  private async findOffer(owner: string, epoch: number): Promise<{ offer: DeviceOffer; name: string } | 'pending' | null> {
+  private async findOffer(owner: string, epoch: number): Promise<{ offer: DeviceOffer; name: string } | 'pending' | 'away' | 'remote-off' | null> {
     const hosts = await supabase.from('spawnt_desktops').select('id,name,last_seen_at,remote_enabled').eq('user_id', owner).abortSignal(AbortSignal.timeout(10000));
     if (hosts.error) throw new Error('Directory unavailable');
     const nowMs = Date.now();
@@ -203,6 +204,9 @@ export class RemoteLink {
     if (!desktop) return null;
     this.desktopId = desktop.id;
     this.desktopName = desktop.name || 'Your desktop';
+    // Waiting for an approval from a desktop that is away or has Remote off would never end.
+    if (!desktop.online) return 'away';
+    if (!desktop.remoteEnabled) return 'remote-off';
     for (let attempt = 0; attempt < 10; attempt++) {
       if (epoch !== this.epoch) return null;
       let saved = await within(enrollmentDevice(owner, desktop.id), 10000);
@@ -251,6 +255,16 @@ export class RemoteLink {
         this.reason = 'Your desktop has not approved this phone yet. Open Gnomcode on it and accept, then it connects on its own.';
         this.set('offline');
         this.retry = setTimeout(() => void this.connect(), 5000);
+        return;
+      }
+      if (found === 'away' || found === 'remote-off') {
+        const host = this.hosts.find((h) => h.id === this.desktopId);
+        const seen = host?.lastSeenAt ? ` It was last seen ${ago(host.lastSeenAt)} ago.` : '';
+        this.reason = found === 'away'
+          ? `${this.desktopName} is not online.${seen} Open Gnomcode on it and check it is signed in to your account (Settings, Account); this connects on its own once it is back.`
+          : `Remote is turned off on ${this.desktopName}. Turn it on there in Settings, Devices and phone.`;
+        this.set('offline');
+        this.retry = setTimeout(() => void this.connect(), 15000);
         return;
       }
       if (!found) return this.set('no-desktop');
