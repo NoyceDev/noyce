@@ -10,6 +10,7 @@ pub mod api;
 pub mod approvals;
 mod attachments;
 mod automation;
+mod bots;
 mod chat_images;
 mod cloud_worktree;
 mod continue_here;

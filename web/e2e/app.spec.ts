@@ -2403,3 +2403,16 @@ test('automations: create, pause, cancel scheduled prompt against real daemon an
   await expect(page.getByRole('button', { name: 'Resume' }).first()).toBeVisible();
   await page.getByRole('button', { name: 'Cancel' }).first().click();
 });
+
+test('bots: enable connector inbox against real daemon and axe pass', async ({ page, openApp }) => {
+  await openApp();
+  await page.getByRole('button', { name: 'Automations' }).click();
+  await expect(page.getByRole('heading', { name: 'Connector inbox (GitHub, Linear, Slack)' })).toBeVisible();
+  await page.getByLabel('Authorized repo or channel').fill('mwahaj36/gnomcode');
+  await page.getByRole('button', { name: 'Enable connector' }).click();
+  await expect(page.getByText('github · $2.00 cap')).toBeVisible();
+
+  const axe = await new AxeBuilder({ page }).include('[aria-label="Connector inbox"]').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/c616d67f-aa3e-4f8a-9df1-f3f34028ce3f/ide-30-bots.png' });
+});
