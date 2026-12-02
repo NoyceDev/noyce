@@ -1,11 +1,16 @@
 # Runs on Windows what CI runs, so a change is checked before it is pushed.
-#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-local.ps1 [-SkipE2E] [-E2EGrep <pattern>]
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-local.ps1 [-SkipE2E] [-E2EGrep <pattern>] [-Quick] [-RustPackages a,b] [-E2ESpecs e2e/x.spec.ts,e2e/y.spec.ts]
+# -Quick: fmt and clippy for the workspace, tests only for -RustPackages, and only the -E2ESpecs
+# spec files (plus app.spec smoke tests). CI on the integration branch runs everything.
 # Several worktrees may share one CARGO_TARGET_DIR. The build that produces the
 # gnomcode binary under test runs under a lock and the binary is copied out, so
 # parallel checks never test each other's builds.
 param(
   [switch]$SkipE2E,
-  [string]$E2EGrep = ''
+  [string]$E2EGrep = '',
+  [switch]$Quick,
+  [string[]]$RustPackages = @(),
+  [string[]]$E2ESpecs = @()
 )
 $ErrorActionPreference = 'Continue'
 $root = Split-Path -Parent $PSScriptRoot
@@ -18,7 +23,13 @@ function Step($name, [scriptblock]$body) {
   if ($LASTEXITCODE -ne 0) { $script:failed += $name; Write-Host "    FAILED: $name" }
 }
 
-Step 'rust quality gate' { powershell -NoProfile -ExecutionPolicy Bypass -File .agents/skills/rust-quality-gate/scripts/check.ps1 }
+if ($Quick) {
+  Step 'cargo fmt' { cargo fmt --all --check }
+  Step 'cargo clippy' { cargo clippy --workspace --all-targets -- -D warnings 2>&1 | Select-Object -Last 15 }
+  foreach ($pkg in $RustPackages) { Step "cargo test -p $pkg" { cargo test -p $pkg 2>&1 | Select-String -Pattern 'test result|FAILED|panicked' } }
+} else {
+  Step 'rust quality gate' { powershell -NoProfile -ExecutionPolicy Bypass -File .agents/skills/rust-quality-gate/scripts/check.ps1 }
+}
 
 Step 'web install' { Push-Location web; if (-not (Test-Path node_modules)) { npm ci --no-audit --no-fund | Out-Null }; Pop-Location; $global:LASTEXITCODE = 0 }
 Step 'web unit tests' { Push-Location web; node --test test/*.test.mjs | Select-Object -Last 8; Pop-Location }
@@ -50,7 +61,8 @@ if (-not $SkipE2E) {
   $out = Join-Path $root 'web\test-results'
   Step 'e2e' {
     Push-Location web
-    if ($E2EGrep) { npx playwright test --reporter=line -g $E2EGrep --output=$out | Select-Object -Last 12 }
+    if ($Quick -and $E2ESpecs.Count) { npx playwright test @E2ESpecs --reporter=line --output=$out | Select-Object -Last 12 }
+    elseif ($E2EGrep) { npx playwright test --reporter=line -g $E2EGrep --output=$out | Select-Object -Last 12 }
     else { npx playwright test --reporter=line --output=$out | Select-Object -Last 12 }
     Pop-Location
   }
