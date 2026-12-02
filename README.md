@@ -1,8 +1,8 @@
-# Gnomcode
+# Gnomcode ADE
 
-**When one AI coding agent runs out, keep going in another.**
+**The open-source Agentic Development Environment.**
 
-Gnomcode is an open source app for [Claude Code](https://claude.com/product/claude-code), [Codex](https://openai.com/codex/) and [Antigravity](https://antigravity.google/). Chat with all three in one place, see their limits and usage side by side, switch a task to another agent with a short handoff when a usage limit runs out, and follow and approve your agents from your phone over an end-to-end encrypted connection. It runs on your own computer, needs no account to start, and has no telemetry.
+Gnomcode ADE is an open-source, local-first Agentic Development Environment for [Claude Code](https://claude.com/product/claude-code), [Codex](https://openai.com/codex/), [Antigravity](https://antigravity.google/), and generic CLIs. Run agents in parallel across isolated Git worktrees, edit in Monaco, review diffs, orchestrate DAG workers, test web/mobile/desktop surfaces, and approve from your phone over an end-to-end encrypted connection. It runs on your own computer, needs no account to start, and has no telemetry.
 
 <p align="center">
   <a href="https://gnomcode.vercel.app">Website</a> &middot;
@@ -26,12 +26,12 @@ Gnomcode is an open source app for [Claude Code](https://claude.com/product/clau
 
 ## What you can do
 
-- **Switch when a limit runs out.** Gnomcode warns you before an agent's usage limit runs out and continues the task in another agent with a local briefing of the goal, changed files and recent activity. Choose whether it asks first, switches automatically or never switches, and which model each agent switches to.
-- **See what the agent really did.** Chats show the agent's reasoning, the commands it ran and the screenshots its tools took, grouped into one quiet line you can open. Only a short redacted summary of each step is stored, never tool output.
-- **Approve from your phone.** Pair the Android app or a phone browser to read chats, send instructions and allow or deny what an agent is waiting on. Everything is end-to-end encrypted, and nothing is ever approved automatically.
-- **Compare two agents.** Give one request to two agents in separate Git worktrees, compare their replies and changed files, keep the better result and discard the other.
-- **Search every chat.** Find words inside your Claude Code, Codex and Antigravity history, on your own computer.
-- **Know what it costs.** Tokens, estimated API-equivalent spend and quota per agent, with every number labelled `exact`, `estimated`, `api` or `unknown`, and what your monthly plan is worth.
+- **3x3 Bento Workspace & Monaco IDE.** Dock Overview, Files, Changes, Terminal, and Preview panes in a 3x3 bento grid. Edit in Monaco with diagnostics, jump via Quick Open, and review inline or side-by-side diffs with line comments and PR actions.
+- **Parallel Git Worktrees & Limit Handoffs.** Isolate every agent in its own Git worktree, compare replies side by side, and hand off seamlessly when a usage limit runs out with a compact briefing of goal and changed files.
+- **Tasks, DAG Orchestration & Scriptable CLI.** Pull GitHub and Linear tasks, fan out parallel DAG worker plans with quota stops and provenance, and automate workflows via `gnomcode ctl`.
+- **Multi-Surface QA & Design Mode.** Inspect live UI in embedded Browser or Remote Design Mode, run Playwright presets, drive Android ADB and macOS iOS Simulator, and run window-scoped Desktop QA with emergency stop.
+- **Remote Hosts, SSH, Cloud & MCP.** Approve from your phone with push alerts, enroll headless hosts (`gnomcode host`), forward SSH workspace ports, provision cloud worktrees, and connect stdio MCP server, scoped gateway (`integrate --mcp`), and TOML plugins.
+- **Automations, Bots & Local Dictation.** Run durable scheduled prompts, enable GitHub/Linear/Slack bot inboxes with write approval and redacted Markdown memory, and dictate locally with press-to-talk (no remote audio transfers).
 
 ---
 
