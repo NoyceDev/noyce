@@ -2814,3 +2814,41 @@ for (const size of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) 
     await expect(limit).toContainText('0% left');
   });
 }
+
+test('a subagent chat names its parent and opens it; the parent lists its subagents; a missing parent is explained', async ({ page, openApp }) => {
+  const base = { agent: 'claude-code', project_name: 'Atlas', repo_path: 'C:/work/atlas', state: 'idle', last_event_at: '2026-12-02T10:00:00Z', started_at: '2026-12-02T09:00:00Z' };
+  await page.route('**/api/v1/sessions?page=1*', (route) => route.fulfill({ json: { sessions: [
+    { ...base, id: 'p1', title: 'Plan the release', subagents: [{ id: 'c1', title: 'Review the tests', state: 'idle', last_event_at: base.last_event_at }] },
+    { ...base, id: 'orphan', title: 'Lost helper', parent_session_id: 'gone' },
+  ], total: 2 } }));
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await openApp('#/chat/c1');
+  const lineage = page.getByRole('region', { name: 'Parent chat' });
+  await expect(lineage).toContainText('Plan the release');
+  await expect(lineage).not.toContainText('Review the tests');
+  await expect(page.locator('.session-toolbar')).not.toContainText('No project');
+  await lineage.getByRole('button', { name: 'Open parent chat' }).click();
+  await expect(page).toHaveURL(/#\/chat\/p1/);
+  const subagents = page.locator('details.chat-subagents');
+  await subagents.locator('summary').click();
+  await expect(subagents.getByRole('button', { name: /Review the tests/ })).toBeVisible();
+  await openApp('#/chat/orphan');
+  await expect(page.getByRole('region', { name: 'Parent chat' })).toContainText('Parent chat unavailable');
+  await expect(page.getByRole('region', { name: 'Parent chat' }).getByRole('button', { name: 'Refresh chats' })).toBeVisible();
+
+  await page.setViewportSize({ width: 390, height: 800 });
+  await openApp('#/chat/c1');
+  const phone = page.getByRole('region', { name: 'Parent chat' });
+  const open = phone.getByRole('button', { name: 'Open parent chat' });
+  expect((await open.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  const axe = await new AxeBuilder({ page }).include('[aria-label="Parent chat"]').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+  await open.focus();
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(/#\/chat\/p1/);
+  const summary = page.locator('details.chat-subagents summary');
+  await summary.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('details.chat-subagents')).toHaveAttribute('open', '');
+});

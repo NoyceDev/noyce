@@ -159,19 +159,26 @@ function state(raw: RawSession): ChatState {
 }
 
 export function chatFromRow(raw: RawSession): Chat {
+  const title = raw.title?.trim() || raw.name?.trim() || 'Untitled chat';
+  const project = raw.project_name || raw.repo_path?.split(/[\\/]/).filter(Boolean).pop() || 'No project';
   return {
     id: raw.id,
     ...(raw.hosted_id && { hostedId: raw.hosted_id }),
-    title: raw.title?.trim() || raw.name?.trim() || 'Untitled chat',
+    title,
+    parentSessionId: raw.parent_session_id || undefined,
+    subagentDescription: raw.title?.trim() === 'Subagent' ? undefined : raw.title?.trim(),
     archived: raw.archived,
     agent: (raw.agent || 'unknown') as Agent,
     model: raw.model || undefined,
     // Older desktops send no project name to the phone; the folder's name is the same thing.
-    project: raw.project_name || raw.repo_path?.split(/[\\/]/).filter(Boolean).pop() || 'No project',
+    project,
     workspace: raw.repo_path || undefined,
     state: state(raw),
     lastAt: raw.last_event_at || '',
-    subagents: (raw.subagents || []).map(chatFromRow),
+    subagents: (raw.subagents || []).map((child) => ({
+      ...chatFromRow({ ...child, parent_session_id: raw.id, agent: child.agent || raw.agent, project_name: project, repo_path: raw.repo_path || child.repo_path }),
+      parent: { id: raw.id, title },
+    })),
     costUsd: raw.total_cost_usd,
     costBasis: (raw.cost_basis || 'unknown') as Trust,
     managed: typeof raw.managed === 'boolean' ? raw.managed : undefined,
@@ -262,11 +269,11 @@ export class LocalSource implements Source {
 
   async chats(): Promise<Chat[]> {
     const [data, hosted] = await Promise.all([
-      get<{ sessions?: RawSession[] }>('/api/v1/sessions?page=1&limit=200'),
+      get<{ sessions?: RawSession[] }>('/api/v1/sessions?page=1&limit=200&include_subagents=true'),
       get<{ sessions?: { session_id: string; agent: string; repo_path: string; started_at: string; title?: string; archived?: boolean; native_id?: string | null }[] }>('/api/v1/sessions/hosted').catch(() => ({ sessions: [] })),
     ]);
     // Subagents are listed under their parent chat, never as chats of their own.
-    const chats = (data.sessions || []).filter((s) => !s.parent_session_id).map(chatFromRow);
+    const chats = (data.sessions || []).map(chatFromRow);
     // A chat Gnomcode just started has no history yet; list it so it opens right away
     // (the same rule the Remote session list uses).
     for (const h of hosted.sessions || []) {

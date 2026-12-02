@@ -78,9 +78,9 @@ export class AccountSource implements Source {
 
   async chats(): Promise<Chat[]> {
     if (this.live) {
-      const reply = await this.link.request({ type: 'sessions', page: 1, limit: 200 }, 'sessions').catch(() => null);
+      const reply = await this.link.request({ type: 'sessions', page: 1, limit: 200, include_subagents: true }, 'sessions').catch(() => null);
       if (reply) {
-        const chats = ((reply.sessions as RawSession[]) || []).filter((s) => !s.parent_session_id).map(chatFromRow);
+        const chats = ((reply.sessions as RawSession[]) || []).map(chatFromRow);
         for (const c of chats) this.titles.set(c.id, c.title);
         this.liveChats = chats;
         return chats;

@@ -57,3 +57,16 @@ test('the git file list joins each file with its own hunks, renames under the ne
   assert.equal(out[3].pending, true, 'a file whose diff was left out loads when opened');
   assert.equal(out[0].git.staged, true);
 });
+
+test('nested chat rows inherit their parent project and retain their task description', () => {
+  const parent = chatFromRow({
+    id: 'parent', title: 'Parent plan', agent: 'codex', project_name: 'Project',
+    subagents: [{ id: 'child', title: 'Review tests', project_name: 'Other' }],
+  });
+  const [child] = parent.subagents;
+  assert.equal(child.project, 'Project');
+  assert.equal(child.agent, 'codex');
+  assert.equal(child.subagentDescription, 'Review tests');
+  assert.deepEqual(child.parent, { id: 'parent', title: 'Parent plan' });
+  assert.equal(chatFromRow({ id: 'orphan', parent_session_id: 'missing' }).parentSessionId, 'missing');
+});

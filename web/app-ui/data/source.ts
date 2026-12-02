@@ -24,6 +24,9 @@ export interface Chat {
   state: ChatState;
   lastAt: string;
   subagents: Chat[];
+  parentSessionId?: string;
+  parent?: { id: string; title: string };
+  subagentDescription?: string;
   costUsd?: number;
   costBasis?: Trust;
   profileId?: string;

@@ -765,6 +765,28 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
           onRefresh={() => setChangesTick((t) => t + 1)}
           onToast={setToast}
         />
+        {chat.parentSessionId && <section className="chat-lineage" aria-label="Parent chat" role={chat.parent ? undefined : 'status'}>
+          {chat.parent ? <>
+            <div className="grow"><div className="ov-label">Parent chat</div><strong>{chat.parent.title}</strong>
+              {chat.subagentDescription && chat.subagentDescription !== chat.title && <p className="small">{chat.subagentDescription}</p>}
+            </div>
+            <button type="button" className="btn sm" onClick={() => { if (chat.parent) onOpenChat(chat.parent.id); }}>Open parent chat</button>
+          </> : <>
+            <div className="grow"><div className="ov-label">Parent chat</div>
+              <p className="small">Parent chat unavailable. It may be archived, outside the chats loaded so far, or not synced yet. Refresh the list to look again, or reopen the parent in the original agent.</p>
+            </div>
+            <button type="button" className="btn sm" onClick={() => load()}>Refresh chats</button>
+          </>}
+        </section>}
+        {chat.subagents.length > 0 && <details className="chat-lineage chat-subagents">
+          <summary className="btn sm"><Icon name="chevronDown" size={14} /> Subagents · {chat.subagents.length}</summary>
+          {chat.subagents.map((s) => (
+            <button key={s.id} type="button" className="ov-row" onClick={() => onOpenChat(s.id)}>
+              <span className={`dot ${dotState(s)}`} aria-hidden="true" />
+              <span className="grow ellipsis">{s.title}</span><span className="meta">{s.state === 'running' ? 'running' : ago(s.lastAt)}</span>
+            </button>
+          ))}
+        </details>}
         <AskRail scroller={scroller} asks={(messages || []).filter((m) => m.role === 'user' && m.text.trim())} />
         <div className="chat-scroll" ref={scroller} onScroll={(e) => {
           const el = e.currentTarget;
@@ -1117,16 +1139,6 @@ function Overview({ source, chat, messages, refreshKey = 0, position, layout, on
       <button type="button" className="ov-row" onClick={() => onBrowser()}><Icon name="open" /><span className="grow">Browser preview</span></button>
       <BrowserSection source={source} chat={chat} onToast={onToast} onOpenPane={onBrowser} />
       <DeviceSection source={source} />
-
-      <div className="ov-sep" />
-      <div className="ov-label">Subagents{chat.subagents.length ? ` · ${chat.subagents.length}` : ''}</div>
-      {chat.subagents.length === 0 && <p className="ov-empty">None in this chat.</p>}
-      {chat.subagents.map((s) => (
-        <button key={s.id} type="button" className="ov-row" onClick={() => onOpenChat(s.id)}>
-          <span className={`dot ${dotState(s)}`} aria-hidden="true" />
-          <span className="grow ellipsis">{s.title}</span><span className="meta">{s.state === 'running' ? 'running' : ago(s.lastAt)}</span>
-        </button>
-      ))}
 
       <div className="ov-sep" />
       <QueueSection source={source} chat={chat} />
