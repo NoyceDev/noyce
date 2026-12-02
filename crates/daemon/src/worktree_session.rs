@@ -1339,7 +1339,7 @@ pub(crate) struct PrReviewItem {
     pub(crate) body: String,
 }
 
-/// Pre-flight PR, remote, target, CI check, and review status for a checkout.
+/// Pre-flight PR/MR, remote, target, CI check, approval, and review status for a checkout.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct PrStatus {
     pub(crate) forge: crate::forge::ForgeKind,
@@ -1489,9 +1489,11 @@ pub(crate) async fn git_pr_status(workspace: &Path, gh: &str) -> Result<PrStatus
     let mut reviews = Vec::new();
     let mut gh_error = None;
 
+    let gitlab_cfg = crate::forge::load_gitlab_config();
+    let configured_host = gitlab_cfg.as_ref().map(|c| c.host.as_str());
     let detected = remote
         .as_deref()
-        .map(|url| crate::forge::detect_forge(url, None));
+        .map(|url| crate::forge::detect_forge(url, configured_host));
     let forge = detected
         .as_ref()
         .map_or(crate::forge::ForgeKind::Unknown, |d| d.kind);
@@ -1523,6 +1525,39 @@ pub(crate) async fn git_pr_status(workspace: &Path, gh: &str) -> Result<PrStatus
             }
             None => {
                 gh_error = Some(crate::forge::ForgeError::BitbucketMissingCredentials.to_string());
+            }
+        }
+    } else if let Some(ref detected_forge) = detected
+        && detected_forge.kind == crate::forge::ForgeKind::Gitlab
+    {
+        match gitlab_cfg {
+            Some(cfg) => {
+                match crate::forge::gitlab_mr_status(
+                    &detected_forge.api_base,
+                    &detected_forge.project_path,
+                    &branch,
+                    &cfg.token,
+                )
+                .await
+                {
+                    Ok(mr) => {
+                        existing_pr = mr.existing_pr;
+                        approvals = mr.approvals;
+                        checks = mr.checks;
+                        reviews = mr.reviews;
+                    }
+                    Err(err) => {
+                        gh_error = Some(err.to_string());
+                    }
+                }
+            }
+            None => {
+                gh_error = Some(
+                    crate::forge::ForgeError::GitlabMissingToken {
+                        host: detected_forge.host.clone(),
+                    }
+                    .to_string(),
+                );
             }
         }
     } else if remote.is_some() {
@@ -1609,6 +1644,40 @@ pub(crate) async fn git_open_pr_with_draft(
     let title_trimmed = title.map(str::trim).filter(|s| !s.is_empty());
     let body_trimmed = body.map(str::trim).filter(|s| !s.is_empty());
     let base_trimmed = base.map(str::trim).filter(|s| !s.is_empty());
+
+    if status.forge == crate::forge::ForgeKind::Gitlab {
+        let remote_url = status.remote.as_deref().unwrap_or("");
+        let gitlab_cfg = crate::forge::load_gitlab_config().ok_or_else(|| {
+            let host = crate::forge::detect_forge(remote_url, None).host;
+            WorktreeError::PullRequest(
+                crate::forge::ForgeError::GitlabMissingToken {
+                    host: if host.is_empty() {
+                        crate::forge::DEFAULT_GITLAB_HOST.to_owned()
+                    } else {
+                        host
+                    },
+                }
+                .to_string(),
+            )
+        })?;
+        let detected = crate::forge::detect_forge(remote_url, Some(&gitlab_cfg.host));
+        let target = base_trimmed.unwrap_or("main");
+        return crate::forge::gitlab_create_mr(
+            &detected.api_base,
+            &detected.project_path,
+            &gitlab_cfg.token,
+            &branch,
+            target,
+            title_trimmed.unwrap_or(&branch),
+            body_trimmed.unwrap_or(""),
+        )
+        .await
+        .map_err(|err| {
+            WorktreeError::PullRequest(format!(
+                "Pushed {branch} to origin, but merge request creation failed: {err}"
+            ))
+        });
+    }
 
     if status.forge == crate::forge::ForgeKind::Bitbucket {
         let cfg = crate::forge::load_bitbucket_config().ok_or_else(|| {

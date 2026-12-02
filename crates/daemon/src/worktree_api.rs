@@ -655,7 +655,12 @@ async fn git_remote_command(
                         Some(url.clone()),
                     )
                     .await;
-                    Ok(("Pull request ready:".to_owned(), Some(url)))
+                    let label = if url.contains("/merge_requests/") {
+                        "Merge request ready:"
+                    } else {
+                        "Pull request ready:"
+                    };
+                    Ok((label.to_owned(), Some(url)))
                 }
                 Err(error) => Err(error),
             }

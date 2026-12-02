@@ -144,6 +144,46 @@ pub(crate) enum ForgeError {
         "Could not save Bitbucket credentials locally. Check file permissions for your Gnomcode home directory and try again."
     )]
     Persistence,
+
+    #[error(
+        "GitLab token is not configured. Gnomcode needs a Personal Access Token to talk to {host}. Open Settings > GitLab, paste a token with the api scope, and save."
+    )]
+    GitlabMissingToken { host: String },
+
+    #[error(
+        "GitLab rejected your Personal Access Token (HTTP 401). The token may be invalid, revoked, or expired. Open Settings > GitLab, create a new token with the api scope, and save it."
+    )]
+    GitlabInvalidToken,
+
+    #[error(
+        "GitLab denied this action (HTTP 403). Your Personal Access Token is missing the required api scope or lacks project permissions. Create a token with the api scope in GitLab and update it in Settings > GitLab."
+    )]
+    GitlabMissingScope,
+
+    #[error(
+        "GitLab could not find project {project} (HTTP 404). The remote path may be wrong or your token cannot access this repository. Check the origin remote URL and confirm your token has access."
+    )]
+    GitlabNotFound { project: String },
+
+    #[error(
+        "GitLab already has a merge request for this branch (HTTP 409). Gnomcode cannot open a second one. Open the existing merge request from the dialog, or close it in GitLab and try again."
+    )]
+    GitlabMrAlreadyExists,
+
+    #[error(
+        "Could not reach GitLab at {host}. The server may be offline, blocked by a VPN or firewall, or using an invalid host URL. Check the host in Settings > GitLab and verify your network connection."
+    )]
+    GitlabUnreachable { host: String },
+
+    #[error(
+        "GitLab returned an unexpected error (HTTP {status}): {detail}. Check the GitLab instance status and try again."
+    )]
+    GitlabApi { status: u16, detail: String },
+
+    #[error(
+        "Could not save GitLab credentials locally. Check file permissions for your Gnomcode home directory and try again."
+    )]
+    GitlabPersistence,
 }
 
 /// Path to the owner-private Bitbucket credential file.
@@ -280,11 +320,15 @@ pub(crate) fn detect_forge(remote_url: &str, configured_gitlab_host: Option<&str
     }
 
     if host_lower == DEFAULT_GITLAB_HOST {
+        let api_base = configured_gitlab_host
+            .filter(|raw| bare_host(raw) == DEFAULT_GITLAB_HOST)
+            .map(api_base_for_host)
+            .unwrap_or_else(|| api_base_for_host(DEFAULT_GITLAB_HOST));
         return RemoteForge {
             kind: ForgeKind::Gitlab,
             host: host_lower,
             project_path,
-            api_base: format!("https://{DEFAULT_GITLAB_HOST}/api/v4"),
+            api_base,
         };
     }
 
@@ -292,11 +336,14 @@ pub(crate) fn detect_forge(remote_url: &str, configured_gitlab_host: Option<&str
         && !cfg_host.is_empty()
         && host_lower == *cfg_host
     {
+        let api_base = configured_gitlab_host
+            .map(api_base_for_host)
+            .unwrap_or_else(|| api_base_for_host(&host_lower));
         return RemoteForge {
             kind: ForgeKind::Gitlab,
-            host: host_lower.clone(),
+            host: host_lower,
             project_path,
-            api_base: format!("https://{host_lower}/api/v4"),
+            api_base,
         };
     }
 
@@ -322,7 +369,12 @@ fn parse_remote_host_and_path(raw: &str) -> Option<(String, String)> {
     {
         let (authority, path) = rest.split_once('/')?;
         let host = authority.rsplit('@').next().unwrap_or(authority);
-        let host = host.split(':').next().unwrap_or(host);
+        // The ssh port is not the web/API port, so drop it; http(s) keeps it.
+        let host = if trimmed.starts_with("ssh://") {
+            host.split(':').next().unwrap_or(host)
+        } else {
+            host
+        };
         (host, path)
     } else if let Some((left, path)) = trimmed.split_once(':') {
         if left.contains('/') {
@@ -891,12 +943,617 @@ pub(crate) struct BitbucketMergeOutcome {
     pub(crate) queued: bool,
 }
 
+fn gitlab_http_client() -> Result<reqwest::Client, ForgeError> {
+    http_client().map_err(|_| ForgeError::GitlabUnreachable {
+        host: DEFAULT_GITLAB_HOST.to_owned(),
+    })
+}
+
+/// Stored GitLab credentials (host + Personal Access Token).
+/// Never implements plain `Debug` of the token.
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct GitLabConfig {
+    pub(crate) host: String,
+    pub(crate) token: String,
+}
+
+impl fmt::Debug for GitLabConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GitLabConfig")
+            .field("host", &self.host)
+            .field("token", &"[REDACTED]")
+            .finish()
+    }
+}
+
+/// Non-secret GitLab configuration status returned to the UI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct GitLabConfigStatus {
+    pub(crate) configured: bool,
+    pub(crate) host: String,
+}
+
+/// Result of inspecting a GitLab Merge Request for a branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GitLabMrStatus {
+    pub(crate) existing_pr: Option<PrSummary>,
+    pub(crate) approvals: Option<PrApprovals>,
+    pub(crate) checks: Vec<PrCheckItem>,
+    pub(crate) reviews: Vec<PrReviewItem>,
+}
+
+/// Result of testing a GitLab Personal Access Token.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct GitLabTestResult {
+    pub(crate) ok: bool,
+    pub(crate) username: String,
+    pub(crate) host: String,
+    pub(crate) message: String,
+}
+
+/// Path to the owner-private GitLab credential file.
+#[must_use]
+pub(crate) fn config_path() -> PathBuf {
+    gnomcode_platform::gnomcode_home().join("gitlab-forge.json")
+}
+
+/// Normalizes a user-supplied GitLab host (strips trailing slashes; defaults to `gitlab.com`).
+#[must_use]
+pub(crate) fn normalize_host(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        DEFAULT_GITLAB_HOST.to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// Recovers the display host (`git.corp:8443`) from an API base URL (`https://git.corp:8443/api/v4`).
+#[must_use]
+pub(crate) fn host_from_api_base(api_base: &str) -> String {
+    let trimmed = api_base.trim().trim_end_matches('/');
+    let without_api = trimmed.strip_suffix("/api/v4").unwrap_or(trimmed);
+    without_api
+        .strip_prefix("https://")
+        .or_else(|| without_api.strip_prefix("http://"))
+        .unwrap_or(without_api)
+        .to_owned()
+}
+
+/// Picks the host and token for a connection test. A saved token is reused only when the
+/// host being tested is the saved host, so it is never sent to a different server.
+pub(crate) fn resolve_test_credentials(
+    saved: Option<&GitLabConfig>,
+    host: &str,
+    token: &str,
+) -> Result<(String, String), ForgeError> {
+    let host = if host.trim().is_empty() {
+        saved.map_or_else(|| DEFAULT_GITLAB_HOST.to_owned(), |c| c.host.clone())
+    } else {
+        normalize_host(host)
+    };
+    let token = token.trim();
+    if !token.is_empty() {
+        return Ok((host, token.to_owned()));
+    }
+    match saved {
+        Some(cfg) if bare_host(&cfg.host) == bare_host(&host) => Ok((host, cfg.token.clone())),
+        _ => Err(ForgeError::GitlabMissingToken { host }),
+    }
+}
+
+/// Builds the GitLab REST API v4 base URL from a configured host or bare hostname.
+#[must_use]
+pub(crate) fn api_base_for_host(host: &str) -> String {
+    let normalized = normalize_host(host);
+    if normalized.starts_with("http://") || normalized.starts_with("https://") {
+        format!("{normalized}/api/v4")
+    } else {
+        format!("https://{normalized}/api/v4")
+    }
+}
+
+/// Loads saved GitLab credentials from `path`, returning `None` if absent or invalid.
+#[must_use]
+pub(crate) fn load_gitlab_config_from(path: &Path) -> Option<GitLabConfig> {
+    let bytes = std::fs::read(path).ok()?;
+    let cfg: GitLabConfig = serde_json::from_slice(&bytes).ok()?;
+    if cfg.token.trim().is_empty() {
+        return None;
+    }
+    Some(GitLabConfig {
+        host: normalize_host(&cfg.host),
+        token: cfg.token.trim().to_owned(),
+    })
+}
+
+/// Loads saved GitLab credentials from the default owner-private path.
+#[must_use]
+pub(crate) fn load_gitlab_config() -> Option<GitLabConfig> {
+    load_gitlab_config_from(&config_path())
+}
+
+/// Returns non-secret GitLab configuration status for the UI.
+#[must_use]
+pub(crate) fn gitlab_config_status_from(path: &Path) -> GitLabConfigStatus {
+    match load_gitlab_config_from(path) {
+        Some(cfg) => GitLabConfigStatus {
+            configured: true,
+            host: cfg.host,
+        },
+        None => GitLabConfigStatus {
+            configured: false,
+            host: DEFAULT_GITLAB_HOST.to_owned(),
+        },
+    }
+}
+
+/// Saves GitLab host and PAT atomically with owner-only file permissions.
+pub(crate) fn save_gitlab_config_at(
+    path: &Path,
+    host: &str,
+    token: &str,
+) -> Result<GitLabConfigStatus, ForgeError> {
+    let normalized_host = normalize_host(host);
+    let trimmed_token = token.trim();
+    // An empty token keeps the saved one, so the host can be changed on its own.
+    let token_to_save = if trimmed_token.is_empty() {
+        load_gitlab_config_from(path).map(|c| c.token)
+    } else {
+        Some(trimmed_token.to_owned())
+    };
+    let Some(token_to_save) = token_to_save else {
+        return Err(ForgeError::GitlabMissingToken {
+            host: normalized_host,
+        });
+    };
+    let cfg = GitLabConfig {
+        host: normalized_host.clone(),
+        token: token_to_save,
+    };
+    let bytes = serde_json::to_vec(&cfg).map_err(|_| ForgeError::GitlabPersistence)?;
+    gnomcode_platform::write_private_file(path, &bytes)
+        .map_err(|_| ForgeError::GitlabPersistence)?;
+    Ok(GitLabConfigStatus {
+        configured: true,
+        host: normalized_host,
+    })
+}
+
+/// Removes saved GitLab credentials if present.
+pub(crate) fn clear_gitlab_config_at(path: &Path) -> Result<GitLabConfigStatus, ForgeError> {
+    if path.exists() {
+        std::fs::remove_file(path).map_err(|_| ForgeError::GitlabPersistence)?;
+    }
+    Ok(GitLabConfigStatus {
+        configured: false,
+        host: DEFAULT_GITLAB_HOST.to_owned(),
+    })
+}
+
+/// Percent-encodes a GitLab project path (`group/sub/repo` -> `group%2Fsub%2Frepo`).
+#[must_use]
+pub(crate) fn encode_project_path(project_path: &str) -> String {
+    let mut out = String::with_capacity(project_path.len() + 8);
+    for b in project_path.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            _ => {
+                use std::fmt::Write as _;
+                let _ = write!(out, "%{b:02X}");
+            }
+        }
+    }
+    out
+}
+
+fn map_status_error(status: u16, body: &str, project: &str) -> ForgeError {
+    match status {
+        401 => ForgeError::GitlabInvalidToken,
+        403 => ForgeError::GitlabMissingScope,
+        404 => ForgeError::GitlabNotFound {
+            project: project.to_owned(),
+        },
+        _ => {
+            let detail = serde_json::from_str::<Value>(body)
+                .ok()
+                .and_then(|v| {
+                    v.get("message")
+                        .or_else(|| v.get("error"))
+                        .map(|m| match m {
+                            Value::String(s) => s.clone(),
+                            Value::Array(arr) => arr
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .collect::<Vec<_>>()
+                                .join("; "),
+                            other => other.to_string(),
+                        })
+                })
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| body.lines().next().unwrap_or("request failed").to_owned());
+            ForgeError::GitlabApi {
+                status,
+                detail: detail.chars().take(200).collect(),
+            }
+        }
+    }
+}
+
+/// Verifies a GitLab Personal Access Token against `/api/v4/user` and checks token scopes when available.
+pub(crate) async fn test_gitlab_connection(
+    api_base: &str,
+    host: &str,
+    token: &str,
+) -> Result<GitLabTestResult, ForgeError> {
+    let trimmed_token = token.trim();
+    if trimmed_token.is_empty() {
+        return Err(ForgeError::GitlabMissingToken {
+            host: normalize_host(host),
+        });
+    }
+    let client = gitlab_http_client()?;
+    let user_url = format!("{}/user", api_base.trim_end_matches('/'));
+    let resp = client
+        .get(&user_url)
+        .header("PRIVATE-TOKEN", trimmed_token)
+        .send()
+        .await
+        .map_err(|_| ForgeError::GitlabUnreachable {
+            host: normalize_host(host),
+        })?;
+    let status = resp.status().as_u16();
+    let body = resp.text().await.unwrap_or_default();
+    if status != 200 {
+        return Err(map_status_error(status, &body, host));
+    }
+    let val: Value = serde_json::from_str(&body).map_err(|_| ForgeError::GitlabApi {
+        status,
+        detail: "Invalid JSON response from GitLab /user endpoint".to_owned(),
+    })?;
+    let username = val
+        .get("username")
+        .and_then(Value::as_str)
+        .unwrap_or("gitlab-user")
+        .to_owned();
+
+    // Best-effort scope check via /personal_access_tokens/self (GitLab 16+).
+    let self_url = format!(
+        "{}/personal_access_tokens/self",
+        api_base.trim_end_matches('/')
+    );
+    if let Ok(pat_resp) = client
+        .get(&self_url)
+        .header("PRIVATE-TOKEN", trimmed_token)
+        .send()
+        .await
+        && pat_resp.status().is_success()
+        && let Ok(pat_val) = pat_resp.json::<Value>().await
+        && let Some(scopes) = pat_val.get("scopes").and_then(Value::as_array)
+    {
+        let has_api = scopes.iter().filter_map(Value::as_str).any(|s| s == "api");
+        if !has_api {
+            return Err(ForgeError::GitlabMissingScope);
+        }
+    }
+
+    Ok(GitLabTestResult {
+        ok: true,
+        username: username.clone(),
+        host: normalize_host(host),
+        message: format!("Connected to {} as @{username}.", normalize_host(host)),
+    })
+}
+
+/// Fetches Merge Request status, approvals, pipelines, and comments for `branch`.
+pub(crate) async fn gitlab_mr_status(
+    api_base: &str,
+    project_path: &str,
+    branch: &str,
+    token: &str,
+) -> Result<GitLabMrStatus, ForgeError> {
+    let trimmed_token = token.trim();
+    if trimmed_token.is_empty() {
+        return Err(ForgeError::GitlabMissingToken {
+            host: host_from_api_base(api_base),
+        });
+    }
+    let client = gitlab_http_client()?;
+    let encoded = encode_project_path(project_path);
+    let base = api_base.trim_end_matches('/');
+
+    let encoded_branch = encode_project_path(branch);
+    let list_url = format!(
+        "{base}/projects/{encoded}/merge_requests?source_branch={encoded_branch}&state=all&order_by=updated_at&sort=desc&per_page=5"
+    );
+    let resp = client
+        .get(&list_url)
+        .header("PRIVATE-TOKEN", trimmed_token)
+        .send()
+        .await
+        .map_err(|_| ForgeError::GitlabUnreachable {
+            host: host_from_api_base(base),
+        })?;
+    let status = resp.status().as_u16();
+    let body = resp.text().await.unwrap_or_default();
+    if status != 200 {
+        return Err(map_status_error(status, &body, project_path));
+    }
+
+    let items: Vec<Value> = serde_json::from_str(&body).unwrap_or_default();
+    let mr = items
+        .iter()
+        .find(|m| m.get("state").and_then(Value::as_str) == Some("opened"))
+        .or_else(|| items.first());
+
+    let Some(mr) = mr else {
+        return Ok(GitLabMrStatus {
+            existing_pr: None,
+            approvals: None,
+            checks: Vec::new(),
+            reviews: Vec::new(),
+        });
+    };
+
+    let iid = mr.get("iid").and_then(Value::as_u64).unwrap_or(0);
+    let url = mr
+        .get("web_url")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let raw_state = mr.get("state").and_then(Value::as_str).unwrap_or("opened");
+    let state = match raw_state {
+        "opened" => "OPEN",
+        "merged" => "MERGED",
+        "closed" => "CLOSED",
+        other => other,
+    }
+    .to_owned();
+    let title: String = mr
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .chars()
+        .take(200)
+        .collect();
+    let base_branch = mr
+        .get("target_branch")
+        .and_then(Value::as_str)
+        .unwrap_or("main")
+        .to_owned();
+
+    let summary = PrSummary {
+        number: iid,
+        url,
+        state,
+        title,
+        base_branch,
+    };
+
+    // Approvals (best-effort; some GitLab editions return 404).
+    let approvals = {
+        let url = format!("{base}/projects/{encoded}/merge_requests/{iid}/approvals");
+        match client
+            .get(&url)
+            .header("PRIVATE-TOKEN", trimmed_token)
+            .send()
+            .await
+        {
+            Ok(r) if r.status().is_success() => r.json::<Value>().await.ok().map(|v| {
+                let approved_by: Vec<String> = v
+                    .get("approved_by")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|entry| {
+                                entry
+                                    .pointer("/user/username")
+                                    .or_else(|| entry.pointer("/user/name"))
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let approved_count = approved_by.len() as u64;
+                let approvals_required = v
+                    .get("approvals_required")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let approved = v
+                    .get("approved")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(approved_count >= approvals_required && approved_count > 0);
+                PrApprovals {
+                    approved,
+                    approved_count,
+                    approvals_required,
+                    approved_by,
+                }
+            }),
+            _ => None,
+        }
+    };
+
+    // Pipelines -> PrCheckItem.
+    let checks = {
+        let url = format!("{base}/projects/{encoded}/merge_requests/{iid}/pipelines?per_page=10");
+        match client
+            .get(&url)
+            .header("PRIVATE-TOKEN", trimmed_token)
+            .send()
+            .await
+        {
+            Ok(r) if r.status().is_success() => r
+                .json::<Vec<Value>>()
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .take(20)
+                .map(|p| {
+                    let id = p.get("id").and_then(Value::as_u64).unwrap_or(0);
+                    let raw = p.get("status").and_then(Value::as_str).unwrap_or("unknown");
+                    let (check_status, conclusion) = map_pipeline_status(raw);
+                    let details_url = p
+                        .get("web_url")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    PrCheckItem {
+                        name: format!("Pipeline #{id}"),
+                        status: check_status.to_owned(),
+                        conclusion: conclusion.to_owned(),
+                        details_url,
+                    }
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    };
+
+    // MR notes/comments -> PrReviewItem (skip system notes).
+    let reviews = {
+        let url =
+            format!("{base}/projects/{encoded}/merge_requests/{iid}/notes?per_page=30&sort=asc");
+        match client
+            .get(&url)
+            .header("PRIVATE-TOKEN", trimmed_token)
+            .send()
+            .await
+        {
+            Ok(r) if r.status().is_success() => r
+                .json::<Vec<Value>>()
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|n| !n.get("system").and_then(Value::as_bool).unwrap_or(false))
+                .take(30)
+                .filter_map(|n| {
+                    let body: String = n
+                        .get("body")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .chars()
+                        .take(600)
+                        .collect();
+                    if body.is_empty() {
+                        return None;
+                    }
+                    let author = n
+                        .pointer("/author/username")
+                        .or_else(|| n.pointer("/author/name"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("reviewer")
+                        .to_owned();
+                    let resolved = n.get("resolved").and_then(Value::as_bool).unwrap_or(false);
+                    let state = if resolved { "RESOLVED" } else { "COMMENTED" }.to_owned();
+                    Some(PrReviewItem {
+                        author,
+                        state,
+                        body,
+                    })
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    };
+
+    Ok(GitLabMrStatus {
+        existing_pr: Some(summary),
+        approvals,
+        checks,
+        reviews,
+    })
+}
+
+fn map_pipeline_status(raw: &str) -> (&'static str, &'static str) {
+    match raw {
+        "success" => ("COMPLETED", "SUCCESS"),
+        "failed" => ("COMPLETED", "FAILURE"),
+        "canceled" | "cancelled" => ("COMPLETED", "CANCELLED"),
+        "skipped" => ("COMPLETED", "SKIPPED"),
+        "running" | "pending" | "created" | "preparing" | "waiting_for_resource" => {
+            ("IN_PROGRESS", "")
+        }
+        _ => ("QUEUED", ""),
+    }
+}
+
+/// Creates a GitLab Merge Request via REST API v4 and returns its `web_url`.
+pub(crate) async fn gitlab_create_mr(
+    api_base: &str,
+    project_path: &str,
+    token: &str,
+    source_branch: &str,
+    target_branch: &str,
+    title: &str,
+    description: &str,
+) -> Result<String, ForgeError> {
+    let trimmed_token = token.trim();
+    if trimmed_token.is_empty() {
+        return Err(ForgeError::GitlabMissingToken {
+            host: host_from_api_base(api_base),
+        });
+    }
+    let client = gitlab_http_client()?;
+    let encoded = encode_project_path(project_path);
+    let url = format!(
+        "{}/projects/{encoded}/merge_requests",
+        api_base.trim_end_matches('/')
+    );
+    let effective_title = if title.trim().is_empty() {
+        source_branch
+    } else {
+        title.trim()
+    };
+    let payload = json!({
+        "source_branch": source_branch,
+        "target_branch": target_branch,
+        "title": effective_title,
+        "description": description.trim(),
+    });
+    let resp = client
+        .post(&url)
+        .header("PRIVATE-TOKEN", trimmed_token)
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|_| ForgeError::GitlabUnreachable {
+            host: host_from_api_base(api_base),
+        })?;
+    let status = resp.status().as_u16();
+    let body = resp.text().await.unwrap_or_default();
+    if status == 409 {
+        return Err(ForgeError::GitlabMrAlreadyExists);
+    }
+    if status != 200 && status != 201 {
+        return Err(map_status_error(status, &body, project_path));
+    }
+    let val: Value = serde_json::from_str(&body).map_err(|_| ForgeError::GitlabApi {
+        status,
+        detail: "Invalid JSON response from GitLab merge_requests endpoint".to_owned(),
+    })?;
+    val.get("web_url")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| ForgeError::GitlabApi {
+            status,
+            detail: "GitLab did not return a merge request URL".to_owned(),
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::Router;
-    use axum::http::StatusCode;
+    use axum::http::{HeaderMap, StatusCode};
     use axum::routing::{get, post};
+    use axum::{Json, Router, extract::State};
+    use std::sync::Arc;
+    use tokio::net::TcpListener;
 
     #[test]
     fn detects_bitbucket_github_and_gitlab_remotes() {
@@ -1234,5 +1891,331 @@ mod tests {
             .await
             .expect("status");
         assert_eq!(status.existing_pr.expect("pr").number, 9);
+    }
+
+    #[test]
+    fn detects_github_gitlab_and_self_hosted_remotes() {
+        let gh_ssh = detect_forge("git@github.com:org/repo.git", None);
+        assert_eq!(gh_ssh.kind, ForgeKind::Github);
+        assert_eq!(gh_ssh.project_path, "org/repo");
+
+        let gh_https = detect_forge("https://github.com/org/repo.git", None);
+        assert_eq!(gh_https.kind, ForgeKind::Github);
+
+        let gl_ssh = detect_forge("git@gitlab.com:group/sub/project.git", None);
+        assert_eq!(gl_ssh.kind, ForgeKind::Gitlab);
+        assert_eq!(gl_ssh.project_path, "group/sub/project");
+        assert_eq!(gl_ssh.api_base, "https://gitlab.com/api/v4");
+
+        let gl_https = detect_forge("https://gitlab.com/group/project", None);
+        assert_eq!(gl_https.kind, ForgeKind::Gitlab);
+        assert_eq!(gl_https.project_path, "group/project");
+
+        let self_hosted_unconfigured = detect_forge("git@git.corp.example:team/service.git", None);
+        assert_eq!(self_hosted_unconfigured.kind, ForgeKind::Unknown);
+
+        let self_hosted = detect_forge(
+            "ssh://git@git.corp.example/team/service.git",
+            Some("https://git.corp.example"),
+        );
+        assert_eq!(self_hosted.kind, ForgeKind::Gitlab);
+        assert_eq!(self_hosted.host, "git.corp.example");
+        assert_eq!(self_hosted.project_path, "team/service");
+        assert_eq!(self_hosted.api_base, "https://git.corp.example/api/v4");
+    }
+
+    #[test]
+    fn saves_loads_clears_config_and_redacts_debug() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("gitlab-forge.json");
+
+        assert!(!gitlab_config_status_from(&path).configured);
+
+        let saved =
+            save_gitlab_config_at(&path, "git.corp.example/", "glpat-secret-123").expect("save");
+        assert!(saved.configured);
+        assert_eq!(saved.host, "git.corp.example");
+
+        let loaded = load_gitlab_config_from(&path).expect("load");
+        assert_eq!(loaded.host, "git.corp.example");
+        assert_eq!(loaded.token, "glpat-secret-123");
+
+        let debug_str = format!("{loaded:?}");
+        assert!(!debug_str.contains("glpat-secret-123"));
+        assert!(debug_str.contains("[REDACTED]"));
+
+        let cleared = clear_gitlab_config_at(&path).expect("clear");
+        assert!(!cleared.configured);
+        assert!(load_gitlab_config_from(&path).is_none());
+    }
+
+    #[test]
+    fn ssh_port_is_stripped_but_http_port_is_kept() {
+        let ssh = detect_forge(
+            "ssh://git@git.corp:2222/team/repo.git",
+            Some("https://git.corp"),
+        );
+        assert_eq!(ssh.kind, ForgeKind::Gitlab);
+        assert_eq!(ssh.host, "git.corp");
+        let https = detect_forge(
+            "https://git.corp:8443/team/repo.git",
+            Some("https://git.corp:8443"),
+        );
+        assert_eq!(https.kind, ForgeKind::Gitlab);
+        assert_eq!(https.api_base, "https://git.corp:8443/api/v4");
+        assert_eq!(host_from_api_base(&https.api_base), "git.corp:8443");
+    }
+
+    #[test]
+    fn empty_token_keeps_saved_token_when_only_host_changes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("gitlab-forge.json");
+        assert!(matches!(
+            save_gitlab_config_at(&path, "git.corp", "  "),
+            Err(ForgeError::GitlabMissingToken { .. })
+        ));
+        save_gitlab_config_at(&path, "gitlab.com", "glpat-keep").expect("save");
+        let status = save_gitlab_config_at(&path, "git.corp", "").expect("host only");
+        assert_eq!(status.host, "git.corp");
+        assert_eq!(
+            load_gitlab_config_from(&path).expect("load").token,
+            "glpat-keep"
+        );
+    }
+
+    #[test]
+    fn saved_token_is_never_reused_for_a_different_host() {
+        let saved = GitLabConfig {
+            host: "gitlab.com".into(),
+            token: "glpat-secret".into(),
+        };
+        let (host, token) =
+            resolve_test_credentials(Some(&saved), "https://gitlab.com/", "").expect("same host");
+        assert_eq!(host, "https://gitlab.com");
+        assert_eq!(token, "glpat-secret");
+        let err = resolve_test_credentials(Some(&saved), "https://evil.example", "")
+            .expect_err("different host");
+        assert!(
+            matches!(err, ForgeError::GitlabMissingToken { ref host } if host == "https://evil.example")
+        );
+        let (_, typed) =
+            resolve_test_credentials(Some(&saved), "evil.example", " new ").expect("typed token");
+        assert_eq!(typed, "new");
+    }
+
+    #[derive(Clone)]
+    struct MockState {
+        expected_token: String,
+        scopes: Vec<String>,
+    }
+
+    async fn spawn_mock_gitlab(state: MockState) -> String {
+        let app = Router::new()
+            .route(
+                "/api/v4/user",
+                get(|headers: HeaderMap, State(st): State<Arc<MockState>>| async move {
+                    let tok = headers
+                        .get("PRIVATE-TOKEN")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    if tok != st.expected_token {
+                        return (
+                            StatusCode::UNAUTHORIZED,
+                            Json(json!({"message": "401 Unauthorized"})),
+                        );
+                    }
+                    (StatusCode::OK, Json(json!({"username": "alice"})))
+                }),
+            )
+            .route(
+                "/api/v4/personal_access_tokens/self",
+                get(|headers: HeaderMap, State(st): State<Arc<MockState>>| async move {
+                    let tok = headers
+                        .get("PRIVATE-TOKEN")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    if tok != st.expected_token {
+                        return (
+                            StatusCode::UNAUTHORIZED,
+                            Json(json!({"message": "401 Unauthorized"})),
+                        );
+                    }
+                    (StatusCode::OK, Json(json!({"scopes": st.scopes})))
+                }),
+            )
+            .route(
+                "/api/v4/projects/{project}/merge_requests",
+                get(|headers: HeaderMap, State(st): State<Arc<MockState>>| async move {
+                    let tok = headers
+                        .get("PRIVATE-TOKEN")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    if tok == "forbidden" {
+                        return (
+                            StatusCode::FORBIDDEN,
+                            Json(json!({"message": "403 Forbidden"})),
+                        );
+                    }
+                    if tok != st.expected_token {
+                        return (
+                            StatusCode::UNAUTHORIZED,
+                            Json(json!({"message": "401 Unauthorized"})),
+                        );
+                    }
+                    (
+                        StatusCode::OK,
+                        Json(json!([{
+                            "iid": 42,
+                            "web_url": "https://gitlab.com/group/app/-/merge_requests/42",
+                            "state": "opened",
+                            "title": "Add GitLab forge support",
+                            "target_branch": "main"
+                        }])),
+                    )
+                })
+                .post(|headers: HeaderMap, State(st): State<Arc<MockState>>, Json(body): Json<Value>| async move {
+                    let tok = headers
+                        .get("PRIVATE-TOKEN")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    if tok != st.expected_token {
+                        return (
+                            StatusCode::UNAUTHORIZED,
+                            Json(json!({"message": "401 Unauthorized"})),
+                        );
+                    }
+                    let title = body.get("title").and_then(Value::as_str).unwrap_or("");
+                    (
+                        StatusCode::CREATED,
+                        Json(json!({
+                            "iid": 43,
+                            "title": title,
+                            "web_url": "https://gitlab.com/group/app/-/merge_requests/43"
+                        })),
+                    )
+                }),
+            )
+            .route(
+                "/api/v4/projects/{project}/merge_requests/{iid}/approvals",
+                get(|| async {
+                    (
+                        StatusCode::OK,
+                        Json(json!({
+                            "approved": true,
+                            "approvals_required": 1,
+                            "approved_by": [{ "user": { "username": "bob" } }]
+                        })),
+                    )
+                }),
+            )
+            .route(
+                "/api/v4/projects/{project}/merge_requests/{iid}/pipelines",
+                get(|| async {
+                    (
+                        StatusCode::OK,
+                        Json(json!([
+                            { "id": 1001, "status": "success", "web_url": "https://gitlab.com/group/app/-/pipelines/1001" },
+                            { "id": 1002, "status": "failed", "web_url": "https://gitlab.com/group/app/-/pipelines/1002" }
+                        ])),
+                    )
+                }),
+            )
+            .route(
+                "/api/v4/projects/{project}/merge_requests/{iid}/notes",
+                get(|| async {
+                    (
+                        StatusCode::OK,
+                        Json(json!([
+                            { "system": true, "body": "assigned to @alice", "author": { "username": "alice" } },
+                            { "system": false, "body": "Please add a unit test.", "resolved": false, "author": { "username": "carol" } }
+                        ])),
+                    )
+                }),
+            )
+            .with_state(Arc::new(state));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        format!("http://{addr}/api/v4")
+    }
+
+    #[tokio::test]
+    async fn mocked_gitlab_connection_status_create_and_errors() {
+        let base = spawn_mock_gitlab(MockState {
+            expected_token: "good-token".into(),
+            scopes: vec!["api".into()],
+        })
+        .await;
+
+        let ok = test_gitlab_connection(&base, "gitlab.com", "good-token")
+            .await
+            .expect("ok");
+        assert!(ok.ok);
+        assert_eq!(ok.username, "alice");
+
+        let bad_tok = test_gitlab_connection(&base, "gitlab.com", "wrong-token")
+            .await
+            .expect_err("401");
+        assert!(matches!(bad_tok, ForgeError::GitlabInvalidToken));
+        assert!(bad_tok.to_string().contains("Settings > GitLab"));
+
+        let mr = gitlab_mr_status(&base, "group/app", "feat/gl", "good-token")
+            .await
+            .expect("mr status");
+        let summary = mr.existing_pr.expect("mr summary");
+        assert_eq!(summary.number, 42);
+        assert_eq!(summary.state, "OPEN");
+        let approvals = mr.approvals.expect("approvals");
+        assert!(approvals.approved);
+        assert_eq!(approvals.approved_by, vec!["bob"]);
+        assert_eq!(mr.checks.len(), 2);
+        assert_eq!(mr.checks[0].conclusion, "SUCCESS");
+        assert_eq!(mr.checks[1].conclusion, "FAILURE");
+        assert_eq!(mr.reviews.len(), 1);
+        assert_eq!(mr.reviews[0].author, "carol");
+        assert_eq!(mr.reviews[0].body, "Please add a unit test.");
+
+        let forbidden = gitlab_mr_status(&base, "group/app", "feat/gl", "forbidden")
+            .await
+            .expect_err("403");
+        assert!(matches!(forbidden, ForgeError::GitlabMissingScope));
+
+        let created = gitlab_create_mr(
+            &base,
+            "group/app",
+            "good-token",
+            "feat/gl",
+            "main",
+            "New MR",
+            "Details",
+        )
+        .await
+        .expect("create");
+        assert_eq!(created, "https://gitlab.com/group/app/-/merge_requests/43");
+
+        // Missing scope check on /personal_access_tokens/self
+        let limited_base = spawn_mock_gitlab(MockState {
+            expected_token: "limited-token".into(),
+            scopes: vec!["read_user".into()],
+        })
+        .await;
+        let missing_scope = test_gitlab_connection(&limited_base, "gitlab.com", "limited-token")
+            .await
+            .expect_err("missing scope");
+        assert!(matches!(missing_scope, ForgeError::GitlabMissingScope));
+
+        // Unreachable self-hosted server
+        let unreachable = test_gitlab_connection(
+            "http://127.0.0.1:1/api/v4",
+            "git.offline.local",
+            "good-token",
+        )
+        .await
+        .expect_err("unreachable");
+        assert!(matches!(unreachable, ForgeError::GitlabUnreachable { .. }));
+        assert!(unreachable.to_string().contains("git.offline.local"));
     }
 }

@@ -297,6 +297,14 @@ pub fn build_router(state: AppState) -> Router {
             post(bitbucket_settings_test_handler),
         )
         .route(
+            "/api/v1/settings/gitlab",
+            get(gitlab_settings_get_handler).post(gitlab_settings_post_handler),
+        )
+        .route(
+            "/api/v1/settings/gitlab/test",
+            post(gitlab_settings_test_handler),
+        )
+        .route(
             "/api/v1/pricing/custom",
             get(custom_pricing_get_handler)
                 .post(custom_pricing_post_handler)
