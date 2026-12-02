@@ -108,6 +108,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const [distros, setDistros] = useState<{ name: string; label: string }[] | null>(null);
   const [later, setLater] = useState('');
   const [models, setModels] = useState<Model[]>([]);
+  const [modelsError, setModelsError] = useState('');
   const [genericClis, setGenericClis] = useState<{ id: string; label: string; binary: string; installed: boolean }[]>([]);
   const [profiles, setProfiles] = useState<ProviderProfile[]>([]);
   const [profileId, setProfileId] = useState<string | undefined>(undefined);
@@ -124,6 +125,8 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const area = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const current = limits?.find((p) => p.provider === agent) || null;
+  // One agent row per provider; extra accounts show only in the limits popover.
+  const agentCards = (limits || []).filter((p, i, all) => all.findIndex((q) => q.provider === p.provider) === i);
   const currentModel = models.find((m) => m.agent === agent && m.id === model) || null;
 
   const levels = effortOnLaunch || effortChat ? currentModel?.reasoningEffort?.levels ?? [] : [];
@@ -161,7 +164,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     }
   };
 
-  useEffect(() => { source.models().then(setModels).catch(() => undefined); }, [source]);
+  useEffect(() => { source.models().then((m) => { setModels(m); setModelsError(''); }).catch((e: Error) => setModelsError(`Could not load the model list: ${e.message || 'no answer'}. The agent's default model is used.`)); }, [source]);
   useEffect(() => {
     source.command({ type: 'generic_clis' }, 'generic_clis', 5000)
       .then((reply) => {
@@ -320,14 +323,14 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
       {menu === 'agent' && (
         <div className="menu agent-menu" role="menu" aria-label="Agent" style={{ ...menuStyle, width: 360 }}>
           <div className="label menu-head"><span className="grow">Agent</span><button type="button" className="menu-close" aria-label="Close menu" onClick={() => { setMenu(null); setUsage(false); }}><Icon name="close" size={16} /></button></div>
-          {(limits || []).map((p) => (
+          {agentCards.map((p) => (
             <button key={p.provider} type="button" role="menuitemradio" aria-checked={p.provider === agent} className="menu-item" data-active={p.provider === agent} onClick={() => { onAgent(p.provider, null); if (p.provider === agent) setMenu(null); setUsage(false); }}>
               <span className="grow">{p.name}{p.plan && <span className="sub"> {p.plan}</span>}</span>
               {leftText(p) && <span className={`sub left ${leftTone(p.headline?.leftPct ?? null)}`}>{leftText(p)}</span>}
               <span style={{ width: 16, color: 'var(--accent)' }}>{p.provider === agent && !model && <Icon name="check" />}</span>
             </button>
           )).flatMap((row, i) => {
-            const p = (limits || [])[i];
+            const p = agentCards[i];
             if (p.provider !== agent) return [row];
             const list = models.filter((m) => m.agent === agent);
             return [row, list.length > 0 && <div key={`${p.provider}:models`} className="model-list" role="group" aria-label={`${p.name} models`}>{list.map((m) => (
@@ -362,8 +365,8 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           {usage && (
             <div className="menu submenu limits-pop" aria-label="Limits" style={{ left: 'calc(100% + 8px)', bottom: 0, width: 340 }}>
               {(limits || []).map((p) => (
-                <div key={p.provider} className="lp-agent">
-                  <div className="lp-name">{p.name}{p.plan && <span className="faint"> {p.plan}</span>}</div>
+                <div key={`${p.provider}:${p.account ?? ''}`} className="lp-agent">
+                  <div className="lp-name">{p.name}{p.account && <span className="faint"> {p.account}</span>}{p.plan && <span className="faint"> {p.plan}</span>}</div>
                   {p.windows.length === 0 && <div className="lp-none">{p.note || 'No limits reported yet.'}</div>}
                   {p.windows.map((w, i) => (
                     <div key={i} className="lp-row">
@@ -496,6 +499,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           </ul>
         )}
         {fileError && <p className="composer-file-error error" role="alert">{fileError}</p>}
+        {modelsError && <p className="composer-file-error error" role="alert">{modelsError}</p>}
         <label htmlFor="composer-input" className="sr">Message</label>
         <textarea
           id="composer-input"

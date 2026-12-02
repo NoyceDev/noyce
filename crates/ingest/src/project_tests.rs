@@ -272,3 +272,25 @@ fn wsl_logs_map_linux_folders_to_the_distro_share() {
     let other = Project::from_origin(None, r"\\wsl$\Ubuntu-22.04\home\wahaj\proj", None);
     assert_eq!(other.canonical_key, project.canonical_key);
 }
+
+#[test]
+fn wsl_logs_tag_quota_snapshots_with_their_distro() {
+    use super::map_wsl_projects;
+    use chrono::Utc;
+    use gnomcode_adapters::ParsedBatch;
+    use gnomcode_core::{QuotaSnapshot, QuotaWindow, TrustLevel};
+    let mut batch = ParsedBatch::default();
+    batch.quota_snapshots.push(QuotaSnapshot {
+        provider: "codex".into(),
+        limit_id: "codex".into(),
+        window: QuotaWindow::FiveHour,
+        used_pct: 5.0,
+        resets_at: None,
+        plan: None,
+        basis: TrustLevel::Exact,
+        observed_at: Utc::now(),
+        origin: String::new(),
+    });
+    map_wsl_projects(&mut batch, "Ubuntu");
+    assert_eq!(batch.quota_snapshots[0].origin, "wsl:Ubuntu");
+}

@@ -174,6 +174,7 @@ mod tests {
             plan: None,
             basis: TrustLevel::Unknown,
             observed_at: now,
+            origin: String::new(),
         };
         assert!(!is_resume_eligible(&entry, now, Some(&quota)));
         quota.basis = TrustLevel::Exact;
@@ -216,6 +217,7 @@ mod tests {
             plan: None,
             basis: TrustLevel::Exact,
             observed_at: reset_now,
+            origin: String::new(),
         };
         assert!(is_resume_eligible(&entry, reset_now, Some(&q)));
 

@@ -96,8 +96,8 @@ pub struct HourlyUsageSync {
 
 /// Computes the privacy-preserving HMAC-SHA256 project key (`SPEC §3.15.D`).
 ///
-/// Ensures repository names and folder structures never leak to remote servers
-/// unless the user or team explicitly enables `share_project_names`.
+/// A building block for hash-only project keys. The live snapshot does not use it yet: it sends
+/// project names, as SPEC §3.15 discloses before an account is connected.
 #[must_use]
 pub fn hash_project_key(org_salt: &[u8], canonical_project_name: &str) -> String {
     let Ok(mut mac) = HmacSha256::new_from_slice(org_salt) else {
@@ -160,11 +160,25 @@ fn build_remote_snapshot(db: &Database) -> Result<Value, gnomcode_store::Error> 
         "timelines": { "today": today, "7d": week, "30d": month, "month": calendar_month, "all": all },
         "activity_heatmap": activity_heatmap,
         "sessions": sessions,
-        "quota": crate::api::quota_views(db.get_latest_quota_snapshots()?),
+        "quota": crate::api::quota_views(synced_quota(db.get_latest_quota_snapshots()?)),
         "active_count": active_count,
         "ongoing_count": ongoing_count,
         "total_count": count,
     }))
+}
+
+/// Quota for the synced snapshot: one reading per pool (the newest across origins, as before
+/// per-account limits) with the origin blanked, so no WSL distro name leaves this computer.
+fn synced_quota(
+    mut snapshots: Vec<gnomcode_core::QuotaSnapshot>,
+) -> Vec<gnomcode_core::QuotaSnapshot> {
+    snapshots.sort_by_key(|q| std::cmp::Reverse(q.observed_at));
+    let mut seen = std::collections::HashSet::new();
+    snapshots.retain(|q| seen.insert((q.provider.clone(), q.limit_id.clone(), q.window)));
+    for q in &mut snapshots {
+        q.origin.clear();
+    }
+    snapshots
 }
 
 /// Pushes a privacy-filtered live snapshot every minute after the user pairs an account.
@@ -1063,6 +1077,7 @@ mod tests {
             plan: None,
             basis: gnomcode_core::TrustLevel::Exact,
             observed_at: Utc::now(),
+            origin: String::new(),
         };
         db.commit_batch(&[project], &[session], &[], &[], &[quota], &checkpoint)
             .expect("commit");
@@ -1140,6 +1155,7 @@ mod tests {
                 "label",
                 "limit_id",
                 "observed_at",
+                "origin",
                 "pace",
                 "plan",
                 "pool",

@@ -220,6 +220,10 @@ fn resolve_batch_projects(batch: &mut gnomcode_adapters::ParsedBatch) -> Vec<(St
 /// spelling (`\\wsl.localhost\<distro>\home\a\x`) so they share the Windows project
 /// key normalization and can be resolved, launched and tagged (ADR 0060).
 fn map_wsl_projects(batch: &mut gnomcode_adapters::ParsedBatch, distro: &str) {
+    // Limits belong to the account signed in inside this distro, so tag its readings.
+    for quota in &mut batch.quota_snapshots {
+        quota.origin = format!("wsl:{distro}");
+    }
     for project in &mut batch.projects {
         let Some(unc) = gnomcode_core::wsl::linux_to_unc(distro, &project.repo_root) else {
             continue;

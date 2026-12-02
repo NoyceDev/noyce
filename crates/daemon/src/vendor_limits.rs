@@ -498,6 +498,7 @@ mod tests {
             plan: None,
             basis: TrustLevel::Exact,
             observed_at: chrono::Utc::now(),
+            origin: String::new(),
         }
     }
 

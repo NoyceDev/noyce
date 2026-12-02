@@ -139,7 +139,11 @@ async fn request_inner(db: &Arc<Mutex<Database>>, request: Value) -> Result<Valu
                 else {
                     return Ok(false);
                 };
-                let quotas = db.get_latest_quota_snapshots()?;
+                // The session's own account: a WSL distro can be signed in to another one.
+                let quotas = gnomcode_core::quota::prefer_origin(
+                    &db.get_latest_quota_snapshots()?,
+                    &gnomcode_core::wsl::origin_of(&cwd),
+                );
                 let now = chrono::Utc::now();
                 let limited: Vec<_> = quotas
                     .iter()
@@ -269,7 +273,7 @@ async fn request_inner(db: &Arc<Mutex<Database>>, request: Value) -> Result<Valu
         || due <= now
         || due > now + 366 * 86400
     {
-        return Err("Use a message up to 4000 bytes and a future time within one year".into());
+        return Err("Write a message of 1 to 4000 characters (no leading '/' or control characters) and pick a delivery time in the future, within one year.".into());
     }
     let conversation_copy = conversation.clone();
     let new = store(db, move |db| {
@@ -531,6 +535,12 @@ async fn end_exited_hosts(db: &Arc<Mutex<Database>>) {
     if !gnomcode_pty::sessions_dir().is_dir() {
         return;
     }
+    // After a reboot every host is lost at once: restart a few per sweep, explain the rest.
+    // Plain terminals have no conversation to resume; their exit reason is still recorded.
+    let lost = gnomcode_pty::take_lost_sessions().into_iter().filter(|lost| lost.agent != "terminal");
+    for (index, lost) in lost.enumerate() {
+        auto_resume_lost(db, &lost.session_id, index < AUTO_RESUME_PER_SWEEP).await;
+    }
     let Ok(records) = gnomcode_pty::try_list_active_sessions() else {
         return;
     };
@@ -560,6 +570,118 @@ async fn sweep_exited_hosts(
         db.end_exited_hosted_sessions(&live, &known_alive)
     })
     .await;
+}
+
+/// How soon after an automatic restart attempt another loss is left for the user to resume.
+const AUTO_RESUME_COOLDOWN_SECS: i64 = 600;
+
+/// Most chats restarted automatically in one sweep.
+const AUTO_RESUME_PER_SWEEP: usize = 3;
+
+/// When each conversation was last restarted automatically (successful or not), kept on disk so
+/// a daemon restart cannot reset the crash-loop guard.
+fn auto_resume_log() -> std::path::PathBuf {
+    gnomcode_platform::gnomcode_home().join("auto-resume.json")
+}
+
+fn read_auto_resume_log(path: &std::path::Path) -> std::collections::BTreeMap<String, String> {
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+/// Whether `conversation` was restarted automatically within the cooldown before `now`.
+fn auto_resume_cooling(
+    log: &std::collections::BTreeMap<String, String>,
+    conversation: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> bool {
+    log.get(conversation)
+        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+        .is_some_and(|at| {
+            (now - at.with_timezone(&chrono::Utc)).num_seconds() < AUTO_RESUME_COOLDOWN_SECS
+        })
+}
+
+/// Records an attempt and drops entries past the cooldown, so the file stays small.
+fn note_auto_resume(
+    path: &std::path::Path,
+    conversation: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) {
+    let mut log = read_auto_resume_log(path);
+    let previous = log.clone();
+    log.retain(|id, _| auto_resume_cooling(&previous, id, now));
+    log.insert(conversation.to_owned(), now.to_rfc3339());
+    if let Ok(bytes) = serde_json::to_vec(&log) {
+        let _ = gnomcode_platform::write_private_file(path, &bytes);
+    }
+}
+
+/// Restarts the conversation whose host vanished (app or daemon restart, host crash) through the
+/// same path as Resume, so no permission flag is ever added. Only the conversation's latest host
+/// is restarted; a deliberate stop, Ctrl+C or the agent's own exit never reaches here.
+/// `GNOMCODE_AUTO_RESUME=0` turns it off. The outcome is recorded so the chat can say what
+/// happened.
+async fn auto_resume_lost(db: &Arc<Mutex<Database>>, host: &str, allowed: bool) {
+    let mut info = gnomcode_pty::read_exit_info(host).unwrap_or(gnomcode_pty::ExitInfo {
+        reason: gnomcode_pty::ExitReason::HostLost,
+        at: chrono::Utc::now().to_rfc3339(),
+        resumed: false,
+        resume_error: None,
+    });
+    if std::env::var_os("GNOMCODE_AUTO_RESUME").is_some_and(|v| v == "0") {
+        info.resume_error =
+            Some("Automatic restart is turned off (GNOMCODE_AUTO_RESUME=0).".into());
+        gnomcode_pty::write_exit_info(host, &info);
+        return;
+    }
+    let lost = host.to_owned();
+    let conversation = store(db, move |db| {
+        let conversation = db.conversation_id(&lost)?;
+        let latest = db
+            .conversation_target(&conversation)?
+            .map(|(host, _, _)| host);
+        Ok((latest.is_none() || latest.as_deref() == Some(lost.as_str())).then_some(conversation))
+    })
+    .await;
+    let conversation = match conversation {
+        Ok(Some(conversation)) => conversation,
+        // A newer host already runs this chat: nothing to restart or explain.
+        Ok(None) => return,
+        Err(error) => {
+            info.resume_error = Some(format!(
+                "Gnomcode could not look up this chat to restart it ({error}). Use Resume."
+            ));
+            gnomcode_pty::write_exit_info(host, &info);
+            return;
+        }
+    };
+    let log = auto_resume_log();
+    let now = chrono::Utc::now();
+    if !allowed {
+        info.resume_error = Some(format!(
+            "Several chats stopped at once; Gnomcode restarts at most {AUTO_RESUME_PER_SWEEP} automatically. Use Resume."
+        ));
+    } else if auto_resume_cooling(&read_auto_resume_log(&log), &conversation, now) {
+        info.resume_error = Some(
+            "It stopped again within 10 minutes of the last automatic restart, so Gnomcode did not restart it again.".into(),
+        );
+    } else {
+        // Counted before trying, so a restart that fails also waits out the cooldown.
+        note_auto_resume(&log, &conversation, now);
+        let _control = crate::CONVERSATION_CONTROL.lock().await;
+        match crate::ensure_conversation_running(db, &conversation).await {
+            Ok(_) => info.resumed = true,
+            Err(error) => {
+                info.resume_error = Some(format!(
+                    "Automatic restart failed: {error}. Use Resume to try again."
+                ));
+            }
+        }
+    }
+    gnomcode_pty::write_exit_info(host, &info);
 }
 
 static KEEP_AWAKE_HOLDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -729,7 +851,16 @@ async fn deliver_due(db: &Arc<Mutex<Database>>) {
                 tracing::warn!("scheduled delivery outcome could not be saved");
             }
         }
-        notice(db,&notice_key,&conversation,if result.is_ok(){"Scheduled message accepted by the agent terminal."}else{"Scheduled delivery could not be confirmed. Check the agent terminal before retrying; it will not be replayed."}).await;
+        let together = claimed.len() > 1;
+        let accepted = if together {
+            format!(
+                "{} scheduled messages were sent together as one message and accepted by the agent terminal.",
+                claimed.len()
+            )
+        } else {
+            "Scheduled message accepted by the agent terminal.".to_owned()
+        };
+        notice(db,&notice_key,&conversation,if result.is_ok(){accepted.as_str()}else{"Scheduled delivery could not be confirmed. Check the agent terminal before retrying; it will not be replayed."}).await;
     }
 }
 
@@ -743,7 +874,12 @@ async fn resume_due(db: &Arc<Mutex<Database>>) {
     };
     let now = chrono::Utc::now();
     for entry in entries {
-        let matching: Vec<_> = quotas
+        // Judge the reset by the account the session runs on (Windows or its WSL distro).
+        let own = gnomcode_core::quota::prefer_origin(
+            &quotas,
+            &gnomcode_core::wsl::origin_of(&entry.cwd),
+        );
+        let matching: Vec<_> = own
             .iter()
             .filter(|q| provider(&q.provider) == provider(entry.agent.as_str()))
             .collect();
@@ -1110,6 +1246,34 @@ async fn route_limited(db: &Arc<Mutex<Database>>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn auto_resume_cooldown_survives_on_disk_and_expires() {
+        let dir = tempfile::tempdir().expect("temp");
+        let path = dir.path().join("auto-resume.json");
+        let now = chrono::Utc::now();
+        assert!(!auto_resume_cooling(
+            &read_auto_resume_log(&path),
+            "c1",
+            now
+        ));
+        note_auto_resume(&path, "c1", now);
+        assert!(auto_resume_cooling(
+            &read_auto_resume_log(&path),
+            "c1",
+            now + chrono::Duration::seconds(599)
+        ));
+        assert!(!auto_resume_cooling(
+            &read_auto_resume_log(&path),
+            "c1",
+            now + chrono::Duration::seconds(601)
+        ));
+        note_auto_resume(&path, "c2", now + chrono::Duration::seconds(700));
+        assert!(
+            !read_auto_resume_log(&path).contains_key("c1"),
+            "expired entries are dropped"
+        );
+    }
+
     use super::*;
     #[tokio::test]
     async fn approval_hint_shares_poll_dedup_redaction_and_disabled_preference() {
@@ -1545,6 +1709,7 @@ mod tests {
             plan: None,
             basis: TrustLevel::Exact,
             observed_at: now,
+            origin: String::new(),
         };
         quota.used_pct = 10.0;
         db.lock()

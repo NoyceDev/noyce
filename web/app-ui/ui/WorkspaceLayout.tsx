@@ -67,14 +67,20 @@ export function useWorkspaceLayout(workspace: string) {
   const { axis, first, ratio } = saved.tree;
   const edge = edges[(axis === 'column' ? 2 : 0) + (first === 'overview' ? 0 : 1)];
 
-  const apply = (layout: Layout, recordUndo = true) => {
+  const write = (layout: Layout) => {
+    try { localStorage.setItem(key, JSON.stringify(layout)); setSaveError(false); }
+    catch { setSaveError(true); }
+  };
+
+  // persist=false is for drags: the layout updates live and commit() writes it once on pointer up.
+  const apply = (layout: Layout, recordUndo = true, persist = true) => {
     if (recordUndo) {
       setUndoStack((prev) => [...prev.slice(-9), saved]);
     }
     setSaved(layout);
-    try { localStorage.setItem(key, JSON.stringify(layout)); setSaveError(false); }
-    catch { setSaveError(true); }
+    if (persist) write(layout);
   };
+  const commit = () => write(saved);
 
   const undo = () => {
     setUndoStack((prev) => {
@@ -88,7 +94,7 @@ export function useWorkspaceLayout(workspace: string) {
   };
 
   const tools: ToolLayout = saved.tools ?? { dock: 'right', split: false, order: readToolOrder(null) };
-  const setDock = (next: DockEdge, nextRatio = ratio) => apply(dockOverview(next, nextRatio));
+  const setDock = (next: DockEdge, nextRatio = ratio, persist = true) => apply(dockOverview(next, nextRatio), true, persist);
   const setTools = (update: Partial<ToolLayout>) => apply({ ...saved, tools: { ...tools, ...update } });
   const reset = () => apply(defaultLayout);
 
@@ -114,6 +120,7 @@ export function useWorkspaceLayout(workspace: string) {
     named,
     saved,
     apply,
+    commit,
     undo,
     canUndo: undoStack.length > 0,
     savePreset,
@@ -217,13 +224,13 @@ export function OverviewDivider({ layout }: { layout: LayoutControls }) {
     aria-orientation={vertical ? 'vertical' : 'horizontal'} aria-label="Resize overview panel"
     aria-valuemin={15} aria-valuemax={75} aria-valuenow={Math.round(layout.ratio * 100)}
     onPointerDown={start}
-    onLostPointerCapture={() => setResizing(false)}
+    onLostPointerCapture={() => { setResizing(false); layout.commit(); }}
     onPointerMove={(e) => {
       if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
       const bounds = e.currentTarget.parentElement?.getBoundingClientRect();
       if (!bounds?.width || !bounds.height) return;
       const position = vertical ? (e.clientX - bounds.left - offset.current) / bounds.width : (e.clientY - bounds.top - offset.current) / bounds.height;
-      layout.setDock(layout.edge, sign > 0 ? position : 1 - position);
+      layout.setDock(layout.edge, sign > 0 ? position : 1 - position, false);
     }}
     onKeyDown={(e) => {
       const previous = vertical ? 'ArrowLeft' : 'ArrowUp';
@@ -321,8 +328,14 @@ export function useSplitPanes(layout: LayoutControls, panes: WorkspacePane[], pr
     activePane,
     highlightEdge: (pane?: WorkspacePane, edge?: DockEdge) => setResizeHighlight(pane && edge ? { pane, edge } : undefined),
     groups,
-    colDividers: computed.colDividers,
-    rowDividers: computed.rowDividers,
+    colDividers: computed.colDividers.map((divider) => ({ ...divider,
+      leftPane: groups.find((group) => group.tabs.includes(divider.leftPane))?.active ?? divider.leftPane,
+      rightPane: groups.find((group) => group.tabs.includes(divider.rightPane))?.active ?? divider.rightPane,
+    })),
+    rowDividers: computed.rowDividers.map((divider) => ({ ...divider,
+      topPane: groups.find((group) => group.tabs.includes(divider.topPane))?.active ?? divider.topPane,
+      bottomPane: groups.find((group) => group.tabs.includes(divider.bottomPane))?.active ?? divider.bottomPane,
+    })),
     select: (pane: WorkspacePane) => setSelected((list) => [pane, ...list.filter((item) => item !== pane)]),
   };
 }
@@ -349,7 +362,7 @@ const placementText: Record<Placement, string> = {
   swap: 'Swap panes',
 };
 
-export function usePaneDrop(panes: WorkspacePane[], move: LayoutControls['move']) {
+export function usePaneDrop(panes: WorkspacePane[], move: LayoutControls['move'], groups: { tabs: WorkspacePane[] }[] = []) {
   const [hint, setHint] = useState<{ pane: WorkspacePane; placement: Placement; label: string }>();
   useEffect(() => {
     if (!hint) return;
@@ -392,7 +405,13 @@ export function usePaneDrop(panes: WorkspacePane[], move: LayoutControls['move']
     onDrop: (event: DragEvent) => {
       const next = target(event);
       const pane = panes.find((item) => item === event.dataTransfer.getData(paneDragType));
-      if (next && pane) { event.preventDefault(); move(pane, next.pane, next.placement); }
+      if (next && pane) {
+        event.preventDefault();
+        // At a group's own edge, split against a sibling rather than moving onto itself.
+        const sibling = pane === next.pane && next.placement !== 'tab' && next.placement !== 'swap'
+          ? groups.find((group) => group.tabs.includes(pane))?.tabs.find((tab) => tab !== pane) : undefined;
+        move(pane, sibling ?? next.pane, next.placement);
+      }
       setHint(undefined);
     },
   } };
@@ -409,7 +428,7 @@ export function SplitDividers({ layout, colDividers, rowDividers, highlightEdge,
   return <>
     {colDividers.map((d) => {
       const resize = (next: number, undo = false) => {
-        layout.apply({ ...layout.saved, grid: resizeGridColumn(layout.saved.grid, d.row, d.index, next) }, undo);
+        layout.apply({ ...layout.saved, grid: resizeGridColumn(layout.saved.grid, d.row, d.index, next) }, undo, undo);
       };
       return <button key={`col-${d.row}-${d.index}-${d.leftPane}-${d.rightPane}`} type="button" role="separator"
         aria-label={'Resize ' + paneLabels[d.leftPane] + ' and ' + paneLabels[d.rightPane]}
@@ -425,7 +444,7 @@ export function SplitDividers({ layout, colDividers, rowDividers, highlightEdge,
           if (!bounds?.width) return;
           event.currentTarget.closest('.chat-workspace')?.setAttribute('data-resizing', 'true');
           highlightEdge?.(d.rightPane, 'left');
-          pointer.current = { start: event.clientX, ratio: d.ratio, span: bounds.width * 0.5 };
+          pointer.current = { start: event.clientX, ratio: d.ratio, span: bounds.width * d.span / 100 };
           event.currentTarget.setPointerCapture(event.pointerId);
         }}
         onPointerMove={(event) => {
@@ -437,6 +456,7 @@ export function SplitDividers({ layout, colDividers, rowDividers, highlightEdge,
           resize(next);
         }}
         onLostPointerCapture={(event) => {
+          if (pointer.current) layout.commit();
           pointer.current = undefined;
           if (!event.currentTarget.matches(':hover, :focus-visible')) highlightEdge?.();
           event.currentTarget.closest('.chat-workspace')?.removeAttribute('data-resizing');
@@ -449,7 +469,7 @@ export function SplitDividers({ layout, colDividers, rowDividers, highlightEdge,
     })}
     {rowDividers.map((d) => {
       const resize = (next: number, undo = false) => {
-        layout.apply({ ...layout.saved, grid: resizeGridRow(layout.saved.grid, d.row, next) }, undo);
+        layout.apply({ ...layout.saved, grid: resizeGridRow(layout.saved.grid, d.row, next) }, undo, undo);
       };
       return <button key={`row-${d.row}-${d.topPane}-${d.bottomPane}`} type="button" role="separator"
         aria-label={'Resize ' + paneLabels[d.topPane] + ' and ' + paneLabels[d.bottomPane]}
@@ -465,7 +485,7 @@ export function SplitDividers({ layout, colDividers, rowDividers, highlightEdge,
           if (!bounds?.height) return;
           event.currentTarget.closest('.chat-workspace')?.setAttribute('data-resizing', 'true');
           highlightEdge?.(d.bottomPane, 'top');
-          pointer.current = { start: event.clientY, ratio: d.ratio, span: bounds.height * 0.5 };
+          pointer.current = { start: event.clientY, ratio: d.ratio, span: bounds.height * d.span / 100 };
           event.currentTarget.setPointerCapture(event.pointerId);
         }}
         onPointerMove={(event) => {
@@ -477,6 +497,7 @@ export function SplitDividers({ layout, colDividers, rowDividers, highlightEdge,
           resize(next);
         }}
         onLostPointerCapture={(event) => {
+          if (pointer.current) layout.commit();
           pointer.current = undefined;
           if (!event.currentTarget.matches(':hover, :focus-visible')) highlightEdge?.();
           event.currentTarget.closest('.chat-workspace')?.removeAttribute('data-resizing');

@@ -3,7 +3,7 @@
 import { getNotificationPermission, requestNotificationPermission, triggerServerPushTest } from '../../lib/notifications';
 import { type CSSProperties, useCallback, useEffect, useRef, useState } from 'react';
 import type { Approval, Chat as ChatItem, Project, ProviderLimits, Source, Today } from '../data/source';
-import { money, compact } from '../ui/format';
+import { money, compact, ago } from '../ui/format';
 import { Icon, Mark } from '../ui/Icon';
 import { SkChat } from '../ui/Skeleton';
 import { Search, type WorkspaceBridge } from './Search';
@@ -53,17 +53,27 @@ function hashGo(view: string, id?: string) {
 /** Approvals waiting in any chat, answerable from any screen. Never approves anything by itself. */
 function ApprovalBar({ source, chats, activeChat, onOpen }: { source: Source; chats: ChatItem[] | null; activeChat: string | null; onOpen: (id: string) => void }) {
   const [pending, setPending] = useState<Approval[]>([]);
+  const [failed, setFailed] = useState('');
+  const [pollError, setPollError] = useState('');
   useEffect(() => {
     let live = true;
-    const load = () => source.approvals().then((all) => { if (live) setPending(all); }).catch(() => undefined);
+    let misses = 0;
+    const load = () => source.approvals().then((all) => { misses = 0; if (live) { setPending(all); setPollError(''); } })
+      .catch((e: Error) => { misses += 1; if (live && misses >= 2) setPollError(e?.message || 'the connection did not answer'); });
     load();
     const timer = window.setInterval(load, 4000);
     return () => { live = false; window.clearInterval(timer); };
   }, [source]);
   // The chat you are looking at already shows its own approvals.
-  const shown = pending.filter((a) => a.chatId !== activeChat && !chats?.some((chat) => chat.id === activeChat && chat.hostedId === a.chatId)).slice(0, 3);
-  if (!shown.length) return null;
-  const decide = (a: Approval, allow: boolean) => source.decide(a.id, allow, false).then(() => setPending((p) => p.filter((x) => x.id !== a.id))).catch(() => undefined);
+  const visible = pending.filter((a) => a.chatId !== activeChat && !chats?.some((chat) => chat.id === activeChat && chat.hostedId === a.chatId));
+  const shown = visible.slice(0, 3);
+  const hidden = visible.slice(3);
+  if (!shown.length && !pollError) return null;
+  const decide = (a: Approval, allow: boolean) => {
+    setFailed('');
+    source.decide(a.id, allow, false).then(() => setPending((p) => p.filter((x) => x.id !== a.id)))
+      .catch((e: Error) => setFailed(`Could not ${allow ? 'allow' : 'deny'} that request: ${e.message || 'the computer did not answer'}. It is still waiting; open the chat to answer it there.`));
+  };
   return (
     <section className="approval-bar" aria-label="Waiting for you">
       {shown.map((a) => {
@@ -80,6 +90,9 @@ function ApprovalBar({ source, chats, activeChat, onOpen }: { source: Source; ch
           </div>
         );
       })}
+      {hidden.length > 0 && <button type="button" className="btn" onClick={() => onOpen(hidden[0].chatId)}>{hidden.length} more waiting</button>}
+      {pollError && <p className="error small" role="alert">Could not check approvals: {pollError}. Retrying.</p>}
+      {failed && <p className="error small" role="alert">{failed}</p>}
     </section>
   );
 }
@@ -108,11 +121,16 @@ function NotifyPrompt() {
         <div className="set-desc">Approvals, finished tasks and limits running out reach this device, even when the app is closed.{note && <> {note}</>}</div>
       </div>
       <button type="button" className="btn primary" onClick={async () => {
-        const granted = await requestNotificationPermission();
-        // Close at once either way; the test alert is a courtesy and must never keep the card open.
-        if (granted) void triggerServerPushTest().catch(() => undefined);
-        else setNote('Not allowed. You can turn this on later in Settings, Notifications.');
-        done();
+        try {
+          const granted = await requestNotificationPermission();
+          // The test alert is a courtesy and must never keep the card open.
+          if (granted) void triggerServerPushTest().catch(() => undefined);
+          else setNote('Not allowed. You can turn this on later in Settings, Notifications.');
+        } catch (e) {
+          setNote(`Could not turn on notifications: ${(e as Error)?.message || 'the browser refused'}. Try again from Settings, Notifications.`);
+        } finally {
+          done();
+        }
       }}>Turn on</button>
       <button type="button" className="btn" onClick={done}>Not now</button>
     </section>
@@ -157,6 +175,7 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
   };
   const [chats, setChats] = useState<ChatItem[] | null>(null);
   const [limits, setLimits] = useState<ProviderLimits[] | null>(null);
+  const [limitsError, setLimitsError] = useState('');
   const [today, setToday] = useState<Today | null>(null);
   const [name, setName] = useState<string | null>(null);
   const [agent, setAgent] = useState('claude-code');
@@ -242,7 +261,7 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
   const refresh = useCallback(() => {
     if (link === 'signed-out') return;
     source.chats().then(setChats).catch(() => setChats((c) => c ?? []));
-    source.limits().then(setLimits).catch(() => setLimits((l) => l ?? []));
+    source.limits().then((l) => { setLimits(l); setLimitsError(''); }).catch((e: Error) => { setLimitsError(e.message || 'no answer'); setLimits((l) => l ?? []); });
     source.today().then(setToday).catch(() => undefined);
     source.projects().then(setProjects).catch(() => undefined);
   }, [source, link]);
@@ -317,8 +336,8 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
       <header className="titlebar">
         <Mark />
         <button type="button" ref={sidebarToggleRef} className="icon-btn" style={{ marginLeft: 12 }} aria-label={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'} aria-expanded={sidebarOpen} aria-controls="app-sidebar-shell" aria-pressed={sidebarOpen} onClick={toggleSidebar}><Icon name="sidebar" size={18} /></button>
-        <button type="button" className="icon-btn" aria-label="Back" onClick={() => (embedded ? go('home') : window.history.back())}><Icon name="back" size={18} /></button>
-        {!embedded && <button type="button" className="icon-btn" aria-label="Forward" onClick={() => window.history.forward()}><Icon name="forward" size={18} /></button>}
+        <button type="button" className="icon-btn history-button" aria-label="Back" onClick={() => (embedded ? go('home') : window.history.back())}><Icon name="back" size={18} /></button>
+        {!embedded && <button type="button" className="icon-btn history-button" aria-label="Forward" onClick={() => window.history.forward()}><Icon name="forward" size={18} /></button>}
         <button type="button" className="icon-btn" aria-label="Search" aria-keyshortcuts="Control+K Control+P" title="Quick open (Ctrl+P / Ctrl+K)" onClick={() => setSearchMode('search')}><Icon name="search" size={18} /></button>
         {current && <div className="crumb"><span>{current.project}</span><span aria-hidden="true">/</span><b>{current.title}</b></div>}
         {current && route.view === 'chat' && <ChatActions key={current.id} chat={current} source={source} onChanged={chatChanged} />}
@@ -381,7 +400,7 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
       {link === 'ready' && <ApprovalBar source={source} chats={chats} activeChat={route.chatId} onOpen={(id) => go('chat', id)} />}
       {link !== 'ready' && LINK_TEXT[link] && (
         <div className="link-bar" role="status">
-          <span className="grow">{LINK_TEXT[link]}{source.connection?.reason && link === 'offline' ? ` ${source.connection.reason}` : ''}</span>
+          <span className="grow">{LINK_TEXT[link]}{source.connection?.reason && link === 'offline' ? ` ${source.connection.reason}` : ''}{(() => { const at = source.dataAsOf?.(); const rel = at ? ago(at) : ''; return rel ? (rel === 'now' ? ' Last updated just now.' : ` Last updated ${rel} ago.`) : ''; })()}</span>
           {source.connection?.reconnect && <button type="button" className="btn" onClick={() => source.connection!.reconnect!()}>Reconnect</button>}
         </div>
       )}
@@ -397,12 +416,12 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
         {route.view === 'home' && (
           <Home key={startIn?.folder || 'home'} startIn={startIn} source={source} name={name} chats={chats?.filter((chat) => !chat.archived) ?? null} limits={limits} agent={agent} onAgent={setAgent} onOpenChat={(id) => go('chat', id)} onLaunched={(id) => { refresh(); setLaunchedAt(Date.now()); go('chat', id); }} onCompare={(a, b) => { refresh(); setLaunchedAt(Date.now()); go('compare', `${a},${b}`); }} />
         )}
-        {route.view === 'chat' && current && <Chat key={route.chatId || current.id} source={source} chat={current} limits={limits} onOpenChat={(id) => go('chat', id)} panelOpen={panelOpen} onOpenPanel={() => setPanelOpen(true)} layout={workspaceLayout} onChanged={refresh} workspaceBridgeRef={workspaceBridgeRef} />}
+        {route.view === 'chat' && current && <Chat key={route.chatId || current.id} source={source} chat={current} limits={limits} onOpenChat={(id) => go('chat', id)} panelOpen={panelOpen} onOpenPanel={() => setPanelOpen(true)} onClosePanel={() => setPanelOpen(false)} layout={workspaceLayout} onChanged={refresh} workspaceBridgeRef={workspaceBridgeRef} />}
         {route.view === 'chat' && !current && (
           <main className="panel empty" style={{ flex: 1 }}>{chats === null ? <div style={{ width: 'min(720px, 100%)', margin: '0 auto', alignSelf: 'flex-start', padding: 28 }}><SkChat /></div> : 'This chat is not on this computer.'}</main>
         )}
         {route.view === 'compare' && route.chatId && route.chatId.split(',').length === 2 && <Compare source={source} ids={route.chatId.split(',') as [string, string]} chats={chats} onOpenChat={(id) => go('chat', id)} onChanged={refresh} onDone={() => go('home')} />}
-        {route.view === 'insights' && <Insights source={source} limits={limits} />}
+        {route.view === 'insights' && <Insights source={source} limits={limits} limitsError={limitsError || undefined} onRetryLimits={refresh} />}
         {route.view === 'automations' && <Automations source={source} />}
       </div>
 

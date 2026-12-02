@@ -856,6 +856,7 @@ mod tests {
             plan: None,
             basis: TrustLevel::Api,
             observed_at,
+            origin: String::new(),
         }
     }
 

@@ -5,7 +5,7 @@ export type PaletteItem = {
   kind: 'Tab' | 'Pane' | 'Workspace' | 'Chat' | 'File' | 'Command';
   title: string;
   detail: string;
-  activate: () => void;
+  activate: () => void | Promise<void>;
 };
 
 export type RepoEntry = { name: string; path: string; kind: 'file' | 'dir' | string };
@@ -41,7 +41,7 @@ export function buildPaletteItems({
   panes?: { id: string; title: string; activate: () => void }[];
   workspaces?: { id: string; name: string; activate: () => void }[];
   chats?: { id: string; title: string; project: string; lastAt: string; activate: () => void }[];
-  files?: { path: string; name: string; activate: () => void }[];
+  files?: { path: string; name: string; activate: () => void | Promise<void> }[];
   commands?: { id: string; title: string; detail: string; activate: () => void }[];
   limit?: number;
 }): PaletteItem[] {

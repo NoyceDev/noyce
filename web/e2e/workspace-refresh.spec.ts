@@ -1,4 +1,6 @@
 import path from 'node:path';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { startDaemon } from './daemon';
 import { test, expect } from './fixtures';
 import AxeBuilder from '@axe-core/playwright';
 
@@ -94,15 +96,17 @@ test('separate workspace shells and a second agent have independent pane identit
   const detach = async (pane: string) => {
     const tab = page.locator(`.split-pane-tabs button[data-tab-pane="${pane}"]`);
     await expect(tab).toBeVisible();
-    const chat = page.locator('[data-pane="chat"]');
-    await tab.dragTo(chat, { targetPosition: { x: 6, y: 60 } });
+    // Detach at this group's own edge, as a person pulling a tab out does.
+    const body = page.locator(`[data-pane="${pane}"]`);
+    await tab.click();
+    await tab.dragTo(body, { targetPosition: { x: 6, y: 60 } });
   };
   await detach('terminal:shell-2');
   await page.getByText('Add pane', { exact: true }).click();
   await page.getByRole('button', { name: 'Main agent terminal' }).click();
   await page.getByText('Add pane', { exact: true }).click();
   await page.getByRole('button', { name: /Review worker.*Codex|Review worker.*codex/ }).click();
-  await detach('terminal:worker-fixture');
+  await page.getByRole('button', { name: 'Open active tab in separate pane', exact: true }).click();
   if (await page.locator('.split-pane-tabs button[data-tab-pane="terminal"]').count()) await detach('terminal');
   await expect(page.getByRole('region', { name: 'Workspace terminal 1', exact: true })).toBeVisible();
   await expect(page.getByRole('region', { name: 'Workspace terminal 2', exact: true })).toBeVisible();
@@ -111,8 +115,148 @@ test('separate workspace shells and a second agent have independent pane identit
   if (await mainTab.count()) await mainTab.click();
   await expect(page.getByRole('region', { name: 'Agent terminal', exact: true })).toBeVisible();
   await expect(page.getByRole('region', { name: 'Agent terminal · Review worker', exact: true })).toBeVisible();
+  // Opening an already detached resource must focus it, never regroup it.
+  await page.getByText('Add pane', { exact: true }).click();
+  await page.getByRole('button', { name: 'Main agent terminal' }).click();
+  await expect(page.getByRole('region', { name: 'Workspace terminal 1', exact: true })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Workspace terminal 2', exact: true })).toBeVisible();
+  await expect(page.locator('.split-pane-tabs button[data-tab-pane="terminal"]')).toHaveCount(0);
   expect(shells).toBe(2);
   await page.screenshot({ path: path.resolve(__dirname, '../../localdocs/sessions/2026-12-02-workspace-terminals.png'), fullPage: true, animations: 'disabled' });
+});
+
+test('terminal follows latest output after input, output and pane repositioning', async ({ page, openApp }) => {
+  await page.route('**/vendor/xterm.js', async (route) => route.fulfill({ contentType: 'text/javascript', body: (await readFile(path.resolve(__dirname, '../public/vendor/xterm.js'), 'utf8')) + '\n;window.__testTerminals=[];const OriginalTerminal=window.Terminal;window.Terminal=class extends OriginalTerminal{constructor(...args){super(...args);window.__testTerminals.push(this)}};' }));
+  let output = Array.from({ length: 100 }, (_, i) => `line ${i}\r\n`).join('');
+  let cursor = 0;
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type === 'workspace_terminal') return route.fulfill({ json: { type: 'workspace_terminal', terminal_id: 'scroll-shell' } });
+    if (body.type === 'terminal_screen') {
+      const data = new TextEncoder().encode(output);
+      output = '';
+      cursor += data.length;
+      return route.fulfill({ json: { type: 'terminal_screen', terminal_data: Array.from(data), cursor, cols: 80, rows: 10 } });
+    }
+    if (body.type === 'terminal_input') return route.fulfill({ json: { type: 'terminal_input_ack' } });
+    return route.continue();
+  });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  await page.getByText('Add pane', { exact: true }).click();
+  await page.getByRole('button', { name: 'New workspace terminal' }).click();
+  const pane = page.locator('[data-pane="terminal:scroll-shell"]');
+  await expect(pane.locator('.xterm')).toBeVisible();
+  const buffer = () => page.evaluate(() => { const b = (window as unknown as { __testTerminals: { buffer: { active: { baseY: number; viewportY: number } } }[] }).__testTerminals[0].buffer.active; return { baseY: b.baseY, viewportY: b.viewportY }; });
+  await expect.poll(async () => (await buffer()).baseY).toBeGreaterThan(80);
+  const scrollUp = () => page.evaluate(() => (window as unknown as { __testTerminals: { scrollToTop(): void }[] }).__testTerminals[0].scrollToTop());
+  const expectBottom = () => expect.poll(async () => { const b = await buffer(); return b.baseY - b.viewportY; }).toBe(0);
+  await scrollUp();
+  output = 'new response\r\n';
+  await expectBottom();
+  await scrollUp();
+  await pane.locator('.xterm-helper-textarea').focus();
+  await page.keyboard.type('x');
+  await expectBottom();
+  await scrollUp();
+  await pane.locator('.pane-drag-handle').dragTo(page.locator('[data-pane="chat"]'), { targetPosition: { x: 6, y: 60 } });
+  await expectBottom();
+});
+
+test('queued prompts use the delivery queue and cancellation leaves no duplicate bubble', async ({ page, openApp }) => {
+  await page.route(/\/api\/v1\/sessions\?/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const session of body.sessions || []) { session.managed = true; session.state = 'running'; }
+    await route.fulfill({ response, json: body });
+  });
+  let queued = false;
+  let sends = 0;
+  let cancelled = '';
+  let legacyCalls = 0;
+  await page.route('**/api/v1/sessions/*/prompt', (route) => {
+    sends++; queued = true;
+    return route.fulfill({ json: { ok: true, status: 'queued', id: 'delivery-id' } });
+  });
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type.startsWith('chat_queue_')) legacyCalls++;
+    if (body.type === 'setup') return route.fulfill({ json: { type: 'setup', blocker: null, busy: true } });
+    if (body.type === 'schedules') return route.fulfill({ json: { type: 'schedules', messages: queued ? [{ id: 'delivery-id', text: 'queued follow-up', status: 'pending', due_at: 0 }] : [] } });
+    if (body.type === 'cancel_schedule') { cancelled = body.id; queued = false; return route.fulfill({ json: { type: 'cancel_schedule_ack' } }); }
+    return route.continue();
+  });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  await page.getByRole('textbox', { name: 'Message', exact: true }).fill('queued follow-up');
+  await page.getByRole('button', { name: /^(Send|Queue message)$/ }).click();
+  const item = page.locator('.overview .ov-queued');
+  await expect(item).toContainText('queued follow-up');
+  await item.getByRole('button', { name: 'Remove', exact: true }).click();
+  await expect(item).toHaveCount(0);
+  await expect(page.getByRole('region', { name: 'Conversation' })).not.toContainText('queued follow-up');
+  expect(cancelled).toBe('delivery-id');
+  expect(sends).toBe(1);
+  expect(legacyCalls).toBe(0);
+});
+
+test('real workspace shells detach from their own group and keep separate processes after reload', async ({ page }) => {
+  const daemon = await startDaemon({ seedWith: async (home) => {
+    const project = path.join(home, 'workspace');
+    const logs = path.join(home, 'claude', 'projects', '-terminal-test');
+    await mkdir(project, { recursive: true });
+    await mkdir(logs, { recursive: true });
+    const sample = await readFile(path.resolve(__dirname, '../../fixtures/claude-code/v2.1/session_sample.jsonl'), 'utf8');
+    await writeFile(path.join(logs, '11111111-1111-4111-8111-111111111111.jsonl'), sample.replaceAll('"/workspace/sample-project"', JSON.stringify(project)));
+  } });
+  const shells: string[] = [];
+  const command = async (body: Record<string, unknown>) => {
+    const response = await page.request.post(`${daemon.base}/api/v1/command`, { headers: { Authorization: `Bearer ${daemon.token}` }, data: body });
+    return response.json();
+  };
+  let chatId = '';
+  try {
+    page.on('response', async (response) => {
+      if (response.url().endsWith('/api/v1/command') && response.request().postDataJSON()?.type === 'workspace_terminal') {
+        const reply = await response.json();
+        if (reply.terminal_id && !shells.includes(reply.terminal_id)) shells.push(reply.terminal_id);
+        if (reply.session_id) chatId = reply.session_id;
+      }
+    });
+    await page.goto(daemon.consoleUrl);
+    await page.getByRole('button', { name: /^Continue "/ }).click();
+    await page.getByText('Add pane', { exact: true }).click();
+    await page.getByRole('button', { name: 'New workspace terminal' }).click();
+    const first = page.getByRole('region', { name: 'Workspace terminal 1', exact: true });
+    await expect(first.locator('.xterm')).toBeVisible();
+    await first.getByRole('button', { name: 'New terminal', exact: true }).click();
+    await expect.poll(() => shells.length).toBe(2);
+    expect(shells[0]).not.toBe(shells[1]);
+    const secondPane = `terminal:${shells[1]}`;
+    await page.locator(`[data-tab-pane="${secondPane}"]`).last().dragTo(page.locator(`[data-pane="${secondPane}"]`), { targetPosition: { x: 6, y: 60 } });
+    await expect(first.locator('.xterm')).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Workspace terminal 2', exact: true }).locator('.xterm')).toBeVisible();
+    const sessions = await page.request.get(`${daemon.base}/api/v1/sessions`, { headers: { Authorization: `Bearer ${daemon.token}` } });
+    chatId = (await sessions.json()).sessions[0].id;
+    for (let i = 0; i < shells.length; i++) {
+      expect((await command({ type: 'terminal_input', session_id: shells[i], text: `echo pane_marker_${i}\r`, request_id: `pane-test-${i}` })).type).toBe('terminal_input_ack');
+    }
+    for (let i = 0; i < shells.length; i++) {
+      await expect.poll(async () => {
+        const reply = await command({ type: 'terminal_screen', session_id: shells[i] });
+        return Buffer.from(reply.terminal_data ?? []).toString();
+      }).toContain(`pane_marker_${i}`);
+    }
+    await page.reload();
+    await expect(first.locator('.xterm')).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Workspace terminal 2', exact: true }).locator('.xterm')).toBeVisible();
+    expect((await command({ type: 'workspace_terminals', session_id: chatId })).terminals).toEqual(expect.arrayContaining(shells));
+    expect(shells).toHaveLength(2);
+    await page.screenshot({ path: path.resolve(__dirname, '../../localdocs/sessions/2026-12-02-real-terminal-panes.png'), animations: 'disabled' });
+  } finally {
+    for (const terminal of shells) await command({ type: 'close_workspace_terminal', session_id: chatId, terminal_id: terminal }).catch(() => undefined);
+    await daemon.stop();
+  }
 });
 
 test('branch label opens a searchable picker and same-branch PR creation stays disabled', async ({ page, openApp }) => {
@@ -138,6 +282,79 @@ test('branch label opens a searchable picker and same-branch PR creation stays d
   await dialog.getByLabel('PR title', { exact: true }).fill('Test change');
   await expect(dialog.getByRole('button', { name: 'Create pull request', exact: true })).toBeDisabled();
   await expect(dialog.getByText('Choose a target branch different from the source branch.')).toBeVisible();
+  const fields = await dialog.locator('input, textarea').evaluateAll((elements) => elements.map((el) => { const style = getComputedStyle(el); return { width: el.getBoundingClientRect().width, height: el.getBoundingClientRect().height, background: style.backgroundColor, radius: style.borderRadius }; }));
+  expect(Math.abs(fields[0].width - fields[1].width)).toBeLessThan(1);
+  expect(Math.abs(fields[0].height - fields[1].height)).toBeLessThan(1);
+  expect(fields[0].background).toBe(fields[2].background);
+  expect(fields[0].radius).toBe(fields[2].radius);
+  expect(fields[0].radius).not.toBe('0px');
+  await page.setViewportSize({ width: 390, height: 800 });
+  const box = (await dialog.boundingBox())!;
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(390);
+});
+
+test('chat pane docks by drag and keyboard and preserves its position after reload', async ({ page, openApp }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const chat = page.locator('[data-pane="chat"]');
+  const overview = page.locator('[data-pane="overview"]');
+  const bounds = (await overview.boundingBox())!;
+  await chat.locator('.pane-drag-handle').dragTo(overview, { targetPosition: { x: 100, y: bounds.height - 6 } });
+  await expect.poll(async () => (await chat.boundingBox())!.y > (await overview.boundingBox())!.y).toBe(true);
+  await page.reload();
+  await expect.poll(async () => (await chat.boundingBox())!.y > (await overview.boundingBox())!.y).toBe(true);
+  await page.getByLabel('Move workspace pane', { exact: true }).click();
+  await page.getByRole('combobox', { name: 'Pane', exact: true }).selectOption('chat');
+  await page.getByRole('combobox', { name: 'Target', exact: true }).selectOption('overview');
+  await page.getByRole('combobox', { name: 'Placement', exact: true }).selectOption('right');
+  await page.getByRole('button', { name: 'Move pane', exact: true }).click();
+  await expect.poll(async () => (await chat.boundingBox())!.x > (await overview.boundingBox())!.x).toBe(true);
+});
+
+test('selecting the current chat closes the phone sidebar', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openApp();
+  await page.getByRole('button', { name: 'Chats', exact: true }).click();
+  await page.locator('.chat-row').first().click();
+  await expect(page.locator('#app-sidebar-shell')).toHaveAttribute('data-collapsed', 'true');
+  const route = page.url();
+  await page.getByRole('button', { name: 'Chats', exact: true }).click();
+  await page.locator('.chat-row[aria-current="page"]').click();
+  await expect(page.locator('#app-sidebar-shell')).toHaveAttribute('data-collapsed', 'true');
+  expect(page.url()).toBe(route);
+});
+
+test('phone uses left and right toggles and full-screen tools without grid controls', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type === 'repo_files') return route.fulfill({ json: { type: 'repo_files', entries: [{ path: 'notes.md', name: 'notes.md', kind: 'file' }] } });
+    if (body.type === 'repo_file') return route.fulfill({ json: { type: 'repo_file', path: 'notes.md', name: 'notes.md', kind: 'markdown', content: '# Notes', revision: 'one' } });
+    return route.continue();
+  });
+  await openApp();
+  await page.getByRole('button', { name: 'Chats', exact: true }).click();
+  await page.locator('.chat-row').first().click();
+  await expect(page.getByRole('combobox', { name: 'Active workspace pane' })).toHaveCount(0);
+  await expect(page.getByText('Add pane', { exact: true })).toBeHidden();
+  const show = page.getByRole('button', { name: 'Show overview', exact: true });
+  await expect(show).toBeInViewport({ ratio: 1 });
+  await show.click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await overview.getByRole('button', { name: 'Files', exact: true }).click();
+  await overview.getByRole('button', { name: 'notes.md', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'File notes.md', exact: true })).toBeVisible();
+  await expect(overview).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Show overview', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Back to chat', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Conversation' })).toBeVisible();
+  await page.getByRole('button', { name: 'Show overview', exact: true }).click();
+  await expect(overview).toBeVisible();
+  await page.getByRole('button', { name: 'Hide overview', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Conversation' })).toBeVisible();
+  await page.screenshot({ path: path.resolve(__dirname, '../../localdocs/sessions/2026-12-02-phone-chat.png'), animations: 'disabled' });
 });
 
 test('two files remain visible and independently editable', async ({ page, openApp }) => {
@@ -173,10 +390,15 @@ test('two files remain visible and independently editable', async ({ page, openA
     await expect(editor.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
   }
   await page.getByRole('button', { name: 'Switch branch, current main' }).click();
-  await expect(page.getByText('Save or discard editor drafts before switching branches.')).toBeVisible();
+  await expect(page.getByText(/Unsaved editor edits in .*save or discard the edits, then switch branches\./)).toBeVisible();
   await expect(page.getByRole('button', { name: 'feature', exact: true })).toBeDisabled();
   await page.keyboard.press('Escape');
-  await page.locator('[data-pane="file:a.ts"] .pane-drag-handle').dragTo(page.locator('[data-pane="chat"]'), { targetPosition: { x: 6, y: 60 } });
+  await page.locator('[data-pane="file:a.ts"] .pane-drag-handle').dragTo(page.locator('[data-pane="file:b.ts"]'));
+  const fileTab = page.locator('button[data-tab-pane="file:a.ts"]');
+  await expect(fileTab).toBeVisible();
+  await fileTab.dragTo(page.locator('[data-pane="file:a.ts"]'), { targetPosition: { x: 6, y: 60 } });
+  await expect(page.getByRole('region', { name: 'File a.ts', exact: true })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'File b.ts', exact: true })).toBeVisible();
   for (const name of ['a.ts', 'b.ts']) await page.getByRole('region', { name: `File ${name}`, exact: true }).getByRole('button', { name: 'Save', exact: true }).click();
   expect(saves.map((save) => [save.path, save.content])).toEqual([['a.ts', 'const first = 1;'], ['b.ts', 'const second = 2;']]);
 });
@@ -210,10 +432,21 @@ test('mobile Insights sticky header matches its containing surface', async ({ pa
 });
 
 test('overview pane scrolls vertically when content overflows', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 1440, height: 500 });
   await openApp();
   await page.locator('.chat-row').first().click();
   const overview = page.locator('.overview');
   await expect(overview).toBeVisible();
-  const overflowY = await overview.evaluate((el) => getComputedStyle(el).overflowY);
-  expect(overflowY).toBe('auto');
+  await expect.poll(() => overview.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+  await overview.hover();
+  await page.mouse.wheel(0, 3000);
+  await expect.poll(() => overview.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+  await expect(overview.getByText('Actions', { exact: true })).toBeInViewport();
+  await page.setViewportSize({ width: 390, height: 650 });
+  const show = page.getByRole('button', { name: 'Show overview', exact: true });
+  if (await show.isVisible()) await show.click();
+  await overview.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  await expect(overview.getByText('Actions', { exact: true })).toBeInViewport({ ratio: 1 });
+  const bounds = (await overview.boundingBox())!;
+  expect(bounds.y + bounds.height).toBeLessThanOrEqual(650);
 });

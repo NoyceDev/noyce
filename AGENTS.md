@@ -87,6 +87,8 @@ To run the full local gate, use the `rust-quality-gate` skill (`.agents/skills/r
 
 When Wahaj authorizes a product phase, keep working until that phase is complete and reviewable. Do not end a turn for routine progress or decisions that can be resolved from the spec and repo. Report only a concrete blocker requiring Wahaj, or the finished phase with its PR and verification.
 
+Maintain an up-to-date ignored session record under `localdocs/sessions/` throughout the task. Keep `localdocs/sessions/CONTINUE.md` pointed at the active record with a paste-ready continuation prompt, current branch/base, preserved pre-existing changes, completed edits, verification evidence, running checks, remaining work and blockers. Update both after meaningful phases and before handing off or stopping, including when a usage limit approaches. Continuation agents must inspect actual Git/runtime/test state before relying on recorded claims; never include credentials in handoff material.
+
 ## 8. Workflow
 
 - **Conventional Commits:** `feat(adapters): …`, `fix(ingest): …`, `docs(spec): …`, `chore(ci): …`. Scope = crate or area.

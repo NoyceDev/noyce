@@ -1156,6 +1156,7 @@ mod tests {
             plan: None,
             basis: TrustLevel::Exact,
             observed_at: now - chrono::Duration::seconds(45),
+            origin: String::new(),
         };
         let cp = gnomcode_store::SourceCheckpoint {
             file_path: "vendor:claude".into(),

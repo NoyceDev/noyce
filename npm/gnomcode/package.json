@@ -1,6 +1,6 @@
 {
   "name": "gnomcode",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "Local agent console and standalone CLI",
   "license": "Apache-2.0",
   "bin": {
@@ -15,13 +15,13 @@
     "node": ">=18"
   },
   "optionalDependencies": {
-    "@gnomcode/cli-win32-x64": "1.4.0",
-    "@gnomcode/cli-win32-arm64": "1.4.0",
-    "@gnomcode/cli-darwin-x64": "1.4.0",
-    "@gnomcode/cli-darwin-arm64": "1.4.0",
-    "@gnomcode/cli-linux-x64": "1.4.0",
-    "@gnomcode/cli-linux-arm64": "1.4.0",
-    "@gnomcode/cli-linux-x64-musl": "1.4.0"
+    "@gnomcode/cli-win32-x64": "1.4.1",
+    "@gnomcode/cli-win32-arm64": "1.4.1",
+    "@gnomcode/cli-darwin-x64": "1.4.1",
+    "@gnomcode/cli-darwin-arm64": "1.4.1",
+    "@gnomcode/cli-linux-x64": "1.4.1",
+    "@gnomcode/cli-linux-arm64": "1.4.1",
+    "@gnomcode/cli-linux-x64-musl": "1.4.1"
   },
   "scripts": {
     "prepack": "node ../check-release.cjs",

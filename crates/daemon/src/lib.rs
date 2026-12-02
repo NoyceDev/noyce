@@ -2,6 +2,7 @@
 //! background log watcher & periodic reconciler (`SPEC §3.1`, `§4.4`).
 
 mod account_devices;
+mod accounts;
 #[cfg(test)]
 mod agy_resume_tests;
 mod agy_usage;
@@ -177,6 +178,52 @@ pub fn agent_for_model(model: &str, requested_agent: Option<&str>) -> Option<&'s
 
 #[cfg(test)]
 mod switch_tests {
+    #[test]
+    fn a_prompt_request_dropped_mid_delivery_frees_its_id() {
+        let (session, id) = ("ledger-drop", "ui-drop-1");
+        assert_eq!(crate::claim_prompt_id(session, id), None);
+        drop(crate::PromptClaim {
+            session: session.into(),
+            id: id.into(),
+            done: false,
+        });
+        assert_eq!(
+            crate::claim_prompt_id(session, id),
+            None,
+            "the retry delivers"
+        );
+    }
+
+    #[test]
+    fn repeated_prompt_ids_are_answered_not_redelivered() {
+        let (session, id) = ("ledger-session", "ui-ledger-1");
+        assert_eq!(
+            crate::claim_prompt_id(session, id),
+            None,
+            "first attempt delivers"
+        );
+        assert_eq!(
+            crate::claim_prompt_id(session, id),
+            Some("sending"),
+            "in-flight retry waits"
+        );
+        crate::settle_prompt_id(session, id, Some("sent"));
+        assert_eq!(crate::claim_prompt_id(session, id), Some("sent"));
+        assert_eq!(
+            crate::claim_prompt_id("other-session", id),
+            None,
+            "ids are per chat"
+        );
+        crate::settle_prompt_id(session, "ui-ledger-2", None);
+        assert_eq!(crate::claim_prompt_id(session, "ui-ledger-2"), None);
+        crate::settle_prompt_id(session, "ui-ledger-2", None);
+        assert_eq!(
+            crate::claim_prompt_id(session, "ui-ledger-2"),
+            None,
+            "a failed send can be retried"
+        );
+    }
+
     #[test]
     fn provider_error_allows_handoff_but_active_generation_does_not() {
         const CHILD: &str = "GNOMCODE_TEST_ERROR_HANDOFF";
@@ -413,6 +460,67 @@ pub(crate) async fn prepare_model_change(
         let _ = ensure_conversation_running(db, id).await?;
     }
     prepare_switch(&*db.lock().await, id, model, requested_agent)
+}
+
+/// Prompt delivery ids seen in the last ten minutes, so a send retried after a timeout is
+/// answered with the first outcome instead of reaching the agent twice.
+/// `(chat, prompt id)` to when it was seen and its delivery status.
+type PromptLedger = std::collections::HashMap<(String, String), (std::time::Instant, &'static str)>;
+
+static RECENT_PROMPTS: std::sync::LazyLock<std::sync::Mutex<PromptLedger>> =
+    std::sync::LazyLock::new(Default::default);
+
+const RECENT_PROMPT_TTL: std::time::Duration = std::time::Duration::from_secs(600);
+const PROMPT_SENDING_STALE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Settles a claimed prompt id as not sent when dropped unfinished, so a request cancelled
+/// mid-delivery (client timeout) leaves the id free for the retry instead of stuck in `sending`.
+pub(crate) struct PromptClaim {
+    pub(crate) session: String,
+    pub(crate) id: String,
+    pub(crate) done: bool,
+}
+
+impl Drop for PromptClaim {
+    fn drop(&mut self) {
+        if !self.done {
+            settle_prompt_id(&self.session, &self.id, None);
+        }
+    }
+}
+
+/// Claims `id` for `session`: `None` when it is new (now marked `sending`), otherwise the status
+/// already recorded for it (`sending` while the first attempt is still delivering, then `sent`).
+pub(crate) fn claim_prompt_id(session: &str, id: &str) -> Option<&'static str> {
+    let Ok(mut seen) = RECENT_PROMPTS.lock() else {
+        return None;
+    };
+    seen.retain(|_, (at, _)| at.elapsed() < RECENT_PROMPT_TTL);
+    let key = (session.to_owned(), id.to_owned());
+    // A `sending` claim whose request was dropped mid-delivery must not swallow retries forever.
+    if let Some((at, status)) = seen.get(&key)
+        && (*status != "sending" || at.elapsed() < PROMPT_SENDING_STALE)
+    {
+        return Some(status);
+    }
+    seen.insert(key, (std::time::Instant::now(), "sending"));
+    None
+}
+
+/// Records how a claimed prompt id ended: `Some("sent")` keeps it, `None` (failed, nothing
+/// delivered, or handed to the durable queue that dedups itself) forgets it so a retry can go.
+pub(crate) fn settle_prompt_id(session: &str, id: &str, status: Option<&'static str>) {
+    if let Ok(mut seen) = RECENT_PROMPTS.lock() {
+        let key = (session.to_owned(), id.to_owned());
+        match status {
+            Some(status) => {
+                seen.insert(key, (std::time::Instant::now(), status));
+            }
+            None => {
+                seen.remove(&key);
+            }
+        }
+    }
 }
 
 pub(crate) async fn resume_conversation(

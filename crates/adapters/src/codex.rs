@@ -704,6 +704,7 @@ fn parse_codex_rate_limits(
                 plan: plan.clone(),
                 basis: TrustLevel::Exact,
                 observed_at,
+                origin: String::new(),
             });
         }
     }

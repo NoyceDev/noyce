@@ -2,6 +2,7 @@
 // desktop is reachable; otherwise the last snapshot the desktop published to the account.
 import { supabase } from '../../lib/supabase';
 import { publishWidgetSnapshot } from '../../lib/widget-bridge';
+import { forgetDevice } from '../../lib/remote-device';
 import { RemoteLink } from './remote';
 import { chatFromRow, limitsFromViews, type RawProvider, type RawSession, type RawWindow } from './local';
 import { CHAT_PAGE, catalogModels, isHiddenProject, type ProviderModels, type Agent, type Approval, type Change, type Chat, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust } from './source';
@@ -25,7 +26,13 @@ export class AccountSource implements Source {
   readonly desktop: DesktopApi | null = null;
   readonly account = {
     email: async () => (await supabase.auth.getSession()).data.session?.user.email ?? null,
-    signOut: async () => { await supabase.auth.signOut(); },
+    signOut: async () => {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (session) await forgetDevice(session.user.id, this.link.desktopId || undefined).catch(() => undefined);
+      await supabase.auth.signOut();
+      this.liveChats = null;
+      this.link.reconnect();
+    },
   };
   private snapshot: Snapshot | null = null;
   private snapshotAt = 0;
@@ -33,6 +40,10 @@ export class AccountSource implements Source {
 
   constructor() {
     this.link.start();
+  }
+
+  dataAsOf(): string | undefined {
+    return this.snapshot?.generated_at;
   }
 
   get live(): boolean {
@@ -74,16 +85,17 @@ export class AccountSource implements Source {
         return chats;
       }
     }
+    const idle = (list: Chat[]): Chat[] => this.live ? list : list.map((c) => ({ ...c, state: c.state === 'running' || c.state === 'waiting' ? 'idle' : c.state }));
     // While the link is down or reconnecting, keep the live list already on screen: the snapshot is
     // older and leaves out titles and just-started chats, so swapping to it reshuffles everything.
-    if (this.liveChats) return this.liveChats;
+    if (this.liveChats) return idle(this.liveChats);
     // Snapshots omit titles for privacy. A title already seen over the live link this session is
     // kept; otherwise name the chat by its agent.
-    return ((await this.snap()).sessions || []).filter((s) => !s.parent_session_id).map((s) => {
+    return idle(((await this.snap()).sessions || []).filter((s) => !s.parent_session_id).map((s) => {
       const chat = chatFromRow(s);
       if (s.title) return chat;
       return { ...chat, title: this.titles.get(chat.id) || `${NAMES[chat.agent] || chat.agent} chat` };
-    });
+    }));
   }
 
   async limits(): Promise<ProviderLimits[]> {
@@ -122,11 +134,16 @@ export class AccountSource implements Source {
   }
 
   async send(chatId: string, text: string): Promise<void> {
-    await this.link.request({ type: 'prompt', session_id: chatId, text, id: crypto.randomUUID(), queue_if_busy: true }, 'prompt_ack');
+    await this.sendWithReceipt(chatId, text);
+  }
+
+  async sendWithReceipt(chatId: string, text: string, id?: string): Promise<Reply> {
+    return this.link.request({ type: 'prompt', session_id: chatId, text, id: id || crypto.randomUUID(), queue_if_busy: true }, 'prompt_ack');
   }
 
   async interrupt(chatId: string): Promise<void> {
-    await this.link.request({ type: 'interrupt', session_id: chatId, request_id: `ui-${crypto.randomUUID().slice(0, 18)}` }, 'interrupt_ack');
+    const reply = await this.link.request({ type: 'interrupt', session_id: chatId, request_id: `ui-${crypto.randomUUID().slice(0, 18)}` }, 'interrupt_ack');
+    if (reply.sent === false) throw new Error('Nothing was running to stop. The agent had already finished its turn, or its terminal is closed.');
   }
 
   async switchModel(chatId: string, agent: Agent, model: string): Promise<void> {

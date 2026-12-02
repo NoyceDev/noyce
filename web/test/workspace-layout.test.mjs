@@ -14,6 +14,24 @@ import {
   ensurePanes,
 } from '../app-ui/ui/workspace-layout.ts';
 
+test('full 9x9 layouts preserve 81 independent panes and report real resize spans', () => {
+  const panes = ['chat', 'overview', 'file', 'diff', 'terminal', ...Array.from({ length: 76 }, (_, i) => `file:src/${i}.ts`)];
+  const layout = { ...defaultLayout, grid: {
+    rowWeights: Array(9).fill(1),
+    rowColWeights: Array.from({ length: 9 }, () => Array(9).fill(1)),
+    cells: panes.map((pane, i) => ({ row: Math.floor(i / 9), col: i % 9, rowSpan: 1, colSpan: 1, tabs: [pane] })),
+  } };
+  const restored = readLayout(JSON.stringify(layout));
+  const computed = computeGridLayout(restored.grid, new Set(panes), 9);
+  assert.equal(computed.cells.length, 81);
+  assert.ok(Math.abs(computed.colDividers[0].span - 200 / 9) < 0.001);
+  assert.ok(Math.abs(computed.rowDividers[0].span - 200 / 9) < 0.001);
+  const swapped = movePane(restored, 'chat', 'file:src/75.ts', 'swap');
+  assert.equal(computeGridLayout(swapped.grid, new Set(panes), 9).cells.length, 81);
+  computeGridLayout(swapped.grid, new Set(panes), 2);
+  assert.deepEqual(readLayout(JSON.stringify(swapped)).grid, swapped.grid);
+});
+
 test('independent terminal and editor instances survive persistence and moves', () => {
   const instances = ['terminal:shell-one', 'terminal:shell-two', 'terminal:agent-two', 'file:src/a.ts', 'file:src/b.ts'];
   let layout = ensurePanes(defaultLayout, instances);

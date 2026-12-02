@@ -20,6 +20,12 @@ pub fn distro_of(path: &str) -> Option<&str> {
     it.next()
 }
 
+/// Quota origin for a workspace path: `wsl:<distro>` inside a distro share, else empty (host).
+#[must_use]
+pub fn origin_of(path: &str) -> String {
+    distro_of(path).map_or_else(String::new, |distro| format!("wsl:{distro}"))
+}
+
 /// Display tag for a WSL source, e.g. `WSL: Ubuntu`.
 #[must_use]
 pub fn distro_label(distro: &str) -> String {
@@ -64,6 +70,8 @@ mod tests {
             distro_of(r"\\?\UNC\wsl.localhost\Ubuntu-22.04\h"),
             Some("Ubuntu-22.04")
         );
+        assert_eq!(origin_of(r"\\wsl.localhost\Ubuntu\home\a"), "wsl:Ubuntu");
+        assert_eq!(origin_of(r"C:\Users\a"), "");
         assert_eq!(distro_of(r"C:\Users\a"), None);
         assert_eq!(distro_of(r"\\server\share"), None);
         assert_eq!(distro_of("/home/wsl.localhost/x"), None);

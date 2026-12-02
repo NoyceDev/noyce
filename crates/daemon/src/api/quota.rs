@@ -14,7 +14,7 @@ pub(super) async fn quota_handler(
     Ok(Json(quota_views_with_issues(quota)))
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub(crate) struct QuotaPoolView {
     #[serde(flatten)]
     pub(crate) snapshot: gnomcode_core::QuotaSnapshot,
@@ -263,6 +263,7 @@ pub(super) fn pool(
         plan: None,
         basis,
         observed_at,
+        origin: String::new(),
     }
 }
 
@@ -484,6 +485,7 @@ mod tests {
             plan: None,
             basis: gnomcode_core::TrustLevel::Exact,
             observed_at: now,
+            origin: String::new(),
         };
         let views = super::conversation_quota(std::slice::from_ref(&snapshot), "codex", now);
         assert_eq!(views[0]["remaining_pct"], 75.0);

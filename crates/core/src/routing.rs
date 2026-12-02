@@ -60,6 +60,7 @@ mod tests {
             plan: None,
             basis: TrustLevel::Exact,
             observed_at: now,
+            origin: String::new(),
         }
     }
     #[test]

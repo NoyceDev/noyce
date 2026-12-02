@@ -57,6 +57,10 @@ export interface ProviderLimits {
   windows: LimitWindow[];
   /** Plain reason when limits are not tracked, e.g. "Limits are off". */
   note: string | null;
+  /** Account label, set only when the provider has more than one signed-in account. */
+  account?: string;
+  /** Quota origins this card covers: "" for this computer, "wsl:<distro>" for a distro. */
+  origins?: string[];
 }
 
 export interface Today {
@@ -121,6 +125,8 @@ export interface Change {
   patch: string;
   /** Listed from the file status only (the whole diff was too big); its diff loads when opened. */
   pending?: boolean;
+  /** False when the daemon listed a file without measuring its line counts. */
+  countsKnown?: boolean;
   /** For a pending file: what happened to it. */
   state?: 'changed' | 'new' | 'deleted' | 'renamed';
   /** Git's view of the file, as a git client shows it. */
@@ -206,6 +212,9 @@ export interface Source {
   /** The newest page of a chat, or the page just before the event `before` (older history loads as you scroll up). */
   messages(chatId: string, before?: string): Promise<Message[]>;
   send(chatId: string, text: string): Promise<void>;
+  /** Returns the actual delivery receipt so queued work is not shown as already sent. */
+  /** `id` makes a retry idempotent: the computer answers a repeated id instead of delivering twice. */
+  sendWithReceipt?(chatId: string, text: string, id?: string): Promise<Reply>;
   interrupt(chatId: string): Promise<void>;
   /** Moves the conversation to another model, carrying it over. */
   switchModel(chatId: string, agent: Agent, model: string): Promise<void>;
@@ -235,6 +244,8 @@ export interface Source {
    */
   command(request: Record<string, unknown>, reply: string, timeoutMs?: number): Promise<Reply>;
   connection?: Connection;
+  /** When the desktop last produced the data being shown (ISO time), if known. */
+  dataAsOf?(): string | undefined;
   /** Null when the desktop is not reachable from here. */
   desktop: DesktopApi | null;
 }

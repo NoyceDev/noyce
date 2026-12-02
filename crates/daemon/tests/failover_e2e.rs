@@ -68,6 +68,7 @@ fn claude_exhausted_selects_codex_and_continues_conversation_with_handoff() {
             plan: None,
             basis: TrustLevel::Exact,
             observed_at: now,
+            origin: String::new(),
         },
         QuotaSnapshot {
             provider: "codex".to_owned(),
@@ -78,6 +79,7 @@ fn claude_exhausted_selects_codex_and_continues_conversation_with_handoff() {
             plan: None,
             basis: TrustLevel::Exact,
             observed_at: now,
+            origin: String::new(),
         },
     ];
     let cp = SourceCheckpoint {

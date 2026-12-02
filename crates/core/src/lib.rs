@@ -441,6 +441,10 @@ pub struct QuotaSnapshot {
     pub basis: TrustLevel,
     /// UTC timestamp when this snapshot was observed.
     pub observed_at: DateTime<Utc>,
+    /// Where the reading came from: empty for this machine's host side, `wsl:<distro>` for a
+    /// WSL distro. Limits belong to the signed-in account, which can differ per origin.
+    #[serde(default)]
+    pub origin: String,
 }
 
 /// Configured subscription plan entry used to compute Plan Value ROI (SPEC §3.16).

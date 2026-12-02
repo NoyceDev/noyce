@@ -913,6 +913,7 @@ pub fn parse_user_status(value: &Value, observed_at: DateTime<Utc>) -> Vec<Quota
                 plan: plan.clone(),
                 basis: TrustLevel::Api,
                 observed_at,
+                origin: String::new(),
             })
         })
         .fold(Vec::new(), |mut pools: Vec<QuotaSnapshot>, pool| {
@@ -975,6 +976,7 @@ pub fn parse_cli_usage(text: &str, observed_at: DateTime<Utc>) -> Vec<QuotaSnaps
                 plan: None,
                 basis: TrustLevel::Api,
                 observed_at,
+                origin: String::new(),
             })
         })
         .collect()
@@ -1025,6 +1027,7 @@ pub fn parse_quota_summary(value: &Value, observed_at: DateTime<Utc>) -> Vec<Quo
                         plan: None,
                         basis: TrustLevel::Api,
                         observed_at,
+                        origin: String::new(),
                     })
                 })
         })
