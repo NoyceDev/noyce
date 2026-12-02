@@ -1,7 +1,8 @@
+import { Select, SelectOption } from '../ui/Select';
 import { useCallback, useEffect, useState } from 'react';
 import type { Source } from '../data/source';
 import { Icon } from '../ui/Icon';
-import { SkRows } from '../ui/Skeleton';
+import { LoadingState, SkRows } from '../ui/Skeleton';
 
 interface AndroidDevice {
   serial: string;
@@ -394,8 +395,14 @@ export function DeviceSection({ source }: { source: Source }) {
             <span className="grow" />
             <button type="button" className="btn sm" disabled={loading} onClick={loadDevices}>Refresh</button>
           </div>
-          {loading && <SkRows n={2} />}
-          {error && <p className="error" role="alert" style={{ margin: 0 }}>{error}</p>}
+          <LoadingState
+            loading={loading}
+            error={error}
+            what={platform === 'android' ? 'Android devices' : platform === 'ios' ? 'iOS Simulators' : platform === 'ssh' ? 'SSH targets' : platform === 'cloud' ? 'cloud environments' : platform === 'mcp' ? 'MCP approvals' : 'desktop windows'}
+            onRetry={loadDevices}
+            compact
+            skeleton={<SkRows n={2} />}
+          />
           {platform === 'android' && (
             <>
               {unavailable && <p className="ov-empty">{unavailable}</p>}
@@ -404,11 +411,11 @@ export function DeviceSection({ source }: { source: Source }) {
               )}
               {devices && devices.length > 0 && (
                 <>
-                  <select aria-label="Android device" style={{ minHeight: 28 }} value={serial} onChange={(e) => setSerial(e.target.value)}>
+                  <Select aria-label="Android device" style={{ minHeight: 28 }} value={serial} onValueChange={setSerial}>
                     {devices.map((d) => (
-                      <option key={d.serial} value={d.serial}>{d.serial} ({d.kind}, {d.state})</option>
+                      <SelectOption key={d.serial} value={d.serial}>{d.serial} ({d.kind}, {d.state})</SelectOption>
                     ))}
-                  </select>
+                  </Select>
                   <input type="text" aria-label="Owned test package" value={pkg} onChange={(e) => setPkg(e.target.value)} placeholder="dev.gnomcode.app" />
                   <div className="row" style={{ gap: 'var(--s2)' }}>
                     <button type="button" className="btn sm" disabled={!serial} onClick={() => { void runAndroid('logs'); }}>Logs</button>
@@ -426,11 +433,11 @@ export function DeviceSection({ source }: { source: Source }) {
               )}
               {sims && sims.length > 0 && (
                 <>
-                  <select aria-label="iOS Simulator" style={{ minHeight: 28 }} value={udid} onChange={(e) => setUdid(e.target.value)}>
+                  <Select aria-label="iOS Simulator" style={{ minHeight: 28 }} value={udid} onValueChange={setUdid}>
                     {sims.map((s) => (
-                      <option key={s.udid} value={s.udid}>{s.name} ({s.state})</option>
+                      <SelectOption key={s.udid} value={s.udid}>{s.name} ({s.state})</SelectOption>
                     ))}
-                  </select>
+                  </Select>
                   <input type="text" aria-label="Owned bundle ID" value={pkg} onChange={(e) => setPkg(e.target.value)} placeholder="dev.gnomcode.app" />
                   <div className="row" style={{ gap: 'var(--s2)' }}>
                     <button type="button" className="btn sm" disabled={!udid} onClick={() => { void runIos('launch'); }}>Launch</button>
@@ -448,11 +455,11 @@ export function DeviceSection({ source }: { source: Source }) {
               )}
               {windows && windows.length > 0 && (
                 <>
-                  <select aria-label="Desktop test window" style={{ minHeight: 28 }} value={winId} onChange={(e) => { setWinId(e.target.value); setWinAuthorized(false); }}>
+                  <Select aria-label="Desktop test window" style={{ minHeight: 28 }} value={winId} onValueChange={(nextValue) => { setWinId(nextValue); setWinAuthorized(false); }}>
                     {windows.map((w) => (
-                      <option key={w.window_id} value={w.window_id}>{w.title} ({w.process_name})</option>
+                      <SelectOption key={w.window_id} value={w.window_id}>{w.title} ({w.process_name})</SelectOption>
                     ))}
-                  </select>
+                  </Select>
                   <div className="row" style={{ gap: 'var(--s2)', flexWrap: 'wrap' }}>
                     <button type="button" className="btn sm" disabled={!winId} onClick={() => { void authorizeWindow(); }}>Authorize 10m</button>
                     {winAuthorized && (
@@ -478,11 +485,11 @@ export function DeviceSection({ source }: { source: Source }) {
               </div>
               {sshTargets && sshTargets.length > 0 && (
                 <>
-                  <select aria-label="Saved SSH target" style={{ minHeight: 28 }} value={sshTargetId} onChange={(e) => setSshTargetId(e.target.value)}>
+                  <Select aria-label="Saved SSH target" style={{ minHeight: 28 }} value={sshTargetId} onValueChange={setSshTargetId}>
                     {sshTargets.map((t) => (
-                      <option key={t.id} value={t.id}>{t.user ? `${t.user}@${t.host}` : t.host} ({t.cwd})</option>
+                      <SelectOption key={t.id} value={t.id}>{t.user ? `${t.user}@${t.host}` : t.host} ({t.cwd})</SelectOption>
                     ))}
-                  </select>
+                  </Select>
                   <div className="row" style={{ gap: 'var(--s2)' }}>
                     <input type="number" aria-label="Local loopback port" value={localPort} onChange={(e) => setLocalPort(e.target.value)} style={{ width: 90 }} />
                     <input type="number" aria-label="Remote port" value={remotePort} onChange={(e) => setRemotePort(e.target.value)} style={{ width: 90 }} />

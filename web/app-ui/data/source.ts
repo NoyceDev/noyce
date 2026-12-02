@@ -257,3 +257,20 @@ const NOT_A_PROJECT = /^(scratch-|scratchpad$|agent-a[0-9a-f]{6,}|Temporary fold
 export function isHiddenProject(name: string): boolean {
   return NOT_A_PROJECT.test(name);
 }
+
+export interface ProjectReportRow { name: string; sessions: number; total_tokens?: number | null; cost_usd?: number | null }
+
+/** Insights project list from report rows. Desktop and Remote both use it so they cannot disagree:
+ * folders sharing a name are added up, scratch folders hidden, the twelve costliest kept. */
+export function projectTotals(rows: ProjectReportRow[]): { name: string; chats: number; tokens: number; costUsd: number }[] {
+  const byName = new Map<string, { name: string; chats: number; tokens: number; costUsd: number }>();
+  for (const row of rows) {
+    if (isHiddenProject(row.name)) continue;
+    const p = byName.get(row.name) || { name: row.name, chats: 0, tokens: 0, costUsd: 0 };
+    p.chats += row.sessions;
+    p.tokens += row.total_tokens || 0;
+    p.costUsd += row.cost_usd || 0;
+    byName.set(row.name, p);
+  }
+  return [...byName.values()].sort((a, b) => b.costUsd - a.costUsd).slice(0, 12);
+}

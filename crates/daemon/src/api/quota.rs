@@ -82,12 +82,13 @@ pub(crate) fn quota_views_at(
     now: chrono::DateTime<chrono::Utc>,
 ) -> Vec<QuotaPoolView> {
     use gnomcode_core::quota;
-    // Every source reports all of a provider's pools at once, so rows older than the provider's
-    // latest snapshot belong to renamed or regrouped pools and are superseded.
+    // A source reports all of its provider's pools at once, so rows older than that source's
+    // latest snapshot belong to renamed or regrouped pools and are superseded. Sources are
+    // per origin: another origin's fresher reading never retires this one (it shows as stale).
     let mut latest = std::collections::HashMap::new();
     for snapshot in &snapshots {
         let seen = latest
-            .entry(snapshot.provider.clone())
+            .entry((snapshot.provider.clone(), snapshot.origin.clone()))
             .or_insert(snapshot.observed_at);
         *seen = (*seen).max(snapshot.observed_at);
     }
@@ -95,7 +96,7 @@ pub(crate) fn quota_views_at(
         .into_iter()
         .filter(|snapshot| {
             latest
-                .get(&snapshot.provider)
+                .get(&(snapshot.provider.clone(), snapshot.origin.clone()))
                 .is_none_or(|at| *at - snapshot.observed_at <= chrono::Duration::minutes(10))
         })
         // A pool whose window reset over a week ago without a new reading is retired, not "awaiting".
@@ -271,6 +272,38 @@ pub(super) fn pool(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn an_older_origin_reading_with_a_future_reset_stays_visible_as_stale() {
+        use gnomcode_core::{QuotaWindow, TrustLevel};
+        let now = chrono::Utc::now();
+        let mut wsl = pool(
+            "claude-code",
+            "claude",
+            QuotaWindow::Weekly,
+            30.0,
+            Some(now + chrono::Duration::days(2)),
+            TrustLevel::Exact,
+            now - chrono::Duration::minutes(20),
+        );
+        wsl.origin = "wsl:Ubuntu-22.04".to_owned();
+        let host = pool(
+            "claude-code",
+            "claude",
+            QuotaWindow::FiveHour,
+            5.0,
+            Some(now + chrono::Duration::hours(3)),
+            TrustLevel::Api,
+            now,
+        );
+        let views = quota_views_at(vec![host, wsl], now);
+        let kept = views
+            .iter()
+            .find(|v| v.snapshot.origin == "wsl:Ubuntu-22.04")
+            .expect("the WSL reading must not vanish");
+        assert!(kept.stale);
+        assert_eq!(kept.snapshot.used_pct, 30.0);
+    }
 
     #[test]
     fn quota_view_preserves_unknown_capacity() {

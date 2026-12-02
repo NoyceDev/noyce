@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { Change, Chat, GitBranch, Source } from '../data/source';
+import { BranchPicker } from './BranchPicker';
 import { Icon } from '../ui/Icon';
 import { collectSessionSources } from './sources';
 
-type GitActionPanel = 'commit' | 'switch' | 'move' | 'env' | null;
+type GitActionPanel = 'commit' | 'move' | 'env' | null;
 
 interface PrCheck { name: string; status: string; conclusion: string; details_url: string }
 interface PrReview { author: string; state: string; body: string }
@@ -59,9 +60,8 @@ export function SessionToolbar({
   const [selectedChecks, setSelectedChecks] = useState<Record<number, boolean>>({});
   const [selectedReviews, setSelectedReviews] = useState<Record<number, boolean>>({});
   const [commitMsg, setCommitMsg] = useState('');
-  const [branches, setBranches] = useState<string[] | null>(null);
-  const [branchInput, setBranchInput] = useState('');
-  const [createBranch, setCreateBranch] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const pickerTrigger = useRef<HTMLButtonElement | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -77,7 +77,7 @@ export function SessionToolbar({
     setPrStatus(null);
     setError('');
     setCommitMsg('');
-    setBranchInput('');
+    setPickerOpen(false);
   }, [chat.id]);
 
   useEffect(() => {
@@ -121,12 +121,11 @@ export function SessionToolbar({
   const isDirty = changes.length > 0;
   // File editor drafts live in localStorage (see FileView); name them so a blocked switch is explainable.
   const draftFiles = useMemo(() => {
-    if (!menuOpen) return [] as string[];
+    if (!pickerOpen) return [] as string[];
     const prefix = `gnomcode-file-draft:${chat.workspace || chat.id}:`;
     try { return Object.keys(localStorage).filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length)); } catch { return []; }
-  }, [menuOpen, panel, chat.workspace, chat.id, hasUnsavedFiles]);
+  }, [pickerOpen, chat.workspace, chat.id, hasUnsavedFiles]);
   const draftNames = draftFiles.length > 5 ? `${draftFiles.slice(0, 5).join(', ')} and ${draftFiles.length - 5} more` : draftFiles.join(', ');
-  const switchBlocked = isDirty || hasUnsavedFiles || draftFiles.length > 0;
   const isDetached = branch === 'HEAD (detached)' || branch === '';
   const added = changes.reduce((sum, c) => sum + c.added, 0);
   const removed = changes.reduce((sum, c) => sum + c.removed, 0);
@@ -134,11 +133,12 @@ export function SessionToolbar({
   const sourcesCount = collectSessionSources(messages || []).length;
   const repoLabel = chat.project || (chat.workspace ? chat.workspace.split(/[\\/]/).filter(Boolean).pop() : 'Workspace');
 
-  const openBranchPicker = () => {
-    setMenuOpen(true); setPanel('switch'); setError(''); setBranches(null);
-    void source.command({ type: 'git_branches', session_id: chat.id }, 'git_branches')
-      .then((reply) => setBranches(Array.isArray(reply.branches) ? reply.branches.filter((item): item is string => typeof item === 'string') : []))
-      .catch((cause: Error) => setError(cause.message));
+  const openBranchPicker = (event: React.MouseEvent<HTMLButtonElement>) => {
+    pickerTrigger.current = menuOpen ? gitButton.current : event.currentTarget;
+    setMenuOpen(false);
+    setPanel(null);
+    setError('');
+    setPickerOpen(true);
   };
 
   const openPrDialog = async () => {
@@ -202,7 +202,6 @@ export function SessionToolbar({
       setMenuOpen(false);
       setPanel(null);
       setCommitMsg('');
-      setBranchInput('');
       onRefresh();
       return true;
     } catch (cause) {
@@ -221,7 +220,7 @@ export function SessionToolbar({
           <span className="ellipsis">{repoLabel}</span>
         </span>
         {branch ? (
-          <button type="button" className="btn sm st-branch ellipsis" aria-label={`Switch branch, current ${branch}`} aria-haspopup="menu" aria-expanded={menuOpen && panel === 'switch'} onClick={openBranchPicker} title={gitBranch?.upstream ? `Tracks ${gitBranch.upstream}` : branch}>
+          <button type="button" className="btn sm st-branch ellipsis" aria-label={`Switch branch, current ${branch}`} aria-haspopup="dialog" aria-expanded={pickerOpen} disabled={busy} onClick={openBranchPicker} title={gitBranch?.upstream ? `Tracks ${gitBranch.upstream}` : branch}>
             <Icon name="branch" size={13} />
             <span className="ellipsis">{branch}</span><Icon name="chevronDown" size={12} />
           </button>
@@ -277,8 +276,10 @@ export function SessionToolbar({
           <Icon name="chevronDown" size={12} />
         </button>
 
+        {menuOpen && <div className="menu-backdrop sheet-only" aria-hidden="true" onPointerDown={() => { setMenuOpen(false); setPanel(null); }} />}
         {menuOpen && (
           <div className="menu st-menu" role="menu" aria-label="Session Git actions">
+            <div className="label menu-head sheet-only"><span className="grow">Git</span><button type="button" className="menu-close" aria-label="Close menu" onClick={() => { setMenuOpen(false); setPanel(null); gitButton.current?.focus(); }}><Icon name="close" size={16} /></button></div>
             <button
               type="button"
               role="menuitem"
@@ -307,12 +308,10 @@ export function SessionToolbar({
               type="button"
               role="menuitem"
               className="menu-item"
-              disabled={switchBlocked || busy}
-              title={isDirty ? 'Commit or stash uncommitted changes before switching branches' : draftFiles.length ? `Unsaved editor edits in ${draftNames}. Save or discard them first.` : hasUnsavedFiles ? 'A file editor has unsaved edits. Save or discard them first.' : undefined}
+              disabled={busy}
               onClick={openBranchPicker}
             >
               <span className="grow">Switch branch...</span>
-              {isDirty && <span className="sub">Dirty</span>}
             </button>
 
             <button
@@ -381,39 +380,6 @@ export function SessionToolbar({
               </form>
             )}
 
-            {panel === 'switch' && (
-              <form
-                className="st-subpanel"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (switchBlocked || busy) return;
-                  void runGit({ type: 'git_switch_branch', session_id: chat.id, branch: branchInput, create: createBranch }, 'Switched branch.');
-                }}
-              >
-                {switchBlocked && <p className="small" role="status">{isDirty ? `Commit or stash your ${changes.length} uncommitted file${changes.length === 1 ? '' : 's'} before switching branches.` : draftFiles.length ? `Unsaved editor edits in ${draftNames}. Open each file and save or discard the edits, then switch branches.` : 'A file editor has unsaved edits. Save or discard them, then switch branches.'}</p>}
-                <label htmlFor="st-branch-name">Find or create a branch</label>
-                {branches === null && !error && <p className="small" role="status">Loading branches...</p>}
-                {branches && <div className="branch-options" role="group" aria-label="Branches">{branches.filter((name) => name.toLowerCase().includes(branchInput.toLowerCase())).map((name) => <button type="button" className="btn sm" key={name} aria-pressed={name === branch} disabled={switchBlocked || busy || name === branch} onClick={() => { setBranchInput(name); void runGit({ type: 'git_switch_branch', session_id: chat.id, branch: name, create: false }, 'Switched branch.'); }}>{name}{name === branch ? ' · Current' : ''}</button>)}{!branches.some((name) => name.toLowerCase().includes(branchInput.toLowerCase())) && <p className="small faint">No matching branches. Enter a name and choose Create new branch.</p>}</div>}
-                <input
-                  id="st-branch-name"
-                  type="text"
-                  autoFocus
-                  placeholder="Branch name"
-                  value={branchInput}
-                  onChange={(e) => setBranchInput(e.target.value)}
-                />
-                <label className="small">
-                  <input type="checkbox" checked={createBranch} onChange={(e) => setCreateBranch(e.target.checked)} /> Create new branch
-                </label>
-                <div className="row-actions">
-                  <button type="button" className="btn sm" onClick={() => setPanel(null)}>Cancel</button>
-                  <button type="submit" className="btn primary sm" disabled={!branchInput.trim() || busy || switchBlocked}>
-                    {busy ? 'Switching...' : 'Switch'}
-                  </button>
-                </div>
-              </form>
-            )}
-
             {panel === 'move' && (
               <div className="st-subpanel">
                 <p className="small">
@@ -450,6 +416,18 @@ export function SessionToolbar({
         )}
       </div>
 
+      {pickerOpen && (
+        <BranchPicker
+          source={source}
+          sessionId={chat.id}
+          branch={branch}
+          dirty={isDirty}
+          drafts={draftNames || (hasUnsavedFiles ? 'a file editor' : '')}
+          canMove={!worktreeBranch}
+          onSuccess={(message) => { onToast(message); onRefresh(); }}
+          onClose={() => { setPickerOpen(false); pickerTrigger.current?.focus(); }}
+        />
+      )}
       {prOpen && createPortal(
         <div className="modal-backdrop" onPointerDown={(e) => { if (e.target === e.currentTarget) closePr(); }}>
           <div ref={prDialog} className="modal browser" role="dialog" aria-modal="true" aria-labelledby="pr-dialog-title">
@@ -478,7 +456,7 @@ export function SessionToolbar({
                           <div className="ov-label">CI checks</div>
                           {prStatus.checks.map((c, idx) => (
                             <label key={`${c.name}-${idx}`} className="check-item small" style={{ display: 'flex', gap: 8, alignItems: 'center', padding: '4px 0' }}>
-                              <input type="checkbox" checked={Boolean(selectedChecks[idx])} onChange={(e) => setSelectedChecks((s) => ({ ...s, [idx]: e.target.checked }))} />
+                              <input className="control-check" type="checkbox" checked={Boolean(selectedChecks[idx])} onChange={(e) => setSelectedChecks((s) => ({ ...s, [idx]: e.target.checked }))} />
                               <span className="grow">{c.name}</span>
                               <span className="meta">{c.conclusion || c.status}</span>
                             </label>
@@ -490,7 +468,7 @@ export function SessionToolbar({
                           <div className="ov-label">Review feedback (untrusted external text)</div>
                           {prStatus.reviews.map((r, idx) => (
                             <label key={`${r.author}-${idx}`} className="check-item small" style={{ display: 'flex', gap: 8, alignItems: 'flex-start', padding: '4px 0' }}>
-                              <input type="checkbox" checked={Boolean(selectedReviews[idx])} onChange={(e) => setSelectedReviews((s) => ({ ...s, [idx]: e.target.checked }))} />
+                              <input className="control-check" type="checkbox" checked={Boolean(selectedReviews[idx])} onChange={(e) => setSelectedReviews((s) => ({ ...s, [idx]: e.target.checked }))} />
                               <span className="grow"><b>@{r.author}</b> ({r.state}): {r.body}</span>
                             </label>
                           ))}

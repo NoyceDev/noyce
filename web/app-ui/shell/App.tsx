@@ -1,11 +1,12 @@
 // The app frame shared by desktop, web and phone. Navigation lives in the URL hash so
 // Back/Forward and reloads keep your place.
+import { Select, SelectOption } from '../ui/Select';
 import { getNotificationPermission, requestNotificationPermission, triggerServerPushTest } from '../../lib/notifications';
 import { type CSSProperties, useCallback, useEffect, useRef, useState } from 'react';
 import type { Approval, Chat as ChatItem, Project, ProviderLimits, Source, Today } from '../data/source';
 import { money, compact, ago, reason } from '../ui/format';
 import { Icon, Mark } from '../ui/Icon';
-import { SkChat } from '../ui/Skeleton';
+import { LoadingState, SkChat } from '../ui/Skeleton';
 import { Search, type WorkspaceBridge } from './Search';
 import { shortcutAction, type PaletteMode } from './quick-open';
 import { useRefreshOnReturn } from '../ui/live';
@@ -20,6 +21,7 @@ import { Insights } from '../screens/Insights';
 import { Automations } from '../screens/Automations';
 import { Sidebar } from './Sidebar';
 import { ChatActions } from '../ui/ChatActions';
+import { hostSwitchRows } from '../data/host-selection';
 import { useWorkspaceLayout } from '../ui/WorkspaceLayout';
 
 type Route = { view: 'home' | 'chat' | 'insights' | 'automations' | 'compare'; chatId: string | null };
@@ -349,37 +351,54 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
     );
   }
 
+  const switchRows = hostSwitchRows(hostSnap.hosts, hostSnap.id, link);
   const chatChanged = async (id: string, action: string) => {
     if ((action === 'delete' || action === 'archive') && current?.id === id) go('home');
     await refresh();
   };
   return (
     <div className="app">
-      <header className="titlebar">
+      {/* On a phone with a chat open the bar keeps the sidebar, the title, the overview and one
+          overflow menu; search and the computer move into that menu (see .titlebar[data-chat]). */}
+      <header className="titlebar" data-chat={Boolean(current && route.view === 'chat')}>
         <Mark />
-        <button type="button" ref={sidebarToggleRef} className="icon-btn" style={{ marginLeft: 12 }} aria-label={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'} aria-expanded={sidebarOpen} aria-controls="app-sidebar-shell" aria-pressed={sidebarOpen} onClick={toggleSidebar}><Icon name="sidebar" size={18} /></button>
+        <button type="button" ref={sidebarToggleRef} className="icon-btn sidebar-toggle" style={{ marginLeft: 12 }} aria-label={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'} aria-expanded={sidebarOpen} aria-controls="app-sidebar-shell" aria-pressed={sidebarOpen} onClick={toggleSidebar}><Icon name="sidebar" size={18} /></button>
         <button type="button" className="icon-btn history-button" aria-label="Back" onClick={() => (embedded ? go('home') : window.history.back())}><Icon name="back" size={18} /></button>
         {!embedded && <button type="button" className="icon-btn history-button" aria-label="Forward" onClick={() => window.history.forward()}><Icon name="forward" size={18} /></button>}
-        <button type="button" className="icon-btn" aria-label="Search" aria-keyshortcuts="Control+K Control+P" title="Quick open (Ctrl+P / Ctrl+K)" onClick={() => setSearchMode('search')}><Icon name="search" size={18} /></button>
+        <button type="button" className="icon-btn bar-secondary" aria-label="Search" aria-keyshortcuts="Control+K Control+P" title="Quick open (Ctrl+P / Ctrl+K)" onClick={() => setSearchMode('search')}><Icon name="search" size={18} /></button>
         {current && <div className="crumb"><span>{current.project}</span><span aria-hidden="true">/</span><b>{current.title}</b></div>}
-        {current && route.view === 'chat' && <ChatActions key={current.id} chat={current} source={source} onChanged={chatChanged} />}
+        {current && route.view === 'chat' && <ChatActions key={current.id} chat={current} source={source} onChanged={chatChanged} phoneItems={(close) => <>
+          <button type="button" className="menu-item" onClick={() => { close(); setSearchMode('search'); }}><Icon name="search" size={16} /><span className="grow">Search</span></button>
+          {source.connection && (switchRows.length && source.connection.selectHost ? <div role="group" aria-label="Computer">
+            <div className="label">Computer</div>
+            {switchRows.map((h) => <button key={h.id} type="button" className="menu-item" aria-current={h.current || undefined} disabled={h.disabled}
+              onClick={() => { close(); if (!h.current) { source.connection?.selectHost?.(h.id); refresh(); } }}>
+              <span className={`host-dot ${h.current ? (link === 'ready' ? 'online' : 'offline') : h.status === 'Online' ? 'online' : 'offline'}`} aria-hidden="true" />
+              <span className="grow ellipsis">{h.name}</span><span className="sub">{h.status}</span>
+              {h.current && <Icon name="check" size={16} />}
+            </button>)}
+          </div> : <button type="button" className="menu-item" onClick={() => { close(); setSettingsOpen(true); }}>
+            <span className={`host-dot ${link === 'ready' ? 'online' : 'offline'}`} aria-hidden="true" />
+            <span className="grow ellipsis">{hostSnap.name || 'No computer'}</span><span className="sub">{link === 'ready' ? 'Connected' : 'Offline'}</span>
+          </button>)}
+        </>} />}
         <span className="spacer" />
         {source.connection && (
-          <div className="host-pill" data-testid="active-host-pill" data-state={link}>
+          <div className="host-pill bar-secondary" data-testid="active-host-pill" data-state={link}>
             <span className={`host-dot ${link === 'ready' ? 'online' : 'offline'}`} aria-hidden="true" />
             {hostSnap.hosts.length > 1 && source.connection.selectHost ? (
-              <select
+              <Select
                 className="host-select"
                 aria-label="Active host"
                 value={hostSnap.id}
-                onChange={(e) => { source.connection?.selectHost?.(e.target.value); refresh(); }}
+                onValueChange={(nextValue) => { source.connection?.selectHost?.(nextValue); refresh(); }}
               >
                 {hostSnap.hosts.map((h) => (
-                  <option key={h.id} value={h.id} disabled={!h.remoteEnabled}>
+                  <SelectOption key={h.id} value={h.id} disabled={!h.remoteEnabled}>
                     {h.name}{h.online ? '' : ' (offline)'}
-                  </option>
+                  </SelectOption>
                 ))}
-              </select>
+              </Select>
             ) : (
               <button type="button" className="host-btn" onClick={() => setSettingsOpen(true)} title={hostSnap.caps ? `${hostSnap.caps.platform} (${hostSnap.caps.arch})` : undefined}>
                 {hostSnap.name || 'No host'}
@@ -459,7 +478,7 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
         )}
         {route.view === 'chat' && current && <Chat key={route.chatId || current.id} source={source} chat={current} limits={limits} onOpenChat={(id) => go('chat', id)} panelOpen={panelOpen} onOpenPanel={() => setPanelOpen(true)} onClosePanel={() => setPanelOpen(false)} layout={workspaceLayout} onChanged={refresh} workspaceBridgeRef={workspaceBridgeRef} />}
         {route.view === 'chat' && !current && (
-          <main className="panel empty" style={{ flex: 1 }}>{chats === null ? <div style={{ width: 'min(720px, 100%)', margin: '0 auto', alignSelf: 'flex-start', padding: 28 }}><SkChat /></div> : 'This chat is not on this computer.'}</main>
+          <main className="panel empty" style={{ flex: 1 }}>{chats === null ? <div style={{ width: 'min(720px, 100%)', margin: '0 auto', alignSelf: 'flex-start', padding: 28 }}><LoadingState loading what="the conversation" skeleton={<SkChat />} /></div> : 'This chat is not on this computer.'}</main>
         )}
         {route.view === 'compare' && route.chatId && route.chatId.split(',').length === 2 && <Compare source={source} ids={route.chatId.split(',') as [string, string]} chats={chats} onOpenChat={(id) => go('chat', id)} onChanged={refresh} onDone={() => go('home')} />}
         {route.view === 'insights' && <Insights source={source} limits={limits} limitsError={limitsError || undefined} onRetryLimits={refresh} />}
