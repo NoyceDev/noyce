@@ -536,7 +536,9 @@ async fn end_exited_hosts(db: &Arc<Mutex<Database>>) {
         return;
     }
     // After a reboot every host is lost at once: restart a few per sweep, explain the rest.
-    for (index, lost) in gnomcode_pty::take_lost_sessions().into_iter().enumerate() {
+    // Plain terminals have no conversation to resume; their exit reason is still recorded.
+    let lost = gnomcode_pty::take_lost_sessions().into_iter().filter(|lost| lost.agent != "terminal");
+    for (index, lost) in lost.enumerate() {
         auto_resume_lost(db, &lost.session_id, index < AUTO_RESUME_PER_SWEEP).await;
     }
     let Ok(records) = gnomcode_pty::try_list_active_sessions() else {

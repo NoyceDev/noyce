@@ -442,7 +442,10 @@ fn prune_orphaned_history(path: &Path) {
 /// Returns all active session records whose host processes are currently running.
 #[must_use]
 pub fn list_active_sessions() -> Vec<SessionRecord> {
-    let dir = sessions_dir();
+    list_active_in(&sessions_dir())
+}
+
+fn list_active_in(dir: &Path) -> Vec<SessionRecord> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -454,10 +457,10 @@ pub fn list_active_sessions() -> Vec<SessionRecord> {
             && let Ok(content) = fs::read_to_string(&path)
             && let Ok(record) = serde_json::from_str::<SessionRecord>(&content)
         {
+            // A dead host's record is left for `take_lost_sessions`, which records why it ended
+            // and offers it for automatic resume; deleting it here would lose both.
             if is_pid_alive(record.host_pid) {
                 sessions.push(record);
-            } else {
-                remove_session_files(&path);
             }
         }
     }
@@ -2411,6 +2414,8 @@ mod tests {
             .expect("write");
         }
         fs::write(dir.path().join("gone.pty.log"), b"x").expect("log");
+        // Listing live hosts (UI polls) must not consume the dead record before the sweep sees it.
+        assert_eq!(list_active_in(dir.path()).len(), 1);
         let lost = take_lost_in(dir.path());
         assert_eq!(
             lost.iter()

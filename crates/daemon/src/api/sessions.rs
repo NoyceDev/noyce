@@ -702,9 +702,15 @@ pub(super) async fn prompt_session_handler(
         }))
         .into_response());
     }
+    let mut guard = claimed.as_deref().map(|msg_id| crate::PromptClaim {
+        session: id.clone(),
+        id: msg_id.to_owned(),
+        done: false,
+    });
     let delivered = crate::deliver_conversation_prompt(&state.db, &id, text).await;
-    if let Some(msg_id) = claimed.as_deref() {
-        crate::settle_prompt_id(&id, msg_id, delivered.is_ok().then_some("sent"));
+    if let Some(mut guard) = guard.take() {
+        guard.done = true;
+        crate::settle_prompt_id(&id, &guard.id, delivered.is_ok().then_some("sent"));
     }
     match delivered {
         Ok(()) => Ok(Json(json!({

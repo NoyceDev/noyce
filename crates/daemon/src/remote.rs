@@ -1380,9 +1380,15 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
             {
                 return json!({"type": "prompt_ack", "session_id": session_id, "status": status, "id": id, "deduplicated": true});
             }
+            let mut guard = prompt_id.as_deref().map(|id| crate::PromptClaim {
+                session: session_id.to_owned(),
+                id: id.to_owned(),
+                done: false,
+            });
             let delivered = crate::deliver_conversation_prompt(db, session_id, text).await;
-            if let Some(id) = prompt_id.as_deref() {
-                crate::settle_prompt_id(session_id, id, delivered.is_ok().then_some("sent"));
+            if let Some(mut guard) = guard.take() {
+                guard.done = true;
+                crate::settle_prompt_id(session_id, &guard.id, delivered.is_ok().then_some("sent"));
             }
             match delivered {
                 Ok(()) => json!({
