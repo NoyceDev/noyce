@@ -461,7 +461,7 @@ body {
 .desktop-device-row p{margin:4px 0 0}
 @media(max-width:600px){.desktop-device-row{align-items:flex-start;flex-direction:column}}
 
-.sp-mobile-theme{display:none}
+.sp-site-links .sp-mobile-theme,.sp-mobile-theme{display:none}
 @media(max-width:760px){.sp-site-login,.sp-site-actions .sp-nav-theme,.sp-site-actions > .sp-theme-control.sp-nav-theme{display:none}.sp-site-links .sp-mobile-theme{display:inline-flex;align-self:flex-start}.sp-site-menu{flex:0 0 44px}.sp-site-download{padding-inline:14px}.sp-site-actions{gap:8px}}
 
 /* The rail opens above embedded Remote. On phones Remote stops short of the tab bar (see

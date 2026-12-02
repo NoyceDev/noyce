@@ -508,7 +508,7 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, on
       {draft != null ? (
         <MonacoEditor value={draft} language={preview.language} path={preview.path} readOnly={busy} diagnostics={diagnostics} onChange={(value) => { diagnosticRequest.current = ''; setDiagnostics([]); setDraft(value); }} onSave={() => save()} />
       )
-        : preview.dataUrl && preview.kind === 'image' ? <ImageViewer src={preview.dataUrl} alt={preview.name} />
+        : preview.dataUrl && (preview.kind === 'image' || preview.kind === 'svg') ? <ImageViewer src={preview.dataUrl} alt={preview.name} />
         : preview.dataUrl && preview.kind === 'pdf' ? <iframe className="file-frame" title={preview.name} src={preview.dataUrl} sandbox="" />
         : preview.kind === 'html' && saved != null ? <iframe className="file-frame" title={preview.name} srcDoc={saved} sandbox="" />
         : preview.kind === 'markdown' && saved != null && !source_ ? <div className="md file-md" onClick={(e) => followLink(e, { source, chat, folder: preview.path.split('/').slice(0, -1).join('/'), onOpen: (p) => onOpenFile?.(p), onBrowser: onOpenUrl, onError: setNote })} dangerouslySetInnerHTML={{ __html: md.render(saved) }} />

@@ -728,6 +728,25 @@ test('an external file change keeps the draft and reloads the disk copy on reque
   await expect(restored).toContainText('const disk = "external";');
 });
 
+test('an SVG file opens in the image viewer and a small image never sticks on loading', async ({ page, openApp }) => {
+  const svg = 'data:image/svg+xml;base64,' + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="red"/></svg>').toString('base64');
+  await page.route('**/api/v1/sessions/*/chat?*', (route) => route.fulfill({ json: [{
+    event_id: 'svg-link', role: 'assistant', created_at: new Date().toISOString(), content: 'Open `icons.svg`.',
+  }] }));
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type === 'repo_file') return route.fulfill({ json: { type: 'repo_file', path: 'icons.svg', name: 'icons.svg', kind: 'svg', data_url: svg } });
+    return route.continue();
+  });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  await page.getByRole('link', { name: 'icons.svg' }).click();
+  const file = page.getByRole('region', { name: 'File icons.svg' });
+  await expect(file.getByRole('img', { name: 'icons.svg' })).toBeVisible();
+  await expect(file.getByText('This file cannot be previewed here.')).toHaveCount(0);
+  await expect(file.getByLabel('Loading image')).toHaveCount(0);
+});
+
 test('an image opens in a viewer you can zoom with buttons, the wheel and a double-click, and move by dragging', async ({ page, openApp }) => {
   const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAUAAAACgCAIAAADywSLLAAAEEUlEQVR4nO3cy1EbQRiFUcnlOJgw2JisWEAEZkFWXhGGIsFVHqwCaQRonn27z1lhXAZtPv9XKsT+5tfDDsj0Y+sHAIwnYAgmYAgmYAgmYAgmYAgmYAgmYAgmYAgmYAgmYAgmYAgmYAgmYAgmYAgmYAgmYAgmYGg44MPz00yPBLjafsrvxDr8+b172b/94fZ19NeBxnV3j+P+4c9J3/ZY7/uPlQzBz4Ff9h/CBgoN+Pb14r2VMSxv2oTu/Wu4u3sceEHr/ynu7v32aTh7CamoCd3dP1wK9fD85PVqCHgOLGOImtBDjqf4/PAeP2NXQ+k/ieUgQ/yPUsoYkib0ILsaangzg4MM8e9GkjEkTehBdjXU8H5gBxmCA+7JGJIm9CC7GiIv8AkHGYID7skYkib0ILsaIi/wCQcZggPuyRiSJvQgu5qWBV/gEw4yDaon4J6MaUr8hB5kV9OI2i7wCQeZulUecE/G1KrOCT3IrqY+TVzgEw4y1Wgx4J6MqUBDE3qQXU20di/wCQeZRAL+QMZkaX1CD7KrSeECf8ZBpnAC/pqMKZYJ/V12NQVyga/mIFMOAY8kY0pgQk9iV7MtF3geDjKbEPCcZMzKTOj52dWsxgVekIPM0gS8OBmzHBN6JXY1S3CB1+YgMyMBb0PGzMKE3pJdzUQucBEcZMYRcEFkzLVM6OLY1XyfC1wuB5kvCbh0MuYTJnQGu5pBLnAYB5n3BBxJxvRM6GB2NS5wDRzkZgm4HjJukAldG7u6KS5wtRzkFgi4cjKumwndBLu6Vi5wWxzkygi4RTKuhgndLru6Ai4wDnIwAfPGrk5kQvOBXZ3FBWaYgxxBwHxGxoUzofmaXV0sF5grOMilETBXk3E5TGhGsqtL4AIzlYO8IQEzDxlvwoRmTnb1ylxgFuEgr0PALEjGSzOhWZxdvRwXmPU4yLMTMGuT8YxMaLZhV8/CBWZjDvIUAqYIMh7HhKYgdvW1XGBK5CB/k4Apl4y/ZEJTOrv6Ey4wMRzkcwImjIzfM6GJZFf3XGCydfcPx5hPHJ6fDs9Pu6oJmBp0rWZsQlOP7n/D58UeP3Op81AuMBXqmjnIAqZaXQMZm9BUrqt6V7vAtKKr8SALmLZ0dWVsQtOirpZd7QLTtC78IAsYdrkZm9AQvKtdYAg+yAKG4IxNaAje1S4wBB9kAUNwxiY0BO9qFxiCD7KAIThjExqCd7ULDMEHeX/za/x/CYc/v2d8KFChl/3Fv7p9PX7Y3T2O+/ImNCzpWOl5ycfPvCv5WiY0rOL29WKoL/vRu1rAUEbG6z8HBqaY/uq0Cwwlvl79TS4wBHOBIZiAIZiAIZiAIZiAIZiAIZiAIZiAIZiAIZiAIZiAIZiAIZiAIZiAIZiAIZiAYZfrLybC0sTWlzOLAAAAAElFTkSuQmCC';
   await page.route(/\/api\/v1\/sessions\/[^/]+\/chat(\?.*)?$/, (route) => route.fulfill({
