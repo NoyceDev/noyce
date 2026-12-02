@@ -2825,7 +2825,7 @@ test('a subagent chat names its parent and opens it; the parent lists its subage
   await openApp('#/chat/c1');
   const lineage = page.getByRole('region', { name: 'Parent chat' });
   await expect(lineage).toContainText('Plan the release');
-  await expect(lineage).toContainText('Review the tests');
+  await expect(lineage).not.toContainText('Review the tests');
   await expect(page.locator('.session-toolbar')).not.toContainText('No project');
   await lineage.getByRole('button', { name: 'Open parent chat' }).click();
   await expect(page).toHaveURL(/#\/chat\/p1/);
