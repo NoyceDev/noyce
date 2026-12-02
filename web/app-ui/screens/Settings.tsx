@@ -5,7 +5,7 @@ import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import type { DesktopApi, Source } from '../data/source';
 import { Icon } from '../ui/Icon';
 import { PasswordInput } from '../ui/PasswordInput';
-import { SkRows, SkSettings } from '../ui/Skeleton';
+import { LoadingState, SkInline, SkRows, SkSettings } from '../ui/Skeleton';
 import { applyAccent, applyContrast, applyThemeMode, readAccent, readContrast, readThemeMode, type Contrast, type ThemeMode } from '../../lib/theme';
 import { usePref } from '../ui/prefs';
 import { AppLockSettings } from '../../components/AppLockGate';
@@ -52,10 +52,15 @@ function Group({ title, children }: { title?: string; children: ReactNode }) {
 function useSetting<T>(api: DesktopApi | null, path: string) {
   const [value, setValue] = useState<T | null>(null);
   const [error, setError] = useState('');
+  const [loadReason, setLoadReason] = useState('');
   const load = useCallback(() => {
     if (!api) return;
-    setError('');
-    api.get<T>(path).then(setValue).catch((e: unknown) => setError(`Could not load this setting: ${e instanceof Error && e.message ? e.message : 'the desktop did not answer'}.`));
+    setError(''); setLoadReason('');
+    api.get<T>(path).then(setValue).catch((e: unknown) => {
+      const why = e instanceof Error && e.message ? e.message : 'the desktop did not answer';
+      setLoadReason(why);
+      setError(`Could not load this setting: ${why}.`);
+    });
   }, [api, path]);
   useEffect(load, [load]);
   const save = async (fn: () => Promise<unknown>) => {
@@ -67,7 +72,7 @@ function useSetting<T>(api: DesktopApi | null, path: string) {
       setError(e instanceof Error ? e.message : 'Could not save.');
     }
   };
-  return { value, setValue, error, save, reload: load };
+  return { value, setValue, error, loadReason, save, reload: load };
 }
 
 export function Settings({ source, onClose, initial }: { source: Source; onClose: () => void; initial?: Section }) {
@@ -228,7 +233,7 @@ function PluginsPanel({ source }: { source: Source }) {
         </div>
       </Group>
       <Group title="Installed plugins">
-        {plugins === null && <SkRows n={2} />}
+        <LoadingState loading={plugins === null} what="installed plugins" compact skeleton={<SkRows n={2} />} />
         {plugins && plugins.length === 0 && <Row title="No declarative plugins installed" desc="Themes, CLI presets, and built-in hook recipes appear here." />}
         {(plugins || []).map((p) => (
           <Row key={p.manifest.id} title={`${p.manifest.name} (${p.manifest.version})`} desc={p.manifest.capabilities.join(', ')}>
@@ -249,7 +254,7 @@ function AccountWeb({ source }: { source: Source }) {
   const link = source.connection;
   useEffect(() => { source.account?.email().then(setEmail).catch(() => setEmail(null)); }, [source]);
   const STATE: Record<string, string> = { ready: 'Connected', connecting: 'Connecting', finding: 'Looking for your desktop', approving: 'Waiting for your desktop to accept this device', offline: 'Offline, showing the last update', 'no-desktop': 'No desktop shared yet', 'signed-out': 'Not signed in' };
-  if (email === undefined) return <SkSettings rows={2} />;
+  if (email === undefined) return <LoadingState loading what="account details" skeleton={<SkSettings rows={2} />} />;
   if (!email) return (
     <Group title="Sign in">
       <div className="set-row"><div className="grow"><div>Not signed in</div><div className="set-desc">Sign in with the account you use in Gnomcode on your desktop.</div></div><a className="btn primary" href="/auth">Sign in</a></div>
@@ -301,8 +306,7 @@ function General({ api }: { api: DesktopApi }) {
   const bridge = (window as { gnomcodeDesktop?: { getLoginItem?: () => Promise<boolean>; setLoginItem?: (on: boolean) => Promise<boolean> } }).gnomcodeDesktop;
   const [loginReadError, setLoginReadError] = useState('');
   useEffect(() => { bridge?.getLoginItem?.().then(setLogin).catch((e: Error) => setLoginReadError(`Could not read the Open at login setting: ${reason(e, 'the system refused')}.`)); }, [bridge]);
-  if (routing.value === null && !routing.error) return <SkSettings rows={4} />;
-  if (routing.value === null) return <div><p className="error" role="alert">{routing.error} Check that the desktop is running, then retry.</p><button type="button" className="btn outline" onClick={routing.reload}>Retry</button></div>;
+  if (routing.value === null) return <LoadingState loading={!routing.error} error={routing.loadReason} what="general settings" onRetry={routing.reload} skeleton={<SkSettings rows={4} />} />;
 
   const order = routing.value?.fallback_order?.length ? routing.value.fallback_order : ['claude-code', 'codex', 'antigravity'];
   const saveRouting = (policy: string, next: string[]) => routing.save(() => api.post('routing/policy', { policy, fallback_order: next }));
@@ -349,7 +353,7 @@ function General({ api }: { api: DesktopApi }) {
             <Switch label="Warn 30 minutes before a limit runs out" on={Boolean(notify.value.limit_low)} onChange={(on) => notify.save(() => api.post('settings/notifications', { ...notify.value, limit_low: on }))} />
           ) : notify.error ? (
             <button type="button" className="btn outline" onClick={notify.reload}>Retry</button>
-          ) : <span className="faint small">Loading...</span>}
+          ) : <SkInline w={44} />}
         </Row>
       </Group>
       {(login !== null || loginReadError) && (
@@ -372,7 +376,7 @@ type ProviderStatus = { name: string; provider: string; ready: boolean; account?
 function Agents({ api }: { api: DesktopApi }) {
   const status = useSetting<{ providers: ProviderStatus[] }>(api, 'onboarding/status');
   const approvals = useSetting<{ projects: string[] }>(api, 'approvals');
-  if (status.value === null && !status.error) return <SkSettings rows={3} />;
+  if (status.value === null) return <LoadingState loading={!status.error} error={status.loadReason} what="agent settings" onRetry={status.reload} skeleton={<SkSettings rows={3} />} />;
   return (
     <>
       {(status.value?.providers || []).map((p) => (
@@ -506,8 +510,7 @@ function Notifications({ source }: { source: Source }) {
     });
   };
   const n = { value, error };
-  if (!value && !error) return <SkSettings rows={4} />;
-  if (!value) return <div><p className="error" role="alert">Could not load notification settings: {error}. Check that the desktop is running, then retry.</p><button type="button" className="btn outline" onClick={load}>Retry</button></div>;
+  if (!value) return <LoadingState loading={!error} error={error} what="notification settings" onRetry={load} skeleton={<SkSettings rows={4} />} />;
   return (
     <>
       <Group>
@@ -569,7 +572,7 @@ type Device = { id: string; label?: string; name?: string; kind?: string; last_s
 function Devices({ api }: { api: DesktopApi }) {
   const d = useSetting<{ account_access: boolean; devices: Device[] }>(api, 'remote/devices');
   const account = useSetting<{ paired: boolean }>(api, 'auth/session');
-  if (d.value === null && !d.error) return <SkSettings rows={3} />;
+  if (d.value === null) return <LoadingState loading={!d.error} error={d.loadReason} what="device settings" onRetry={d.reload} skeleton={<SkSettings rows={3} />} />;
   return (
     <>
       <Group>
@@ -597,7 +600,7 @@ function Account({ api }: { api: DesktopApi }) {
   const [password, setPassword] = useState('');
   const [note, setNote] = useState('');
   const setFeature = (key: string, on: boolean) => features.save(() => api.post('settings/features', { ...features.value, [key]: on }));
-  if (session.value === null && !session.error) return <SkSettings rows={2} />;
+  if (session.value === null) return <LoadingState loading={!session.error} error={session.loadReason} what="remote access settings" onRetry={session.reload} skeleton={<SkSettings rows={2} />} />;
 
   const github = async () => {
     setNote('');
@@ -732,8 +735,7 @@ function Advanced({ api }: { api: DesktopApi }) {
       }} /></span>
     </Row>
   );
-  if (user.value === null && !user.error) return <SkSettings rows={3} />;
-  if (user.value === null) return <div><p className="error" role="alert">{user.error} Check that the desktop is running, then retry.</p><button type="button" className="btn outline" onClick={user.reload}>Retry</button></div>;
+  if (user.value === null) return <LoadingState loading={!user.error} error={user.loadReason} what="advanced settings" onRetry={user.reload} skeleton={<SkSettings rows={3} />} />;
   return (
     <>
       <Group title="Plans">
@@ -768,7 +770,7 @@ function Advanced({ api }: { api: DesktopApi }) {
 function Diagnostics({ api }: { api: DesktopApi }) {
   const doctor = useSetting<{ checks: { id: string; label: string; status: string; detail?: string; message?: string }[] }>(api, 'doctor');
   const evals = useSetting<{ summary?: { passed?: number; total?: number } }>(api, 'evals/handoff');
-  if (doctor.value === null && !doctor.error) return <SkSettings rows={4} />;
+  if (doctor.value === null) return <LoadingState loading={!doctor.error} error={doctor.loadReason} what="diagnostics" onRetry={doctor.reload} skeleton={<SkSettings rows={4} />} />;
   return (
     <>
       <Group title="Checks">
@@ -788,7 +790,7 @@ function Diagnostics({ api }: { api: DesktopApi }) {
 function About({ api }: { api: DesktopApi }) {
   const u = useSetting<{ state: string; current_version: string; available_version: string | null; auto_update_enabled: boolean }>(api, 'update/status');
   const bridge = (window as { gnomcodeDesktop?: { restartToUpdate?: () => void } }).gnomcodeDesktop;
-  if (u.value === null && !u.error) return <SkSettings rows={2} />;
+  if (u.value === null) return <LoadingState loading={!u.error} error={u.loadReason} what="update status" onRetry={u.reload} skeleton={<SkSettings rows={2} />} />;
   return (
     <Group>
       <Row title={`Gnomcode ${u.value?.current_version || ''}`} desc={u.value?.available_version ? `Version ${u.value.available_version} is ready.` : 'You have the latest version.'}>

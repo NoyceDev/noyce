@@ -533,7 +533,9 @@ for (const [label, viewport] of [['desktop', { width: 1280, height: 800 }], ['39
       await route.fulfill({ response, json: body });
     });
     await openApp();
-    await page.locator('.chat-row').first().click();
+    const showSidebar = page.getByRole('button', { name: 'Show sidebar' });
+    if (await showSidebar.isVisible()) await showSidebar.click();
+    await page.locator('.chat-row').filter({ hasNotText: /Paused ten minutes|yeH|Terminal run|Investigate the/ }).first().click();
     await page.getByText('Add pane', { exact: true }).click();
     const menu = page.locator('.add-pane-menu');
     await expect(menu.getByRole('button', { name: new RegExp(`^${long.slice(0, 20)}`) })).toHaveAttribute('title', `${long} · codex`);

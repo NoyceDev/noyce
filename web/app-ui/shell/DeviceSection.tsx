@@ -2,7 +2,7 @@ import { Select, SelectOption } from '../ui/Select';
 import { useCallback, useEffect, useState } from 'react';
 import type { Source } from '../data/source';
 import { Icon } from '../ui/Icon';
-import { SkRows } from '../ui/Skeleton';
+import { LoadingState, SkRows } from '../ui/Skeleton';
 
 interface AndroidDevice {
   serial: string;
@@ -395,8 +395,14 @@ export function DeviceSection({ source }: { source: Source }) {
             <span className="grow" />
             <button type="button" className="btn sm" disabled={loading} onClick={loadDevices}>Refresh</button>
           </div>
-          {loading && <SkRows n={2} />}
-          {error && <p className="error" role="alert" style={{ margin: 0 }}>{error}</p>}
+          <LoadingState
+            loading={loading}
+            error={error}
+            what={platform === 'android' ? 'Android devices' : platform === 'ios' ? 'iOS Simulators' : platform === 'ssh' ? 'SSH targets' : platform === 'cloud' ? 'cloud environments' : platform === 'mcp' ? 'MCP approvals' : 'desktop windows'}
+            onRetry={loadDevices}
+            compact
+            skeleton={<SkRows n={2} />}
+          />
           {platform === 'android' && (
             <>
               {unavailable && <p className="ov-empty">{unavailable}</p>}

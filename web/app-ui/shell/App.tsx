@@ -6,7 +6,7 @@ import { type CSSProperties, useCallback, useEffect, useRef, useState } from 're
 import type { Approval, Chat as ChatItem, Project, ProviderLimits, Source, Today } from '../data/source';
 import { money, compact, ago, reason } from '../ui/format';
 import { Icon, Mark } from '../ui/Icon';
-import { SkChat } from '../ui/Skeleton';
+import { LoadingState, SkChat } from '../ui/Skeleton';
 import { Search, type WorkspaceBridge } from './Search';
 import { shortcutAction, type PaletteMode } from './quick-open';
 import { useRefreshOnReturn } from '../ui/live';
@@ -437,7 +437,7 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
         )}
         {route.view === 'chat' && current && <Chat key={route.chatId || current.id} source={source} chat={current} limits={limits} onOpenChat={(id) => go('chat', id)} panelOpen={panelOpen} onOpenPanel={() => setPanelOpen(true)} onClosePanel={() => setPanelOpen(false)} layout={workspaceLayout} onChanged={refresh} workspaceBridgeRef={workspaceBridgeRef} />}
         {route.view === 'chat' && !current && (
-          <main className="panel empty" style={{ flex: 1 }}>{chats === null ? <div style={{ width: 'min(720px, 100%)', margin: '0 auto', alignSelf: 'flex-start', padding: 28 }}><SkChat /></div> : 'This chat is not on this computer.'}</main>
+          <main className="panel empty" style={{ flex: 1 }}>{chats === null ? <div style={{ width: 'min(720px, 100%)', margin: '0 auto', alignSelf: 'flex-start', padding: 28 }}><LoadingState loading what="the conversation" skeleton={<SkChat />} /></div> : 'This chat is not on this computer.'}</main>
         )}
         {route.view === 'compare' && route.chatId && route.chatId.split(',').length === 2 && <Compare source={source} ids={route.chatId.split(',') as [string, string]} chats={chats} onOpenChat={(id) => go('chat', id)} onChanged={refresh} onDone={() => go('home')} />}
         {route.view === 'insights' && <Insights source={source} limits={limits} limitsError={limitsError || undefined} onRetryLimits={refresh} />}

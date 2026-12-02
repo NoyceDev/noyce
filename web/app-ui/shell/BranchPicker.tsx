@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { Source } from '../data/source';
 import { Icon } from '../ui/Icon';
+import { LoadingState, SkRows } from '../ui/Skeleton';
 
 const choices = [
   { id: 'commit', label: 'Commit first', detail: 'Commit all changed and new files to the current branch, then switch.' },
@@ -151,7 +152,7 @@ export function BranchPicker({ source, sessionId, branch, dirty, drafts, canMove
                   }
                 }}
               />
-              {!branches && !error && <p className="small" role="status">Loading branches…</p>}
+              <LoadingState loading={!branches && !error} what="branches" compact skeleton={<SkRows n={3} icon={false} />} />
               {!branches && error && <button type="button" className="btn sm" onClick={() => { setError(''); setAttempt(attempt + 1); }}>Try again</button>}
               <div className="branch-options" role="group" aria-label="Branches">
                 {matches.map((item) => {
