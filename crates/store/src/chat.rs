@@ -128,9 +128,13 @@ pub fn escape_fts_query(query: &str) -> Option<String> {
 }
 
 fn format_fts_snippet(raw: &str) -> String {
-    let redacted = gnomcode_core::redact::redact_chat_content(raw);
-    let mut out = String::with_capacity(redacted.len() + 16);
-    for ch in redacted.chars() {
+    // Redact the plain text first. If anything was redacted, drop the highlight
+    // markers entirely rather than let them hide a token-shaped secret.
+    let plain: String = raw.chars().filter(|c| *c != '\x02' && *c != '\x03').collect();
+    let redacted = gnomcode_core::redact::redact_chat_content(&plain);
+    let source = if redacted == plain { raw } else { redacted.as_str() };
+    let mut out = String::with_capacity(source.len() + 16);
+    for ch in source.chars() {
         match ch {
             '\x02' => out.push_str("<mark>"),
             '\x03' => out.push_str("</mark>"),
@@ -142,6 +146,9 @@ fn format_fts_snippet(raw: &str) -> String {
     }
     out
 }
+
+/// Matches counted past this are reported as the cap, so a broad query never scans all history.
+const SEARCH_COUNT_CAP: usize = 1001;
 
 impl Database {
     /// Returns `true` once historical `chat_event` rows have been backfilled into FTS5.
@@ -196,9 +203,10 @@ impl Database {
                  WHERE rowid > ?1 AND rowid <= ?2 \
                  ORDER BY rowid ASC LIMIT ?3",
             )?;
-            let mapped = stmt.query_map(params![cursor, target, batch_size as i64], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })?;
+            let mapped = stmt.query_map(
+                params![cursor, target, batch_size as i64],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
             let mut buf = Vec::new();
             for item in mapped {
                 buf.push(item?);
@@ -279,7 +287,9 @@ impl Database {
             .filter(|s| !s.is_empty())
         {
             let idx = bind_values.len() + 1;
-            where_clauses.push(format!("(p.id = ?{idx} OR LOWER(p.name) = LOWER(?{idx}))"));
+            where_clauses.push(format!(
+                "(p.id = ?{idx} OR LOWER(p.name) = LOWER(?{idx}))"
+            ));
             bind_values.push(project.to_owned().into());
         }
         if let Some(agent) = filters
@@ -320,7 +330,9 @@ impl Database {
             JOIN project p ON p.id = s.project_id \
             LEFT JOIN conversation_presentation cp ON cp.id = s.id";
 
-        let count_sql = format!("SELECT COUNT(*) {from_join} WHERE {where_sql}");
+        let count_sql = format!(
+            "SELECT COUNT(*) FROM (SELECT 1 {from_join} WHERE {where_sql} LIMIT {SEARCH_COUNT_CAP})"
+        );
         let total: i64 = self.conn.query_row(
             &count_sql,
             rusqlite::params_from_iter(bind_values.iter()),
@@ -1562,5 +1574,16 @@ mod tests {
             .expect("after");
         assert_eq!(after.total, 3);
         assert!(!after.indexing);
+    }
+
+    #[test]
+    fn snippet_highlights_but_never_leaks_secret_shaped_matches() {
+        let key = "sk-ant-api03-1234567890abcdefghijklmnopqrstuvwxyz";
+        let out = super::format_fts_snippet(&format!("use \x02{key}\x03 now"));
+        assert!(!out.contains("sk-ant"), "secret leaked: {out}");
+        assert_eq!(
+            super::format_fts_snippet("a \x02retry\x03 <b>"),
+            "a <mark>retry</mark> &lt;b&gt;"
+        );
     }
 }

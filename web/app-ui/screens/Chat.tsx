@@ -65,7 +65,7 @@ function ReplyMarkdown({ text, thought = false }: { text: string; thought?: bool
   }} />;
 }
 
-type Step = { id: string; tool: string; text: string };
+type Step = { tool: string; text: string };
 type Block =
   | { kind: 'message'; m: Message }
   | { kind: 'thought'; m: Message }
@@ -85,7 +85,7 @@ function blocks(messages: Message[]): Block[] {
       let group = out[out.length - 1];
       if (group?.kind !== 'tools') { group = { kind: 'tools', steps: [], images: [] }; out.push(group); }
       if (m.tool === 'image') group.images.push({ id: m.id, count: Math.max(1, m.text.split('[Image]').length - 1) });
-      else group.steps.push({ id: m.id, tool: m.tool || 'Tool', text: m.text.trim() });
+      else group.steps.push({ tool: m.tool || 'Tool', text: m.text.trim() });
     } else if (m.thought) out.push({ kind: 'thought', m });
     else out.push({ kind: 'message', m });
   }
@@ -346,21 +346,6 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
   const pagedOlder = useRef(false);
   const keepFrom = useRef<number | null>(null);
 
-  useEffect(() => {
-    if (!focusEventId || !latest) return;
-    const target = scroller.current?.querySelector(`[data-event-id="${CSS.escape(focusEventId)}"]`) as HTMLElement | null;
-    if (!target) return;
-    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    target.classList.add('msg-focus');
-    const timer = window.setTimeout(() => {
-      target.classList.remove('msg-focus');
-      onFocused?.();
-    }, 2200);
-    return () => {
-      window.clearTimeout(timer);
-      target.classList.remove('msg-focus');
-    };
-  }, [focusEventId, latest, older, onFocused]);
   // What you just sent shows at once, until the agent's own history has it.
   const [pending, setPending] = useState<Message[]>([]);
   useEffect(() => {
@@ -653,6 +638,24 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
       setMore(page.length >= CHAT_PAGE);
     }).catch((e: Error) => { if (id === chat.id) setError(`Could not load older messages: ${reason(e, 'no answer')}. Scroll up again to retry.`); }).finally(() => { loadingOlder.current = false; });
   }, [messages, more, source, chat.id]);
+
+  // Jump to a message found in search: page older history in until it is loaded, then scroll once.
+  useEffect(() => {
+    if (!focusEventId || !latest) return;
+    const target = scroller.current?.querySelector(`[data-event-id="${CSS.escape(focusEventId)}"]`) as HTMLElement | null;
+    if (!target) {
+      if (more) loadOlder();
+      else {
+        setError('Could not find that message in this chat. It may have been removed. Open the chat and scroll up to look for it.');
+        onFocused?.();
+      }
+      return;
+    }
+    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    target.classList.add('msg-focus');
+    window.setTimeout(() => target.classList.remove('msg-focus'), 2200);
+    onFocused?.();
+  }, [focusEventId, latest, older, more, loadOlder, onFocused]);
 
   const view = useMemo(() => blocks(messages || []), [messages]);
   const emptyNow = messages !== null && messages.length === 0;

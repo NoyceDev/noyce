@@ -61,6 +61,9 @@ pub(crate) fn validate_search_params(
     if query.is_empty() {
         return Err("Enter at least one search term to search messages.".to_owned());
     }
+    if query.chars().count() < 2 {
+        return Err("Type at least 2 characters to search messages. Short searches match too much history to be useful.".to_owned());
+    }
     if query.chars().count() > MAX_SEARCH_QUERY_CHARS {
         return Err(format!(
             "Search query is too long (maximum {MAX_SEARCH_QUERY_CHARS} characters). Shorten your query and try again."
@@ -70,9 +73,7 @@ pub(crate) fn validate_search_params(
     if let Some(p) = project
         && p.chars().count() > MAX_SEARCH_FILTER_CHARS
     {
-        return Err(
-            "Project filter is too long. Pick a project from the list and try again.".to_owned(),
-        );
+        return Err("Project filter is too long. Pick a project from the list and try again.".to_owned());
     }
     let agent = match agent.map(str::trim).filter(|s| !s.is_empty()) {
         Some(a) => {
@@ -140,9 +141,15 @@ pub(super) async fn search_messages_handler(
             return Ok((StatusCode::BAD_REQUEST, Json(json!({ "error": message }))));
         }
     };
-    let db = state.db.lock().await;
-    match db.search_chat_messages(&needle, &filters) {
-        Ok(page) => Ok((
+    let guard = state.db.clone().lock_owned().await;
+    let outcome = tokio::task::spawn_blocking(move || {
+        guard
+            .search_chat_messages(&needle, &filters)
+            .map(|page| (needle, page))
+    })
+    .await;
+    match outcome {
+        Ok(Ok((needle, page))) => Ok((
             StatusCode::OK,
             Json(json!({
                 "query": needle,
@@ -152,8 +159,10 @@ pub(super) async fn search_messages_handler(
                 "indexing": page.indexing,
             })),
         )),
-        Err(err) => {
-            tracing::warn!(error = %err, "message search failed");
+        other => {
+            if let Ok(Err(err)) = &other {
+                tracing::warn!(error = %err, "message search failed");
+            }
             Ok((
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({

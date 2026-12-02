@@ -1,5 +1,6 @@
 // The app frame shared by desktop, web and phone. Navigation lives in the URL hash so
 // Back/Forward and reloads keep your place.
+import { parseSnippetParts } from './message-search';
 import { getNotificationPermission, requestNotificationPermission, triggerServerPushTest } from '../../lib/notifications';
 import { type CSSProperties, useCallback, useEffect, useRef, useState } from 'react';
 import type { Approval, Chat as ChatItem, Project, ProviderLimits, Source, Today } from '../data/source';
@@ -257,8 +258,15 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
 
   const searchContent = useCallback(async (query: string) => {
     const reply = await source.command({ type: 'search', query }, 'search', 15000);
-    const hits = (reply.hits as { session_id: string; snippet: string }[]) || [];
-    return hits.map((h) => ({ id: h.session_id, snippet: h.snippet }));
+    const hits = (reply.hits as { chat_id: string; snippet: string }[]) || [];
+    const seen = new Set<string>();
+    const out: { id: string; snippet: string }[] = [];
+    for (const h of hits) {
+      if (seen.has(h.chat_id)) continue;
+      seen.add(h.chat_id);
+      out.push({ id: h.chat_id, snippet: parseSnippetParts(h.snippet).map((p) => p.text).join('') });
+    }
+    return out;
   }, [source]);
   const refresh = useCallback(() => {
     if (link === 'signed-out') return;
@@ -430,7 +438,7 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
           <Sidebar source={source} onChanged={chatChanged} chats={chats} projects={projects} searchContent={searchContent} width={sidebarWidth}
             onNewChatIn={(p) => { setStartIn(p); go('home'); }}
             onArchive={(p, archived) => source.archiveProject(p.id, archived).then(refresh).then(() => setToast(archived ? `${p.name} archived. Its usage still counts in Insights.` : `${p.name} restored.`)).catch((e: Error) => setToast(e.message))}
-            onDeleteChats={(list) => Promise.all(list.map((c) => source.deleteChat(c.id))).then(refresh).then(() => setToast(`${list.length} ${list.length === 1 ? 'chat' : 'chats'} deleted. Usage totals are unchanged.`)).catch((e: Error) => setToast(e.message))} view={route.view} chatId={route.chatId} onNavigate={(v) => go(v)} onOpenChat={(id) => go('chat', id)} onSettings={() => setSettingsOpen(true)} />
+            onDeleteChats={(list) => Promise.all(list.map((c) => source.deleteChat(c.id))).then(refresh).then(() => setToast(`${list.length} ${list.length === 1 ? 'chat' : 'chats'} deleted. Usage totals are unchanged.`)).catch((e: Error) => setToast(e.message))} view={route.view} chatId={route.chatId} onNavigate={(v) => go(v)} onOpenChat={(id) => { setFocusEventId(null); go('chat', id); }} onSettings={() => setSettingsOpen(true)} />
         </div>
         {sidebarOpen && <Resizer width={sidebarWidth} onChange={setSidebarWidth} side="left" label="Resize sidebar" />}
         {route.view === 'home' && (

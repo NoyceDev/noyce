@@ -1289,9 +1289,15 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
                 Ok(valid) => valid,
                 Err(message) => return json!({"type":"error","message":message}),
             };
-            let db = db.lock().await;
-            match db.search_chat_messages(&needle, &filters) {
-                Ok(page) => {
+            let guard = db.clone().lock_owned().await;
+            let outcome = tokio::task::spawn_blocking(move || {
+                guard
+                    .search_chat_messages(&needle, &filters)
+                    .map(|page| (needle, page))
+            })
+            .await;
+            match outcome {
+                Ok(Ok((needle, page))) => {
                     json!({
                         "type": "search",
                         "query": needle,
@@ -1301,7 +1307,7 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
                         "indexing": page.indexing,
                     })
                 }
-                Err(_) => json!({
+                _ => json!({
                     "type": "error",
                     "message": "Could not search local chat history right now. Wait a moment and try again."
                 }),

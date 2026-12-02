@@ -56,6 +56,16 @@ test('Messages search finds seeded chat history, filters by agent, and jumps to 
   await firstHit.click();
   await expect(page.getByRole('dialog', { name: 'Search messages' })).toBeHidden();
   await expect(page.locator('.chat-scroll')).toBeVisible();
+  await expect(page.locator('.msg-focus')).toBeVisible();
+});
+
+test('Sidebar chat search still matches message text without raw highlight tags', async ({ page, openApp }) => {
+  await openApp();
+  await page.getByRole('button', { name: 'Filter and sort chats' }).click();
+  await page.getByRole('searchbox', { name: 'Search chats' }).fill('retry');
+  const hit = page.locator('.sidebar .hit').first();
+  await expect(hit).toBeVisible({ timeout: 5000 });
+  await expect(hit).not.toContainText('<mark>');
 });
 
 test('Messages search opens as a full-screen sheet on a 390px phone viewport', async ({ page, openApp }) => {

@@ -1157,10 +1157,13 @@ impl DaemonOrchestrator {
                     Ok(Ok(0)) => break,
                     Ok(Ok(_)) => tokio::time::sleep(Duration::from_millis(25)).await,
                     Ok(Err(err)) => {
-                        tracing::warn!(error = %err, "chat FTS backfill paused");
-                        break;
+                        tracing::warn!(error = %err, "chat FTS backfill failed, retrying in 30s");
+                        tokio::time::sleep(Duration::from_secs(30)).await;
                     }
-                    Err(_) => break,
+                    Err(_) => {
+                        tracing::warn!("chat FTS backfill task stopped, retrying in 30s");
+                        tokio::time::sleep(Duration::from_secs(30)).await;
+                    }
                 }
             }
         });

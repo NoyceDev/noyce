@@ -99,6 +99,8 @@ export function Search({
   const [msgLoadingMore, setMsgLoadingMore] = useState(false);
   const [msgError, setMsgError] = useState('');
   const [msgRetryTick, setMsgRetryTick] = useState(0);
+  const [msgMoreError, setMsgMoreError] = useState('');
+  const msgGen = useRef(0);
 
   const input = useRef<HTMLInputElement>(null);
   const activated = useRef(false);
@@ -150,7 +152,10 @@ export function Search({
   useEffect(() => {
     if (tab !== 'messages' || !onSearchMessages) return;
     const trimmed = query.trim();
-    if (!trimmed) {
+    msgGen.current += 1;
+    const gen = msgGen.current;
+    setMsgMoreError('');
+    if (trimmed.length < 2) {
       setMsgHits([]);
       setMsgTotal(0);
       setMsgHasMore(false);
@@ -171,7 +176,7 @@ export function Search({
         offset: 0,
       }).then(
         (page) => {
-          if (cancelled) return;
+          if (cancelled || gen !== msgGen.current) return;
           setMsgHits(page.hits);
           setMsgTotal(page.total);
           setMsgHasMore(page.has_more);
@@ -179,7 +184,7 @@ export function Search({
           setMsgLoading(false);
         },
         (err) => {
-          if (cancelled) return;
+          if (cancelled || gen !== msgGen.current) return;
           setMsgHits([]);
           setMsgTotal(0);
           setMsgHasMore(false);
@@ -199,7 +204,8 @@ export function Search({
     const trimmed = query.trim();
     if (!trimmed) return;
     setMsgLoadingMore(true);
-    setMsgError('');
+    setMsgMoreError('');
+    const gen = msgGen.current;
     const bounds = dateRangeToBounds(dateFilter);
     void onSearchMessages(trimmed, {
       project: projectFilter || undefined,
@@ -209,6 +215,7 @@ export function Search({
       offset: msgHits.length,
     }).then(
       (page) => {
+        if (gen !== msgGen.current) { setMsgLoadingMore(false); return; }
         setMsgHits((prev) => [...prev, ...page.hits]);
         setMsgTotal(page.total);
         setMsgHasMore(page.has_more);
@@ -216,11 +223,15 @@ export function Search({
         setMsgLoadingMore(false);
       },
       (err) => {
-        setMsgError(formatSearchError(err));
+        if (gen === msgGen.current) setMsgMoreError(formatSearchError(err));
         setMsgLoadingMore(false);
       },
     );
   };
+
+  useEffect(() => {
+    document.getElementById(`search-${active}`)?.scrollIntoView({ block: 'nearest' });
+  }, [active]);
 
   const results = useMemo(() => buildPaletteItems({
     query,
@@ -336,7 +347,11 @@ export function Search({
             aria-activedescendant={itemCount > 0 ? `search-${active}` : undefined}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'ArrowDown') { e.preventDefault(); setActive((i) => Math.max(0, Math.min(i + 1, itemCount - 1))); }
+              if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                if (tab === 'messages' && active >= itemCount - 1 && msgHasMore) loadMoreMessages();
+                setActive((i) => Math.max(0, Math.min(i + 1, itemCount - 1)));
+              }
               else if (e.key === 'ArrowUp') { e.preventDefault(); setActive((i) => Math.max(i - 1, 0)); }
               else if (e.key === 'Home') { e.preventDefault(); setActive(0); }
               else if (e.key === 'End') { e.preventDefault(); setActive(Math.max(0, itemCount - 1)); }
@@ -374,7 +389,7 @@ export function Search({
             </button>
             {tab === 'messages' && query.trim() && !msgLoading && !msgError && (
               <span className="search-count">
-                {msgTotal} {msgTotal === 1 ? 'match' : 'matches'}
+                {msgTotal > 1000 ? '1000+' : msgTotal} {msgTotal === 1 ? 'match' : 'matches'}
                 {msgIndexing ? ' (indexing history...)' : ''}
               </span>
             )}
@@ -436,7 +451,7 @@ export function Search({
           {tab === 'messages'
             ? msgLoading
               ? 'Searching messages'
-              : `${msgTotal} ${msgTotal === 1 ? 'match' : 'matches'}`
+              : `${msgTotal > 1000 ? '1000+' : msgTotal} ${msgTotal === 1 ? 'match' : 'matches'}`
             : searching
               ? 'Searching files'
               : `${results.length} ${results.length === 1 ? 'result' : 'results'}`}
@@ -479,12 +494,12 @@ export function Search({
                   <button type="button" className="btn sm" onClick={() => setMsgRetryTick((n) => n + 1)}>Retry</button>
                 </div>
               )}
-              {!msgLoading && !msgError && !query.trim() && (
-                <p className="search-empty">Type to search user prompts, agent replies, and tool output across all chats.</p>
+              {!msgLoading && !msgError && query.trim().length < 2 && (
+                <p className="search-empty">{query.trim() ? 'Type at least 2 characters to search messages.' : 'Type to search user prompts, agent replies, and tool output across all chats.'}</p>
               )}
-              {!msgLoading && !msgError && query.trim() && msgGroups.length === 0 && (
+              {!msgLoading && !msgError && query.trim().length >= 2 && msgGroups.length === 0 && (
                 <div className="search-empty">
-                  <p>No messages matched &ldquo;{query.trim()}&rdquo;.</p>
+                  <p>{msgIndexing ? 'No matches yet. Gnomcode is still indexing older chats, so try again in a minute.' : <>No messages matched &ldquo;{query.trim()}&rdquo;.</>}</p>
                   {hasActiveFilters && (
                     <button type="button" className="btn sm" onClick={clearFilters}>Clear filters</button>
                   )}
@@ -533,10 +548,15 @@ export function Search({
                   })}
                 </div>
               ))}
+              {!msgLoading && !msgError && msgMoreError && (
+                <div className="search-error" role="alert">
+                  <span className="set-desc">{msgMoreError}</span>
+                </div>
+              )}
               {!msgLoading && !msgError && msgHasMore && (
                 <div className="search-more">
                   <button type="button" className="btn sm" disabled={msgLoadingMore} onClick={loadMoreMessages}>
-                    {msgLoadingMore ? 'Loading more...' : `Load more (${msgTotal - msgHits.length} remaining)`}
+                    {msgLoadingMore ? 'Loading more...' : 'Load more'}
                   </button>
                 </div>
               )}
