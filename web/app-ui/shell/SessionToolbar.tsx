@@ -65,6 +65,7 @@ export function SessionToolbar({
   const [panel, setPanel] = useState<GitActionPanel>(null);
   const [prOpen, setPrOpen] = useState(false);
   const [prStatus, setPrStatus] = useState<PrStatusData | null>(null);
+  const [confirmMerge, setConfirmMerge] = useState(false);
   const [prTitle, setPrTitle] = useState('');
   const [prBody, setPrBody] = useState('');
   const [prBase, setPrBase] = useState('main');
@@ -156,6 +157,7 @@ export function SessionToolbar({
     setMenuOpen(false);
     setPanel(null);
     setPrOpen(true);
+    setConfirmMerge(false);
     setPrStatus(null);
     setPrTitle('');
     setPrBody('');
@@ -507,24 +509,37 @@ export function SessionToolbar({
                             Send selected to agent
                           </button>
                         )}
-                        {prStatus.existing_pr.state === 'OPEN' && (
-                          <button
-                            type="button"
-                            className="btn sm"
-                            disabled={busy}
-                            onClick={() => {
-                              void runGit(
-                                { type: 'git_merge_pr', session_id: chat.id, pr_number: prStatus.existing_pr?.number },
-                                `${fl.requestLabel} merged.`,
-                              ).then((ok) => {
-                                if (ok) {
-                                  setPrStatus((prev) => (prev?.existing_pr ? { ...prev, existing_pr: { ...prev.existing_pr, state: 'MERGED' } } : prev));
-                                }
-                              });
-                            }}
-                          >
-                            Merge {fl.requestLabel.toLowerCase()}
-                          </button>
+                        {prStatus.existing_pr.state === 'OPEN' && prStatus.forge !== 'gitlab' && (
+                          confirmMerge ? (
+                            <>
+                              <span className="small" role="alert">
+                                Merge {fl.requestLabel.toLowerCase()} #{prStatus.existing_pr.number} into {prStatus.existing_pr.base_branch || 'its base branch'}?
+                              </span>
+                              <button
+                                type="button"
+                                className="btn primary sm"
+                                disabled={busy}
+                                onClick={() => {
+                                  setConfirmMerge(false);
+                                  void runGit(
+                                    { type: 'git_merge_pr', session_id: chat.id, pr_number: prStatus.existing_pr?.number },
+                                    `${fl.requestLabel} merge requested.`,
+                                  ).then((ok) => {
+                                    if (ok) void openPrDialog();
+                                  });
+                                }}
+                              >
+                                Confirm merge
+                              </button>
+                              <button type="button" className="btn sm" disabled={busy} onClick={() => setConfirmMerge(false)}>
+                                Cancel
+                              </button>
+                            </>
+                          ) : (
+                            <button type="button" className="btn sm" disabled={busy} onClick={() => setConfirmMerge(true)}>
+                              Merge {fl.requestLabel.toLowerCase()}
+                            </button>
+                          )
                         )}
                       </div>
                     </>

@@ -1378,7 +1378,7 @@ pub(crate) async fn git_merge_pr(
         })?;
         let remote_url = status.remote.as_deref().unwrap_or("");
         let detected = crate::forge::detect_forge(remote_url, None);
-        let commit = crate::forge::bitbucket_merge_pr(
+        let outcome = crate::forge::bitbucket_merge_pr(
             &detected.api_base,
             &detected.project_path,
             pr_id,
@@ -1388,10 +1388,19 @@ pub(crate) async fn git_merge_pr(
         )
         .await
         .map_err(|err| WorktreeError::PullRequest(err.to_string()))?;
-        return Ok(match commit {
-            Some(sha) => format!("Merged Bitbucket pull request #{pr_id} ({sha})."),
-            None => format!("Merged Bitbucket pull request #{pr_id}."),
+        return Ok(match (outcome.queued, outcome.commit) {
+            (true, _) => format!(
+                "Merge of Bitbucket pull request #{pr_id} started. Bitbucket finishes it in the background, so reopen this panel in a moment to confirm."
+            ),
+            (false, Some(sha)) => format!("Merged Bitbucket pull request #{pr_id} ({sha})."),
+            (false, None) => format!("Merged Bitbucket pull request #{pr_id}."),
         });
+    }
+
+    if status.forge == crate::forge::ForgeKind::Gitlab {
+        return Err(WorktreeError::PullRequest(
+            "Merging from Gnomcode is supported for GitHub and Bitbucket Cloud only, and this remote is GitLab. Merge the pull request on your forge's website instead.".into(),
+        ));
     }
 
     let top = PathBuf::from(git(workspace, &["rev-parse", "--show-toplevel"]).await?);

@@ -1061,32 +1061,32 @@ function BitbucketSettings({ api }: { api: DesktopApi }) {
         />
       </Row>
       <Row
-        title="Username"
-        desc="Your Bitbucket Cloud username used for HTTP Basic authentication."
+        title="Atlassian email or username"
+        desc="API tokens sign in with your Atlassian account email. Older credentials use your Bitbucket username."
       >
         <input
           id="bitbucket-username"
-          aria-label="Bitbucket username"
+          aria-label="Bitbucket Atlassian email or username"
           type="text"
           value={username}
           onChange={(e) => setUsername(e.target.value)}
-          placeholder="username"
+          placeholder="you@example.com"
           autoComplete="username"
           style={{ width: '100%', maxWidth: 260 }}
         />
       </Row>
       <Row
-        title="App password or API token"
+        title="API token"
         desc={
           value?.configured
-            ? 'Saved in owner-private local storage. Enter a new token with repository, pullrequest:write, and pipeline scopes to replace it.'
-            : 'Stored in owner-private local storage, never in plain config or logs. Needs repository, pullrequest:write, and pipeline scopes.'
+            ? 'Saved in an owner-only file on this computer. Enter a new API token to replace it. Scopes needed: read:repository, read:pullrequest, write:pullrequest, read:pipeline.'
+            : 'Saved in an owner-only file on this computer and never logged. Create an API token in your Atlassian account with read:repository, read:pullrequest, write:pullrequest, and read:pipeline scopes.'
         }
       >
         <div style={{ width: '100%', maxWidth: 260 }}>
           <PasswordInput
             id="bitbucket-token"
-            aria-label="Bitbucket app password or API token"
+            aria-label="Bitbucket API token"
             value={token}
             onChange={(e) => setToken(e.target.value)}
             placeholder={value?.configured ? 'Saved (enter to replace)' : 'ATBB...'}

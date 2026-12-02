@@ -41,7 +41,7 @@ pub(crate) struct RemoteForge {
     pub(crate) api_base: String,
 }
 
-/// Stored Bitbucket Cloud credentials (workspace + username + App Password / API token).
+/// Stored Bitbucket Cloud credentials (workspace + username + API token).
 /// Never implements plain `Debug` of the secret token.
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct BitbucketConfig {
@@ -101,17 +101,17 @@ pub(crate) struct BitbucketTestResult {
 #[derive(Debug, Error)]
 pub(crate) enum ForgeError {
     #[error(
-        "Bitbucket credentials are not configured. Gnomcode needs your Bitbucket username and an App Password or API token to access bitbucket.org. Open Settings > Bitbucket, enter your credentials, and save."
+        "Bitbucket credentials are not configured. Gnomcode needs your Atlassian email (or Bitbucket username) and a Bitbucket API token to access bitbucket.org. Open Gnomcode on your computer, go to Settings > Bitbucket, enter your credentials, and save."
     )]
     BitbucketMissingCredentials,
 
     #[error(
-        "Bitbucket rejected your credentials (HTTP 401). Your username or App Password / API token is invalid, revoked, or expired. Open Settings > Bitbucket, verify your Bitbucket username, create a new App Password, and save it."
+        "Bitbucket rejected your credentials (HTTP 401). Your Atlassian email or username, or your API token, is invalid, revoked, or expired. API tokens sign in with your Atlassian account email, not your Bitbucket username. Open Settings > Bitbucket, check the email, create a new API token in your Atlassian account, and save it."
     )]
     BitbucketInvalidCredentials,
 
     #[error(
-        "Bitbucket denied this action (HTTP 403). Your App Password or API token is missing the required {required_scope} permission scope. Create a new Bitbucket App Password with repository, pullrequest:write, and pipeline scopes, then update it in Settings > Bitbucket."
+        "Bitbucket denied this action (HTTP 403). Your API token lacks permission for this action (it needs the {required_scope} scope or equivalent). Create a new API token with read:repository, read:pullrequest, write:pullrequest, and read:pipeline scopes, then update it in Settings > Bitbucket."
     )]
     BitbucketMissingScope { required_scope: String },
 
@@ -134,6 +134,11 @@ pub(crate) enum ForgeError {
         "Bitbucket returned an unexpected error (HTTP {status}): {detail}. Check Bitbucket Cloud status and try again."
     )]
     Api { status: u16, detail: String },
+
+    #[error(
+        "Bitbucket refused the request (HTTP {status}): {detail}. The pull request may have unmet approvals, failing builds, a branch restriction, or a merge conflict. Open the pull request in Bitbucket, resolve what it lists, then try again."
+    )]
+    Refused { status: u16, detail: String },
 
     #[error(
         "Could not save Bitbucket credentials locally. Check file permissions for your Gnomcode home directory and try again."
@@ -187,7 +192,7 @@ pub(crate) fn bitbucket_config_status_from(path: &Path) -> BitbucketConfigStatus
     }
 }
 
-/// Saves Bitbucket workspace, username, and App Password / API token atomically with owner-only permissions.
+/// Saves Bitbucket workspace, username, and API token atomically with owner-only permissions.
 pub(crate) fn save_bitbucket_config_at(
     path: &Path,
     workspace: &str,
@@ -411,9 +416,11 @@ fn map_bitbucket_status_error(
                 })
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| body.lines().next().unwrap_or("request failed").to_owned());
-            ForgeError::Api {
-                status,
-                detail: detail.chars().take(200).collect(),
+            let detail: String = detail.chars().take(200).collect();
+            if matches!(status, 400 | 409 | 555) {
+                ForgeError::Refused { status, detail }
+            } else {
+                ForgeError::Api { status, detail }
             }
         }
     }
@@ -510,8 +517,8 @@ fn map_bitbucket_check_state(raw: &str) -> (&'static str, &'static str) {
     match raw.to_ascii_uppercase().as_str() {
         "SUCCESSFUL" => ("COMPLETED", "SUCCESS"),
         "FAILED" => ("COMPLETED", "FAILURE"),
-        "STOPPED" => ("COMPLETED", "CANCELLED"),
-        "INPROGRESS" => ("IN_PROGRESS", ""),
+        "STOPPED" | "EXPIRED" => ("COMPLETED", "CANCELLED"),
+        "INPROGRESS" | "CREATED" => ("IN_PROGRESS", ""),
         _ => ("UNKNOWN", ""),
     }
 }
@@ -538,36 +545,45 @@ pub(crate) async fn bitbucket_pr_status(
 
     let escaped_branch = branch.replace('"', "\\\"");
     let query = format!("source.branch.name=\"{escaped_branch}\"");
-    let list_url = format!(
-        "{base}/repositories/{ws}/{repo}/pullrequests?q={}&state=OPEN&state=MERGED&state=DECLINED&pagelen=5",
-        encode_uri_component(&query)
-    );
-
-    let resp = client
-        .get(&list_url)
-        .basic_auth(trimmed_user, Some(trimmed_token))
-        .send()
-        .await
-        .map_err(|_| ForgeError::BitbucketUnreachable {
-            host: BITBUCKET_HOST.to_owned(),
-        })?;
-    let status = resp.status().as_u16();
-    let body = resp.text().await.unwrap_or_default();
-    if status != 200 {
-        return Err(map_bitbucket_status_error(
-            status,
-            &body,
-            project_path,
-            "pullrequest",
-        ));
+    // Ask for OPEN pull requests first so a branch with many old merged or declined
+    // pull requests never hides its open one; fall back to the full history.
+    let mut items: Vec<Value> = Vec::new();
+    for states in [
+        "state=OPEN",
+        "state=OPEN&state=MERGED&state=DECLINED&state=SUPERSEDED",
+    ] {
+        let list_url = format!(
+            "{base}/repositories/{ws}/{repo}/pullrequests?q={}&{states}&pagelen=5",
+            encode_uri_component(&query)
+        );
+        let resp = client
+            .get(&list_url)
+            .basic_auth(trimmed_user, Some(trimmed_token))
+            .send()
+            .await
+            .map_err(|_| ForgeError::BitbucketUnreachable {
+                host: BITBUCKET_HOST.to_owned(),
+            })?;
+        let status = resp.status().as_u16();
+        let body = resp.text().await.unwrap_or_default();
+        if status != 200 {
+            return Err(map_bitbucket_status_error(
+                status,
+                &body,
+                project_path,
+                "read:pullrequest",
+            ));
+        }
+        let parsed: Value = serde_json::from_str(&body).unwrap_or_else(|_| json!({}));
+        items = parsed
+            .get("values")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if !items.is_empty() {
+            break;
+        }
     }
-
-    let parsed: Value = serde_json::from_str(&body).unwrap_or_else(|_| json!({}));
-    let items = parsed
-        .get("values")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
 
     let pr = items
         .iter()
@@ -791,7 +807,7 @@ pub(crate) async fn bitbucket_create_pr(
             status,
             &body,
             project_path,
-            "pullrequest:write",
+            "write:pullrequest",
         ));
     }
 
@@ -817,7 +833,7 @@ pub(crate) async fn bitbucket_merge_pr(
     username: &str,
     token: &str,
     message: Option<&str>,
-) -> Result<Option<String>, ForgeError> {
+) -> Result<BitbucketMergeOutcome, ForgeError> {
     let trimmed_user = username.trim();
     let trimmed_token = token.trim();
     if trimmed_user.is_empty() || trimmed_token.is_empty() {
@@ -852,7 +868,7 @@ pub(crate) async fn bitbucket_merge_pr(
             status,
             &body,
             project_path,
-            "pullrequest:write",
+            "write:pullrequest",
         ));
     }
 
@@ -861,7 +877,18 @@ pub(crate) async fn bitbucket_merge_pr(
         .pointer("/merge_commit/hash")
         .and_then(Value::as_str)
         .map(str::to_owned);
-    Ok(commit)
+    Ok(BitbucketMergeOutcome {
+        commit,
+        queued: status == 202,
+    })
+}
+
+/// Outcome of a merge request. `queued` means Bitbucket accepted it as a background
+/// task, so the merge may still fail and the pull request state must be re-read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BitbucketMergeOutcome {
+    pub(crate) commit: Option<String>,
+    pub(crate) queued: bool,
 }
 
 #[cfg(test)]
@@ -1095,7 +1122,8 @@ mod tests {
         )
         .await
         .expect("merge pr");
-        assert_eq!(merged.as_deref(), Some("abc1234"));
+        assert_eq!(merged.commit.as_deref(), Some("abc1234"));
+        assert!(!merged.queued);
     }
 
     #[tokio::test]
@@ -1130,7 +1158,7 @@ mod tests {
         )
         .await
         .expect_err("403");
-        assert!(err_403.to_string().contains("pullrequest:write"));
+        assert!(err_403.to_string().contains("write:pullrequest"));
 
         let err_429 = bitbucket_pr_status(
             &format!("{base}/e429"),
@@ -1152,5 +1180,59 @@ mod tests {
                 .to_string()
                 .contains("Could not reach Bitbucket Cloud")
         );
+    }
+
+    #[tokio::test]
+    async fn bitbucket_merge_202_is_queued_and_400_explains_recovery() {
+        let app = Router::new()
+            .route(
+                "/q/repositories/acme/widget/pullrequests/7/merge",
+                post(|| async { (StatusCode::ACCEPTED, axum::Json(json!({}))) }),
+            )
+            .route(
+                "/r/repositories/acme/widget/pullrequests/7/merge",
+                post(|| async {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        axum::Json(json!({ "error": { "message": "Needs 1 approval" } })),
+                    )
+                }),
+            );
+        let base = spawn_mock(app).await;
+        let queued = bitbucket_merge_pr(&format!("{base}/q"), "acme/widget", 7, "a", "t", None)
+            .await
+            .expect("queued");
+        assert!(queued.queued);
+        assert!(queued.commit.is_none());
+        let err = bitbucket_merge_pr(&format!("{base}/r"), "acme/widget", 7, "a", "t", None)
+            .await
+            .expect_err("refused");
+        let text = err.to_string();
+        assert!(text.contains("Needs 1 approval"));
+        assert!(text.contains("Open the pull request in Bitbucket"));
+    }
+
+    #[tokio::test]
+    async fn bitbucket_status_prefers_open_pr_over_older_history() {
+        let app = Router::new().route(
+            "/repositories/acme/widget/pullrequests",
+            get(|axum::extract::RawQuery(q): axum::extract::RawQuery| async move {
+                let q = q.unwrap_or_default();
+                let only_open = !q.contains("MERGED");
+                let values = if only_open {
+                    json!([{ "id": 9, "state": "OPEN", "title": "Open one",
+                        "links": { "html": { "href": "https://bitbucket.org/acme/widget/pull-requests/9" } },
+                        "destination": { "branch": { "name": "main" } } }])
+                } else {
+                    json!([{ "id": 1, "state": "MERGED", "title": "Old" }])
+                };
+                axum::Json(json!({ "values": values }))
+            }),
+        );
+        let base = spawn_mock(app).await;
+        let status = bitbucket_pr_status(&base, "acme/widget", "feat/x", "a", "t")
+            .await
+            .expect("status");
+        assert_eq!(status.existing_pr.expect("pr").number, 9);
     }
 }

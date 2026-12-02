@@ -46,7 +46,7 @@ test('Bitbucket settings saves workspace/username/token, tests connection, and s
         body: JSON.stringify({
           ok: false,
           error:
-            'Bitbucket rejected your credentials (HTTP 401). Your username or App Password / API token is invalid, revoked, or expired. Open Settings > Bitbucket, verify your Bitbucket username, create a new App Password, and save it.',
+            'Bitbucket rejected your credentials (HTTP 401). Your Atlassian email or username, or your API token, is invalid, revoked, or expired. API tokens sign in with your Atlassian account email, not your Bitbucket username. Open Settings > Bitbucket, check the email, create a new API token in your Atlassian account, and save it.',
         }),
       });
       return;
@@ -69,8 +69,8 @@ test('Bitbucket settings saves workspace/username/token, tests connection, and s
 
   await expect(page.getByRole('heading', { name: 'Bitbucket', exact: true })).toBeVisible();
   await page.getByLabel('Bitbucket workspace').fill('acme');
-  await page.getByLabel('Bitbucket username').fill('alice');
-  const tokenInput = page.getByLabel('Bitbucket app password or API token');
+  await page.getByLabel('Bitbucket Atlassian email or username').fill('alice');
+  const tokenInput = page.getByLabel('Bitbucket API token');
   await expect(tokenInput).toHaveAttribute('type', 'password');
   await tokenInput.fill('ATBB-valid-token');
 
