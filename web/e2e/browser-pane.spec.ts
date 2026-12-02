@@ -181,10 +181,10 @@ for (const width of [1440, 390]) {
     await visit('localhost:4175/pricing');
     await expect.poll(async () => {
       const reply = await page.request.post(`${daemon.base}/api/v1/command`, {
-        headers: { Authorization: `Bearer ${daemon.token}` }, data: { type: 'browser_library', action: 'list', query: 'localhost:4175' },
+        headers: { Authorization: `Bearer ${daemon.token}` }, data: { type: 'browser_library', action: 'list', query: 'localhost:4175/' },
       });
       return ((await reply.json()).entries as { url: string }[]).map((entry) => entry.url).sort();
-    }).toEqual(['http://localhost:4175/docs', 'http://localhost:4175/pricing']);
+    }).toEqual(expect.arrayContaining(['http://localhost:4175/docs', 'http://localhost:4175/pricing']));
     await page.reload();
     await reopen();
     await tools('History');

@@ -449,6 +449,7 @@ function BrowserTab({ tab, nativeId, visible, native, bridge, source, chat, onUr
       await opening;
       const result = await bridge.state(nativeId);
       if (allowedBrowserUrl(result.url) && !result.error && !result.loading) {
+        remember(result);
         reportUrl.current(result.url);
         return result.url;
       }

@@ -18,7 +18,7 @@ export interface InspectedElement {
 }
 
 /** Every workspace browses in the one dedicated, persistent profile, separate from the app's own session and from the user's Chrome. */
-export function workspacePartition(_workspaceKey?: string): string {
+export function workspacePartition(): string {
   return BROWSER_PARTITION;
 }
 
