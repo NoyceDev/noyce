@@ -277,8 +277,10 @@ export function SessionToolbar({
           <Icon name="chevronDown" size={12} />
         </button>
 
+        {menuOpen && <div className="menu-backdrop sheet-only" aria-hidden="true" onPointerDown={() => { setMenuOpen(false); setPanel(null); }} />}
         {menuOpen && (
           <div className="menu st-menu" role="menu" aria-label="Session Git actions">
+            <div className="label menu-head sheet-only"><span className="grow">Git</span><button type="button" className="menu-close" aria-label="Close menu" onClick={() => { setMenuOpen(false); setPanel(null); gitButton.current?.focus(); }}><Icon name="close" size={16} /></button></div>
             <button
               type="button"
               role="menuitem"
