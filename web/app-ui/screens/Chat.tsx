@@ -211,7 +211,8 @@ function ClampedBubble({ text }: { text: string }) {
 }
 
 /** Your message, with files attached in Gnomcode shown under it. */
-function UserMessage({ source, chat, m, onOpen }: { source: Source; chat: ChatT; m: Message; onOpen: (p: Preview) => void }) {
+function UserMessage({ source, chat, m, onOpen, queued }: { source: Source; chat: ChatT; m: Message; onOpen: (p: Preview) => void; queued?: { onSendNow: () => void; onEdit: () => void; onDelete: () => void } }) {
+  const [tapped, setTapped] = useState(false);
   const { body, files, images } = useMemo(() => {
     const split = splitAttachments(m.text);
     // "[Image]" lines stand for images pasted into the agent; they load from its own history.
@@ -221,10 +222,17 @@ function UserMessage({ source, chat, m, onOpen }: { source: Source; chat: ChatT;
     return { ...split, body: lines.join('\n'), images };
   }, [m.text]);
   return (
-    <div className="bubble-wrap" data-ask={m.id}>
+    <div className={`bubble-wrap${queued ? ' queued' : ''}${tapped ? ' tapped' : ''}`} data-ask={m.id} onClick={queued ? () => setTapped((v) => !v) : undefined}>
       {images > 0 && <HistoryImages source={source} eventId={m.id} count={images} onOpen={onOpen} />}
       {body.trim() && <ClampedBubble text={body} />}
       {files.length > 0 && <Attachments source={source} chat={chat} files={files} onOpen={onOpen} />}
+      {queued && (
+        <div className="queued-actions" role="toolbar" aria-label="Queued message actions" onClick={(e) => e.stopPropagation()}>
+          <button type="button" className="icon-btn" aria-label="Send now" title="Send now" onClick={queued.onSendNow}><Icon name="send" size={13} /></button>
+          <button type="button" className="icon-btn" aria-label="Edit queued message" title="Edit" onClick={queued.onEdit}><Icon name="edit" size={13} /></button>
+          <button type="button" className="icon-btn" aria-label="Delete queued message" title="Delete" onClick={queued.onDelete}><Icon name="trash" size={13} /></button>
+        </div>
+      )}
     </div>
   );
 }
@@ -295,7 +303,18 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
   const pagedOlder = useRef(false);
   const keepFrom = useRef<number | null>(null);
   // What you just sent shows at once, until the agent's own history has it.
-  const [pending, setPending] = useState<Message[]>([]);
+  const [pending, setPending] = useState<Message[]>(() => {
+    try {
+      const raw = sessionStorage.getItem(`gnomcode-pending:${chat.id}`);
+      return raw ? (JSON.parse(raw) as Message[]) : [];
+    } catch { return []; }
+  });
+  useEffect(() => {
+    try {
+      if (pending.length) sessionStorage.setItem(`gnomcode-pending:${chat.id}`, JSON.stringify(pending));
+      else sessionStorage.removeItem(`gnomcode-pending:${chat.id}`);
+    } catch {}
+  }, [pending, chat.id]);
   // When you last sent: the chat shows the agent working until its first sign of a reply.
   const [sentAt, setSentAt] = useState<number | null>(null);
   const loaded = useMemo(() => {
@@ -630,7 +649,21 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
             ) : b.kind === 'thought' ? (
               <ReplyMarkdown key={b.m.id} text={b.m.text} thought />
             ) : b.m.role === 'user' ? (
-              <UserMessage key={b.m.id} source={source} chat={chat} m={b.m} onOpen={openPreview} />
+              <UserMessage
+                key={b.m.id}
+                source={source}
+                chat={chat}
+                m={b.m}
+                onOpen={openPreview}
+                queued={b.m.id.startsWith('local-') ? {
+                  onSendNow: () => act(() => source.send(chat.id, b.m.text).then(() => load())),
+                  onEdit: () => {
+                    setPending((list) => list.filter((p) => p.id !== b.m.id));
+                    window.dispatchEvent(new CustomEvent('gnomcode:edit-draft', { detail: { chatId: chat.id, text: b.m.text } }));
+                  },
+                  onDelete: () => setPending((list) => list.filter((p) => p.id !== b.m.id)),
+                } : undefined}
+              />
             ) : (
               <div key={b.m.id} className="reply">
                 <ReplyMarkdown text={b.m.text} />
