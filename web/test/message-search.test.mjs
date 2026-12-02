@@ -5,6 +5,7 @@ import {
   formatSearchError,
   groupHitsByChat,
   parseSnippetParts,
+  sidebarChatHits,
 } from '../app-ui/shell/message-search.ts';
 
 test('parseSnippetParts splits <mark> segments and decodes HTML entities safely', () => {
@@ -84,4 +85,17 @@ test('formatSearchError returns actionable plain-English copy', () => {
     formatSearchError(null),
     /Could not search messages because the local daemon did not respond/,
   );
+});
+
+test('sidebarChatHits reads chat_id, dedupes per chat and strips highlight tags', () => {
+  const hits = sidebarChatHits([
+    { chat_id: 'c1', snippet: 'please <mark>retry</mark> the &lt;job&gt;' },
+    { chat_id: 'c1', snippet: 'retry again' },
+    { chat_id: 'c2', snippet: '<mark>retry</mark>' },
+  ]);
+  assert.deepEqual(hits, [
+    { id: 'c1', snippet: 'please retry the <job>' },
+    { id: 'c2', snippet: 'retry' },
+  ]);
+  assert.deepEqual(sidebarChatHits([]), []);
 });

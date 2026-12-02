@@ -89,3 +89,15 @@ export function formatSearchError(err: unknown): string {
   }
   return 'Could not search messages because the local daemon did not respond. Check that Gnomcode is running, then try again.';
 }
+
+/** One plain-text snippet per chat for the sidebar filter (no highlight tags). */
+export function sidebarChatHits(hits: { chat_id: string; snippet: string }[]): { id: string; snippet: string }[] {
+  const seen = new Set<string>();
+  const out: { id: string; snippet: string }[] = [];
+  for (const h of hits) {
+    if (seen.has(h.chat_id)) continue;
+    seen.add(h.chat_id);
+    out.push({ id: h.chat_id, snippet: parseSnippetParts(h.snippet).map((p) => p.text).join('') });
+  }
+  return out;
+}

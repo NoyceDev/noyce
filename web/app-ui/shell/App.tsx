@@ -1,6 +1,6 @@
 // The app frame shared by desktop, web and phone. Navigation lives in the URL hash so
 // Back/Forward and reloads keep your place.
-import { parseSnippetParts } from './message-search';
+import { sidebarChatHits } from './message-search';
 import { getNotificationPermission, requestNotificationPermission, triggerServerPushTest } from '../../lib/notifications';
 import { type CSSProperties, useCallback, useEffect, useRef, useState } from 'react';
 import type { Approval, Chat as ChatItem, Project, ProviderLimits, Source, Today } from '../data/source';
@@ -259,14 +259,7 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
   const searchContent = useCallback(async (query: string) => {
     const reply = await source.command({ type: 'search', query }, 'search', 15000);
     const hits = (reply.hits as { chat_id: string; snippet: string }[]) || [];
-    const seen = new Set<string>();
-    const out: { id: string; snippet: string }[] = [];
-    for (const h of hits) {
-      if (seen.has(h.chat_id)) continue;
-      seen.add(h.chat_id);
-      out.push({ id: h.chat_id, snippet: parseSnippetParts(h.snippet).map((p) => p.text).join('') });
-    }
-    return out;
+    return sidebarChatHits(hits);
   }, [source]);
   const refresh = useCallback(() => {
     if (link === 'signed-out') return;
