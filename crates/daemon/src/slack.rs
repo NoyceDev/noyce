@@ -1111,8 +1111,14 @@ mod tests {
     #[test]
     fn overrides_match_by_project_path_or_folder_name() {
         let mut settings = SlackSettings::default();
-        let default = SlackChannelRef { id: "C0".into(), name: "all".into() };
-        let team = SlackChannelRef { id: "C1".into(), name: "team".into() };
+        let default = SlackChannelRef {
+            id: "C0".into(),
+            name: "all".into(),
+        };
+        let team = SlackChannelRef {
+            id: "C1".into(),
+            name: "team".into(),
+        };
         settings.default_channel = Some(default.clone());
         settings.project_channels.insert("app".into(), team.clone());
         assert_eq!(resolve_channel(&settings, Some("app")), Some(&team));
