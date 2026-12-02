@@ -160,7 +160,7 @@ fn build_remote_snapshot(db: &Database) -> Result<Value, gnomcode_store::Error> 
         let projects: Vec<Value> = db
             .generate_project_report(range, None, None)?
             .into_iter()
-            .take(50)
+            .take(500)
             .map(|p| json!({"name": p.name, "sessions": p.sessions, "total_tokens": p.total_tokens, "cost_usd": p.cost_usd}))
             .collect();
         projects_by_timeline.insert(range.into(), json!(projects));

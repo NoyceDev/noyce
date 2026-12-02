@@ -444,6 +444,22 @@ pub(crate) fn preview_workspace_file(root: &Path, rel_raw: &str) -> Result<Value
     Ok(out)
 }
 
+/// Previews a chat attachment already confined to Gnomcode's attachment folder
+/// ([`crate::attachments::resolve_reference`]). The reply keeps the path the chat message named
+/// and is marked `attachment` (read-only: it is not a workspace file).
+fn preview_attachment(file: &Path, named: &str) -> Result<Value, FileAccessError> {
+    let parent = file.parent().ok_or(FileAccessError::NotFound)?;
+    let name = file
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .ok_or(FileAccessError::NotFound)?;
+    let mut preview = preview_workspace_file(parent, &name)?;
+    preview["path"] = json!(named);
+    preview["attachment"] = json!(true);
+    preview.as_object_mut().map(|map| map.remove("revision"));
+    Ok(preview)
+}
+
 pub(crate) fn resolve_session_workspace(
     db: &Database,
     session_id: &str,
@@ -593,6 +609,16 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
         "repo_file" => {
             let lookup_by_name = request["lookup_by_name"].as_bool() == Some(true);
             match tokio::task::spawn_blocking(move || {
+                // Attachments live in Gnomcode's data folder, outside the workspace.
+                if !lookup_by_name
+                    && let Some(file) = crate::attachments::resolve_reference(
+                        &gnomcode_platform::attachments_root(),
+                        &workspace,
+                        &rel_path,
+                    )
+                {
+                    return preview_attachment(&file, &rel_path);
+                }
                 let path = if lookup_by_name {
                     find_workspace_filename(&workspace, &rel_path)?
                 } else {

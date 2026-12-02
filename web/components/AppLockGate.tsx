@@ -1,5 +1,6 @@
 'use client';
 
+import { Select, SelectOption } from '../app-ui/ui/Select';
 import { PasswordInput } from "../app-ui/ui/PasswordInput";
 import { useEffect, useState, type ReactNode } from 'react';
 import {
@@ -280,11 +281,12 @@ export function AppLockSettings() {
       {status && <p className="sp-settings-message" role="status">{status}</p>}
       <div className="sp-applock-controls">
         <label htmlFor="sp-lock-idle">Auto-lock timeout</label>
-        <select
+        <Select
           id="sp-lock-idle"
+          aria-label="Auto-lock timeout"
           value={idleMinutes}
-          onChange={event => {
-            const mins = Number(event.target.value);
+          onValueChange={nextValue => {
+            const mins = Number(nextValue);
             setIdleMinutes(mins);
             if (lockState.mode !== 'off') {
               const updated = { ...lockState, idleMinutes: mins };
@@ -293,11 +295,11 @@ export function AppLockSettings() {
             }
           }}
         >
-          <option value={0}>On browser reopen only</option>
-          <option value={1}>After 1 minute</option>
-          <option value={5}>After 5 minutes</option>
-          <option value={15}>After 15 minutes</option>
-        </select>
+          <SelectOption value={0}>On browser reopen only</SelectOption>
+          <SelectOption value={1}>After 1 minute</SelectOption>
+          <SelectOption value={5}>After 5 minutes</SelectOption>
+          <SelectOption value={15}>After 15 minutes</SelectOption>
+        </Select>
       </div>
       <form className="sp-applock-pin-form" onSubmit={event => void enablePin(event)}>
         <div>

@@ -309,7 +309,7 @@ test('on a short phone screen the opened file list keeps its height and the over
   const overview = page.getByRole('complementary', { name: 'Overview' });
   await overview.getByRole('button', { name: 'Files' }).click();
   const tree = overview.locator('.ov-tree');
-  await expect(tree.locator('.ov-file, .ov-empty').first()).toBeAttached();
+  await expect(tree.locator('.ov-file, .ov-empty, .load-error').first()).toBeAttached();
   // A scrolling flex child may shrink to nothing when the panel runs out of room.
   const height = await tree.evaluate((el) => el.getBoundingClientRect().height);
   expect(height).toBeGreaterThan(20);
@@ -327,7 +327,7 @@ test('the overview browses files, previews one and lists the queue and actions',
   await overview.getByRole('button', { name: 'Files' }).click();
   // The fixture folders may not exist on this machine: a listing or a plain reason, never a spinner.
   await expect(overview.locator('.ov-tree')).not.toContainText('Loading...');
-  await expect(overview.locator('.ov-tree .ov-file, .ov-tree .ov-empty').first()).toBeVisible();
+  await expect(overview.locator('.ov-tree .ov-file, .ov-tree .ov-empty, .ov-tree .load-error').first()).toBeVisible();
   await expect(overview.getByText('Queued')).toBeVisible();
   await expect(overview.getByText('Actions')).toBeVisible();
   await overview.getByRole('button', { name: 'Agent terminal' }).click();
@@ -1064,6 +1064,40 @@ test('an approval waiting in another chat shows on every screen and can be answe
   expect(decided).toContain('ap1');
 });
 
+test('Home dropdown and checkbox work at phone width', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openApp();
+  const compare = page.getByRole('combobox', { name: 'Compare with another agent' });
+  const isolate = page.getByRole('checkbox', { name: 'Isolate in worktree' });
+  await isolate.focus();
+  const checked = await isolate.isChecked();
+  await isolate.press('Space');
+  expect(await isolate.isChecked()).toBe(!checked);
+  await expect(isolate).toHaveCSS('appearance', 'none');
+  expect((await compare.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+
+  await compare.click();
+  const list = page.getByRole('listbox', { name: 'Compare with another agent' });
+  const option = list.getByRole('option').nth(1);
+  const bounds = (await list.boundingBox())!;
+  expect(bounds.x).toBeGreaterThanOrEqual(0);
+  expect(bounds.x + bounds.width).toBeLessThanOrEqual(390);
+  expect(bounds.y).toBeGreaterThanOrEqual(0);
+  expect(bounds.y + bounds.height).toBeLessThanOrEqual(844);
+  expect((await option.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  const agent = await option.innerText();
+  await option.click();
+  await expect(compare).toHaveText(agent);
+  await expect(list).toBeHidden();
+  await expect(isolate).toBeHidden();
+
+  await compare.press('Space');
+  await compare.press('Home');
+  await compare.press('Enter');
+  await expect(compare).toHaveText('Off');
+  expect(await isolate.isChecked()).toBe(!checked);
+});
+
 test('compare starts two agents on one request in separate worktrees and lets you keep one', async ({ page, openApp }) => {
   const launches: Record<string, unknown>[] = [];
   const prompts: string[] = [];
@@ -1083,7 +1117,8 @@ test('compare starts two agents on one request in separate worktrees and lets yo
     return route.fulfill({ json: { type: 'worktree_action_ack', session_id: body.session_id, message: 'ok' } });
   });
   await openApp();
-  await page.getByLabel('Compare with another agent').selectOption({ index: 1 });
+  await page.getByRole('combobox', { name: 'Compare with another agent' }).click();
+  await page.getByRole('option').nth(1).click();
   await page.getByRole('textbox', { name: 'Message' }).fill('add a retry');
   await page.getByRole('button', { name: 'Send' }).click();
   await expect(page.getByRole('heading', { name: 'Compare' })).toBeVisible();
@@ -1205,7 +1240,7 @@ test('Overview distinguishes artifact and queue load failures from empty results
   if (await toggle.isVisible()) await toggle.click();
   const overview = page.getByRole('complementary', { name: 'Overview' });
   await expect(overview.getByText(/^Could not load artifacts: /)).toBeVisible();
-  await expect(overview.getByText('Could not load queued messages.')).toBeVisible();
+  await expect(overview.getByText(/Could not load queued messages/)).toBeVisible();
   await expect(overview.getByText('Messages you send while the agent works', { exact: false })).toHaveCount(0);
   unavailable = false;
   await overview.getByRole('button', { name: 'Retry loading artifacts' }).click();
@@ -1257,8 +1292,8 @@ test('Automations shows failed reads and can retry them', async ({ page, openApp
   }
   await openApp('#/automations');
   await page.getByRole('button', { name: 'Manage limits & recovery' }).click();
-  await expect(page.getByText('Could not load the resume queue.')).toBeVisible();
-  await expect(page.getByText('Could not load spending rules.')).toBeVisible();
+  await expect(page.getByText(/Could not load the resume queue/)).toBeVisible();
+  await expect(page.getByText(/Could not load spending rules/)).toBeVisible();
   await expect(page.getByText('Nothing is waiting.', { exact: false })).toHaveCount(0);
   unavailable = false;
   await page.getByRole('button', { name: 'Retry loading automations' }).click();
@@ -1371,7 +1406,8 @@ test('Overview docks by keyboard and drag, and restores its workspace layout aft
   await expect(glyph).toHaveAttribute('d', 'M3 4h18v16H3zM15 4v16');
   await expect(page.getByRole('region', { name: 'Conversation' })).toBeVisible();
   await layoutButton.click();
-  await page.getByRole('combobox', { name: 'Preset' }).selectOption({ label: 'Review' });
+  await page.getByRole('combobox', { name: 'Preset' }).click();
+  await page.getByRole('option', { name: 'Review', exact: true }).click();
   await expect(workspace).toHaveAttribute('data-dock', 'top');
   await expect(divider).toHaveAttribute('aria-valuenow', '40');
 
@@ -1393,7 +1429,8 @@ test('Overview docks by keyboard and drag, and restores its workspace layout aft
   await page.reload();
   await expect(workspace).toHaveAttribute('data-dock', 'right');
   await layoutButton.click();
-  await expect(page.getByRole('combobox', { name: 'Preset' }).locator('option').filter({ hasText: 'Review' })).toHaveCount(0);
+  await page.getByRole('combobox', { name: 'Preset' }).click();
+  await expect(page.getByRole('option', { name: 'Review', exact: true })).toHaveCount(0);
 });
 
 test('chat actions rename, archive, restore and delete a fixture chat', async ({ page, openApp }) => {
@@ -1442,7 +1479,8 @@ test('new chats send a provider-reported effort and preserve the draft on launch
   }
   await menu.getByRole('menuitemradio', { name: 'GPT-6.2 Sol' }).click();
   await page.getByRole('button', { name: 'Select effort' }).click();
-  await page.getByRole('combobox', { name: 'Thinking effort' }).selectOption({ label: 'Light' });
+  await page.getByRole('combobox', { name: 'Thinking effort' }).click();
+  await page.getByRole('option', { name: 'Light', exact: true }).click();
   await page.getByRole('button', { name: 'Done', exact: true }).click();
   const message = page.getByRole('textbox', { name: 'Message' });
   await message.fill('Keep this draft');
@@ -1508,7 +1546,18 @@ test('dragging a panel creates a nested split and can move it into another tab g
   const move = page.getByLabel('Move workspace pane', { exact: true });
   await move.focus();
   await page.keyboard.press('Enter');
-  await page.getByRole('combobox', { name: 'Placement', exact: true }).selectOption('top');
+  const placement = page.getByRole('combobox', { name: 'Placement', exact: true });
+  await placement.press('ArrowDown');
+  await expect(placement).toHaveAttribute('aria-expanded', 'true');
+  await placement.press('ArrowDown');
+  await placement.press('Escape');
+  await expect(placement).toBeFocused();
+  await expect(placement).toHaveText('Right of');
+  await expect(page.getByRole('button', { name: 'Move pane', exact: true })).toBeVisible();
+  await placement.press('Enter');
+  await placement.press('a');
+  await placement.press('Enter');
+  await expect(placement).toHaveText('Above');
   await page.getByRole('button', { name: 'Move pane', exact: true }).press('Enter');
   await expect(move).toBeFocused();
   await expect.poll(async () => (await chat.boundingBox())!.y < (await overview.boundingBox())!.y).toBe(true);
@@ -1551,9 +1600,12 @@ test('responsive 9x9 grid supports independent per-row ratios, state-preserving 
   // Move File right of Chat (Row 0 becomes Chat | File | Overview), and keep Terminal in Row 1
   const move = page.getByLabel('Move workspace pane', { exact: true });
   await move.click();
-  await page.getByRole('combobox', { name: 'Pane', exact: true }).selectOption('file:src/Chat.tsx');
-  await page.getByRole('combobox', { name: 'Placement', exact: true }).selectOption('right');
-  await page.getByRole('combobox', { name: 'Target', exact: true }).selectOption('chat');
+  await page.getByRole('combobox', { name: 'Pane', exact: true }).click();
+  await page.getByRole('option', { name: 'Chat.tsx', exact: true }).click();
+  await page.getByRole('combobox', { name: 'Placement', exact: true }).click();
+  await page.getByRole('option', { name: 'Right of', exact: true }).click();
+  await page.getByRole('combobox', { name: 'Target', exact: true }).click();
+  await page.getByRole('option', { name: 'Chat', exact: true }).click();
   await page.getByRole('button', { name: 'Move pane', exact: true }).click();
 
   await expect(page.locator('[data-pane^="file"]')).toContainText('// draft-1');
@@ -1658,9 +1710,9 @@ test('sources: validation, isolated markdown/pdf/image previews before send, can
     if (body.type === 'upload_attachment') {
       uploadedCount += 1;
       await new Promise<void>((resolve) => { uploadGate = resolve; });
-      return route.fulfill({ json: { type: 'attachment_ack', workspace_path: `.gnomcode/attachments/${body.filename}` } });
+      return route.fulfill({ json: { type: 'attachment_ack', workspace_path: `C:\\Users\\me\\.gnomcode\\attachments\\chat\\${body.filename}` } });
     }
-    if (body.type === 'repo_file' && body.path === '.gnomcode/attachments/notes.md') {
+    if (body.type === 'repo_file' && body.path === 'C:\\Users\\me\\.gnomcode\\attachments\\chat\\notes.md') {
       return route.fulfill({ status: 403, json: { error: 'Remote device access was revoked.' } });
     }
     return route.continue();
@@ -1852,6 +1904,7 @@ test('diff review: inline/side-by-side, file nav, line comments, stale anchors a
 
 test('session toolbar: git menu states, dirty switch guard, failed push, narrow viewport, and WCAG AA', async ({ page, openApp }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
+  let switchRequests = 0;
   await page.route('**/api/v1/command', async (route) => {
     const body = route.request().postDataJSON();
     if (body.type === 'session_changes') {
@@ -1863,6 +1916,13 @@ test('session toolbar: git menu states, dirty switch guard, failed push, narrow 
           git_branch: { name: 'feat/demo', upstream: 'origin/feat/demo', ahead: 1, behind: 0 },
         },
       });
+    }
+    if (body.type === 'git_branches') {
+      return route.fulfill({ json: { type: 'git_branches', branches: ['feat/demo', 'main'], dirty: true } });
+    }
+    if (body.type === 'git_switch_branch') {
+      switchRequests += 1;
+      return route.fulfill({ json: { type: 'git_action_ack', ok: true, message: 'Switched branch.' } });
     }
     if (body.type === 'git_push') {
       return route.fulfill({ json: { type: 'error', message: 'Remote rejected push (non-fast-forward).' } });
@@ -1891,7 +1951,22 @@ test('session toolbar: git menu states, dirty switch guard, failed push, narrow 
   await toolbar.getByRole('button', { name: 'Git' }).click();
   const menu = page.getByRole('menu', { name: 'Session Git actions' });
   await expect(menu).toBeVisible();
-  await expect(menu.getByRole('menuitem', { name: /Switch branch/ })).toBeDisabled();
+  // Switching with uncommitted changes is guarded inside the branch picker: it
+  // asks how to carry the work and never sends a switch until one is chosen.
+  await menu.getByRole('menuitem', { name: /Switch branch/ }).click();
+  const picker = page.getByRole('dialog', { name: 'Branches' });
+  await expect(picker).toBeVisible();
+  const search = picker.getByLabel('Find or create a branch');
+  await search.fill('main');
+  await search.press('ArrowDown');
+  await search.press('Enter');
+  await expect(picker.getByRole('button', { name: /Commit first/ })).toBeVisible();
+  expect(switchRequests).toBe(0);
+  await page.keyboard.press('Escape');
+  await expect(picker).toHaveCount(0);
+  expect(switchRequests).toBe(0);
+  await toolbar.getByRole('button', { name: 'Git', exact: true }).click();
+  await expect(menu).toBeVisible();
   await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/7c9dbb16-648e-4576-8ee6-5302e04efb04/ide-07-session-toolbar.png' });
 
   // Failed push surfaces inline error
@@ -2140,7 +2215,7 @@ test('provider profiles: select, add with error recovery, launch with profile_id
   // Valid save selects new profile
   await dialog.getByLabel('Config root path').fill('C:/Users/dev/.claude-personal');
   await dialog.getByRole('button', { name: 'Add profile' }).click();
-  await expect(dialog.getByLabel('Account profile')).toHaveValue('personal-claude');
+  await expect(dialog.getByRole('combobox', { name: 'Account profile' })).toContainText('Personal');
 
   await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/78a77224-2e61-44fc-8646-0be8b6fae4d1/ide-11-profiles.png' });
 
@@ -2296,7 +2371,7 @@ test('embedded browser: remote design mode outside desktop, and design mode insp
   await expect(overview.getByText(/Paired Remote Design Mode/i)).toBeVisible();
   await overview.getByLabel('Approved preview URL').fill('https://evil.com');
   await overview.getByRole('button', { name: 'Start remote' }).click();
-  await expect(overview.getByRole('alert')).toContainText('Blocked navigation');
+  await expect(overview.getByRole('alert').filter({ hasText: 'Blocked navigation' })).toBeVisible();
 
   await overview.getByLabel('Approved preview URL').fill('http://localhost:3000');
   await overview.getByRole('button', { name: 'Start remote' }).click();
@@ -2358,7 +2433,8 @@ test('playwright preset: enable mobile preset, run QA check, remove preset, and 
   await page.locator('.chat-row').first().click();
   const overview = page.getByRole('complementary', { name: 'Overview' });
   await overview.getByRole('button', { name: /Browser tools/i }).click();
-  await overview.getByLabel('Playwright device preset').selectOption('mobile');
+  await overview.getByRole('combobox', { name: 'Playwright device preset' }).click();
+  await page.getByRole('option', { name: 'Mobile (390x844)', exact: true }).click();
   await overview.getByRole('button', { name: 'Enable Playwright' }).click();
   await overview.getByRole('button', { name: 'Run QA check' }).click();
   await expect(overview.getByText('QA completed (390x844) · console errors: 0')).toBeVisible();
@@ -2396,7 +2472,7 @@ test('android device: defaults to emulator, runs logs, and passes axe', async ({
   await page.locator('.chat-row').first().click();
   const overview = page.getByRole('complementary', { name: 'Overview' });
   await overview.getByRole('button', { name: /Devices/i }).click();
-  await expect(overview.getByLabel('Android device')).toHaveValue('emulator-5554');
+  await expect(overview.getByRole('combobox', { name: 'Android device' })).toContainText('emulator-5554');
   await overview.getByRole('button', { name: 'Logs', exact: true }).click();
   await expect(overview.getByText(/Displayed dev\.gnomcode\.app/)).toBeVisible();
 
@@ -2641,12 +2717,14 @@ test('dictation: local press-to-talk, model selection, editable insert, and axe 
   await page.getByRole('button', { name: 'Dictate' }).click();
   const dialog = page.getByRole('dialog', { name: 'Local dictation' });
   await expect(dialog).toBeVisible();
-  await dialog.getByLabel('Local speech model').selectOption('none');
+  await dialog.getByRole('combobox', { name: 'Local speech model' }).click();
+  await page.getByRole('option', { name: 'None (disabled)', exact: true }).click();
   await dialog.getByRole('button', { name: 'Press to talk' }).click();
   await dialog.getByRole('button', { name: 'Stop & transcribe' }).click();
   await expect(dialog.getByRole('alert')).toContainText('no local speech model selected');
 
-  await dialog.getByLabel('Local speech model').selectOption('whisper-tiny-en');
+  await dialog.getByRole('combobox', { name: 'Local speech model' }).click();
+  await page.getByRole('option', { name: 'whisper-tiny-en (local)', exact: true }).click();
   await dialog.getByRole('button', { name: 'Press to talk' }).click();
   await expect(page.getByRole('button', { name: 'Recording...' })).toBeVisible();
   await dialog.getByRole('button', { name: 'Stop & transcribe' }).click();
