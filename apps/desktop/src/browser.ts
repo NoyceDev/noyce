@@ -170,7 +170,7 @@ export class EmbeddedBrowserController {
       if (navigation !== this.navigation) return this.view?.webContents.getURL() || url;
       this.close();
       const refused = String(error).includes('ERR_CONNECTION_REFUSED');
-      throw new Error(refused ? 'Nothing is responding at this address. Start the development server or choose another URL.' : 'Could not load this preview. Check the address and connection, then try again.');
+      throw new Error(refused ? 'Nothing is responding at this address. Start the development server or choose another URL.' : 'Could not load this preview. Check the address and connection, then try again.', { cause: error });
     }
   }
 

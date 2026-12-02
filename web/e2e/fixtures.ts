@@ -21,6 +21,9 @@ export const test = base.extend<Fixtures, { daemon: Daemon }>({
       await page.goto(`${daemon.consoleUrl}${hash}`);
       await expect(page.locator('.app')).toBeVisible();
     });
+    // The console keeps polling; a route handler still awaiting a response when the test ends
+    // would fail with "Response has been disposed". Let in-flight handlers finish quietly.
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
   },
 });
 
