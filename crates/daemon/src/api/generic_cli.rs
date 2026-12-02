@@ -166,6 +166,14 @@ pub(super) async fn launch(
     state: AppState,
     request: super::LaunchSessionRequest,
 ) -> Result<axum::response::Response, StatusCode> {
+    launch_with_db(state.db, request).await
+}
+
+/// The launch itself, needing only the database so lead-chat workers use the same path.
+pub(crate) async fn launch_with_db(
+    db: std::sync::Arc<tokio::sync::Mutex<gnomcode_store::Database>>,
+    request: super::LaunchSessionRequest,
+) -> Result<axum::response::Response, StatusCode> {
     use gnomcode_core::{
         ActivityEvent, ActivityKind, AgentId, Project, Session, SessionState, Surface,
     };
@@ -176,7 +184,7 @@ pub(super) async fn launch(
             "The workspace folder is unavailable to the native CLI. Choose an existing folder on this computer.",
         ));
     }
-    let profile = match load(&*state.db.lock().await, request.profile_id.as_deref()) {
+    let profile = match load(&*db.lock().await, request.profile_id.as_deref()) {
         Ok(profile) => profile,
         Err(error) => return Ok(refuse(error)),
     };
@@ -239,7 +247,7 @@ pub(super) async fn launch(
                     duration_ms: None,
                 };
                 let saved = {
-                    let mut db = state.db.lock().await;
+                    let mut db = db.lock().await;
                     db.commit_batch(
                         std::slice::from_ref(&project),
                         std::slice::from_ref(&session),
@@ -285,8 +293,7 @@ pub(super) async fn launch(
                         None => "CLI session ended. Exit code not reported.".into(),
                     };
                     let duration = (end - started_at).num_milliseconds().max(0);
-                    if state
-                        .db
+                    if db
                         .lock()
                         .await
                         .finish_generic_cli_session(&id, end, &summary, duration)

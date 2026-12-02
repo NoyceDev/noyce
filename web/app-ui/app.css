@@ -1911,3 +1911,49 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
     min-height: var(--h-sm);
   }
 }
+
+/* Lead chat workers (ADR 0070) */
+.wk-body { display: grid; gap: var(--s2); padding: 2px 4px var(--s3); min-width: 0; }
+.wk-form { display: grid; gap: var(--s2); padding: var(--s3); border: 1px solid var(--line); border-radius: var(--r-md); background: var(--raised); min-width: 0; }
+.wk-label { color: var(--text-2); font-size: var(--t-small); font-weight: 500; }
+.wk-task { box-sizing: border-box; width: 100%; min-height: 72px; resize: vertical; padding: var(--s2) var(--s3); border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--panel); color: var(--text); font: inherit; }
+.wk-task:focus-visible, .wk-num input:focus-visible, .wk-cmd input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.wk-hint { margin: 0; color: var(--muted); font-size: var(--t-small); overflow-wrap: anywhere; }
+.wk-explain { display: grid; gap: 2px; padding: var(--s3); border-radius: var(--r-md); border: 1px solid var(--warn-line); background: var(--warn-bg); color: var(--warn-text); font-size: var(--t-small); overflow-wrap: anywhere; }
+.wk-explain .faint { color: inherit; opacity: 0.85; }
+.wk-alt { display: flex; flex-wrap: wrap; gap: var(--s2); margin-top: var(--s1); }
+.wk-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+.wk-switch { display: inline-flex; align-items: center; gap: var(--s2); margin-left: auto; font-size: var(--t-small); }
+.wk-card { display: grid; gap: var(--s2); padding: var(--s3); border-radius: var(--r-md); border: 1px solid var(--line); background: var(--raised); min-width: 0; }
+.wk-card[data-state='failed'] { border-color: var(--danger); }
+.wk-card[data-state='stalled'] { border-color: var(--warn-line); }
+.wk-head { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
+.wk-badge { flex-shrink: 0; display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 10px; border: 1px solid var(--line-strong); color: var(--text-2); font-size: 12px; font-weight: 500; line-height: 1; white-space: nowrap; }
+.wk-badge[data-tone='ok'] { border-color: var(--accent); color: var(--text); }
+.wk-badge[data-tone='warn'] { border-color: var(--warn-line); background: var(--warn-bg); color: var(--warn-text); }
+.wk-badge[data-tone='danger'] { border-color: var(--danger); color: var(--danger); }
+.wk-task-text { margin: 0; color: var(--text-2); font-size: var(--t-small); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.wk-facts { display: grid; gap: 2px; margin: 0; font-size: var(--t-small); min-width: 0; }
+.wk-facts > div { display: flex; gap: var(--s2); min-width: 0; }
+.wk-facts dt { flex: none; width: 64px; color: var(--faint); }
+.wk-facts dd { margin: 0; min-width: 0; font-family: var(--mono); color: var(--text-2); }
+.wk-line { margin: 0; padding: var(--s1) var(--s2); border-radius: var(--r-sm); background: var(--panel); color: var(--muted); font-family: var(--mono); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wk-report summary { cursor: pointer; color: var(--text-2); font-size: var(--t-small); }
+.wk-report pre { margin: var(--s1) 0 0; max-height: 220px; overflow: auto; padding: var(--s2); border-radius: var(--r-sm); background: var(--panel); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.wk-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s1); }
+.wk-steps li { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s2); font-size: var(--t-small); }
+.wk-step-name { font-weight: 500; color: var(--text-2); }
+.wk-step-detail { flex-basis: 100%; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 140px; overflow: auto; }
+.wk .btn, .wk .switch { cursor: pointer; }
+.wk .btn:disabled { cursor: default; }
+.wk-num, .wk-cmd { display: grid; gap: 4px; font-size: var(--t-small); color: var(--muted); }
+.wk-num input { width: 120px; }
+.wk-cmd input { width: min(320px, 100%); }
+@media (max-width: 560px) {
+  .wk-actions .btn, .wk-head .btn { min-height: 44px; }
+  .wk-switch { margin-left: 0; min-height: 44px; }
+  .wk-facts > div { flex-wrap: wrap; }
+  .wk-num input, .wk-cmd input { width: 100%; }
+  .wk-num, .wk-cmd { width: 100%; }
+}
+@media (forced-colors: active) { .wk-badge { border-color: CanvasText; } }

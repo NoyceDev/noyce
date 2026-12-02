@@ -26,6 +26,7 @@ import { Composer } from '../shell/Composer';
 import { BrowserSection } from '../shell/BrowserSection';
 import { DeviceSection } from '../shell/DeviceSection';
 import { OrchestrationSection } from '../shell/OrchestrationSection';
+import { WorkerOfBanner, WorkersSection } from '../shell/WorkersSection';
 import { SessionToolbar } from '../shell/SessionToolbar';
 import { TasksSection } from '../shell/TasksSection';
 import { PrLoopSection } from '../ui/PrPanel';
@@ -779,6 +780,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
             <button type="button" className="btn sm" onClick={() => load()}>Refresh chats</button>
           </>}
         </section>}
+        <WorkerOfBanner source={source} chat={chat} onOpenChat={onOpenChat} />
         {chat.subagents.length > 0 && <details className="chat-lineage chat-subagents">
           <summary className="btn sm"><Icon name="chevronDown" size={14} /> Subagents · {chat.subagents.length}</summary>
           {chat.subagents.map((s) => (
@@ -1157,6 +1159,7 @@ function Overview({ source, chat, messages, refreshKey = 0, position, layout, on
       <ArtifactsSection source={source} chat={chat} onOpen={onPreview} />
       <TasksSection source={source} chat={chat} onToast={onToast} />
       <PrLoopSection source={source} chat={chat} onSendToAgent={onSendToAgent} onToast={onToast} />
+      <WorkersSection source={source} chat={chat} onOpenChat={onOpenChat} onToast={onToast} />
       <OrchestrationSection source={source} chat={chat} onOpenChat={onOpenChat} onToast={onToast} />
       <button type="button" className="ov-row" onClick={() => onBrowser()}><Icon name="open" /><span className="grow">Browser preview</span></button>
       <BrowserSection source={source} chat={chat} onToast={onToast} onOpenPane={onBrowser} />

@@ -1,0 +1,150 @@
+// Lead chat workers: types and the pure wording/decision helpers the Workers view uses.
+export type WorkerState = 'starting' | 'running' | 'stalled' | 'finished' | 'failed' | 'stopped';
+export type StepState = 'pending' | 'running' | 'passed' | 'failed' | 'skipped';
+export type StepName = 'checks' | 'pr' | 'merge';
+
+export interface WorkerStep { name: StepName; state: StepState; detail: string }
+
+export interface Worker {
+  id: string;
+  lead_id: string;
+  agent: string;
+  agent_name: string;
+  provider: string;
+  task: string;
+  session_id: string;
+  state: WorkerState;
+  started_at: string;
+  finished_at?: string | null;
+  last_output_at: string;
+  last_line: string;
+  limit_used_pct?: number | null;
+  report?: string | null;
+  error?: string | null;
+  steps: WorkerStep[];
+  pr_url?: string | null;
+  pr_number?: number | null;
+  retried_as?: string | null;
+  worktree_path: string;
+  branch: string;
+  base_branch: string;
+}
+
+export interface AgentChoice {
+  id: string;
+  name: string;
+  installed: boolean;
+  provider: string;
+  used_pct: number | null;
+  stop_pct: number;
+  blocked: boolean;
+}
+
+export interface Alternative { agent: string; used_pct: number; stop_pct: number }
+export interface Refusal { message: string; alternatives: Alternative[] }
+
+export interface WorkerSettings {
+  stop_pct: Record<string, number>;
+  default_stop_pct: number;
+  stall_minutes: number;
+  checks_command: string;
+  auto_merge_leads: string[];
+}
+
+export const STEP_TITLES: Record<StepName, string> = {
+  checks: 'Project checks',
+  pr: 'Pull request',
+  merge: 'Merge',
+};
+
+export function isActive(state: WorkerState): boolean {
+  return state === 'starting' || state === 'running' || state === 'stalled';
+}
+
+export function stateBadge(state: WorkerState): { label: string; tone: 'ok' | 'warn' | 'danger' | 'neutral' } {
+  switch (state) {
+    case 'running': return { label: 'Running', tone: 'ok' };
+    case 'finished': return { label: 'Finished', tone: 'ok' };
+    case 'stalled': return { label: 'Stalled', tone: 'warn' };
+    case 'failed': return { label: 'Failed', tone: 'danger' };
+    case 'stopped': return { label: 'Stopped', tone: 'neutral' };
+    default: return { label: 'Starting', tone: 'neutral' };
+  }
+}
+
+export function stepBadge(state: StepState): { label: string; tone: 'ok' | 'warn' | 'danger' | 'neutral' } {
+  switch (state) {
+    case 'passed': return { label: 'Done', tone: 'ok' };
+    case 'failed': return { label: 'Failed', tone: 'danger' };
+    case 'running': return { label: 'Running', tone: 'warn' };
+    case 'skipped': return { label: 'Skipped', tone: 'neutral' };
+    default: return { label: 'Waiting', tone: 'neutral' };
+  }
+}
+
+/** "45s", "3m 12s", "1h 5m" between the start and the finish (or now, for a live worker). */
+export function elapsedLabel(worker: Pick<Worker, 'started_at' | 'finished_at' | 'state'>, now: number): string {
+  const start = Date.parse(worker.started_at);
+  if (Number.isNaN(start)) return '-';
+  const end = worker.finished_at ? Date.parse(worker.finished_at) : now;
+  const secs = Math.max(0, Math.round(((Number.isNaN(end) ? now : end) - start) / 1000));
+  if (secs < 60) return `${secs}s`;
+  if (secs < 3600) return `${Math.floor(secs / 60)}m ${secs % 60}s`;
+  return `${Math.floor(secs / 3600)}h ${Math.floor((secs % 3600) / 60)}m`;
+}
+
+export function limitLabel(used: number | null | undefined, stop?: number | null): string {
+  if (used == null) return 'No limit reading';
+  const base = `${Math.round(used)}% used`;
+  return stop == null ? base : `${base}, stops at ${Math.round(stop)}%`;
+}
+
+/** The label of an agent in the picker, saying up front when it is past its stop threshold. */
+export function agentOptionLabel(agent: AgentChoice): string {
+  if (!agent.installed) return `${agent.name} (not installed)`;
+  if (agent.used_pct == null) return agent.name;
+  if (agent.blocked) return `${agent.name} (${Math.round(agent.used_pct)}% used, over its ${Math.round(agent.stop_pct)}% stop)`;
+  return `${agent.name} (${Math.round(agent.used_pct)}% used)`;
+}
+
+export type WorkerAction = { kind: 'stop' | 'retry' | 'chat' | 'step'; step?: StepName; label: string };
+
+/** The buttons a worker offers right now, in order. */
+export function actionsFor(worker: Worker): WorkerAction[] {
+  const actions: WorkerAction[] = [{ kind: 'chat', label: 'Open chat' }];
+  if (isActive(worker.state)) actions.push({ kind: 'stop', label: 'Stop' });
+  if (!worker.retried_as && (worker.state === 'failed' || worker.state === 'stopped' || worker.state === 'stalled')) {
+    actions.push({ kind: 'retry', label: 'Retry' });
+  }
+  if (worker.state === 'finished') {
+    const [checks, pr, merge] = ['checks', 'pr', 'merge'].map((n) => worker.steps.find((s) => s.name === n)?.state ?? 'pending');
+    const merged = merge === 'passed';
+    if (!merged && (checks === 'failed' || checks === 'skipped' || checks === 'passed')) {
+      actions.push({ kind: 'step', step: 'checks', label: 'Run checks' });
+    }
+    if ((checks === 'passed' || checks === 'skipped') && (pr === 'pending' || pr === 'failed')) {
+      actions.push({ kind: 'step', step: 'pr', label: 'Open PR' });
+    }
+    if (pr === 'passed' && (merge === 'pending' || merge === 'failed')) {
+      actions.push({ kind: 'step', step: 'merge', label: 'Merge' });
+    }
+  }
+  return actions;
+}
+
+export function summaryLabel(workers: Worker[]): string {
+  if (workers.length === 0) return 'None';
+  const running = workers.filter((w) => isActive(w.state)).length;
+  const attention = workers.filter((w) => w.state === 'failed' || w.state === 'stalled').length;
+  const parts: string[] = [];
+  if (running) parts.push(`${running} running`);
+  if (attention) parts.push(`${attention} need attention`);
+  return parts.length ? parts.join(', ') : `${workers.length} ${workers.length === 1 ? 'worker' : 'workers'}`;
+}
+
+/** Whole-number minutes the user typed, or null when it is not a usable value. */
+export function parseBounded(text: string, min: number, max: number): number | null {
+  if (!text.trim()) return null;
+  const value = Number(text);
+  return Number.isFinite(value) && value >= min && value <= max ? value : null;
+}
