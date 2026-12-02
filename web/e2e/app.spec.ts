@@ -1226,10 +1226,17 @@ test('Overview docks by keyboard and drag, and restores its workspace layout aft
   await expect(divider).toHaveAttribute('aria-valuenow', '33');
   const handle = page.locator('.overview-head').getByText('Overview', { exact: true });
   const box = (await handle.boundingBox())!;
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(box.x + box.width / 2 + 12, box.y + box.height / 2, { steps: 3 });
-  const top = (await page.locator('.dock-targets [data-edge="top"]').boundingBox())!;
+  const topTarget = page.locator('.dock-targets [data-edge="top"]');
+  // Docking uses the browser's native drag and drop, which a synthetic mouse sometimes fails to start.
+  // Retry only the start of the gesture; the drop and the layout it produces are still asserted below.
+  await expect(async () => {
+    await page.mouse.up();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + 12, box.y + box.height / 2, { steps: 3 });
+    await expect(topTarget).toBeVisible({ timeout: 1500 });
+  }).toPass({ timeout: 15_000 });
+  const top = (await topTarget.boundingBox())!;
   await page.mouse.move(top.x + top.width / 2, top.y + top.height / 2, { steps: 4 });
   await page.mouse.up();
   await expect(workspace).toHaveAttribute('data-dock', 'top');
