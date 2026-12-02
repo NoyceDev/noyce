@@ -17,6 +17,7 @@ use std::path::Path;
 
 use thiserror::Error;
 
+mod activity;
 mod automation;
 
 mod conversation;
@@ -37,6 +38,7 @@ mod trajectory;
 mod usage_sync;
 mod worktree_ports;
 
+pub use activity::{ActivityFeedRow, ActivitySessionRow};
 pub use automation::{AutomationNotice, PendingPushNotice, ScheduledMessage};
 
 pub use conversation::ConversationLaunch;

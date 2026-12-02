@@ -16,6 +16,7 @@ mod bot_memory;
 mod bots;
 mod chat_images;
 mod cloud_worktree;
+mod conflicts;
 mod continue_here;
 mod desktop_control;
 mod dictation;
@@ -1199,6 +1200,11 @@ impl DaemonOrchestrator {
             };
             tokio::join!(workers, messages);
         })
+    }
+
+    /// Starts cross-worktree conflict prediction (ADR 0067): debounced after changes, and on a timer.
+    pub fn spawn_conflicts(&self) -> JoinHandle<()> {
+        conflicts::spawn()
     }
 
     /// Returns a clone of the database lock for use by API handlers.
