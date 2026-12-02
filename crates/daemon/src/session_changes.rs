@@ -208,11 +208,37 @@ async fn collect_changes(
             }
         }
     }
-    let counts: std::collections::HashMap<String, gnomcode_core::gitchanges::FileCount> =
+    let mut counts: std::collections::HashMap<String, gnomcode_core::gitchanges::FileCount> =
         gnomcode_core::gitchanges::per_file_counts(&diff)
             .into_iter()
             .map(|count| (count.path.clone(), count))
             .collect();
+    if truncated {
+        let mut numstat_args = Vec::with_capacity(args.len() + 1);
+        numstat_args.push("diff");
+        numstat_args.push("--numstat");
+        numstat_args.extend_from_slice(&args[1..]);
+        if let Ok((numstat_raw, _)) = run_git_readonly(&canonical, &numstat_args).await {
+            for line in numstat_raw.lines() {
+                let mut parts = line.splitn(3, '\t');
+                let (Some(a), Some(d), Some(p)) = (parts.next(), parts.next(), parts.next()) else {
+                    continue;
+                };
+                let added = a.parse::<u32>().unwrap_or(0);
+                let removed = d.parse::<u32>().unwrap_or(0);
+                let binary = a == "-" || d == "-";
+                counts.insert(
+                    p.to_string(),
+                    gnomcode_core::gitchanges::FileCount {
+                        path: p.to_string(),
+                        added,
+                        removed,
+                        binary,
+                    },
+                );
+            }
+        }
+    }
     let files = entries
         .iter()
         .map(|entry| {

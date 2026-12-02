@@ -13,9 +13,30 @@ function effortLabel(value: string): string {
     ?? value[0].toUpperCase() + value.slice(1);
 }
 
-function leftText(p: ProviderLimits): string | null {
-  const pct = p.headline?.leftPct;
+function matchModelWindow(p: ProviderLimits, model?: string | null) {
+  if (!model || !p.windows.length) return p.headline;
+  const tokens = model.toLowerCase().split(/[^a-z0-9]+/).filter((t) => t.length >= 3);
+  return p.windows.find((w) => {
+    const label = w.label.toLowerCase();
+    return tokens.some((t) => label.includes(t));
+  }) ?? p.headline;
+}
+
+function leftText(p: ProviderLimits, model?: string | null): string | null {
+  const pct = matchModelWindow(p, model)?.leftPct;
   return pct == null ? p.note : `${Math.round(pct)}% left`;
+}
+
+function AttachmentThumb({ file }: { file: File }) {
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (!file.type.startsWith('image/')) return;
+    const objectUrl = URL.createObjectURL(file);
+    setUrl(objectUrl);
+    return () => URL.revokeObjectURL(objectUrl);
+  }, [file]);
+  if (url) return <img src={url} alt="" className="attach-thumb" />;
+  return <Icon name="file" size={14} />;
 }
 
 /** Where a new chat runs: this computer, or a WSL distribution on it. */
@@ -464,10 +485,10 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
               <li key={`${f.name}-${f.size}-${i}`} className="attachment">
                 {onPreviewFile ? (
                   <button type="button" className="attach-preview" aria-label={`Preview ${f.name}`} onClick={() => onPreviewFile(f)}>
-                    <Icon name="file" size={14} /><span className="ellipsis">{f.name}</span>
+                    <AttachmentThumb file={f} /><span className="ellipsis">{f.name}</span>
                   </button>
                 ) : (
-                  <><Icon name="file" size={14} /><span className="ellipsis">{f.name}</span></>
+                  <><AttachmentThumb file={f} /><span className="ellipsis">{f.name}</span></>
                 )}
                 <button type="button" className="icon-btn" aria-label={`Remove ${f.name}`} onClick={() => { setFiles(files.filter((_, j) => j !== i)); setFileError(''); }}><Icon name="close" size={13} /></button>
               </li>
@@ -496,7 +517,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           <button type="button" className="icon-btn" aria-label="Attach files" onClick={() => picker.current?.click()}><Icon name="attach" size={17} /></button>
           <button type="button" className="model-btn" aria-haspopup="menu" aria-expanded={menu === 'agent'} onClick={() => setMenu(menu === 'agent' ? null : 'agent')}>
             <span className="ellipsis">{current?.name || 'Choose an agent'}{(currentModel || model) && <span className="sub"> {currentModel?.name || model}</span>}</span>
-            {current && leftText(current) && <span className="sub ellipsis">· {leftText(current)}</span>}
+            {current && leftText(current, model) && <span className="sub ellipsis">· {leftText(current, model)}</span>}
             <Icon name="chevronDown" size={14} />
           </button>
           {levels.length > 0 && <button type="button" className="model-btn" ref={effortTrigger}
