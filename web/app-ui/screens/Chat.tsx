@@ -238,11 +238,12 @@ function HistoryImages({ source, eventId, count, onOpen, left = false }: { sourc
       .catch(() => alive && setUrls((u) => u.map((v, j) => (j === i ? null : v)))));
     return () => { alive = false; };
   }, [source, eventId, count]);
+  if (urls.every((u) => u === null)) return null;
   return (
     <div className={`attachments${left ? ' left' : ''}`}>
       {urls.map((url, i) => url
         ? <button key={i} type="button" className="attach-thumb" aria-label={`Image ${i + 1}`} onClick={() => onOpen({ path: `Image ${i + 1}`, name: `Image ${i + 1}`, kind: 'image', language: '', dataUrl: url, truncated: false })}><img src={url} alt={`Image ${i + 1}`} /></button>
-        : url === null ? <span key={i} className="attach-chip" title="The image is no longer in the agent's history">Image unavailable</span>
+        : url === null ? null
         : <span key={i} className="attach-thumb sk" aria-label="Loading image" />)}
     </div>
   );
