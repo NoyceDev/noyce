@@ -2246,7 +2246,8 @@ async fn launch_session_with_resume_and_env(
     }
 
     let mut cmd = std::process::Command::new(exe);
-    cmd.args(&args).envs(env_overrides.iter().map(|pair| (&pair.0, &pair.1)));
+    cmd.args(&args)
+        .envs(env_overrides.iter().map(|pair| (&pair.0, &pair.1)));
     cmd.stdin(std::process::Stdio::null());
     cmd.stdout(std::process::Stdio::null());
     cmd.stderr(std::process::Stdio::null());
