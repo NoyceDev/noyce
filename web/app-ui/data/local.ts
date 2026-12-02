@@ -204,7 +204,8 @@ export function limitsFromViews(rows: RawProvider[]): ProviderLimits[] {
       windows,
       headline: p.headline_window == null ? null : windows[p.headline_window] ?? null,
       note: windows.length ? null : p.enable_hint ? 'Limits are off' : 'No reading yet',
-      ...(p.account ? { account: p.account, origins: p.origins ?? [] } : {}),
+      ...(p.account ? { account: p.account } : {}),
+      ...(p.origins?.length ? { origins: p.origins } : {}),
     };
   });
 }
@@ -395,5 +396,16 @@ export class LocalSource implements Source {
 
   async chooseFolder(): Promise<string | null> {
     return (await bridge()?.chooseWorkspace?.()) ?? null;
+  }
+
+  async searchMessages(query: string, filters: import('./source').MessageSearchFilters = {}): Promise<import('./source').MessageSearchPage> {
+    const params = new URLSearchParams({ q: query });
+    if (filters.project) params.set('project', filters.project);
+    if (filters.agent) params.set('agent', filters.agent);
+    if (filters.from) params.set('from', filters.from);
+    if (filters.to) params.set('to', filters.to);
+    if (filters.limit != null) params.set('limit', String(filters.limit));
+    if (filters.offset != null) params.set('offset', String(filters.offset));
+    return get<import('./source').MessageSearchPage>(`/api/v1/search/messages?${params.toString()}`);
   }
 }

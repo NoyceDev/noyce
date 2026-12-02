@@ -1,5 +1,7 @@
 // Home: a greeting, at most two ways to pick up where you left off, and the message box.
+import { Select, SelectOption } from '../ui/Select';
 import { useEffect, useRef, useState } from 'react';
+import { dotState } from '../data/activity';
 import type { Chat, Project, ProviderLimits, Source } from '../data/source';
 import { Mark } from '../ui/Icon';
 import { Composer, type SendOptions, type Target } from '../shell/Composer';
@@ -115,7 +117,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
         <div className="pills">
           {recent && (
             <button type="button" className="pill" onClick={() => onOpenChat(recent.id)}>
-              {recent.state !== 'idle' && <span className={`dot ${recent.state}`} aria-hidden="true" />}
+              {dotState(recent) !== 'none' && <span className={`dot ${dotState(recent)}`} aria-hidden="true" />}
               <span className="t">Continue "{recent.title}"</span>
             </button>
           )}
@@ -132,15 +134,15 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
           {onCompare && (
             <label className="compare-pick faint small">
               Compare with
-              <select value={compareWith} onChange={(e) => setCompareWith(e.target.value)} aria-label="Compare with another agent">
-                <option value="">Off</option>
-                {(['claude-code', 'codex', 'antigravity'] as const).filter((a) => a !== agent).map((a) => <option key={a} value={a}>{a === 'claude-code' ? 'Claude Code' : a === 'codex' ? 'Codex' : 'Antigravity'}</option>)}
-              </select>
+              <Select value={compareWith} onValueChange={setCompareWith} aria-label="Compare with another agent">
+                <SelectOption value="">Off</SelectOption>
+                {(['claude-code', 'codex', 'antigravity'] as const).filter((a) => a !== agent).map((a) => <SelectOption key={a} value={a}>{a === 'claude-code' ? 'Claude Code' : a === 'codex' ? 'Codex' : 'Antigravity'}</SelectOption>)}
+              </Select>
             </label>
           )}
           {!compareWith && (
             <label className="compare-pick faint small">
-              <input type="checkbox" checked={worktree} onChange={(e) => setWorktree(e.target.checked)} />
+              <input className="control-check" type="checkbox" checked={worktree} onChange={(e) => setWorktree(e.target.checked)} />
               Isolate in worktree
             </label>
           )}

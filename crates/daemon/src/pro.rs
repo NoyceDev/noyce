@@ -68,6 +68,10 @@ pub fn execute_relay_handoff(
     let repo_dir = std::path::Path::new(&entry.cwd);
     let gnomcode_dir = repo_dir.join(".gnomcode");
     let _ = std::fs::create_dir_all(&gnomcode_dir);
+    // Keep Gnomcode's own folder out of the project's Git status (local exclude, never committed).
+    if let Err(error) = crate::git_exclude::ensure_gnomcode_excluded(repo_dir) {
+        tracing::warn!(%error, "could not add .gnomcode/ to the repository's local exclude file");
+    }
 
     let handoff_path = gnomcode_dir.join("HANDOFF.md");
     let content = format!(

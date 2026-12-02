@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { Change, Chat, GitBranch, Source } from '../data/source';
 import { BranchPicker } from './BranchPicker';
@@ -31,6 +31,7 @@ export function SessionToolbar({
   onOpenDiff,
   onOpenSources,
   onOpenTerminal,
+  previewPorts,
   onSendFeedback,
   onRefresh,
   onToast,
@@ -46,6 +47,7 @@ export function SessionToolbar({
   onOpenDiff: (c: Change) => void;
   onOpenSources: () => void;
   onOpenTerminal: () => void;
+  previewPorts?: ReactNode;
   onSendFeedback?: (text: string) => Promise<boolean>;
   onRefresh: () => void;
   onToast: (m: string) => void;
@@ -244,6 +246,7 @@ export function SessionToolbar({
       </div>
 
       <div className="st-right">
+        {previewPorts}
         {gitBranch?.upstream && (
           <button
             type="button"
@@ -456,7 +459,7 @@ export function SessionToolbar({
                           <div className="ov-label">CI checks</div>
                           {prStatus.checks.map((c, idx) => (
                             <label key={`${c.name}-${idx}`} className="check-item small" style={{ display: 'flex', gap: 8, alignItems: 'center', padding: '4px 0' }}>
-                              <input type="checkbox" checked={Boolean(selectedChecks[idx])} onChange={(e) => setSelectedChecks((s) => ({ ...s, [idx]: e.target.checked }))} />
+                              <input className="control-check" type="checkbox" checked={Boolean(selectedChecks[idx])} onChange={(e) => setSelectedChecks((s) => ({ ...s, [idx]: e.target.checked }))} />
                               <span className="grow">{c.name}</span>
                               <span className="meta">{c.conclusion || c.status}</span>
                             </label>
@@ -468,7 +471,7 @@ export function SessionToolbar({
                           <div className="ov-label">Review feedback (untrusted external text)</div>
                           {prStatus.reviews.map((r, idx) => (
                             <label key={`${r.author}-${idx}`} className="check-item small" style={{ display: 'flex', gap: 8, alignItems: 'flex-start', padding: '4px 0' }}>
-                              <input type="checkbox" checked={Boolean(selectedReviews[idx])} onChange={(e) => setSelectedReviews((s) => ({ ...s, [idx]: e.target.checked }))} />
+                              <input className="control-check" type="checkbox" checked={Boolean(selectedReviews[idx])} onChange={(e) => setSelectedReviews((s) => ({ ...s, [idx]: e.target.checked }))} />
                               <span className="grow"><b>@{r.author}</b> ({r.state}): {r.body}</span>
                             </label>
                           ))}

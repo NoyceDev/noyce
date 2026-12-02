@@ -1,8 +1,10 @@
 // The message box. The agent picker shows every provider's limits where you choose.
 // Attach files, "/" for quick actions, "@" to mention a file, and send later all live here,
 // and behave the same on desktop, web and phone because they go through the Source.
+import { Select, SelectOption } from '../ui/Select';
 import { validateAttachmentFiles } from './sources';
 import { useEffect, useRef, useState } from 'react';
+import { limitsForOrigin, noLimitsText, originName, originOfDistro } from '../data/limits-origin';
 import type { Model, Project, ProviderLimits, ProviderProfile, Source } from '../data/source';
 import { leftTone, when, reason } from '../ui/format';
 import { Icon } from '../ui/Icon';
@@ -49,7 +51,7 @@ type QuickAction = { id: string; label: string; prompt: string };
 // Unsent text per chat. It outlives the box, so a list refresh that rebuilds the chat never loses a draft.
 const drafts = new Map<string, string>();
 
-export function Composer({ source, limits, agent, model = null, onAgent, project, placeholder, onSend, onPreviewFile, running = false, onStop, chips = true, projects = [], onProject, onBrowse, busy = false, sendBlocked = false, mention, target, onTarget, canSchedule = false, effortOnLaunch = false, effortChat, draftKey = 'new' }: {
+export function Composer({ source, limits, agent, model = null, onAgent, project, placeholder, onSend, onPreviewFile, running = false, onStop, chips = true, projects = [], onProject, onBrowse, busy = false, sendBlocked = false, mention, target, onTarget, canSchedule = false, effortOnLaunch = false, effortChat, draftKey = 'new', origin }: {
   source: Source;
   limits: ProviderLimits[] | null;
   agent: string;
@@ -73,6 +75,8 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   /** Lists files to mention for a query; absent where there is no folder yet. */
   mention?: (query: string) => Promise<string[]>;
   target?: Target;
+  /** Quota origin the chat runs in; defaults to the picked target. */
+  origin?: string;
   onTarget?: (t: Target) => void;
   canSchedule?: boolean;
   effortOnLaunch?: boolean;
@@ -124,7 +128,11 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const box = useRef<HTMLDivElement>(null);
   const area = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
-  const current = limits?.find((p) => p.provider === agent) || null;
+  const runOrigin = origin ?? originOfDistro(target?.distro);
+  const runWhere = target?.label || originName(runOrigin);
+  const agentCard = limits?.find((p) => p.provider === agent) || null;
+  const current = limitsForOrigin(limits, agent, runOrigin);
+  const currentLeft = current ? leftText(current, model) : agentCard ? noLimitsText(agentCard.name, runWhere) : null;
   // One agent row per provider; extra accounts show only in the limits popover.
   const agentCards = (limits || []).filter((p, i, all) => all.findIndex((q) => q.provider === p.provider) === i);
   const currentModel = models.find((m) => m.agent === agent && m.id === model) || null;
@@ -323,13 +331,17 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
       {menu === 'agent' && (
         <div className="menu agent-menu" role="menu" aria-label="Agent" style={{ ...menuStyle, width: 360 }}>
           <div className="label menu-head"><span className="grow">Agent</span><button type="button" className="menu-close" aria-label="Close menu" onClick={() => { setMenu(null); setUsage(false); }}><Icon name="close" size={16} /></button></div>
-          {agentCards.map((p) => (
-            <button key={p.provider} type="button" role="menuitemradio" aria-checked={p.provider === agent} className="menu-item" data-active={p.provider === agent} onClick={() => { onAgent(p.provider, null); if (p.provider === agent) setMenu(null); setUsage(false); }}>
-              <span className="grow">{p.name}{p.plan && <span className="sub"> {p.plan}</span>}</span>
-              {leftText(p) && <span className={`sub left ${leftTone(p.headline?.leftPct ?? null)}`}>{leftText(p)}</span>}
-              <span style={{ width: 16, color: 'var(--accent)' }}>{p.provider === agent && !model && <Icon name="check" />}</span>
+          {agentCards.map((card) => {
+            const p = limitsForOrigin(limits, card.provider, runOrigin);
+            const sub = p ? leftText(p) : noLimitsText(card.name, runWhere);
+            return (
+            <button key={card.provider} type="button" role="menuitemradio" aria-checked={card.provider === agent} className="menu-item" data-active={card.provider === agent} onClick={() => { onAgent(card.provider, null); if (card.provider === agent) setMenu(null); setUsage(false); }}>
+              <span className="grow">{card.name}{p?.plan && <span className="sub"> {p.plan}</span>}</span>
+              {sub && <span className={`sub left ${leftTone(p?.headline?.leftPct ?? null)}`}>{sub}</span>}
+              <span style={{ width: 16, color: 'var(--accent)' }}>{card.provider === agent && !model && <Icon name="check" />}</span>
             </button>
-          )).flatMap((row, i) => {
+            );
+          }).flatMap((row, i) => {
             const p = agentCards[i];
             if (p.provider !== agent) return [row];
             const list = models.filter((m) => m.agent === agent);
@@ -516,12 +528,12 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             }
           }}
         />
-        <input ref={picker} type="file" multiple hidden accept=".png,.jpg,.jpeg,.webp,.gif,.txt,.md,.log,.json,.csv,.pdf" onChange={(e) => { addFiles(Array.from(e.target.files || [])); e.target.value = ''; }} />
+        <input className="control-file" ref={picker} type="file" multiple hidden accept=".png,.jpg,.jpeg,.webp,.gif,.txt,.md,.log,.json,.csv,.pdf" onChange={(e) => { addFiles(Array.from(e.target.files || [])); e.target.value = ''; }} />
         <div className="bar">
           <button type="button" className="icon-btn" aria-label="Attach files" onClick={() => picker.current?.click()}><Icon name="attach" size={17} /></button>
           <button type="button" className="model-btn" aria-haspopup="menu" aria-expanded={menu === 'agent'} onClick={() => setMenu(menu === 'agent' ? null : 'agent')}>
-            <span className="ellipsis">{current?.name || 'Choose an agent'}{(currentModel || model) && <span className="sub"> {currentModel?.name || model}</span>}</span>
-            {current && leftText(current, model) && <span className="sub ellipsis">· {leftText(current, model)}</span>}
+            <span className="ellipsis">{agentCard?.name || 'Choose an agent'}{(currentModel || model) && <span className="sub"> {currentModel?.name || model}</span>}</span>
+            {currentLeft && <span className="sub ellipsis" data-testid="agent-limit">· {currentLeft}</span>}
             <Icon name="chevronDown" size={14} />
           </button>
           {levels.length > 0 && <button type="button" className="model-btn" ref={effortTrigger}
@@ -531,11 +543,11 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           {menu === 'effort' && levels.length > 0 && <div role="dialog" aria-label="Thinking effort"
             className="menu effort-menu" style={menuStyle}>
             <label className="label">{currentModel?.name}
-              <select aria-label="Thinking effort" autoFocus value={effort ?? ''} disabled={effortSaving}
-                onChange={(event) => { void chooseEffort(event.target.value); }}>
-                <option value="">Provider default{currentModel?.reasoningEffort?.default ? ' · ' + effortLabel(currentModel.reasoningEffort.default) : ''}</option>
-                {levels.map((level) => <option key={level} value={level}>{effortLabel(level)}</option>)}
-              </select>
+              <Select aria-label="Thinking effort" autoFocus value={effort ?? ''} disabled={effortSaving}
+                onValueChange={(nextValue) => { void chooseEffort(nextValue); }}>
+                <SelectOption value="">Provider default{currentModel?.reasoningEffort?.default ? ' · ' + effortLabel(currentModel.reasoningEffort.default) : ''}</SelectOption>
+                {levels.map((level) => <SelectOption key={level} value={level}>{effortLabel(level)}</SelectOption>)}
+              </Select>
             </label>
             {effortChat && <p className="faint small">Applies the next time this chat resumes.</p>}
             {effortError && <p className="error" role="alert">{effortError}</p>}
@@ -548,15 +560,15 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           {menu === 'profile' && chips && <div role="dialog" aria-label="Provider profile"
             className="menu effort-menu" style={menuStyle}>
             <label className="label">Account profile
-              <select aria-label="Account profile" value={selectedProfile?.id ?? ''} disabled={profileSaving}
-                onChange={(e) => setProfileId(e.target.value || undefined)}>
-                <option value="">Default CLI home</option>
+              <Select aria-label="Account profile" value={selectedProfile?.id ?? ''} disabled={profileSaving}
+                onValueChange={(nextValue) => setProfileId(nextValue || undefined)}>
+                <SelectOption value="">Default CLI home</SelectOption>
                 {agentProfiles.map((p) => (
-                  <option key={p.id} value={p.id}>
+                  <SelectOption key={p.id} value={p.id}>
                     {p.label} ({p.sign_in === 'signed_in' ? 'Signed in' : p.sign_in === 'signed_out' ? 'Sign in via CLI' : p.sign_in})
-                  </option>
+                  </SelectOption>
                 ))}
-              </select>
+              </Select>
             </label>
             {selectedProfile && <div className="row" style={{ gap: 8, alignItems: 'center' }}>
               <span className="faint small ellipsis">{selectedProfile.config_root}</span>
@@ -585,16 +597,16 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           {menu === 'dictate' && (
             <div role="dialog" aria-label="Local dictation" className="menu effort-menu" style={menuStyle}>
               <label className="label">Local speech model
-                <select aria-label="Local speech model" value={dictModel} onChange={(e) => {
-                  const next = e.target.value;
+                <Select aria-label="Local speech model" value={dictModel} onValueChange={(nextValue) => {
+                  const next = nextValue;
                   setDictModel(next);
                   setDictError('');
                   void source.command({ type: 'dictation_configure', enabled: next !== 'none', model: next }, 'dictation_configured').catch((err: Error) => setDictError(err.message));
                 }}>
-                  <option value="whisper-tiny-en">whisper-tiny-en (local)</option>
-                  <option value="whisper-base">whisper-base (local)</option>
-                  <option value="none">None (disabled)</option>
-                </select>
+                  <SelectOption value="whisper-tiny-en">whisper-tiny-en (local)</SelectOption>
+                  <SelectOption value="whisper-base">whisper-base (local)</SelectOption>
+                  <SelectOption value="none">None (disabled)</SelectOption>
+                </Select>
               </label>
               <div className="row" style={{ gap: 'var(--s2)' }}>
                 {!dictRecording ? (

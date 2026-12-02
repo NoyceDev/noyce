@@ -3,6 +3,7 @@
 // has buttons and keys for the same. Nothing here uploads or stores the picture.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Icon } from './Icon';
+import { LoadError, SkImage, SlowNotice, useSlowLoading } from './Skeleton';
 
 const MIN_SCALE = 0.02;
 const MAX_SCALE = 32;
@@ -14,9 +15,10 @@ export function ImageViewer({ src, alt }: { src: string; alt: string }) {
   // erase the result of one that already finished loading (small data URLs load before effects run).
   const [loaded, setLoaded] = useState<{ src: string; w: number; h: number } | null>(null);
   const [failedSrc, setFailedSrc] = useState('');
-  const [slowSrc, setSlowSrc] = useState('');
+  const [retryKey, setRetryKey] = useState(0);
   const natural = loaded?.src === src ? loaded : null;
   const failed = failedSrc === src;
+  const slow = useSlowLoading(!natural && !failed);
   const [box, setBox] = useState({ w: 0, h: 0 });
   // `chosen` is the zoom you picked (1 = actual size); null means "fit", which follows the pane's size.
   // `offset` is the pan in screen pixels.
@@ -33,10 +35,6 @@ export function ImageViewer({ src, alt }: { src: string; alt: string }) {
   }, []);
 
   useEffect(() => { apply(null, { x: 0, y: 0 }); }, [src, apply]);
-  useEffect(() => {
-    const timer = setTimeout(() => setSlowSrc(src), 15000);
-    return () => clearTimeout(timer);
-  }, [src]);
   useEffect(() => {
     const el = stage.current;
     if (!el) return;
@@ -135,8 +133,26 @@ export function ImageViewer({ src, alt }: { src: string; alt: string }) {
         onDoubleClick={onDoubleClick}
         onKeyDown={onKeyDown}
       >
-        {!natural && <p className="ov-empty" role="status" style={{ position: 'relative', zIndex: 1 }}>{failed ? 'Could not display this image. The file may be damaged or in a format this viewer does not support; open it in your IDE instead.' : slowSrc === src ? 'This image is taking unusually long to display. It may be very large; try opening it in your IDE.' : <span className="skeleton" aria-label="Loading image" style={{ display: 'block', width: 160, height: 120, borderRadius: 8 }} />}</p>}
+        {!natural && (
+          <div className="ov-empty" style={{ position: 'relative', zIndex: 1 }}>
+            {failed ? (
+              <LoadError
+                what="this image"
+                reason="the file may be damaged or in an unsupported format"
+                recovery="Try again, or open it in your IDE."
+                onRetry={() => { setFailedSrc(''); setRetryKey((n) => n + 1); }}
+                compact
+              />
+            ) : (
+              <div className="sk-wrap" style={{ alignItems: 'center' }}>
+                <SkImage w={160} h={120} />
+                {slow && <SlowNotice what="this image" hint="It may be very large; you can also open it in your IDE." compact />}
+              </div>
+            )}
+          </div>
+        )}
         <img
+          key={`${src}:${retryKey}`}
           src={src}
           alt={alt}
           draggable={false}
