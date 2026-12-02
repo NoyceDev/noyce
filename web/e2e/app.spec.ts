@@ -1133,6 +1133,7 @@ test('compare starts two agents on one request in separate worktrees and lets yo
 });
 
 test('on a phone, usage comes before limits and the period control stays in view', async ({ page, openApp }) => {
+  await page.route('**/api/v1/auth/session', (route) => route.fulfill({ json: { paired: true, email: 'dev@example.com' } }));
   await page.setViewportSize({ width: 320, height: 800 });
   await openApp('#/insights');
   await expect(page.locator('.summary')).toBeVisible();
@@ -1710,9 +1711,9 @@ test('sources: validation, isolated markdown/pdf/image previews before send, can
     if (body.type === 'upload_attachment') {
       uploadedCount += 1;
       await new Promise<void>((resolve) => { uploadGate = resolve; });
-      return route.fulfill({ json: { type: 'attachment_ack', workspace_path: `.gnomcode/attachments/${body.filename}` } });
+      return route.fulfill({ json: { type: 'attachment_ack', workspace_path: `C:\\Users\\me\\.gnomcode\\attachments\\chat\\${body.filename}` } });
     }
-    if (body.type === 'repo_file' && body.path === '.gnomcode/attachments/notes.md') {
+    if (body.type === 'repo_file' && body.path === 'C:\\Users\\me\\.gnomcode\\attachments\\chat\\notes.md') {
       return route.fulfill({ status: 403, json: { error: 'Remote device access was revoked.' } });
     }
     return route.continue();
@@ -1815,10 +1816,15 @@ test('worktrees: isolate toggle on Home and archive/recover actions in Overview 
   expect(axe.violations).toEqual([]);
 });
 
-test('diff review: inline/side-by-side, file nav, line comments, stale anchors after edit, feedback preview & resend', async ({ page, openApp }) => {
+test('diff review: inline/side-by-side, file nav, line comments, stale anchors after edit, phone sheet, edit/delete and send', async ({ page, openApp }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   let edited = false;
-  let sentFeedback = 0;
+  let sentFeedback = '';
+  let drafts: unknown[] = [];
+  await page.route('**/api/v1/sessions/*/prompt', async (route) => {
+    sentFeedback = String(route.request().postDataJSON().text || '');
+    return route.fulfill({ json: { ok: true } });
+  });
 
   await page.route(/\/api\/v1\/sessions\?page=1/, async (route) => {
     const response = await route.fetch();
@@ -1852,8 +1858,12 @@ test('diff review: inline/side-by-side, file nav, line comments, stale anchors a
         },
       });
     }
+    if (body.type === 'review_drafts') {
+      if (body.comments) drafts = body.comments;
+      return route.fulfill({ json: { type: 'review_drafts', comments: drafts } });
+    }
     if (body.type === 'send_message' || body.type === 'prompt') {
-      sentFeedback += 1;
+      sentFeedback = String(body.text || '');
       return route.fulfill({ json: { type: 'prompt_ack', ok: true } });
     }
     return route.continue();
@@ -1875,15 +1885,24 @@ test('diff review: inline/side-by-side, file nav, line comments, stale anchors a
   await diffPane.getByRole('button', { name: 'Inline' }).click();
 
   // Add a line comment on new line 2
+  await diffPane.getByRole('button', { name: 'Comment on new line 2' }).press('c');
+  const editor = page.getByRole('dialog', { name: 'Add review comment' });
+  await expect(editor).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(editor).toBeHidden();
+  await page.setViewportSize({ width: 390, height: 800 });
+  if (!(await diffPane.isVisible())) await overview.getByRole('button', { name: /renamed\.ts/ }).click();
   await diffPane.getByRole('button', { name: 'Comment on new line 2' }).click();
-  await diffPane.getByLabel('Review comment').fill('Use a clearer constant');
-  await diffPane.getByRole('button', { name: 'Save comment' }).click();
+  const sheet = (await editor.boundingBox())!;
+  expect(sheet.x + sheet.width).toBeLessThanOrEqual(390);
+  await editor.getByLabel('Review comment').fill('Use a clearer constant');
+  await editor.getByRole('button', { name: 'Save comment' }).click();
+  await page.setViewportSize({ width: 1280, height: 800 });
   await expect(diffPane.getByText('Use a clearer constant')).toBeVisible();
 
   // Preview feedback and send explicitly
   await diffPane.getByRole('button', { name: 'Preview feedback' }).click();
   await expect(diffPane.getByLabel('Feedback preview')).toContainText('Use a clearer constant');
-  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/7c9dbb16-648e-4576-8ee6-5302e04efb04/ide-06-diff-review.png' });
 
   // Navigate to binary file via Next changed file
   await diffPane.getByRole('button', { name: 'Next changed file' }).click();
@@ -1899,11 +1918,32 @@ test('diff review: inline/side-by-side, file nav, line comments, stale anchors a
 
   const axe = await new AxeBuilder({ page }).include('[data-pane="diff"]').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
   expect(axe.violations).toEqual([]);
-  expect(sentFeedback).toBe(0);
+  await diffPane.getByRole('button', { name: 'Edit', exact: true }).click();
+  const edit = page.getByRole('dialog', { name: 'Edit review comment' });
+  await edit.getByLabel('Review comment').fill('Rename this constant');
+  await edit.getByRole('button', { name: 'Save comment' }).click();
+  await expect(diffPane.getByText('Rename this constant')).toBeVisible();
+  const first = (await diffPane.getByRole('button', { name: 'Comment on new line 2' }).boundingBox())!;
+  const last = (await diffPane.getByRole('button', { name: 'Comment on new line 3' }).boundingBox())!;
+  await page.mouse.move(first.x + first.width / 2, first.y + first.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(last.x + last.width / 2, last.y + last.height / 2, { steps: 4 });
+  await page.mouse.up();
+  await expect(editor).toContainText('new 2–3');
+  await editor.getByLabel('Review comment').fill('Discard me');
+  await editor.getByRole('button', { name: 'Save comment' }).click();
+  await diffPane.getByRole('listitem').filter({ hasText: 'Discard me' }).getByRole('button', { name: 'Delete' }).click();
+  await expect(diffPane.getByText('Discard me')).toBeHidden();
+  await diffPane.getByRole('button', { name: 'Send to agent' }).click();
+  await expect(diffPane.getByRole('list', { name: 'Pending review comments' })).toBeHidden();
+  expect(sentFeedback).toContain('Rename this constant');
+  expect(sentFeedback).toContain('> const y = 3;');
+  expect(drafts).toEqual([]);
 });
 
 test('session toolbar: git menu states, dirty switch guard, failed push, narrow viewport, and WCAG AA', async ({ page, openApp }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
+  let switchRequests = 0;
   await page.route('**/api/v1/command', async (route) => {
     const body = route.request().postDataJSON();
     if (body.type === 'session_changes') {
@@ -1915,6 +1955,13 @@ test('session toolbar: git menu states, dirty switch guard, failed push, narrow 
           git_branch: { name: 'feat/demo', upstream: 'origin/feat/demo', ahead: 1, behind: 0 },
         },
       });
+    }
+    if (body.type === 'git_branches') {
+      return route.fulfill({ json: { type: 'git_branches', branches: ['feat/demo', 'main'], dirty: true } });
+    }
+    if (body.type === 'git_switch_branch') {
+      switchRequests += 1;
+      return route.fulfill({ json: { type: 'git_action_ack', ok: true, message: 'Switched branch.' } });
     }
     if (body.type === 'git_push') {
       return route.fulfill({ json: { type: 'error', message: 'Remote rejected push (non-fast-forward).' } });
@@ -1943,7 +1990,22 @@ test('session toolbar: git menu states, dirty switch guard, failed push, narrow 
   await toolbar.getByRole('button', { name: 'Git' }).click();
   const menu = page.getByRole('menu', { name: 'Session Git actions' });
   await expect(menu).toBeVisible();
-  await expect(menu.getByRole('menuitem', { name: /Switch branch/ })).toBeDisabled();
+  // Switching with uncommitted changes is guarded inside the branch picker: it
+  // asks how to carry the work and never sends a switch until one is chosen.
+  await menu.getByRole('menuitem', { name: /Switch branch/ }).click();
+  const picker = page.getByRole('dialog', { name: 'Branches' });
+  await expect(picker).toBeVisible();
+  const search = picker.getByLabel('Find or create a branch');
+  await search.fill('main');
+  await search.press('ArrowDown');
+  await search.press('Enter');
+  await expect(picker.getByRole('button', { name: /Commit first/ })).toBeVisible();
+  expect(switchRequests).toBe(0);
+  await page.keyboard.press('Escape');
+  await expect(picker).toHaveCount(0);
+  expect(switchRequests).toBe(0);
+  await toolbar.getByRole('button', { name: 'Git', exact: true }).click();
+  await expect(menu).toBeVisible();
   await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/7c9dbb16-648e-4576-8ee6-5302e04efb04/ide-07-session-toolbar.png' });
 
   // Failed push surfaces inline error
@@ -2714,3 +2776,41 @@ test('dictation: local press-to-talk, model selection, editable insert, and axe 
   await dialog.getByRole('button', { name: 'Insert into composer' }).click();
   await expect(page.locator('#composer-input')).toHaveValue('Run cargo test on the workspace');
 });
+
+for (const size of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+  test(`the limit beside the agent follows the chosen environment at ${size.width}px`, async ({ page, openApp }) => {
+    const window_ = (pct: number) => ({ label: 'Session', remaining_pct: pct, resets_at: null, stale: false, basis: 'official' });
+    const card = (provider: string, name: string, pct: number, origins?: string[]) => ({ provider, display_name: name, plan: null, windows: [window_(pct)], headline_window: 0, enable_hint: null, ...(origins ? { account: `${name} account`, origins } : {}) });
+    await page.route('**/api/v1/providers/overview', (route) => route.fulfill({ json: [
+      card('claude', 'Claude Code', 0, ['']),
+      card('claude', 'Claude Code', 64, ['wsl:Ubuntu-22.04']),
+      card('codex', 'Codex', 41),
+    ] }));
+    await page.route('**/api/v1/command', (route) => {
+      const body = route.request().postDataJSON?.() ?? {};
+      if (body.type === 'wsl_distros') return route.fulfill({ json: { type: 'wsl_distros', distros: [{ name: 'Ubuntu-22.04', label: 'WSL: Ubuntu-22.04' }, { name: 'Debian', label: 'WSL: Debian' }] } });
+      return route.continue();
+    });
+    await page.setViewportSize(size);
+    await openApp();
+    await page.getByRole('button', { name: /^Claude Code|^Choose an agent/ }).first().waitFor();
+    const limit = page.getByTestId('agent-limit');
+    await page.locator('.model-btn').first().click();
+    await page.keyboard.press('Escape');
+    // Pick the claude agent, then compare environments.
+    const pick = async (label: string) => {
+      await page.locator('.chip', { hasText: /This computer|WSL/ }).click();
+      await page.getByRole('menuitemradio', { name: label }).click();
+    };
+    await page.locator('.model-btn').first().click();
+    await page.getByRole('menuitemradio', { name: /^Claude Code/ }).click();
+    await page.keyboard.press('Escape');
+    await expect(limit).toContainText('0% left');
+    await pick('WSL: Ubuntu-22.04');
+    await expect(limit).toContainText('64% left');
+    await pick('WSL: Debian');
+    await expect(limit).toContainText('No Claude Code limits reported from WSL: Debian yet');
+    await pick('This computer');
+    await expect(limit).toContainText('0% left');
+  });
+}

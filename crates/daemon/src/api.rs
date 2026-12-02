@@ -366,6 +366,18 @@ pub fn build_router(state: AppState) -> Router {
                 .layer(axum::extract::DefaultBodyLimit::max(22 * 1024 * 1024)),
         )
         .route(
+            "/api/v1/attachments/project-folders",
+            get(crate::attachments::legacy_list_handler),
+        )
+        .route(
+            "/api/v1/attachments/project-folders/move",
+            post(crate::attachments::legacy_move_handler),
+        )
+        .route(
+            "/api/v1/attachments/project-folders/delete",
+            post(crate::attachments::legacy_delete_handler),
+        )
+        .route(
             "/api/v1/sessions/{id}/continue-here",
             post(crate::continue_here::post_handler),
         )

@@ -10,10 +10,13 @@ import { applyAccent, applyContrast, applyThemeMode, readAccent, readContrast, r
 import { usePref } from '../ui/prefs';
 import { AppLockSettings } from '../../components/AppLockGate';
 import { disableDeviceNotifications, getNotificationPermission, requestNotificationPermission, triggerServerPushTest } from '../../lib/notifications';
-import { reason } from '../ui/format';
+import { bytes, reason } from '../ui/format';
+import { notifyDesktopAccountChanged, onDesktopAccountChanged } from '../ui/account-status';
+import { Confirm } from '../ui/Confirm';
 
 const SECTIONS = ['General', 'Agents', 'Quick actions', 'Notifications', 'Devices and phone', 'Account', 'Appearance', 'Plugins', 'Security', 'Advanced', 'Diagnostics', 'About'] as const;
-type Section = (typeof SECTIONS)[number];
+export type SettingsSection = (typeof SECTIONS)[number];
+type Section = SettingsSection;
 /** What the website and phone can change; the rest is set on the desktop itself. */
 const ACCOUNT_SECTIONS: Section[] = ['Account', 'Appearance', 'Notifications', 'Quick actions', 'Security'];
 const phone = () => typeof window !== 'undefined' && window.matchMedia('(max-width: 720px)').matches;
@@ -123,7 +126,7 @@ export function Settings({ source, onClose, initial }: { source: Source; onClose
             <>
               {section === 'General' && api && <General api={api} />}
               {section === 'Agents' && api && <Agents api={api} />}
-              {section === 'Devices and phone' && api && <Devices api={api} />}
+              {section === 'Devices and phone' && api && <Devices api={api} onOpenAccount={() => setSection('Account')} />}
               {section === 'Account' && api && <Account api={api} />}
               {section === 'Appearance' && <Appearance />}
               {section === 'Advanced' && api && <Advanced api={api} />}
@@ -569,12 +572,25 @@ function QuickActions({ source }: { source: Source }) {
 
 type Device = { id: string; label?: string; name?: string; kind?: string; last_seen_at?: string | null };
 
-function Devices({ api }: { api: DesktopApi }) {
+function Devices({ api, onOpenAccount }: { api: DesktopApi; onOpenAccount: () => void }) {
   const d = useSetting<{ account_access: boolean; devices: Device[] }>(api, 'remote/devices');
   const account = useSetting<{ paired: boolean }>(api, 'auth/session');
+  useEffect(() => onDesktopAccountChanged(() => {
+    account.reload();
+    d.reload();
+  }), [account.reload, d.reload]);
   if (d.value === null) return <LoadingState loading={!d.error} error={d.loadReason} what="device settings" onRetry={d.reload} skeleton={<SkSettings rows={3} />} />;
   return (
     <>
+      {account.value && !account.value.paired && (
+        <section className="notice" role="status" aria-label="Account status">
+          <div className="grow">
+            <b>This desktop is signed out</b>
+            <div className="set-desc">Phone Remote and cloud sync of usage totals are paused until you sign in.</div>
+          </div>
+          <button type="button" className="btn primary" onClick={onOpenAccount}>Sign in</button>
+        </section>
+      )}
       <Group>
         <Row title="Use this desktop from your phone" desc={account.value?.paired ? 'Any device signed in to your account can open its chats.' : 'Sign in under Account first.'}>
           <Switch label="Use this desktop from your phone" disabled={!account.value?.paired} on={Boolean(d.value?.account_access)} onChange={(on) => d.save(() => api.post('remote/devices', { type: on ? 'enable_account_access' : 'disable_account_access', remote_access_confirmed: on }))} />
@@ -599,6 +615,7 @@ function Account({ api }: { api: DesktopApi }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [note, setNote] = useState('');
+  useEffect(() => onDesktopAccountChanged(session.reload), [session.reload]);
   const setFeature = (key: string, on: boolean) => features.save(() => api.post('settings/features', { ...features.value, [key]: on }));
   if (session.value === null) return <LoadingState loading={!session.error} error={session.loadReason} what="remote access settings" onRetry={session.reload} skeleton={<SkSettings rows={2} />} />;
 
@@ -612,11 +629,11 @@ function Account({ api }: { api: DesktopApi }) {
       while (Date.now() < until) {
         await new Promise((r) => setTimeout(r, 3000));
         const s = await api.get<{ paired: boolean }>('auth/session').catch(() => null);
-        if (s?.paired) { setNote(''); session.reload(); return; }
+        if (s?.paired) { setNote(''); session.reload(); notifyDesktopAccountChanged(); return; }
       }
-      setNote('GitHub sign-in timed out. Try again.');
+      setNote('GitHub sign-in timed out. Try again or sign in with email below.');
     } catch {
-      setNote('GitHub sign-in could not start.');
+      setNote('Could not start GitHub sign-in. Check your connection or sign in with email below.');
     }
   };
 
@@ -625,7 +642,7 @@ function Account({ api }: { api: DesktopApi }) {
       <>
         <Group>
           <Row title={session.value.email || 'Signed in'} desc="Your account on this desktop." >
-            <button type="button" className="btn outline" onClick={() => session.save(() => api.del('auth/session'))}>Sign out</button>
+            <button type="button" className="btn outline" onClick={() => session.save(() => api.del('auth/session').then(() => notifyDesktopAccountChanged()))}>Sign out</button>
           </Row>
         </Group>
         <Group title="What this desktop shares">
@@ -644,6 +661,12 @@ function Account({ api }: { api: DesktopApi }) {
   }
   return (
     <>
+      <section className="notice" role="status" aria-label="Account status">
+        <div className="grow">
+          <b>This desktop is signed out</b>
+          <div className="set-desc">Phone Remote and cloud sync of usage totals are paused. Sign in below to reconnect this desktop without restarting.</div>
+        </div>
+      </section>
       <Group>
         <Row title="Continue with GitHub" desc="Opens your browser, then comes back here.">
           <button type="button" className="btn primary" onClick={() => void github()}>Continue with GitHub</button>
@@ -652,7 +675,13 @@ function Account({ api }: { api: DesktopApi }) {
       <Group title="Or use email">
         <form className="set-form" onSubmit={(e) => {
           e.preventDefault();
-          session.save(() => api.post('auth/signin', { email: email.trim(), password, remote_access_confirmed: true }).then(() => setPassword('')));
+          session.save(() => api.post('auth/signin', { email: email.trim(), password, remote_access_confirmed: true }).then(() => {
+            setPassword('');
+            notifyDesktopAccountChanged();
+          }, (e: unknown) => {
+            const why = e instanceof Error && e.message ? e.message : 'the desktop did not answer';
+            throw new Error(`Could not sign in: ${why}. Check your email and password, or reset your password on the website, then try again.`);
+          }));
         }}>
           <label htmlFor="acc-email">Email</label>
           <input id="acc-email" type="email" autoComplete="username" required value={email} onChange={(e) => setEmail(e.target.value)} />
@@ -762,8 +791,100 @@ function Advanced({ api }: { api: DesktopApi }) {
           <button type="button" className="btn outline" disabled={busy === 'reconcile'} onClick={() => { setBusy('reconcile'); api.post('reconcile').finally(() => setBusy('')); }}>{busy === 'reconcile' ? 'Reading...' : 'Re-read'}</button>
         </Row>
       </Group>
+      <ChatAttachments api={api} />
       {user.error && <p className="error">{user.error}</p>}
     </>
+  );
+}
+
+type LegacyFolder = { path: string; bytes: number; files: number };
+type LegacyAction = { kind: 'move' | 'delete'; folder: LegacyFolder };
+
+const folderName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() || path;
+const fileCount = (n: number) => `${n} ${n === 1 ? 'file' : 'files'}`;
+
+/**
+ * Where chat attachments live, and project folders that still hold attachments older builds
+ * saved in `.gnomcode/attachments`. Nothing is moved or deleted without an explicit confirm.
+ */
+function ChatAttachments({ api }: { api: DesktopApi }) {
+  const [list, setList] = useState<{ folders: LegacyFolder[]; data_folder: string } | null>(null);
+  const [loadError, setLoadError] = useState('');
+  const [asking, setAsking] = useState<LegacyAction | null>(null);
+  const [working, setWorking] = useState('');
+  const [error, setError] = useState('');
+  const [done, setDone] = useState('');
+  const load = useCallback(() => {
+    setLoadError('');
+    api.get<{ folders: LegacyFolder[]; data_folder: string }>('attachments/project-folders')
+      .then(setList)
+      .catch((e: unknown) => setLoadError(`Could not check your project folders for older attachments: ${reason(e, 'the desktop did not answer')}. Check that Gnomcode is running, then select Retry.`));
+  }, [api]);
+  useEffect(load, [load]);
+  const run = async ({ kind, folder }: LegacyAction) => {
+    setAsking(null);
+    setError('');
+    setDone('');
+    setWorking(folder.path);
+    try {
+      const r = await api.post<{ outcome?: { done: number; skipped: number } }>(`attachments/project-folders/${kind}`, { path: folder.path });
+      const n = r.outcome?.done ?? folder.files;
+      const left = r.outcome?.skipped ? ` ${fileCount(r.outcome.skipped)} that are links or folders were left in place.` : '';
+      setDone(`${kind === 'move' ? 'Moved' : 'Deleted'} ${fileCount(n)} from ${folderName(folder.path)}.${left}`);
+    } catch (e) {
+      setError(`Could not ${kind} the attachments in ${folderName(folder.path)}: ${reason(e, 'the desktop did not answer')}.`);
+    } finally {
+      setWorking('');
+      load();
+    }
+  };
+  const where = list?.data_folder ? ` (${list.data_folder})` : '';
+  return (
+    <Group title="Chat attachments">
+      <Row title="Kept outside your projects" desc={`Files you attach to a chat are saved in Gnomcode's own folder${where}, never in the project, so they cannot end up in a commit. They are deleted with their chat, or 30 days after you attach them.`} />
+      {!list && !loadError && <SkRows n={2} icon={false} />}
+      {loadError && (
+        <div className="set-row">
+          <p className="error small grow" role="alert">{loadError}</p>
+          <button type="button" className="btn outline" onClick={load}>Retry</button>
+        </div>
+      )}
+      {list && list.folders.length === 0 && <Row title="No older attachments in your projects" desc="Earlier versions of Gnomcode saved attachments in a project's .gnomcode/attachments folder. None of your projects have any left." />}
+      {list && list.folders.length > 0 && <Row title="Older attachments in your projects" desc="Earlier versions of Gnomcode saved attachments inside these project folders, in .gnomcode/attachments. Git may show them as new files. Move them to Gnomcode's folder, or delete them." />}
+      {list?.folders.map((f) => (
+        <Row key={f.path} title={folderName(f.path)} desc={`${f.path} · ${fileCount(f.files)}, ${bytes(f.bytes)}`}>
+          <div className="row-actions">
+            <button type="button" className="btn outline" disabled={Boolean(working)} onClick={() => setAsking({ kind: 'move', folder: f })}>{working === f.path ? 'Working...' : 'Move to Gnomcode'}</button>
+            <button type="button" className="btn outline danger" disabled={Boolean(working)} onClick={() => setAsking({ kind: 'delete', folder: f })}>Delete</button>
+          </div>
+        </Row>
+      ))}
+      {done && <div className="set-row"><p className="grow" role="status">{done}</p></div>}
+      {error && (
+        <div className="set-row">
+          <p className="error small grow" role="alert">{error}</p>
+          <button type="button" className="btn outline" onClick={load}>Refresh list</button>
+        </div>
+      )}
+      {asking && (asking.kind === 'move' ? (
+        <Confirm
+          tone="primary"
+          title={`Move attachments out of ${folderName(asking.folder.path)}?`}
+          body={`${fileCount(asking.folder.files)} (${bytes(asking.folder.bytes)}) in ${asking.folder.path}, in .gnomcode/attachments, move to Gnomcode's own folder and leave the project. Chats that show them still open them. Like new attachments, they are deleted after 30 days.`}
+          action="Move files"
+          onConfirm={() => run(asking)}
+          onCancel={() => setAsking(null)}
+        />
+      ) : (
+        <Confirm
+          title={`Delete attachments in ${folderName(asking.folder.path)}?`}
+          body={`${fileCount(asking.folder.files)} (${bytes(asking.folder.bytes)}) in ${asking.folder.path}, in .gnomcode/attachments, are deleted for good. Chats that showed them can no longer open them. This cannot be undone.`}
+          action="Delete files"
+          onConfirm={() => run(asking)}
+          onCancel={() => setAsking(null)}
+        />
+      ))}
+    </Group>
   );
 }
 
