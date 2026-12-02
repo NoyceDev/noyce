@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import type { DesktopApi, Source } from '../data/source';
+import { Select, SelectOption } from '../ui/Select';
 
 type Profile = {
   id: string; name: string; command: string; args: string[]; directory: string;
@@ -83,10 +84,10 @@ export function GenericCliSettings({ api, source, onLaunched }: { api: DesktopAp
     <div className="set-card">
       <form className="set-form cli-profile-form" noValidate onSubmit={(event) => void submit(event)}>
         <label htmlFor="cli-profile">Profile</label>
-        <select className="order-model" id="cli-profile" value={profile.id} disabled={busy} onChange={(event) => edit(profiles.find((item) => item.id === event.target.value) || blank)}>
-          <option value="">New profile</option>
-          {profiles.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-        </select>
+        <Select aria-label="Profile" id="cli-profile" value={profile.id} disabled={busy} onValueChange={(id) => edit(profiles.find((item) => item.id === id) || blank)}>
+          <SelectOption value="">New profile</SelectOption>
+          {profiles.map((item) => <SelectOption key={item.id} value={item.id}>{item.name}</SelectOption>)}
+        </Select>
         {!profile.id && <div className="cli-profile-actions" aria-label="CLI presets">
           {presets.map((item) => <button className="btn sm" key={item.id} type="button" disabled={busy || !item.installed} title={item.installed ? undefined : 'Install this CLI on PATH, then reopen Settings.'} onClick={() => edit({ ...blank, name: item.name, command: item.binary })}>{item.name}{!item.installed && ' ? unavailable'}</button>)}
         </div>}
