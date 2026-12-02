@@ -1838,6 +1838,7 @@ test('diff review: inline/side-by-side, file nav, line comments, stale anchors a
   await page.keyboard.press('Escape');
   await expect(editor).toBeHidden();
   await page.setViewportSize({ width: 390, height: 800 });
+  if (!(await diffPane.isVisible())) await overview.getByRole('button', { name: /renamed\.ts/ }).click();
   await diffPane.getByRole('button', { name: 'Comment on new line 2' }).click();
   const sheet = (await editor.boundingBox())!;
   expect(sheet.x + sheet.width).toBeLessThanOrEqual(390);
