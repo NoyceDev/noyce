@@ -71,6 +71,35 @@ pub fn tool_definitions() -> Value {
                 },
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "gnomcode_proof_add",
+            "description": "Attach proof evidence (screenshot, test output, log, or trace) to a session. Stored under ~/.gnomcode/proof, never inside the user's repo.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["session_id", "kind"],
+                "properties": {
+                    "session_id": { "type": "string", "description": "Owning session ID." },
+                    "kind": { "type": "string", "enum": ["screenshot", "test", "log", "trace"] },
+                    "file_path": { "type": "string", "description": "Local path to copy into the session proof folder." },
+                    "text": { "type": "string", "description": "Inline UTF-8 output (test, log, or trace) to store as proof." },
+                    "title": { "type": "string", "description": "Optional short label." },
+                    "note": { "type": "string", "description": "Optional context note." }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "gnomcode_proof_list",
+            "description": "List proof attachments and review summary counts for a session.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["session_id"],
+                "properties": {
+                    "session_id": { "type": "string", "description": "Owning session ID." }
+                },
+                "additionalProperties": false
+            }
         }
     ])
 }
@@ -256,6 +285,78 @@ async fn call_tool(
                 Err(_) => tool_err("Could not create pending handoff approval."),
             }
         }
+        "gnomcode_proof_add" => {
+            let Some(session_id) = args.get("session_id").and_then(Value::as_str) else {
+                return tool_err("Missing session_id. Pass the active session ID and retry.");
+            };
+            let Some(kind_str) = args.get("kind").and_then(Value::as_str) else {
+                return tool_err("Missing kind. Choose screenshot, test, log, or trace.");
+            };
+            let Some(kind) = gnomcode_store::ProofKind::parse_str(kind_str) else {
+                return tool_err(&format!(
+                    "Unsupported proof kind '{kind_str}'. Choose screenshot, test, log, or trace."
+                ));
+            };
+            let title = args.get("title").and_then(Value::as_str);
+            let note = args.get("note").and_then(Value::as_str);
+            let root = match crate::proof::proof_root_dir() {
+                Ok(r) => r,
+                Err(e) => return tool_err(&e.to_string()),
+            };
+            let guard = db.lock().await;
+            let result = if let Some(file_path) = args.get("file_path").and_then(Value::as_str) {
+                crate::proof::attach_proof_from_file(
+                    &guard,
+                    &root,
+                    session_id,
+                    std::path::Path::new(file_path),
+                    kind,
+                    title,
+                    note,
+                    gnomcode_store::ProofSource::Agent,
+                )
+            } else if let Some(text) = args.get("text").and_then(Value::as_str) {
+                crate::proof::attach_proof_from_bytes(
+                    &guard,
+                    &root,
+                    session_id,
+                    text.as_bytes(),
+                    title.unwrap_or("output.txt"),
+                    kind,
+                    title,
+                    note,
+                    gnomcode_store::ProofSource::Agent,
+                )
+            } else {
+                return tool_err("Provide either file_path or text to attach proof evidence.");
+            };
+            match result {
+                Ok(item) => {
+                    let summary = guard.proof_summary(session_id).unwrap_or_default();
+                    tool_ok(json!({ "item": item, "summary": summary }))
+                }
+                Err(e) => tool_err(&e.to_string()),
+            }
+        }
+        "gnomcode_proof_list" => {
+            let Some(session_id) = args.get("session_id").and_then(Value::as_str) else {
+                return tool_err("Missing session_id. Pass the session ID and retry.");
+            };
+            let guard = db.lock().await;
+            match (
+                guard.list_proof(session_id),
+                guard.proof_summary(session_id),
+            ) {
+                (Ok(items), Ok(summary)) => tool_ok(json!({
+                    "session_id": session_id,
+                    "summary": summary,
+                    "items": items,
+                })),
+                (Err(e), _) | (_, Err(e)) => {
+                    tool_err(&format!("Could not list proof attachments: {e}"))
+                }
+            }
+        }
         _ => tool_err(&format!("Unknown tool: {name}")),
     }
 }
@@ -376,7 +477,7 @@ mod tests {
         .await
         .expect("list");
         let tools = list["result"]["tools"].as_array().expect("tools");
-        assert_eq!(tools.len(), 4);
+        assert_eq!(tools.len(), 6);
         assert!(tools.iter().any(|tool| tool["name"] == "gnomcode_browser"));
 
         let status = handle_jsonrpc(&shared, &approvals, r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"gnomcode_session_status","arguments":{"session_id":"sess-mcp-1"}}}"#).await.expect("status");

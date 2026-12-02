@@ -23,8 +23,10 @@ mod desktop_control;
 mod dictation;
 pub mod doctor;
 pub mod features;
+pub(crate) mod forge;
 mod git_exclude;
 pub mod handoff_eval;
+pub mod hibernation;
 mod interrupt;
 mod ios_sim;
 mod lsp;
@@ -35,8 +37,10 @@ pub mod onboarding;
 mod orchestration;
 mod playwright_preset;
 mod plugins;
+pub mod pr_loop;
 pub mod pro;
 mod profiles;
+pub mod proof;
 mod quick_actions;
 pub mod remote;
 mod remote_design;
@@ -45,14 +49,17 @@ mod repo_triggers;
 mod session_artifacts;
 mod session_changes;
 mod session_setup;
+pub mod slack;
 mod ssh;
 pub mod sync;
 mod tasks;
 pub mod update;
 pub mod vendor_limits;
+mod workers;
 pub(crate) mod workspace_files;
 mod worktree_api;
 mod worktree_ports;
+mod worktree_recipe;
 mod worktree_session;
 mod wsl_launch;
 
@@ -1108,6 +1115,19 @@ impl DaemonOrchestrator {
         })
     }
 
+    /// Spawns the background idle session hibernation reaper (checks every 60 seconds).
+    pub fn spawn_hibernation_reaper(&self) -> JoinHandle<()> {
+        let db = Arc::clone(&self.db);
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(60));
+            ticker.tick().await;
+            loop {
+                ticker.tick().await;
+                crate::hibernation::reap_idle_sessions_once(&db).await;
+            }
+        })
+    }
+
     /// Spawns the background reconciler: file-watcher driven, checked every `poll_interval`,
     /// with a slow idle fallback scan; plain `poll_interval` polling if the watcher fails.
     pub fn spawn_reconciler(&self) -> JoinHandle<()> {
@@ -1206,6 +1226,11 @@ impl DaemonOrchestrator {
     /// Starts cross-worktree conflict prediction (ADR 0067): debounced after changes, and on a timer.
     pub fn spawn_conflicts(&self) -> JoinHandle<()> {
         conflicts::spawn()
+    }
+
+    /// Starts watching lead-chat workers: finish, stall and failure detection and their pipeline.
+    pub fn spawn_workers(&self) -> JoinHandle<()> {
+        workers::spawn(Arc::clone(&self.db))
     }
 
     /// Returns a clone of the database lock for use by API handlers.

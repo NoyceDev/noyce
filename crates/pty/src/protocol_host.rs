@@ -327,6 +327,7 @@ pub async fn run_protocol_host(
         }
     });
     let served = serve_host(HostParts {
+        exit_code: None,
         session_id,
         agent,
         repo,

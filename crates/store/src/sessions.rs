@@ -143,6 +143,35 @@ pub struct SessionFocusTarget {
 pub type LiveInputs = (Option<String>, Option<String>, Option<String>);
 
 impl Database {
+    /// Records the end of an existing generic CLI session and its activity atomically.
+    ///
+    /// # Errors
+    /// Returns a storage error if the transaction fails.
+    pub fn finish_generic_cli_session(
+        &mut self,
+        id: &str,
+        ended_at: DateTime<Utc>,
+        summary: &str,
+        duration_ms: i64,
+    ) -> Result<(), Error> {
+        let tx = self.conn.transaction()?;
+        let timestamp = ended_at.to_rfc3339();
+        if tx.execute(
+            "UPDATE session SET state='ended', last_event_at=?2, pid=NULL
+             WHERE id=?1 AND agent='generic-cli' AND state<>'ended'",
+            params![id, timestamp],
+        )? != 0
+        {
+            tx.execute(
+                "INSERT INTO activity_event (session_id,timestamp,kind,summary_redacted,duration_ms)
+                 VALUES (?1,?2,'tool_end',?3,?4)",
+                params![id, timestamp, summary, duration_ms],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Reads the last observed activity for incremental parsing.
     ///
     /// # Errors
@@ -208,7 +237,7 @@ impl Database {
     pub fn list_active_sessions(&self, limit: usize) -> Result<Vec<Session>, Error> {
         let mut stmt = self.conn.prepare(
             r#"
-            SELECT id, agent, surface, project_id, parent_session_id, model, title, state, pid, started_at, last_event_at
+            SELECT id, agent, surface, coalesce((SELECT p.project_id FROM session p WHERE p.id = session.parent_session_id), project_id), parent_session_id, model, title, state, pid, started_at, last_event_at
             FROM session
             WHERE surface <> 'cloud' AND id NOT GLOB 'codex:ctc_*' AND id NOT GLOB 'codex:ctco_*' AND id NOT GLOB 'codex:fc_*' AND id NOT GLOB 'codex:call_*' AND id NOT GLOB 'codex:rs_*' AND id NOT GLOB 'codex:msg_*'
             ORDER BY last_event_at DESC
@@ -940,6 +969,25 @@ mod tests {
             (1, 1),
             "only the parent with a live subagent"
         );
+
+        let other = Project::from_origin(None, "/other", None);
+        commit_sessions(&mut db, &other, &[]);
+        db.conn
+            .execute(
+                "UPDATE session SET project_id = ?1 WHERE id = 'claude-code:quiet-sub'",
+                [&other.id],
+            )
+            .expect("set child project");
+        let sessions = db.list_active_sessions(10).expect("sessions");
+        let child = sessions
+            .iter()
+            .find(|s| s.id == "claude-code:quiet-sub")
+            .expect("child");
+        assert_eq!(
+            child.parent_session_id.as_deref(),
+            Some("claude-code:quiet")
+        );
+        assert_eq!(child.project_id, project.id);
         let quiet = &rows[0];
         assert_eq!(quiet.id, "claude-code:quiet");
         assert!(quiet.is_active && quiet.is_ongoing);

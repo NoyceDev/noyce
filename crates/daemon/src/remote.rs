@@ -662,7 +662,7 @@ async fn run_connection(
                 };
                 let request_type = value.get("type").cloned().unwrap_or(Value::Null);
                 if request_type.as_str()==Some("interrupt") {room.activity().await;}
-                if matches!(request_type.as_str(),Some("terminal_screen"|"terminal_input"|"activity"|"prompt"|"launch"|"switch"|"workspaces"|"schedule"|"cancel_schedule"|"send_now"|"resume_on_reset"|"approval"|"repo_files"|"repo_file"|"save_repo_file"|"workspace_terminal"|"close_workspace_terminal"|"changes"|"artifacts"|"upload_attachment"|"quick_actions"|"continue_here"|"worktree_status"|"worktree_ports"|"worktree_merge"|"worktree_discard"|"worktree_open_pr"|"worktree_archive"|"worktree_recover"|"git_pr_status"|"git_commit"|"git_push"|"git_sync"|"git_branches" | "git_switch_branch"|"git_open_pr"|"worktree_move"|"approvals"|"trust_folder"|"profiles"|"save_profile"|"delete_profile"|"tasks"|"task_preview"|"task_start_worktree"|"orchestration_list"|"orchestration_create"|"orchestration_run"|"orchestration_cancel"|"orchestration_worker_update"|"remote_design_start"|"remote_design_status"|"remote_design_frame"|"remote_design_input"|"remote_design_revoke"|"playwright_status"|"playwright_configure"|"playwright_run"|"playwright_cancel"|"android_devices"|"android_action"|"ios_simulators"|"ios_action"|"desktop_qa_windows"|"desktop_qa_authorize"|"desktop_qa_action"|"desktop_qa_stop"|"host_capabilities"|"ssh_targets"|"ssh_target_save"|"ssh_target_delete"|"ssh_tunnel_open"|"ssh_tunnel_close"|"ssh_probe"|"cloud_env_list"|"cloud_env_preview"|"cloud_env_provision"|"cloud_env_reconcile"|"cloud_env_teardown"|"mcp_preview_registration"|"mcp_gateway_list"|"mcp_gateway_request"|"mcp_gateway_authorize"|"mcp_gateway_execute"|"plugin_list"|"plugin_preview"|"plugin_install"|"plugin_toggle"|"plugin_remove"|"plugin_rollback"|"automation_jobs_list"|"automation_job_create"|"automation_job_pause"|"automation_job_cancel"|"automation_job_trigger"|"chat_queue_list"|"chat_queue_add"|"chat_queue_update"|"chat_queue_delete"|"bot_connectors_list"|"bot_connector_save"|"bot_ingest_event"|"bot_task_action"|"bot_memory_get"|"bot_memory_save"|"bot_memory_clear"|"bot_memory_export"|"bot_memory_delete"|"dictation_status"|"dictation_configure"|"dictation_transcribe")) {room.activity().await;}
+                if matches!(request_type.as_str(),Some("terminal_screen"|"terminal_input"|"activity"|"prompt"|"launch"|"switch"|"workspaces"|"schedule"|"cancel_schedule"|"send_now"|"resume_on_reset"|"approval"|"repo_files"|"repo_file"|"save_repo_file"|"workspace_terminal"|"close_workspace_terminal"|"changes"|"artifacts"|"upload_attachment"|"quick_actions"|"continue_here"|"worktree_status"|"worktree_merge"|"worktree_discard"|"worktree_open_pr"|"worktree_archive"|"worktree_recover"|"git_pr_status"|"git_stage"|"git_unstage"|"git_commit"|"git_push"|"git_sync"|"git_branches" | "git_switch_branch"|"git_open_pr"|"git_stashes"|"git_stash_apply"|"git_stash_pop"|"git_stash_drop"|"git_log"|"git_commit_diff"|"git_merge_pr"|"worktree_ports"|"worktree_move"|"approvals"|"trust_folder"|"profiles"|"save_profile"|"delete_profile"|"tasks"|"task_preview"|"task_start_worktree"|"orchestration_list"|"orchestration_create"|"orchestration_run"|"orchestration_cancel"|"orchestration_worker_update"|"remote_design_start"|"remote_design_status"|"remote_design_frame"|"remote_design_input"|"remote_design_revoke"|"playwright_status"|"playwright_configure"|"playwright_run"|"playwright_cancel"|"android_devices"|"android_action"|"ios_simulators"|"ios_action"|"desktop_qa_windows"|"desktop_qa_authorize"|"desktop_qa_action"|"desktop_qa_stop"|"host_capabilities"|"ssh_targets"|"ssh_target_save"|"ssh_target_delete"|"ssh_tunnel_open"|"ssh_tunnel_close"|"ssh_probe"|"cloud_env_list"|"cloud_env_preview"|"cloud_env_provision"|"cloud_env_reconcile"|"cloud_env_teardown"|"mcp_preview_registration"|"mcp_gateway_list"|"mcp_gateway_request"|"mcp_gateway_authorize"|"mcp_gateway_execute"|"plugin_list"|"plugin_preview"|"plugin_install"|"plugin_toggle"|"plugin_remove"|"plugin_rollback"|"automation_jobs_list"|"automation_job_create"|"automation_job_pause"|"automation_job_cancel"|"automation_job_trigger"|"chat_queue_list"|"chat_queue_add"|"chat_queue_update"|"chat_queue_delete"|"bot_connectors_list"|"bot_connector_save"|"bot_ingest_event"|"bot_task_action"|"bot_memory_get"|"bot_memory_save"|"bot_memory_clear"|"bot_memory_export"|"bot_memory_delete"|"dictation_status"|"dictation_configure"|"dictation_transcribe")) {room.activity().await;}
                 if request_type.as_str()==Some("activity") {continue;}
                 let mut response = if matches!(request_type.as_str(),Some("devices")) {
                     if let Some(controller)=room.controller.upgrade() { controller.command(value).await } else {json!({"type":"error","message":"Update your desktop to manage devices."})}
@@ -843,19 +843,19 @@ async fn remote_terminal(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
     };
     // A chat's workspace shell is addressed by its own id; agent terminals by the chat.
     let host = host.or_else(|| {
-        id.starts_with("workspace-terminal-")
-            .then(|| {
-                hosted
-                    .iter()
-                    .find(|h| h.session_id == id && h.agent == "terminal")
-                    .cloned()
+        hosted
+            .iter()
+            .find(|h| {
+                h.session_id == id
+                    && (h.agent == "generic-cli"
+                        || (h.agent == "terminal" && id.starts_with("workspace-terminal-")))
             })
-            .flatten()
+            .cloned()
     });
     let Some(host) = host.filter(|host| {
         matches!(
             host.agent.as_str(),
-            "claude-code" | "claude" | "codex" | "antigravity" | "agy" | "terminal"
+            "claude-code" | "claude" | "codex" | "antigravity" | "agy" | "terminal" | "generic-cli"
         )
     }) else {
         return json!({"type":"error","message":"The terminal is available while the agent runs in Gnomcode. Use Continue in Gnomcode to start it here."});
@@ -1532,7 +1532,20 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
                 id: id.to_owned(),
                 done: false,
             });
-            let delivered = crate::deliver_conversation_prompt(db, session_id, text).await;
+            let woke = match crate::hibernation::wake_for_prompt(db, session_id).await {
+                Ok(woke) => woke,
+                Err((_, message)) => return json!({"type":"error","message":message}),
+            };
+            let mut delivered = crate::deliver_conversation_prompt(db, session_id, text).await;
+            if woke.is_some() {
+                for _ in 0..20 {
+                    if !matches!(delivered, Err(crate::HandoffError::NotReady)) {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    delivered = crate::deliver_conversation_prompt(db, session_id, text).await;
+                }
+            }
             if let Some(mut guard) = guard.take() {
                 guard.done = true;
                 crate::settle_prompt_id(session_id, &guard.id, delivered.is_ok().then_some("sent"));
@@ -1542,7 +1555,8 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
                     "type": "prompt_ack",
                     "session_id": session_id,
                     "status": "sent",
-                    "id": prompt_id
+                    "id": prompt_id,
+                    "notice": woke.flatten()
                 }),
                 Err(error @ (crate::HandoffError::Busy | crate::HandoffError::NotReady)) => {
                     queue_or_reject_prompt(db, session_id, text, prompt_id, queue_if_busy, error)
@@ -1558,10 +1572,34 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
         }
         Some("continue_here") => crate::continue_here::remote_command(db, &request).await,
         Some(
-            "worktree_status" | "worktree_merge" | "worktree_discard" | "worktree_open_pr"
-            | "worktree_archive" | "worktree_recover" | "git_pr_status" | "git_commit" | "git_push"
-            | "git_sync" | "git_branches" | "git_switch_branch" | "git_open_pr" | "worktree_move"
-            | "session_changes" | "worktree_ports",
+            "worktree_status"
+            | "worktree_merge"
+            | "worktree_discard"
+            | "worktree_open_pr"
+            | "worktree_archive"
+            | "worktree_recover"
+            | "git_pr_status"
+            | "git_stage"
+            | "git_unstage"
+            | "git_stashes"
+            | "git_stash_apply"
+            | "git_stash_pop"
+            | "git_stash_drop"
+            | "git_log"
+            | "git_commit_diff"
+            | "git_commit"
+            | "git_push"
+            | "git_sync"
+            | "git_branches"
+            | "git_switch_branch"
+            | "git_open_pr"
+            | "git_merge_pr"
+            | "worktree_move"
+            | "session_changes"
+            | "worktree_ports"
+            | "worktree_setup_status"
+            | "worktree_setup_consent"
+            | "worktree_setup_retry",
         ) => crate::worktree_api::remote_command(db, &request).await,
         Some("conflicts" | "conflict_notify") => {
             crate::conflicts::remote_command(db, &request).await
@@ -1579,6 +1617,25 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
             | "orchestration_cancel"
             | "orchestration_worker_update",
         ) => crate::orchestration::remote_command(db, &request).await,
+        Some(
+            "pr_loop_status"
+            | "pr_loop_check_log"
+            | "pr_loop_draft"
+            | "pr_loop_create_stacked"
+            | "pr_loop_watch_config"
+            | "pr_loop_build_fix_prompt",
+        ) => crate::pr_loop::remote_command(db, &request).await,
+        Some(
+            "workers_list"
+            | "workers_start"
+            | "workers_retry"
+            | "workers_stop"
+            | "workers_step"
+            | "workers_auto_merge"
+            | "workers_settings"
+            | "workers_settings_save"
+            | "workers_of",
+        ) => crate::workers::remote_command(db, &request).await,
         Some(
             "remote_design_start"
             | "remote_design_status"
@@ -2026,9 +2083,6 @@ fn legacy_tool_session(id: &str) -> bool {
     })
 }
 
-/// Maximum nested subagents listed per conversation; `subagent_count` still counts them all.
-const NESTED_SUBAGENT_LIMIT: usize = 50;
-
 /// Nests each subagent row under its parent as `subagents`, `subagent_count` and
 /// `subagents_ongoing`. A subagent is ongoing while its displayed state is a running one.
 /// Each child gets a Rust-derived `name`, and a parent that is not itself busy reports
@@ -2047,6 +2101,7 @@ pub(crate) fn nest_subagents(rows: &mut [Value]) {
         children.entry(parent.to_owned()).or_default().push(json!({
             "id": row["id"], "title": row["title"], "model": row["model"], "state": row["state"],
             "ongoing": ongoing, "started_at": row["started_at"], "last_event_at": row["last_event_at"],
+            "parent_session_id": parent, "agent": row["agent"], "live": row["live"],
         }));
     }
     for row in rows.iter_mut() {
@@ -2061,6 +2116,8 @@ pub(crate) fn nest_subagents(rows: &mut [Value]) {
                 .then_with(|| a["id"].as_str().cmp(&b["id"].as_str()))
         });
         for (index, child) in nested.iter_mut().enumerate() {
+            child["project_name"] = row["project_name"].clone();
+            child["repo_path"] = row["repo_path"].clone();
             child["name"] = json!(gnomcode_core::subagent::subagent_name(
                 child["title"].as_str(),
                 index + 1
@@ -2087,7 +2144,6 @@ pub(crate) fn nest_subagents(rows: &mut [Value]) {
                 step: "Running a subagent".to_owned(),
             });
         }
-        nested.truncate(NESTED_SUBAGENT_LIMIT);
         row["subagents"] = json!(nested);
     }
 }
@@ -2723,6 +2779,7 @@ mod tests {
     fn agent_exit_reports_the_latest_host_and_hides_it_while_a_host_runs() {
         let db = Database::open_in_memory().expect("db");
         let stopped = gnomcode_pty::ExitInfo {
+            exit_code: None,
             reason: gnomcode_pty::ExitReason::Stopped,
             at: "2026-12-02T10:00:00Z".into(),
             resumed: false,
@@ -2754,6 +2811,7 @@ mod tests {
             "a host Gnomcode did not restart runs the chat"
         );
         let resumed = gnomcode_pty::ExitInfo {
+            exit_code: None,
             resumed: true,
             ..stopped
         };
@@ -4141,7 +4199,7 @@ mod tests {
     #[test]
     fn subagents_get_real_names_and_a_working_parent_and_hide_when_unchecked() {
         let mut rows = vec![
-            json!({"id":"p","state":"idle","title":"Parent","parent_session_id":null,"started_at":"2026-11-13T04:00:00Z","last_event_at":"2026-11-13T05:00:00Z"}),
+            json!({"id":"p","state":"idle","title":"Parent","project_name":"Workspace","parent_session_id":null,"started_at":"2026-11-13T04:00:00Z","last_event_at":"2026-11-13T05:00:00Z"}),
             json!({"id":"a","state":"tool","title":"Wire watcher into daemon","parent_session_id":"p","started_at":"2026-11-13T04:10:00Z","last_event_at":"2026-11-13T05:10:00Z"}),
             json!({"id":"b","state":"thinking","title":"Subagent","parent_session_id":"p","started_at":"2026-11-13T04:05:00Z","last_event_at":"2026-11-13T05:05:00Z"}),
             json!({"id":"c","state":"idle","title":null,"parent_session_id":"p","started_at":"2026-11-13T04:20:00Z","last_event_at":"2026-11-13T05:01:00Z"}),
@@ -4151,6 +4209,8 @@ mod tests {
         nest_subagents(&mut rows);
         assert_eq!(rows[0]["state"], "thinking");
         assert_eq!(rows[0]["state_label"], "Working · 2 subagents running");
+        assert_eq!(rows[0]["subagents"][0]["parent_session_id"], "p");
+        assert_eq!(rows[0]["subagents"][0]["project_name"], "Workspace");
         let names: Vec<_> = rows[0]["subagents"]
             .as_array()
             .expect("nested")

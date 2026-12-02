@@ -29,6 +29,7 @@ pub use chat::{ChatSearchFilters, ChatSearchHit, ChatSearchPage, QueuedMessage, 
 mod ingest;
 mod pricing;
 mod projects;
+mod proof;
 mod quota;
 mod relay;
 mod report;
@@ -48,6 +49,7 @@ pub use conversation::ConversationLaunch;
 pub use ingest::*;
 pub use pricing::*;
 pub use projects::*;
+pub use proof::*;
 pub use relay::*;
 pub use report::*;
 pub use rules::*;

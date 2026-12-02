@@ -13,8 +13,11 @@ import { disableDeviceNotifications, getNotificationPermission, requestNotificat
 import { bytes, reason } from '../ui/format';
 import { notifyDesktopAccountChanged, onDesktopAccountChanged } from '../ui/account-status';
 import { Confirm } from '../ui/Confirm';
+import { GenericCliSettings } from './GenericCliSettings';
+import { WorkersSettings } from './WorkersSettings';
+import { SlackSettings } from './SlackSettings';
 
-const SECTIONS = ['General', 'Agents', 'Quick actions', 'Notifications', 'Devices and phone', 'Account', 'Appearance', 'Plugins', 'Security', 'Advanced', 'Diagnostics', 'About'] as const;
+const SECTIONS = ['General', 'Agents', 'Bitbucket', 'GitLab', 'Quick actions', 'Notifications', 'Slack', 'Devices and phone', 'Account', 'Appearance', 'Plugins', 'Security', 'Advanced', 'Diagnostics', 'About'] as const;
 export type SettingsSection = (typeof SECTIONS)[number];
 type Section = SettingsSection;
 /** What the website and phone can change; the rest is set on the desktop itself. */
@@ -34,12 +37,20 @@ export function Switch({ on, label, onChange, disabled }: { on: boolean; label: 
   return <button type="button" role="switch" aria-checked={on} aria-label={label} className="switch" disabled={disabled} onClick={() => onChange(!on)}><span /></button>;
 }
 
-export function Segmented<T extends string>({ value, options, label, onChange }: { value: T; options: [T, string][]; label: string; onChange: (v: T) => void }) {
+export function Segmented<T extends string>({ value, options, label, onChange, disabled }: { value: T; options: [T, string][]; label: string; onChange: (v: T) => void; disabled?: boolean }) {
   return (
     <div role="radiogroup" aria-label={label} className="segmented">
-      {options.map(([v, text]) => <button key={v} type="button" className="segment-btn" role="radio" aria-checked={value === v} onClick={() => onChange(v)}>{text}</button>)}
+      {options.map(([v, text]) => <button key={v} type="button" className="segment-btn" role="radio" aria-checked={value === v} disabled={disabled} onClick={() => onChange(v)}>{text}</button>)}
     </div>
   );
+}
+
+const HIBERNATE_STEPS: [string, string][] = [['15', '15 min'], ['30', '30 min'], ['60', '60 min'], ['120', '2 hr']];
+/** The presets, plus the saved value when it came from elsewhere (an older build or the API). */
+function hibernationOptions(minutes: number): [string, string][] {
+  if (HIBERNATE_STEPS.some(([v]) => v === String(minutes))) return HIBERNATE_STEPS;
+  const label = minutes % 60 === 0 ? `${minutes / 60} hr` : `${minutes} min`;
+  return ([...HIBERNATE_STEPS, [String(minutes), label]] as [string, string][]).sort((a, b) => Number(a[0]) - Number(b[0]));
 }
 
 function Group({ title, children }: { title?: string; children: ReactNode }) {
@@ -78,7 +89,7 @@ function useSetting<T>(api: DesktopApi | null, path: string) {
   return { value, setValue, error, loadReason, save, reload: load };
 }
 
-export function Settings({ source, onClose, initial }: { source: Source; onClose: () => void; initial?: Section }) {
+export function Settings({ source, onClose, initial, onLaunched }: { source: Source; onClose: () => void; initial?: Section; onLaunched?: (id: string) => void }) {
   const sections = source.kind === 'account' ? ACCOUNT_SECTIONS : SECTIONS.filter((s) => s !== 'Security');
   const first = initial && sections.includes(initial) ? initial : sections[0];
   // On a phone the list is its own screen; a section opens from it with Back.
@@ -125,10 +136,13 @@ export function Settings({ source, onClose, initial }: { source: Source; onClose
           ) : (
             <>
               {section === 'General' && api && <General api={api} />}
-              {section === 'Agents' && api && <Agents api={api} />}
+              {section === 'Agents' && api && <><Agents api={api} />{source.kind === 'local' && onLaunched && <GenericCliSettings api={api} source={source} onLaunched={onLaunched} />}{source.kind === 'local' && <WorkersSettings source={source} />}</>}
+              {section === 'Slack' && api && <SlackSettings api={api} />}
+              {section === 'Bitbucket' && api && <BitbucketSettings api={api} />}
               {section === 'Devices and phone' && api && <Devices api={api} onOpenAccount={() => setSection('Account')} />}
               {section === 'Account' && api && <Account api={api} />}
               {section === 'Appearance' && <Appearance />}
+              {section === 'GitLab' && api && <GitLabSettings api={api} />}
               {section === 'Advanced' && api && <Advanced api={api} />}
               {section === 'Diagnostics' && api && <Diagnostics api={api} />}
               {section === 'About' && api && <About api={api} />}
@@ -304,6 +318,7 @@ function General({ api }: { api: DesktopApi }) {
   const routing = useSetting<{ policy: string; fallback_order: string[]; fallback_models?: Record<string, string> }>(api, 'routing/policy');
   const catalog = useSetting<{ providers?: { agent: string; models?: { model: string; display_name: string }[] }[] }>(api, 'model-catalog');
   const notify = useSetting<Record<string, boolean | number>>(api, 'settings/notifications');
+  const hibernation = useSetting<{ enabled: boolean; idle_minutes: number }>(api, 'settings/hibernation');
   const [login, setLogin] = useState<boolean | null>(null);
   const [loginError, setLoginError] = useState('');
   const bridge = (window as { gnomcodeDesktop?: { getLoginItem?: () => Promise<boolean>; setLoginItem?: (on: boolean) => Promise<boolean> } }).gnomcodeDesktop;
@@ -358,6 +373,29 @@ function General({ api }: { api: DesktopApi }) {
             <button type="button" className="btn outline" onClick={notify.reload}>Retry</button>
           ) : <SkInline w={44} />}
         </Row>
+      </Group>
+      <Group title="Session hibernation">
+        <Row title="Auto-hibernate idle sessions" desc="Stops idle agent processes to free memory. Working sessions, pending approvals, and queued messages are never hibernated. Text you are still typing is not tracked, so send or clear a draft before stepping away.">
+          {hibernation.value ? (
+            <Switch
+              label="Auto-hibernate idle sessions"
+              on={Boolean(hibernation.value.enabled)}
+              onChange={(enabled) => hibernation.save(() => api.post('settings/hibernation', { ...hibernation.value, enabled }))}
+            />
+          ) : hibernation.error ? (
+            <button type="button" className="btn outline" onClick={hibernation.reload}>Retry</button>
+          ) : <SkInline w={44} />}
+        </Row>
+        <Row title="Hibernate after" desc="Idle time before a managed session is hibernated.">
+          <Segmented
+            label="Hibernate after"
+            value={String(hibernation.value?.idle_minutes ?? 30)}
+            disabled={hibernation.value ? !hibernation.value.enabled : false}
+            options={hibernationOptions(hibernation.value?.idle_minutes ?? 30)}
+            onChange={(v) => hibernation.save(() => api.post('settings/hibernation', { enabled: hibernation.value?.enabled ?? true, idle_minutes: Number(v) }))}
+          />
+        </Row>
+        {hibernation.error && <p className="error small" role="alert">{hibernation.error}</p>}
       </Group>
       {(login !== null || loginReadError) && (
         <Group title="Desktop">
@@ -924,6 +962,330 @@ function About({ api }: { api: DesktopApi }) {
       <Row title="Update automatically" desc="Downloads new versions in the background.">
         <Switch label="Update automatically" on={Boolean(u.value?.auto_update_enabled)} onChange={(on) => u.save(() => api.post('settings/update', { enabled: on }))} />
       </Row>
+    </Group>
+  );
+}
+
+interface BitbucketStatus {
+  configured: boolean;
+  workspace: string;
+  username: string;
+}
+
+function BitbucketSettings({ api }: { api: DesktopApi }) {
+  const { value, error: loadError, reload } = useSetting<BitbucketStatus>(api, 'settings/bitbucket');
+  const [workspace, setWorkspace] = useState('');
+  const [username, setUsername] = useState('');
+  const [token, setToken] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [err, setErr] = useState('');
+
+  useEffect(() => {
+    if (value) {
+      setWorkspace(value.workspace || '');
+      setUsername(value.username || '');
+    }
+  }, [value]);
+
+  if (!value && !loadError) return <SkSettings rows={3} />;
+
+  const saveCredentials = async () => {
+    setBusy(true);
+    setErr('');
+    setNotice('');
+    try {
+      await api.post('settings/bitbucket', {
+        workspace: workspace.trim(),
+        username: username.trim(),
+        token,
+      });
+      setToken('');
+      setNotice('Bitbucket credentials saved in owner-private local storage.');
+      reload();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Could not save Bitbucket credentials.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const testConnection = async () => {
+    setBusy(true);
+    setErr('');
+    setNotice('');
+    try {
+      const res = await api.post<{ ok: boolean; message?: string }>('settings/bitbucket/test', {
+        workspace: workspace.trim(),
+        username: username.trim(),
+        token,
+      });
+      setNotice(res.message || 'Connected to Bitbucket Cloud.');
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Could not connect to Bitbucket Cloud.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const clearCredentials = async () => {
+    setBusy(true);
+    setErr('');
+    setNotice('');
+    try {
+      await api.post('settings/bitbucket', { clear: true });
+      setWorkspace('');
+      setUsername('');
+      setToken('');
+      setNotice('Bitbucket credentials removed.');
+      reload();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Could not remove Bitbucket credentials.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const canTest = Boolean((username.trim() && token.trim()) || value?.configured);
+
+  return (
+    <Group title="Bitbucket Cloud connection">
+      <Row
+        title="Workspace"
+        desc="Optional default Bitbucket workspace slug (for example, acme). Repository remotes override this automatically."
+      >
+        <input
+          id="bitbucket-workspace"
+          aria-label="Bitbucket workspace"
+          type="text"
+          value={workspace}
+          onChange={(e) => setWorkspace(e.target.value)}
+          placeholder="my-workspace"
+          style={{ width: '100%', maxWidth: 260 }}
+        />
+      </Row>
+      <Row
+        title="Atlassian email or username"
+        desc="API tokens sign in with your Atlassian account email. Older credentials use your Bitbucket username."
+      >
+        <input
+          id="bitbucket-username"
+          aria-label="Bitbucket Atlassian email or username"
+          type="text"
+          value={username}
+          onChange={(e) => setUsername(e.target.value)}
+          placeholder="you@example.com"
+          autoComplete="username"
+          style={{ width: '100%', maxWidth: 260 }}
+        />
+      </Row>
+      <Row
+        title="API token"
+        desc={
+          value?.configured
+            ? 'Saved in an owner-only file on this computer. Enter a new API token to replace it. Scopes needed: read:repository, read:pullrequest, write:pullrequest, read:pipeline.'
+            : 'Saved in an owner-only file on this computer and never logged. Create an API token in your Atlassian account with read:repository, read:pullrequest, write:pullrequest, and read:pipeline scopes.'
+        }
+      >
+        <div style={{ width: '100%', maxWidth: 260 }}>
+          <PasswordInput
+            id="bitbucket-token"
+            aria-label="Bitbucket API token"
+            value={token}
+            onChange={(e) => setToken(e.target.value)}
+            placeholder={value?.configured ? 'Saved (enter to replace)' : 'ATBB...'}
+            autoComplete="off"
+          />
+        </div>
+      </Row>
+      <div className="set-row">
+        <div className="row-actions" style={{ flexWrap: 'wrap', gap: 8 }}>
+          <button
+            type="button"
+            className="btn primary sm"
+            disabled={busy || !username.trim() || !token.trim()}
+            onClick={() => void saveCredentials()}
+          >
+            {busy ? 'Working...' : 'Save credentials'}
+          </button>
+          <button
+            type="button"
+            className="btn sm"
+            disabled={busy || !canTest}
+            onClick={() => void testConnection()}
+          >
+            Test connection
+          </button>
+          {value?.configured && (
+            <button
+              type="button"
+              className="btn sm"
+              disabled={busy}
+              onClick={() => void clearCredentials()}
+            >
+              Remove credentials
+            </button>
+          )}
+        </div>
+      </div>
+      {(loadError || err) && (
+        <div className="set-row">
+          <p className="error small" role="alert">{err || loadError}</p>
+        </div>
+      )}
+      {notice && (
+        <div className="set-row">
+          <p className="small" role="status">{notice}</p>
+        </div>
+      )}
+    </Group>
+  );
+}
+
+interface GitLabStatus {
+  configured: boolean;
+  host: string;
+}
+
+function GitLabSettings({ api }: { api: DesktopApi }) {
+  const { value, error: loadError, reload } = useSetting<GitLabStatus>(api, 'settings/gitlab');
+  const [host, setHost] = useState('gitlab.com');
+  const [token, setToken] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [err, setErr] = useState('');
+
+  useEffect(() => {
+    if (value?.host) setHost(value.host);
+  }, [value?.host]);
+
+  if (!value && !loadError) return <SkSettings rows={3} />;
+
+  const saveToken = async () => {
+    setBusy(true);
+    setErr('');
+    setNotice('');
+    try {
+      await api.post('settings/gitlab', { host: host.trim() || 'gitlab.com', token });
+      setToken('');
+      setNotice('GitLab settings saved on this computer.');
+      reload();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Could not save GitLab token.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const testConnection = async () => {
+    setBusy(true);
+    setErr('');
+    setNotice('');
+    try {
+      const res = await api.post<{ ok: boolean; message?: string }>('settings/gitlab/test', {
+        host: host.trim() || 'gitlab.com',
+        token,
+      });
+      setNotice(res.message || 'Connected to GitLab.');
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Could not connect to GitLab.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const clearToken = async () => {
+    setBusy(true);
+    setErr('');
+    setNotice('');
+    try {
+      await api.post('settings/gitlab', { clear: true });
+      setToken('');
+      setHost('gitlab.com');
+      setNotice('GitLab token removed.');
+      reload();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Could not remove GitLab token.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Group title="GitLab connection">
+      <Row
+        title="GitLab host"
+        desc="Use gitlab.com or your self-hosted GitLab URL (for example, https://git.example.com)."
+      >
+        <input
+          id="gitlab-host"
+          aria-label="GitLab host"
+          type="text"
+          value={host}
+          onChange={(e) => setHost(e.target.value)}
+          placeholder="gitlab.com"
+          style={{ width: '100%', maxWidth: 260 }}
+        />
+      </Row>
+      <Row
+        title="Personal access token"
+        desc={
+          value?.configured
+            ? 'Token is saved on this computer, readable only by your user account. Enter a new token to replace it, or leave blank to keep it when changing only the host.'
+            : 'Stored on this computer, readable only by your user account (not the OS keychain), never in logs. Requires the api scope.'
+        }
+      >
+        <div style={{ width: '100%', maxWidth: 260 }}>
+          <PasswordInput
+            id="gitlab-token"
+            aria-label="GitLab personal access token"
+            value={token}
+            onChange={(e) => setToken(e.target.value)}
+            placeholder={value?.configured ? 'Saved (enter to replace)' : 'glpat-...'}
+            autoComplete="off"
+          />
+        </div>
+      </Row>
+      <div className="set-row">
+        <div className="row-actions" style={{ flexWrap: 'wrap', gap: 8 }}>
+          <button
+            type="button"
+            className="btn primary sm"
+            disabled={busy || (!token.trim() && !(value?.configured && host.trim() !== value.host))}
+            onClick={() => void saveToken()}
+          >
+            {busy ? 'Working...' : token.trim() ? 'Save token' : 'Save host'}
+          </button>
+          <button
+            type="button"
+            className="btn sm"
+            disabled={busy || (!token.trim() && !value?.configured)}
+            onClick={() => void testConnection()}
+          >
+            Test connection
+          </button>
+          {value?.configured && (
+            <button
+              type="button"
+              className="btn sm"
+              disabled={busy}
+              onClick={() => void clearToken()}
+            >
+              Remove token
+            </button>
+          )}
+        </div>
+      </div>
+      {(loadError || err) && (
+        <div className="set-row">
+          <p className="error small" role="alert">{err || loadError}</p>
+        </div>
+      )}
+      {notice && (
+        <div className="set-row">
+          <p className="small" role="status">{notice}</p>
+        </div>
+      )}
     </Group>
   );
 }

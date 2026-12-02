@@ -16,19 +16,24 @@ import { useRefreshOnReturn } from '../ui/live';
 import { LoadingState, SkChat, SkInline } from '../ui/Skeleton';
 import { Resizer, useStoredWidth } from '../ui/Resizer';
 import { WorkspaceToolControls, WorkspaceToolTabs } from '../ui/WorkspaceToolTabs';
-import { type ToolName, type WorkspacePane } from '../ui/workspace-layout';
+import { GRID_LIMIT, type ToolName, type WorkspacePane } from '../ui/workspace-layout';
 import { BrowserPane, desktopBrowser, type BrowserReply, type BrowserRequest } from '../ui/BrowserPane';
 import { allowedBrowserUrl } from '../ui/browser-tabs.mjs';
 import { PreviewPorts } from '../ui/PreviewPorts';
 import { DiffView } from '../ui/DiffView';
 import { ConflictsSection } from '../shell/ConflictsSection';
+import { ProofSection } from '../ui/ProofSection';
+import { GitPane } from '../ui/GitPane';
 import { DockTargets, MovePaneControl, OverviewDivider, OverviewLayout, paneLabels, PaneDragHandle, SplitDividers, startPaneDrag, usePaneDrop, useSplitPanes, type useWorkspaceLayout } from '../ui/WorkspaceLayout';
 import { Composer } from '../shell/Composer';
 import { BrowserSection } from '../shell/BrowserSection';
 import { DeviceSection } from '../shell/DeviceSection';
 import { OrchestrationSection } from '../shell/OrchestrationSection';
+import { WorkerOfBanner, WorkersSection } from '../shell/WorkersSection';
 import { SessionToolbar } from '../shell/SessionToolbar';
 import { TasksSection } from '../shell/TasksSection';
+import { PrLoopSection } from '../ui/PrPanel';
+import { WorktreeSetupPanel } from '../shell/WorktreeSetupPanel';
 import type { WorkspaceBridge } from '../shell/Search';
 import { changesFromFiles, changesFromStatus, diffStats } from '../data/local';
 import { Attachments, followLink, onlyWebLinks, openWorkspaceFile, splitAttachments, ActionsSection, ArtifactsSection, FilesSection, FileView, mentionFiles, previewLocalFile, QueueSection, SetupNotice, SourcesSection, TerminalPane, toPreview, useSetup, withAttachments, type Preview } from './ChatTools';
@@ -255,7 +260,7 @@ function HistoryImages({ source, eventId, count, onOpen, left = false }: { sourc
   );
 }
 
-type AgentExit = { reason: 'stopped' | 'interrupted' | 'exited' | 'host_lost'; at: string; resumed?: boolean; resume_error?: string };
+type AgentExit = { reason: 'stopped' | 'interrupted' | 'exited' | 'host_lost'; at: string; resumed?: boolean; resume_error?: string; exit_code?: number };
 
 /** Says why the chat's agent ended, in plain words, so a stopped chat never looks broken. */
 export function describeExit(exit: AgentExit): string {
@@ -286,6 +291,13 @@ function AgentEnded({ source, chat, onResumed, onError }: { source: Source; chat
     return () => { alive = false; window.clearInterval(t); };
   }, [source, chat.id, chat.state]);
   if (!exit || exit.at === seen || (chat.state === 'running' && !exit.resumed)) return null;
+  if (chat.agent === 'generic-cli') {
+    const code = exit.exit_code;
+    return <div className="notice" role="status">{code === undefined
+      ? 'CLI session ended. Exit code not reported. Open Agents in Settings to start another session.'
+      : code === 0 ? 'CLI session ended with exit code 0.'
+        : `CLI session ended with exit code ${code}. The command reported a failure. Run it in your terminal to check its output, then retry in Settings.`}</div>;
+  }
   return (
     <div className="notice" role="status">
       <span className="grow">{describeExit(exit)}</span>
@@ -407,13 +419,13 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
   const [previews, setPreviews] = useState<Preview[]>([]);
   const [activePreviewPath, setActivePreviewPath] = useState<string | null>(null);
   const preview = previews.find((item) => item.path === activePreviewPath) ?? previews.at(-1) ?? null;
-  const [terminal, setTerminalKind] = useState<null | 'agent' | 'workspace'>(null);
+  const [terminal, setTerminalKind] = useState<null | 'agent' | 'workspace'>(chat.agent === 'generic-cli' ? 'agent' : null);
   const [browserViews, setBrowserViews] = useState<{ id: string; url: string; request?: number }[]>([]);
   const [browserAgent, setBrowserAgent] = useState<BrowserRequest | null>(null);
   const [terminalViews, setTerminalViews] = useState<{ id: string; chat: ChatT; workspace: boolean }[]>([]);
   const [agentChoices, setAgentChoices] = useState<ChatT[]>([]);
   const paneChoices = addPaneChoices(agentChoices, chat.id);
-  const [activeTool, setActiveTool] = useState<ToolName>('file');
+  const [activeTool, setActiveTool] = useState<ToolName>(chat.agent === 'generic-cli' ? 'terminal' : 'file');
   const [dragToolDock, setDragToolDock] = useState(false);
   const { dock: toolDock, split: splitTools, order: toolOrder } = layout.tools;
   const setOpenDiff = (c: Change | null) => { setOpenDiffState(c); if (c) { setActiveTool('diff'); activatePane('diff'); } };
@@ -489,12 +501,17 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
     ? { ...hostSetup, blocker: 'setup' as const }
     : hostSetup;
   const [toast, setToast] = useState('');
+  const [gitPaneOpen, setGitPaneOpen] = useState(false);
+  const [gitFocusSeq, setGitFocusSeq] = useState(0);
+  const [stashCount, setStashCount] = useState(0);
+  const [replacePickerOpen, setReplacePickerOpen] = useState(false);
   const mention = useMemo(() => mentionFiles(source, chat.id), [source, chat.id]);
   const [diffWidth, setDiffWidth] = useStoredWidth('gnomcode-app-diff-width', 560, 320, 1100);
   const [toolHeight, setToolHeight] = useStoredWidth('gnomcode-app-tool-height', 280, 150, 1000);
   const toolIsVertical = toolDock === 'left' || toolDock === 'right';
   const panes: WorkspacePane[] = ['chat'];
   if (panelOpen) panes.push('overview');
+  if (gitPaneOpen) panes.push('git');
   for (const item of previews) panes.push(`file:${item.path}`);
   for (const view of terminalViews) panes.push(`terminal:${view.id}`);
   for (const view of browserViews) panes.push(`browser:${view.id}`);
@@ -543,6 +560,74 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
     void source.command({ type: 'browser_reply', session_id: browserSession, id, ...reply }, 'browser_reply', 3000)
       .catch(() => setToast('Could not return the agent action because its request expired or the daemon is offline. Request it again in this chat.'));
   };
+  const openGitPane = useCallback(() => {
+    if (gitPaneOpen) {
+      setGitFocusSeq((n) => n + 1);
+      activatePane('git');
+      return;
+    }
+    const isPhone = typeof matchMedia === 'function' && matchMedia('(max-width: 760px)').matches;
+    if (!isPhone && panes.length >= GRID_LIMIT) {
+      setReplacePickerOpen(true);
+      return;
+    }
+    setGitPaneOpen(true);
+    setGitFocusSeq((n) => n + 1);
+    activatePane('git');
+  }, [gitPaneOpen, panes.length]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const replacePaneWithGit = (pane: WorkspacePane) => {
+    if (pane === 'overview') onClosePanel?.();
+    else if (pane === 'diff') setOpenDiff(null);
+    else if (pane === 'terminal') setTerminalKind(null);
+    else if (pane.startsWith('file:')) setPreviews((list) => list.filter((p) => `file:${p.path}` !== pane));
+    else if (pane.startsWith('terminal:')) setTerminalViews((list) => list.filter((t) => `terminal:${t.id}` !== pane));
+    else if (pane.startsWith('browser:')) setBrowserViews((list) => list.filter((b) => `browser:${b.id}` !== pane));
+    setReplacePickerOpen(false);
+    setGitPaneOpen(true);
+    setGitFocusSeq((n) => n + 1);
+    activatePane('git');
+  };
+
+  useEffect(() => {
+    let alive = true;
+    source.command({ type: 'git_stashes', session_id: chat.id }, 'git_stashes')
+      .then((r) => { if (alive && Array.isArray(r.stashes)) setStashCount(r.stashes.length); })
+      .catch(() => { if (alive) setStashCount(0); });
+    return () => { alive = false; };
+  }, [source, chat.id, changesTick]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'g') {
+        e.preventDefault();
+        openGitPane();
+      } else if (e.key === 'Escape' && replacePickerOpen) {
+        e.preventDefault();
+        setReplacePickerOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [openGitPane, replacePickerOpen]);
+  const replaceDialog = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!replacePickerOpen) return;
+    const opener = document.activeElement as HTMLElement | null;
+    const dialog = replaceDialog.current;
+    dialog?.querySelector<HTMLElement>('.git-list button')?.focus();
+    const trap = (e: KeyboardEvent) => {
+      if (e.key !== 'Tab' || !dialog) return;
+      const items = Array.from(dialog.querySelectorAll<HTMLElement>('button:not(:disabled)'));
+      if (items.length === 0) return;
+      const first = items[0], last = items[items.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+      else if (!dialog.contains(document.activeElement)) { e.preventDefault(); first.focus(); }
+    };
+    window.addEventListener('keydown', trap);
+    return () => { window.removeEventListener('keydown', trap); opener?.focus?.(); };
+  }, [replacePickerOpen]);
   useEffect(() => {
     const media = matchMedia('(max-width: 760px)');
     const sync = () => { if (media.matches) { if (panelOpen) splitPanes.select('overview'); else if (splitPanes.activePane === 'overview') splitPanes.select('chat'); } };
@@ -774,21 +859,56 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
         <SessionToolbar
           source={source}
           chat={chat}
-          messages={messages}
           changes={sessionChanges}
           gitBranch={gitBranchInfo}
           worktreeBranch={worktreeBranch}
-          hasUnsavedFiles={dirtyFiles.length > 0}
-          hasOrigin={hasOrigin}
-          onOpenDiff={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))}
-          onOpenSources={() => {
-            if (!panelOpen) onOpenPanel?.();
-            window.setTimeout(() => document.querySelector('[data-pane="overview"]')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 0);
-          }}
-          onOpenTerminal={() => openTerminal('workspace')}
+          stashCount={stashCount}
+          gitPaneOpen={gitPaneOpen}
+          onOpenGit={openGitPane}
           previewPorts={<PreviewPorts key={chat.id} source={source} sessionId={chat.hostedId || chat.id} onOpenPane={openBrowser} />}
-          onSendFeedback={watchOnly ? undefined : (feedback) => act(() => source.send(chat.id, feedback).then(() => load()))}
           onRefresh={() => setChangesTick((t) => t + 1)}
+          onToast={setToast}
+        />
+        {chat.parentSessionId && <section className="chat-lineage" aria-label="Parent chat" role={chat.parent ? undefined : 'status'}>
+          {chat.parent ? <>
+            <div className="grow"><div className="ov-label">Parent chat</div><strong>{chat.parent.title}</strong>
+              {chat.subagentDescription && chat.subagentDescription !== chat.title && <p className="small">{chat.subagentDescription}</p>}
+            </div>
+            <button type="button" className="btn sm" onClick={() => { if (chat.parent) onOpenChat(chat.parent.id); }}>Open parent chat</button>
+          </> : <>
+            <div className="grow"><div className="ov-label">Parent chat</div>
+              <p className="small">Parent chat unavailable. It may be archived, outside the chats loaded so far, or not synced yet. Refresh the list to look again, or reopen the parent in the original agent.</p>
+            </div>
+            <button type="button" className="btn sm" onClick={() => load()}>Refresh chats</button>
+          </>}
+        </section>}
+        <WorkerOfBanner source={source} chat={chat} onOpenChat={onOpenChat} />
+        {chat.subagents.length > 0 && <details className="chat-lineage chat-subagents">
+          <summary className="btn sm"><Icon name="chevronDown" size={14} /> Subagents · {chat.subagents.length}</summary>
+          {chat.subagents.map((s) => (
+            <button key={s.id} type="button" className="ov-row" onClick={() => onOpenChat(s.id)}>
+              <span className={`dot ${dotState(s)}`} aria-hidden="true" />
+              <span className="grow ellipsis">{s.title}</span><span className="meta">{s.state === 'running' ? 'running' : ago(s.lastAt)}</span>
+            </button>
+          ))}
+        </details>}
+        <WorktreeSetupPanel
+          source={source}
+          sessionId={chat.id}
+          onApplyTabs={(tabs) => {
+            for (const raw of tabs) {
+              const tab = raw.trim();
+              if (tab === 'terminal') openTerminal('workspace');
+              else if (tab === 'overview' || tab === 'files' || tab === 'changes') {
+                if (!panelOpen) onOpenPanel?.();
+              } else if (tab.startsWith('file:')) {
+                const filePath = tab.slice(5).trim();
+                if (filePath) {
+                  void openWorkspaceFile(source, chat.hostedId || chat.id, filePath).then(openPreview).catch(() => undefined);
+                }
+              }
+            }
+          }}
           onToast={setToast}
         />
         <AskRail scroller={scroller} asks={(messages || []).filter((m) => m.role === 'user' && m.text.trim())} />
@@ -844,7 +964,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
                 <SwitchButton source={source} chat={chat} target={next.provider} name={next.name} onDone={() => { load(); onChanged?.(); }} onError={setError} />
               </div>
             )}
-            {!watchOnly && <AgentEnded key={chat.id} source={source} chat={chat} onResumed={() => { load(); onChanged?.(); }} onError={setError} />}
+            {(!watchOnly || chat.agent === 'generic-cli') && <AgentEnded key={chat.id} source={source} chat={chat} onResumed={() => { load(); onChanged?.(); }} onError={setError} />}
             {agentLimits?.headline?.leftPct === 0 && !watchOnly && (
               <div className="notice" role="status">
                 <span className="grow">{agentLimits.name} limit reached.</span>
@@ -874,7 +994,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
             });
           }} />}
         <div className="chat-composer">
-          {!watchOnly && <details className="chat-approval-settings">
+          {!watchOnly && chat.agent !== 'generic-cli' && <details className="chat-approval-settings">
             <summary className="btn"><Icon name="settings" size={14} />Approval settings</summary>
             <div className="chat-approval-menu">
               <strong>Ask for approval</strong>
@@ -884,8 +1004,34 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
             </div>
           </details>}
           {setup && <div className="composer-notice"><SetupNotice source={source} chat={chat} setup={setup} onDone={() => { reloadSetup(); load(); }} onTerminal={() => openTerminal()} /></div>}
+          {chat.hibernated && (
+            <div className="hibernated-banner" role="status">
+              <span className="hibernated-badge">Hibernated</span>
+              <span className="grow">
+                Session paused to save memory
+                {chat.freedMemoryBytes ? ` (${Math.max(1, Math.round(chat.freedMemoryBytes / (1024 * 1024)))} MB freed)` : ''}.
+                {' '}{source.desktop ? 'Send a message or press Wake to resume.' : 'Send a message to wake it.'}
+              </span>
+              {source.desktop && <button
+                type="button"
+                className="btn primary"
+                onClick={() => act(() => source.desktop!.post<{ notice?: string | null }>(`sessions/${encodeURIComponent(chat.id)}/wake`, {}).then((res) => {
+                  if (res?.notice) setToast(res.notice);
+                  load();
+                }))}
+              >
+                Wake session
+              </button>}
+            </div>
+          )}
           {error && <div className="composer-notice"><p className="error" role="alert">{error}</p></div>}
-          {watchOnly ? (
+          {chat.agent === 'generic-cli' ? (
+            <div className="watch-bar">
+              <span className="grow">Tokens, cost and limits are not reported.</span>
+              <button type="button" className="btn" onClick={() => openTerminal()}>Open agent terminal</button>
+              {chat.hostedId && source.desktop && <button type="button" className="btn" onClick={() => void act(() => source.desktop!.post(`/api/v1/sessions/${encodeURIComponent(chat.id)}/stop`).then(() => undefined).catch(() => { throw new Error('The terminal host did not accept the stop request. Check whether the session is still running and try again.'); }))}>Stop session</button>}
+            </div>
+          ) : watchOnly ? (
             <div className="watch-bar" role="status">
               <Icon name="external" size={16} />
               <span className="grow">This chat runs in {chat.surface || 'another app'}. You can watch it here; to reply from Gnomcode, continue it here.</span>
@@ -944,6 +1090,51 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
           )}
         </div>
       </section>
+
+      {gitPaneOpen && (
+        <GitPane
+          source={source}
+          chat={chat}
+          changes={sessionChanges}
+          gitBranch={gitBranchInfo}
+          worktreeBranch={worktreeBranch}
+          hasOrigin={hasOrigin}
+          hasUnsavedFiles={dirtyFiles.length > 0}
+          focusSearchSeq={gitFocusSeq}
+          position={splitPanes.positions.git}
+          onOpenDiff={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))}
+          onRefresh={() => setChangesTick((t) => t + 1)}
+          onSendFeedback={watchOnly ? undefined : (feedback) => act(() => source.send(chat.id, feedback).then(() => load()))}
+          onStashesCount={setStashCount}
+          onToast={setToast}
+          onClose={() => setGitPaneOpen(false)}
+        />
+      )}
+
+      {replacePickerOpen && (
+        <div className="modal-backdrop" role="presentation" onClick={() => setReplacePickerOpen(false)}>
+          <div ref={replaceDialog} className="modal replace-pane-modal" role="dialog" aria-modal="true" aria-labelledby="replace-pane-title" onClick={(e) => e.stopPropagation()}>
+            <header className="diff-head">
+              <h2 id="replace-pane-title" className="grow">Replace which pane?</h2>
+              <button type="button" className="icon-btn" aria-label="Cancel" onClick={() => setReplacePickerOpen(false)}><Icon name="close" size={16} /></button>
+            </header>
+            <div className="replace-pane-body">
+              <p className="small faint">The workspace grid is full ({GRID_LIMIT} panes). Choose an open pane to replace with Git, or press Escape to cancel.</p>
+              <div className="git-list" role="list">
+                {panes.filter((p) => p !== 'chat' && p !== 'git').map((p) => (
+                  <button key={p} type="button" className="menu-item" onClick={() => replacePaneWithGit(p)}>
+                    <span className="grow ellipsis">{paneLabels[p]}</span>
+                    <span className="sub">Replace</span>
+                  </button>
+                ))}
+              </div>
+              <div className="row-actions">
+                <button type="button" className="btn sm" onClick={() => setReplacePickerOpen(false)}>Cancel</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {(terminal || preview || openDiff) && (() => {
         const opened = { terminal, file: preview, diff: openDiff };
@@ -1006,7 +1197,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
       {panelOpen && (
         <>
           <OverviewDivider layout={layout} />
-          <Overview source={source} chat={chat} messages={messages} refreshKey={changesTick} position={layout.maximized ? undefined : splitPanes.positions.overview} layout={layout} onOpenChat={onOpenChat} openFile={openDiff?.file ?? null} onOpenFile={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))} onChanges={setSessionChanges} onBranchInfo={handleBranchInfo} onPreview={openPreview} onBrowser={openBrowser} onTerminal={openTerminal} terminal={terminal} onToast={setToast} />
+          <Overview source={source} chat={chat} messages={messages} refreshKey={changesTick} position={layout.maximized ? undefined : splitPanes.positions.overview} layout={layout} onOpenChat={onOpenChat} openFile={openDiff?.file ?? null} onOpenFile={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))} onChanges={setSessionChanges} onBranchInfo={handleBranchInfo} onPreview={openPreview} onBrowser={openBrowser} onTerminal={openTerminal} terminal={terminal} onSendToAgent={(prompt) => { void source.send(chat.id, prompt).catch((e) => setToast(`Could not send fix prompt: ${e instanceof Error ? e.message : String(e)}. Recovery: retry from composer.`)); }} onToast={setToast} />
         </>
       )}
       <SplitDividers highlightEdge={splitPanes.highlightEdge} layout={layout} colDividers={splitPanes.colDividers} rowDividers={splitPanes.rowDividers} onClosePane={(pane) => {
@@ -1049,7 +1240,7 @@ function SwitchButton({ source, chat, target, name, onDone, onError }: { source:
 
 const GIT_LETTER: Record<string, string> = { modified: 'M', added: 'A', untracked: 'U', deleted: 'D', renamed: 'R', copied: 'C', conflicted: '!' };
 
-function Overview({ source, chat, messages, refreshKey = 0, position, layout, onOpenChat, openFile, onOpenFile, onChanges, onBranchInfo, onPreview, onBrowser, onTerminal, terminal, onToast }: { source: Source; chat: ChatT; messages: Message[] | null; refreshKey?: number; position?: CSSProperties; layout: ReturnType<typeof useWorkspaceLayout>; onOpenChat: (id: string) => void; openFile: string | null; onOpenFile: (c: Change) => void; onChanges?: (c: Change[]) => void; onBranchInfo?: (b: GitBranch | null, wt: string | null, origin?: boolean) => void; onPreview: (p: Preview) => void; onBrowser: (url?: string) => void; onTerminal: (kind: 'agent' | 'workspace') => void; terminal: null | 'agent' | 'workspace'; onToast: (m: string) => void }) {
+function Overview({ source, chat, messages, refreshKey = 0, position, layout, onOpenChat, openFile, onOpenFile, onChanges, onBranchInfo, onPreview, onBrowser, onTerminal, terminal, onSendToAgent, onToast }: { source: Source; chat: ChatT; messages: Message[] | null; refreshKey?: number; position?: CSSProperties; layout: ReturnType<typeof useWorkspaceLayout>; onOpenChat: (id: string) => void; openFile: string | null; onOpenFile: (c: Change) => void; onChanges?: (c: Change[]) => void; onBranchInfo?: (b: GitBranch | null, wt: string | null, origin?: boolean) => void; onPreview: (p: Preview) => void; onBrowser: (url?: string) => void; onTerminal: (kind: 'agent' | 'workspace') => void; terminal: null | 'agent' | 'workspace'; onSendToAgent: (prompt: string) => void; onToast: (m: string) => void }) {
   const [changes, setChanges] = useState<Change[] | null>(null);
   const [changesError, setChangesError] = useState('');
   useEffect(() => { onChanges?.(changes ?? []); }, [changes, onChanges]);
@@ -1141,7 +1332,10 @@ function Overview({ source, chat, messages, refreshKey = 0, position, layout, on
       <FilesSection source={source} chat={chat} onOpen={onPreview} />
       <SourcesSection source={source} chat={chat} messages={messages} onOpen={onPreview} />
       <ArtifactsSection source={source} chat={chat} onOpen={onPreview} />
+      <ProofSection source={source} sessionId={chat.id} compact />
       <TasksSection source={source} chat={chat} onToast={onToast} />
+      <PrLoopSection source={source} chat={chat} onSendToAgent={onSendToAgent} onToast={onToast} />
+      <WorkersSection source={source} chat={chat} onOpenChat={onOpenChat} onToast={onToast} />
       <OrchestrationSection source={source} chat={chat} onOpenChat={onOpenChat} onToast={onToast} />
       <button type="button" className="ov-row" onClick={() => onBrowser()}><Icon name="open" /><span className="grow">Browser preview</span></button>
       {previewUrl && <button type="button" className="ov-row" title={previewUrl} onClick={() => onBrowser(previewUrl)}>
@@ -1149,16 +1343,6 @@ function Overview({ source, chat, messages, refreshKey = 0, position, layout, on
       </button>}
       <BrowserSection source={source} chat={chat} onToast={onToast} onOpenPane={onBrowser} />
       <DeviceSection source={source} />
-
-      <div className="ov-sep" />
-      <div className="ov-label">Subagents{chat.subagents.length ? ` · ${chat.subagents.length}` : ''}</div>
-      {chat.subagents.length === 0 && <p className="ov-empty">None in this chat.</p>}
-      {chat.subagents.map((s) => (
-        <button key={s.id} type="button" className="ov-row" onClick={() => onOpenChat(s.id)}>
-          <span className={`dot ${dotState(s)}`} aria-hidden="true" />
-          <span className="grow ellipsis">{s.title}</span><span className="meta">{s.state === 'running' ? 'running' : ago(s.lastAt)}</span>
-        </button>
-      ))}
 
       <div className="ov-sep" />
       <QueueSection source={source} chat={chat} />

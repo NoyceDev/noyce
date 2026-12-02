@@ -1,5 +1,5 @@
 // LocalSource: reads the desktop daemon's API on this computer (Electron and the local console).
-import { CHAT_PAGE, catalogModels, isHiddenProject, projectTotals, type ActivityFeedPage, type ActivityFeedQuery, type ProviderModels, type Agent, type Approval, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust } from './source';
+import { CHAT_PAGE, catalogModels, isHiddenProject, projectTotals, type AddProofInput, type ProofAttachment, type ProofListResponse, type ProofReviewState, type ProofSummary, type ActivityFeedPage, type ActivityFeedQuery, type ProviderModels, type Agent, type Approval, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust } from './source';
 
 function token(): string {
   try {
@@ -14,7 +14,10 @@ async function get<T>(path: string, timeoutMs = 15000): Promise<T> {
     headers: token() ? { Authorization: `Bearer ${token()}` } : {},
     signal: AbortSignal.timeout(timeoutMs),
   });
-  if (!response.ok) throw new Error(`Request failed (${response.status})`);
+  if (!response.ok) {
+    const detail = await response.json().catch(() => null) as { message?: unknown } | null;
+    throw new Error(typeof detail?.message === 'string' ? detail.message : `Request failed (${response.status})`);
+  }
   return (await response.json()) as T;
 }
 
@@ -27,7 +30,7 @@ async function send<T>(path: string, method: string, body?: unknown, timeoutMs =
   if (text) {
     try { data = JSON.parse(text); } catch { throw new Error(`Request failed (${response.status}): the computer sent an unexpected answer.`); }
   }
-  if (!response.ok) throw new Error(typeof data?.message === 'string' ? data.message : `Request failed (${response.status})`);
+  if (!response.ok) throw new Error(typeof data?.error === 'string' ? data.error : typeof data?.message === 'string' ? data.message : `Request failed (${response.status})`);
   return data as T;
 }
 
@@ -120,6 +123,8 @@ export type RawSession = {
   project_name?: string;
   home_group?: string | null;
   archived?: boolean;
+  hibernated?: boolean;
+  freed_memory_bytes?: number | null;
   live?: { state?: string };
   last_event_at?: string;
   total_cost_usd?: number;
@@ -159,19 +164,28 @@ function state(raw: RawSession): ChatState {
 }
 
 export function chatFromRow(raw: RawSession): Chat {
+  const title = raw.title?.trim() || raw.name?.trim() || 'Untitled chat';
+  const project = raw.project_name || raw.repo_path?.split(/[\\/]/).filter(Boolean).pop() || 'No project';
   return {
     id: raw.id,
     ...(raw.hosted_id && { hostedId: raw.hosted_id }),
-    title: raw.title?.trim() || raw.name?.trim() || 'Untitled chat',
+    title,
+    parentSessionId: raw.parent_session_id || undefined,
+    subagentDescription: raw.title?.trim() === 'Subagent' ? undefined : raw.title?.trim(),
     archived: raw.archived,
+    hibernated: Boolean(raw.hibernated),
+    freedMemoryBytes: raw.freed_memory_bytes ?? null,
     agent: (raw.agent || 'unknown') as Agent,
     model: raw.model || undefined,
     // Older desktops send no project name to the phone; the folder's name is the same thing.
-    project: raw.project_name || raw.repo_path?.split(/[\\/]/).filter(Boolean).pop() || 'No project',
+    project,
     workspace: raw.repo_path || undefined,
     state: state(raw),
     lastAt: raw.last_event_at || '',
-    subagents: (raw.subagents || []).map(chatFromRow),
+    subagents: (raw.subagents || []).map((child) => ({
+      ...chatFromRow({ ...child, parent_session_id: raw.id, agent: child.agent || raw.agent, project_name: project, repo_path: raw.repo_path || child.repo_path }),
+      parent: { id: raw.id, title },
+    })),
     costUsd: raw.total_cost_usd,
     costBasis: (raw.cost_basis || 'unknown') as Trust,
     managed: typeof raw.managed === 'boolean' ? raw.managed : undefined,
@@ -262,17 +276,22 @@ export class LocalSource implements Source {
 
   async chats(): Promise<Chat[]> {
     const [data, hosted] = await Promise.all([
-      get<{ sessions?: RawSession[] }>('/api/v1/sessions?page=1&limit=200'),
+      get<{ sessions?: RawSession[] }>('/api/v1/sessions?page=1&limit=200&include_subagents=true'),
       get<{ sessions?: { session_id: string; agent: string; repo_path: string; started_at: string; title?: string; archived?: boolean; native_id?: string | null }[] }>('/api/v1/sessions/hosted').catch(() => ({ sessions: [] })),
     ]);
     // Subagents are listed under their parent chat, never as chats of their own.
-    const chats = (data.sessions || []).filter((s) => !s.parent_session_id).map(chatFromRow);
+    const chats = (data.sessions || []).map(chatFromRow);
     // A chat Gnomcode just started has no history yet; list it so it opens right away
     // (the same rule the Remote session list uses).
     for (const h of hosted.sessions || []) {
+      const existing = chats.find((chat) => chat.id === h.session_id);
+      if (existing && h.agent === 'generic-cli') {
+        existing.hostedId = h.session_id;
+        existing.workspace = h.repo_path;
+      }
       if (
-        chats.some((c) => c.id === h.session_id)
-        || (!['claude', 'claude-code', 'codex', 'antigravity', 'agy', 'opencode'].includes(h.agent)
+        existing
+        || (!['claude', 'claude-code', 'codex', 'antigravity', 'agy', 'opencode', 'generic-cli'].includes(h.agent)
           && !h.agent.startsWith('generic-cli:'))
       ) continue;
       // Once the agent has written its own history the chat is already listed: keep one row,
@@ -343,6 +362,52 @@ export class LocalSource implements Source {
   async changes(chatId: string): Promise<Change[]> {
     const data = await get<{ diff?: string }>(`/api/v1/sessions/${enc(chatId)}/changes`).catch(() => ({ diff: '' }));
     return diffStats(data.diff || '');
+  }
+
+  async proofList(chatId: string): Promise<ProofListResponse> {
+    return get<ProofListResponse>(`/api/v1/sessions/${enc(chatId)}/proof`);
+  }
+
+  async proofAdd(chatId: string, input: AddProofInput): Promise<{ item: ProofAttachment; summary: ProofSummary }> {
+    return send<{ item: ProofAttachment; summary: ProofSummary }>(`/api/v1/sessions/${enc(chatId)}/proof`, 'POST', input);
+  }
+
+  async proofReview(chatId: string, proofId: string, state: ProofReviewState, note?: string): Promise<{ item: ProofAttachment; summary: ProofSummary }> {
+    return send<{ item: ProofAttachment; summary: ProofSummary }>(
+      `/api/v1/sessions/${enc(chatId)}/proof/${enc(proofId)}/review`,
+      'PATCH',
+      { review_state: state, review_note: note ?? null },
+    );
+  }
+
+  async proofDelete(chatId: string, proofId: string): Promise<{ deleted: boolean; summary: ProofSummary }> {
+    return send<{ deleted: boolean; summary: ProofSummary }>(
+      `/api/v1/sessions/${enc(chatId)}/proof/${enc(proofId)}`,
+      'DELETE',
+    );
+  }
+
+  async proofContentBlobUrl(chatId: string, proofId: string): Promise<string> {
+    const response = await fetch(`/api/v1/sessions/${enc(chatId)}/proof/${enc(proofId)}/content`, {
+      headers: token() ? { Authorization: `Bearer ${token()}` } : {},
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!response.ok) {
+      throw new Error(`Could not load proof image (${response.status}). Refresh the proof list and retry.`);
+    }
+    const blob = await response.blob();
+    return URL.createObjectURL(blob);
+  }
+
+  async proofContentText(chatId: string, proofId: string): Promise<string> {
+    const response = await fetch(`/api/v1/sessions/${enc(chatId)}/proof/${enc(proofId)}/content`, {
+      headers: token() ? { Authorization: `Bearer ${token()}` } : {},
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!response.ok) {
+      throw new Error(`Could not load proof output (${response.status}). Refresh the proof list and retry.`);
+    }
+    return response.text();
   }
 
   async queue(chatId: string): Promise<{ id: string; text: string }[]> {

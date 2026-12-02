@@ -1,0 +1,1608 @@
+//! Outside agents as workers of a lead chat (ADR 0070, SPEC "Lead chat workers").
+//!
+//! A worker is a normal hosted session: it is started through the same launch path as any chat
+//! (own git worktree, own PTY host), so it shows up in the chat list. On top of that this module
+//! refuses a start when the provider is past the user's stop threshold, tracks the worker
+//! (running, stalled, finished, failed, stopped) from the real PTY, and walks a finished worker
+//! through checks, pull request and merge using the PR loop forge.
+
+use crate::pr_loop::{CreatePrRequest, ForgeProvider, GitHubForge};
+use crate::worktree_session::{self as wt, WorktreeRecord};
+use chrono::{DateTime, Utc};
+use gnomcode_core::{QuotaSnapshot, QuotaWindow};
+use gnomcode_store::Database;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::path::Path;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::Mutex;
+
+const WORKERS_KEY: &str = "agent_workers";
+const SETTINGS_KEY: &str = "agent_workers_settings";
+/// Where a worker finds its task and writes its report, relative to its worktree. The folder is
+/// already kept out of Git status by Gnomcode.
+const TASK_FILE: &str = ".gnomcode/worker/TASK.md";
+const REPORT_FILE: &str = ".gnomcode/worker/REPORT.md";
+const MAX_TASK_CHARS: usize = 4000;
+const CHECK_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+/// Read-modify-write of the stored workers is serialized so a poll and a button never overwrite
+/// each other.
+static STORE: Mutex<()> = Mutex::const_new(());
+
+/// Where a worker is in its life.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum WorkerState {
+    /// Launched; the task is being handed to the agent.
+    Starting,
+    /// The agent is working.
+    Running,
+    /// The agent is alive but has printed nothing for longer than the stall setting.
+    Stalled,
+    /// The agent finished; its report is collected.
+    Finished,
+    /// The agent ended without finishing, or could not be started or given its task.
+    Failed,
+    /// Stopped from Gnomcode or from the chat.
+    Stopped,
+}
+
+impl WorkerState {
+    fn active(self) -> bool {
+        matches!(self, Self::Starting | Self::Running | Self::Stalled)
+    }
+}
+
+/// State of one pipeline step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum StepState {
+    Pending,
+    Running,
+    Passed,
+    Failed,
+    Skipped,
+}
+
+/// One visible pipeline step: checks, pull request, merge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Step {
+    pub(crate) name: String,
+    pub(crate) state: StepState,
+    /// Plain-English result, including why and what to do when it failed.
+    pub(crate) detail: String,
+}
+
+fn fresh_steps() -> Vec<Step> {
+    ["checks", "pr", "merge"]
+        .into_iter()
+        .map(|name| Step {
+            name: name.to_owned(),
+            state: StepState::Pending,
+            detail: String::new(),
+        })
+        .collect()
+}
+
+fn step_index(name: &str) -> usize {
+    match name {
+        "checks" => 0,
+        "pr" => 1,
+        _ => 2,
+    }
+}
+
+/// A tracked worker.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct Worker {
+    pub(crate) id: String,
+    pub(crate) lead_id: String,
+    /// Agent id as launched: `claude-code`, `codex`, `antigravity` or `generic-cli:<profile>`.
+    pub(crate) agent: String,
+    /// Display name of the agent.
+    pub(crate) agent_name: String,
+    /// Key its limits are read under.
+    pub(crate) provider: String,
+    pub(crate) task: String,
+    /// The worker's own chat (hosted session) id.
+    pub(crate) session_id: String,
+    pub(crate) worktree: WorktreeRecord,
+    pub(crate) state: WorkerState,
+    pub(crate) started_at: String,
+    pub(crate) finished_at: Option<String>,
+    pub(crate) last_output_at: String,
+    pub(crate) last_line: String,
+    /// Share of the provider's tightest limit used, when Gnomcode has a reading.
+    pub(crate) limit_used_pct: Option<f64>,
+    pub(crate) report: Option<String>,
+    pub(crate) error: Option<String>,
+    pub(crate) steps: Vec<Step>,
+    pub(crate) pr_url: Option<String>,
+    pub(crate) pr_number: Option<u64>,
+    /// Set when this worker was replaced by a retry.
+    pub(crate) retried_as: Option<String>,
+    #[serde(default)]
+    digest: u64,
+    #[serde(default)]
+    seen_busy: bool,
+}
+
+/// User settings for workers; edited in Settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Settings {
+    /// Per-provider stop threshold (percent of the tightest limit used).
+    pub(crate) stop_pct: BTreeMap<String, f64>,
+    /// Threshold for providers without their own.
+    pub(crate) default_stop_pct: f64,
+    /// Minutes without new output before a live worker is called stalled.
+    pub(crate) stall_minutes: f64,
+    /// Shell command that checks a worker's worktree; empty detects one.
+    pub(crate) checks_command: String,
+    /// Leads whose finished workers go all the way to merge without a click.
+    pub(crate) auto_merge_leads: Vec<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            stop_pct: BTreeMap::new(),
+            default_stop_pct: 90.0,
+            stall_minutes: 10.0,
+            checks_command: String::new(),
+            auto_merge_leads: Vec::new(),
+        }
+    }
+}
+
+impl Settings {
+    pub(crate) fn stop_for(&self, provider: &str) -> f64 {
+        self.stop_pct
+            .get(provider)
+            .copied()
+            .unwrap_or(self.default_stop_pct)
+    }
+}
+
+pub(crate) fn load_settings(db: &Database) -> Settings {
+    db.conn_query_pref(SETTINGS_KEY)
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+pub(crate) fn save_settings(db: &Database, settings: &Settings) -> Result<(), String> {
+    let raw = serde_json::to_string(settings).map_err(|e| e.to_string())?;
+    db.conn_execute_pref(SETTINGS_KEY, &raw)
+        .map_err(|_| "Worker settings could not be saved because local storage did not respond. Restart Gnomcode and try again.".to_owned())
+}
+
+fn load_all(db: &Database) -> Vec<Worker> {
+    db.conn_query_pref(WORKERS_KEY)
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_all(db: &Database, workers: &[Worker]) {
+    if let Ok(raw) = serde_json::to_string(workers)
+        && db.conn_execute_pref(WORKERS_KEY, &raw).is_err()
+    {
+        tracing::warn!("Could not save worker state");
+    }
+}
+
+// ---- limits ---------------------------------------------------------------------------------
+
+/// The key a launch agent's limits are stored under. Gnomcode's own agent ids match the stored
+/// provider names except Claude's short launch alias.
+pub(crate) fn provider_for(agent: &str) -> String {
+    if agent == "claude" {
+        "claude-code".to_owned()
+    } else {
+        agent.to_owned()
+    }
+}
+
+fn window_name(window: QuotaWindow) -> &'static str {
+    match window {
+        QuotaWindow::FiveHour => "5-hour",
+        QuotaWindow::Weekly => "weekly",
+        QuotaWindow::Monthly => "monthly",
+    }
+}
+
+/// The tightest live reading for a provider: `(used percent, "<pool> <window>", resets_at)`.
+fn tightest(
+    snapshots: &[QuotaSnapshot],
+    provider: &str,
+    now: DateTime<Utc>,
+) -> Option<(f64, String, Option<DateTime<Utc>>)> {
+    snapshots
+        .iter()
+        .filter(|s| s.provider == provider && s.resets_at.is_none_or(|reset| reset > now))
+        .max_by(|a, b| a.used_pct.total_cmp(&b.used_pct))
+        .map(|s| {
+            (
+                s.used_pct,
+                format!("{} {}", s.limit_id, window_name(s.window)),
+                s.resets_at,
+            )
+        })
+}
+
+/// A provider another worker could use instead.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct Alternative {
+    pub(crate) agent: String,
+    pub(crate) used_pct: f64,
+    pub(crate) stop_pct: f64,
+}
+
+/// The outcome of the limit check made before a worker starts.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum LimitDecision {
+    Allow {
+        used_pct: Option<f64>,
+    },
+    Refuse {
+        message: String,
+        used_pct: f64,
+        alternatives: Vec<Alternative>,
+    },
+}
+
+/// Decides from Gnomcode's recorded limits whether `agent` may start another worker.
+pub(crate) fn decide_limit(
+    snapshots: &[QuotaSnapshot],
+    agent: &str,
+    settings: &Settings,
+    now: DateTime<Utc>,
+) -> LimitDecision {
+    let provider = provider_for(agent);
+    let Some((used, pool, resets)) = tightest(snapshots, &provider, now) else {
+        return LimitDecision::Allow { used_pct: None };
+    };
+    let stop = settings.stop_for(&provider);
+    if used < stop {
+        return LimitDecision::Allow {
+            used_pct: Some(used),
+        };
+    }
+    let mut seen: Vec<&str> = Vec::new();
+    let mut alternatives = Vec::new();
+    for snap in snapshots {
+        if snap.provider == provider || seen.contains(&snap.provider.as_str()) {
+            continue;
+        }
+        seen.push(&snap.provider);
+        if let Some((other, _, _)) = tightest(snapshots, &snap.provider, now) {
+            let other_stop = settings.stop_for(&snap.provider);
+            if other < other_stop {
+                alternatives.push(Alternative {
+                    agent: snap.provider.clone(),
+                    used_pct: other,
+                    stop_pct: other_stop,
+                });
+            }
+        }
+    }
+    let reset = resets.map_or_else(
+        || "when its limit resets".to_owned(),
+        |at| format!("until it resets at {}", at.format("%Y-%m-%d %H:%M UTC")),
+    );
+    let hint = alternatives.first().map_or_else(String::new, |alt| {
+        format!(
+            " Or start this worker with {} instead ({:.0}% used).",
+            alt.agent, alt.used_pct
+        )
+    });
+    LimitDecision::Refuse {
+        message: format!(
+            "{provider} was not started: its {pool} limit is {used:.0}% used, past your stop threshold of {stop:.0}%. Starting another agent there would likely run out mid-task. Wait {reset}, or raise the threshold in Settings under Workers.{hint}"
+        ),
+        used_pct: used,
+        alternatives,
+    }
+}
+
+// ---- host seam ------------------------------------------------------------------------------
+
+/// Boxed future for the object-safe host and forge seams.
+pub(crate) type HostFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>;
+
+/// What the supervisor asks the host to start.
+pub(crate) struct LaunchRequest {
+    pub(crate) agent: String,
+    pub(crate) repo_path: String,
+    pub(crate) branch: String,
+}
+
+/// A started worker session and its worktree.
+pub(crate) struct Launched {
+    pub(crate) session_id: String,
+    pub(crate) worktree: WorktreeRecord,
+}
+
+/// What a probe of the worker's PTY found.
+pub(crate) struct Probe {
+    pub(crate) alive: bool,
+    pub(crate) exit_code: Option<i32>,
+    pub(crate) stopped: bool,
+    /// Last non-empty screen lines, oldest first.
+    pub(crate) tail: Vec<String>,
+    /// Whether the agent says it is mid-turn; `None` when it cannot say.
+    pub(crate) busy: Option<bool>,
+}
+
+/// Starts, feeds, observes and stops a worker's hosted session.
+pub(crate) trait Host: Send + Sync {
+    /// Creates the worktree and starts the agent's PTY host in it.
+    fn launch<'a>(&'a self, request: &'a LaunchRequest) -> HostFuture<'a, Launched>;
+    /// Hands the task prompt to the running agent.
+    fn send_task<'a>(&'a self, session_id: &'a str, text: &'a str) -> HostFuture<'a, ()>;
+    /// Reads the PTY's state.
+    fn probe<'a>(&'a self, session_id: &'a str) -> HostFuture<'a, Probe>;
+    /// Stops the PTY; resolves only once the agent process is gone.
+    fn stop<'a>(&'a self, session_id: &'a str) -> HostFuture<'a, ()>;
+}
+
+/// The real host: the same launch, prompt and stop paths a normal chat uses.
+pub(crate) struct LiveHost {
+    pub(crate) db: Arc<Mutex<Database>>,
+}
+
+fn tail_of(screen: &str) -> Vec<String> {
+    let lines: Vec<String> = screen
+        .lines()
+        .map(|line| line.trim_end().to_owned())
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    let skip = lines.len().saturating_sub(40);
+    lines.into_iter().skip(skip).collect()
+}
+
+impl Host for LiveHost {
+    fn launch<'a>(&'a self, request: &'a LaunchRequest) -> HostFuture<'a, Launched> {
+        Box::pin(async move {
+            let session_id = if let Some(profile) = request.agent.strip_prefix("generic-cli:") {
+                let launch = crate::api::LaunchSessionRequest {
+                    agent: "generic-cli".to_owned(),
+                    repo_path: request.repo_path.clone(),
+                    model: None,
+                    effort: None,
+                    worktree: true,
+                    worktree_branch: Some(request.branch.clone()),
+                    profile_id: Some(profile.to_owned()),
+                };
+                let response = crate::api::generic_cli::launch_with_db(self.db.clone(), launch)
+                    .await
+                    .map_err(|_| "Gnomcode could not start the CLI agent because local storage failed. Restart Gnomcode and try again.".to_owned())?;
+                let ok = response.status().is_success();
+                let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+                if !ok {
+                    return Err(body["message"]
+                        .as_str()
+                        .unwrap_or("The CLI agent could not be started. Check its profile in Settings and try again.")
+                        .to_owned());
+                }
+                body["session_id"].as_str().unwrap_or_default().to_owned()
+            } else {
+                let reply = crate::remote::dispatch(
+                    &self.db,
+                    json!({
+                        "type": "launch",
+                        "agent": request.agent,
+                        "repo_path": request.repo_path,
+                        "worktree": true,
+                        "worktree_branch": request.branch,
+                    }),
+                )
+                .await;
+                if reply["type"] == "error" {
+                    return Err(reply["message"]
+                        .as_str()
+                        .unwrap_or("The agent could not be started. Check that it is installed and signed in, then try again.")
+                        .to_owned());
+                }
+                reply["session_id"].as_str().unwrap_or_default().to_owned()
+            };
+            let worktree = wt::load_record(&wt::managed_root(), &session_id).ok_or_else(|| {
+                "The worker started but its worktree record is missing. Stop the new chat and start the worker again.".to_owned()
+            })?;
+            Ok(Launched {
+                session_id,
+                worktree,
+            })
+        })
+    }
+
+    fn send_task<'a>(&'a self, session_id: &'a str, text: &'a str) -> HostFuture<'a, ()> {
+        Box::pin(async move {
+            let mut last = String::new();
+            for _ in 0..90 {
+                match crate::deliver_conversation_prompt(&self.db, session_id, text).await {
+                    Ok(()) => return Ok(()),
+                    Err(error @ (crate::HandoffError::NotReady | crate::HandoffError::Busy)) => {
+                        last = error.to_string();
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    }
+                    Err(error) => return Err(error.to_string()),
+                }
+            }
+            Err(last)
+        })
+    }
+
+    fn probe<'a>(&'a self, session_id: &'a str) -> HostFuture<'a, Probe> {
+        Box::pin(async move { Ok(probe_session(session_id).await) })
+    }
+
+    fn stop<'a>(&'a self, session_id: &'a str) -> HostFuture<'a, ()> {
+        Box::pin(async move { stop_session_fully(session_id).await })
+    }
+}
+
+/// Reads a hosted session straight from the PTY host and the exit record.
+pub(crate) async fn probe_session(session_id: &str) -> Probe {
+    let record = gnomcode_pty::load_session_record(session_id).ok();
+    let alive = record
+        .as_ref()
+        .is_some_and(|r| gnomcode_pty::is_pid_alive(r.host_pid));
+    let (Some(record), true) = (record, alive) else {
+        let exit = gnomcode_pty::read_exit_info(session_id);
+        return Probe {
+            alive: false,
+            exit_code: exit
+                .as_ref()
+                .and_then(|e| e.exit_code)
+                .and_then(|code| i32::try_from(code).ok()),
+            stopped: exit
+                .as_ref()
+                .is_some_and(|e| e.reason == gnomcode_pty::ExitReason::Stopped),
+            tail: Vec::new(),
+            busy: None,
+        };
+    };
+    let screen = gnomcode_pty::terminal_output(&record, None, None, None)
+        .await
+        .ok()
+        .and_then(|value| value["screen"].as_str().map(str::to_owned))
+        .unwrap_or_default();
+    let busy = gnomcode_pty::turn_busy(&record).await;
+    Probe {
+        alive: true,
+        exit_code: None,
+        stopped: false,
+        tail: tail_of(&screen),
+        busy,
+    }
+}
+
+/// Stops the session through the PTY host and confirms the agent process is gone.
+pub(crate) async fn stop_session_fully(session_id: &str) -> Result<(), String> {
+    let record = gnomcode_pty::load_session_record(session_id).ok();
+    match gnomcode_pty::stop_session(session_id).await {
+        Ok(()) | Err(gnomcode_pty::Error::SessionNotFound(_)) => {}
+        Err(error) => {
+            return Err(format!(
+                "The agent was not stopped: {error}. Its terminal host did not answer. Try Stop again, or close the worker's chat."
+            ));
+        }
+    }
+    if let Some(record) = record {
+        for _ in 0..40 {
+            if !gnomcode_pty::is_pid_alive(record.child_pid) {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        return Err("The agent is still running after Stop. Close the worker's chat or end its process, then try again.".to_owned());
+    }
+    Ok(())
+}
+
+// ---- supervisor -----------------------------------------------------------------------------
+
+/// Timing that tests shorten.
+#[derive(Clone, Copy)]
+pub(crate) struct Timing {
+    /// How long output must stay quiet before an agent is judged done.
+    pub(crate) settle: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            settle: Duration::from_secs(20),
+        }
+    }
+}
+
+/// Why a start was not carried out.
+#[derive(Debug)]
+pub(crate) enum StartError {
+    /// The request is incomplete or unusable.
+    Invalid(String),
+    /// A limit stop rule refused the start.
+    Refused {
+        message: String,
+        alternatives: Vec<Alternative>,
+    },
+    /// Launching failed.
+    Failed(String),
+}
+
+/// What the caller asks for.
+pub(crate) struct StartRequest {
+    pub(crate) lead_id: String,
+    pub(crate) agent: String,
+    pub(crate) task: String,
+    pub(crate) repo_path: String,
+}
+
+/// Owns worker bookkeeping, observation and the finish pipeline.
+#[derive(Clone)]
+pub(crate) struct Supervisor {
+    pub(crate) db: Arc<Mutex<Database>>,
+    pub(crate) host: Arc<dyn Host>,
+    pub(crate) forge: Arc<dyn ForgeProvider>,
+    pub(crate) timing: Timing,
+}
+
+fn now_string() -> String {
+    Utc::now().to_rfc3339()
+}
+
+fn parse_time(raw: &str) -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339(raw).map_or_else(|_| Utc::now(), |t| t.to_utc())
+}
+
+fn digest_of(lines: &[String]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    lines.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn slug(text: &str) -> String {
+    let mut out = String::new();
+    for ch in text.chars().take(40) {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+        } else if !out.ends_with('-') && !out.is_empty() {
+            out.push('-');
+        }
+    }
+    let out = out.trim_matches('-').to_owned();
+    out.split('-').take(5).collect::<Vec<_>>().join("-")
+}
+
+fn first_line(text: &str, max: usize) -> String {
+    text.lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("Worker task")
+        .trim()
+        .chars()
+        .take(max)
+        .collect()
+}
+
+fn read_report(worktree: &WorktreeRecord) -> Option<String> {
+    let text = std::fs::read_to_string(Path::new(&worktree.cwd).join(REPORT_FILE)).ok()?;
+    let text = gnomcode_core::redact::redact_chat_content(text.trim());
+    (!text.is_empty()).then_some(text)
+}
+
+fn task_file(task: &str, worktree: &WorktreeRecord) -> String {
+    format!(
+        "# Task from the lead chat\n\n{task}\n\n## Rules\n\n- Work only inside this folder. It is a git worktree on branch `{branch}`, cut from `{base}`.\n- Do not push, open pull requests or merge. Gnomcode runs the checks and opens the pull request after you finish.\n- When you are done, write a short final report to `{REPORT_FILE}`: what changed, what you checked, and anything left open.\n",
+        branch = worktree.branch,
+        base = worktree.base_branch,
+    )
+}
+
+fn prompt_text() -> String {
+    format!(
+        "Read {TASK_FILE} in this folder and do the task it describes. When you finish, write your final report to {REPORT_FILE}."
+    )
+}
+
+impl Supervisor {
+    /// The supervisor wired to the real PTY host and GitHub.
+    pub(crate) fn live(db: &Arc<Mutex<Database>>) -> Self {
+        Self {
+            db: db.clone(),
+            host: Arc::new(LiveHost { db: db.clone() }),
+            forge: Arc::new(GitHubForge::default()),
+            timing: Timing::default(),
+        }
+    }
+
+    pub(crate) async fn get(&self, id: &str) -> Option<Worker> {
+        let guard = self.db.lock().await;
+        load_all(&guard).into_iter().find(|w| w.id == id)
+    }
+
+    /// Applies `change` to one stored worker under the store lock.
+    async fn update<R>(&self, id: &str, change: impl FnOnce(&mut Worker) -> R) -> Option<R> {
+        let _store = STORE.lock().await;
+        let guard = self.db.lock().await;
+        let mut all = load_all(&guard);
+        let worker = all.iter_mut().find(|w| w.id == id)?;
+        let result = change(worker);
+        save_all(&guard, &all);
+        Some(result)
+    }
+
+    async fn insert(&self, worker: Worker) {
+        let _store = STORE.lock().await;
+        let guard = self.db.lock().await;
+        let mut all = load_all(&guard);
+        all.push(worker);
+        save_all(&guard, &all);
+    }
+
+    /// Workers of one lead, newest first, with current limit readings on live ones.
+    pub(crate) async fn list(&self, lead_id: &str) -> Vec<Worker> {
+        let guard = self.db.lock().await;
+        let snapshots = guard.get_latest_quota_snapshots().unwrap_or_default();
+        let mut workers: Vec<Worker> = load_all(&guard)
+            .into_iter()
+            .filter(|w| w.lead_id == lead_id)
+            .collect();
+        drop(guard);
+        let now = Utc::now();
+        for worker in &mut workers {
+            if worker.state.active()
+                && let Some((used, _, _)) = tightest(&snapshots, &worker.provider, now)
+            {
+                worker.limit_used_pct = Some(used);
+            }
+        }
+        workers.sort_by(|a, b| b.started_at.cmp(&a.started_at));
+        workers
+    }
+
+    /// Starts a worker: refuses on limits, then launches a real session in its own worktree.
+    pub(crate) async fn start(&self, request: StartRequest) -> Result<Worker, StartError> {
+        let task = request.task.trim().to_owned();
+        if task.is_empty() {
+            return Err(StartError::Invalid(
+                "The worker has no task. Describe what it should do, then start it again."
+                    .to_owned(),
+            ));
+        }
+        if task.chars().count() > MAX_TASK_CHARS {
+            return Err(StartError::Invalid(format!(
+                "The task is longer than {MAX_TASK_CHARS} characters. Shorten it, or put the detail in a file in the repository and point the worker at it."
+            )));
+        }
+        if request.agent.trim().is_empty() {
+            return Err(StartError::Invalid(
+                "No agent was chosen. Pick which agent should run this worker.".to_owned(),
+            ));
+        }
+        if request.repo_path.trim().is_empty() {
+            return Err(StartError::Invalid(
+                "The lead chat has no folder, so there is no repository to branch from. Open a chat in a git repository and try again."
+                    .to_owned(),
+            ));
+        }
+        let (settings, snapshots, agent_name) = {
+            let guard = self.db.lock().await;
+            let name = agent_label(&guard, &request.agent);
+            (
+                load_settings(&guard),
+                guard.get_latest_quota_snapshots().unwrap_or_default(),
+                name,
+            )
+        };
+        let used_pct = match decide_limit(&snapshots, &request.agent, &settings, Utc::now()) {
+            LimitDecision::Allow { used_pct } => used_pct,
+            LimitDecision::Refuse {
+                message,
+                alternatives,
+                ..
+            } => {
+                return Err(StartError::Refused {
+                    message,
+                    alternatives,
+                });
+            }
+        };
+        let mut random = [0u8; 4];
+        getrandom::fill(&mut random).map_err(|e| StartError::Failed(e.to_string()))?;
+        let tag = u32::from_be_bytes(random);
+        let id = format!("wkr-{:x}-{tag:08x}", Utc::now().timestamp_millis());
+        let stem = slug(&task);
+        let branch = format!(
+            "worker/{}-{:06x}",
+            if stem.is_empty() { "task" } else { &stem },
+            tag & 0x00ff_ffff
+        );
+        let launched = self
+            .host
+            .launch(&LaunchRequest {
+                agent: request.agent.clone(),
+                repo_path: request.repo_path.clone(),
+                branch,
+            })
+            .await
+            .map_err(|why| {
+                StartError::Failed(format!(
+                    "The worker could not be started. {why} Nothing was left behind; fix that and press Start again."
+                ))
+            })?;
+        let now = now_string();
+        let worker = Worker {
+            id: id.clone(),
+            lead_id: request.lead_id,
+            agent: request.agent.clone(),
+            agent_name,
+            provider: provider_for(&request.agent),
+            task: task.clone(),
+            session_id: launched.session_id.clone(),
+            worktree: launched.worktree.clone(),
+            state: WorkerState::Starting,
+            started_at: now.clone(),
+            finished_at: None,
+            last_output_at: now,
+            last_line: String::new(),
+            limit_used_pct: used_pct,
+            report: None,
+            error: None,
+            steps: fresh_steps(),
+            pr_url: None,
+            pr_number: None,
+            retried_as: None,
+            digest: 0,
+            seen_busy: false,
+        };
+        if let Err(error) = write_task_file(&launched.worktree, &task) {
+            let _ = self.host.stop(&launched.session_id).await;
+            return Err(StartError::Failed(format!(
+                "The task file could not be written into the worker's worktree ({error}). The worker was stopped. Check free disk space and folder permissions, then start it again."
+            )));
+        }
+        self.insert(worker.clone()).await;
+        let me = self.clone();
+        tokio::spawn(async move { me.deliver_task(&id).await });
+        Ok(worker)
+    }
+
+    async fn deliver_task(&self, id: &str) {
+        let Some(worker) = self.get(id).await else {
+            return;
+        };
+        let sent = self
+            .host
+            .send_task(&worker.session_id, &prompt_text())
+            .await;
+        self.update(id, |w| {
+            if w.state != WorkerState::Starting {
+                return;
+            }
+            match &sent {
+                Ok(()) => w.state = WorkerState::Running,
+                Err(why) => {
+                    w.state = WorkerState::Failed;
+                    w.finished_at = Some(now_string());
+                    w.error = Some(format!(
+                        "The task could not be handed to the agent: {why} Open the worker's chat to finish its setup (sign-in or trust prompt), then Retry."
+                    ));
+                }
+            }
+        })
+        .await;
+    }
+
+    /// Looks at every live worker once.
+    pub(crate) async fn tick(&self) {
+        let ids: Vec<String> = {
+            let guard = self.db.lock().await;
+            load_all(&guard)
+                .into_iter()
+                .filter(|w| w.state.active())
+                .map(|w| w.id)
+                .collect()
+        };
+        for id in ids {
+            self.evaluate(&id).await;
+        }
+    }
+
+    /// One observation of a worker: detect finish, failure, stall or recovery from stall.
+    pub(crate) async fn evaluate(&self, id: &str) {
+        let Some(worker) = self.get(id).await else {
+            return;
+        };
+        if !worker.state.active() {
+            return;
+        }
+        let Ok(probe) = self.host.probe(&worker.session_id).await else {
+            return;
+        };
+        let now = Utc::now();
+        let stall_after = {
+            let guard = self.db.lock().await;
+            let minutes = load_settings(&guard).stall_minutes.max(0.0);
+            Duration::from_secs_f64(minutes * 60.0)
+        };
+        let report = read_report(&worker.worktree);
+        let digest = digest_of(&probe.tail);
+        let changed = probe.alive && digest != worker.digest;
+        let last_output = if changed {
+            now
+        } else {
+            parse_time(&worker.last_output_at)
+        };
+        let quiet = (now - last_output).to_std().unwrap_or_default();
+        let last_line = probe
+            .tail
+            .last()
+            .map_or_else(|| worker.last_line.clone(), |line| line.trim().to_owned());
+        let seen_busy = worker.seen_busy || probe.busy == Some(true);
+        let tail_text = probe.tail.join("\n");
+        let outcome = if !probe.alive {
+            match (probe.exit_code, report.is_some(), probe.stopped) {
+                (Some(0), _, _) | (None, true, _) => Outcome::Finished,
+                (Some(code), _, _) => Outcome::Failed(format!(
+                    "The agent exited with code {code} before it finished. Open the worker's chat to read what it printed, fix the cause, then Retry."
+                )),
+                (None, false, true) => Outcome::Stopped,
+                (None, false, false) => Outcome::Failed(
+                    "The agent's session ended without a report and without an exit code, so Gnomcode cannot tell if the work is complete. Open the worker's chat to check, then Retry or finish it by hand.".to_owned(),
+                ),
+            }
+        } else if worker.state == WorkerState::Starting {
+            Outcome::Unchanged
+        } else if quiet >= self.timing.settle
+            && (report.is_some() || (seen_busy && probe.busy == Some(false)))
+        {
+            Outcome::Finished
+        } else if quiet >= stall_after {
+            Outcome::Stalled
+        } else {
+            Outcome::Running
+        };
+        let finished = matches!(outcome, Outcome::Finished);
+        self.update(id, |w| {
+            if !w.state.active() {
+                return;
+            }
+            w.digest = if probe.alive { digest } else { w.digest };
+            w.seen_busy = seen_busy;
+            w.last_output_at = last_output.to_rfc3339();
+            if !last_line.is_empty() {
+                w.last_line = last_line.chars().take(300).collect();
+            }
+            match &outcome {
+                Outcome::Finished => {
+                    w.state = WorkerState::Finished;
+                    w.finished_at = Some(now.to_rfc3339());
+                    w.report = Some(report.clone().unwrap_or_else(|| {
+                        let tail: Vec<&str> = tail_text.lines().rev().take(30).collect();
+                        let tail: Vec<&str> = tail.into_iter().rev().collect();
+                        gnomcode_core::redact::redact_chat_content(&tail.join("\n"))
+                    }));
+                }
+                Outcome::Failed(why) => {
+                    w.state = WorkerState::Failed;
+                    w.finished_at = Some(now.to_rfc3339());
+                    w.error = Some(why.clone());
+                }
+                Outcome::Stopped => {
+                    w.state = WorkerState::Stopped;
+                    w.finished_at = Some(now.to_rfc3339());
+                }
+                Outcome::Stalled => w.state = WorkerState::Stalled,
+                Outcome::Running => w.state = WorkerState::Running,
+                Outcome::Unchanged => {}
+            }
+        })
+        .await;
+        if finished {
+            self.advance(id).await;
+        }
+    }
+
+    /// Stops the worker's PTY. The worker only reads as stopped once the process is gone.
+    pub(crate) async fn stop(&self, id: &str) -> Result<Worker, String> {
+        let worker = self
+            .get(id)
+            .await
+            .ok_or_else(|| "That worker no longer exists. Reload the Workers list.".to_owned())?;
+        self.host.stop(&worker.session_id).await?;
+        self.update(id, |w| {
+            if w.state.active() {
+                w.state = WorkerState::Stopped;
+                w.finished_at = Some(now_string());
+            }
+        })
+        .await;
+        self.get(id)
+            .await
+            .ok_or_else(|| "That worker no longer exists.".to_owned())
+    }
+
+    /// Replaces a failed, stopped or stalled worker with a fresh one on the same task.
+    pub(crate) async fn retry(&self, id: &str) -> Result<Worker, StartError> {
+        let old = self.get(id).await.ok_or_else(|| {
+            StartError::Invalid("That worker no longer exists. Reload the Workers list.".to_owned())
+        })?;
+        if old.state == WorkerState::Finished
+            || old.state == WorkerState::Running
+            || old.state == WorkerState::Starting
+        {
+            return Err(StartError::Invalid(
+                "Only a failed, stopped or stalled worker can be retried. Stop it first if you want to start over."
+                    .to_owned(),
+            ));
+        }
+        if old.state == WorkerState::Stalled {
+            self.stop(id).await.map_err(StartError::Failed)?;
+        }
+        let worker = self
+            .start(StartRequest {
+                lead_id: old.lead_id.clone(),
+                agent: old.agent.clone(),
+                task: old.task.clone(),
+                repo_path: old.worktree.repo.clone(),
+            })
+            .await?;
+        let new_id = worker.id.clone();
+        self.update(id, |w| w.retried_as = Some(new_id)).await;
+        Ok(worker)
+    }
+
+    // ---- pipeline -----------------------------------------------------------------------
+
+    async fn auto(&self, lead: &str) -> bool {
+        load_settings(&*self.db.lock().await)
+            .auto_merge_leads
+            .iter()
+            .any(|l| l == lead)
+    }
+
+    /// Moves a finished worker to its next pipeline step when one is due.
+    pub(crate) fn advance<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+        Box::pin(async move {
+            let Some(worker) = self.get(id).await else {
+                return;
+            };
+            if worker.state != WorkerState::Finished {
+                return;
+            }
+            let auto = self.auto(&worker.lead_id).await;
+            let step = |name: &str| worker.steps[step_index(name)].state;
+            let me = self.clone();
+            let id = id.to_owned();
+            if step("checks") == StepState::Pending {
+                tokio::spawn(async move { me.run_checks(&id).await });
+            } else if auto
+                && matches!(step("checks"), StepState::Passed | StepState::Skipped)
+                && step("pr") == StepState::Pending
+            {
+                tokio::spawn(async move { me.open_pr(&id).await });
+            } else if auto && step("pr") == StepState::Passed && step("merge") == StepState::Pending
+            {
+                tokio::spawn(async move { me.merge(&id).await });
+            }
+        })
+    }
+
+    /// Marks a step running if it was pending or failed. Returns whether the caller owns it.
+    async fn claim(&self, id: &str, name: &str) -> bool {
+        self.update(id, |w| {
+            let step = &mut w.steps[step_index(name)];
+            if matches!(step.state, StepState::Pending | StepState::Failed)
+                && w.state == WorkerState::Finished
+            {
+                step.state = StepState::Running;
+                step.detail = String::new();
+                true
+            } else {
+                false
+            }
+        })
+        .await
+        .unwrap_or(false)
+    }
+
+    async fn finish_step(&self, id: &str, name: &str, state: StepState, detail: String) {
+        self.update(id, |w| {
+            let step = &mut w.steps[step_index(name)];
+            step.state = state;
+            step.detail = detail;
+        })
+        .await;
+        self.advance(id).await;
+    }
+
+    /// Re-runs the checks (and clears later steps that were not completed).
+    pub(crate) async fn rerun_checks(&self, id: &str) -> Result<(), String> {
+        let ok = self
+            .update(id, |w| {
+                if w.state != WorkerState::Finished || w.steps[2].state == StepState::Passed {
+                    return false;
+                }
+                w.steps[0] = Step {
+                    name: "checks".into(),
+                    state: StepState::Pending,
+                    detail: String::new(),
+                };
+                if w.steps[1].state != StepState::Passed {
+                    w.steps[1].state = StepState::Pending;
+                    w.steps[1].detail = String::new();
+                }
+                true
+            })
+            .await
+            .unwrap_or(false);
+        if !ok {
+            return Err("Checks can only be re-run on a finished worker that is not merged. Reload the Workers list.".to_owned());
+        }
+        self.advance(id).await;
+        Ok(())
+    }
+
+    /// Runs the project checks in the worker's worktree.
+    pub(crate) async fn run_checks(&self, id: &str) {
+        if !self.claim(id, "checks").await {
+            return;
+        }
+        let Some(worker) = self.get(id).await else {
+            return;
+        };
+        let configured = load_settings(&*self.db.lock().await).checks_command;
+        let path = worker.worktree.path.clone();
+        let command = if configured.trim().is_empty() {
+            detect_checks(Path::new(&path))
+        } else {
+            Some(configured.trim().to_owned())
+        };
+        let Some(command) = command else {
+            self.finish_step(
+                id,
+                "checks",
+                StepState::Skipped,
+                "No checks were run: no check command is set and none could be detected in this repository. Set one in Settings under Workers to check every worker automatically.".to_owned(),
+            )
+            .await;
+            return;
+        };
+        let started = std::time::Instant::now();
+        let outcome = run_shell(&command, Path::new(&path)).await;
+        let secs = started.elapsed().as_secs();
+        match outcome {
+            Ok((true, _)) => {
+                self.finish_step(
+                    id,
+                    "checks",
+                    StepState::Passed,
+                    format!("`{command}` passed in {secs}s."),
+                )
+                .await;
+            }
+            Ok((false, output)) => {
+                self.finish_step(
+                    id,
+                    "checks",
+                    StepState::Failed,
+                    format!(
+                        "`{command}` failed. Why: the worker's changes do not pass the project checks. Recovery: open the worker's chat and ask it to fix them, then press Run checks again.\n{output}"
+                    ),
+                )
+                .await;
+            }
+            Err(why) => {
+                self.finish_step(
+                    id,
+                    "checks",
+                    StepState::Failed,
+                    format!(
+                        "`{command}` could not run: {why} Check the command in Settings under Workers, then press Run checks again."
+                    ),
+                )
+                .await;
+            }
+        }
+    }
+
+    /// Commits the worker's changes, pushes the branch and opens a pull request.
+    pub(crate) async fn open_pr(&self, id: &str) {
+        let precondition = self
+            .get(id)
+            .await
+            .is_some_and(|w| matches!(w.steps[0].state, StepState::Passed | StepState::Skipped));
+        if !precondition || !self.claim(id, "pr").await {
+            return;
+        }
+        let Some(worker) = self.get(id).await else {
+            return;
+        };
+        let record = worker.worktree.clone();
+        let title = first_line(&worker.task, 72);
+        let body = format!(
+            "{}\n\nStarted as a worker of a lead chat in Gnomcode ({}).",
+            worker.report.clone().unwrap_or_else(|| worker.task.clone()),
+            worker.agent_name
+        );
+        let result = async {
+            wt::commit_all(&record).await.map_err(|e| e.to_string())?;
+            if wt::commits_ahead(&record).await.map_err(|e| e.to_string())? == 0 {
+                return Err("The worker made no changes, so there is nothing to open a pull request for. Retry the worker with a clearer task, or discard it.".to_owned());
+            }
+            wt::git_push(Path::new(&record.path))
+                .await
+                .map_err(|e| format!("The branch could not be pushed: {e} Fix the remote or sign-in, then press Open PR again."))?;
+            self.forge
+                .create_pr(
+                    Path::new(&record.path),
+                    &record.branch,
+                    &CreatePrRequest {
+                        title,
+                        body,
+                        base_branch: record.base_branch.clone(),
+                        draft: false,
+                    },
+                )
+                .await
+                .map_err(|e| e.message)
+        }
+        .await;
+        match result {
+            Ok(created) => {
+                let url = created.url.clone();
+                self.update(id, |w| {
+                    w.pr_url = Some(created.url.clone());
+                    w.pr_number = created.number;
+                })
+                .await;
+                self.finish_step(id, "pr", StepState::Passed, format!("Opened {url}."))
+                    .await;
+            }
+            Err(why) => self.finish_step(id, "pr", StepState::Failed, why).await,
+        }
+    }
+
+    /// Merges the worker's pull request. Only runs on a click or with auto-merge on for the lead.
+    pub(crate) async fn merge(&self, id: &str) {
+        let ready = self
+            .get(id)
+            .await
+            .is_some_and(|w| w.steps[1].state == StepState::Passed && w.pr_number.is_some());
+        if !ready || !self.claim(id, "merge").await {
+            return;
+        }
+        let Some(worker) = self.get(id).await else {
+            return;
+        };
+        let number = worker.pr_number.unwrap_or_default();
+        match self
+            .forge
+            .merge_pr(Path::new(&worker.worktree.path), number)
+            .await
+        {
+            Ok(()) => {
+                self.finish_step(
+                    id,
+                    "merge",
+                    StepState::Passed,
+                    format!(
+                        "Merged pull request #{number} into {}.",
+                        worker.worktree.base_branch
+                    ),
+                )
+                .await;
+            }
+            Err(error) => {
+                self.finish_step(id, "merge", StepState::Failed, error.message)
+                    .await;
+            }
+        }
+    }
+
+    /// Starts the step the user clicked, validating the order.
+    pub(crate) async fn click(&self, id: &str, step: &str) -> Result<(), String> {
+        let worker = self
+            .get(id)
+            .await
+            .ok_or_else(|| "That worker no longer exists. Reload the Workers list.".to_owned())?;
+        if worker.state != WorkerState::Finished {
+            return Err(
+                "The worker has not finished yet. Wait for it to report, then try again."
+                    .to_owned(),
+            );
+        }
+        let me = self.clone();
+        let id = id.to_owned();
+        match step {
+            "pr" => {
+                if !matches!(
+                    worker.steps[0].state,
+                    StepState::Passed | StepState::Skipped
+                ) {
+                    return Err("Open the pull request after the checks pass. Run the checks first, or fix what failed.".to_owned());
+                }
+                tokio::spawn(async move { me.open_pr(&id).await });
+            }
+            "merge" => {
+                if worker.steps[1].state != StepState::Passed {
+                    return Err(
+                        "Merge after the pull request is open. Open the pull request first."
+                            .to_owned(),
+                    );
+                }
+                tokio::spawn(async move { me.merge(&id).await });
+            }
+            _ => return Err("Unknown pipeline step.".to_owned()),
+        }
+        Ok(())
+    }
+}
+
+enum Outcome {
+    Finished,
+    Failed(String),
+    Stopped,
+    Stalled,
+    Running,
+    Unchanged,
+}
+
+fn write_task_file(worktree: &WorktreeRecord, task: &str) -> std::io::Result<()> {
+    let root = Path::new(&worktree.cwd);
+    let file = root.join(TASK_FILE);
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(file, task_file(task, worktree))?;
+    // Keeps the task and report out of the branch the pull request is made from.
+    let _ = crate::git_exclude::ensure_gnomcode_excluded(root);
+    Ok(())
+}
+
+fn agent_label(db: &Database, agent: &str) -> String {
+    if let Some(profile) = agent.strip_prefix("generic-cli:")
+        && let Ok(rows) = db.generic_cli_profiles()
+        && let Some(row) = rows.iter().find(|r| r["id"].as_str() == Some(profile))
+    {
+        let name = row["name"].as_str().unwrap_or(profile);
+        return name.to_owned();
+    }
+    match agent {
+        "claude" | "claude-code" => "Claude Code".to_owned(),
+        "codex" => "Codex".to_owned(),
+        "antigravity" => "Antigravity".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+fn detect_checks(worktree: &Path) -> Option<String> {
+    if let Ok(raw) = std::fs::read_to_string(worktree.join("package.json"))
+        && serde_json::from_str::<Value>(&raw)
+            .ok()
+            .is_some_and(|v| v["scripts"]["test"].is_string())
+    {
+        return Some("npm test".to_owned());
+    }
+    worktree
+        .join("Cargo.toml")
+        .is_file()
+        .then(|| "cargo test".to_owned())
+}
+
+/// Runs a shell command line in `dir`; returns whether it passed and its last output lines.
+async fn run_shell(command: &str, dir: &Path) -> Result<(bool, String), String> {
+    let mut cmd = if cfg!(windows) {
+        let mut c = tokio::process::Command::new("cmd");
+        c.args(["/C", command]);
+        c
+    } else {
+        let mut c = tokio::process::Command::new("sh");
+        c.args(["-c", command]);
+        c
+    };
+    cmd.current_dir(dir)
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    let output = tokio::time::timeout(CHECK_TIMEOUT, cmd.output())
+        .await
+        .map_err(|_| "it ran longer than 30 minutes and was cancelled.".to_owned())?
+        .map_err(|e| e.to_string())?;
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    let keep = lines.len().saturating_sub(20);
+    let tail = gnomcode_core::redact::redact_chat_content(&lines[keep..].join("\n"));
+    Ok((output.status.success(), tail))
+}
+
+// ---- background loop and commands -------------------------------------------------------------
+
+/// Watches live workers every two seconds for the life of the daemon.
+pub(crate) fn spawn(db: Arc<Mutex<Database>>) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let supervisor = Supervisor::live(&db);
+        // A restart interrupts any step that was running; make it due again.
+        {
+            let _store = STORE.lock().await;
+            let guard = db.lock().await;
+            let mut all = load_all(&guard);
+            for worker in &mut all {
+                for step in &mut worker.steps {
+                    if step.state == StepState::Running {
+                        step.state = StepState::Pending;
+                    }
+                }
+            }
+            save_all(&guard, &all);
+        }
+        let mut ticker = tokio::time::interval(Duration::from_secs(2));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            ticker.tick().await;
+            supervisor.tick().await;
+            let ids: Vec<String> = load_all(&*db.lock().await)
+                .into_iter()
+                .filter(|w| w.state == WorkerState::Finished)
+                .map(|w| w.id)
+                .collect();
+            for id in ids {
+                supervisor.advance(&id).await;
+            }
+        }
+    })
+}
+
+fn worker_json(worker: &Worker) -> Value {
+    let mut value = serde_json::to_value(worker).unwrap_or(Value::Null);
+    if let Some(object) = value.as_object_mut() {
+        object.remove("digest");
+        object.remove("seen_busy");
+        object.insert(
+            "worktree_path".into(),
+            json!(gnomcode_platform::workspaces::display_path(Path::new(
+                &worker.worktree.path
+            ))),
+        );
+        object.insert("branch".into(), json!(worker.worktree.branch));
+        object.insert("base_branch".into(), json!(worker.worktree.base_branch));
+        object.remove("worktree");
+    }
+    value
+}
+
+fn error(message: &str) -> Value {
+    json!({"type": "error", "message": message})
+}
+
+fn start_reply(result: Result<Worker, StartError>, kind: &str) -> Value {
+    match result {
+        Ok(worker) => json!({"type": kind, "ok": true, "worker": worker_json(&worker)}),
+        Err(StartError::Refused {
+            message,
+            alternatives,
+        }) => {
+            json!({"type": kind, "ok": false, "refused": {"message": message, "alternatives": alternatives}})
+        }
+        Err(StartError::Invalid(message) | StartError::Failed(message)) => error(&message),
+    }
+}
+
+/// Agents a worker can run: Gnomcode's agents and the saved CLI profiles, each with its limit
+/// reading and stop threshold so the picker can show why one is unavailable.
+fn agent_choices(db: &Database) -> Vec<Value> {
+    let settings = load_settings(db);
+    let snapshots = db.get_latest_quota_snapshots().unwrap_or_default();
+    let now = Utc::now();
+    let mut choices = Vec::new();
+    let mut push = |id: String, name: String, installed: bool| {
+        let provider = provider_for(&id);
+        let used = tightest(&snapshots, &provider, now).map(|(used, _, _)| used);
+        let stop = settings.stop_for(&provider);
+        choices.push(json!({
+            "id": id, "name": name, "installed": installed, "provider": provider,
+            "used_pct": used, "stop_pct": stop,
+            "blocked": used.is_some_and(|u| u >= stop),
+        }));
+    };
+    for agent in [
+        gnomcode_core::AgentId::ClaudeCode,
+        gnomcode_core::AgentId::Codex,
+        gnomcode_core::AgentId::Antigravity,
+    ] {
+        let id = agent.as_str();
+        let binary = if id == "claude-code" { "claude" } else { id };
+        push(
+            id.to_owned(),
+            agent_label(db, id),
+            gnomcode_platform::executables::executable_available(binary),
+        );
+    }
+    for row in db.generic_cli_profiles().unwrap_or_default() {
+        if let Some(id) = row["id"].as_str() {
+            let name = row["name"].as_str().unwrap_or(id).to_owned();
+            push(format!("generic-cli:{id}"), name, true);
+        }
+    }
+    choices
+}
+
+/// Handles `workers_*` commands (local and paired Remote).
+pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
+    let kind = request
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let text = |key: &str| {
+        request
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+    };
+    match kind {
+        "workers_list" => {
+            let supervisor = Supervisor::live(db);
+            let lead = text("lead_id");
+            if lead.is_empty() {
+                return error("Open a lead chat to see its workers.");
+            }
+            let workers = supervisor.list(lead).await;
+            let guard = db.lock().await;
+            let settings = load_settings(&guard);
+            json!({
+                "type": "workers_list",
+                "workers": workers.iter().map(worker_json).collect::<Vec<_>>(),
+                "agents": agent_choices(&guard),
+                "auto_merge": settings.auto_merge_leads.iter().any(|l| l == lead),
+            })
+        }
+        "workers_start" => {
+            let lead = text("lead_id").to_owned();
+            let repo = {
+                let guard = db.lock().await;
+                crate::workspace_files::resolve_session_workspace(&guard, &lead)
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            };
+            let supervisor = Supervisor::live(db);
+            start_reply(
+                supervisor
+                    .start(StartRequest {
+                        lead_id: lead,
+                        agent: text("agent").to_owned(),
+                        task: text("task").to_owned(),
+                        repo_path: repo,
+                    })
+                    .await,
+                "workers_start",
+            )
+        }
+        "workers_retry" => start_reply(
+            Supervisor::live(db).retry(text("id")).await,
+            "workers_retry",
+        ),
+        "workers_stop" => match Supervisor::live(db).stop(text("id")).await {
+            Ok(worker) => {
+                json!({"type": "workers_stop", "ok": true, "worker": worker_json(&worker)})
+            }
+            Err(why) => error(&why),
+        },
+        "workers_step" => {
+            let supervisor = Supervisor::live(db);
+            let result = match text("step") {
+                "checks" => supervisor.rerun_checks(text("id")).await,
+                step => supervisor.click(text("id"), step).await,
+            };
+            match result {
+                Ok(()) => json!({"type": "workers_step", "ok": true}),
+                Err(why) => error(&why),
+            }
+        }
+        "workers_auto_merge" => {
+            let lead = text("lead_id").to_owned();
+            let on = request
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let _store = STORE.lock().await;
+            let guard = db.lock().await;
+            let mut settings = load_settings(&guard);
+            settings.auto_merge_leads.retain(|l| l != &lead);
+            if on && !lead.is_empty() {
+                settings.auto_merge_leads.push(lead);
+            }
+            match save_settings(&guard, &settings) {
+                Ok(()) => json!({"type": "workers_auto_merge", "ok": true, "enabled": on}),
+                Err(why) => error(&why),
+            }
+        }
+        "workers_settings" => {
+            let guard = db.lock().await;
+            json!({"type": "workers_settings", "settings": load_settings(&guard), "agents": agent_choices(&guard)})
+        }
+        "workers_settings_save" => {
+            let Some(raw) = request.get("settings") else {
+                return error("No settings were sent. Reload Settings and try again.");
+            };
+            let Ok(mut settings) = serde_json::from_value::<Settings>(raw.clone()) else {
+                return error(
+                    "The worker settings were not understood. Reload Settings and try again.",
+                );
+            };
+            let valid_pct = |p: f64| p.is_finite() && (1.0..=100.0).contains(&p);
+            if !valid_pct(settings.default_stop_pct)
+                || !settings.stop_pct.values().all(|p| valid_pct(*p))
+            {
+                return error(
+                    "A stop threshold must be between 1 and 100 percent. Enter a number in that range and save again.",
+                );
+            }
+            if !(1.0..=1440.0).contains(&settings.stall_minutes) {
+                return error(
+                    "The stall time must be between 1 and 1440 minutes. Enter a number in that range and save again.",
+                );
+            }
+            settings.checks_command = settings.checks_command.trim().to_owned();
+            if settings.checks_command.chars().count() > 500
+                || settings.checks_command.contains('\0')
+            {
+                return error(
+                    "The check command is too long or invalid. Use a single command line under 500 characters.",
+                );
+            }
+            let _store = STORE.lock().await;
+            let guard = db.lock().await;
+            // Per-lead auto-merge is edited from the lead chat, never from this form.
+            settings.auto_merge_leads = load_settings(&guard).auto_merge_leads;
+            match save_settings(&guard, &settings) {
+                Ok(()) => {
+                    json!({"type": "workers_settings_save", "ok": true, "settings": settings})
+                }
+                Err(why) => error(&why),
+            }
+        }
+        "workers_of" => {
+            let session = text("session_id");
+            let guard = db.lock().await;
+            let root = guard
+                .conversation_id(session)
+                .unwrap_or_else(|_| session.to_owned());
+            let found = load_all(&guard)
+                .into_iter()
+                .find(|w| w.session_id == session || w.session_id == root);
+            match found {
+                Some(w) => json!({"type": "workers_of", "worker_of": {
+                    "lead_id": w.lead_id, "worker_id": w.id, "state": w.state}}),
+                None => json!({"type": "workers_of", "worker_of": null}),
+            }
+        }
+        _ => error("Unsupported worker command."),
+    }
+}
+
+#[cfg(test)]
+#[path = "workers_tests.rs"]
+mod tests;

@@ -85,6 +85,9 @@ pub(super) async fn launch_session_handler(
     Json(payload): Json<LaunchSessionRequest>,
 ) -> Result<axum::response::Response, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
+    if matches!(payload.agent.as_str(), "generic-cli" | "generic-cli-resume") {
+        return super::generic_cli::launch(state, payload).await;
+    }
     if let Some(effort) = &payload.effort
         && !crate::api::allows_effort(&payload.agent, payload.model.as_deref(), effort).await
     {
@@ -471,6 +474,7 @@ pub(super) async fn delete_conversation_handler(
             .and_then(|()| db.hide_conversation(&native))
             .and_then(|()| db.delete_session_chat_with_host(&native, &id))
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        crate::hibernation::forget_hibernated(&db, &[&id, &native]);
         ids
     };
     crate::attachments::remove_chat_attachments_everywhere(attachment_ids).await;
@@ -771,6 +775,16 @@ pub(super) async fn prompt_session_handler(
             .into_response());
     }
 
+    // A hibernated chat wakes automatically; the fresh-start notice is returned to the caller.
+    let woke = match crate::hibernation::wake_for_prompt(&state.db, &id).await {
+        Ok(woke) => woke,
+        Err((status, message)) => {
+            return Ok((status, Json(json!({ "ok": false, "message": message }))).into_response());
+        }
+    };
+    let is_hibernated = woke.is_some();
+    let wake_notice: Option<String> = woke.flatten();
+
     let claimed = payload
         .id
         .as_deref()
@@ -793,7 +807,18 @@ pub(super) async fn prompt_session_handler(
         id: msg_id.to_owned(),
         done: false,
     });
-    let delivered = crate::deliver_conversation_prompt(&state.db, &id, text).await;
+    let mut delivered = crate::deliver_conversation_prompt(&state.db, &id, text).await;
+    if is_hibernated {
+        // A freshly woken CLI needs a moment before it accepts input; wait for its prompt
+        // instead of failing or queueing the first message.
+        for _ in 0..20 {
+            if !matches!(delivered, Err(crate::HandoffError::NotReady)) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            delivered = crate::deliver_conversation_prompt(&state.db, &id, text).await;
+        }
+    }
     if let Some(mut guard) = guard.take() {
         guard.done = true;
         crate::settle_prompt_id(&id, &guard.id, delivered.is_ok().then_some("sent"));
@@ -803,7 +828,9 @@ pub(super) async fn prompt_session_handler(
             "ok": true,
             "status": "sent",
             "id": payload.id,
-            "session_id": id
+            "session_id": id,
+            "woke": is_hibernated,
+            "notice": wake_notice,
         }))
         .into_response()),
         Err(error @ (crate::HandoffError::Busy | crate::HandoffError::NotReady))
@@ -1089,6 +1116,12 @@ pub(super) async fn list_sessions_handler(
                 db.chat_presentation(&s.id)
                     .is_ok_and(|(_, archived)| archived)
             );
+            if let Some(hib) = crate::hibernation::load_hibernated(&db).get(&s.id) {
+                row["hibernated"] = serde_json::json!(true);
+                row["freed_memory_bytes"] = serde_json::json!(hib.freed_memory_bytes);
+            } else {
+                row["hibernated"] = serde_json::json!(false);
+            }
             row
         })
         .collect();

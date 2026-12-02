@@ -33,6 +33,7 @@ mod automation;
 mod conversation;
 mod doctor;
 mod files;
+pub(crate) mod generic_cli;
 mod handoff;
 mod models;
 mod pricing;
@@ -43,6 +44,7 @@ mod remote;
 mod report;
 mod sessions;
 mod settings;
+mod slack;
 mod sync;
 mod update;
 use account::*;
@@ -62,6 +64,7 @@ use remote::*;
 pub use report::*;
 pub use sessions::*;
 use settings::*;
+use slack::*;
 use sync::*;
 use update::*;
 
@@ -155,10 +158,18 @@ pub fn build_router(state: AppState) -> Router {
             get(crate::handoff_eval::get_handler),
         )
         .route("/api/v1/sessions", get(list_sessions_handler))
+        .route(
+            "/api/v1/sessions/hibernated",
+            get(crate::hibernation::list_hibernated_handler),
+        )
         .route("/api/v1/conversations", get(list_conversations_handler))
         .route("/api/v1/search/messages", get(search_messages_handler))
         .route("/api/v1/sessions/hosted", get(list_hosted_sessions_handler))
         .route("/api/v1/sessions/launch", post(launch_session_handler))
+        .route(
+            "/api/v1/generic-cli/profiles",
+            get(generic_cli::get_profiles).post(generic_cli::save_profile),
+        )
         .route("/api/v1/wsl/distros", get(wsl_distros_handler))
         .route("/api/v1/wsl/integrate", post(wsl_integrate_handler))
         .route(
@@ -185,7 +196,27 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/sessions/{id}/worktree/recover",
             post(crate::worktree_api::recover_handler),
         )
+        .route(
+            "/api/v1/sessions/{id}/worktree/setup",
+            get(crate::worktree_api::setup_status_handler),
+        )
+        .route(
+            "/api/v1/sessions/{id}/worktree/setup/consent",
+            post(crate::worktree_api::setup_consent_handler),
+        )
+        .route(
+            "/api/v1/sessions/{id}/worktree/setup/retry",
+            post(crate::worktree_api::setup_retry_handler),
+        )
         .route("/api/v1/sessions/{id}/stop", post(stop_session_handler))
+        .route(
+            "/api/v1/sessions/{id}/hibernate",
+            post(crate::hibernation::hibernate_session_handler),
+        )
+        .route(
+            "/api/v1/sessions/{id}/wake",
+            post(crate::hibernation::wake_session_handler),
+        )
         .route(
             "/api/v1/sessions/{id}",
             axum::routing::delete(delete_conversation_handler),
@@ -233,6 +264,45 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/settings/notifications",
             get(notification_settings_get_handler).post(notification_settings_post_handler),
+        )
+        .route(
+            "/api/v1/settings/hibernation",
+            get(crate::hibernation::settings_get_handler)
+                .post(crate::hibernation::settings_post_handler),
+        )
+        .route(
+            "/api/v1/settings/slack",
+            get(slack_settings_get_handler)
+                .post(slack_settings_post_handler)
+                .delete(slack_settings_delete_handler),
+        )
+        .route(
+            "/api/v1/settings/slack/test-connection",
+            post(slack_test_connection_handler),
+        )
+        .route(
+            "/api/v1/settings/slack/channels",
+            get(slack_channels_get_handler),
+        )
+        .route(
+            "/api/v1/settings/slack/test-message",
+            post(slack_test_message_handler),
+        )
+        .route(
+            "/api/v1/settings/bitbucket",
+            get(bitbucket_settings_get_handler).post(bitbucket_settings_post_handler),
+        )
+        .route(
+            "/api/v1/settings/bitbucket/test",
+            post(bitbucket_settings_test_handler),
+        )
+        .route(
+            "/api/v1/settings/gitlab",
+            get(gitlab_settings_get_handler).post(gitlab_settings_post_handler),
+        )
+        .route(
+            "/api/v1/settings/gitlab/test",
+            post(gitlab_settings_test_handler),
         )
         .route(
             "/api/v1/pricing/custom",
@@ -347,6 +417,24 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/sessions/{id}/artifacts",
             get(crate::session_artifacts::get_handler),
+        )
+        .route(
+            "/api/v1/sessions/{id}/proof",
+            get(crate::proof::list_handler)
+                .post(crate::proof::add_handler)
+                .layer(axum::extract::DefaultBodyLimit::max(22 * 1024 * 1024)),
+        )
+        .route(
+            "/api/v1/sessions/{id}/proof/{proof_id}/content",
+            get(crate::proof::content_handler),
+        )
+        .route(
+            "/api/v1/sessions/{id}/proof/{proof_id}/review",
+            axum::routing::patch(crate::proof::review_handler),
+        )
+        .route(
+            "/api/v1/sessions/{id}/proof/{proof_id}",
+            axum::routing::delete(crate::proof::delete_handler),
         )
         .route("/api/v1/sessions/{id}/switch", post(switch_session_handler))
         .route("/api/v1/sessions/{id}/resume", post(resume_session_handler))

@@ -1,0 +1,747 @@
+//! Session hibernation persistence, API handlers, and idle background reaper.
+
+use axum::Json;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::IntoResponse;
+use chrono::Utc;
+use gnomcode_core::hibernation::{
+    HibernateCandidate, HibernateDecision, HibernatedSessionState, HibernationSettings,
+    prepare_scrollback, select_resume_plan,
+};
+use gnomcode_store::Database;
+use serde::Deserialize;
+use serde_json::json;
+use std::collections::HashMap;
+use std::sync::Arc;
+use tokio::sync::Mutex;
+
+use crate::api::{AppState, validate_auth};
+
+const SETTINGS_KEY: &str = "hibernation_settings";
+const SESSIONS_KEY: &str = "hibernated_sessions";
+
+/// Loads persisted hibernation settings, falling back to defaults.
+#[must_use]
+pub(crate) fn load_settings(db: &Database) -> HibernationSettings {
+    db.conn_query_pref(SETTINGS_KEY)
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<HibernationSettings>(&raw).ok())
+        .map_or_else(HibernationSettings::default, HibernationSettings::sanitized)
+}
+
+/// Persists sanitized hibernation settings.
+pub(crate) fn save_settings(
+    db: &Database,
+    settings: HibernationSettings,
+) -> Result<HibernationSettings, String> {
+    let clean = settings.sanitized();
+    let encoded = serde_json::to_string(&clean)
+        .map_err(|e| format!("Could not encode hibernation settings: {e}"))?;
+    db.conn_execute_pref(SETTINGS_KEY, &encoded)
+        .map_err(|e| format!("Could not save hibernation settings: {e}"))?;
+    Ok(clean)
+}
+
+/// Loads all persisted hibernated session states keyed by session ID.
+#[must_use]
+pub(crate) fn load_hibernated(db: &Database) -> HashMap<String, HibernatedSessionState> {
+    db.conn_query_pref(SESSIONS_KEY)
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<HashMap<String, HibernatedSessionState>>(&raw).ok())
+        .unwrap_or_default()
+}
+
+/// Persists the hibernated session map.
+pub(crate) fn save_hibernated(
+    db: &Database,
+    map: &HashMap<String, HibernatedSessionState>,
+) -> Result<(), String> {
+    let encoded = serde_json::to_string(map)
+        .map_err(|e| format!("Could not encode hibernated sessions: {e}"))?;
+    db.conn_execute_pref(SESSIONS_KEY, &encoded)
+        .map_err(|e| format!("Could not save hibernated sessions: {e}"))
+}
+
+/// Best-effort RSS memory measurement for a process ID, if measurable on this platform.
+#[must_use]
+fn measure_process_rss_bytes(_pid: u32) -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        let status = std::fs::read_to_string(format!("/proc/{_pid}/status")).ok()?;
+        for line in status.lines() {
+            if let Some(rest) = line.strip_prefix("VmRSS:") {
+                let kb: u64 = rest.split_whitespace().next()?.parse().ok()?;
+                return Some(kb.saturating_mul(1024));
+            }
+        }
+        None
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+/// `GET /api/v1/settings/hibernation`
+pub(crate) async fn settings_get_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> Result<impl IntoResponse, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    let db = state.db.lock().await;
+    Ok(Json(load_settings(&db)))
+}
+
+/// `POST /api/v1/settings/hibernation`
+pub(crate) async fn settings_post_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Json(payload): Json<HibernationSettings>,
+) -> Result<axum::response::Response, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    let db = state.db.lock().await;
+    match save_settings(&db, payload) {
+        Ok(saved) => Ok(Json(saved).into_response()),
+        Err(msg) => Ok((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({
+                "ok": false,
+                "message": format!("Could not save hibernation settings: {msg}. Try again or check disk space."),
+            })),
+        )
+            .into_response()),
+    }
+}
+
+/// `GET /api/v1/sessions/hibernated`
+pub(crate) async fn list_hibernated_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> Result<impl IntoResponse, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    let db = state.db.lock().await;
+    let sessions: Vec<HibernatedSessionState> = load_hibernated(&db).into_values().collect();
+    Ok(Json(json!({ "sessions": sessions })))
+}
+
+/// Drops hibernation entries for deleted chats so stale badges never reappear.
+pub(crate) fn forget_hibernated(db: &Database, ids: &[&str]) {
+    let mut map = load_hibernated(db);
+    let before = map.len();
+    for id in ids {
+        map.remove(*id);
+    }
+    if map.len() != before {
+        let _ = save_hibernated(db, &map);
+    }
+}
+
+/// Stops a hosted agent. An agent that is already gone counts as stopped.
+async fn stop_hosted(target: &str) -> Result<(), gnomcode_pty::Error> {
+    match gnomcode_pty::stop_session(target).await {
+        Ok(()) | Err(gnomcode_pty::Error::SessionNotFound(_)) => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+/// Optional payload for manual hibernation (e.g. client-supplied scrollback or draft check).
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct HibernateRequest {
+    /// Optional terminal scrollback snapshot captured by the client.
+    #[serde(default)]
+    pub scrollback: Option<String>,
+    /// True if the user currently has unsent text in the composer.
+    #[serde(default)]
+    pub has_unsent_input: bool,
+}
+
+/// `POST /api/v1/sessions/{id}/hibernate`
+pub(crate) async fn hibernate_session_handler(
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    State(state): State<AppState>,
+    payload: Option<Json<HibernateRequest>>,
+) -> Result<axum::response::Response, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    let req = payload.map(|Json(p)| p).unwrap_or_default();
+
+    let _guard = crate::CONVERSATION_CONTROL.lock().await;
+
+    // Gather session metadata and check safety guards.
+    let (agent, repo_path, model, native_id, host_id, child_pid, is_working, waiting_approval) = {
+        let db = state.db.lock().await;
+        let map = load_hibernated(&db);
+        if let Some(existing) = map.get(&id) {
+            return Ok(Json(json!({
+                "ok": true,
+                "session_id": id,
+                "hibernated": true,
+                "freed_memory_bytes": existing.freed_memory_bytes,
+                "state": existing,
+            }))
+            .into_response());
+        }
+
+        let sessions = db.list_active_sessions(usize::MAX).unwrap_or_default();
+        let hosted = gnomcode_pty::list_active_sessions();
+        let host = crate::remote::conversation_host(&db, &id, &sessions, &hosted)
+            .ok()
+            .flatten();
+        let session = sessions.iter().find(|s| s.id == id);
+
+        let is_working = session.is_some_and(|s| {
+            matches!(
+                s.state,
+                gnomcode_core::SessionState::Thinking | gnomcode_core::SessionState::Tool
+            )
+        });
+        let waiting_approval =
+            session.is_some_and(|s| s.state == gnomcode_core::SessionState::AwaitingApproval);
+
+        let launch = db.conversation_launch(&id).ok().flatten();
+        if host.is_none() && session.is_none() && launch.is_none() {
+            return Ok((
+                StatusCode::NOT_FOUND,
+                Json(json!({
+                    "ok": false,
+                    "message": "Could not hibernate this session because it was not found. Refresh the session list and try again.",
+                })),
+            )
+                .into_response());
+        }
+
+        let agent = host
+            .as_ref()
+            .map(|h| h.agent.clone())
+            .or_else(|| session.map(|s| s.agent.as_str().to_owned()))
+            .or_else(|| launch.as_ref().map(|l| l.agent.clone()))
+            .unwrap_or_else(|| "claude-code".to_owned());
+        let repo_path = host
+            .as_ref()
+            .map(|h| h.repo_path.clone())
+            .or_else(|| launch.as_ref().map(|l| l.repo.clone()))
+            .unwrap_or_default();
+        let model = host
+            .as_ref()
+            .and_then(|h| h.model.clone())
+            .or_else(|| session.and_then(|s| s.model.clone()))
+            .or_else(|| launch.and_then(|l| l.model));
+        let native_id = host
+            .as_ref()
+            .and_then(|h| h.native_id.clone())
+            .or_else(|| session.map(|s| s.id.clone()));
+        let host_id = host.as_ref().map(|h| h.session_id.clone());
+        let child_pid = host.as_ref().map(|h| h.child_pid);
+
+        (
+            agent,
+            repo_path,
+            model,
+            native_id,
+            host_id,
+            child_pid,
+            is_working,
+            waiting_approval,
+        )
+    };
+
+    if is_working {
+        return Ok((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "ok": false,
+                "message": "Could not hibernate this session because the agent is still working. Wait for the current turn to finish or stop it, then try again.",
+            })),
+        )
+            .into_response());
+    }
+    if waiting_approval {
+        return Ok((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "ok": false,
+                "message": "Could not hibernate this session because it is waiting for your approval. Approve or deny the pending request first, then try again.",
+            })),
+        )
+            .into_response());
+    }
+    if req.has_unsent_input {
+        return Ok((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "ok": false,
+                "message": "Could not hibernate this session because you have unsent input in the composer. Send or clear your draft, then try again.",
+            })),
+        )
+            .into_response());
+    }
+
+    let Some(target) = host_id.as_deref() else {
+        return Ok((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "ok": false,
+                "message": "Could not hibernate this session because Gnomcode is not running it, so there is nothing to free. Only chats started in Gnomcode can hibernate; use Continue here to start a managed chat.",
+            })),
+        )
+            .into_response());
+    };
+
+    let freed_memory_bytes = child_pid.and_then(measure_process_rss_bytes);
+
+    crate::approvals::global().revoke(target);
+    if let Err(err) = stop_hosted(target).await {
+        return Ok((
+            StatusCode::BAD_GATEWAY,
+            Json(json!({
+                "ok": false,
+                "message": format!("Could not hibernate this session because the agent did not stop ({err}). It is still running and was left as is. Try again, or stop the chat first."),
+            })),
+        )
+            .into_response());
+    }
+
+    let saved = HibernatedSessionState {
+        session_id: id.clone(),
+        agent,
+        repo_path,
+        model,
+        native_id,
+        hibernated_at: Utc::now().to_rfc3339(),
+        scrollback: prepare_scrollback(req.scrollback.as_deref().unwrap_or("")),
+        freed_memory_bytes,
+        manual: true,
+    };
+
+    {
+        let db = state.db.lock().await;
+        let mut map = load_hibernated(&db);
+        map.insert(id.clone(), saved.clone());
+        if let Err(msg) = save_hibernated(&db, &map) {
+            return Ok((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "ok": false,
+                    "message": format!("Stopped the session, but could not save its hibernation state: {msg}. Start a new chat or check disk space."),
+                })),
+            )
+                .into_response());
+        }
+    }
+
+    Ok(Json(json!({
+        "ok": true,
+        "session_id": id,
+        "hibernated": true,
+        "freed_memory_bytes": freed_memory_bytes,
+        "state": saved,
+    }))
+    .into_response())
+}
+
+/// Wakes a hibernated session, returning `(fresh_start, notice, scrollback)` on success
+/// or a plain-English what/why/recovery error message on failure.
+pub(crate) async fn wake_session_inner(
+    db: &Arc<Mutex<Database>>,
+    id: &str,
+) -> Result<(bool, Option<String>, String), (StatusCode, String)> {
+    let saved = {
+        let db = db.lock().await;
+        load_hibernated(&db).get(id).cloned()
+    };
+    let Some(saved) = saved else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            "Could not wake this session because it is not hibernated. Refresh the session list or start a new chat."
+                .to_owned(),
+        ));
+    };
+
+    let plan = select_resume_plan(
+        &saved.agent,
+        saved.native_id.as_deref(),
+        saved.model.as_deref(),
+    );
+
+    if saved.repo_path.is_empty() {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Could not wake this session because its workspace folder is unknown, so there is nowhere to start the agent. Open the chat in its folder or start a new chat."
+                .to_owned(),
+        ));
+    }
+    {
+        let repo = std::path::Path::new(&saved.repo_path);
+        if gnomcode_pty::wsl::target(repo).is_none() && !repo.is_dir() {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "Could not wake this session because its workspace folder ({}) is missing or unavailable. Reconnect the drive or restore the folder, then press Wake again.",
+                    saved.repo_path
+                ),
+            ));
+        }
+
+        let spawn_result = if !plan.fresh_start {
+            if let Some(native_id) = saved
+                .native_id
+                .as_deref()
+                .and_then(gnomcode_core::hibernation::clean_native_id)
+            {
+                gnomcode_pty::resume_session(id, &saved.agent, repo, native_id).await
+            } else {
+                gnomcode_pty::launch_session(id, &saved.agent, repo, saved.model.as_deref()).await
+            }
+        } else {
+            gnomcode_pty::launch_session(id, &saved.agent, repo, saved.model.as_deref()).await
+        };
+
+        if let Err(err) = spawn_result {
+            return Err((
+                StatusCode::UNPROCESSABLE_ENTITY,
+                format!(
+                    "Could not wake this {} session because launching `{}` failed ({err}). Verify the CLI is installed and on your PATH, then press Wake again.",
+                    saved.agent, plan.executable
+                ),
+            ));
+        }
+    }
+
+    {
+        let db = db.lock().await;
+        let mut map = load_hibernated(&db);
+        map.remove(id);
+        if let Err(msg) = save_hibernated(&db, &map) {
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!(
+                    "The agent started, but Gnomcode could not clear the hibernated mark ({msg}). Press Wake again or check disk space."
+                ),
+            ));
+        }
+    }
+
+    Ok((plan.fresh_start, plan.notice, saved.scrollback))
+}
+
+/// Wakes `id` if it is hibernated, before a prompt is delivered. Returns the fresh-start notice.
+/// Shared by the desktop and remote prompt routes.
+pub(crate) async fn wake_for_prompt(
+    db: &Arc<Mutex<Database>>,
+    id: &str,
+) -> Result<Option<Option<String>>, (StatusCode, String)> {
+    let hibernated = load_hibernated(&*db.lock().await).contains_key(id);
+    if !hibernated {
+        return Ok(None);
+    }
+    let _guard = crate::CONVERSATION_CONTROL.lock().await;
+    wake_session_inner(db, id)
+        .await
+        .map(|(_, notice, _)| Some(notice))
+}
+
+/// `POST /api/v1/sessions/{id}/wake`
+pub(crate) async fn wake_session_handler(
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    State(state): State<AppState>,
+) -> Result<axum::response::Response, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    let _guard = crate::CONVERSATION_CONTROL.lock().await;
+
+    match wake_session_inner(&state.db, &id).await {
+        Ok((fresh_start, notice, scrollback)) => Ok(Json(json!({
+            "ok": true,
+            "session_id": id,
+            "hibernated": false,
+            "fresh_start": fresh_start,
+            "notice": notice,
+            "scrollback": scrollback,
+        }))
+        .into_response()),
+        Err((status, message)) => {
+            Ok((status, Json(json!({ "ok": false, "message": message }))).into_response())
+        }
+    }
+}
+
+/// Runs one pass of the idle hibernation reaper against currently hosted sessions.
+pub(crate) async fn reap_idle_sessions_once(db: &Arc<Mutex<Database>>) {
+    let (settings, candidates) = {
+        let guard = db.lock().await;
+        let settings = load_settings(&guard);
+        if !settings.enabled {
+            return;
+        }
+        let hibernated = load_hibernated(&guard);
+        let sessions = guard.list_active_sessions(usize::MAX).unwrap_or_default();
+        let hosted = gnomcode_pty::list_active_sessions();
+        let now = Utc::now();
+
+        let mut list = Vec::new();
+        for record in hosted {
+            let root = guard
+                .conversation_id(&record.session_id)
+                .unwrap_or_else(|_| record.session_id.clone());
+            let session = sessions.iter().find(|s| s.id == root);
+            let is_working = session.is_some_and(|s| {
+                matches!(
+                    s.state,
+                    gnomcode_core::SessionState::Thinking | gnomcode_core::SessionState::Tool
+                )
+            });
+            let waiting_for_approval =
+                session.is_some_and(|s| s.state == gnomcode_core::SessionState::AwaitingApproval);
+            let has_unsent_input = guard
+                .scheduled_messages(&root)
+                .map(|msgs| msgs.iter().any(|m| m.status == "pending"))
+                .unwrap_or(false);
+            let last_ts = session.map(|s| s.last_event_at).or_else(|| {
+                chrono::DateTime::parse_from_rfc3339(&record.started_at)
+                    .ok()
+                    .map(|dt| dt.with_timezone(&Utc))
+            });
+            let idle_seconds = last_ts
+                .map(|t| now.signed_duration_since(t).num_seconds().max(0) as u64)
+                .unwrap_or(0);
+
+            let candidate = HibernateCandidate {
+                is_managed: true,
+                already_hibernated: hibernated.contains_key(&root),
+                is_working,
+                waiting_for_approval,
+                has_unsent_input,
+                idle_seconds,
+            };
+            if gnomcode_core::hibernation::evaluate_idle_policy(&candidate, &settings)
+                == HibernateDecision::Hibernate
+            {
+                list.push((root, record));
+            }
+        }
+        (settings, list)
+    };
+
+    if !settings.enabled || candidates.is_empty() {
+        return;
+    }
+
+    let _guard = crate::CONVERSATION_CONTROL.lock().await;
+    for (root, record) in candidates {
+        let freed_memory_bytes = measure_process_rss_bytes(record.child_pid);
+        crate::approvals::global().revoke(&record.session_id);
+        if let Err(err) = stop_hosted(&record.session_id).await {
+            tracing::warn!(
+                session = %record.session_id,
+                "hibernation skipped: the agent did not stop: {err}"
+            );
+            continue;
+        }
+
+        let saved = HibernatedSessionState {
+            session_id: root.clone(),
+            agent: record.agent,
+            repo_path: record.repo_path,
+            model: record.model,
+            native_id: record.native_id,
+            hibernated_at: Utc::now().to_rfc3339(),
+            scrollback: String::new(),
+            freed_memory_bytes,
+            manual: false,
+        };
+        let guard = db.lock().await;
+        let mut map = load_hibernated(&guard);
+        map.insert(root, saved);
+        let _ = save_hibernated(&guard, &map);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::build_router;
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt as _;
+
+    fn test_app() -> (axum::Router, Arc<Mutex<Database>>) {
+        let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
+        let app = build_router(AppState {
+            db: Arc::clone(&db),
+            bearer_token: "hib-token".to_owned(),
+            orchestrator: None,
+            remote: Arc::new(crate::remote::RemoteManager::new()),
+        });
+        (app, db)
+    }
+
+    #[tokio::test]
+    async fn hibernation_settings_api_persists_and_sanitizes() {
+        let (app, _db) = test_app();
+
+        let post = Request::builder()
+            .method("POST")
+            .uri("/api/v1/settings/hibernation")
+            .header("Host", "127.0.0.1")
+            .header("Authorization", "Bearer hib-token")
+            .header("Content-Type", "application/json")
+            .body(Body::from(r#"{"enabled":true,"idle_minutes":60}"#))
+            .expect("req");
+        let res = app.clone().oneshot(post).await.expect("res");
+        assert_eq!(res.status(), StatusCode::OK);
+
+        let get = Request::builder()
+            .uri("/api/v1/settings/hibernation")
+            .header("Host", "127.0.0.1")
+            .header("Authorization", "Bearer hib-token")
+            .body(Body::empty())
+            .expect("req");
+        let res = app.oneshot(get).await.expect("res");
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(res.into_body(), 4096)
+            .await
+            .expect("body");
+        let parsed: HibernationSettings = serde_json::from_slice(&body).expect("json");
+        assert!(parsed.enabled);
+        assert_eq!(parsed.idle_minutes, 60);
+    }
+
+    #[tokio::test]
+    async fn wake_missing_session_returns_actionable_error() {
+        let (app, _db) = test_app();
+
+        let wake = Request::builder()
+            .method("POST")
+            .uri("/api/v1/sessions/nonexistent/wake")
+            .header("Host", "127.0.0.1")
+            .header("Authorization", "Bearer hib-token")
+            .body(Body::empty())
+            .expect("req");
+        let res = app.oneshot(wake).await.expect("res");
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        let body = axum::body::to_bytes(res.into_body(), 4096)
+            .await
+            .expect("body");
+        let text = String::from_utf8_lossy(&body);
+        assert!(text.contains("not hibernated"));
+        assert!(text.contains("Refresh"));
+    }
+
+    fn state(id: &str, repo: &str) -> HibernatedSessionState {
+        HibernatedSessionState {
+            session_id: id.to_owned(),
+            agent: "claude-code".to_owned(),
+            repo_path: repo.to_owned(),
+            model: None,
+            native_id: Some("native-1".to_owned()),
+            hibernated_at: Utc::now().to_rfc3339(),
+            scrollback: String::new(),
+            freed_memory_bytes: None,
+            manual: true,
+        }
+    }
+
+    async fn post(app: &axum::Router, uri: &str, body: &str) -> (StatusCode, String) {
+        let req = Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header("Host", "127.0.0.1")
+            .header("Authorization", "Bearer hib-token")
+            .header("Content-Type", "application/json")
+            .body(Body::from(body.to_owned()))
+            .expect("req");
+        let res = app.clone().oneshot(req).await.expect("res");
+        let status = res.status();
+        let bytes = axum::body::to_bytes(res.into_body(), 8192)
+            .await
+            .expect("body");
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    #[tokio::test]
+    async fn wake_without_a_workspace_fails_and_keeps_the_hibernated_mark() {
+        let (app, db) = test_app();
+        {
+            let guard = db.lock().await;
+            let mut map = HashMap::new();
+            map.insert("s1".to_owned(), state("s1", ""));
+            save_hibernated(&guard, &map).expect("save");
+        }
+        let (status, text) = post(&app, "/api/v1/sessions/s1/wake", "").await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(text.contains("workspace folder is unknown"), "{text}");
+        assert!(text.contains("start a new chat"), "{text}");
+        assert!(load_hibernated(&*db.lock().await).contains_key("s1"));
+    }
+
+    #[tokio::test]
+    async fn wake_with_a_missing_folder_keeps_the_hibernated_mark() {
+        let (app, db) = test_app();
+        {
+            let guard = db.lock().await;
+            let mut map = HashMap::new();
+            map.insert(
+                "s2".to_owned(),
+                state("s2", "/definitely/not/here/gnomcode"),
+            );
+            save_hibernated(&guard, &map).expect("save");
+        }
+        let (status, text) = post(&app, "/api/v1/sessions/s2/wake", "").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(text.contains("missing or unavailable"), "{text}");
+        assert!(load_hibernated(&*db.lock().await).contains_key("s2"));
+    }
+
+    #[tokio::test]
+    async fn hibernating_an_unhosted_session_is_refused() {
+        let (app, db) = test_app();
+        db.lock()
+            .await
+            .save_conversation_launch("s3", "claude-code", "/tmp", None)
+            .expect("launch");
+        let (status, text) = post(&app, "/api/v1/sessions/s3/hibernate", "{}").await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(text.contains("not running it"), "{text}");
+        assert!(!load_hibernated(&*db.lock().await).contains_key("s3"));
+    }
+
+    #[tokio::test]
+    async fn hibernating_with_unsent_input_is_refused() {
+        let (app, db) = test_app();
+        db.lock()
+            .await
+            .save_conversation_launch("s4", "claude-code", "/tmp", None)
+            .expect("launch");
+        let (status, text) = post(
+            &app,
+            "/api/v1/sessions/s4/hibernate",
+            r#"{"has_unsent_input":true}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(text.contains("unsent input"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn forgetting_removes_only_the_named_entries() {
+        let (_app, db) = test_app();
+        let guard = db.lock().await;
+        let mut map = HashMap::new();
+        map.insert("a".to_owned(), state("a", "/tmp"));
+        map.insert("b".to_owned(), state("b", "/tmp"));
+        save_hibernated(&guard, &map).expect("save");
+        forget_hibernated(&guard, &["a", "zzz"]);
+        let left = load_hibernated(&guard);
+        assert!(!left.contains_key("a"));
+        assert!(left.contains_key("b"));
+    }
+
+    #[tokio::test]
+    async fn wake_for_prompt_ignores_awake_chats() {
+        let (_app, db) = test_app();
+        assert!(matches!(wake_for_prompt(&db, "nope").await, Ok(None)));
+    }
+}

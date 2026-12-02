@@ -9,6 +9,7 @@ pub mod chat_title;
 pub mod file_preview;
 pub mod gitchanges;
 pub mod handoff_eval;
+pub mod hibernation;
 pub mod notifications;
 pub mod presence;
 pub mod pricing;
@@ -20,6 +21,7 @@ pub mod routing;
 pub mod rules;
 pub mod subagent;
 pub mod update;
+pub mod worktree_recipe;
 pub mod wsl;
 
 use chrono::{DateTime, Utc};

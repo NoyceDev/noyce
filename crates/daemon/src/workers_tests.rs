@@ -1,0 +1,587 @@
+//! Worker tests. A small shell script stands in for the outside agent, but it runs as a real
+//! PTY host session (same host code as a normal chat), in a real git worktree.
+
+use super::*;
+use crate::pr_loop::{CreatedPr, ForgeFuture, ForgeKind, PrCheck, PrDetails, PrLoopError};
+use chrono::Duration as ChronoDuration;
+use gnomcode_core::TrustLevel;
+use std::path::PathBuf;
+use std::sync::Mutex as StdMutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("git");
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// A repository with one commit and a bare `origin` it can push to.
+fn repo_with_origin() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().expect("dir");
+    let origin = dir.path().join("origin.git");
+    std::fs::create_dir_all(&origin).expect("origin dir");
+    git(&origin, &["init", "-q", "--bare", "-b", "main"]);
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&repo).expect("repo dir");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.email", "t@example.com"]);
+    git(&repo, &["config", "user.name", "Test"]);
+    git(&repo, &["config", "commit.gpgsign", "false"]);
+    std::fs::write(repo.join("a.txt"), "one\n").expect("file");
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "init"]);
+    git(
+        &repo,
+        &["remote", "add", "origin", origin.to_str().expect("utf8")],
+    );
+    git(&repo, &["push", "-q", "-u", "origin", "main"]);
+    (dir, repo)
+}
+
+/// Hosts the fake agent script as a real PTY host session in a real worktree.
+struct ScriptHost {
+    worktrees: PathBuf,
+    script: StdMutex<String>,
+    launches: AtomicUsize,
+    prompts: StdMutex<Vec<String>>,
+}
+
+impl ScriptHost {
+    fn new(worktrees: PathBuf, script: &str) -> Arc<Self> {
+        Arc::new(Self {
+            worktrees,
+            script: StdMutex::new(script.to_owned()),
+            launches: AtomicUsize::new(0),
+            prompts: StdMutex::new(Vec::new()),
+        })
+    }
+}
+
+impl Host for ScriptHost {
+    fn launch<'a>(&'a self, request: &'a LaunchRequest) -> HostFuture<'a, Launched> {
+        Box::pin(async move {
+            let n = self.launches.fetch_add(1, Ordering::SeqCst);
+            let session_id = format!(
+                "wtest-{}-{n}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_nanos())
+            );
+            let worktree = wt::create(
+                &self.worktrees,
+                Path::new(&request.repo_path),
+                &session_id,
+                Some(&request.branch),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            let script = self.script.lock().expect("script").clone();
+            let cwd = PathBuf::from(&worktree.cwd);
+            let id = session_id.clone();
+            tokio::spawn(async move {
+                let (program, args): (&str, Vec<&str>) = if cfg!(windows) {
+                    ("cmd.exe", vec!["/c", script.as_str()])
+                } else {
+                    ("sh", vec!["-c", script.as_str()])
+                };
+                let _ =
+                    gnomcode_pty::run_pty_host(&id, "claude", &cwd, None, Some((program, &args)))
+                        .await;
+            });
+            for _ in 0..100 {
+                if gnomcode_pty::load_session_record(&session_id).is_ok() {
+                    return Ok(Launched {
+                        session_id,
+                        worktree,
+                    });
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            Err("the fake agent host did not start".to_owned())
+        })
+    }
+
+    fn send_task<'a>(&'a self, session_id: &'a str, text: &'a str) -> HostFuture<'a, ()> {
+        Box::pin(async move {
+            self.prompts.lock().expect("prompts").push(text.to_owned());
+            if let Ok(record) = gnomcode_pty::load_session_record(session_id) {
+                let _ = gnomcode_pty::send_input(&record, b"\r").await;
+            }
+            Ok(())
+        })
+    }
+
+    fn probe<'a>(&'a self, session_id: &'a str) -> HostFuture<'a, Probe> {
+        Box::pin(async move { Ok(probe_session(session_id).await) })
+    }
+
+    fn stop<'a>(&'a self, session_id: &'a str) -> HostFuture<'a, ()> {
+        Box::pin(async move { stop_session_fully(session_id).await })
+    }
+}
+
+#[derive(Default)]
+struct FakeForge {
+    created: StdMutex<Vec<String>>,
+    merged: StdMutex<Vec<u64>>,
+}
+
+impl ForgeProvider for FakeForge {
+    fn kind(&self) -> ForgeKind {
+        ForgeKind::Github
+    }
+    fn pr_details<'a>(&'a self, _: &'a Path, _: &'a str) -> ForgeFuture<'a, PrDetails> {
+        Box::pin(async { Err(PrLoopError::new("none", "no PR")) })
+    }
+    fn failing_check_log<'a>(&'a self, _: &'a Path, _: &'a PrCheck) -> ForgeFuture<'a, String> {
+        Box::pin(async { Ok(String::new()) })
+    }
+    fn create_pr<'a>(
+        &'a self,
+        _: &'a Path,
+        head: &'a str,
+        req: &'a CreatePrRequest,
+    ) -> ForgeFuture<'a, CreatedPr> {
+        Box::pin(async move {
+            self.created.lock().expect("created").push(head.to_owned());
+            Ok(CreatedPr {
+                forge: ForgeKind::Github,
+                number: Some(7),
+                url: "https://example.test/pull/7".to_owned(),
+                base_branch: req.base_branch.clone(),
+                head_branch: head.to_owned(),
+            })
+        })
+    }
+    fn merge_pr<'a>(&'a self, _: &'a Path, number: u64) -> ForgeFuture<'a, ()> {
+        Box::pin(async move {
+            self.merged.lock().expect("merged").push(number);
+            Ok(())
+        })
+    }
+}
+
+#[cfg(windows)]
+const FINISH_AND_EXIT: &str = "ping -n 2 127.0.0.1 >nul & echo working & mkdir .gnomcode\\worker & echo All-done> .gnomcode\\worker\\REPORT.md & echo feature> feature.txt & echo finished-line";
+#[cfg(not(windows))]
+const FINISH_AND_EXIT: &str = "sleep 1; echo working; mkdir -p .gnomcode/worker; echo All-done > .gnomcode/worker/REPORT.md; echo feature > feature.txt; echo finished-line";
+
+#[cfg(windows)]
+const REPORT_THEN_LINGER: &str = "echo working & mkdir .gnomcode\\worker & echo All-done> .gnomcode\\worker\\REPORT.md & ping -n 60 127.0.0.1 >nul";
+#[cfg(not(windows))]
+const REPORT_THEN_LINGER: &str =
+    "echo working; mkdir -p .gnomcode/worker; echo All-done > .gnomcode/worker/REPORT.md; sleep 60";
+
+#[cfg(windows)]
+const HELLO_THEN_SILENT: &str = "echo hello-from-worker & ping -n 60 127.0.0.1 >nul";
+#[cfg(not(windows))]
+const HELLO_THEN_SILENT: &str = "echo hello-from-worker; sleep 60";
+
+#[cfg(windows)]
+const CRASH: &str = "echo oops & exit /b 3";
+#[cfg(not(windows))]
+const CRASH: &str = "echo oops; exit 3";
+
+struct Rig {
+    _dir: tempfile::TempDir,
+    repo: PathBuf,
+    supervisor: Supervisor,
+    host: Arc<ScriptHost>,
+    forge: Arc<FakeForge>,
+}
+
+fn rig(script: &str, settle_ms: u64) -> Rig {
+    let (dir, repo) = repo_with_origin();
+    let worktrees = dir.path().join("worktrees");
+    let host = ScriptHost::new(worktrees, script);
+    let forge = Arc::new(FakeForge::default());
+    let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
+    let supervisor = Supervisor {
+        db,
+        host: host.clone(),
+        forge: forge.clone(),
+        timing: Timing {
+            settle: Duration::from_millis(settle_ms),
+        },
+    };
+    Rig {
+        _dir: dir,
+        repo,
+        supervisor,
+        host,
+        forge,
+    }
+}
+
+impl Rig {
+    async fn settings(&self, change: impl FnOnce(&mut Settings)) {
+        let guard = self.supervisor.db.lock().await;
+        let mut settings = load_settings(&guard);
+        change(&mut settings);
+        save_settings(&guard, &settings).expect("save settings");
+    }
+
+    async fn start(&self) -> Worker {
+        self.supervisor
+            .start(StartRequest {
+                lead_id: "lead-1".into(),
+                agent: "claude-code".into(),
+                task: "Add a feature file\nwith details".into(),
+                repo_path: self.repo.to_string_lossy().into_owned(),
+            })
+            .await
+            .expect("worker starts")
+    }
+
+    /// Polls like the background loop does until `done` holds.
+    async fn until(&self, id: &str, what: &str, done: impl Fn(&Worker) -> bool) -> Worker {
+        for _ in 0..150 {
+            self.supervisor.tick().await;
+            if let Some(worker) = self.supervisor.get(id).await
+                && done(&worker)
+            {
+                return worker;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        let worker = self.supervisor.get(id).await;
+        unreachable!("timed out waiting for {what}: {worker:?}")
+    }
+
+    async fn cleanup(&self, worker: &Worker) {
+        let _ = self.supervisor.host.stop(&worker.session_id).await;
+    }
+}
+
+fn quota(provider: &str, used: f64, window: QuotaWindow, resets_in_hours: i64) -> QuotaSnapshot {
+    QuotaSnapshot {
+        provider: provider.to_owned(),
+        limit_id: provider.to_owned(),
+        window,
+        used_pct: used,
+        resets_at: Some(Utc::now() + ChronoDuration::hours(resets_in_hours)),
+        plan: None,
+        basis: TrustLevel::Exact,
+        observed_at: Utc::now(),
+        origin: String::new(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn worker_gets_worktree_task_file_launch_and_finish_is_detected() {
+    let rig = rig(FINISH_AND_EXIT, 300);
+    let worker = rig.start().await;
+
+    // Real worktree on its own branch, cut from the lead's branch, with the task inside.
+    assert!(worker.worktree.branch.starts_with("worker/"));
+    assert_eq!(worker.worktree.base_branch, "main");
+    let tree = PathBuf::from(&worker.worktree.path);
+    assert!(tree.join(".git").exists(), "a git worktree was created");
+    assert_ne!(tree, rig.repo);
+    let task = std::fs::read_to_string(tree.join(".gnomcode/worker/TASK.md")).expect("task file");
+    assert!(task.contains("Add a feature file"));
+    assert!(task.contains(".gnomcode/worker/REPORT.md"));
+    // The PTY host is a real session the normal chat path can see.
+    assert!(gnomcode_pty::load_session_record(&worker.session_id).is_ok());
+    assert_eq!(rig.host.launches.load(Ordering::SeqCst), 1);
+
+    let done = rig
+        .until(&worker.id, "finish", |w| w.state == WorkerState::Finished)
+        .await;
+    assert!(done.report.as_deref().unwrap_or("").contains("All-done"));
+    assert!(done.finished_at.is_some());
+    assert!(!probe_session(&worker.session_id).await.alive);
+    let prompts = rig.host.prompts.lock().expect("prompts").clone();
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].contains("TASK.md"));
+    rig.cleanup(&worker).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn worker_that_writes_its_report_and_goes_quiet_is_finished_while_alive() {
+    let rig = rig(REPORT_THEN_LINGER, 400);
+    let worker = rig.start().await;
+    let done = rig
+        .until(&worker.id, "finish by report", |w| {
+            w.state == WorkerState::Finished
+        })
+        .await;
+    assert!(done.report.as_deref().unwrap_or("").contains("All-done"));
+    assert!(probe_session(&worker.session_id).await.alive);
+    rig.cleanup(&worker).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn silent_worker_is_flagged_stalled_and_stop_really_ends_the_pty() {
+    let rig = rig(HELLO_THEN_SILENT, 60_000);
+    rig.settings(|s| s.stall_minutes = 0.02).await;
+    let worker = rig.start().await;
+    let stalled = rig
+        .until(&worker.id, "stall", |w| w.state == WorkerState::Stalled)
+        .await;
+    assert!(stalled.last_line.contains("hello-from-worker"));
+
+    let record = gnomcode_pty::load_session_record(&worker.session_id).expect("record");
+    assert!(gnomcode_pty::is_pid_alive(record.child_pid));
+    let stopped = rig.supervisor.stop(&worker.id).await.expect("stop");
+    assert_eq!(stopped.state, WorkerState::Stopped);
+    assert!(
+        !gnomcode_pty::is_pid_alive(record.child_pid),
+        "the agent process is gone"
+    );
+    assert!(!probe_session(&worker.session_id).await.alive);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn worker_that_ends_without_a_report_fails_with_a_recovery() {
+    let rig = rig(CRASH, 300);
+    let worker = rig.start().await;
+    let failed = rig
+        .until(&worker.id, "failure", |w| w.state == WorkerState::Failed)
+        .await;
+    let why = failed.error.expect("explained");
+    assert!(why.contains("ended without a report"));
+    assert!(why.contains("Retry"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn start_is_refused_past_the_stop_threshold_and_launches_nothing() {
+    let rig = rig(HELLO_THEN_SILENT, 300);
+    {
+        let mut db = rig.supervisor.db.lock().await;
+        let checkpoint = gnomcode_store::SourceCheckpoint {
+            file_path: "q".into(),
+            last_read_offset: 0,
+            file_size: 0,
+            fingerprint: "q".into(),
+            last_ingested_at: Utc::now(),
+        };
+        db.commit_batch(
+            &[],
+            &[],
+            &[],
+            &[],
+            &[
+                quota("codex", 90.0, QuotaWindow::Weekly, 48),
+                quota("claude-code", 20.0, QuotaWindow::Weekly, 48),
+            ],
+            &checkpoint,
+        )
+        .expect("quota");
+    }
+    rig.settings(|s| {
+        s.stop_pct.insert("codex".into(), 85.0);
+    })
+    .await;
+    let refused = rig
+        .supervisor
+        .start(StartRequest {
+            lead_id: "lead-1".into(),
+            agent: "codex".into(),
+            task: "do it".into(),
+            repo_path: rig.repo.to_string_lossy().into_owned(),
+        })
+        .await;
+    match refused {
+        Err(StartError::Refused {
+            message,
+            alternatives,
+        }) => {
+            assert!(
+                message.contains("90%") && message.contains("85%"),
+                "{message}"
+            );
+            assert!(message.contains("Settings"));
+            assert_eq!(alternatives.len(), 1);
+            assert_eq!(alternatives[0].agent, "claude-code");
+        }
+        other => unreachable!("expected a refusal, got {other:?}"),
+    }
+    assert_eq!(
+        rig.host.launches.load(Ordering::SeqCst),
+        0,
+        "nothing launched"
+    );
+    assert!(
+        !rig._dir.path().join("worktrees").exists()
+            || std::fs::read_dir(rig._dir.path().join("worktrees"))
+                .map_or(true, |mut d| d.next().is_none()),
+        "no worktree was created"
+    );
+    // A provider under its threshold still starts and records its reading.
+    let ok = rig.start().await;
+    assert_eq!(ok.limit_used_pct, Some(20.0));
+    rig.cleanup(&ok).await;
+}
+
+#[test]
+fn limit_decision_uses_data_only_and_ignores_reset_readings() {
+    let settings = Settings::default();
+    let now = Utc::now();
+    // No reading: allowed, nothing invented.
+    assert_eq!(
+        decide_limit(&[], "anything", &settings, now),
+        LimitDecision::Allow { used_pct: None }
+    );
+    // A reading whose window already reset no longer describes capacity.
+    let stale = quota("codex", 99.0, QuotaWindow::Weekly, -1);
+    assert_eq!(
+        decide_limit(&[stale], "codex", &settings, now),
+        LimitDecision::Allow { used_pct: None }
+    );
+    // The default threshold applies to providers without their own.
+    let hot = quota("codex", 91.0, QuotaWindow::FiveHour, 2);
+    assert!(matches!(
+        decide_limit(std::slice::from_ref(&hot), "codex", &settings, now),
+        LimitDecision::Refuse { .. }
+    ));
+    let mut lenient = settings;
+    lenient.stop_pct.insert("codex".into(), 95.0);
+    assert!(matches!(
+        decide_limit(&[hot], "codex", &lenient, now),
+        LimitDecision::Allow { .. }
+    ));
+    assert_eq!(provider_for("claude"), "claude-code");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn finished_worker_runs_checks_then_pr_then_merges_only_on_click() {
+    let rig = rig(FINISH_AND_EXIT, 300);
+    rig.settings(|s| s.checks_command = "exit 0".into()).await;
+    let worker = rig.start().await;
+    let done = rig
+        .until(&worker.id, "checks pass", |w| {
+            w.steps[0].state == StepState::Passed
+        })
+        .await;
+    assert_eq!(done.state, WorkerState::Finished);
+    // Nothing leaves the machine without the user.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(rig.forge.created.lock().expect("created").is_empty());
+
+    rig.supervisor
+        .click(&worker.id, "pr")
+        .await
+        .expect("pr click");
+    let with_pr = rig
+        .until(&worker.id, "pr opened", |w| {
+            w.steps[1].state == StepState::Passed
+        })
+        .await;
+    assert_eq!(with_pr.pr_number, Some(7));
+    assert_eq!(rig.forge.created.lock().expect("created").len(), 1);
+    // The branch really reached origin with the worker's file, and the task file stayed out.
+    let remote = git(
+        &rig.repo,
+        &["ls-remote", "--heads", "origin", &worker.worktree.branch],
+    );
+    assert!(remote.contains(&worker.worktree.branch));
+    let files = git(
+        &PathBuf::from(&worker.worktree.path),
+        &["ls-tree", "-r", "--name-only", "HEAD"],
+    );
+    assert!(files.contains("feature.txt"));
+    assert!(!files.contains("TASK.md") && !files.contains("REPORT.md"));
+    assert!(rig.forge.merged.lock().expect("merged").is_empty());
+
+    rig.supervisor
+        .click(&worker.id, "merge")
+        .await
+        .expect("merge click");
+    let merged = rig
+        .until(&worker.id, "merged", |w| {
+            w.steps[2].state == StepState::Passed
+        })
+        .await;
+    assert_eq!(*rig.forge.merged.lock().expect("merged"), vec![7]);
+    assert!(merged.steps[2].detail.contains("#7"));
+    rig.cleanup(&worker).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failing_checks_block_the_pull_request_with_an_explanation() {
+    let rig = rig(FINISH_AND_EXIT, 300);
+    rig.settings(|s| s.checks_command = "exit 1".into()).await;
+    let worker = rig.start().await;
+    let done = rig
+        .until(&worker.id, "checks fail", |w| {
+            w.steps[0].state == StepState::Failed
+        })
+        .await;
+    assert!(done.steps[0].detail.contains("Recovery"));
+    let refused = rig
+        .supervisor
+        .click(&worker.id, "pr")
+        .await
+        .expect_err("blocked");
+    assert!(refused.contains("checks"));
+    assert!(rig.forge.created.lock().expect("created").is_empty());
+    rig.cleanup(&worker).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auto_merge_lead_goes_through_the_whole_pipeline_without_clicks() {
+    let rig = rig(FINISH_AND_EXIT, 300);
+    rig.settings(|s| {
+        s.checks_command = "exit 0".into();
+        s.auto_merge_leads = vec!["lead-1".into()];
+    })
+    .await;
+    let worker = rig.start().await;
+    rig.until(&worker.id, "auto merge", |w| {
+        w.steps[2].state == StepState::Passed
+    })
+    .await;
+    assert_eq!(*rig.forge.merged.lock().expect("merged"), vec![7]);
+    rig.cleanup(&worker).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn invalid_requests_say_what_to_fix() {
+    let rig = rig(HELLO_THEN_SILENT, 300);
+    let err = rig
+        .supervisor
+        .start(StartRequest {
+            lead_id: "l".into(),
+            agent: "codex".into(),
+            task: "  ".into(),
+            repo_path: rig.repo.to_string_lossy().into_owned(),
+        })
+        .await
+        .expect_err("empty task");
+    assert!(matches!(err, StartError::Invalid(m) if m.contains("no task")));
+    assert_eq!(rig.host.launches.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn settings_validation_rejects_out_of_range_values() {
+    let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
+    let reply = remote_command(
+        &db,
+        &json!({"type": "workers_settings_save", "settings": {"default_stop_pct": 400.0}}),
+    )
+    .await;
+    assert_eq!(reply["type"], "error");
+    assert!(
+        reply["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("between 1 and 100")
+    );
+    let ok = remote_command(
+        &db,
+        &json!({"type": "workers_settings_save", "settings": {"default_stop_pct": 85.0, "stop_pct": {"codex": 70.0}, "stall_minutes": 5.0}}),
+    )
+    .await;
+    assert_eq!(ok["ok"], true);
+    let read = remote_command(&db, &json!({"type": "workers_settings"})).await;
+    assert_eq!(read["settings"]["stop_pct"]["codex"], 70.0);
+}
