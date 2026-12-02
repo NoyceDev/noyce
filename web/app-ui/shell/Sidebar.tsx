@@ -19,7 +19,7 @@ const STATES: [string, string][] = [['all', 'Any status'], ['running', 'Running'
 
 type Group = { project: string; chats: Chat[]; latest: number };
 
-export function Sidebar({ chats, projects, searchContent, width, view, chatId, onNavigate, onOpenChat, onSettings, onNewChatIn, onArchive, onDeleteChats, source, onChanged, conflicts }:  {
+export function Sidebar({ chats, projects, searchContent, width, view, chatId, onNavigate, onOpenChat, onSettings, onOpenJira, onNewChatIn, onArchive, onDeleteChats, source, onChanged, conflicts }:  {
   /** Predicted merge conflicts by worktree session id. */
   conflicts?: Map<string, ConflictEntry>;
   chats: Chat[] | null;
@@ -33,6 +33,7 @@ export function Sidebar({ chats, projects, searchContent, width, view, chatId, o
   onNavigate: (view: string) => void;
   onOpenChat: (id: string) => void;
   onSettings: () => void;
+  onOpenJira?: () => void;
   projects: Project[];
   onNewChatIn: (p: Project) => void;
   onArchive: (p: Project, archived: boolean) => void;
@@ -112,6 +113,9 @@ export function Sidebar({ chats, projects, searchContent, width, view, chatId, o
       </button>
       <button type="button" className="nav-row" title="Insights" aria-label="Insights" aria-current={view === 'insights' ? 'page' : undefined} onClick={() => onNavigate('insights')}><Icon name="insights" size={18} /><span className="nav-label">Insights</span></button>
       <button type="button" className="nav-row" title="Automations" aria-label="Automations" aria-current={view === 'automations' ? 'page' : undefined} onClick={() => onNavigate('automations')}><Icon name="clock" size={18} /><span className="nav-label">Automations</span></button>
+      {source.desktop && onOpenJira && (
+        <button type="button" className="nav-row" title="Jira issues" aria-label="Jira issues" onClick={onOpenJira}><Icon name="issue" size={18} /><span className="nav-label">Jira issues</span></button>
+      )}
 
       <div className="sidebar-tree-wrap">
       <div className="section-head">

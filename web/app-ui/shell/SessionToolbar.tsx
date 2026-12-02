@@ -1,6 +1,9 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import type { Change, Chat, GitBranch, Source } from '../data/source';
 import { Icon } from '../ui/Icon';
+import { JiraPicker } from './JiraPicker';
+import type { JiraSessionLink } from '../ui/jira';
 
 export function SessionToolbar({
   source,
@@ -28,6 +31,20 @@ export function SessionToolbar({
   onToast: (m: string) => void;
 }) {
   const [busy, setBusy] = useState(false);
+  const [jiraLink, setJiraLink] = useState<JiraSessionLink | null>(null);
+  const [jiraPickerOpen, setJiraPickerOpen] = useState(false);
+
+  useEffect(() => {
+    setJiraPickerOpen(false);
+    const api = source.desktop;
+    setJiraLink(null);
+    if (!api) return;
+    let live = true;
+    api.get<{ issue: JiraSessionLink | null }>(`sessions/${encodeURIComponent(chat.id)}/jira`)
+      .then((res) => { if (live) setJiraLink(res.issue ?? null); })
+      .catch(() => { /* keep what is shown: a brief daemon hiccup must not hide a real link */ });
+    return () => { live = false; };
+  }, [source.desktop, chat.id]);
 
   const branch = worktreeBranch || gitBranch?.name || '';
   const isDirty = changes.length > 0;
@@ -70,6 +87,43 @@ export function SessionToolbar({
           {isDirty && <span className="st-dirty-dot" aria-hidden="true" title="Uncommitted changes" />}
           {stashCount > 0 && <span className="badge st-stash-badge" aria-label={`${stashCount} stashes`}>{stashCount}</span>}
         </button>
+
+        {source.desktop && (jiraLink ? (
+          <span className="jira-session-badge" data-testid="session-jira-badge">
+            <a href={jiraLink.url} target="_blank" rel="noreferrer" className="jira-session-link" title={jiraLink.summary}>
+              {jiraLink.key}
+            </a>
+            <span className="pill">{jiraLink.status}</span>
+            <button
+              type="button"
+              className="icon-btn jira-unlink-btn"
+              aria-label={`Unlink Jira issue ${jiraLink.key}`}
+              title="Unlink Jira issue"
+              onClick={() => {
+                source.desktop?.del(`sessions/${encodeURIComponent(chat.id)}/jira`)
+                  .then(() => { setJiraLink(null); onToast(`Unlinked ${jiraLink.key}.`); })
+                  .catch(() => onToast('Could not unlink the Jira issue. Check that Gnomcode is still running, then try again.'));
+              }}
+            >
+              <Icon name="close" size={12} />
+            </button>
+          </span>
+        ) : (
+          <button type="button" className="btn sm" aria-label="Link Jira issue" onClick={() => setJiraPickerOpen(true)}>
+            Jira
+          </button>
+        ))}
+
+        {jiraPickerOpen && source.desktop && createPortal(
+          <JiraPicker
+            source={source}
+            projects={[]}
+            sessionId={chat.id}
+            onClose={() => setJiraPickerOpen(false)}
+            onLinked={(link) => { setJiraLink(link); onToast(`Linked ${link.key}.`); }}
+          />,
+          document.body,
+        )}
 
         {gitBranch?.upstream && (
           <button

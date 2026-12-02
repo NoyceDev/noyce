@@ -208,6 +208,36 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/sessions/{id}/worktree/setup/retry",
             post(crate::worktree_api::setup_retry_handler),
         )
+        .route(
+            "/api/v1/jira/config",
+            get(crate::jira::get_config_handler).put(crate::jira::put_config_handler),
+        )
+        .route(
+            "/api/v1/jira/test",
+            post(crate::jira::test_connection_handler),
+        )
+        .route(
+            "/api/v1/jira/issues",
+            get(crate::jira::search_issues_handler),
+        )
+        .route(
+            "/api/v1/jira/issues/{key}/transitions",
+            get(crate::jira::list_transitions_handler),
+        )
+        .route(
+            "/api/v1/sessions/{id}/jira",
+            get(crate::jira::get_session_link_handler)
+                .put(crate::jira::put_session_link_handler)
+                .delete(crate::jira::delete_session_link_handler),
+        )
+        .route(
+            "/api/v1/sessions/{id}/jira/comment",
+            post(crate::jira::post_session_comment_handler),
+        )
+        .route(
+            "/api/v1/sessions/{id}/jira/transition",
+            post(crate::jira::post_session_transition_handler),
+        )
         .route("/api/v1/sessions/{id}/stop", post(stop_session_handler))
         .route(
             "/api/v1/sessions/{id}/hibernate",

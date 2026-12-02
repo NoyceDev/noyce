@@ -17,7 +17,8 @@ import { GenericCliSettings } from './GenericCliSettings';
 import { WorkersSettings } from './WorkersSettings';
 import { SlackSettings } from './SlackSettings';
 
-const SECTIONS = ['General', 'Agents', 'Bitbucket', 'GitLab', 'Quick actions', 'Notifications', 'Slack', 'Devices and phone', 'Account', 'Appearance', 'Plugins', 'Security', 'Advanced', 'Diagnostics', 'About'] as const;
+import { formatJiraError, isValidJiraProjectKey, isValidJiraSiteUrl, type JiraConfigPublic, type JiraIssue, type JiraProjectTransitions, type JiraTestResult, type JiraTransition } from '../ui/jira';
+const SECTIONS = ['General', 'Agents', 'Bitbucket', 'GitLab', 'Jira', 'Quick actions', 'Notifications', 'Slack', 'Devices and phone', 'Account', 'Appearance', 'Plugins', 'Security', 'Advanced', 'Diagnostics', 'About'] as const;
 export type SettingsSection = (typeof SECTIONS)[number];
 type Section = SettingsSection;
 /** What the website and phone can change; the rest is set on the desktop itself. */
@@ -143,6 +144,7 @@ export function Settings({ source, onClose, initial, onLaunched }: { source: Sou
               {section === 'Account' && api && <Account api={api} />}
               {section === 'Appearance' && <Appearance />}
               {section === 'GitLab' && api && <GitLabSettings api={api} />}
+              {section === 'Jira' && api && <JiraSettings api={api} />}
               {section === 'Advanced' && api && <Advanced api={api} />}
               {section === 'Diagnostics' && api && <Diagnostics api={api} />}
               {section === 'About' && api && <About api={api} />}
@@ -1287,5 +1289,289 @@ function GitLabSettings({ api }: { api: DesktopApi }) {
         </div>
       )}
     </Group>
+  );
+}
+
+function JiraSettings({ api }: { api: DesktopApi }) {
+  const cfg = useSetting<JiraConfigPublic>(api, 'jira/config');
+  const [siteUrl, setSiteUrl] = useState('');
+  const [email, setEmail] = useState('');
+  const [apiToken, setApiToken] = useState('');
+  const [transitions, setTransitions] = useState<Record<string, JiraProjectTransitions>>({});
+  const [projectKey, setProjectKey] = useState('');
+  const [onPrOpen, setOnPrOpen] = useState('');
+  const [onPrMerge, setOnPrMerge] = useState('');
+  const [available, setAvailable] = useState<{ project: string; sample: string; status: string; list: JiraTransition[] } | null>(null);
+  const [loadingTransitions, setLoadingTransitions] = useState(false);
+  const [names, setNames] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState<'' | 'test' | 'save' | 'disconnect'>('');
+  const [notice, setNotice] = useState('');
+  const [err, setErr] = useState('');
+
+  useEffect(() => {
+    if (!cfg.value) return;
+    setSiteUrl(cfg.value.site_url || '');
+    setEmail(cfg.value.email || '');
+    setTransitions(cfg.value.project_transitions || {});
+  }, [cfg.value]);
+
+  if (cfg.value === null && !cfg.error) return <SkSettings rows={4} />;
+
+  const saveConfig = async (nextTransitions: Record<string, JiraProjectTransitions> = transitions) => {
+    setErr('');
+    setNotice('');
+    if (!isValidJiraSiteUrl(siteUrl)) {
+      setErr('Enter a valid Jira Cloud site URL starting with https:// (for example, https://your-team.atlassian.net).');
+      return;
+    }
+    if (!email.trim()) {
+      setErr('Enter your Atlassian account email before saving.');
+      return;
+    }
+    setBusy('save');
+    try {
+      const updated = await api.put<JiraConfigPublic>('jira/config', {
+        site_url: siteUrl.trim(),
+        email: email.trim(),
+        api_token: apiToken.trim() || undefined,
+        project_transitions: nextTransitions,
+      });
+      setApiToken('');
+      cfg.setValue(updated);
+      setNotice('Jira settings saved.');
+    } catch (e) {
+      setErr(formatJiraError(e, 'Could not save Jira settings. Check your site URL and try again.'));
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const testConnection = async () => {
+    setErr('');
+    setNotice('');
+    if (!isValidJiraSiteUrl(siteUrl)) {
+      setErr('Enter a valid Jira Cloud site URL starting with https:// before testing.');
+      return;
+    }
+    if (!email.trim()) {
+      setErr('Enter your Atlassian account email before testing.');
+      return;
+    }
+    if (!apiToken.trim() && !cfg.value?.has_token) {
+      setErr('Enter your Atlassian API token before testing.');
+      return;
+    }
+    setBusy('test');
+    try {
+      const res = await api.post<JiraTestResult>('jira/test', {
+        site_url: siteUrl.trim(),
+        email: email.trim(),
+        api_token: apiToken.trim() || undefined,
+      });
+      setNotice(`Connected to Jira as ${res.display_name}${res.email_address ? ` (${res.email_address})` : ''}.`);
+    } catch (e) {
+      setErr(formatJiraError(e, 'Could not connect to Jira. Verify your site URL, email, and API token.'));
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const disconnect = async () => {
+    setErr('');
+    setNotice('');
+    setBusy('disconnect');
+    try {
+      const cleared = await api.put<JiraConfigPublic>('jira/config', { clear: true });
+      setSiteUrl('');
+      setEmail('');
+      setApiToken('');
+      setTransitions({});
+      cfg.setValue(cleared);
+      setNotice('Disconnected from Jira and removed the saved API token.');
+    } catch (e) {
+      setErr(formatJiraError(e, 'Could not disconnect Jira. Try again.'));
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const loadTransitions = async () => {
+    setErr('');
+    setNotice('');
+    const key = projectKey.trim().toUpperCase();
+    if (!isValidJiraProjectKey(key)) {
+      setErr('Enter a Jira project key such as ENG: capital letters and digits, starting with a letter.');
+      return;
+    }
+    if (!cfg.value?.has_token) {
+      setErr('Connect Jira first: save your site URL, email and API token above, then load the transitions.');
+      return;
+    }
+    setLoadingTransitions(true);
+    setAvailable(null);
+    setOnPrOpen('');
+    setOnPrMerge('');
+    try {
+      const jql = `project = "${key}" ORDER BY updated DESC`;
+      const found = await api.get<{ issues: JiraIssue[] }>(`jira/issues?${new URLSearchParams({ jql, max_results: '1' })}`);
+      const sample = found.issues?.[0];
+      if (!sample) {
+        setErr(`Jira has no issues in ${key} to read transitions from. Check the project key, or create one issue in the project and try again.`);
+        return;
+      }
+      const res = await api.get<{ transitions: JiraTransition[] }>(`jira/issues/${encodeURIComponent(sample.key)}/transitions`);
+      if (!res.transitions?.length) {
+        setErr(`${sample.key} has no available transitions right now. Its workflow may be finished, or your account may not be allowed to move it. Try again after changing ${sample.key} in Jira.`);
+        return;
+      }
+      setAvailable({ project: key, sample: sample.key, status: sample.status, list: res.transitions });
+      setNames((prev) => ({ ...prev, ...Object.fromEntries(res.transitions.map((t) => [t.id, t.name])) }));
+    } catch (e) {
+      setErr(formatJiraError(e, 'Could not load Jira transitions. Check your connection in Settings > Jira and try again.'));
+    } finally {
+      setLoadingTransitions(false);
+    }
+  };
+
+  const transitionLabel = (id: string) => {
+    return names[id] ?? `transition ${id}`;
+  };
+
+  const addRule = async () => {
+    const key = projectKey.trim().toUpperCase();
+    if (!isValidJiraProjectKey(key)) {
+      setErr('Enter a Jira project key such as ENG: capital letters and digits, starting with a letter.');
+      return;
+    }
+    if (!onPrOpen && !onPrMerge) {
+      setErr('Pick at least one transition to apply, or leave this project without a rule.');
+      return;
+    }
+    const next: Record<string, JiraProjectTransitions> = {
+      ...transitions,
+      [key]: {
+        ...(onPrOpen ? { on_pr_open: onPrOpen } : {}),
+        ...(onPrMerge ? { on_pr_merge: onPrMerge } : {}),
+      },
+    };
+    setTransitions(next);
+    setProjectKey('');
+    setOnPrOpen('');
+    setOnPrMerge('');
+    setAvailable(null);
+    if (siteUrl.trim() && email.trim()) {
+      await saveConfig(next);
+    }
+  };
+
+  const removeRule = async (key: string) => {
+    const next = { ...transitions };
+    delete next[key];
+    setTransitions(next);
+    if (siteUrl.trim() && email.trim()) {
+      await saveConfig(next);
+    }
+  };
+
+  const connected = Boolean(cfg.value?.site_url && cfg.value?.has_token);
+
+  return (
+    <>
+      <Group title="Jira Cloud connection">
+        <Row title="Site URL" desc="Your Atlassian Cloud site, e.g. https://your-team.atlassian.net.">
+          <input
+            type="url"
+            className="input"
+            aria-label="Jira site URL"
+            placeholder="https://your-team.atlassian.net"
+            value={siteUrl}
+            onChange={(e) => setSiteUrl(e.target.value)}
+          />
+        </Row>
+        <Row title="Account email" desc="The Atlassian email associated with your API token.">
+          <input
+            type="email"
+            className="input"
+            aria-label="Jira account email"
+            placeholder="you@company.com"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+          />
+        </Row>
+        <Row title="API token" desc="Stored in a private file on this computer, never in settings or logs.">
+          <PasswordInput
+            aria-label="Jira API token"
+            placeholder={cfg.value?.has_token ? 'Saved (enter new token to replace)' : 'Paste Atlassian API token'}
+            value={apiToken}
+            onChange={(e) => setApiToken(e.target.value)}
+          />
+        </Row>
+        <Row title="Connection" desc={connected ? 'API token saved on this computer.' : 'Test your credentials before saving.'}>
+          <div className="jira-actions">
+            <button type="button" className="btn" disabled={busy !== ''} onClick={testConnection}>
+              {busy === 'test' ? 'Testing...' : 'Test connection'}
+            </button>
+            <button type="button" className="btn primary" disabled={busy !== ''} onClick={() => void saveConfig()}>
+              {busy === 'save' ? 'Saving...' : 'Save'}
+            </button>
+            {connected && (
+              <button type="button" className="btn outline" disabled={busy !== ''} onClick={disconnect}>
+                {busy === 'disconnect' ? 'Disconnecting...' : 'Disconnect'}
+              </button>
+            )}
+          </div>
+        </Row>
+      </Group>
+
+      {(err || cfg.error) && <p className="error" role="alert">{err || cfg.error}</p>}
+      {notice && <p className="status ok" role="status">{notice}</p>}
+
+      <Group title="Automatic transitions per project">
+        <Row title="Transition rules" desc="Optionally move the linked Jira issue when its pull request is opened or merged. Load a project's transitions, then pick one for each event.">
+          <span className="faint">{Object.keys(transitions).length} configured</span>
+        </Row>
+        {Object.entries(transitions).map(([key, rule]) => (
+          <Row
+            key={key}
+            title={key}
+            desc={`On PR open: ${rule.on_pr_open ? transitionLabel(rule.on_pr_open) : 'nothing'} · On PR merge: ${rule.on_pr_merge ? transitionLabel(rule.on_pr_merge) : 'nothing'}`}
+          >
+            <button type="button" className="btn outline" onClick={() => void removeRule(key)}>Remove</button>
+          </Row>
+        ))}
+        <div className="set-row jira-rule-form">
+          <input
+            type="text"
+            className="input"
+            aria-label="Jira project key"
+            placeholder="Project (e.g. ENG)"
+            value={projectKey}
+            onChange={(e) => { setProjectKey(e.target.value); setAvailable(null); setOnPrOpen(''); setOnPrMerge(''); }}
+          />
+          <button type="button" className="btn" disabled={busy !== '' || loadingTransitions || !projectKey.trim()} onClick={() => void loadTransitions()}>
+            {loadingTransitions ? 'Loading...' : 'Load transitions'}
+          </button>
+        </div>
+        {available && (
+          <>
+            <Row title="When a pull request is opened" desc={`Transitions available on ${available.sample}, which is "${available.status}".`}>
+              <Select aria-label="Transition when a pull request is opened" value={onPrOpen} onValueChange={setOnPrOpen}>
+                <SelectOption value="">Do nothing</SelectOption>
+                {available.list.map((t) => <SelectOption key={t.id} value={t.id}>{t.to_status ? `${t.name} (to ${t.to_status})` : t.name}</SelectOption>)}
+              </Select>
+            </Row>
+            <Row title="When a pull request is merged" desc="Jira only allows moves the issue's workflow permits at that moment.">
+              <Select aria-label="Transition when a pull request is merged" value={onPrMerge} onValueChange={setOnPrMerge}>
+                <SelectOption value="">Do nothing</SelectOption>
+                {available.list.map((t) => <SelectOption key={t.id} value={t.id}>{t.to_status ? `${t.name} (to ${t.to_status})` : t.name}</SelectOption>)}
+              </Select>
+            </Row>
+            <Row title={`Save rule for ${available.project}`} desc="Applies to every issue in this project that is linked to a session.">
+              <button type="button" className="btn primary" disabled={busy !== ''} onClick={() => void addRule()}>Add rule</button>
+            </Row>
+          </>
+        )}
+      </Group>
+    </>
   );
 }

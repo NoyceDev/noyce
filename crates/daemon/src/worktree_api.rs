@@ -105,7 +105,17 @@ async fn restore_launch_repo(db: &Mutex<Database>, id: &str, record: &WorktreeRe
     }
 }
 
+/// A Jira update to send once the repository lock is released.
+struct JiraPending {
+    event: crate::jira::PrEvent,
+    branch: String,
+    url: Option<String>,
+}
+
 /// Runs one action. `busy` reports whether an agent is still inside the worktree.
+///
+/// The linked Jira issue is updated after the repository lock is released, so a slow Jira
+/// site can never block other merge, discard or pull-request actions.
 pub(crate) async fn perform(
     db: &Mutex<Database>,
     root: &Path,
@@ -114,7 +124,30 @@ pub(crate) async fn perform(
     gh: &str,
     busy: fn(&WorktreeRecord) -> bool,
 ) -> Result<Outcome, WorktreeError> {
+    let (mut outcome, pending) = perform_locked(db, root, id, action, gh, busy).await?;
+    if let Some(JiraPending { event, branch, url }) = pending
+        && let Some(note) =
+            crate::jira::notify_pr_event(db, id, event, &branch, url.as_deref()).await
+    {
+        if outcome.message.ends_with(':') {
+            outcome.message.pop();
+            outcome.message.push('.');
+        }
+        outcome.message.push_str(&format!(" {note}"));
+    }
+    Ok(outcome)
+}
+
+async fn perform_locked(
+    db: &Mutex<Database>,
+    root: &Path,
+    id: &str,
+    action: Action,
+    gh: &str,
+    busy: fn(&WorktreeRecord) -> bool,
+) -> Result<(Outcome, Option<JiraPending>), WorktreeError> {
     let _one_at_a_time = ACTIONS.lock().await;
+    let mut pending = None;
     let record = find(db, root, id).await?;
     if matches!(action, Action::Merge | Action::Discard) && busy(&record) {
         return Err(WorktreeError::InUse);
@@ -133,6 +166,11 @@ pub(crate) async fn perform(
             if let Some(warning) = merged.cleanup_warning {
                 message.push_str(&format!(" {warning}"));
             }
+            pending = Some(JiraPending {
+                event: crate::jira::PrEvent::Merged,
+                branch: record.branch.clone(),
+                url: None,
+            });
             Outcome {
                 message,
                 merged_commit: merged.commit,
@@ -149,6 +187,11 @@ pub(crate) async fn perform(
         }
         Action::OpenPr => {
             let url = wt::open_pr(&record, gh).await?;
+            pending = Some(JiraPending {
+                event: crate::jira::PrEvent::Opened,
+                branch: record.branch.clone(),
+                url: Some(url.clone()),
+            });
             Outcome {
                 message: "Pull request ready:".to_owned(),
                 url: Some(url),
@@ -174,7 +217,7 @@ pub(crate) async fn perform(
             },
         },
     };
-    Ok(outcome)
+    Ok((outcome, pending))
 }
 
 async fn http_action(

@@ -1,0 +1,1695 @@
+//! Jira Cloud integration (Plan item 11, ADR 0067).
+//!
+//! Stores the API token exclusively via `gnomcode_platform::write_private_file`
+//! (never in SQLite prefs, never logged, never returned over HTTP).
+
+use axum::{
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Json},
+};
+use gnomcode_store::Database;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::{Path as StdPath, PathBuf};
+use std::time::Duration;
+use tokio::sync::Mutex;
+
+use crate::api::{AppState, validate_auth};
+
+const CONFIG_PREF_KEY: &str = "jira_config";
+const SESSION_LINKS_PREF_KEY: &str = "jira_session_links";
+const CREDENTIALS_FILE: &str = "jira-credentials.json";
+const HTTP_TIMEOUT_SECS: u64 = 15;
+
+/// Per-project automatic transition IDs for PR lifecycle events.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct JiraProjectTransitions {
+    /// Transition ID to apply when a PR is opened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_pr_open: Option<String>,
+    /// Transition ID to apply when a worktree/PR is merged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_pr_merge: Option<String>,
+}
+
+/// Non-secret Jira Cloud configuration persisted in SQLite prefs.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct JiraConfig {
+    /// Jira Cloud site base URL (e.g. `https://acme.atlassian.net`).
+    #[serde(default)]
+    pub site_url: String,
+    /// Atlassian account email.
+    #[serde(default)]
+    pub email: String,
+    /// Per-project transition IDs keyed by uppercase project key (e.g. `ENG`).
+    #[serde(default)]
+    pub project_transitions: BTreeMap<String, JiraProjectTransitions>,
+}
+
+/// Public view of Jira configuration returned over HTTP (never includes the token).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct JiraConfigPublic {
+    /// Jira Cloud site base URL.
+    pub site_url: String,
+    /// Atlassian account email.
+    pub email: String,
+    /// Whether an API token is currently saved in the private credential file.
+    pub has_token: bool,
+    /// Per-project transition rules.
+    pub project_transitions: BTreeMap<String, JiraProjectTransitions>,
+}
+
+/// Secret Jira API token persisted only via `write_private_file`.
+#[derive(Clone, Serialize, Deserialize)]
+struct JiraSecret {
+    api_token: String,
+}
+
+impl fmt::Debug for JiraSecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("JiraSecret")
+            .field("api_token", &"<REDACTED>")
+            .finish()
+    }
+}
+
+/// Normalized Jira issue returned to the UI.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct JiraIssue {
+    /// Issue key, e.g. `ENG-42`.
+    pub key: String,
+    /// Issue summary / title.
+    pub summary: String,
+    /// Plain-text description extracted from Jira ADF or text.
+    pub description: String,
+    /// Current workflow status name.
+    pub status: String,
+    /// Project key, e.g. `ENG`.
+    pub project_key: String,
+    /// Direct browser URL to the issue.
+    pub url: String,
+    /// Issue type name (e.g. `Bug`, `Task`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue_type: Option<String>,
+    /// Assignee display name, if assigned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<String>,
+}
+
+/// Available workflow transition for a Jira issue.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct JiraTransition {
+    /// Transition ID passed to Jira's transitions endpoint.
+    pub id: String,
+    /// Human-readable transition name.
+    pub name: String,
+    /// Target status name, if present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_status: Option<String>,
+}
+
+/// Jira issue linked to a Gnomcode session or conversation.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct JiraSessionLink {
+    /// Issue key, e.g. `ENG-42`.
+    pub key: String,
+    /// Issue summary.
+    pub summary: String,
+    /// Last known workflow status name.
+    pub status: String,
+    /// Direct browser URL to the issue.
+    pub url: String,
+    /// Project key, e.g. `ENG`.
+    pub project_key: String,
+    /// Linked pull request URL, if one has been opened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_url: Option<String>,
+}
+
+/// Identity returned by Jira `/rest/api/3/myself`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct JiraMyself {
+    /// Atlassian account ID.
+    pub account_id: String,
+    /// Display name.
+    pub display_name: String,
+    /// Email address, if returned by Jira.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email_address: Option<String>,
+}
+
+/// Structured Jira error with plain-English what/why/recovery copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JiraError {
+    /// Machine-readable error code.
+    pub code: &'static str,
+    /// HTTP status code for local API responses.
+    pub status: StatusCode,
+    /// User-facing plain-English message (what went wrong, why, how to recover).
+    pub message: String,
+}
+
+impl JiraError {
+    fn bad_token() -> Self {
+        Self {
+            code: "jira_bad_token",
+            status: StatusCode::UNAUTHORIZED,
+            message: "Jira rejected your email or API token. The token may be expired, revoked, or copied with extra spaces. Generate a new API token in Atlassian Account Settings and update it in Settings > Jira.".to_owned(),
+        }
+    }
+
+    fn no_permission() -> Self {
+        Self {
+            code: "jira_no_permission",
+            status: StatusCode::FORBIDDEN,
+            message: "Jira denied permission for this action. Your account does not have access to this project or issue. Ask a Jira administrator to grant access, or connect an account with the required permissions.".to_owned(),
+        }
+    }
+
+    fn not_found() -> Self {
+        Self {
+            code: "jira_not_found",
+            status: StatusCode::NOT_FOUND,
+            message: "Jira could not find the requested site or issue. Check that the site URL and issue key are spelled correctly and that the issue has not been deleted.".to_owned(),
+        }
+    }
+
+    fn transition_not_allowed(detail: &str) -> Self {
+        let suffix = if detail.is_empty() {
+            String::new()
+        } else {
+            format!(" ({detail})")
+        };
+        Self {
+            code: "jira_transition_not_allowed",
+            status: StatusCode::BAD_REQUEST,
+            message: format!(
+                "Jira did not allow this transition{suffix}. The issue's current workflow status cannot move to the selected transition. Pick a valid transition for this project in Settings > Jira or transition the issue manually in Jira."
+            ),
+        }
+    }
+
+    fn invalid_request(detail: &str) -> Self {
+        Self {
+            code: "jira_invalid_request",
+            status: StatusCode::BAD_REQUEST,
+            message: format!(
+                "Jira rejected the request ({detail}). Check your site URL, JQL filter, or input and try again."
+            ),
+        }
+    }
+
+    fn site_unreachable(detail: &str) -> Self {
+        Self {
+            code: "jira_site_unreachable",
+            status: StatusCode::BAD_GATEWAY,
+            message: format!(
+                "Could not reach the Jira site ({detail}). Check your internet connection and verify the site URL (for example, https://your-team.atlassian.net) in Settings > Jira."
+            ),
+        }
+    }
+
+    fn not_configured() -> Self {
+        Self {
+            code: "jira_not_configured",
+            status: StatusCode::BAD_REQUEST,
+            message: "Jira is not connected yet. Open Settings > Jira, enter your site URL, email, and API token, then save your connection.".to_owned(),
+        }
+    }
+
+    fn storage(detail: &str) -> Self {
+        Self {
+            code: "jira_storage_error",
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            message: format!(
+                "Could not save or read Jira settings ({detail}). Check that Gnomcode's data folder is writable and try again."
+            ),
+        }
+    }
+
+    fn into_response(self) -> axum::response::Response {
+        (
+            self.status,
+            Json(json!({
+                "error": self.message,
+                "code": self.code,
+            })),
+        )
+            .into_response()
+    }
+}
+
+/// Validates and normalizes a Jira Cloud site URL.
+pub fn normalize_site_url(raw: &str) -> Result<String, JiraError> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err(JiraError::invalid_request("site URL is empty"));
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let is_https = lower.starts_with("https://");
+    let is_http = lower.starts_with("http://");
+    if !is_https && !is_http {
+        return Err(JiraError::invalid_request(
+            "site URL must start with https:// (for example, https://your-team.atlassian.net)",
+        ));
+    }
+    let host_part = trimmed
+        .split_once("://")
+        .map_or("", |(_, rest)| rest)
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("");
+    if host_part.is_empty() || host_part.contains(char::is_whitespace) || host_part.contains('@') {
+        return Err(JiraError::invalid_request("site URL has an invalid host"));
+    }
+    if is_http {
+        let host = host_part
+            .rsplit_once(':')
+            .map_or(host_part, |(h, _)| h)
+            .to_ascii_lowercase();
+        if host != "localhost" && host != "127.0.0.1" {
+            return Err(JiraError::invalid_request(
+                "plain http:// is only allowed for localhost; use https:// (for example, https://your-team.atlassian.net)",
+            ));
+        }
+    }
+    Ok(trimmed.to_owned())
+}
+
+/// Derives a clean git branch name from a Jira issue key (e.g. `ENG-42` -> `eng-42`).
+#[must_use]
+pub fn branch_name_for_issue(key: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in key.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    let trimmed = out.trim_matches('-').to_owned();
+    if trimmed.is_empty() {
+        "jira-issue".to_owned()
+    } else {
+        trimmed
+    }
+}
+
+/// Rebuilds a client-supplied session link so the stored URL always points at the configured site.
+fn trusted_link(site_url: &str, mut link: JiraSessionLink) -> JiraSessionLink {
+    link.url = format!("{}/browse/{}", site_url.trim_end_matches('/'), link.key);
+    link.pr_url = None;
+    if link.project_key.trim().is_empty() {
+        link.project_key = link.key.split('-').next().unwrap_or_default().to_owned();
+    }
+    link
+}
+
+/// Whether a connection test must refuse to reuse the saved token for a different site.
+fn test_needs_fresh_token(saved_site: &str, requested_site: &str, has_new_token: bool) -> bool {
+    let norm = |s: &str| s.trim().trim_end_matches('/').to_ascii_lowercase();
+    !has_new_token && !saved_site.trim().is_empty() && norm(saved_site) != norm(requested_site)
+}
+
+/// Removes a session's Jira link (called when the session is deleted).
+pub(crate) fn forget_session_link(db: &Database, session_id: &str) {
+    if let Ok(mut links) = load_session_links(db)
+        && links.remove(session_id).is_some()
+    {
+        let _ = save_session_links(db, &links);
+    }
+}
+
+/// Removes every session's Jira link (called when Jira is disconnected).
+pub(crate) fn forget_all_session_links(db: &Database) {
+    let _ = save_session_links(db, &BTreeMap::new());
+}
+
+/// Builds the initial agent prompt from a Jira issue's key, summary, and description.
+#[must_use]
+pub fn initial_prompt_for_issue(issue: &JiraIssue) -> String {
+    let desc = issue.description.trim();
+    if desc.is_empty() {
+        format!("{}: {}", issue.key, issue.summary.trim())
+    } else {
+        format!("{}: {}\n\n{}", issue.key, issue.summary.trim(), desc)
+    }
+}
+
+/// Extracts plain text from a Jira Cloud Atlassian Document Format (ADF) node or string.
+#[must_use]
+pub fn extract_adf_text(value: &Value) -> String {
+    match value {
+        Value::String(s) => s.clone(),
+        Value::Object(map) => {
+            if let Some(Value::String(text)) = map.get("text") {
+                return text.clone();
+            }
+            if let Some(Value::Array(content)) = map.get("content") {
+                let node_type = map.get("type").and_then(Value::as_str).unwrap_or("");
+                let joiner = match node_type {
+                    "doc" | "bulletList" | "orderedList" | "blockquote" => "\n",
+                    _ => "",
+                };
+                let parts: Vec<String> = content
+                    .iter()
+                    .map(extract_adf_text)
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                return parts.join(joiner);
+            }
+            String::new()
+        }
+        Value::Array(items) => items
+            .iter()
+            .map(extract_adf_text)
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// Wraps plain text into a minimal Jira Cloud ADF comment payload.
+#[must_use]
+pub fn build_adf_comment(text: &str) -> Value {
+    let paragraphs: Vec<Value> = text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            json!({
+                "type": "paragraph",
+                "content": [{ "type": "text", "text": line }]
+            })
+        })
+        .collect();
+    let content = if paragraphs.is_empty() {
+        vec![json!({
+            "type": "paragraph",
+            "content": [{ "type": "text", "text": text }]
+        })]
+    } else {
+        paragraphs
+    };
+    json!({
+        "body": {
+            "type": "doc",
+            "version": 1,
+            "content": content
+        }
+    })
+}
+
+fn default_credentials_path() -> PathBuf {
+    gnomcode_platform::gnomcode_home().join(CREDENTIALS_FILE)
+}
+
+fn read_secret_at(path: &StdPath) -> Result<Option<String>, JiraError> {
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            let parsed: JiraSecret = serde_json::from_slice(&bytes)
+                .map_err(|_| JiraError::storage("saved Jira credentials file is unreadable"))?;
+            let token = parsed.api_token.trim().to_owned();
+            if token.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(token))
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(JiraError::storage(&err.to_string())),
+    }
+}
+
+fn write_secret_at(path: &StdPath, token: &str) -> Result<(), JiraError> {
+    let payload = JiraSecret {
+        api_token: token.trim().to_owned(),
+    };
+    let bytes = serde_json::to_vec(&payload).map_err(|err| JiraError::storage(&err.to_string()))?;
+    gnomcode_platform::write_private_file(path, &bytes)
+        .map_err(|err| JiraError::storage(&err.to_string()))
+}
+
+fn remove_secret_at(path: &StdPath) -> Result<(), JiraError> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(JiraError::storage(&err.to_string())),
+    }
+}
+
+fn load_config(db: &Database) -> Result<JiraConfig, JiraError> {
+    match db
+        .conn_query_pref(CONFIG_PREF_KEY)
+        .map_err(|err| JiraError::storage(&err.to_string()))?
+    {
+        Some(raw) if !raw.trim().is_empty() => {
+            serde_json::from_str(&raw).map_err(|err| JiraError::storage(&err.to_string()))
+        }
+        _ => Ok(JiraConfig::default()),
+    }
+}
+
+fn save_config(db: &Database, cfg: &JiraConfig) -> Result<(), JiraError> {
+    let raw = serde_json::to_string(cfg).map_err(|err| JiraError::storage(&err.to_string()))?;
+    db.conn_execute_pref(CONFIG_PREF_KEY, &raw)
+        .map_err(|err| JiraError::storage(&err.to_string()))
+}
+
+fn load_session_links(db: &Database) -> Result<BTreeMap<String, JiraSessionLink>, JiraError> {
+    match db
+        .conn_query_pref(SESSION_LINKS_PREF_KEY)
+        .map_err(|err| JiraError::storage(&err.to_string()))?
+    {
+        Some(raw) if !raw.trim().is_empty() => {
+            serde_json::from_str(&raw).map_err(|err| JiraError::storage(&err.to_string()))
+        }
+        _ => Ok(BTreeMap::new()),
+    }
+}
+
+fn save_session_links(
+    db: &Database,
+    links: &BTreeMap<String, JiraSessionLink>,
+) -> Result<(), JiraError> {
+    let raw = serde_json::to_string(links).map_err(|err| JiraError::storage(&err.to_string()))?;
+    db.conn_execute_pref(SESSION_LINKS_PREF_KEY, &raw)
+        .map_err(|err| JiraError::storage(&err.to_string()))
+}
+
+/// HTTP client for Jira Cloud REST API v3.
+pub struct JiraClient {
+    http: reqwest::Client,
+    site_url: String,
+    email: String,
+    api_token: String,
+}
+
+impl fmt::Debug for JiraClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("JiraClient")
+            .field("site_url", &self.site_url)
+            .field("email", &self.email)
+            .field("api_token", &"<REDACTED>")
+            .finish()
+    }
+}
+
+impl JiraClient {
+    /// Creates a new Jira Cloud client with validated site URL and credentials.
+    pub fn new(site_url: &str, email: &str, api_token: &str) -> Result<Self, JiraError> {
+        let normalized = normalize_site_url(site_url)?;
+        let email_trimmed = email.trim();
+        let token_trimmed = api_token.trim();
+        if email_trimmed.is_empty() {
+            return Err(JiraError::invalid_request("account email is required"));
+        }
+        if token_trimmed.is_empty() {
+            return Err(JiraError::invalid_request("API token is required"));
+        }
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
+            .build()
+            .map_err(|err| JiraError::site_unreachable(&err.to_string()))?;
+        Ok(Self {
+            http,
+            site_url: normalized,
+            email: email_trimmed.to_owned(),
+            api_token: token_trimmed.to_owned(),
+        })
+    }
+
+    fn from_saved(db: &Database, secret_path: &StdPath) -> Result<(Self, JiraConfig), JiraError> {
+        let cfg = load_config(db)?;
+        let token = read_secret_at(secret_path)?.ok_or_else(JiraError::not_configured)?;
+        if cfg.site_url.trim().is_empty() || cfg.email.trim().is_empty() {
+            return Err(JiraError::not_configured());
+        }
+        let client = Self::new(&cfg.site_url, &cfg.email, &token)?;
+        Ok((client, cfg))
+    }
+
+    fn map_http_error(status: reqwest::StatusCode, body: &str, is_transition: bool) -> JiraError {
+        let detail = extract_jira_error_detail(body);
+        match status.as_u16() {
+            401 => JiraError::bad_token(),
+            403 => JiraError::no_permission(),
+            404 => JiraError::not_found(),
+            400 if is_transition => JiraError::transition_not_allowed(&detail),
+            400 => JiraError::invalid_request(if detail.is_empty() {
+                "bad request"
+            } else {
+                &detail
+            }),
+            _ => JiraError::site_unreachable(&format!("HTTP {}", status.as_u16())),
+        }
+    }
+
+    /// Verifies credentials against `GET /rest/api/3/myself`.
+    pub async fn test_connection(&self) -> Result<JiraMyself, JiraError> {
+        let url = format!("{}/rest/api/3/myself", self.site_url);
+        let resp = self
+            .http
+            .get(&url)
+            .basic_auth(&self.email, Some(&self.api_token))
+            .header("Accept", "application/json")
+            .send()
+            .await
+            .map_err(|err| JiraError::site_unreachable(&err.to_string()))?;
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(Self::map_http_error(status, &text, false));
+        }
+        let value: Value = serde_json::from_str(&text)
+            .map_err(|_| JiraError::site_unreachable("unexpected response from Jira"))?;
+        Ok(JiraMyself {
+            account_id: value
+                .get("accountId")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            display_name: value
+                .get("displayName")
+                .and_then(Value::as_str)
+                .unwrap_or("Jira User")
+                .to_owned(),
+            email_address: value
+                .get("emailAddress")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned),
+        })
+    }
+
+    /// Searches issues using JQL via `POST /rest/api/3/search/jql`.
+    pub async fn search_issues(
+        &self,
+        jql: &str,
+        max_results: u32,
+    ) -> Result<Vec<JiraIssue>, JiraError> {
+        let url = format!("{}/rest/api/3/search/jql", self.site_url);
+        let payload = json!({
+            "jql": jql,
+            "maxResults": max_results.clamp(1, 50),
+            "fields": ["summary", "description", "status", "project", "issuetype", "assignee"]
+        });
+        let resp = self
+            .http
+            .post(&url)
+            .basic_auth(&self.email, Some(&self.api_token))
+            .header("Accept", "application/json")
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|err| JiraError::site_unreachable(&err.to_string()))?;
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(Self::map_http_error(status, &text, false));
+        }
+        let value: Value = serde_json::from_str(&text)
+            .map_err(|_| JiraError::site_unreachable("invalid JSON from Jira search"))?;
+        let issues = value
+            .get("issues")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        Ok(issues
+            .iter()
+            .filter_map(|item| parse_issue(item, &self.site_url))
+            .collect())
+    }
+
+    /// Lists available transitions for an issue via `GET /rest/api/3/issue/{key}/transitions`.
+    pub async fn list_transitions(
+        &self,
+        issue_key: &str,
+    ) -> Result<Vec<JiraTransition>, JiraError> {
+        let key = sanitize_issue_key(issue_key)?;
+        let url = format!("{}/rest/api/3/issue/{key}/transitions", self.site_url);
+        let resp = self
+            .http
+            .get(&url)
+            .basic_auth(&self.email, Some(&self.api_token))
+            .header("Accept", "application/json")
+            .send()
+            .await
+            .map_err(|err| JiraError::site_unreachable(&err.to_string()))?;
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(Self::map_http_error(status, &text, false));
+        }
+        let value: Value = serde_json::from_str(&text)
+            .map_err(|_| JiraError::site_unreachable("invalid JSON from Jira transitions"))?;
+        let list = value
+            .get("transitions")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        Ok(list
+            .iter()
+            .filter_map(|item| {
+                let id = item.get("id").and_then(Value::as_str)?.to_owned();
+                let name = item.get("name").and_then(Value::as_str)?.to_owned();
+                let to_status = item
+                    .pointer("/to/name")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned);
+                Some(JiraTransition {
+                    id,
+                    name,
+                    to_status,
+                })
+            })
+            .collect())
+    }
+
+    /// Posts a plain-text comment (encoded as ADF) to an issue.
+    pub async fn add_comment(&self, issue_key: &str, body: &str) -> Result<(), JiraError> {
+        let key = sanitize_issue_key(issue_key)?;
+        let trimmed = body.trim();
+        if trimmed.is_empty() {
+            return Err(JiraError::invalid_request("comment body cannot be empty"));
+        }
+        let url = format!("{}/rest/api/3/issue/{key}/comment", self.site_url);
+        let resp = self
+            .http
+            .post(&url)
+            .basic_auth(&self.email, Some(&self.api_token))
+            .header("Accept", "application/json")
+            .json(&build_adf_comment(trimmed))
+            .send()
+            .await
+            .map_err(|err| JiraError::site_unreachable(&err.to_string()))?;
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(Self::map_http_error(status, &text, false));
+        }
+        Ok(())
+    }
+
+    /// Transitions an issue to a target transition ID.
+    pub async fn transition_issue(
+        &self,
+        issue_key: &str,
+        transition_id: &str,
+    ) -> Result<(), JiraError> {
+        let key = sanitize_issue_key(issue_key)?;
+        let tid = transition_id.trim();
+        if tid.is_empty() {
+            return Err(JiraError::invalid_request("transition ID is required"));
+        }
+        let url = format!("{}/rest/api/3/issue/{key}/transitions", self.site_url);
+        let resp = self
+            .http
+            .post(&url)
+            .basic_auth(&self.email, Some(&self.api_token))
+            .header("Accept", "application/json")
+            .json(&json!({ "transition": { "id": tid } }))
+            .send()
+            .await
+            .map_err(|err| JiraError::site_unreachable(&err.to_string()))?;
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(Self::map_http_error(status, &text, true));
+        }
+        Ok(())
+    }
+}
+
+fn sanitize_issue_key(raw: &str) -> Result<String, JiraError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
+        return Err(JiraError::invalid_request(
+            "issue key must contain only letters, digits, and hyphens (for example, ENG-42)",
+        ));
+    }
+    Ok(trimmed.to_ascii_uppercase())
+}
+
+fn extract_jira_error_detail(body: &str) -> String {
+    if let Ok(val) = serde_json::from_str::<Value>(body) {
+        if let Some(msgs) = val.get("errorMessages").and_then(Value::as_array) {
+            let joined: Vec<&str> = msgs.iter().filter_map(Value::as_str).collect();
+            if !joined.is_empty() {
+                return joined.join("; ");
+            }
+        }
+        if let Some(errs) = val.get("errors").and_then(Value::as_object) {
+            let joined: Vec<String> = errs
+                .iter()
+                .filter_map(|(k, v)| v.as_str().map(|s| format!("{k}: {s}")))
+                .collect();
+            if !joined.is_empty() {
+                return joined.join("; ");
+            }
+        }
+    }
+    String::new()
+}
+
+fn parse_issue(item: &Value, site_url: &str) -> Option<JiraIssue> {
+    let key = item.get("key").and_then(Value::as_str)?.to_owned();
+    let fields = item.get("fields").unwrap_or(&Value::Null);
+    let summary = fields
+        .get("summary")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let description = fields
+        .get("description")
+        .map(extract_adf_text)
+        .unwrap_or_default();
+    let status = fields
+        .pointer("/status/name")
+        .and_then(Value::as_str)
+        .unwrap_or("Unknown")
+        .to_owned();
+    let project_key = fields
+        .pointer("/project/key")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| key.split('-').next().unwrap_or_default().to_owned());
+    let issue_type = fields
+        .pointer("/issuetype/name")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    let assignee = fields
+        .pointer("/assignee/displayName")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    let url = format!("{}/browse/{key}", site_url.trim_end_matches('/'));
+    Some(JiraIssue {
+        key,
+        summary,
+        description,
+        status,
+        project_key,
+        url,
+        issue_type,
+        assignee,
+    })
+}
+
+/// PR lifecycle event that can post a Jira comment and trigger a project transition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PrEvent {
+    Opened,
+    Merged,
+}
+
+/// Posts a Jira comment and applies any configured per-project transition for a linked session.
+/// Returns a short status note when Jira was updated or failed; never fails the caller's Git/PR action.
+pub(crate) async fn notify_pr_event(
+    db: &Mutex<Database>,
+    session_id: &str,
+    event: PrEvent,
+    branch: &str,
+    pr_url: Option<&str>,
+) -> Option<String> {
+    notify_pr_event_at(
+        db,
+        &default_credentials_path(),
+        session_id,
+        event,
+        branch,
+        pr_url,
+    )
+    .await
+}
+
+async fn notify_pr_event_at(
+    db: &Mutex<Database>,
+    secret_path: &StdPath,
+    session_id: &str,
+    event: PrEvent,
+    branch: &str,
+    pr_url: Option<&str>,
+) -> Option<String> {
+    let (client, cfg, link) = {
+        let guard = db.lock().await;
+        let mut links = load_session_links(&guard).ok()?;
+        let link = links.get_mut(session_id)?;
+        if let Some(url) = pr_url {
+            link.pr_url = Some(url.to_owned());
+            let snapshot = link.clone();
+            let _ = save_session_links(&guard, &links);
+            let (client, cfg) = JiraClient::from_saved(&guard, secret_path).ok()?;
+            (client, cfg, snapshot)
+        } else {
+            let snapshot = link.clone();
+            let (client, cfg) = JiraClient::from_saved(&guard, secret_path).ok()?;
+            (client, cfg, snapshot)
+        }
+    };
+
+    let comment = match (event, pr_url) {
+        (PrEvent::Opened, Some(url)) => {
+            format!("Pull request opened from Gnomcode (branch {branch}): {url}")
+        }
+        (PrEvent::Opened, None) => {
+            format!("Pull request opened from Gnomcode (branch {branch}).")
+        }
+        (PrEvent::Merged, Some(url)) => {
+            format!("Worktree branch {branch} merged from Gnomcode: {url}")
+        }
+        (PrEvent::Merged, None) => {
+            format!("Worktree branch {branch} merged from Gnomcode.")
+        }
+    };
+
+    if let Err(err) = client.add_comment(&link.key, &comment).await {
+        tracing::warn!(issue = %link.key, code = err.code, "Jira PR comment failed");
+        return Some(format!("Jira comment failed: {}", err.message));
+    }
+
+    let transition_id = cfg
+        .project_transitions
+        .get(&link.project_key.to_ascii_uppercase())
+        .and_then(|rules| match event {
+            PrEvent::Opened => rules.on_pr_open.as_deref(),
+            PrEvent::Merged => rules.on_pr_merge.as_deref(),
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if let Some(tid) = transition_id {
+        if let Err(err) = client.transition_issue(&link.key, tid).await {
+            tracing::warn!(issue = %link.key, code = err.code, "Jira PR transition failed");
+            return Some(format!(
+                "Commented on {}, but transition failed: {}",
+                link.key, err.message
+            ));
+        }
+        return Some(format!("Updated and transitioned Jira {}.", link.key));
+    }
+
+    Some(format!("Commented on Jira {}.", link.key))
+}
+
+// --- HTTP Handlers ---
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct SaveJiraConfigRequest {
+    #[serde(default)]
+    site_url: String,
+    #[serde(default)]
+    email: String,
+    #[serde(default)]
+    api_token: Option<String>,
+    #[serde(default)]
+    project_transitions: Option<BTreeMap<String, JiraProjectTransitions>>,
+    #[serde(default)]
+    clear: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct TestJiraRequest {
+    #[serde(default)]
+    site_url: Option<String>,
+    #[serde(default)]
+    email: Option<String>,
+    #[serde(default)]
+    api_token: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct SearchIssuesQuery {
+    #[serde(default)]
+    jql: Option<String>,
+    #[serde(default)]
+    q: Option<String>,
+    #[serde(default)]
+    mine: Option<bool>,
+    #[serde(default)]
+    max_results: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct CommentRequest {
+    body: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct TransitionRequest {
+    transition_id: String,
+}
+
+/// `GET /api/v1/jira/config`
+pub(crate) async fn get_config_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> impl IntoResponse {
+    if let Err(status) = validate_auth(&headers, &state.bearer_token) {
+        return status.into_response();
+    }
+    let db = state.db.lock().await;
+    let cfg = match load_config(&db) {
+        Ok(c) => c,
+        Err(err) => return err.into_response(),
+    };
+    let has_token = read_secret_at(&default_credentials_path())
+        .ok()
+        .flatten()
+        .is_some();
+    Json(JiraConfigPublic {
+        site_url: cfg.site_url,
+        email: cfg.email,
+        has_token,
+        project_transitions: cfg.project_transitions,
+    })
+    .into_response()
+}
+
+/// `PUT /api/v1/jira/config`
+pub(crate) async fn put_config_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Json(req): Json<SaveJiraConfigRequest>,
+) -> impl IntoResponse {
+    if let Err(status) = validate_auth(&headers, &state.bearer_token) {
+        return status.into_response();
+    }
+    let secret_path = default_credentials_path();
+    let db = state.db.lock().await;
+    if req.clear {
+        if let Err(err) = remove_secret_at(&secret_path) {
+            return err.into_response();
+        }
+        let empty = JiraConfig::default();
+        if let Err(err) = save_config(&db, &empty) {
+            return err.into_response();
+        }
+        forget_all_session_links(&db);
+        return Json(JiraConfigPublic {
+            site_url: String::new(),
+            email: String::new(),
+            has_token: false,
+            project_transitions: BTreeMap::new(),
+        })
+        .into_response();
+    }
+
+    let normalized_url = match normalize_site_url(&req.site_url) {
+        Ok(u) => u,
+        Err(err) => return err.into_response(),
+    };
+    let email = req.email.trim().to_owned();
+    if email.is_empty() {
+        return JiraError::invalid_request("account email is required").into_response();
+    }
+
+    if let Some(token) = req.api_token.as_deref().map(str::trim)
+        && !token.is_empty()
+        && let Err(err) = write_secret_at(&secret_path, token)
+    {
+        return err.into_response();
+    }
+
+    let existing = load_config(&db).unwrap_or_default();
+    let project_transitions = req
+        .project_transitions
+        .map(|map| {
+            map.into_iter()
+                .map(|(k, v)| (k.trim().to_ascii_uppercase(), v))
+                .filter(|(k, _)| !k.is_empty())
+                .collect()
+        })
+        .unwrap_or(existing.project_transitions);
+
+    let next = JiraConfig {
+        site_url: normalized_url,
+        email,
+        project_transitions,
+    };
+    if let Err(err) = save_config(&db, &next) {
+        return err.into_response();
+    }
+    let has_token = read_secret_at(&secret_path).ok().flatten().is_some();
+    Json(JiraConfigPublic {
+        site_url: next.site_url,
+        email: next.email,
+        has_token,
+        project_transitions: next.project_transitions,
+    })
+    .into_response()
+}
+
+/// `POST /api/v1/jira/test`
+pub(crate) async fn test_connection_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Json(req): Json<TestJiraRequest>,
+) -> impl IntoResponse {
+    if let Err(status) = validate_auth(&headers, &state.bearer_token) {
+        return status.into_response();
+    }
+    let secret_path = default_credentials_path();
+    let (site_url, email, token) = {
+        let db = state.db.lock().await;
+        let saved = load_config(&db).unwrap_or_default();
+        let site_url = req
+            .site_url
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| saved.site_url.clone());
+        let has_new_token = req
+            .api_token
+            .as_deref()
+            .is_some_and(|t| !t.trim().is_empty());
+        if test_needs_fresh_token(&saved.site_url, &site_url, has_new_token) {
+            return JiraError::invalid_request(
+                "enter the API token again to test a different site, so the saved token is never sent to a new address",
+            )
+            .into_response();
+        }
+        let email = req
+            .email
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(saved.email);
+        let token = match req.api_token.filter(|s| !s.trim().is_empty()) {
+            Some(t) => t,
+            None => match read_secret_at(&secret_path) {
+                Ok(Some(t)) => t,
+                Ok(None) => return JiraError::not_configured().into_response(),
+                Err(err) => return err.into_response(),
+            },
+        };
+        (site_url, email, token)
+    };
+
+    let client = match JiraClient::new(&site_url, &email, &token) {
+        Ok(c) => c,
+        Err(err) => return err.into_response(),
+    };
+    match client.test_connection().await {
+        Ok(me) => Json(json!({
+            "ok": true,
+            "account_id": me.account_id,
+            "display_name": me.display_name,
+            "email_address": me.email_address,
+        }))
+        .into_response(),
+        Err(err) => err.into_response(),
+    }
+}
+
+/// `GET /api/v1/jira/issues`
+pub(crate) async fn search_issues_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Query(query): Query<SearchIssuesQuery>,
+) -> impl IntoResponse {
+    if let Err(status) = validate_auth(&headers, &state.bearer_token) {
+        return status.into_response();
+    }
+    let client = {
+        let db = state.db.lock().await;
+        match JiraClient::from_saved(&db, &default_credentials_path()) {
+            Ok((c, _)) => c,
+            Err(err) => return err.into_response(),
+        }
+    };
+
+    let jql = if let Some(custom) = query
+        .jql
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        custom.to_owned()
+    } else {
+        let mut clauses = Vec::new();
+        if query.mine.unwrap_or(true) {
+            clauses.push("assignee = currentUser() AND resolution = Unresolved".to_owned());
+        }
+        if let Some(q) = query.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let escaped = q.replace('\\', "\\\\").replace('"', "\\\"");
+            clauses.push(format!("(summary ~ \"{escaped}\" OR key = \"{escaped}\")"));
+        }
+        if clauses.is_empty() {
+            "ORDER BY updated DESC".to_owned()
+        } else {
+            format!("{} ORDER BY updated DESC", clauses.join(" AND "))
+        }
+    };
+
+    match client
+        .search_issues(&jql, query.max_results.unwrap_or(25))
+        .await
+    {
+        Ok(issues) => Json(json!({ "issues": issues, "jql": jql })).into_response(),
+        Err(err) => err.into_response(),
+    }
+}
+
+/// `GET /api/v1/jira/issues/{key}/transitions`
+pub(crate) async fn list_transitions_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(key): Path<String>,
+) -> impl IntoResponse {
+    if let Err(status) = validate_auth(&headers, &state.bearer_token) {
+        return status.into_response();
+    }
+    let client = {
+        let db = state.db.lock().await;
+        match JiraClient::from_saved(&db, &default_credentials_path()) {
+            Ok((c, _)) => c,
+            Err(err) => return err.into_response(),
+        }
+    };
+    match client.list_transitions(&key).await {
+        Ok(transitions) => Json(json!({ "transitions": transitions })).into_response(),
+        Err(err) => err.into_response(),
+    }
+}
+
+/// `GET /api/v1/sessions/{id}/jira`
+pub(crate) async fn get_session_link_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    if let Err(status) = validate_auth(&headers, &state.bearer_token) {
+        return status.into_response();
+    }
+    let (link, client) = {
+        let db = state.db.lock().await;
+        let links = match load_session_links(&db) {
+            Ok(l) => l,
+            Err(err) => return err.into_response(),
+        };
+        let link = links.get(&id).cloned();
+        let client = link
+            .as_ref()
+            .and_then(|_| JiraClient::from_saved(&db, &default_credentials_path()).ok())
+            .map(|(client, _)| client);
+        (link, client)
+    };
+    let Some(mut link) = link else {
+        return Json(json!({ "issue": null })).into_response();
+    };
+    let Some(client) = client else {
+        return Json(json!({ "issue": link })).into_response();
+    };
+    // Refresh the status so the header never shows a stale "To Do" after a transition.
+    // Best effort and short: a slow or unreachable Jira keeps the last known status.
+    let jql = format!("key = \"{}\"", link.key);
+    let lookup = client.search_issues(&jql, 1);
+    if let Ok(Ok(found)) = tokio::time::timeout(std::time::Duration::from_secs(4), lookup).await
+        && let Some(issue) = found.into_iter().next()
+        && issue.status != link.status
+    {
+        link.status = issue.status;
+        let db = state.db.lock().await;
+        if let Ok(mut links) = load_session_links(&db)
+            && let Some(slot) = links.get_mut(&id)
+        {
+            slot.status.clone_from(&link.status);
+            let _ = save_session_links(&db, &links);
+        }
+    }
+    Json(json!({ "issue": link })).into_response()
+}
+
+/// `PUT /api/v1/sessions/{id}/jira`
+pub(crate) async fn put_session_link_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(mut link): Json<JiraSessionLink>,
+) -> impl IntoResponse {
+    if let Err(status) = validate_auth(&headers, &state.bearer_token) {
+        return status.into_response();
+    }
+    link.key = match sanitize_issue_key(&link.key) {
+        Ok(k) => k,
+        Err(err) => return err.into_response(),
+    };
+    let db = state.db.lock().await;
+    let site_url = match load_config(&db) {
+        Ok(cfg) if !cfg.site_url.is_empty() => cfg.site_url,
+        Ok(_) => return JiraError::not_configured().into_response(),
+        Err(err) => return err.into_response(),
+    };
+    let link = trusted_link(&site_url, link);
+    let mut links = match load_session_links(&db) {
+        Ok(l) => l,
+        Err(err) => return err.into_response(),
+    };
+    links.insert(id, link.clone());
+    if let Err(err) = save_session_links(&db, &links) {
+        return err.into_response();
+    }
+    Json(json!({ "issue": link })).into_response()
+}
+
+/// `DELETE /api/v1/sessions/{id}/jira`
+pub(crate) async fn delete_session_link_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    if let Err(status) = validate_auth(&headers, &state.bearer_token) {
+        return status.into_response();
+    }
+    let db = state.db.lock().await;
+    let mut links = match load_session_links(&db) {
+        Ok(l) => l,
+        Err(err) => return err.into_response(),
+    };
+    links.remove(&id);
+    if let Err(err) = save_session_links(&db, &links) {
+        return err.into_response();
+    }
+    Json(json!({ "issue": null })).into_response()
+}
+
+/// `POST /api/v1/sessions/{id}/jira/comment`
+pub(crate) async fn post_session_comment_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<CommentRequest>,
+) -> impl IntoResponse {
+    if let Err(status) = validate_auth(&headers, &state.bearer_token) {
+        return status.into_response();
+    }
+    let (client, link) = {
+        let db = state.db.lock().await;
+        let links = match load_session_links(&db) {
+            Ok(l) => l,
+            Err(err) => return err.into_response(),
+        };
+        let Some(link) = links.get(&id).cloned() else {
+            return JiraError::not_found().into_response();
+        };
+        let (client, _) = match JiraClient::from_saved(&db, &default_credentials_path()) {
+            Ok(c) => c,
+            Err(err) => return err.into_response(),
+        };
+        (client, link)
+    };
+    match client.add_comment(&link.key, &req.body).await {
+        Ok(()) => Json(json!({ "ok": true, "key": link.key })).into_response(),
+        Err(err) => err.into_response(),
+    }
+}
+
+/// `POST /api/v1/sessions/{id}/jira/transition`
+pub(crate) async fn post_session_transition_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<TransitionRequest>,
+) -> impl IntoResponse {
+    if let Err(status) = validate_auth(&headers, &state.bearer_token) {
+        return status.into_response();
+    }
+    let (client, link) = {
+        let db = state.db.lock().await;
+        let links = match load_session_links(&db) {
+            Ok(l) => l,
+            Err(err) => return err.into_response(),
+        };
+        let Some(link) = links.get(&id).cloned() else {
+            return JiraError::not_found().into_response();
+        };
+        let (client, _) = match JiraClient::from_saved(&db, &default_credentials_path()) {
+            Ok(c) => c,
+            Err(err) => return err.into_response(),
+        };
+        (client, link)
+    };
+    match client.transition_issue(&link.key, &req.transition_id).await {
+        Ok(()) => Json(json!({ "ok": true, "key": link.key })).into_response(),
+        Err(err) => err.into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{
+        Router,
+        routing::{get, post},
+    };
+    use std::sync::Arc;
+    use tokio::net::TcpListener;
+
+    async fn start_mock_jira(router: Router) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn search_comment_and_transition_against_mock_server() {
+        let seen_comments: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_transitions: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let comments_ref = Arc::clone(&seen_comments);
+        let transitions_ref = Arc::clone(&seen_transitions);
+
+        let app = Router::new()
+            .route(
+                "/rest/api/3/myself",
+                get(|| async {
+                    Json(json!({
+                        "accountId": "acc-1",
+                        "displayName": "Ada Lovelace",
+                        "emailAddress": "ada@example.com"
+                    }))
+                }),
+            )
+            .route(
+                "/rest/api/3/search/jql",
+                post(|| async {
+                    Json(json!({
+                        "issues": [{
+                            "key": "ENG-42",
+                            "fields": {
+                                "summary": "Fix login timeout",
+                                "description": {
+                                    "type": "doc",
+                                    "version": 1,
+                                    "content": [{
+                                        "type": "paragraph",
+                                        "content": [{ "type": "text", "text": "Retry after 30s." }]
+                                    }]
+                                },
+                                "status": { "name": "In Progress" },
+                                "project": { "key": "ENG" },
+                                "issuetype": { "name": "Bug" },
+                                "assignee": { "displayName": "Ada Lovelace" }
+                            }
+                        }]
+                    }))
+                }),
+            )
+            .route(
+                "/rest/api/3/issue/{key}/comment",
+                post(move |Json(body): Json<Value>| {
+                    let store = Arc::clone(&comments_ref);
+                    async move {
+                        let text = extract_adf_text(body.get("body").unwrap_or(&Value::Null));
+                        store.lock().await.push(text);
+                        (StatusCode::CREATED, Json(json!({ "id": "1001" })))
+                    }
+                }),
+            )
+            .route(
+                "/rest/api/3/issue/{key}/transitions",
+                get(|| async {
+                    Json(json!({
+                        "transitions": [
+                            { "id": "21", "name": "In Review", "to": { "name": "In Review" } },
+                            { "id": "31", "name": "Done", "to": { "name": "Done" } }
+                        ]
+                    }))
+                })
+                .post(move |Json(body): Json<Value>| {
+                    let store = Arc::clone(&transitions_ref);
+                    async move {
+                        let tid = body
+                            .pointer("/transition/id")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned();
+                        store.lock().await.push(tid);
+                        StatusCode::NO_CONTENT
+                    }
+                }),
+            );
+
+        let base = start_mock_jira(app).await;
+        let client = JiraClient::new(&base, "ada@example.com", "tok-secret").expect("client");
+
+        let me = client.test_connection().await.expect("myself");
+        assert_eq!(me.display_name, "Ada Lovelace");
+
+        let issues = client
+            .search_issues("assignee = currentUser()", 10)
+            .await
+            .expect("search");
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, "ENG-42");
+        assert_eq!(issues[0].description, "Retry after 30s.");
+        assert_eq!(branch_name_for_issue(&issues[0].key), "eng-42");
+        assert_eq!(
+            initial_prompt_for_issue(&issues[0]),
+            "ENG-42: Fix login timeout\n\nRetry after 30s."
+        );
+
+        let transitions = client
+            .list_transitions("ENG-42")
+            .await
+            .expect("transitions");
+        assert_eq!(transitions.len(), 2);
+        assert_eq!(transitions[0].id, "21");
+
+        client
+            .add_comment("ENG-42", "Opened PR https://github.com/org/repo/pull/9")
+            .await
+            .expect("comment");
+        client
+            .transition_issue("ENG-42", "21")
+            .await
+            .expect("transition");
+
+        assert_eq!(
+            seen_comments.lock().await.as_slice(),
+            &["Opened PR https://github.com/org/repo/pull/9"]
+        );
+        assert_eq!(seen_transitions.lock().await.as_slice(), &["21"]);
+    }
+
+    #[tokio::test]
+    async fn error_mapping_covers_bad_token_no_permission_transition_and_unreachable() {
+        let app = Router::new()
+            .route("/rest/api/3/myself", get(|| async { StatusCode::UNAUTHORIZED }))
+            .route(
+                "/rest/api/3/search/jql",
+                post(|| async { StatusCode::FORBIDDEN }),
+            )
+            .route(
+                "/rest/api/3/issue/{key}/transitions",
+                post(|| async {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({ "errorMessages": ["Transition 99 is not valid for this status"] })),
+                    )
+                }),
+            );
+        let base = start_mock_jira(app).await;
+        let client = JiraClient::new(&base, "ada@example.com", "bad-tok").expect("client");
+
+        let err_401 = client.test_connection().await.expect_err("401");
+        assert_eq!(err_401.code, "jira_bad_token");
+        assert!(err_401.message.contains("Atlassian Account Settings"));
+
+        let err_403 = client
+            .search_issues("project = ENG", 5)
+            .await
+            .expect_err("403");
+        assert_eq!(err_403.code, "jira_no_permission");
+        assert!(err_403.message.contains("permission"));
+
+        let err_transition = client
+            .transition_issue("ENG-42", "99")
+            .await
+            .expect_err("400 transition");
+        assert_eq!(err_transition.code, "jira_transition_not_allowed");
+        assert!(
+            err_transition
+                .message
+                .contains("Transition 99 is not valid")
+        );
+
+        let unreachable = JiraClient::new("http://127.0.0.1:1", "ada@example.com", "tok")
+            .expect("client")
+            .test_connection()
+            .await
+            .expect_err("unreachable");
+        assert_eq!(unreachable.code, "jira_site_unreachable");
+        assert!(unreachable.message.contains("internet connection"));
+    }
+
+    #[tokio::test]
+    async fn pr_event_posts_comment_and_applies_project_transition() {
+        let events: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let e1 = Arc::clone(&events);
+        let e2 = Arc::clone(&events);
+        let app = Router::new()
+            .route(
+                "/rest/api/3/issue/{key}/comment",
+                post(move |Json(body): Json<Value>| {
+                    let store = Arc::clone(&e1);
+                    async move {
+                        let text = extract_adf_text(body.get("body").unwrap_or(&Value::Null));
+                        store.lock().await.push(format!("comment:{text}"));
+                        StatusCode::CREATED
+                    }
+                }),
+            )
+            .route(
+                "/rest/api/3/issue/{key}/transitions",
+                post(move |Json(body): Json<Value>| {
+                    let store = Arc::clone(&e2);
+                    async move {
+                        let tid = body
+                            .pointer("/transition/id")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned();
+                        store.lock().await.push(format!("transition:{tid}"));
+                        StatusCode::NO_CONTENT
+                    }
+                }),
+            );
+        let base = start_mock_jira(app).await;
+        let dir = tempfile::tempdir().expect("tmp");
+        let secret_path = dir.path().join("jira-credentials.json");
+        write_secret_at(&secret_path, "secret-token").expect("write secret");
+
+        let db = Database::open_in_memory().expect("db");
+        let mut transitions = BTreeMap::new();
+        transitions.insert(
+            "ENG".to_owned(),
+            JiraProjectTransitions {
+                on_pr_open: Some("21".to_owned()),
+                on_pr_merge: Some("31".to_owned()),
+            },
+        );
+        save_config(
+            &db,
+            &JiraConfig {
+                site_url: base,
+                email: "ada@example.com".to_owned(),
+                project_transitions: transitions,
+            },
+        )
+        .expect("save config");
+        let mut links = BTreeMap::new();
+        links.insert(
+            "sess-1".to_owned(),
+            JiraSessionLink {
+                key: "ENG-42".to_owned(),
+                summary: "Fix login".to_owned(),
+                status: "In Progress".to_owned(),
+                url: "https://acme.atlassian.net/browse/ENG-42".to_owned(),
+                project_key: "ENG".to_owned(),
+                pr_url: None,
+            },
+        );
+        save_session_links(&db, &links).expect("save link");
+        let db = Mutex::new(db);
+
+        let note = notify_pr_event_at(
+            &db,
+            &secret_path,
+            "sess-1",
+            PrEvent::Opened,
+            "eng-42",
+            Some("https://github.com/org/repo/pull/7"),
+        )
+        .await;
+        assert_eq!(
+            note.as_deref(),
+            Some("Updated and transitioned Jira ENG-42.")
+        );
+        let recorded = events.lock().await.clone();
+        assert_eq!(recorded.len(), 2);
+        assert!(recorded[0].contains("https://github.com/org/repo/pull/7"));
+        assert_eq!(recorded[1], "transition:21");
+    }
+
+    #[test]
+    fn site_url_allows_plain_http_only_for_exact_local_hosts() {
+        assert!(normalize_site_url("https://acme.atlassian.net/").is_ok());
+        assert!(normalize_site_url("http://localhost:8080").is_ok());
+        assert!(normalize_site_url("http://127.0.0.1:9000").is_ok());
+        assert!(normalize_site_url("http://localhost").is_ok());
+        assert!(normalize_site_url("http://localhost.evil.com").is_err());
+        assert!(normalize_site_url("http://127.0.0.1.evil.com").is_err());
+        assert!(normalize_site_url("http://localhost@evil.com").is_err());
+        assert!(normalize_site_url("http://acme.atlassian.net").is_err());
+    }
+
+    #[test]
+    fn trusted_link_rebuilds_url_from_site_and_key() {
+        let client_link = JiraSessionLink {
+            key: "ENG-42".to_owned(),
+            summary: "Fix login".to_owned(),
+            status: "To Do".to_owned(),
+            url: "javascript:alert(1)".to_owned(),
+            project_key: String::new(),
+            pr_url: Some("javascript:alert(2)".to_owned()),
+        };
+        let link = trusted_link("https://acme.atlassian.net", client_link);
+        assert_eq!(link.url, "https://acme.atlassian.net/browse/ENG-42");
+        assert_eq!(link.project_key, "ENG");
+        assert_eq!(link.pr_url, None);
+    }
+
+    #[test]
+    fn forgetting_links_removes_one_session_or_all() {
+        let db = Database::open_in_memory().expect("db");
+        let link = |key: &str| JiraSessionLink {
+            key: key.to_owned(),
+            summary: "Private title".to_owned(),
+            status: "To Do".to_owned(),
+            url: String::new(),
+            project_key: "ENG".to_owned(),
+            pr_url: None,
+        };
+        let mut links = BTreeMap::new();
+        links.insert("a".to_owned(), link("ENG-1"));
+        links.insert("b".to_owned(), link("ENG-2"));
+        save_session_links(&db, &links).expect("save");
+        forget_session_link(&db, "a");
+        let left = load_session_links(&db).expect("load");
+        assert_eq!(left.keys().collect::<Vec<_>>(), vec!["b"]);
+        forget_all_session_links(&db);
+        assert!(load_session_links(&db).expect("load").is_empty());
+    }
+
+    #[test]
+    fn changed_site_url_needs_a_fresh_token() {
+        assert!(test_needs_fresh_token(
+            "https://a.atlassian.net",
+            "https://b.atlassian.net",
+            false
+        ));
+        assert!(!test_needs_fresh_token(
+            "https://a.atlassian.net",
+            "https://a.atlassian.net/",
+            false
+        ));
+        assert!(!test_needs_fresh_token(
+            "https://a.atlassian.net",
+            "https://b.atlassian.net",
+            true
+        ));
+        assert!(!test_needs_fresh_token(
+            "",
+            "https://b.atlassian.net",
+            false
+        ));
+    }
+}

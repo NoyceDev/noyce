@@ -29,6 +29,7 @@ pub mod handoff_eval;
 pub mod hibernation;
 mod interrupt;
 mod ios_sim;
+pub mod jira;
 mod lsp;
 mod mcp_gateway;
 pub mod mcp_server;

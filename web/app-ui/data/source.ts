@@ -284,6 +284,7 @@ export interface Insights {
 export interface DesktopApi {
   get<T>(path: string): Promise<T>;
   post<T>(path: string, body?: unknown): Promise<T>;
+  put<T>(path: string, body?: unknown): Promise<T>;
   del<T>(path: string, body?: unknown): Promise<T>;
   /** Raw file download (for exports). */
   file(path: string): Promise<Blob>;
@@ -378,7 +379,7 @@ export interface Source {
   activityFeed?(query?: ActivityFeedQuery): Promise<ActivityFeedPage>;
   decide(id: string, allow: boolean, always: boolean | "provider_session"): Promise<void>;
   /** Starts a new chat in a folder; returns its id. */
-  launch(agent: Agent, folder: string, model?: string, options?: { worktree?: boolean; effort?: string; profileId?: string }): Promise<string>;
+  launch(agent: Agent, folder: string, model?: string, options?: { worktree?: boolean; branch?: string; effort?: string; profileId?: string }): Promise<string>;
   /** Asks the desktop for a folder; null when cancelled or not available here. */
   chooseFolder(): Promise<string | null>;
   /** Recent projects with their folders, most recent first. */

@@ -14,11 +14,18 @@ async function get<T>(path: string, timeoutMs = 15000): Promise<T> {
     headers: token() ? { Authorization: `Bearer ${token()}` } : {},
     signal: AbortSignal.timeout(timeoutMs),
   });
-  if (!response.ok) {
-    const detail = await response.json().catch(() => null) as { message?: unknown } | null;
-    throw new Error(typeof detail?.message === 'string' ? detail.message : `Request failed (${response.status})`);
+  const text = await response.text();
+  let data: any = {};
+  if (text) {
+    try { data = JSON.parse(text); } catch { if (response.ok) throw new Error(`Request failed (${response.status}): the computer sent an unexpected answer.`); throw new Error(`Request failed (${response.status})`); }
   }
-  return (await response.json()) as T;
+  if (!response.ok) {
+    const msg = typeof data?.error === 'string' ? data.error : typeof data?.message === 'string' ? data.message : `Request failed (${response.status})`;
+    const failure = new Error(msg) as Error & { code?: string };
+    if (typeof data?.code === 'string') failure.code = data.code;
+    throw failure;
+  }
+  return data as T;
 }
 
 async function send<T>(path: string, method: string, body?: unknown, timeoutMs = 60000): Promise<T> {
@@ -30,7 +37,12 @@ async function send<T>(path: string, method: string, body?: unknown, timeoutMs =
   if (text) {
     try { data = JSON.parse(text); } catch { throw new Error(`Request failed (${response.status}): the computer sent an unexpected answer.`); }
   }
-  if (!response.ok) throw new Error(typeof data?.error === 'string' ? data.error : typeof data?.message === 'string' ? data.message : `Request failed (${response.status})`);
+  if (!response.ok) {
+    const msg = typeof data?.error === 'string' ? data.error : typeof data?.message === 'string' ? data.message : `Request failed (${response.status})`;
+    const failure = new Error(msg) as Error & { code?: string };
+    if (typeof data?.code === 'string') failure.code = data.code;
+    throw failure;
+  }
   return data as T;
 }
 
@@ -230,6 +242,7 @@ export class LocalSource implements Source {
   readonly desktop = {
     get: <T,>(path: string) => get<T>(`/api/v1/${path}`),
     post: <T,>(path: string, body?: unknown) => send<T>(`/api/v1/${path}`, 'POST', body ?? {}),
+    put: <T,>(path: string, body?: unknown) => send<T>(`/api/v1/${path}`, 'PUT', body ?? {}),
     del: <T,>(path: string, body?: unknown) => send<T>(`/api/v1/${path}`, 'DELETE', body),
     file: async (path: string) => {
       const response = await fetch(`/api/v1/${path}`, { headers: token() ? { Authorization: `Bearer ${token()}` } : {} });
@@ -435,12 +448,13 @@ export class LocalSource implements Source {
     await send(`/api/v1/approvals/${enc(id)}/decision`, 'POST', { decision: allow ? 'allow' : 'deny', scope: allow && always === 'provider_session' ? 'provider_session' : allow && always ? 'session' : 'once' });
   }
 
-  async launch(agent: Agent, folder: string, model?: string, options?: { worktree?: boolean; effort?: string; profileId?: string }): Promise<string> {
+  async launch(agent: Agent, folder: string, model?: string, options?: { worktree?: boolean; branch?: string; effort?: string; profileId?: string }): Promise<string> {
     const data = await send<{ session_id?: string; id?: string }>('/api/v1/sessions/launch', 'POST', {
       agent,
       repo_path: folder,
       model,
       worktree: Boolean(options?.worktree),
+      ...(options?.worktree && options?.branch ? { worktree_branch: options.branch } : {}),
       effort: options?.effort,
       ...(options?.profileId ? { profile_id: options.profileId } : {}),
     });

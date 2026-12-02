@@ -23,6 +23,7 @@ import { Automations } from '../screens/Automations';
 import { Sidebar } from './Sidebar';
 import { conflictIndex, entriesOf, type ConflictEntry } from '../ui/conflicts';
 import { ActivityPane } from './ActivityPane';
+import { JiraPicker } from './JiraPicker';
 import { ChatActions } from '../ui/ChatActions';
 import { hostSwitchRows } from '../data/host-selection';
 import { useWorkspaceLayout } from '../ui/WorkspaceLayout';
@@ -224,6 +225,7 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
     });
   };
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [jiraPickerOpen, setJiraPickerOpen] = useState(false);
   const [settingsInitial, setSettingsInitial] = useState<SettingsSection | undefined>(undefined);
   const openSettings = useCallback((section?: SettingsSection) => {
     setSettingsInitial(section);
@@ -503,7 +505,7 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
           <Sidebar conflicts={conflicts} source={source} onChanged={chatChanged} chats={chats} projects={projects} searchContent={searchContent} width={sidebarWidth}
             onNewChatIn={(p) => { setStartIn(p); go('home'); }}
             onArchive={(p, archived) => source.archiveProject(p.id, archived).then(refresh).then(() => setToast(archived ? `${p.name} archived. Its usage still counts in Insights.` : `${p.name} restored.`)).catch((e: Error) => setToast(e.message))}
-            onDeleteChats={(list) => Promise.all(list.map((c) => source.deleteChat(c.id))).then(refresh).then(() => setToast(`${list.length} ${list.length === 1 ? 'chat' : 'chats'} deleted. Usage totals are unchanged.`)).catch((e: Error) => setToast(e.message))} view={route.view} chatId={route.chatId} onNavigate={(v) => go(v)} onOpenChat={(id) => { setFocusEventId(null); go('chat', id); }} onSettings={() => setSettingsOpen(true)} />
+            onDeleteChats={(list) => Promise.all(list.map((c) => source.deleteChat(c.id))).then(refresh).then(() => setToast(`${list.length} ${list.length === 1 ? 'chat' : 'chats'} deleted. Usage totals are unchanged.`)).catch((e: Error) => setToast(e.message))} view={route.view} chatId={route.chatId} onNavigate={(v) => go(v)} onOpenChat={(id) => { setFocusEventId(null); go('chat', id); }} onSettings={() => openSettings()} onOpenJira={() => setJiraPickerOpen(true)} />
         </div>
         {sidebarOpen && <Resizer width={sidebarWidth} onChange={setSidebarWidth} side="left" label="Resize sidebar" />}
         {route.view === 'home' && (
@@ -538,6 +540,16 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
         <button type="button" className="tab" aria-current={settingsOpen ? 'page' : undefined} onClick={() => { setSidebarOpen(false); setSettingsOpen(true); }}><Icon name="settings" size={21} />Settings</button>
       </nav>
       {settingsOpen && <Settings source={source} onClose={closeSettings} initial={settingsInitial} onLaunched={(id) => { closeSettings(); refresh(); setLaunchedAt(Date.now()); go('chat', id); }} />}
+      {jiraPickerOpen && source.desktop && (
+        <JiraPicker
+          source={source}
+          projects={projects}
+          onClose={() => setJiraPickerOpen(false)}
+          onOpenSettings={() => openSettings('Jira')}
+          onNotice={setToast}
+          onStartedChat={(id) => { refresh(); setLaunchedAt(Date.now()); go('chat', id); }}
+        />
+      )}
       {toast && <div className="toast" role="status" onAnimationEnd={() => setToast('')}>{toast}</div>}
     </div>
   );

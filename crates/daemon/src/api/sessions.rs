@@ -475,6 +475,8 @@ pub(super) async fn delete_conversation_handler(
             .and_then(|()| db.delete_session_chat_with_host(&native, &id))
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         crate::hibernation::forget_hibernated(&db, &[&id, &native]);
+        crate::jira::forget_session_link(&db, &id);
+        crate::jira::forget_session_link(&db, &native);
         ids
     };
     crate::attachments::remove_chat_attachments_everywhere(attachment_ids).await;
