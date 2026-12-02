@@ -745,6 +745,12 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
 .sk-insights { display: flex; flex-direction: column; gap: 28px; }
 .sk-heat { display: grid; grid-auto-flow: column; grid-template-rows: repeat(7, 11px); grid-auto-columns: 11px; gap: 3px; overflow: hidden; }
 .sk-heat .sk { border-radius: 2px; }
+.sk-wrap { display: flex; flex-direction: column; gap: var(--s3); }
+.sk-image { border-radius: var(--r-md); }
+.sk-slow { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.45; }
+.sk-slow.compact { font-size: 12px; padding: 0 var(--s3); }
+.load-error { display: flex; flex-direction: column; align-items: flex-start; gap: var(--s2); padding: var(--s3) 0; }
+.load-error.compact { padding: var(--s2) var(--s3); }
 @media (prefers-reduced-motion: reduce) { .sk { animation: none; } }
 .accent-swatches { display: flex; flex-wrap: wrap; gap: 10px; padding: 4px 16px 14px; }
 .swatch { width: 32px; height: 32px; border-radius: 50%; border: 2px solid transparent; padding: 3px; background: transparent; cursor: pointer; display: grid; place-items: center; position: relative; }

@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Chat, Project } from '../data/source';
 import type { WorkspacePane } from '../ui/workspace-layout';
 import { Icon } from '../ui/Icon';
+import { LoadingState, SkRows } from '../ui/Skeleton';
 import { paneLabels } from '../ui/WorkspaceLayout';
 import { buildPaletteItems, createFileSearcher, type PaletteMode, type RepoEntry } from './quick-open';
 
@@ -169,13 +170,14 @@ export function Search({
           {searching ? 'Searching files' : `${results.length} ${results.length === 1 ? 'result' : 'results'}`}
         </div>
         <div id="search-results" role="listbox" aria-label={dialogLabel} className="search-results">
-          {searching && <p className="set-desc">Searching workspace files...</p>}
-          {fileError && (
-            <div className="search-error" role="status">
-              <span className="set-desc">{fileError}</span>
-              <button type="button" className="btn" onClick={() => setRetryTick((n) => n + 1)}>Retry</button>
-            </div>
-          )}
+          <LoadingState
+            loading={searching}
+            error={fileError}
+            what="workspace files"
+            onRetry={() => setRetryTick((n) => n + 1)}
+            compact
+            skeleton={<SkRows n={3} />}
+          />
           {!searching && results.length === 0 && <p className="set-desc">No results.</p>}
           {results.map((c, i) => (
             <button key={c.id} id={`search-${i}`} type="button" role="option" aria-selected={i === active} className="menu-item" data-active={i === active} onPointerMove={() => setActive(i)} onClick={() => open(c)}>

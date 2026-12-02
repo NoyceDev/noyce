@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { Change, Chat, GitBranch, Source } from '../data/source';
 import { Icon } from '../ui/Icon';
+import { LoadingState, SkRows } from '../ui/Skeleton';
 import { collectSessionSources } from './sources';
 
 type GitActionPanel = 'commit' | 'switch' | 'move' | 'env' | null;
@@ -392,7 +393,7 @@ export function SessionToolbar({
               >
                 {switchBlocked && <p className="small" role="status">{isDirty ? `Commit or stash your ${changes.length} uncommitted file${changes.length === 1 ? '' : 's'} before switching branches.` : draftFiles.length ? `Unsaved editor edits in ${draftNames}. Open each file and save or discard the edits, then switch branches.` : 'A file editor has unsaved edits. Save or discard them, then switch branches.'}</p>}
                 <label htmlFor="st-branch-name">Find or create a branch</label>
-                {branches === null && !error && <p className="small" role="status">Loading branches...</p>}
+                <LoadingState loading={branches === null && !error} what="branches" compact skeleton={<SkRows n={3} icon={false} />} />
                 {branches && <div className="branch-options" role="group" aria-label="Branches">{branches.filter((name) => name.toLowerCase().includes(branchInput.toLowerCase())).map((name) => <button type="button" className="btn sm" key={name} aria-pressed={name === branch} disabled={switchBlocked || busy || name === branch} onClick={() => { setBranchInput(name); void runGit({ type: 'git_switch_branch', session_id: chat.id, branch: name, create: false }, 'Switched branch.'); }}>{name}{name === branch ? ' · Current' : ''}</button>)}{!branches.some((name) => name.toLowerCase().includes(branchInput.toLowerCase())) && <p className="small faint">No matching branches. Enter a name and choose Create new branch.</p>}</div>}
                 <input
                   id="st-branch-name"

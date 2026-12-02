@@ -197,7 +197,7 @@ test('on a short phone screen the opened file list keeps its height and the over
   const overview = page.getByRole('complementary', { name: 'Overview' });
   await overview.getByRole('button', { name: 'Files' }).click();
   const tree = overview.locator('.ov-tree');
-  await expect(tree.locator('.ov-file, .ov-empty').first()).toBeAttached();
+  await expect(tree.locator('.ov-file, .ov-empty, .load-error').first()).toBeAttached();
   // A scrolling flex child may shrink to nothing when the panel runs out of room.
   const height = await tree.evaluate((el) => el.getBoundingClientRect().height);
   expect(height).toBeGreaterThan(20);
@@ -215,7 +215,7 @@ test('the overview browses files, previews one and lists the queue and actions',
   await overview.getByRole('button', { name: 'Files' }).click();
   // The fixture folders may not exist on this machine: a listing or a plain reason, never a spinner.
   await expect(overview.locator('.ov-tree')).not.toContainText('Loading...');
-  await expect(overview.locator('.ov-tree .ov-file, .ov-tree .ov-empty').first()).toBeVisible();
+  await expect(overview.locator('.ov-tree .ov-file, .ov-tree .ov-empty, .ov-tree .load-error').first()).toBeVisible();
   await expect(overview.getByText('Queued')).toBeVisible();
   await expect(overview.getByText('Actions')).toBeVisible();
   await overview.getByRole('button', { name: 'Agent terminal' }).click();
@@ -1093,7 +1093,7 @@ test('Overview distinguishes artifact and queue load failures from empty results
   if (await toggle.isVisible()) await toggle.click();
   const overview = page.getByRole('complementary', { name: 'Overview' });
   await expect(overview.getByText(/^Could not load artifacts: /)).toBeVisible();
-  await expect(overview.getByText('Could not load queued messages.')).toBeVisible();
+  await expect(overview.getByText(/Could not load queued messages/)).toBeVisible();
   await expect(overview.getByText('Messages you send while the agent works', { exact: false })).toHaveCount(0);
   unavailable = false;
   await overview.getByRole('button', { name: 'Retry loading artifacts' }).click();
@@ -1145,8 +1145,8 @@ test('Automations shows failed reads and can retry them', async ({ page, openApp
   }
   await openApp('#/automations');
   await page.getByRole('button', { name: 'Manage limits & recovery' }).click();
-  await expect(page.getByText('Could not load the resume queue.')).toBeVisible();
-  await expect(page.getByText('Could not load spending rules.')).toBeVisible();
+  await expect(page.getByText(/Could not load the resume queue/)).toBeVisible();
+  await expect(page.getByText(/Could not load spending rules/)).toBeVisible();
   await expect(page.getByText('Nothing is waiting.', { exact: false })).toHaveCount(0);
   unavailable = false;
   await page.getByRole('button', { name: 'Retry loading automations' }).click();
@@ -2184,7 +2184,7 @@ test('embedded browser: remote design mode outside desktop, and design mode insp
   await expect(overview.getByText(/Paired Remote Design Mode/i)).toBeVisible();
   await overview.getByLabel('Approved preview URL').fill('https://evil.com');
   await overview.getByRole('button', { name: 'Start remote' }).click();
-  await expect(overview.getByRole('alert')).toContainText('Blocked navigation');
+  await expect(overview.getByRole('alert').filter({ hasText: 'Blocked navigation' })).toBeVisible();
 
   await overview.getByLabel('Approved preview URL').fill('http://localhost:3000');
   await overview.getByRole('button', { name: 'Start remote' }).click();

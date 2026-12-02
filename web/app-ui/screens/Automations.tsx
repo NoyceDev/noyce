@@ -1,6 +1,7 @@
 // Automations: chats waiting to continue after a limit resets, and spending rules.
 import { type FormEvent, useCallback, useEffect, useState } from 'react';
 import type { DesktopApi, Source } from '../data/source';
+import { LoadError, LoadingState, SkRows } from '../ui/Skeleton';
 
 type Resume = { session_id: string; agent: string; eligible_after?: string; runs_completed: number; max_runs: number };
 type Rule = { id: string; agent?: string | null; max_spend_usd?: number | null; max_turns?: number | null; action: string };
@@ -154,7 +155,13 @@ function AutomationsBody({ api, source }: { api: DesktopApi; source: Source }) {
         {view === 'rules' && <>
         <section aria-label="Continue after a limit">
           <h2>Continue after a limit resets</h2>
-          {queueFailed && <p className="set-desc" role="status">Could not load the resume queue.</p>}
+          <LoadingState
+            loading={queue === null}
+            error={queueFailed ? 'the desktop did not answer' : ''}
+            what="the resume queue"
+            onRetry={load}
+            skeleton={<SkRows n={2} icon={false} />}
+          />
           {!queueFailed && queue?.length === 0 && <p className="set-desc">Nothing is waiting. When a chat stops at a limit, choose "Continue when it resets" in the chat.</p>}
           {queue && queue.length > 0 && (
             <div className="set-card">
@@ -170,7 +177,13 @@ function AutomationsBody({ api, source }: { api: DesktopApi; source: Source }) {
 
         <section aria-label="Spending rules">
           <h2>Spending rules</h2>
-          {rulesFailed && <p className="set-desc" role="status">Could not load spending rules.</p>}
+          <LoadingState
+            loading={rules === null}
+            error={rulesFailed ? 'the desktop did not answer' : ''}
+            what="spending rules"
+            onRetry={load}
+            skeleton={<SkRows n={2} icon={false} />}
+          />
           {!rulesFailed && rules?.length === 0 && <p className="set-desc">No spending rules.</p>}
           <p className="set-desc">Get warned, or stop a chat, when it spends more than you set.</p>
           {rules && rules.length > 0 && (
@@ -196,8 +209,14 @@ function AutomationsBody({ api, source }: { api: DesktopApi; source: Source }) {
         <section aria-label="Scheduled prompts and repo triggers">
           <div className="page-head"><h2>Recurring tasks</h2><button type="button" className="btn primary" onClick={() => setCreating((value) => !value)}>{creating ? 'Close setup' : 'New task'}</button></div>
           <p className="set-desc">Due intervals create a run for your review. Approve & start launches the selected agent in an isolated worktree, sends the task, and tracks its result. Repository event triggers require an external event integration.</p>
-          {jobsFailed && <p role="alert" className="error">Could not load recurring tasks. Your saved tasks have not been removed.</p>}
-          {!jobsFailed && jobs === null && <p role="status" className="set-desc">Loading tasks...</p>}
+          <LoadingState
+            loading={jobs === null}
+            error={jobsFailed ? 'the desktop did not answer' : ''}
+            what="recurring tasks"
+            recovery="Your saved tasks have not been removed. Check that Gnomcode is running, then retry."
+            onRetry={load}
+            skeleton={<SkRows n={3} icon={false} />}
+          />
           {!jobsFailed && jobs?.filter((j) => !j.cancelled).length === 0 && <p className="automation-empty">No recurring tasks yet. Choose New task to save a project, prompt, and trigger.</p>}
           {jobs && jobs.filter((j) => !j.cancelled).length > 0 && (
             <div className="set-card" style={{ marginTop: 12 }}>
@@ -235,7 +254,7 @@ function AutomationsBody({ api, source }: { api: DesktopApi; source: Source }) {
         </>}
         {view === 'inbox' && <>
         <section aria-label="Connector inbox">
-          {connectionsFailed && <p role="alert" className="error">Could not load connections or incoming tasks.</p>}
+          {connectionsFailed && <LoadError what="connections or incoming tasks" onRetry={load} />}
           {!connectionsFailed && botTasks.length === 0 && <p className="automation-empty">No bot tasks yet. Configure a worker, then give it a task below.</p>}
           <h2>Event inbox</h2>
           <p className="set-desc">Configure a local worker, then give it a task. Each approved task runs in its own agent chat and worktree. Automatic GitHub, Linear, or Slack event delivery needs a separately authenticated integration; this form does not connect an account.</p>

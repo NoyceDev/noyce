@@ -10,7 +10,7 @@ import { Icon } from '../ui/Icon';
 import { Confirm } from '../ui/Confirm';
 import { CopyButton, copyText } from '../ui/Copy';
 import { useRefreshOnReturn } from '../ui/live';
-import { SkChat, SkInline } from '../ui/Skeleton';
+import { LoadingState, SkChat, SkInline } from '../ui/Skeleton';
 import { Resizer, useStoredWidth } from '../ui/Resizer';
 import { WorkspaceToolControls, WorkspaceToolTabs } from '../ui/WorkspaceToolTabs';
 import { type ToolName, type WorkspacePane } from '../ui/workspace-layout';
@@ -730,9 +730,9 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
           if (el.scrollTop < 400) loadOlder();
         }}>
           <div className="chat-column" onClick={(e) => { if ((e.target as HTMLElement).closest?.('.md a')) followLink(e, { source, chat, onOpen: openPreview, onBrowser: openBrowser, onError: setToast }); }}>
-            {messages === null && <SkChat />}
+            <LoadingState loading={messages === null} error={messages === null ? loadError : ''} what="the conversation" onRetry={load} skeleton={<SkChat />} />
             {more && messages !== null && <p className="older-note">Earlier messages load as you scroll up. <button type="button" className="btn sm" onClick={loadOlder}>Load earlier messages</button></p>}
-            {loadError && <p className="notice" role="alert"><span className="grow">{loadError}</span><button type="button" className="btn sm" onClick={load}>Retry</button></p>}
+            {loadError && messages !== null && <p className="notice" role="alert"><span className="grow">{loadError}</span><button type="button" className="btn sm" onClick={load}>Retry</button></p>}
             {messages !== null && view.length === 0 && !loadError && chat.state !== 'running' && <p className="empty">No messages yet. Say what you want to build.</p>}
             {view.map((b, i) => b.kind === 'tools' ? (
               <ToolGroup key={`t${i}`} source={source} steps={b.steps} images={b.images} onOpen={openPreview} />
