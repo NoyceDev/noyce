@@ -55,6 +55,118 @@ test('on a phone, Send later opens as a titled sheet with a close button, like t
   await expect(sheet).toHaveCount(0);
 });
 
+const LONG_TITLE = 'Refactor the payment retry queue so failed webhooks back off and alert the on-call engineer';
+
+/** Opens the first fixture chat on a phone, with a title long enough to crowd the header. */
+async function openPhoneChat(page: Page, openApp: (hash?: string) => Promise<void>, size: { width: number; height: number }) {
+  await page.setViewportSize(size);
+  await page.route(/\/api\/v1\/sessions\?/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    // An IDE names its window after the folder, which can be one long unbroken word.
+    for (const s of body.sessions || []) { s.title = LONG_TITLE; s.surface_label = 'Visual Studio Code (payments_service_monorepo_webhook_retry_worktree)'; }
+    return route.fulfill({ response, json: body });
+  });
+  await openApp();
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
+  await page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row').first().click();
+  await expect(page.getByRole('region', { name: 'Conversation' })).toBeVisible();
+}
+
+/** Every visible box inside `selector` that sticks out past the left or right edge of the screen. */
+const outside = (page: Page, selector: string) => page.evaluate((sel) => [...document.querySelectorAll(`${sel}, ${sel} *`)]
+  .filter((el) => { const r = el.getBoundingClientRect(); return el.checkVisibility() && r.width > 0 && (r.left < -0.5 || r.right > innerWidth + 0.5); })
+  .map((el) => `${el.tagName.toLowerCase()}.${el.getAttribute('class') || ''}`), selector);
+
+const inside = (box: { x: number; y: number; width: number; height: number } | null, size: { width: number; height: number }) =>
+  Boolean(box && box.x >= 0 && box.y >= 0 && box.x + box.width <= size.width + 0.5 && box.y + box.height <= size.height + 0.5);
+
+for (const size of [{ width: 390, height: 844 }, { width: 360, height: 740 }]) {
+  test(`on a ${size.width}px phone the chat header keeps the sidebar, title, overview and one overflow menu, and fits`, async ({ page, openApp }) => {
+    await openPhoneChat(page, openApp, size);
+    const bar = page.locator('.titlebar');
+    expect(await outside(page, '.titlebar')).toEqual([]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+    // The title gets the room: it is readable, not squeezed to a few letters.
+    const title = await bar.locator('.crumb b').boundingBox();
+    expect(title?.width ?? 0).toBeGreaterThanOrEqual(size.width * 0.4);
+    // Only the primary controls stay in the bar, each a 44 px touch target.
+    const visible = await bar.locator('button, summary, select, a').evaluateAll((els) => els
+      .filter((el) => el.checkVisibility())
+      .map((el) => ({ name: el.getAttribute('aria-label') || el.textContent?.trim() || '', w: el.getBoundingClientRect().width, h: el.getBoundingClientRect().height })));
+    expect(visible.map((c) => c.name)).toEqual(['Show sidebar', `Actions for ${LONG_TITLE}`, 'Show overview']);
+    for (const c of visible) { expect(c.w, c.name).toBeGreaterThanOrEqual(44); expect(c.h, c.name).toBeGreaterThanOrEqual(44); }
+    // Everything that left the bar is one tap away in the overflow menu, a titled sheet on screen.
+    const more = bar.getByLabel(`Actions for ${LONG_TITLE}`, { exact: true });
+    await more.click();
+    const sheet = bar.getByLabel('Chat actions', { exact: true });
+    await expect(sheet.getByText('Chat actions', { exact: true })).toBeVisible();
+    await sheet.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+    expect(inside(await sheet.boundingBox(), size)).toBe(true);
+    expect((await sheet.boundingBox())?.width ?? 0).toBeGreaterThanOrEqual(size.width - 24);
+    for (const name of ['Search', 'Rename', 'Archive', 'Delete']) {
+      const item = sheet.getByRole('button', { name, exact: true });
+      await expect(item).toBeVisible();
+      expect(inside(await item.boundingBox(), size), name).toBe(true);
+      expect((await item.boundingBox())?.height ?? 0, name).toBeGreaterThanOrEqual(44);
+    }
+    await sheet.getByRole('button', { name: 'Close menu' }).click();
+    await expect(sheet).toBeHidden();
+    await expect(more).toBeFocused();
+    await more.click();
+    await sheet.getByRole('button', { name: 'Search', exact: true }).click();
+    await expect(page.getByRole('dialog', { name: 'Search chats' })).toBeVisible();
+    await expect(sheet).toBeHidden();
+  });
+
+  test(`on a ${size.width}px phone the IDE hint and the Git menu fit inside the screen`, async ({ page, openApp }) => {
+    await openPhoneChat(page, openApp, size);
+    const hint = page.locator('.watch-bar');
+    await expect(hint).toContainText('This chat runs in');
+    const tabs = await page.getByRole('navigation', { name: 'Main' }).boundingBox();
+    const box = await hint.boundingBox();
+    expect(inside(box, size)).toBe(true);
+    expect((box?.y ?? 0) + (box?.height ?? 0)).toBeLessThanOrEqual(tabs?.y ?? 0);
+    expect(await outside(page, '.watch-bar')).toEqual([]);
+    const clipped = await hint.locator('.grow, .btn').evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth + 1).length);
+    expect(clipped).toBe(0);
+    await page.getByRole('region', { name: 'Session Git and Sources' }).getByRole('button', { name: 'Git' }).click();
+    const git = page.getByRole('menu', { name: 'Session Git actions' });
+    await expect(git).toBeVisible();
+    await git.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+    await expect(git.getByText('Git', { exact: true })).toBeVisible();
+    expect(inside(await git.boundingBox(), size)).toBe(true);
+    expect((await git.boundingBox())?.width ?? 0).toBeGreaterThanOrEqual(size.width - 24);
+  });
+}
+
+for (const view of ['home', 'settings']) {
+  test(`on a 360px phone the ${view} header fits the screen`, async ({ page, openApp }) => {
+    await page.setViewportSize({ width: 360, height: 740 });
+    await openApp();
+    if (view === 'settings') await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Settings' }).click();
+    await expect(page.locator('.titlebar')).toBeVisible();
+    expect(await outside(page, '.titlebar')).toEqual([]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+  });
+}
+
+test('on a desktop the chat header keeps its controls and the chat menu stays a 300px popover', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const bar = page.locator('.titlebar');
+  await expect(bar.getByRole('button', { name: 'Search', exact: true })).toBeVisible();
+  await expect(bar.getByRole('img', { name: 'Gnomcode' })).toBeVisible();
+  await bar.locator('.chat-actions > summary').click();
+  const menu = bar.getByLabel('Chat actions', { exact: true });
+  await expect(menu.getByRole('button', { name: 'Rename', exact: true })).toBeVisible();
+  await expect(menu.getByRole('button', { name: 'Search', exact: true })).toBeHidden();
+  await expect(menu.getByRole('button', { name: 'Close menu' })).toBeHidden();
+  await menu.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+  expect(Math.abs(((await menu.boundingBox())?.width ?? 0) - 300)).toBeLessThanOrEqual(1);
+});
+
 test('home greets, lists projects with their chats and offers a composer', async ({ page, openApp }) => {
   await openApp();
   await expect(page.getByRole('heading', { level: 1 })).toContainText('What are we building');
