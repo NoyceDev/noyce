@@ -5,7 +5,7 @@ import MarkdownIt from 'markdown-it';
 import { type CSSProperties, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { CHAT_PAGE, type Approval, type Change, type GitBranch, type Chat as ChatT, type Message, type Model, type ProviderLimits, type Source } from '../data/source';
-import { ago, stamp, when } from '../ui/format';
+import { ago, stamp, when, reason } from '../ui/format';
 import { Icon } from '../ui/Icon';
 import { Confirm } from '../ui/Confirm';
 import { CopyButton, copyText } from '../ui/Copy';
@@ -562,7 +562,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
       if (!pagedOlder.current) setMore(m.length >= CHAT_PAGE);
     }).catch((e: Error) => {
       if (seq !== loadSeq.current) return;
-      setLoadError(`Could not load this chat: ${e.message || 'no answer'}.`);
+      setLoadError(`Could not load this chat: ${reason(e, 'no answer')}.`);
       setLatest((m) => m ?? []);
     });
     source.approvals().then((all) => setApprovals(all.filter((a) => a.chatId === chat.id || a.chatId === chat.hostedId))).catch(() => undefined);
@@ -632,7 +632,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
       keepFrom.current = scroller.current?.scrollHeight ?? null;
       setOlder((o) => [...page, ...o]);
       setMore(page.length >= CHAT_PAGE);
-    }).catch((e: Error) => { if (id === chat.id) setError(`Could not load older messages: ${e.message || 'no answer'}. Scroll up again to retry.`); }).finally(() => { loadingOlder.current = false; });
+    }).catch((e: Error) => { if (id === chat.id) setError(`Could not load older messages: ${reason(e, 'no answer')}. Scroll up again to retry.`); }).finally(() => { loadingOlder.current = false; });
   }, [messages, more, source, chat.id]);
 
   const view = useMemo(() => blocks(messages || []), [messages]);

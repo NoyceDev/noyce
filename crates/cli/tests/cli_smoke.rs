@@ -73,7 +73,6 @@ fn doctor_json_reports_all_checks_and_exits_nonzero_on_fail_without_leaking_toke
         serde_json::json!({
             "claudeAiOauth": {
                 "accessToken": "super-secret-oauth-token",
-                "refreshToken": "super-secret-refresh-token",
                 "expiresAt": expired_ms
             }
         })
@@ -92,6 +91,7 @@ fn doctor_json_reports_all_checks_and_exits_nonzero_on_fail_without_leaking_toke
         .env("GEMINI_HOME", root.path())
         .output()
         .expect("doctor --json");
+    // Expired with no refresh token: Claude Code cannot renew it, so the person is signed out.
     assert!(!output.status.success(), "expired sign-in must fail doctor");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(!stdout.contains("super-secret-oauth-token"));
@@ -107,6 +107,42 @@ fn doctor_json_reports_all_checks_and_exits_nonzero_on_fail_without_leaking_toke
         .expect("claude_signin check");
     assert_eq!(signin["status"], "fail");
     assert!(signin["fix"].as_str().is_some_and(|s| !s.is_empty()));
+
+    // With a refresh token, Claude Code renews the expired access token on its next run.
+    std::fs::write(
+        root.path().join(".credentials.json"),
+        serde_json::json!({
+            "claudeAiOauth": {
+                "accessToken": "super-secret-oauth-token",
+                "refreshToken": "super-secret-refresh-token",
+                "expiresAt": expired_ms
+            }
+        })
+        .to_string(),
+    )
+    .expect("creds");
+    let output = Command::new(env!("CARGO_BIN_EXE_gnomcode"))
+        .args(["doctor", "--json"])
+        .env("GNOMCODE_HOME", root.path())
+        .env("HOME", root.path())
+        .env("USERPROFILE", root.path())
+        .env("APPDATA", root.path())
+        .env("CLAUDE_CONFIG_DIR", root.path())
+        .env("CODEX_HOME", root.path())
+        .env("GEMINI_HOME", root.path())
+        .output()
+        .expect("doctor --json");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!stdout.contains("super-secret-refresh-token"));
+    let parsed: serde_json::Value = serde_json::from_str(&stdout).expect("doctor json");
+    let signin = parsed["checks"]
+        .as_array()
+        .expect("checks array")
+        .iter()
+        .find(|c| c["id"] == "claude_signin")
+        .expect("claude_signin check")
+        .clone();
+    assert_eq!(signin["status"], "warn");
 }
 
 #[test]
@@ -177,4 +213,44 @@ fn integrate_keeps_a_custom_status_line_and_removes_only_its_own() {
     .expect("custom");
     assert_eq!(integrate(false)["statusLine"]["command"], "my-line");
     assert_eq!(integrate(true)["statusLine"]["command"], "my-line");
+}
+
+#[test]
+fn integrate_tags_a_wsl_distro_and_keeps_the_first_backup() {
+    let config = tempfile::tempdir().expect("config");
+    let settings = config.path().join("settings.json");
+    std::fs::write(&settings, r#"{"model":"mine"}"#).expect("original");
+    let integrate = |origin: Option<&str>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_gnomcode"));
+        command
+            .args(["integrate", "claude"])
+            .env("CLAUDE_CONFIG_DIR", config.path())
+            .env_remove("GNOMCODE_STATUS_ORIGIN");
+        if let Some(origin) = origin {
+            command.env("GNOMCODE_STATUS_ORIGIN", origin);
+        }
+        command.output().expect("integrate")
+    };
+    assert!(integrate(None).status.success());
+    // Setting up again from Settings upgrades the untagged line to this distro's own.
+    assert!(integrate(Some("wsl:Ubuntu-24.04")).status.success());
+    let installed: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&settings).expect("settings")).expect("json");
+    assert!(
+        installed["statusLine"]["command"]
+            .as_str()
+            .is_some_and(|command| command.ends_with(" statusline --origin wsl:Ubuntu-24.04")),
+        "{installed}"
+    );
+    // The backup is still the person's own settings from before Gnomcode, not a later copy.
+    let backup =
+        std::fs::read_to_string(config.path().join("settings.json.gnomcode.bak")).expect("backup");
+    assert_eq!(backup, r#"{"model":"mine"}"#);
+
+    // A name that cannot be kept apart must fail, never fall back to the host's limits.
+    let before = std::fs::read(&settings).expect("settings");
+    let refused = integrate(Some("wsl:My Distro"));
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("My Distro"));
+    assert_eq!(std::fs::read(&settings).expect("settings"), before);
 }

@@ -11,6 +11,7 @@ import { diffStats } from './local';
 type Snapshot = {
   generated_at?: string;
   sessions?: RawSession[];
+  projects_by_timeline?: Record<string, { name: string; sessions: number; total_tokens?: number | null; cost_usd?: number | null }[] | undefined>;
   quota?: (RawWindow & { provider: string; plan?: string | null })[];
   timelines?: Record<string, { total_tokens?: number; total_cost_usd?: number; cost_basis?: string; total_cache_savings_usd?: number; providers?: { provider: string; total_cost_usd: number }[] } | undefined>;
   activity_heatmap?: { days: { date: string; total_tokens: number; level: number }[]; stats: { active_days: number; current_streak: number } };
@@ -222,7 +223,15 @@ export class AccountSource implements Source {
     const basis = (t.cost_basis || 'estimated') as Trust;
     const roi = new Map((s.roi_by_timeline?.[range]?.roi_by_provider || []).map((r) => [r.provider, r]));
     const projects = new Map<string, { chats: number; tokens: number; costUsd: number }>();
-    for (const row of s.sessions || []) {
+    // Desktops from 1.4.1 send the real per-range totals; older ones only the newest sessions.
+    const reported = s.projects_by_timeline?.[range === 'all' ? 'all' : range];
+    for (const row of reported || []) {
+      if (isHiddenProject(row.name)) continue;
+      // Two folders can share a name; add them up rather than let the later, smaller row replace the first.
+      const p = projects.get(row.name) || { chats: 0, tokens: 0, costUsd: 0 };
+      projects.set(row.name, { chats: p.chats + row.sessions, tokens: p.tokens + (row.total_tokens || 0), costUsd: p.costUsd + (row.cost_usd || 0) });
+    }
+    for (const row of reported ? [] : s.sessions || []) {
       const name = row.project_name || 'No project';
       if (isHiddenProject(name)) continue;
       const p = projects.get(name) || { chats: 0, tokens: 0, costUsd: 0 };

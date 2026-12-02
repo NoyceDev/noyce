@@ -209,10 +209,18 @@ pub fn registered_distros() -> Vec<String> {
 /// Whether Claude `settings.json` text already carries a Gnomcode hook.
 #[must_use]
 pub fn settings_has_gnomcode_hook(settings: &str) -> bool {
-    serde_json::from_str::<serde_json::Value>(settings)
-        .ok()
-        .and_then(|v| v.get("hooks").map(ToString::to_string))
-        .is_some_and(|hooks| hooks.contains("gnomcode"))
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(settings) else {
+        return false;
+    };
+    // Integrated means the hooks and a status line that tags limits with this distro, so a
+    // distro's readings never land on the Windows host's card.
+    value
+        .get("hooks")
+        .is_some_and(|hooks| hooks.to_string().contains("gnomcode"))
+        && value
+            .pointer("/statusLine/command")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|command| command.contains("statusline --origin wsl:"))
 }
 
 /// `C:\Program Files\G\gnomcode.exe` as seen from inside a distro: `/mnt/c/Program Files/G/gnomcode.exe`.
@@ -326,8 +334,14 @@ mod tests {
     #[test]
     fn hook_detection_and_interop_paths() {
         assert!(settings_has_gnomcode_hook(
-            r#"{"hooks":{"PreToolUse":[{"hooks":[{"command":"/mnt/c/x/gnomcode.exe hook"}]}]}}"#
+            r#"{"hooks":{"PreToolUse":[{"hooks":[{"command":"/mnt/c/x/gnomcode.exe hook"}]}]},"statusLine":{"command":"/mnt/c/x/gnomcode.exe statusline --origin wsl:Ubuntu"}}"#
         ));
+        assert!(
+            !settings_has_gnomcode_hook(
+                r#"{"hooks":{"PreToolUse":[{"hooks":[{"command":"/mnt/c/x/gnomcode.exe hook"}]}]}}"#
+            ),
+            "hooks without a tagged status line still need setting up"
+        );
         assert!(!settings_has_gnomcode_hook(r#"{"hooks":{}}"#));
         assert!(!settings_has_gnomcode_hook("not json"));
         assert_eq!(

@@ -10,8 +10,13 @@ const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v
 
 export function ImageViewer({ src, alt }: { src: string; alt: string }) {
   const stage = useRef<HTMLDivElement>(null);
-  const [natural, setNatural] = useState<{ w: number; h: number } | null>(null);
-  const [failed, setFailed] = useState(false);
+  // Load results are tied to the src they belong to, so a reset for a new picture can never
+  // erase the result of one that already finished loading (small data URLs load before effects run).
+  const [loaded, setLoaded] = useState<{ src: string; w: number; h: number } | null>(null);
+  const [failedSrc, setFailedSrc] = useState('');
+  const [slowSrc, setSlowSrc] = useState('');
+  const natural = loaded?.src === src ? loaded : null;
+  const failed = failedSrc === src;
   const [box, setBox] = useState({ w: 0, h: 0 });
   // `chosen` is the zoom you picked (1 = actual size); null means "fit", which follows the pane's size.
   // `offset` is the pan in screen pixels.
@@ -27,7 +32,11 @@ export function ImageViewer({ src, alt }: { src: string; alt: string }) {
     setOffset(nextOffset);
   }, []);
 
-  useEffect(() => { apply(null, { x: 0, y: 0 }); setNatural(null); setFailed(false); }, [src, apply]);
+  useEffect(() => { apply(null, { x: 0, y: 0 }); }, [src, apply]);
+  useEffect(() => {
+    const timer = setTimeout(() => setSlowSrc(src), 15000);
+    return () => clearTimeout(timer);
+  }, [src]);
   useEffect(() => {
     const el = stage.current;
     if (!el) return;
@@ -126,13 +135,13 @@ export function ImageViewer({ src, alt }: { src: string; alt: string }) {
         onDoubleClick={onDoubleClick}
         onKeyDown={onKeyDown}
       >
-        {!natural && <p className="ov-empty" role="status" style={{ position: 'relative', zIndex: 1 }}>{failed ? 'Could not load image.' : 'Loading image...'}</p>}
+        {!natural && <p className="ov-empty" role="status" style={{ position: 'relative', zIndex: 1 }}>{failed ? 'Could not display this image. The file may be damaged or in a format this viewer does not support; open it in your IDE instead.' : slowSrc === src ? 'This image is taking unusually long to display. It may be very large; try opening it in your IDE.' : <span className="skeleton" aria-label="Loading image" style={{ display: 'block', width: 160, height: 120, borderRadius: 8 }} />}</p>}
         <img
           src={src}
           alt={alt}
           draggable={false}
-          onLoad={(e) => setNatural({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
-          onError={() => setFailed(true)}
+          onLoad={(e) => setLoaded({ src, w: e.currentTarget.naturalWidth || 300, h: e.currentTarget.naturalHeight || 150 })}
+          onError={() => setFailedSrc(src)}
           style={{ width: natural?.w, height: natural?.h, transform: `translate(-50%, -50%) translate(${offset.x}px, ${offset.y}px) scale(${scale})`, visibility: natural ? 'visible' : 'hidden' }}
         />
       </div>

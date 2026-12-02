@@ -239,7 +239,9 @@ fn check_claude_signin(claude_dir: &Path, now: DateTime<Utc>) -> DoctorCheck {
     let expires_ms = parsed
         .get("claudeAiOauth")
         .and_then(|oauth| oauth.get("expiresAt"))
-        .and_then(serde_json::Value::as_i64);
+        .and_then(serde_json::Value::as_i64)
+        // 0 means the CLI did not record an expiry, not that it expired in 1970.
+        .filter(|ms| *ms > 0);
     let Some(expires_ms) = expires_ms else {
         return DoctorCheck {
             id: "claude_signin".into(),
@@ -257,17 +259,35 @@ fn check_claude_signin(claude_dir: &Path, now: DateTime<Utc>) -> DoctorCheck {
         "expires_at": expires_at,
         "expires_in_seconds": expires_in_seconds,
     }));
-    if delta_ms <= 0 {
+    let renewable = parsed
+        .get("claudeAiOauth")
+        .and_then(|oauth| oauth.get("refreshToken"))
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|token| !token.is_empty());
+    if delta_ms <= 0 && !renewable {
         return DoctorCheck {
             id: "claude_signin".into(),
             label: "Claude sign-in".into(),
             status: CheckStatus::Fail,
             summary: format!(
-                "Claude sign-in expired {} ago",
+                "Claude sign-in expired {} ago and cannot renew itself, so Claude Code is signed out",
+                format_duration(-expires_in_seconds)
+            ),
+            fix: Some("Run `claude auth login` in a terminal to sign in again.".into()),
+            details,
+        };
+    }
+    if delta_ms <= 0 {
+        return DoctorCheck {
+            id: "claude_signin".into(),
+            label: "Claude sign-in".into(),
+            status: CheckStatus::Warn,
+            summary: format!(
+                "Claude's saved access token expired {} ago; Claude Code renews it the next time it runs",
                 format_duration(-expires_in_seconds)
             ),
             fix: Some(
-                "Run `claude auth login` or `claude` in a terminal to refresh sign-in.".into(),
+                "If Claude Code asks you to sign in, run `claude auth login` in a terminal.".into(),
             ),
             details,
         };
@@ -1085,17 +1105,39 @@ mod tests {
         let expired_exp = (now - chrono::Duration::minutes(5)).timestamp_millis();
         std::fs::write(
             claude.join(".credentials.json"),
+            serde_json::json!({"claudeAiOauth": {"accessToken": "t", "refreshToken": "r", "expiresAt": expired_exp}})
+                .to_string(),
+        )
+        .expect("write");
+        // Claude Code renews an expired access token itself, so this warns rather than fails.
+        assert_eq!(
+            check(&evaluate(&inputs), "claude_signin").status,
+            CheckStatus::Warn
+        );
+        std::fs::write(
+            claude.join(".credentials.json"),
             serde_json::json!({"claudeAiOauth": {"accessToken": "t", "expiresAt": expired_exp}})
                 .to_string(),
         )
         .expect("write");
-        let expired_report = evaluate(&inputs);
+        // With nothing to renew it from, the person is signed out.
         assert_eq!(
-            check(&expired_report, "claude_signin").status,
+            check(&evaluate(&inputs), "claude_signin").status,
             CheckStatus::Fail
         );
-        assert_eq!(expired_report.status, CheckStatus::Fail);
-        assert!(!expired_report.ok);
+
+        std::fs::write(
+            claude.join(".credentials.json"),
+            serde_json::json!({"claudeAiOauth": {"accessToken": "t", "expiresAt": 0}}).to_string(),
+        )
+        .expect("write");
+        let report = evaluate(&inputs);
+        let unknown = check(&report, "claude_signin");
+        assert_eq!(unknown.status, CheckStatus::Warn);
+        assert!(
+            !unknown.summary.contains("expired"),
+            "0 is an unknown expiry, not 1970"
+        );
     }
 
     #[test]

@@ -153,12 +153,25 @@ fn build_remote_snapshot(db: &Database) -> Result<Value, gnomcode_store::Error> 
     let (_, active_count) =
         db.list_sessions_paginated_with_hosts(None, Some("active"), &live_hosted, 0, 1)?;
     let activity_heatmap = db.activity_heatmap(Utc::now().date_naive())?;
+    // Per-range totals from the same report the desktop shows, so Remote never sums a partial list.
+    let mut projects_by_timeline = serde_json::Map::new();
+    for range in ["today", "7d", "30d", "all"] {
+        // Names and totals only: the report's id can be derived from a local path.
+        let projects: Vec<Value> = db
+            .generate_project_report(range, None, None)?
+            .into_iter()
+            .take(50)
+            .map(|p| json!({"name": p.name, "sessions": p.sessions, "total_tokens": p.total_tokens, "cost_usd": p.cost_usd}))
+            .collect();
+        projects_by_timeline.insert(range.into(), json!(projects));
+    }
     Ok(json!({
         "generated_at": Utc::now().to_rfc3339(),
         "timeline": today,
         "roi_by_timeline":roi_by_timeline,
         "timelines": { "today": today, "7d": week, "30d": month, "month": calendar_month, "all": all },
         "activity_heatmap": activity_heatmap,
+        "projects_by_timeline": projects_by_timeline,
         "sessions": sessions,
         "quota": crate::api::quota_views(synced_quota(db.get_latest_quota_snapshots()?)),
         "active_count": active_count,
@@ -1079,9 +1092,42 @@ mod tests {
             observed_at: Utc::now(),
             origin: String::new(),
         };
-        db.commit_batch(&[project], &[session], &[], &[], &[quota], &checkpoint)
+        // A usage row, so the per-range project totals are not empty and their keys are checked.
+        let usage = gnomcode_core::UsageRecord {
+            dedup_key: "codex:test:1".to_owned(),
+            session_id: "codex:test".to_owned(),
+            timestamp: Utc::now(),
+            model: "gpt-6.1-sol".to_owned(),
+            input_tokens: 42,
+            output_tokens: 18,
+            reasoning_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_5m_tokens: 0,
+            cache_write_1h_tokens: 0,
+            context_tokens: 60,
+            context_window: Some(200_000),
+            cost_usd: 0.004,
+            cache_savings_usd: 0.0,
+            cost_basis: gnomcode_core::TrustLevel::Exact,
+            pricing_version: "v1".to_owned(),
+        };
+        db.commit_batch(&[project], &[session], &[usage], &[], &[quota], &checkpoint)
             .expect("commit");
         let snapshot = super::build_remote_snapshot(&db).expect("snapshot");
+        for range in ["today", "7d", "30d", "all"] {
+            let rows = snapshot["projects_by_timeline"][range]
+                .as_array()
+                .expect("project rows");
+            assert_eq!(rows.len(), 1, "{range}");
+            let mut row_keys: Vec<_> = rows[0]
+                .as_object()
+                .expect("project row")
+                .keys()
+                .map(String::as_str)
+                .collect();
+            row_keys.sort_unstable();
+            assert_eq!(row_keys, ["cost_usd", "name", "sessions", "total_tokens"]);
+        }
         let encoded = snapshot.to_string();
         let mut keys: Vec<_> = snapshot
             .as_object()
@@ -1097,6 +1143,7 @@ mod tests {
                 "activity_heatmap",
                 "generated_at",
                 "ongoing_count",
+                "projects_by_timeline",
                 "quota",
                 "roi_by_timeline",
                 "sessions",

@@ -26,6 +26,20 @@ pub fn origin_of(path: &str) -> String {
     distro_of(path).map_or_else(String::new, |distro| format!("wsl:{distro}"))
 }
 
+/// A quota origin read from a file or argument: `wsl:<distro>` with a plain distro name.
+/// Anything else (including path tricks) is rejected, and the caller treats it as the host.
+#[must_use]
+pub fn valid_origin(origin: &str) -> bool {
+    origin.strip_prefix("wsl:").is_some_and(|distro| {
+        !distro.is_empty()
+            && distro.len() <= 64
+            && !distro.contains("..")
+            && distro
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    })
+}
+
 /// Display tag for a WSL source, e.g. `WSL: Ubuntu`.
 #[must_use]
 pub fn distro_label(distro: &str) -> String {
