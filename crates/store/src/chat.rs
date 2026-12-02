@@ -767,6 +767,82 @@ mod tests {
     }
 
     #[test]
+    fn format_repair_run_twice_or_beside_normal_ingest_adds_each_event_once() {
+        let mut db = super::Database::open_in_memory().expect("db");
+        let now = chrono::Utc::now();
+        let project = gnomcode_core::Project::from_origin(None, "/fixture", None);
+        let session = gnomcode_core::Session {
+            id: "claude-code:twice".into(),
+            agent: gnomcode_core::AgentId::ClaudeCode,
+            surface: gnomcode_core::Surface::Cli,
+            project_id: project.id.clone(),
+            parent_session_id: None,
+            model: None,
+            title: None,
+            state: gnomcode_core::SessionState::Idle,
+            pid: None,
+            started_at: now,
+            last_event_at: now,
+        };
+        let checkpoint = super::SourceCheckpoint {
+            file_path: "twice".into(),
+            last_read_offset: 10,
+            file_size: 10,
+            fingerprint: "twice".into(),
+            last_ingested_at: now,
+        };
+        let event = |id: &str, role, content: &str, seconds| gnomcode_core::ChatEvent {
+            event_id: format!("claude-code:twice:{id}"),
+            session_id: "claude-code:twice".into(),
+            turn_index: seconds,
+            role,
+            content: content.into(),
+            tool_name: None,
+            status: None,
+            created_at: now + chrono::Duration::seconds(seconds),
+        };
+        let reply = event("reply", gnomcode_core::ChatRole::Assistant, "Done.", 0);
+        db.commit_batch_with_chat(
+            std::slice::from_ref(&project),
+            std::slice::from_ref(&session),
+            &[],
+            &[],
+            &[],
+            &checkpoint,
+            std::slice::from_ref(&reply),
+        )
+        .expect("older ingest kept the reply only");
+        // What the repair re-reads from the native log; event ids come from the log itself.
+        let source = vec![
+            reply,
+            event("typed", gnomcode_core::ChatRole::User, "also this", 5),
+            gnomcode_core::ChatEvent {
+                tool_name: Some("shell".into()),
+                ..event("step", gnomcode_core::ChatRole::Tool, "cargo test", 6)
+            },
+            gnomcode_core::ChatEvent {
+                status: Some("thinking".into()),
+                ..event("thought", gnomcode_core::ChatRole::System, "Checking", 7)
+            },
+        ];
+        let count = |db: &super::Database| {
+            db.get_session_chat("claude-code:twice", None)
+                .expect("chat")
+                .len()
+        };
+        db.repair_chat_contents(&source).expect("first repair");
+        assert_eq!(count(&db), 4);
+        db.repair_chat_contents(&source).expect("repair again");
+        assert_eq!(count(&db), 4, "a second repair adds nothing");
+        // Normal ingest of the same lines, before and after another repair, adds nothing either.
+        db.commit_batch_with_chat(&[project], &[session], &[], &[], &[], &checkpoint, &source)
+            .expect("normal ingest");
+        db.repair_chat_contents(&source)
+            .expect("repair after ingest");
+        assert_eq!(count(&db), 4, "repair and ingest share event ids");
+    }
+
+    #[test]
     fn search_finds_messages_per_chat_and_skips_steps_and_wildcards() {
         let db = Database::open_in_memory().expect("db");
         db.conn
