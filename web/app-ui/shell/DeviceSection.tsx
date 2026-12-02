@@ -40,9 +40,21 @@ interface SshTunnel {
   status: 'active' | 'stale';
 }
 
+interface CloudEnv {
+  id: string;
+  provider: string;
+  region: string;
+  state: 'active' | 'orphaned' | 'torn_down';
+  cost_basis: string;
+  estimated_hourly_usd: number;
+  access_bind: string;
+}
+
 export function DeviceSection({ source }: { source: Source }) {
   const [open, setOpen] = useState(false);
-  const [platform, setPlatform] = useState<'android' | 'ios' | 'desktop' | 'ssh'>('android');
+  const [platform, setPlatform] = useState<'android' | 'ios' | 'desktop' | 'ssh' | 'cloud'>('android');
+  const [cloudEnvs, setCloudEnvs] = useState<CloudEnv[] | null>(null);
+  const [cloudPreview, setCloudPreview] = useState<string>('');
   const [sshTargets, setSshTargets] = useState<SshTarget[] | null>(null);
   const [sshTunnels, setSshTunnels] = useState<SshTunnel[]>([]);
   const [sshHost, setSshHost] = useState('');
@@ -127,7 +139,7 @@ export function DeviceSection({ source }: { source: Source }) {
           setWindows((prev) => prev ?? []);
         })
         .finally(() => setLoading(false));
-    } else {
+    } else if (platform === 'ssh') {
       source.command({ type: 'ssh_targets' }, 'ssh_targets', 10000)
         .then((reply) => {
           const list = Array.isArray(reply.targets) ? (reply.targets as SshTarget[]) : [];
@@ -138,6 +150,17 @@ export function DeviceSection({ source }: { source: Source }) {
         .catch((cause) => {
           setError(cause instanceof Error ? cause.message : 'Could not load SSH targets');
           setSshTargets((prev) => prev ?? []);
+        })
+        .finally(() => setLoading(false));
+    } else {
+      source.command({ type: 'cloud_env_list' }, 'cloud_env_list', 10000)
+        .then((reply) => {
+          const list = Array.isArray(reply.envs) ? (reply.envs as CloudEnv[]) : [];
+          setCloudEnvs(list);
+        })
+        .catch((cause) => {
+          setError(cause instanceof Error ? cause.message : 'Could not load cloud environments');
+          setCloudEnvs((prev) => prev ?? []);
         })
         .finally(() => setLoading(false));
     }
@@ -281,11 +304,41 @@ export function DeviceSection({ source }: { source: Source }) {
     }
   };
 
+  const previewCloudEnv = async () => {
+    setError('');
+    try {
+      const reply = await source.command({ type: 'cloud_env_preview', provider: 'sandbox', region: 'iad', ttl_minutes: 60, budget_usd: 0.5 }, 'cloud_env_preview', 5000);
+      setCloudPreview(`EST $${String(reply.estimated_total_usd ?? '0.08')}/60m · bind ${String(reply.access_bind ?? '127.0.0.1')} · ${String(reply.retained_data ?? '')}`);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not preview cloud sandbox');
+    }
+  };
+
+  const provisionCloudEnv = async () => {
+    setError('');
+    try {
+      await source.command({ type: 'cloud_env_provision', idempotency_key: `ui-${crypto.randomUUID().slice(0, 12)}`, provider: 'sandbox', region: 'iad', ttl_minutes: 60, budget_usd: 0.5 }, 'cloud_env_provisioned', 5000);
+      loadDevices();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not provision cloud sandbox');
+    }
+  };
+
+  const teardownCloudEnv = async (id: string) => {
+    setError('');
+    try {
+      await source.command({ type: 'cloud_env_teardown', id }, 'cloud_env_torn_down', 5000);
+      loadDevices();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not tear down cloud sandbox');
+    }
+  };
+
   return (
     <div>
       <button type="button" className="ov-row" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
         <Icon name="apps" /><span className="grow">Devices</span>
-        <span className="meta">{platform === 'android' ? 'Android' : platform === 'ios' ? 'iOS' : platform === 'ssh' ? 'SSH' : 'Desktop'}</span>
+        <span className="meta">{platform === 'android' ? 'Android' : platform === 'ios' ? 'iOS' : platform === 'ssh' ? 'SSH' : platform === 'cloud' ? 'Cloud' : 'Desktop'}</span>
       </button>
       {open && (
         <div style={{ display: 'grid', gap: 8, padding: '6px 4px 10px' }}>
@@ -294,6 +347,7 @@ export function DeviceSection({ source }: { source: Source }) {
             <button type="button" className="btn sm" aria-pressed={platform === 'ios'} onClick={() => { setPlatform('ios'); setOutput(''); }}>iOS</button>
             <button type="button" className="btn sm" aria-pressed={platform === 'desktop'} onClick={() => { setPlatform('desktop'); setOutput(''); }}>Desktop</button>
             <button type="button" className="btn sm" aria-pressed={platform === 'ssh'} onClick={() => { setPlatform('ssh'); setOutput(''); }}>SSH</button>
+            <button type="button" className="btn sm" aria-pressed={platform === 'cloud'} onClick={() => { setPlatform('cloud'); setOutput(''); }}>Cloud</button>
             <span className="grow" />
             <button type="button" className="btn sm" disabled={loading} onClick={loadDevices}>Refresh</button>
           </div>
@@ -397,6 +451,21 @@ export function DeviceSection({ source }: { source: Source }) {
                 <div key={tun.id} className="row" style={{ gap: 6, alignItems: 'center' }}>
                   <span className="grow small">127.0.0.1:{tun.local_port} -&gt; {tun.host}:{tun.remote_port} ({tun.status})</span>
                   <button type="button" className="btn sm" onClick={() => { void closeSshTunnel(tun.id); }}>Close</button>
+                </div>
+              ))}
+            </>
+          )}
+          {platform === 'cloud' && (
+            <>
+              <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                <button type="button" className="btn sm" onClick={() => { void previewCloudEnv(); }}>Preview cost &amp; TTL</button>
+                <button type="button" className="btn sm" onClick={() => { void provisionCloudEnv(); }}>Provision sandbox</button>
+              </div>
+              {cloudPreview && <p className="faint small" style={{ margin: 0 }}>{cloudPreview}</p>}
+              {(cloudEnvs || []).filter((e) => e.state !== 'torn_down').map((env) => (
+                <div key={env.id} className="row" style={{ gap: 6, alignItems: 'center' }}>
+                  <span className="grow small">{env.provider} ({env.region}) · {env.state} · {env.cost_basis.toUpperCase()}</span>
+                  <button type="button" className="btn sm" onClick={() => { void teardownCloudEnv(env.id); }}>Teardown</button>
                 </div>
               ))}
             </>
