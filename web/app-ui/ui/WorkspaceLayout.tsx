@@ -1,3 +1,4 @@
+import { Select, SelectOption } from './Select';
 import { useEffect, useId, useRef, useState, type CSSProperties, type DragEvent, type PointerEvent } from 'react';
 import { Icon } from './Icon';
 import {
@@ -157,24 +158,24 @@ export function OverviewLayout({ layout }: { layout: LayoutControls }) {
           onClick={() => { layout.setDock(edge); close(); }}><span className="dock-diagram" data-edge={edge} aria-hidden="true" />{edge[0].toUpperCase() + edge.slice(1)}</button>)}
       </div>
       <label className="overview-preset">Preset
-        <select value={(() => {
+        <Select aria-label="Preset" value={(() => {
           const index = layout.named.findIndex((preset) => JSON.stringify(preset.layout) === JSON.stringify(layout.saved));
           return index >= 0 ? 'named-' + index : presets.find((preset) => preset.edge === layout.edge && preset.ratio === layout.ratio)?.edge ?? '';
         })()}
-          onChange={(e) => {
-            const value = e.target.value;
+          onValueChange={(nextValue) => {
+            const value = nextValue;
             if (value.startsWith('named-')) {
               const preset = layout.named[Number(value.slice(6))];
               if (preset) { layout.setMaximized(false); layout.apply(preset.layout); close(); }
               return;
             }
-            const preset = presets.find((item) => item.edge === e.target.value);
+            const preset = presets.find((item) => item.edge === nextValue);
             if (preset) { layout.setMaximized(false); layout.setDock(preset.edge, preset.ratio); close(); }
           }}>
-          <option value="" disabled>Custom</option>
-          {presets.map((preset) => <option key={preset.edge} value={preset.edge}>{preset.label}</option>)}
-          {layout.named.map((preset, index) => <option key={preset.name} value={'named-' + index}>{preset.name}</option>)}
-        </select>
+          <SelectOption value="" disabled>Custom</SelectOption>
+          {presets.map((preset) => <SelectOption key={preset.edge} value={preset.edge}>{preset.label}</SelectOption>)}
+          {layout.named.map((preset, index) => <SelectOption key={preset.name} value={'named-' + index}>{preset.name}</SelectOption>)}
+        </Select>
       </label>
       {naming && <form onSubmit={(e) => {
         e.preventDefault();
@@ -268,17 +269,17 @@ export function MovePaneControl({ panes, move, canUndo, onUndo }: {
       event.preventDefault();
       if (pane !== target && panes.includes(pane) && panes.includes(target)) { move(pane, target, placement); close(); }
     }}>
-      <label className="workspace-tool-dock">Pane<select value={pane} onChange={(event) => setPane(event.target.value as WorkspacePane)}>
-        {panes.map((item) => <option key={item} value={item}>{paneLabels[item]}</option>)}
-      </select></label>
-      <label className="workspace-tool-dock">Placement<select value={placement} onChange={(event) => setPlacement(event.target.value as Placement)}>
-        <option value="left">Left of</option><option value="right">Right of</option>
-        <option value="top">Above</option><option value="bottom">Below</option>
-        <option value="tab">Tab with</option><option value="swap">Swap with</option>
-      </select></label>
-      <label className="workspace-tool-dock">Target<select value={target} onChange={(event) => setTarget(event.target.value as WorkspacePane)}>
-        {panes.map((item) => <option key={item} value={item}>{paneLabels[item]}</option>)}
-      </select></label>
+      <label className="workspace-tool-dock">Pane<Select aria-label="Pane" value={pane} onValueChange={(nextValue) => setPane(nextValue as WorkspacePane)}>
+        {panes.map((item) => <SelectOption key={item} value={item}>{paneLabels[item]}</SelectOption>)}
+      </Select></label>
+      <label className="workspace-tool-dock">Placement<Select aria-label="Placement" value={placement} onValueChange={(nextValue) => setPlacement(nextValue as Placement)}>
+        <SelectOption value="left">Left of</SelectOption><SelectOption value="right">Right of</SelectOption>
+        <SelectOption value="top">Above</SelectOption><SelectOption value="bottom">Below</SelectOption>
+        <SelectOption value="tab">Tab with</SelectOption><SelectOption value="swap">Swap with</SelectOption>
+      </Select></label>
+      <label className="workspace-tool-dock">Target<Select aria-label="Target" value={target} onValueChange={(nextValue) => setTarget(nextValue as WorkspacePane)}>
+        {panes.map((item) => <SelectOption key={item} value={item}>{paneLabels[item]}</SelectOption>)}
+      </Select></label>
       <div style={{ display: 'flex', gap: 'var(--s2)' }}>
         <button type="submit" className="btn" disabled={pane === target || !panes.includes(pane) || !panes.includes(target)}>Move pane</button>
         {canUndo && onUndo && <button type="button" className="btn" onClick={() => { onUndo(); close(); }}>Undo</button>}

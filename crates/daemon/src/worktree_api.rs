@@ -352,7 +352,9 @@ async fn git_remote_command(
     };
     if kind == "git_branches" {
         return match wt::git_branches(&workspace).await {
-            Ok(branches) => json!({"type": "git_branches", "branches": branches}),
+            Ok((branches, dirty)) => {
+                json!({"type": "git_branches", "branches": branches, "dirty": dirty})
+            }
             Err(error) => json!({"type": "error", "message": error.to_string()}),
         };
     }
@@ -381,7 +383,11 @@ async fn git_remote_command(
                 .get("create")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            wt::git_switch_branch(&workspace, branch, create)
+            let stash = request
+                .get("stash")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            wt::git_switch_branch(&workspace, branch, create, stash)
                 .await
                 .map(|b| (format!("Switched to branch {b}."), None))
         }
@@ -396,7 +402,16 @@ async fn git_remote_command(
         "worktree_move" => {
             let branch = request.get("branch").and_then(Value::as_str);
             let root = wt::managed_root();
-            match wt::create(&root, &workspace, id, branch).await {
+            let move_changes = request
+                .get("move_changes")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let created = if move_changes {
+                wt::move_changes_to_worktree(&root, &workspace, id).await
+            } else {
+                wt::create(&root, &workspace, id, branch).await
+            };
+            match created {
                 Ok(record) => {
                     let guard = db.lock().await;
                     if let (Ok(Some((host, _, _))), Ok(Some(launch))) =

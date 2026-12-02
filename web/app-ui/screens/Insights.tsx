@@ -5,7 +5,7 @@ import { heatSlice, type Span } from '../ui/heat';
 import type { Insights as Data, ProviderLimits, Range, Source } from '../data/source';
 import { compact, leftTone, money, when } from '../ui/format';
 import { Segmented } from './Settings';
-import { SkInsights, SkLimits } from '../ui/Skeleton';
+import { LoadingState, SkInsights, SkLimits } from '../ui/Skeleton';
 
 const RANGES: [Range, string][] = [['today', 'Today'], ['7d', '7 days'], ['30d', '30 days'], ['all', 'All time']];
 const SPANS: [Span, string][] = [['6m', '6 months'], ['1y', 'Year']];
@@ -21,13 +21,14 @@ function Limits({ limits, error, onRetry }: { limits: ProviderLimits[] | null; e
   return (
     <aside className="limits-col" aria-labelledby="limits-title">
       <h2 id="limits-title">Limits</h2>
-      {!limits && error && (
-        <div role="alert">
-          <p className="error small">Limits could not load: {error}. Check that the desktop is running, then retry.</p>
-          {onRetry && <button type="button" className="btn outline" onClick={onRetry}>Retry</button>}
-        </div>
-      )}
-      {!limits && !error && <SkLimits />}
+      <LoadingState
+        loading={!limits}
+        error={!limits ? error : ''}
+        what="limits"
+        onRetry={onRetry}
+        compact
+        skeleton={<SkLimits />}
+      />
       {limits?.map((p) => (
         <section key={`${p.provider}:${p.account ?? ''}`} className="limit-card" aria-label={p.account ? `${p.name} ${p.account}` : p.name}>
           <div className="limit-head"><b>{p.name}</b>{p.account && <span className="faint small">{p.account}</span>}{p.plan && <span className="faint small">{p.plan}</span>}</div>
@@ -77,8 +78,14 @@ export function Insights({ source, limits, limitsError, onRetryLimits }: { sourc
         </div>
         <div className="insights-grid">
         <div className="insights-main">
-        {error && <div role="alert"><p className="error">Insights could not load: {error}. Check that the desktop is running, then retry.</p><button type="button" className="btn outline" onClick={() => setReload((n) => n + 1)}>Retry</button></div>}
-        {!data && !error && <><SkInsights />{range === 'all' && <p className="set-desc" role="status">All time can take a few seconds.</p>}</>}
+        <LoadingState
+          loading={!data}
+          error={error}
+          what="insights"
+          slowHint={range === 'all' ? 'All time can take a few seconds.' : undefined}
+          onRetry={() => setReload((n) => n + 1)}
+          skeleton={<SkInsights />}
+        />
         {data && (
           <>
             <p className="summary">
