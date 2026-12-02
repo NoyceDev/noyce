@@ -85,6 +85,34 @@ impl Database {
         Ok(true)
     }
 
+    /// Loads local generic CLI profiles.
+    ///
+    /// # Errors
+    /// Returns a storage or JSON error.
+    pub fn generic_cli_profiles(&self) -> Result<Vec<serde_json::Value>, Error> {
+        let raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM desktop_preferences WHERE key='generic_cli_profiles'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        raw.map_or_else(|| Ok(Vec::new()), |raw| Ok(serde_json::from_str(&raw)?))
+    }
+
+    /// Saves local generic CLI profiles.
+    ///
+    /// # Errors
+    /// Returns a storage or JSON error.
+    pub fn save_generic_cli_profiles(&self, profiles: &[serde_json::Value]) -> Result<(), Error> {
+        self.conn.execute(
+            "INSERT INTO desktop_preferences(key,value) VALUES ('generic_cli_profiles',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [serde_json::to_string(profiles)?],
+        )?;
+        Ok(())
+    }
+
     /// Reads metadata-only quota notification episodes.
     ///
     /// # Errors

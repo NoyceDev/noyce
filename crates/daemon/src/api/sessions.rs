@@ -85,6 +85,9 @@ pub(super) async fn launch_session_handler(
     Json(payload): Json<LaunchSessionRequest>,
 ) -> Result<axum::response::Response, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
+    if matches!(payload.agent.as_str(), "generic-cli" | "generic-cli-resume") {
+        return super::generic_cli::launch(state, payload).await;
+    }
     if let Some(effort) = &payload.effort
         && !crate::api::allows_effort(&payload.agent, payload.model.as_deref(), effort).await
     {

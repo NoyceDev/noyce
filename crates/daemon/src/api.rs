@@ -33,6 +33,7 @@ mod automation;
 mod conversation;
 mod doctor;
 mod files;
+mod generic_cli;
 mod handoff;
 mod models;
 mod pricing;
@@ -159,6 +160,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/search/messages", get(search_messages_handler))
         .route("/api/v1/sessions/hosted", get(list_hosted_sessions_handler))
         .route("/api/v1/sessions/launch", post(launch_session_handler))
+        .route(
+            "/api/v1/generic-cli/profiles",
+            get(generic_cli::get_profiles).post(generic_cli::save_profile),
+        )
         .route("/api/v1/wsl/distros", get(wsl_distros_handler))
         .route("/api/v1/wsl/integrate", post(wsl_integrate_handler))
         .route(

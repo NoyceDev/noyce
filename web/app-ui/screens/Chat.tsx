@@ -254,7 +254,7 @@ function HistoryImages({ source, eventId, count, onOpen, left = false }: { sourc
   );
 }
 
-type AgentExit = { reason: 'stopped' | 'interrupted' | 'exited' | 'host_lost'; at: string; resumed?: boolean; resume_error?: string };
+type AgentExit = { reason: 'stopped' | 'interrupted' | 'exited' | 'host_lost'; at: string; resumed?: boolean; resume_error?: string; exit_code?: number };
 
 /** Says why the chat's agent ended, in plain words, so a stopped chat never looks broken. */
 export function describeExit(exit: AgentExit): string {
@@ -285,6 +285,13 @@ function AgentEnded({ source, chat, onResumed, onError }: { source: Source; chat
     return () => { alive = false; window.clearInterval(t); };
   }, [source, chat.id, chat.state]);
   if (!exit || exit.at === seen || (chat.state === 'running' && !exit.resumed)) return null;
+  if (chat.agent === 'generic-cli') {
+    const code = exit.exit_code;
+    return <div className="notice" role="status">{code === undefined
+      ? 'CLI session ended. Exit code not reported. Open Agents in Settings to start another session.'
+      : code === 0 ? 'CLI session ended with exit code 0.'
+        : `CLI session ended with exit code ${code}. The command reported a failure. Run it in your terminal to check its output, then retry in Settings.`}</div>;
+  }
   return (
     <div className="notice" role="status">
       <span className="grow">{describeExit(exit)}</span>
@@ -406,12 +413,12 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
   const [previews, setPreviews] = useState<Preview[]>([]);
   const [activePreviewPath, setActivePreviewPath] = useState<string | null>(null);
   const preview = previews.find((item) => item.path === activePreviewPath) ?? previews.at(-1) ?? null;
-  const [terminal, setTerminalKind] = useState<null | 'agent' | 'workspace'>(null);
+  const [terminal, setTerminalKind] = useState<null | 'agent' | 'workspace'>(chat.agent === 'generic-cli' ? 'agent' : null);
   const [browserViews, setBrowserViews] = useState<{ id: string; url: string }[]>([]);
   const [terminalViews, setTerminalViews] = useState<{ id: string; chat: ChatT; workspace: boolean }[]>([]);
   const [agentChoices, setAgentChoices] = useState<ChatT[]>([]);
   const paneChoices = addPaneChoices(agentChoices, chat.id);
-  const [activeTool, setActiveTool] = useState<ToolName>('file');
+  const [activeTool, setActiveTool] = useState<ToolName>(chat.agent === 'generic-cli' ? 'terminal' : 'file');
   const [dragToolDock, setDragToolDock] = useState(false);
   const { dock: toolDock, split: splitTools, order: toolOrder } = layout.tools;
   const setOpenDiff = (c: Change | null) => { setOpenDiffState(c); if (c) { setActiveTool('diff'); activatePane('diff'); } };
@@ -811,7 +818,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
                 <SwitchButton source={source} chat={chat} target={next.provider} name={next.name} onDone={() => { load(); onChanged?.(); }} onError={setError} />
               </div>
             )}
-            {!watchOnly && <AgentEnded key={chat.id} source={source} chat={chat} onResumed={() => { load(); onChanged?.(); }} onError={setError} />}
+            {(!watchOnly || chat.agent === 'generic-cli') && <AgentEnded key={chat.id} source={source} chat={chat} onResumed={() => { load(); onChanged?.(); }} onError={setError} />}
             {agentLimits?.headline?.leftPct === 0 && !watchOnly && (
               <div className="notice" role="status">
                 <span className="grow">{agentLimits.name} limit reached.</span>
@@ -841,7 +848,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
             });
           }} />}
         <div className="chat-composer">
-          {!watchOnly && <details className="chat-approval-settings">
+          {!watchOnly && chat.agent !== 'generic-cli' && <details className="chat-approval-settings">
             <summary className="btn"><Icon name="settings" size={14} />Approval settings</summary>
             <div className="chat-approval-menu">
               <strong>Ask for approval</strong>
@@ -852,7 +859,13 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
           </details>}
           {setup && <div className="composer-notice"><SetupNotice source={source} chat={chat} setup={setup} onDone={() => { reloadSetup(); load(); }} onTerminal={() => openTerminal()} /></div>}
           {error && <div className="composer-notice"><p className="error" role="alert">{error}</p></div>}
-          {watchOnly ? (
+          {chat.agent === 'generic-cli' ? (
+            <div className="watch-bar">
+              <span className="grow">Tokens, cost and limits are not reported.</span>
+              <button type="button" className="btn" onClick={() => openTerminal()}>Open agent terminal</button>
+              {chat.hostedId && source.desktop && <button type="button" className="btn" onClick={() => void act(() => source.desktop!.post(`/api/v1/sessions/${encodeURIComponent(chat.id)}/stop`).then(() => undefined).catch(() => { throw new Error('The terminal host did not accept the stop request. Check whether the session is still running and try again.'); }))}>Stop session</button>}
+            </div>
+          ) : watchOnly ? (
             <div className="watch-bar" role="status">
               <Icon name="external" size={16} />
               <span className="grow">This chat runs in {chat.surface || 'another app'}. You can watch it here; to reply from Gnomcode, continue it here.</span>

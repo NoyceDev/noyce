@@ -629,6 +629,7 @@ fn note_auto_resume(
 /// happened.
 async fn auto_resume_lost(db: &Arc<Mutex<Database>>, host: &str, allowed: bool) {
     let mut info = gnomcode_pty::read_exit_info(host).unwrap_or(gnomcode_pty::ExitInfo {
+        exit_code: None,
         reason: gnomcode_pty::ExitReason::HostLost,
         at: chrono::Utc::now().to_rfc3339(),
         resumed: false,

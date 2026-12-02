@@ -143,6 +143,35 @@ pub struct SessionFocusTarget {
 pub type LiveInputs = (Option<String>, Option<String>, Option<String>);
 
 impl Database {
+    /// Records the end of an existing generic CLI session and its activity atomically.
+    ///
+    /// # Errors
+    /// Returns a storage error if the transaction fails.
+    pub fn finish_generic_cli_session(
+        &mut self,
+        id: &str,
+        ended_at: DateTime<Utc>,
+        summary: &str,
+        duration_ms: i64,
+    ) -> Result<(), Error> {
+        let tx = self.conn.transaction()?;
+        let timestamp = ended_at.to_rfc3339();
+        if tx.execute(
+            "UPDATE session SET state='ended', last_event_at=?2, pid=NULL
+             WHERE id=?1 AND agent='generic-cli' AND state<>'ended'",
+            params![id, timestamp],
+        )? != 0
+        {
+            tx.execute(
+                "INSERT INTO activity_event (session_id,timestamp,kind,summary_redacted,duration_ms)
+                 VALUES (?1,?2,'tool_end',?3,?4)",
+                params![id, timestamp, summary, duration_ms],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Reads the last observed activity for incremental parsing.
     ///
     /// # Errors

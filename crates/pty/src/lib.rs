@@ -409,6 +409,9 @@ pub struct ExitInfo {
     /// Why an automatic restart failed, when it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_error: Option<String>,
+    /// Native exit code when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<u32>,
 }
 
 fn exit_file_path(session_id: &str) -> PathBuf {
@@ -460,6 +463,7 @@ fn exit_now(reason: ExitReason) -> ExitInfo {
         at: chrono::Utc::now().to_rfc3339(),
         resumed: false,
         resume_error: None,
+        exit_code: None,
     }
 }
 
@@ -912,6 +916,20 @@ pub async fn run_pty_host_with_env(
     if !valid_session_id(session_id) {
         return Err(Error::SessionNotFound(session_id.to_owned()));
     }
+    let custom = if agent == "generic-cli" {
+        let raw = std::env::var(GENERIC_LAUNCH_ENV)
+            .map_err(|_| Error::Process("CLI launch metadata is missing".into()))?;
+        Some(
+            serde_json::from_str::<GenericLaunch>(&raw)
+                .map_err(|_| Error::Process("CLI launch metadata is invalid".into()))?,
+        )
+    } else {
+        None
+    };
+    let child_cwd = custom.as_ref().map_or(repo, |launch| launch.cwd.as_path());
+    let env_overrides = custom
+        .as_ref()
+        .map_or(env_overrides, |launch| launch.env.as_slice());
     let token = {
         let mut bytes = [0u8; 32];
         getrandom::fill(&mut bytes).map_err(|e| Error::Process(e.to_string()))?;
@@ -919,17 +937,23 @@ pub async fn run_pty_host_with_env(
     };
 
     let log_path = session_file_path(session_id).with_extension("pty.log");
-    let scrollback = Arc::new(Mutex::new(Scrollback::load_or_new(
-        SCROLLBACK_BYTES,
-        log_path,
-    )));
+    let scrollback = Arc::new(Mutex::new(if custom.is_some() {
+        Scrollback::new(SCROLLBACK_BYTES)
+    } else {
+        Scrollback::load_or_new(SCROLLBACK_BYTES, log_path)
+    }));
     let (output_tx, _) = broadcast::channel(128);
     let (input_tx, input_rx) = std::sync::mpsc::channel::<PtyInput>();
     let stopping = Arc::new(AtomicBool::new(false));
 
     #[cfg(windows)]
     let (child_pid, mut writer, session_handle) = {
-        let (cmd, args) = if let Some((c, a)) = override_command {
+        let (cmd, args) = if let Some(launch) = &custom {
+            (
+                launch.command.executable.clone(),
+                launch.command.arguments.clone(),
+            )
+        } else if let Some((c, a)) = override_command {
             (c.to_owned(), a.iter().map(|s| (*s).to_owned()).collect())
         } else {
             let launch = with_attachment_access(
@@ -953,7 +977,8 @@ pub async fn run_pty_host_with_env(
         command.args(&args);
         // `wsl.exe --cd` sets the Linux folder; a UNC working directory is not valid here.
         if wsl::target(repo).is_none() {
-            command.current_dir(repo);
+            command.current_dir(child_cwd);
+            command.env_remove(GENERIC_LAUNCH_ENV);
             for (key, value) in env_overrides {
                 command.env(key, value);
             }
@@ -975,7 +1000,12 @@ pub async fn run_pty_host_with_env(
 
     #[cfg(unix)]
     let (child_pid, mut writer, master, mut child) = {
-        let (cmd, args) = if let Some((c, a)) = override_command {
+        let (cmd, args) = if let Some(launch) = &custom {
+            (
+                launch.command.executable.clone(),
+                launch.command.arguments.clone(),
+            )
+        } else if let Some((c, a)) = override_command {
             (c.to_owned(), a.iter().map(|s| (*s).to_owned()).collect())
         } else {
             let launch = with_attachment_access(
@@ -998,7 +1028,8 @@ pub async fn run_pty_host_with_env(
 
         let mut command = portable_pty::CommandBuilder::new(cmd);
         command.args(&args);
-        command.cwd(repo);
+        command.cwd(child_cwd);
+        command.env_remove(GENERIC_LAUNCH_ENV);
         for (key, value) in env_overrides {
             command.env(key, value);
         }
@@ -1038,9 +1069,12 @@ pub async fn run_pty_host_with_env(
     let tx_clone = output_tx.clone();
     let stopping_clone = Arc::clone(&stopping);
 
+    let exit_code = Arc::new(Mutex::new(None));
+    #[cfg(windows)]
+    let (mut child, mut output, controller) = session_handle;
     #[cfg(windows)]
     let resize: Arc<dyn Fn(u16, u16) + Send + Sync> = {
-        let controller = session_handle.2.clone();
+        let controller = controller.clone();
         Arc::new(move |cols, rows| {
             if let Ok(size) = conpty_oxide::Size::try_new(cols, rows) {
                 let _ = controller.resize(size);
@@ -1048,8 +1082,20 @@ pub async fn run_pty_host_with_env(
         })
     };
     #[cfg(windows)]
+    let child = if custom.is_some() {
+        let status = Arc::clone(&exit_code);
+        std::thread::spawn(move || {
+            if let (Ok(exit), Ok(mut code)) = (child.wait(), status.lock()) {
+                *code = Some(exit.code());
+            }
+        });
+        None
+    } else {
+        Some(child)
+    };
+    #[cfg(windows)]
     std::thread::spawn(move || {
-        let (_child, mut output, _controller) = session_handle;
+        let (_child, _controller) = (child, controller);
         let mut buffer = [0u8; 4096];
         while !stopping_clone.load(Ordering::Relaxed) {
             match output.read(&mut buffer) {
@@ -1083,6 +1129,18 @@ pub async fn run_pty_host_with_env(
         })
     };
     #[cfg(unix)]
+    let child = if custom.is_some() {
+        let status = Arc::clone(&exit_code);
+        std::thread::spawn(move || {
+            if let (Ok(exit), Ok(mut code)) = (child.wait(), status.lock()) {
+                *code = Some(exit.exit_code());
+            }
+        });
+        None
+    } else {
+        Some(child)
+    };
+    #[cfg(unix)]
     std::thread::spawn(move || {
         if let Ok(mut reader) = reader {
             let mut buffer = [0u8; 4096];
@@ -1100,7 +1158,9 @@ pub async fn run_pty_host_with_env(
                 }
             }
         }
-        let _ = child.kill();
+        if let Some(mut child) = child {
+            let _ = child.kill();
+        }
     });
 
     serve_host(HostParts {
@@ -1116,6 +1176,7 @@ pub async fn run_pty_host_with_env(
         stopping,
         resize,
         protocol: false,
+        exit_code: Some(exit_code),
         native_id: resume_id.map(|id| compose_native_id(agent, id)),
         turn: None,
     })
@@ -1124,6 +1185,7 @@ pub async fn run_pty_host_with_env(
 
 /// Everything the loopback host needs once its child (PTY or protocol driver) is running.
 pub(crate) struct HostParts<'a> {
+    pub(crate) exit_code: Option<Arc<Mutex<Option<u32>>>>,
     pub(crate) session_id: &'a str,
     pub(crate) agent: &'a str,
     pub(crate) repo: &'a Path,
@@ -1146,6 +1208,7 @@ pub(crate) struct HostParts<'a> {
 /// Binds the authenticated loopback listener, records the session and serves until the child exits.
 pub(crate) async fn serve_host(parts: HostParts<'_>) -> Result<(), Error> {
     let HostParts {
+        exit_code,
         session_id,
         agent,
         repo,
@@ -1232,10 +1295,20 @@ pub(crate) async fn serve_host(parts: HostParts<'_>) -> Result<(), Error> {
         .lock()
         .ok()
         .and_then(|at| at.map(|at| at.elapsed()));
-    write_exit_info(
-        &session_id_clean,
-        &exit_now(classify_exit(stop_requested, since_ctrl_c)),
-    );
+    let mut exit = exit_now(classify_exit(stop_requested, since_ctrl_c));
+    if agent == "generic-cli"
+        && let Some(code) = exit_code
+    {
+        // The process handle may report completion just before the waiter stores its code.
+        for _ in 0..10 {
+            exit.exit_code = code.lock().ok().and_then(|code| *code);
+            if exit.exit_code.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    write_exit_info(&session_id_clean, &exit);
     remove_session_record(&session_id_clean);
     Ok(())
 }
@@ -2092,6 +2165,42 @@ pub async fn resume_session_with_env(
     .await
 }
 
+/// Explicit local terminal program and child environment.
+#[derive(Serialize, Deserialize)]
+pub struct GenericLaunch {
+    /// Fully resolved command.
+    pub command: LaunchCommand,
+    /// Child working directory.
+    pub cwd: PathBuf,
+    /// Child environment overrides.
+    pub env: Vec<(String, String)>,
+}
+
+const GENERIC_LAUNCH_ENV: &str = "GNOMCODE_INTERNAL_GENERIC_LAUNCH";
+
+/// Starts a terminal-only agent using validated local launch metadata.
+///
+/// # Errors
+/// Returns a process error if the host cannot be started.
+pub async fn launch_generic_session(
+    id: &str,
+    workspace: &Path,
+    launch: &GenericLaunch,
+) -> Result<SessionRecord, Error> {
+    let json = serde_json::to_string(launch).map_err(|e| Error::Process(e.to_string()))?;
+    launch_session_with_resume_and_env(
+        id,
+        "generic-cli",
+        workspace,
+        None,
+        None,
+        None,
+        &[(GENERIC_LAUNCH_ENV.into(), json)],
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn launch_session_with_resume_and_env(
     session_id: &str,
     agent: &str,
@@ -2104,7 +2213,9 @@ async fn launch_session_with_resume_and_env(
     if !valid_session_id(session_id) {
         return Err(Error::SessionNotFound(session_id.to_owned()));
     }
-    let _ = launch_with_effort(agent, repo, model, resume_id, effort)?;
+    if agent != "generic-cli" {
+        let _ = launch_with_effort(agent, repo, model, resume_id, effort)?;
+    }
     let workspace = repo.to_owned();
     let ports = tokio::task::spawn_blocking(move || worktree_ports::environment(&workspace))
         .await
@@ -2129,34 +2240,19 @@ async fn launch_session_with_resume_and_env(
         args.extend(["--effort".into(), effort.into()]);
     }
     for (key, value) in &env_overrides {
-        args.extend(["--env".into(), format!("{key}={value}")]);
+        if agent != "generic-cli" || key != GENERIC_LAUNCH_ENV {
+            args.extend(["--env".into(), format!("{key}={value}")]);
+        }
     }
 
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(&args).envs(env_overrides.iter().map(|pair| (&pair.0, &pair.1)));
+    cmd.stdin(std::process::Stdio::null());
+    cmd.stdout(std::process::Stdio::null());
+    cmd.stderr(std::process::Stdio::null());
     #[cfg(windows)]
-    {
-        let mut cmd = std::process::Command::new(exe);
-        cmd.args(&args);
-        for (key, value) in &env_overrides {
-            cmd.env(key, value);
-        }
-        cmd.stdin(std::process::Stdio::null());
-        cmd.stdout(std::process::Stdio::null());
-        cmd.stderr(std::process::Stdio::null());
-        cmd.creation_flags(0x0800_0000 | 0x0000_0200);
-        let _child = cmd.spawn().map_err(Error::Io)?;
-    }
-    #[cfg(unix)]
-    {
-        let mut cmd = std::process::Command::new(exe);
-        cmd.args(&args);
-        for (key, value) in &env_overrides {
-            cmd.env(key, value);
-        }
-        cmd.stdin(std::process::Stdio::null());
-        cmd.stdout(std::process::Stdio::null());
-        cmd.stderr(std::process::Stdio::null());
-        let _child = cmd.spawn().map_err(Error::Io)?;
-    }
+    cmd.creation_flags(0x0800_0000 | 0x0000_0200);
+    let mut child = cmd.spawn().map_err(Error::Io)?;
 
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
@@ -2164,8 +2260,17 @@ async fn launch_session_with_resume_and_env(
         if let Ok(record) = load_session_record(session_id) {
             return Ok(record);
         }
+        if agent == "generic-cli" && child.try_wait()?.is_some() {
+            return Err(Error::Process(
+                "CLI terminal host exited during startup".into(),
+            ));
+        }
     }
 
+    if agent == "generic-cli" {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
     Err(Error::Process(
         "Session host failed to start within timeout".to_owned(),
     ))
@@ -4090,6 +4195,24 @@ mod generic_cli_tests {
             validate_generic_argv("definitely-missing-cli-xyz-123", &["--help"]),
             Err(Error::Process(_))
         ));
+    }
+
+    #[test]
+    fn generic_exit_code_survives_storage_and_old_exit_records() {
+        let dir = tempfile::tempdir().expect("sessions");
+        let mut exit = exit_now(ExitReason::Exited);
+        exit.exit_code = Some(7);
+        write_exit_info_in(dir.path(), "generic-cli-test", &exit);
+        let data = fs::read(dir.path().join("generic-cli-test.exit")).expect("exit record");
+        assert_eq!(
+            serde_json::from_slice::<ExitInfo>(&data).expect("exit data"),
+            exit
+        );
+        let old: ExitInfo = serde_json::from_str(
+            r#"{"reason":"exited","at":"2026-12-02T00:00:00Z","resumed":false}"#,
+        )
+        .expect("old exit data");
+        assert_eq!(old.exit_code, None);
     }
 
     #[test]
