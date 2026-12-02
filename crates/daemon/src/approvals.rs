@@ -31,6 +31,8 @@ const CONSOLE_WATCH_SECS: u64 = 15;
 pub enum Outcome {
     /// Allowed once.
     Allow,
+    /// Exact provider-native session choice selected by the user.
+    AllowForProviderSession,
     /// Denied.
     Deny,
     /// No decision: the agent's own prompt decides.
@@ -74,6 +76,19 @@ impl Approvals {
         summary: &str,
         hold_secs: u64,
     ) -> Result<Approval, CreateError> {
+        self.create_scoped(agent, session_id, tool, summary, hold_secs, None)
+    }
+
+    /// Creates a request with an optional explicitly offered provider scope.
+    pub(crate) fn create_scoped(
+        &self,
+        agent: &str,
+        session_id: &str,
+        tool: &str,
+        summary: &str,
+        hold_secs: u64,
+        native_session_scope: Option<&str>,
+    ) -> Result<Approval, CreateError> {
         let mut bytes = [0_u8; 16];
         getrandom::fill(&mut bytes).map_err(|_| CreateError::Rejected)?;
         let id = crate::remote_trust::hex(&bytes);
@@ -84,6 +99,7 @@ impl Approvals {
                 session_id,
                 tool,
                 summary,
+                native_session_scope,
             },
             now(),
             hold_secs,
@@ -121,6 +137,12 @@ impl Approvals {
             );
         }
         grant
+    }
+
+    fn decide_provider_session(&self, id: &str, by: Decider) -> Result<Applied, DecideError> {
+        let result = self.book().decide_provider_session(id, by, now());
+        self.changed.notify_waiters();
+        result
     }
 
     /// Whether a standing grant already covers this tool in this session.
@@ -178,6 +200,9 @@ impl Approvals {
             notified.as_mut().enable();
             match self.book().state(id, now()) {
                 Some(ApprovalState::Allowed) => return Outcome::Allow,
+                Some(ApprovalState::AllowedForProviderSession) => {
+                    return Outcome::AllowForProviderSession;
+                }
                 Some(ApprovalState::Denied) => return Outcome::Deny,
                 Some(ApprovalState::Pending) => {}
                 _ => return Outcome::NoDecision,
@@ -211,6 +236,8 @@ pub struct CreateBody {
     pub tool: String,
     /// Summary already redacted by the hook; redacted again on entry.
     pub summary: String,
+    /// Exact native command scope displayed before session approval.
+    pub native_session_scope: Option<String>,
 }
 
 /// Resolves the daemon-owned workspace identity; aliases and symlinks share one grant.
@@ -319,12 +346,13 @@ pub(crate) async fn create_handler(
     if !(granted || registry.console_watching() || state.remote.reachable().await) {
         return Ok(Json(json!({"hold": false, "reason": "no_listener"})));
     }
-    let Ok(approval) = registry.create(
+    let Ok(approval) = registry.create_scoped(
         &body.agent,
         &body.session_id,
         &body.tool,
         &body.summary,
         HOLD_SECS,
+        body.native_session_scope.as_deref(),
     ) else {
         return Ok(Json(json!({"hold": false, "reason": "busy"})));
     };
@@ -354,6 +382,7 @@ pub(crate) async fn wait_handler(
     let _cancel = CancelOnDrop(id.clone());
     let outcome = match global().wait(&id).await {
         Outcome::Allow => "allow",
+        Outcome::AllowForProviderSession => "allow_provider_session",
         Outcome::Deny => "deny",
         Outcome::NoDecision => "none",
     };
@@ -408,6 +437,19 @@ pub(crate) async fn decision_handler(
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
     let decision = Decision::parse(&body.decision).ok_or(StatusCode::BAD_REQUEST)?;
+    if body.scope.as_deref() == Some("provider_session") {
+        if decision != Decision::Allow {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        return global()
+            .decide_provider_session(&id, Decider::Console)
+            .map(|applied| Json(json!({"ok":true,"repeated":applied == Applied::Repeated})))
+            .map_err(|error| match error {
+                DecideError::NotFound => StatusCode::NOT_FOUND,
+                DecideError::Conflict => StatusCode::CONFLICT,
+                DecideError::Gone => StatusCode::GONE,
+            });
+    }
     let project = body.scope.as_deref() == Some("project");
     let scope = match body.scope.as_deref() {
         Some("project") => Scope::Session,
@@ -510,7 +552,15 @@ pub(crate) fn remote_command(request: &Value) -> Value {
             else {
                 return json!({"type": "error", "message": "Choose approve or deny."});
             };
-            match registry.decide(id, decision, Decider::Phone) {
+            let applied = if request["scope"] == "provider_session" {
+                if decision != Decision::Allow {
+                    return json!({"type":"error","message":"Only an allow can apply to the provider session."});
+                }
+                registry.decide_provider_session(id, Decider::Phone)
+            } else {
+                registry.decide(id, decision, Decider::Phone)
+            };
+            match applied {
                 Ok(applied) => json!({
                     "type": "approval_ack",
                     "id": id,
@@ -1072,5 +1122,53 @@ mod tests {
         assert_eq!(again["repeated"], true);
         let flipped = remote_command(&json!({"type":"approval","id":item.id,"decision":"approve"}));
         assert_eq!(flipped["type"], "error");
+    }
+}
+
+#[cfg(test)]
+mod provider_scope_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn provider_session_decision_is_explicit_and_bound_to_one_request() {
+        let registry = Approvals::default();
+        let regular = registry
+            .create("codex", "host", "Bash", "git status", 90)
+            .unwrap();
+        assert_eq!(
+            registry.decide_provider_session(&regular.id, Decider::Phone),
+            Err(DecideError::Conflict)
+        );
+        let offered = registry
+            .create_scoped(
+                "codex",
+                "host",
+                "Bash",
+                "git status",
+                90,
+                Some("git status in C:/fixture"),
+            )
+            .unwrap();
+        assert_eq!(
+            registry.decide_provider_session(&offered.id, Decider::Phone),
+            Ok(Applied::Recorded)
+        );
+        assert_eq!(
+            registry.wait(&offered.id).await,
+            Outcome::AllowForProviderSession
+        );
+        assert_eq!(
+            registry.decide(&offered.id, Decision::Allow, Decider::Console),
+            Err(DecideError::Conflict)
+        );
+        assert!(!registry.granted("host", "Bash"));
+        let unrelated = registry
+            .create("codex", "host", "Bash", "git diff", 90)
+            .unwrap();
+        assert_eq!(unrelated.state, ApprovalState::Pending);
+        registry
+            .decide(&regular.id, Decision::Allow, Decider::Console)
+            .unwrap();
+        assert_eq!(registry.wait(&regular.id).await, Outcome::Allow);
     }
 }

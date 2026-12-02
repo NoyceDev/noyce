@@ -8,11 +8,14 @@ use axum::response::IntoResponse;
 use gnomcode_store::Database;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use tokio::sync::Mutex;
 
 const MAX_LIST_ENTRIES: usize = 200;
+static SAVE_LOCK: StdMutex<()> = StdMutex::new(());
 
 /// Query parameters for listing a directory inside a workspace.
 #[derive(Debug, Deserialize)]
@@ -42,6 +45,7 @@ struct WorkspaceListing {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum FileAccessError {
     BadPath(&'static str),
+    Conflict,
     NotFound,
     Io,
 }
@@ -50,6 +54,7 @@ impl FileAccessError {
     pub(crate) fn status_code(&self) -> StatusCode {
         match self {
             Self::BadPath(_) => StatusCode::BAD_REQUEST,
+            Self::Conflict => StatusCode::CONFLICT,
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::Io => StatusCode::INTERNAL_SERVER_ERROR,
         }
@@ -58,6 +63,7 @@ impl FileAccessError {
     fn message(&self) -> &'static str {
         match self {
             Self::BadPath(msg) => msg,
+            Self::Conflict => "File changed on disk. Review the latest version before saving.",
             Self::NotFound => "Path not found in workspace",
             Self::Io => "Could not read workspace path",
         }
@@ -180,17 +186,98 @@ fn list_workspace_dir(root: &Path, rel_raw: &str) -> Result<WorkspaceListing, Fi
     })
 }
 
+fn list_workspace_files_recursive(
+    root: &Path,
+    rel_raw: &str,
+) -> Result<WorkspaceListing, FileAccessError> {
+    let rel = validate_relative_path(rel_raw, true)?;
+    let (canonical_root, canonical_dir) = canonical_confined_path(root, &rel)?;
+    if !canonical_dir.is_dir() {
+        return Err(FileAccessError::BadPath("Target is not a directory"));
+    }
+    let mut entries = Vec::new();
+    let mut queue = std::collections::VecDeque::new();
+    queue.push_back((canonical_dir, rel.to_string_lossy().replace('\\', "/")));
+    let mut truncated = false;
+    while let Some((dir_path, dir_rel)) = queue.pop_front() {
+        let Ok(read_dir) = std::fs::read_dir(&dir_path) else {
+            continue;
+        };
+        for item in read_dir.flatten() {
+            let name = item.file_name().to_string_lossy().into_owned();
+            if matches!(
+                name.as_str(),
+                ".git" | "node_modules" | "target" | ".next" | "dist"
+            ) {
+                continue;
+            }
+            let Ok(canonical_entry) = item.path().canonicalize() else {
+                continue;
+            };
+            if !canonical_entry.starts_with(&canonical_root) {
+                continue;
+            }
+            let Ok(metadata) = std::fs::metadata(&canonical_entry) else {
+                continue;
+            };
+            let entry_rel = if dir_rel.is_empty() {
+                name.clone()
+            } else {
+                format!("{dir_rel}/{name}")
+            };
+            if metadata.is_dir() {
+                queue.push_back((canonical_entry, entry_rel));
+            } else if metadata.is_file() {
+                if entries.len() >= MAX_LIST_ENTRIES {
+                    truncated = true;
+                    break;
+                }
+                entries.push(WorkspaceEntry {
+                    name,
+                    path: entry_rel,
+                    kind: "file",
+                    size: Some(metadata.len()),
+                });
+            }
+        }
+        if truncated {
+            break;
+        }
+    }
+    entries.sort_by(|a, b| {
+        a.path
+            .to_ascii_lowercase()
+            .cmp(&b.path.to_ascii_lowercase())
+    });
+    Ok(WorkspaceListing {
+        path: rel.to_string_lossy().replace('\\', "/"),
+        entries,
+        truncated,
+    })
+}
+
 /// Largest file the editor saves; bigger files are only previewed.
 const MAX_SAVE_BYTES: usize = 1024 * 1024;
 
-/// Replaces the text of an existing, confined workspace file. New files, `.git`, paths that
-/// escape the workspace and binary or oversized content are refused. Writes go to a sibling
-/// temporary file first, then replace the original, so a failed save never truncates it.
-pub(crate) fn save_workspace_file(
+fn revision(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+#[cfg(test)]
+fn save_workspace_file(root: &Path, rel_raw: &str, content: &str) -> Result<(), FileAccessError> {
+    save_workspace_file_versioned(root, rel_raw, content, None).map(|_| ())
+}
+
+/// Replaces a complete UTF-8 workspace file when its revision still matches the opened copy.
+pub(crate) fn save_workspace_file_versioned(
     root: &Path,
     rel_raw: &str,
     content: &str,
-) -> Result<(), FileAccessError> {
+    expected_revision: Option<&str>,
+) -> Result<String, FileAccessError> {
     use gnomcode_core::file_preview::{PreviewKind, classify};
     if content.len() > MAX_SAVE_BYTES {
         return Err(FileAccessError::BadPath("File is too large to edit here"));
@@ -204,14 +291,16 @@ pub(crate) fn save_workspace_file(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let mut head = Vec::new();
-    std::fs::File::open(&canonical_file)
-        .and_then(|file| {
-            std::io::Read::read_to_end(&mut std::io::Read::take(file, 8 * 1024), &mut head)
-        })
-        .map_err(|_| FileAccessError::Io)?;
+    let _guard = SAVE_LOCK.lock().map_err(|_| FileAccessError::Io)?;
+    let current = std::fs::read(&canonical_file).map_err(|_| FileAccessError::Io)?;
+    if current.len() > MAX_SAVE_BYTES || std::str::from_utf8(&current).is_err() {
+        return Err(FileAccessError::BadPath(
+            "Only complete UTF-8 text files can be edited",
+        ));
+    }
+    let head = &current[..current.len().min(8 * 1024)];
     if !matches!(
-        classify(&name, &head).kind,
+        classify(&name, head).kind,
         PreviewKind::Text
             | PreviewKind::Code
             | PreviewKind::Markdown
@@ -220,13 +309,24 @@ pub(crate) fn save_workspace_file(
     ) {
         return Err(FileAccessError::BadPath("Only text files can be edited"));
     }
-    let temp = canonical_file.with_file_name(format!(".{name}.gnomcode-save"));
-    std::fs::write(&temp, content.as_bytes())
-        .and_then(|()| std::fs::rename(&temp, &canonical_file))
-        .map_err(|_| {
-            let _ = std::fs::remove_file(&temp);
-            FileAccessError::Io
-        })
+    if expected_revision.is_some_and(|expected| expected != revision(&current)) {
+        return Err(FileAccessError::Conflict);
+    }
+    let parent = canonical_file.parent().ok_or(FileAccessError::Io)?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|_| FileAccessError::Io)?;
+    temp.write_all(content.as_bytes())
+        .and_then(|()| temp.flush())
+        .map_err(|_| FileAccessError::Io)?;
+    if expected_revision.is_some_and(|expected| {
+        std::fs::read(&canonical_file)
+            .map(|bytes| revision(&bytes) != expected)
+            .unwrap_or(true)
+    }) {
+        return Err(FileAccessError::Conflict);
+    }
+    temp.persist(&canonical_file)
+        .map_err(|_| FileAccessError::Io)?;
+    Ok(revision(content.as_bytes()))
 }
 
 fn find_workspace_filename(root: &Path, name: &str) -> Result<String, FileAccessError> {
@@ -337,6 +437,9 @@ pub(crate) fn preview_workspace_file(root: &Path, rel_raw: &str) -> Result<Value
         let lossy = std::str::from_utf8(&bytes).is_err();
         out["content"] = json!(String::from_utf8_lossy(&bytes));
         out["lossy"] = json!(lossy || policy.kind == PreviewKind::Binary);
+        if !truncated && !lossy && policy.kind != PreviewKind::Binary {
+            out["revision"] = json!(revision(&bytes));
+        }
     }
     Ok(out)
 }
@@ -462,8 +565,15 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
     let session_owned = session_id.to_owned();
     match request_type {
         "repo_files" => {
-            match tokio::task::spawn_blocking(move || list_workspace_dir(&workspace, &rel_path))
-                .await
+            let recursive = request["recursive"].as_bool() == Some(true);
+            match tokio::task::spawn_blocking(move || {
+                if recursive {
+                    list_workspace_files_recursive(&workspace, &rel_path)
+                } else {
+                    list_workspace_dir(&workspace, &rel_path)
+                }
+            })
+            .await
             {
                 Ok(Ok(listing)) => json!({
                     "type": "repo_files",
@@ -503,18 +613,80 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_owned();
+            let expected_revision = request
+                .get("expected_revision")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
             let path = rel_path.clone();
             match tokio::task::spawn_blocking(move || {
-                save_workspace_file(&workspace, &rel_path, &content)
+                save_workspace_file_versioned(
+                    &workspace,
+                    &rel_path,
+                    &content,
+                    expected_revision.as_deref(),
+                )
             })
             .await
             {
-                Ok(Ok(())) => {
-                    json!({"type": "save_repo_file_ack", "session_id": session_owned, "path": path})
+                Ok(Ok(revision)) => {
+                    json!({"type": "save_repo_file_ack", "session_id": session_owned, "path": path, "revision": revision})
                 }
+                Ok(Err(FileAccessError::Conflict)) => json!({
+                    "type": "error",
+                    "code": "file_conflict",
+                    "session_id": session_owned,
+                    "path": path,
+                    "message": FileAccessError::Conflict.message(),
+                }),
                 Ok(Err(err)) => json!({"type": "error", "message": err.message()}),
                 Err(_) => json!({"type": "error", "message": "Could not save workspace file"}),
             }
+        }
+        "lsp_diagnostics" => {
+            let content = request
+                .get("content")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let request_id = request
+                .get("request_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let document_revision = request
+                .get("document_revision")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            if request_id.is_empty() || request_id.len() > 128 || content.len() > MAX_SAVE_BYTES {
+                return json!({"type":"error","message":"Invalid diagnostics request"});
+            }
+            let path = match validate_relative_path(&rel_path, false)
+                .and_then(|rel| canonical_confined_path(&workspace, &rel).map(|(_, file)| file))
+            {
+                Ok(path) if path.is_file() => path,
+                Ok(_) => return json!({"type":"error","message":"File does not exist"}),
+                Err(error) => return json!({"type":"error","message":error.message()}),
+            };
+            let request_id_for_task = request_id.clone();
+            match tokio::task::spawn_blocking(move || {
+                crate::lsp::diagnostics(workspace, path, content, request_id_for_task)
+            })
+            .await
+            {
+                Ok(Ok(diagnostics)) => {
+                    json!({"type":"lsp_diagnostics","request_id":request_id,"document_revision":document_revision,"diagnostics":diagnostics})
+                }
+                Ok(Err(message)) => json!({"type":"error","message":message}),
+                Err(_) => json!({"type":"error","message":"Could not run local diagnostics"}),
+            }
+        }
+        "lsp_cancel" => {
+            let request_id = request
+                .get("request_id")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            json!({"type":"lsp_cancel_ack","request_id":request_id,"cancelled":crate::lsp::cancel(request_id)})
         }
         "open_in_editor" => {
             let path = rel_path.clone();
@@ -567,6 +739,44 @@ mod tests {
             save_workspace_file(root.path(), "notes.md", &"a".repeat(MAX_SAVE_BYTES + 1)).is_err()
         );
         assert!(!root.path().join(".notes.md.gnomcode-save").exists());
+    }
+
+    #[test]
+    fn versioned_save_rejects_an_external_change_without_losing_either_copy() {
+        let root = tempfile::tempdir().expect("root");
+        let path = root.path().join("notes.md");
+        std::fs::write(&path, "opened text").expect("seed");
+        let opened = preview_workspace_file(root.path(), "notes.md").expect("preview");
+        let revision = opened["revision"].as_str().expect("revision");
+
+        std::fs::write(&path, "external text").expect("external edit");
+        let result =
+            save_workspace_file_versioned(root.path(), "notes.md", "local draft", Some(revision));
+
+        assert_eq!(result, Err(FileAccessError::Conflict));
+        assert_eq!(
+            std::fs::read_to_string(path).expect("read"),
+            "external text"
+        );
+    }
+
+    #[test]
+    fn versioned_save_returns_the_revision_of_the_complete_saved_text() {
+        let root = tempfile::tempdir().expect("root");
+        std::fs::write(root.path().join("notes.md"), "opened text").expect("seed");
+        let opened = preview_workspace_file(root.path(), "notes.md").expect("preview");
+
+        let revision = save_workspace_file_versioned(
+            root.path(),
+            "notes.md",
+            "saved text",
+            opened["revision"].as_str(),
+        )
+        .expect("save");
+        let saved = preview_workspace_file(root.path(), "notes.md").expect("saved preview");
+
+        assert_eq!(saved["content"], "saved text");
+        assert_eq!(saved["revision"], revision);
     }
     use gnomcode_core::{AgentId, Project, Session, SessionState, Surface};
 
@@ -633,6 +843,27 @@ mod tests {
         .await;
         assert_eq!(read_ok["type"], "repo_file");
         assert_eq!(read_ok["content"], "pub fn ok() {}\n");
+        let revision = read_ok["revision"].as_str().expect("revision");
+        std::fs::write(root.path().join("src").join("lib.rs"), "external\n")
+            .expect("external edit");
+        let conflict = remote_command(
+            &db,
+            &json!({
+                "type": "save_repo_file",
+                "session_id": "codex:files-test",
+                "path": "src/lib.rs",
+                "content": "local draft\n",
+                "expected_revision": revision,
+            }),
+        )
+        .await;
+        assert_eq!(conflict["type"], "error");
+        assert_eq!(conflict["code"], "file_conflict");
+        assert_eq!(conflict["path"], "src/lib.rs");
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("src").join("lib.rs")).expect("read"),
+            "external\n"
+        );
 
         let by_name = json!({"type": "repo_file", "session_id": "codex:files-test", "path": "lib.rs", "lookup_by_name": true});
         let found = remote_command(&db, &by_name).await;

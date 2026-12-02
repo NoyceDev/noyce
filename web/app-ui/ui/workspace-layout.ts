@@ -1,0 +1,639 @@
+export type DockEdge = 'left' | 'right' | 'top' | 'bottom';
+export type Placement = DockEdge | 'tab' | 'swap';
+type Pane = 'chat' | 'overview';
+type Split = { axis: 'row' | 'column'; first: Pane; second: Pane; ratio: number };
+export type ToolLayout = { dock: DockEdge; split: boolean; order: ToolName[] };
+
+export const toolNames = ['file', 'diff', 'terminal'] as const;
+export type ToolName = typeof toolNames[number];
+export type WorkspacePane = Pane | ToolName;
+export const workspacePanes = ['chat', 'overview', ...toolNames] as const;
+
+export type SplitTree = { tabs: WorkspacePane[] } | {
+  axis: 'row' | 'column';
+  first: SplitTree;
+  second: SplitTree;
+  ratio: number;
+};
+
+export type GridCell = {
+  row: number;
+  col: number;
+  rowSpan: number;
+  colSpan: number;
+  tabs: WorkspacePane[];
+};
+
+export type GridModel = {
+  rowWeights: [number, number, number];
+  rowColWeights: [number[], number[], number[]];
+  cells: GridCell[];
+};
+
+export type Layout = {
+  version: 1 | 2 | 3 | 4;
+  tree: Split;
+  tools?: ToolLayout;
+  splitTree?: SplitTree;
+  grid: GridModel;
+};
+
+const MIN_RATIO = 0.15;
+const clamp = (value: number, min = MIN_RATIO, max = 1 - MIN_RATIO) => Math.max(min, Math.min(max, value));
+
+export function readToolDock(value: unknown): DockEdge {
+  return value === 'left' || value === 'top' || value === 'bottom' ? value : 'right';
+}
+
+export function readToolOrder(value: unknown): ToolName[] {
+  const order: ToolName[] = [];
+  if (Array.isArray(value)) {
+    for (const entry of value) {
+      if (toolNames.includes(entry) && !order.includes(entry)) order.push(entry);
+    }
+  }
+  return [...order, ...toolNames.filter((name) => !order.includes(name))];
+}
+
+export function moveTool(order: ToolName[], tool: ToolName, target: ToolName): ToolName[] {
+  const index = order.indexOf(target);
+  if (tool === target || index < 0 || !order.includes(tool)) return order;
+  const next = order.filter((name) => name !== tool);
+  next.splice(index, 0, tool);
+  return next;
+}
+
+function gridForOverview(edge: DockEdge, rawRatio: number, order: ToolName[] = [...toolNames], splitTools = false): GridModel {
+  const ratio = clamp(rawRatio, 0.15, 0.75);
+  const toolCells: GridCell[] = splitTools
+    ? order.map((tool, index) => ({ row: 1, col: index, rowSpan: 1, colSpan: 1, tabs: [tool] }))
+    : [{ row: 1, col: 0, rowSpan: 1, colSpan: 2, tabs: [...order] }];
+  if (edge === 'left') {
+    const shifted = toolCells.map((cell) => ({ ...cell, col: cell.col + 1 }));
+    return {
+      rowWeights: [0.65, 0.35, 0.3],
+      rowColWeights: [[ratio, 1 - ratio], splitTools ? [ratio, ...(order.map(() => (1 - ratio) / order.length))] : [ratio, 1 - ratio], [1]],
+      cells: [
+        { row: 0, col: 0, rowSpan: 2, colSpan: 1, tabs: ['overview'] },
+        { row: 0, col: 1, rowSpan: 1, colSpan: 2, tabs: ['chat'] },
+        ...shifted,
+      ],
+    };
+  }
+  if (edge === 'top') {
+    return {
+      rowWeights: [ratio, (1 - ratio) * 0.65, (1 - ratio) * 0.35],
+      rowColWeights: [[1], [1], splitTools ? order.map(() => 1 / order.length) : [1]],
+      cells: [
+        { row: 0, col: 0, rowSpan: 1, colSpan: 3, tabs: ['overview'] },
+        { row: 1, col: 0, rowSpan: 1, colSpan: 3, tabs: ['chat'] },
+        ...toolCells.map((cell) => ({ ...cell, row: 2 })),
+      ],
+    };
+  }
+  if (edge === 'bottom') {
+    return {
+      rowWeights: [(1 - ratio) * 0.65, (1 - ratio) * 0.35, ratio],
+      rowColWeights: [[1], splitTools ? order.map(() => 1 / order.length) : [1], [1]],
+      cells: [
+        { row: 0, col: 0, rowSpan: 1, colSpan: 3, tabs: ['chat'] },
+        ...toolCells,
+        { row: 2, col: 0, rowSpan: 1, colSpan: 3, tabs: ['overview'] },
+      ],
+    };
+  }
+  return {
+    rowWeights: [0.65, 0.35, 0.3],
+    rowColWeights: [[1 - ratio, ratio], splitTools ? [...(order.map(() => (1 - ratio) / order.length)), ratio] : [1 - ratio, ratio], [1]],
+    cells: [
+      { row: 0, col: 0, rowSpan: 1, colSpan: 2, tabs: ['chat'] },
+      ...toolCells,
+      { row: 0, col: 2, rowSpan: 2, colSpan: 1, tabs: ['overview'] },
+    ],
+  };
+}
+
+export function dockOverview(edge: DockEdge, ratio: number): Layout {
+  const leading = edge === 'left' || edge === 'top';
+  const bounded = clamp(ratio, 0.15, 0.75);
+  return {
+    version: 4,
+    tree: {
+      axis: edge === 'left' || edge === 'right' ? 'row' : 'column',
+      first: leading ? 'overview' : 'chat',
+      second: leading ? 'chat' : 'overview',
+      ratio: bounded,
+    },
+    grid: gridForOverview(edge, bounded),
+  };
+}
+
+export const defaultLayout: Layout = dockOverview('right', 0.3);
+
+function parseSplitTree(value: unknown): SplitTree | undefined {
+  const panes = new Set<WorkspacePane>();
+  const visit = (input: unknown, depth: number): SplitTree | undefined => {
+    if (!input || typeof input !== 'object' || depth >= workspacePanes.length) return;
+    const node = input as SplitTree;
+    if ('tabs' in node) {
+      if (!Array.isArray(node.tabs) || !node.tabs.length || node.tabs.length > workspacePanes.length) return;
+      for (const pane of node.tabs) {
+        if (!workspacePanes.includes(pane) || panes.has(pane)) return;
+        panes.add(pane);
+      }
+      return { tabs: node.tabs };
+    }
+    if ((node.axis !== 'row' && node.axis !== 'column') || !Number.isFinite(node.ratio)) return;
+    const first = visit(node.first, depth + 1);
+    const second = visit(node.second, depth + 1);
+    if (first && second) return { axis: node.axis, first, second, ratio: clamp(node.ratio) };
+  };
+  const tree = visit(value, 0);
+  if (panes.size === workspacePanes.length) return tree;
+}
+
+function splitTreeToGrid(tree: SplitTree): GridModel {
+  const leaves: { x: number; y: number; w: number; h: number; tabs: WorkspacePane[] }[] = [];
+  const walk = (node: SplitTree, x: number, y: number, w: number, h: number) => {
+    if ('tabs' in node) { leaves.push({ x, y, w, h, tabs: node.tabs }); return; }
+    if (node.axis === 'row') {
+      walk(node.first, x, y, w * node.ratio, h);
+      walk(node.second, x + w * node.ratio, y, w * (1 - node.ratio), h);
+    } else {
+      walk(node.first, x, y, w, h * node.ratio);
+      walk(node.second, x, y + h * node.ratio, w, h * (1 - node.ratio));
+    }
+  };
+  walk(tree, 0, 0, 1, 1);
+
+  const rowStarts = [...new Set(leaves.map((l) => Math.round(l.y * 1000) / 1000))].sort((a, b) => a - b);
+  const rowMap = new Map(rowStarts.map((y, idx) => [y, Math.min(2, idx)]));
+  const rowWeights: [number, number, number] = [0.65, 0.35, 0.3];
+  const rowColWeights: [number[], number[], number[]] = [[], [], []];
+  const cells: GridCell[] = [];
+  const buckets: typeof leaves[] = [[], [], []];
+  for (const leaf of leaves) {
+    const r = rowMap.get(Math.round(leaf.y * 1000) / 1000) ?? 2;
+    buckets[r].push(leaf);
+  }
+  for (let r = 0; r < 3; r++) {
+    const rowLeaves = buckets[r].sort((a, b) => a.x - b.x);
+    if (!rowLeaves.length) continue;
+    rowWeights[r] = Math.max(MIN_RATIO, rowLeaves[0].h);
+    const merged = rowLeaves.slice(0, 3);
+    if (rowLeaves.length > 3) {
+      merged[2] = { ...merged[2], tabs: [...merged[2].tabs, ...rowLeaves.slice(3).flatMap((l) => l.tabs)] };
+    }
+    merged.forEach((leaf, c) => {
+      cells.push({ row: r, col: c, rowSpan: 1, colSpan: 1, tabs: leaf.tabs });
+      rowColWeights[r].push(Math.max(MIN_RATIO, leaf.w));
+    });
+  }
+  return normalizeGrid({ rowWeights, rowColWeights, cells });
+}
+
+function parseGrid(value: unknown): GridModel | undefined {
+  if (!value || typeof value !== 'object') return;
+  const raw = value as Partial<GridModel>;
+  if (!Array.isArray(raw.rowWeights) || raw.rowWeights.length !== 3 || !raw.rowWeights.every((n) => Number.isFinite(n) && n > 0)) return;
+  if (!Array.isArray(raw.rowColWeights) || raw.rowColWeights.length !== 3) return;
+  if (!Array.isArray(raw.cells) || !raw.cells.length) return;
+  const seen = new Set<WorkspacePane>();
+  const cells: GridCell[] = [];
+  for (const cell of raw.cells) {
+    if (!cell || typeof cell !== 'object') return;
+    if (!Number.isInteger(cell.row) || cell.row < 0 || cell.row > 2) return;
+    if (!Number.isInteger(cell.col) || cell.col < 0 || cell.col > 2) return;
+    if (!Number.isInteger(cell.rowSpan) || cell.rowSpan < 1 || cell.row + cell.rowSpan > 3) return;
+    if (!Number.isInteger(cell.colSpan) || cell.colSpan < 1 || cell.col + cell.colSpan > 3) return;
+    if (!Array.isArray(cell.tabs) || !cell.tabs.length) return;
+    const tabs: WorkspacePane[] = [];
+    for (const pane of cell.tabs) {
+      if (!workspacePanes.includes(pane) || seen.has(pane)) return;
+      seen.add(pane);
+      tabs.push(pane);
+    }
+    cells.push({ row: cell.row, col: cell.col, rowSpan: cell.rowSpan, colSpan: cell.colSpan, tabs });
+  }
+  if (seen.size !== workspacePanes.length) return;
+  const rowColWeights: [number[], number[], number[]] = [[], [], []];
+  for (let r = 0; r < 3; r++) {
+    const arr = raw.rowColWeights[r];
+    if (!Array.isArray(arr) || !arr.every((n) => Number.isFinite(n) && n > 0)) return;
+    rowColWeights[r] = [...arr];
+  }
+  return {
+    rowWeights: [raw.rowWeights[0], raw.rowWeights[1], raw.rowWeights[2]],
+    rowColWeights,
+    cells,
+  };
+}
+
+function parseLayout(value: unknown): Layout | undefined {
+  const parsed = value as Partial<Layout> | null;
+  const tree = parsed?.tree;
+  if (!parsed || (parsed.version !== 1 && parsed.version !== 2 && parsed.version !== 3 && parsed.version !== 4)) return;
+  if (!tree || (tree.axis !== 'row' && tree.axis !== 'column')
+    || !((tree.first === 'chat' && tree.second === 'overview') || (tree.first === 'overview' && tree.second === 'chat'))
+    || !Number.isFinite(tree.ratio)) return;
+  const edge: DockEdge = tree.axis === 'row'
+    ? (tree.first === 'overview' ? 'left' : 'right')
+    : (tree.first === 'overview' ? 'top' : 'bottom');
+  const ratio = clamp(tree.ratio, 0.15, 0.75);
+  const tools = parsed.tools
+    ? { dock: readToolDock(parsed.tools.dock), split: parsed.tools.split === true, order: readToolOrder(parsed.tools.order) }
+    : undefined;
+
+  if (parsed.version === 4) {
+    const grid = parseGrid(parsed.grid);
+    if (!grid) return;
+    return { version: 4, tree: { ...tree, ratio }, ...(tools && { tools }), grid };
+  }
+  if (parsed.version === 3) {
+    const splitTree = parseSplitTree(parsed.splitTree);
+    if (!splitTree) return;
+    return { version: 4, tree: { ...tree, ratio }, ...(tools && { tools }), grid: splitTreeToGrid(splitTree) };
+  }
+  return {
+    version: 4,
+    tree: { ...tree, ratio },
+    ...(tools && { tools }),
+    grid: gridForOverview(edge, ratio, tools?.order, tools?.split),
+  };
+}
+
+export function readLayout(value: string | null): Layout {
+  try { return parseLayout(JSON.parse(value ?? 'null')) ?? defaultLayout; }
+  catch { return defaultLayout; }
+}
+
+export function readNamedLayouts(value: string | null): { name: string; layout: Layout }[] {
+  try {
+    const entries = JSON.parse(value ?? 'null');
+    if (!Array.isArray(entries)) return [];
+    const seen = new Set<string>();
+    return entries.flatMap((entry) => {
+      const name = typeof entry?.name === 'string' ? entry.name.trim() : '';
+      const layout = parseLayout(entry?.layout);
+      if (!name || name.length > 60 || !layout || seen.has(name)) return [];
+      seen.add(name);
+      return [{ name, layout }];
+    });
+  } catch { return []; }
+}
+
+function normalizeWeights(weights: number[]): number[] {
+  const sum = weights.reduce((acc, w) => acc + Math.max(0.01, w), 0);
+  return weights.map((w) => Math.max(0.01, w) / sum);
+}
+
+function normalizeGrid(grid: GridModel): GridModel {
+  const usedRows = [...new Set(grid.cells.map((c) => c.row))].sort((a, b) => a - b);
+  const rowRemap = new Map(usedRows.map((r, i) => [r, i]));
+  const rowWeights: [number, number, number] = [0.34, 0.33, 0.33];
+  usedRows.forEach((oldRow, newRow) => { rowWeights[newRow] = grid.rowWeights[oldRow] || 0.33; });
+  const cells = grid.cells.map((c) => {
+    const row = rowRemap.get(c.row) ?? 0;
+    const maxSpan = 3 - row;
+    return { ...c, row, rowSpan: Math.min(c.rowSpan, maxSpan) };
+  });
+  const rowColWeights: [number[], number[], number[]] = [[], [], []];
+  for (let r = 0; r < 3; r++) {
+    const starting = cells.filter((c) => c.row === r).sort((a, b) => a.col - b.col);
+    starting.forEach((c, idx) => { c.col = idx; });
+    const inRow = cells.filter((c) => c.row <= r && c.row + c.rowSpan > r).sort((a, b) => a.col - b.col);
+    const oldRow = usedRows[r];
+    const prev = oldRow !== undefined ? grid.rowColWeights[oldRow] : [];
+    rowColWeights[r] = inRow.length
+      ? normalizeWeights(inRow.map((_, i) => prev[i] ?? 1 / inRow.length))
+      : [1];
+  }
+  return { rowWeights, rowColWeights, cells };
+}
+
+export type ComputedCell = {
+  row: number;
+  col: number;
+  tabs: WorkspacePane[];
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+};
+
+export type ColDivider = {
+  row: number;
+  index: number;
+  leftPane: WorkspacePane;
+  rightPane: WorkspacePane;
+  ratio: number;
+  x: number;
+  y: number;
+  h: number;
+};
+
+export type RowDivider = {
+  row: number;
+  topPane: WorkspacePane;
+  bottomPane: WorkspacePane;
+  ratio: number;
+  x: number;
+  y: number;
+  w: number;
+};
+
+export type ComputedGrid = {
+  cells: ComputedCell[];
+  colDividers: ColDivider[];
+  rowDividers: RowDivider[];
+};
+
+export function computeGridLayout(grid: GridModel, open: ReadonlySet<WorkspacePane>, maxCols = 3): ComputedGrid {
+  let visible = grid.cells
+    .map((c) => ({ ...c, tabs: c.tabs.filter((t) => open.has(t)) }))
+    .filter((c) => c.tabs.length > 0);
+  if (!visible.length) return { cells: [], colDividers: [], rowDividers: [] };
+
+  // Compact columns for narrower desktop viewports without mutating persisted layout.
+  if (maxCols < 3) {
+    const compacted: GridCell[] = [];
+    for (let r = 0; r < 3; r++) {
+      const spanningAbove = compacted.filter((c) => c.row < r && c.row + c.rowSpan > r).length;
+      const slots = Math.max(1, maxCols - spanningAbove);
+      const rowCells = visible.filter((c) => c.row === r).sort((a, b) => a.col - b.col);
+      if (rowCells.length <= slots) {
+        compacted.push(...rowCells);
+      } else {
+        compacted.push(...rowCells.slice(0, slots));
+        const extra = rowCells.slice(slots);
+        const last = compacted[compacted.length - 1];
+        last.tabs = [...last.tabs, ...extra.flatMap((c) => c.tabs)];
+      }
+    }
+    visible = compacted;
+  }
+
+  const activeRows = [...new Set(visible.map((c) => c.row))].sort((a, b) => a - b);
+  const rawHeights = normalizeWeights(activeRows.map((r) => grid.rowWeights[r] || 0.33));
+  const minH = activeRows.length > 1 ? MIN_RATIO : 1;
+  const clampedHeights = normalizeWeights(rawHeights.map((h) => Math.max(minH, h)));
+  const rowY = new Map<number, { y: number; h: number }>();
+  let curY = 0;
+  activeRows.forEach((r, idx) => {
+    const h = idx === activeRows.length - 1 ? 100 - curY : clampedHeights[idx] * 100;
+    rowY.set(r, { y: curY, h });
+    curY += h;
+  });
+
+  // Determine x-intervals for cells spanning multiple active rows.
+  const spanningWidths = new Map<GridCell, { side: 'left' | 'right'; widthPct: number }>();
+  for (const cell of visible) {
+    const spannedActive = activeRows.filter((r) => r >= cell.row && r < cell.row + cell.rowSpan);
+    if (spannedActive.length > 1) {
+      const rowCells = visible.filter((c) => c.row <= cell.row && c.row + c.rowSpan > cell.row).sort((a, b) => a.col - b.col);
+      const idx = rowCells.indexOf(cell);
+      const weights = normalizeWeights(rowCells.map((_, i) => grid.rowColWeights[cell.row]?.[i] ?? 1 / rowCells.length));
+      const widthPct = Math.max(MIN_RATIO, Math.min(1 - MIN_RATIO, weights[idx] ?? 0.3)) * 100;
+      spanningWidths.set(cell, { side: idx === 0 ? 'left' : 'right', widthPct });
+    }
+  }
+
+  const computedCells: ComputedCell[] = [];
+  const colDividers: ColDivider[] = [];
+  const seenSpanDividers = new Set<GridCell>();
+
+  for (const r of activeRows) {
+    const rowBounds = rowY.get(r)!;
+    const rowCells = visible.filter((c) => c.row <= r && c.row + c.rowSpan > r).sort((a, b) => a.col - b.col);
+    const spannedInRow = rowCells.filter((c) => spanningWidths.has(c));
+    const localCells = rowCells.filter((c) => !spanningWidths.has(c));
+
+    let leftOffset = 0;
+    let rightReserved = 0;
+    for (const sc of spannedInRow) {
+      const info = spanningWidths.get(sc)!;
+      if (info.side === 'left') leftOffset += info.widthPct;
+      else rightReserved += info.widthPct;
+    }
+    const availW = Math.max(MIN_RATIO * 100, 100 - leftOffset - rightReserved);
+    const localWeights = localCells.length
+      ? normalizeWeights(localCells.map((c) => {
+          const idx = rowCells.indexOf(c);
+          return Math.max(MIN_RATIO, grid.rowColWeights[r]?.[idx] ?? 1 / rowCells.length);
+        }))
+      : [];
+
+    const orderedCells = [
+      ...spannedInRow.filter((c) => spanningWidths.get(c)?.side === 'left'),
+      ...localCells,
+      ...spannedInRow.filter((c) => spanningWidths.get(c)?.side === 'right'),
+    ];
+    let curX = 0;
+    const rowRects: { cell: GridCell; x: number; w: number }[] = [];
+    orderedCells.forEach((cell) => {
+      const spanInfo = spanningWidths.get(cell);
+      let w: number;
+      if (spanInfo) {
+        w = spanInfo.widthPct;
+      } else {
+        const localIdx = localCells.indexOf(cell);
+        w = localWeights[localIdx] * availW;
+      }
+      rowRects.push({ cell, x: curX, w });
+      curX += w;
+    });
+
+    // Fix rounding drift on last cell in row.
+    if (rowRects.length) {
+      const last = rowRects[rowRects.length - 1];
+      last.w = 100 - last.x;
+    }
+
+    for (const { cell, x, w } of rowRects) {
+      if (cell.row === r) {
+        const spannedActive = activeRows.filter((ar) => ar >= cell.row && ar < cell.row + cell.rowSpan);
+        const totalH = spannedActive.reduce((sum, ar) => sum + (rowY.get(ar)?.h ?? 0), 0);
+        computedCells.push({ row: cell.row, col: cell.col, tabs: cell.tabs, x, y: rowBounds.y, w, h: totalH });
+      }
+    }
+
+    for (let i = 0; i < rowRects.length - 1; i++) {
+      const left = rowRects[i];
+      const right = rowRects[i + 1];
+      const spanCell = spanningWidths.has(left.cell) ? left.cell : spanningWidths.has(right.cell) ? right.cell : null;
+      if (spanCell && seenSpanDividers.has(spanCell)) continue;
+      let divY = rowBounds.y;
+      let divH = rowBounds.h;
+      if (spanCell) {
+        seenSpanDividers.add(spanCell);
+        const spannedActive = activeRows.filter((ar) => ar >= spanCell.row && ar < spanCell.row + spanCell.rowSpan);
+        divY = rowY.get(spannedActive[0])!.y;
+        divH = spannedActive.reduce((sum, ar) => sum + (rowY.get(ar)?.h ?? 0), 0);
+      }
+      colDividers.push({
+        row: r,
+        index: i,
+        leftPane: left.cell.tabs[0],
+        rightPane: right.cell.tabs[0],
+        ratio: left.w / (left.w + right.w),
+        x: right.x,
+        y: divY,
+        h: divH,
+      });
+    }
+  }
+
+  const rowDividers: RowDivider[] = [];
+  for (let i = 0; i < activeRows.length - 1; i++) {
+    const topR = activeRows[i];
+    const botR = activeRows[i + 1];
+    const topBounds = rowY.get(topR)!;
+    const botBounds = rowY.get(botR)!;
+    const topCells = computedCells.filter((c) => c.row === topR);
+    const botCells = computedCells.filter((c) => c.row === botR);
+    // Span horizontal divider across cells that do not cross the row boundary.
+    const spannedThrough = visible.filter((c) => c.row <= topR && c.row + c.rowSpan > botR);
+    let leftX = 0;
+    let rightX = 100;
+    for (const sc of spannedThrough) {
+      const info = spanningWidths.get(sc);
+      if (info?.side === 'left') leftX = Math.max(leftX, info.widthPct);
+      if (info?.side === 'right') rightX = Math.min(rightX, 100 - info.widthPct);
+    }
+    if (rightX > leftX && topCells.length && botCells.length) {
+      rowDividers.push({
+        row: i,
+        topPane: topCells[0].tabs[0],
+        bottomPane: botCells[0].tabs[0],
+        ratio: topBounds.h / (topBounds.h + botBounds.h),
+        x: leftX,
+        y: botBounds.y,
+        w: rightX - leftX,
+      });
+    }
+  }
+
+  return { cells: computedCells, colDividers, rowDividers };
+}
+
+export function resizeGridColumn(grid: GridModel, row: number, dividerIndex: number, nextPairRatio: number): GridModel {
+  const rowCells = grid.cells.filter((c) => c.row <= row && c.row + c.rowSpan > row).sort((a, b) => a.col - b.col);
+  if (dividerIndex < 0 || dividerIndex >= rowCells.length - 1) return grid;
+  const weights = normalizeWeights(rowCells.map((_, i) => grid.rowColWeights[row]?.[i] ?? 1 / rowCells.length));
+  const pairSum = weights[dividerIndex] + weights[dividerIndex + 1];
+  const minSide = Math.min(MIN_RATIO, pairSum * 0.45);
+  const clampedLeft = Math.max(minSide, Math.min(pairSum - minSide, nextPairRatio * pairSum));
+  const nextWeights = [...weights];
+  nextWeights[dividerIndex] = clampedLeft;
+  nextWeights[dividerIndex + 1] = pairSum - clampedLeft;
+
+  const rowColWeights: [number[], number[], number[]] = [
+    [...grid.rowColWeights[0]],
+    [...grid.rowColWeights[1]],
+    [...grid.rowColWeights[2]],
+  ];
+  rowColWeights[row] = nextWeights;
+
+  // Keep any multi-row spanning cell's width synchronized across its spanned rows.
+  for (const idx of [dividerIndex, dividerIndex + 1]) {
+    const cell = rowCells[idx];
+    if (cell.rowSpan > 1) {
+      const targetW = nextWeights[idx];
+      for (let r = cell.row; r < cell.row + cell.rowSpan; r++) {
+        if (r === row) continue;
+        const otherCells = grid.cells.filter((c) => c.row <= r && c.row + c.rowSpan > r).sort((a, b) => a.col - b.col);
+        const otherIdx = otherCells.indexOf(cell);
+        if (otherIdx >= 0 && otherCells.length > 1) {
+          const ow = normalizeWeights(otherCells.map((_, i) => rowColWeights[r]?.[i] ?? 1 / otherCells.length));
+          const rem = 1 - targetW;
+          const otherSum = ow.reduce((s, w, i) => (i === otherIdx ? s : s + w), 0) || 1;
+          rowColWeights[r] = ow.map((w, i) => (i === otherIdx ? targetW : (w / otherSum) * rem));
+        }
+      }
+    }
+  }
+  return { ...grid, rowColWeights };
+}
+
+export function resizeGridRow(grid: GridModel, activeRowIndex: number, nextPairRatio: number): GridModel {
+  const activeRows = [...new Set(grid.cells.map((c) => c.row))].sort((a, b) => a - b);
+  if (activeRowIndex < 0 || activeRowIndex >= activeRows.length - 1) return grid;
+  const r1 = activeRows[activeRowIndex];
+  const r2 = activeRows[activeRowIndex + 1];
+  const weights = normalizeWeights(activeRows.map((r) => grid.rowWeights[r] || 0.33));
+  const pairSum = weights[activeRowIndex] + weights[activeRowIndex + 1];
+  const minSide = Math.min(MIN_RATIO, pairSum * 0.45);
+  const clampedTop = Math.max(minSide, Math.min(pairSum - minSide, nextPairRatio * pairSum));
+  const rowWeights: [number, number, number] = [...grid.rowWeights] as [number, number, number];
+  activeRows.forEach((r, idx) => { rowWeights[r] = weights[idx]; });
+  rowWeights[r1] = clampedTop;
+  rowWeights[r2] = pairSum - clampedTop;
+  return { ...grid, rowWeights };
+}
+
+export function movePane(layout: Layout, pane: WorkspacePane, target: WorkspacePane, placement: Placement): Layout {
+  if (pane === target) return layout;
+  const grid: GridModel = {
+    rowWeights: [...layout.grid.rowWeights],
+    rowColWeights: [[...layout.grid.rowColWeights[0]], [...layout.grid.rowColWeights[1]], [...layout.grid.rowColWeights[2]]],
+    cells: layout.grid.cells.map((c) => ({ ...c, tabs: [...c.tabs] })),
+  };
+
+  if (placement === 'swap') {
+    const srcCell = grid.cells.find((c) => c.tabs.includes(pane));
+    const dstCell = grid.cells.find((c) => c.tabs.includes(target));
+    if (!srcCell || !dstCell) return layout;
+    if (srcCell === dstCell) {
+      const i = srcCell.tabs.indexOf(pane);
+      const j = srcCell.tabs.indexOf(target);
+      [srcCell.tabs[i], srcCell.tabs[j]] = [srcCell.tabs[j], srcCell.tabs[i]];
+    } else {
+      srcCell.tabs[srcCell.tabs.indexOf(pane)] = target;
+      dstCell.tabs[dstCell.tabs.indexOf(target)] = pane;
+    }
+    return { ...layout, version: 4, grid };
+  }
+
+  // Remove pane from source cell.
+  const srcIdx = grid.cells.findIndex((c) => c.tabs.includes(pane));
+  if (srcIdx < 0) return layout;
+  grid.cells[srcIdx].tabs = grid.cells[srcIdx].tabs.filter((t) => t !== pane);
+  if (grid.cells[srcIdx].tabs.length === 0) grid.cells.splice(srcIdx, 1);
+
+  const targetCell = grid.cells.find((c) => c.tabs.includes(target));
+  if (!targetCell) return layout;
+
+  if (placement === 'tab') {
+    targetCell.tabs.push(pane);
+    return { ...layout, version: 4, grid: normalizeGrid(grid) };
+  }
+
+  if (placement === 'left' || placement === 'right') {
+    const rowCells = grid.cells.filter((c) => c.row === targetCell.row);
+    if (rowCells.length >= 3) {
+      // Max 3 columns per row: group into target cell if row is full.
+      targetCell.tabs.push(pane);
+      return { ...layout, version: 4, grid: normalizeGrid(grid) };
+    }
+    const insertCol = placement === 'left' ? targetCell.col : targetCell.col + 1;
+    for (const c of grid.cells) {
+      if (c.row === targetCell.row && c.col >= insertCol) c.col += 1;
+    }
+    grid.cells.push({ row: targetCell.row, col: insertCol, rowSpan: 1, colSpan: 1, tabs: [pane] });
+    return { ...layout, version: 4, grid: normalizeGrid(grid) };
+  }
+
+  // placement === 'top' || 'bottom'
+  const usedRows = [...new Set(grid.cells.map((c) => c.row))];
+  if (usedRows.length >= 3) {
+    targetCell.tabs.push(pane);
+    return { ...layout, version: 4, grid: normalizeGrid(grid) };
+  }
+  const insertRow = placement === 'top' ? targetCell.row : targetCell.row + 1;
+  for (const c of grid.cells) {
+    if (c.row >= insertRow) c.row += 1;
+    else if (c.row + c.rowSpan > insertRow) c.rowSpan = 1;
+  }
+  grid.cells.push({ row: insertRow, col: 0, rowSpan: 1, colSpan: 1, tabs: [pane] });
+  return { ...layout, version: 4, grid: normalizeGrid(grid) };
+}

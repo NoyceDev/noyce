@@ -1,0 +1,742 @@
+//! GitHub and Linear task views with least-privilege reads, sanitization, stale cache, and
+//! idempotent task-to-worktree preview/creation (IDE Step 12).
+
+use gnomcode_store::Database;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::{Arc, LazyLock};
+use tokio::sync::Mutex;
+
+static IN_FLIGHT_WORKTREES: LazyLock<Mutex<HashSet<String>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// Supported external task providers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum TaskProvider {
+    Github,
+    Linear,
+}
+
+impl TaskProvider {
+    fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "github" => Some(Self::Github),
+            "linear" => Some(Self::Linear),
+            _ => None,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Github => "github",
+            Self::Linear => "linear",
+        }
+    }
+}
+
+/// Normalized, sanitized task item returned to the UI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct TaskItem {
+    pub id: String,
+    pub key: String,
+    pub provider: TaskProvider,
+    pub title: String,
+    pub summary: String,
+    pub state: String,
+    pub url: Option<String>,
+    pub labels: Vec<String>,
+    pub assignee: Option<String>,
+    pub updated_at: String,
+}
+
+/// Strips ANSI escapes, control characters, and unsafe HTML tags from untrusted issue text.
+#[must_use]
+pub(crate) fn sanitize_task_text(raw: &str, max_len: usize) -> String {
+    let mut out = String::with_capacity(raw.len().min(max_len));
+    let mut chars = raw.chars().peekable();
+    let mut in_tag = false;
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for esc in chars.by_ref() {
+                    if esc.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        if c == '<' {
+            in_tag = true;
+            continue;
+        }
+        if c == '>' && in_tag {
+            in_tag = false;
+            continue;
+        }
+        if in_tag {
+            continue;
+        }
+        if c.is_control() && c != '\n' && c != '\t' {
+            continue;
+        }
+        if out.chars().count() >= max_len {
+            break;
+        }
+        out.push(c);
+    }
+    out.trim().to_owned()
+}
+
+/// Validates that a task URL is HTTPS and belongs to the expected provider host.
+#[must_use]
+pub(crate) fn validate_task_url(raw: &str, provider: TaskProvider) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.bytes().any(|b| b <= 0x20) {
+        return None;
+    }
+    let rest = trimmed.strip_prefix("https://")?;
+    let host = rest.split('/').next()?.to_ascii_lowercase();
+    let valid_host = match provider {
+        TaskProvider::Github => host == "github.com",
+        TaskProvider::Linear => host == "linear.app",
+    };
+    valid_host.then(|| trimmed.to_owned())
+}
+
+/// Builds a deterministic, git-safe branch name for a task.
+#[must_use]
+pub(crate) fn task_branch_name(provider: TaskProvider, key: &str, title: &str) -> String {
+    let key_slug: String = key
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .take(24)
+        .collect();
+    let title_slug: String = title
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect::<String>()
+        .split('-')
+        .filter(|s| !s.is_empty())
+        .take(5)
+        .collect::<Vec<_>>()
+        .join("-");
+    let suffix = if title_slug.is_empty() {
+        "task".to_owned()
+    } else {
+        title_slug
+    };
+    let key_part = if key_slug.is_empty() {
+        "item".to_owned()
+    } else {
+        key_slug.to_ascii_lowercase()
+    };
+    format!("task/{}-{key_part}-{suffix}", provider.as_str())
+}
+
+fn is_auth_revoked(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("not logged")
+        || lower.contains("auth login")
+        || lower.contains("http 401")
+        || lower.contains("401 unauthorized")
+        || lower.contains("bad credentials")
+        || lower.contains("authentication required")
+        || lower.contains("token expired")
+        || lower.contains("revoked")
+}
+
+fn cache_key(provider: TaskProvider, scope: &str) -> String {
+    format!("tasks_cache:{}:{scope}", provider.as_str())
+}
+
+fn save_tasks_cache(db: &Database, provider: TaskProvider, scope: &str, items: &[TaskItem]) {
+    let payload = json!({
+        "cached_at": chrono::Utc::now().to_rfc3339(),
+        "items": items,
+    });
+    let _ = db.conn_execute_pref(&cache_key(provider, scope), &payload.to_string());
+}
+
+fn load_tasks_cache(
+    db: &Database,
+    provider: TaskProvider,
+    scope: &str,
+) -> Option<(String, Vec<TaskItem>)> {
+    let raw = db.conn_query_pref(&cache_key(provider, scope)).ok()??;
+    let v: Value = serde_json::from_str(&raw).ok()?;
+    let cached_at = v.get("cached_at")?.as_str()?.to_owned();
+    let items: Vec<TaskItem> = serde_json::from_value(v.get("items")?.clone()).ok()?;
+    Some((cached_at, items))
+}
+
+fn clear_tasks_cache(db: &Database, provider: TaskProvider, scope: &str) {
+    let _ = db.conn_delete_pref(&cache_key(provider, scope));
+}
+
+pub(crate) fn parse_github_issues_json(raw: &str) -> Result<Vec<TaskItem>, String> {
+    let rows: Vec<Value> =
+        serde_json::from_str(raw).map_err(|e| format!("Invalid GitHub issue JSON: {e}"))?;
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        let number = row.get("number").and_then(Value::as_u64).unwrap_or(0);
+        if number == 0 {
+            continue;
+        }
+        let title = sanitize_task_text(row.get("title").and_then(Value::as_str).unwrap_or(""), 200);
+        let summary =
+            sanitize_task_text(row.get("body").and_then(Value::as_str).unwrap_or(""), 500);
+        let state = row
+            .get("state")
+            .and_then(Value::as_str)
+            .unwrap_or("OPEN")
+            .to_ascii_lowercase();
+        let url = row
+            .get("url")
+            .and_then(Value::as_str)
+            .and_then(|u| validate_task_url(u, TaskProvider::Github));
+        let labels = row
+            .get("labels")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|l| l.get("name").and_then(Value::as_str))
+                    .map(|s| sanitize_task_text(s, 40))
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let assignee = row
+            .get("assignees")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(|a| a.get("login").and_then(Value::as_str))
+            .map(|s| sanitize_task_text(s, 64));
+        let updated_at = row
+            .get("updatedAt")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        items.push(TaskItem {
+            id: number.to_string(),
+            key: format!("#{number}"),
+            provider: TaskProvider::Github,
+            title,
+            summary,
+            state,
+            url,
+            labels,
+            assignee,
+            updated_at,
+        });
+    }
+    Ok(items)
+}
+
+pub(crate) fn parse_linear_issues_json(
+    raw: &str,
+) -> Result<(Vec<TaskItem>, Option<String>), String> {
+    let root: Value =
+        serde_json::from_str(raw).map_err(|e| format!("Invalid Linear response JSON: {e}"))?;
+    if let Some(errors) = root.get("errors").and_then(Value::as_array)
+        && let Some(first) = errors.first()
+    {
+        let msg = first
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("Linear API error");
+        return Err(msg.to_owned());
+    }
+    let issues = root
+        .pointer("/data/issues")
+        .ok_or_else(|| "Missing data.issues in Linear response".to_owned())?;
+    let nodes = issues
+        .get("nodes")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "Missing nodes in Linear issues".to_owned())?;
+    let next_cursor = issues
+        .pointer("/pageInfo/hasNextPage")
+        .and_then(Value::as_bool)
+        .filter(|has| *has)
+        .and_then(|_| {
+            issues
+                .pointer("/pageInfo/endCursor")
+                .and_then(Value::as_str)
+        })
+        .map(ToOwned::to_owned);
+
+    let mut items = Vec::with_capacity(nodes.len());
+    for node in nodes {
+        let Some(id) = node.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let key = sanitize_task_text(
+            node.get("identifier").and_then(Value::as_str).unwrap_or(id),
+            32,
+        );
+        let title =
+            sanitize_task_text(node.get("title").and_then(Value::as_str).unwrap_or(""), 200);
+        let summary = sanitize_task_text(
+            node.get("description")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+            500,
+        );
+        let state = sanitize_task_text(
+            node.pointer("/state/name")
+                .and_then(Value::as_str)
+                .unwrap_or("open"),
+            40,
+        )
+        .to_ascii_lowercase();
+        let url = node
+            .get("url")
+            .and_then(Value::as_str)
+            .and_then(|u| validate_task_url(u, TaskProvider::Linear));
+        let assignee = node
+            .pointer("/assignee/name")
+            .and_then(Value::as_str)
+            .map(|s| sanitize_task_text(s, 64));
+        let updated_at = node
+            .get("updatedAt")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        items.push(TaskItem {
+            id: id.to_owned(),
+            key,
+            provider: TaskProvider::Linear,
+            title,
+            summary,
+            state,
+            url,
+            labels: Vec::new(),
+            assignee,
+            updated_at,
+        });
+    }
+    Ok((items, next_cursor))
+}
+
+async fn fetch_github_tasks(
+    workspace: &Path,
+    gh: &str,
+    state: &str,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<TaskItem>, (bool, String)> {
+    let mut args = vec![
+        "issue".to_owned(),
+        "list".to_owned(),
+        "--json".to_owned(),
+        "number,title,body,url,state,labels,assignees,updatedAt".to_owned(),
+        "--limit".to_owned(),
+        limit.to_string(),
+        "--state".to_owned(),
+        match state {
+            "closed" => "closed",
+            "all" => "all",
+            _ => "open",
+        }
+        .to_owned(),
+    ];
+    if !query.trim().is_empty() {
+        args.push("--search".to_owned());
+        args.push(query.trim().to_owned());
+    }
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = crate::worktree_session::run(gh, workspace, &arg_refs)
+        .await
+        .map_err(|e| (false, e.to_string()))?;
+    if !out.ok {
+        let msg = if out.stderr.is_empty() {
+            out.stdout
+        } else {
+            out.stderr
+        };
+        if is_auth_revoked(&msg) {
+            return Err((
+                true,
+                "GitHub access was revoked or expired. Run 'gh auth login' to reconnect."
+                    .to_owned(),
+            ));
+        }
+        return Err((
+            false,
+            format!("Could not load GitHub issues: {}", msg.trim()),
+        ));
+    }
+    parse_github_issues_json(&out.stdout).map_err(|e| (false, e))
+}
+
+async fn fetch_linear_tasks(
+    api_key: &str,
+    cursor: Option<&str>,
+    limit: usize,
+) -> Result<(Vec<TaskItem>, Option<String>), (bool, String)> {
+    let query = r#"
+      query($first: Int!, $after: String) {
+        issues(first: $first, after: $after, orderBy: updatedAt) {
+          pageInfo { hasNextPage endCursor }
+          nodes { id identifier title description url updatedAt state { name } assignee { name } }
+        }
+      }
+    "#;
+    let body = json!({
+        "query": query,
+        "variables": { "first": limit, "after": cursor },
+    });
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|e| (false, e.to_string()))?;
+    let resp = client
+        .post("https://api.linear.app/graphql")
+        .header("Authorization", api_key)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| (false, format!("Linear unreachable: {e}")))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if status.as_u16() == 401 || status.as_u16() == 403 || is_auth_revoked(&text) {
+        return Err((
+            true,
+            "Linear access was revoked or unauthorized. Update LINEAR_API_KEY to reconnect."
+                .to_owned(),
+        ));
+    }
+    if !status.is_success() {
+        return Err((false, format!("Linear returned HTTP {status}")));
+    }
+    parse_linear_issues_json(&text).map_err(|e| (false, e))
+}
+
+fn paginate(items: &[TaskItem], page: usize, page_size: usize) -> (Vec<TaskItem>, bool) {
+    let start = page.saturating_mul(page_size);
+    if start >= items.len() {
+        return (Vec::new(), false);
+    }
+    let end = (start + page_size).min(items.len());
+    (items[start..end].to_vec(), end < items.len())
+}
+
+/// Handles `tasks`, `task_preview`, and `task_start_worktree` remote commands.
+pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
+    match request.get("type").and_then(Value::as_str) {
+        Some("tasks") => {
+            let provider = request
+                .get("provider")
+                .and_then(Value::as_str)
+                .and_then(TaskProvider::parse)
+                .unwrap_or(TaskProvider::Github);
+            let state = request
+                .get("state")
+                .and_then(Value::as_str)
+                .unwrap_or("open");
+            let query = request
+                .get("query")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let page = request.get("page").and_then(Value::as_u64).unwrap_or(0) as usize;
+            let page_size = request
+                .get("page_size")
+                .and_then(Value::as_u64)
+                .unwrap_or(15)
+                .clamp(1, 50) as usize;
+            let fetch_limit = (page + 1).saturating_mul(page_size).min(100);
+            let scope = request
+                .get("session_id")
+                .and_then(Value::as_str)
+                .unwrap_or("default");
+
+            match provider {
+                TaskProvider::Github => {
+                    let workspace = {
+                        let guard = db.lock().await;
+                        crate::workspace_files::resolve_session_workspace(&guard, scope)
+                    };
+                    let Ok(workspace) = workspace else {
+                        return json!({"type":"tasks","provider":"github","tasks":[],"stale":false,"has_more":false,"unavailable":"Open a git workspace to load GitHub issues."});
+                    };
+                    match fetch_github_tasks(&workspace, "gh", state, query, fetch_limit).await {
+                        Ok(all) => {
+                            {
+                                let guard = db.lock().await;
+                                save_tasks_cache(&guard, provider, scope, &all);
+                            }
+                            let (slice, has_more) = paginate(&all, page, page_size);
+                            json!({"type":"tasks","provider":"github","tasks":slice,"stale":false,"has_more":has_more,"page":page})
+                        }
+                        Err((true, msg)) => {
+                            let guard = db.lock().await;
+                            clear_tasks_cache(&guard, provider, scope);
+                            json!({"type":"tasks","provider":"github","tasks":[],"stale":false,"revoked":true,"has_more":false,"error":msg})
+                        }
+                        Err((false, msg)) => {
+                            let guard = db.lock().await;
+                            if let Some((cached_at, cached)) =
+                                load_tasks_cache(&guard, provider, scope)
+                            {
+                                let (slice, has_more) = paginate(&cached, page, page_size);
+                                json!({"type":"tasks","provider":"github","tasks":slice,"stale":true,"cached_at":cached_at,"has_more":has_more,"page":page,"warning":msg})
+                            } else {
+                                json!({"type":"error","message":msg})
+                            }
+                        }
+                    }
+                }
+                TaskProvider::Linear => {
+                    let api_key = std::env::var("LINEAR_API_KEY")
+                        .ok()
+                        .filter(|s| !s.trim().is_empty());
+                    let Some(api_key) = api_key else {
+                        return json!({
+                            "type": "tasks",
+                            "provider": "linear",
+                            "tasks": [],
+                            "stale": false,
+                            "has_more": false,
+                            "unavailable": "Linear is not configured. Set LINEAR_API_KEY (read-only scope) in your environment to view Linear issues."
+                        });
+                    };
+                    let cursor = request.get("cursor").and_then(Value::as_str);
+                    match fetch_linear_tasks(&api_key, cursor, page_size).await {
+                        Ok((items, next_cursor)) => {
+                            let filtered: Vec<TaskItem> = items
+                                .into_iter()
+                                .filter(|t| {
+                                    query.is_empty()
+                                        || t.title
+                                            .to_ascii_lowercase()
+                                            .contains(&query.to_ascii_lowercase())
+                                        || t.key
+                                            .to_ascii_lowercase()
+                                            .contains(&query.to_ascii_lowercase())
+                                })
+                                .collect();
+                            {
+                                let guard = db.lock().await;
+                                save_tasks_cache(&guard, provider, scope, &filtered);
+                            }
+                            json!({"type":"tasks","provider":"linear","tasks":filtered,"stale":false,"has_more":next_cursor.is_some(),"next_cursor":next_cursor,"page":page})
+                        }
+                        Err((true, msg)) => {
+                            let guard = db.lock().await;
+                            clear_tasks_cache(&guard, provider, scope);
+                            json!({"type":"tasks","provider":"linear","tasks":[],"stale":false,"revoked":true,"has_more":false,"error":msg})
+                        }
+                        Err((false, msg)) => {
+                            let guard = db.lock().await;
+                            if let Some((cached_at, cached)) =
+                                load_tasks_cache(&guard, provider, scope)
+                            {
+                                let (slice, has_more) = paginate(&cached, page, page_size);
+                                json!({"type":"tasks","provider":"linear","tasks":slice,"stale":true,"cached_at":cached_at,"has_more":has_more,"page":page,"warning":msg})
+                            } else {
+                                json!({"type":"error","message":msg})
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Some("task_preview") => {
+            let provider = request
+                .get("provider")
+                .and_then(Value::as_str)
+                .and_then(TaskProvider::parse)
+                .unwrap_or(TaskProvider::Github);
+            let key = sanitize_task_text(
+                request.get("key").and_then(Value::as_str).unwrap_or("task"),
+                32,
+            );
+            let title = sanitize_task_text(
+                request.get("title").and_then(Value::as_str).unwrap_or(""),
+                200,
+            );
+            let summary = sanitize_task_text(
+                request.get("summary").and_then(Value::as_str).unwrap_or(""),
+                500,
+            );
+            let branch = task_branch_name(provider, &key, &title);
+            let context = if summary.is_empty() {
+                format!("[Task {key}] {title}")
+            } else {
+                format!("[Task {key}] {title}\n\n{summary}")
+            };
+            json!({
+                "type": "task_preview",
+                "provider": provider.as_str(),
+                "key": key,
+                "branch": branch,
+                "context": context,
+            })
+        }
+        Some("task_start_worktree") => {
+            let provider = request
+                .get("provider")
+                .and_then(Value::as_str)
+                .and_then(TaskProvider::parse)
+                .unwrap_or(TaskProvider::Github);
+            let key = sanitize_task_text(
+                request.get("key").and_then(Value::as_str).unwrap_or("task"),
+                32,
+            );
+            let title = sanitize_task_text(
+                request.get("title").and_then(Value::as_str).unwrap_or(""),
+                200,
+            );
+            let Some(repo_path) = request.get("repo_path").and_then(Value::as_str) else {
+                return json!({"type":"error","message":"Missing repo_path"});
+            };
+            let branch = task_branch_name(provider, &key, &title);
+            let dedup_key = format!("{}:{}:{repo_path}", provider.as_str(), key);
+            {
+                let mut guard = IN_FLIGHT_WORKTREES.lock().await;
+                if !guard.insert(dedup_key.clone()) {
+                    return json!({"type":"error","message":"Worktree creation is already in progress for this task."});
+                }
+            }
+            let session_id = format!(
+                "task-{}-{}",
+                provider.as_str(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0)
+            );
+            let res = crate::worktree_api::prepare_launch(
+                Path::new(repo_path),
+                &session_id,
+                true,
+                Some(&branch),
+            )
+            .await;
+            IN_FLIGHT_WORKTREES.lock().await.remove(&dedup_key);
+            match res {
+                Ok(Some(record)) => json!({
+                    "type": "task_start_worktree_ack",
+                    "branch": record.branch,
+                    "cwd": record.cwd,
+                    "session_id": session_id,
+                }),
+                Ok(None) => json!({"type":"error","message":"Worktree was not created"}),
+                Err(err) => json!({"type":"error","message":err.to_string()}),
+            }
+        }
+        _ => json!({"type": "error", "message": "Unsupported task command"}),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitizes_untrusted_text_and_rejects_forged_links() {
+        let dirty = "\x1b[31mFix\x1b[0m <script>alert(1)</script>bug\x07";
+        assert_eq!(sanitize_task_text(dirty, 100), "Fix alert(1)bug");
+
+        assert!(
+            validate_task_url(
+                "https://github.com/org/repo/issues/42",
+                TaskProvider::Github
+            )
+            .is_some()
+        );
+        assert!(
+            validate_task_url("https://evil.com/org/repo/issues/42", TaskProvider::Github)
+                .is_none()
+        );
+        assert!(validate_task_url("javascript:alert(1)", TaskProvider::Github).is_none());
+        assert!(
+            validate_task_url("http://github.com/org/repo/issues/42", TaskProvider::Github)
+                .is_none()
+        );
+        assert!(
+            validate_task_url("https://linear.app/team/issue/ENG-12", TaskProvider::Linear)
+                .is_some()
+        );
+        assert!(
+            validate_task_url(
+                "https://linear.evil.com/team/issue/ENG-12",
+                TaskProvider::Linear
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn pagination_and_offline_stale_cache_work() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Database::open(&dir.path().join("tasks.db")).expect("db");
+        let items: Vec<TaskItem> = (1..=5)
+            .map(|n| TaskItem {
+                id: n.to_string(),
+                key: format!("#{n}"),
+                provider: TaskProvider::Github,
+                title: format!("Issue {n}"),
+                summary: String::new(),
+                state: "open".to_owned(),
+                url: None,
+                labels: Vec::new(),
+                assignee: None,
+                updated_at: "2026-12-01T00:00:00Z".to_owned(),
+            })
+            .collect();
+        save_tasks_cache(&db, TaskProvider::Github, "s1", &items);
+        let (_, loaded) = load_tasks_cache(&db, TaskProvider::Github, "s1").expect("cached");
+        let (p0, more0) = paginate(&loaded, 0, 2);
+        assert_eq!(p0.len(), 2);
+        assert!(more0);
+        let (p2, more2) = paginate(&loaded, 2, 2);
+        assert_eq!(p2.len(), 1);
+        assert!(!more2);
+
+        clear_tasks_cache(&db, TaskProvider::Github, "s1");
+        assert!(load_tasks_cache(&db, TaskProvider::Github, "s1").is_none());
+    }
+
+    #[test]
+    fn parses_github_and_linear_and_detects_revocation() {
+        let gh = r#"[{"number":7,"title":"<b>Auth</b>","body":"Body","url":"https://evil.com/x","state":"OPEN","labels":[{"name":"bug"}],"assignees":[{"login":"dev"}],"updatedAt":"2026-12-01T00:00:00Z"}]"#;
+        let parsed = parse_github_issues_json(gh).expect("gh");
+        assert_eq!(parsed[0].title, "Auth");
+        assert!(parsed[0].url.is_none()); // forged link stripped
+
+        let lin = r#"{"data":{"issues":{"pageInfo":{"hasNextPage":true,"endCursor":"c1"},"nodes":[{"id":"1","identifier":"ENG-9","title":"Fix","description":"Desc","url":"https://linear.app/t/issue/ENG-9","updatedAt":"2026-12-01T00:00:00Z","state":{"name":"Todo"},"assignee":{"name":"Ada"}}]}}}"#;
+        let (lin_items, cursor) = parse_linear_issues_json(lin).expect("linear");
+        assert_eq!(lin_items[0].key, "ENG-9");
+        assert_eq!(cursor.as_deref(), Some("c1"));
+        assert!(is_auth_revoked("HTTP 401: Bad credentials"));
+    }
+
+    #[tokio::test]
+    async fn duplicate_task_start_worktree_click_is_blocked_while_in_flight() {
+        let key = "github:#99:/tmp/repo".to_owned();
+        IN_FLIGHT_WORKTREES.lock().await.insert(key.clone());
+        let db = Arc::new(Mutex::new(
+            Database::open(&tempfile::tempdir().unwrap().path().join("t.db")).unwrap(),
+        ));
+        let reply = remote_command(
+            &db,
+            &json!({"type":"task_start_worktree","provider":"github","key":"#99","title":"Fix","repo_path":"/tmp/repo"}),
+        )
+        .await;
+        IN_FLIGHT_WORKTREES.lock().await.remove(&key);
+        assert_eq!(reply["type"], "error");
+        assert!(
+            reply["message"]
+                .as_str()
+                .unwrap()
+                .contains("already in progress")
+        );
+    }
+}

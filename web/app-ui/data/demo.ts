@@ -224,7 +224,7 @@ export class DemoSource implements Source {
       case 'repo_file': return r({ path: request.path, name: String(request.path), kind: 'text', language: 'markdown', content: '# storefront\n\nA demo project for the Gnomcode website.\n', truncated: false });
       case 'quick_actions': return r({ actions: [{ id: 'tests', label: 'Run tests', prompt: 'Run the relevant tests and summarize any failures.' }, { id: 'review', label: 'Review this change', prompt: 'Review the last change for bugs and explain any you find.' }] });
       case 'wsl_distros': return r({ distros: [] });
-      case 'notification_settings': return r({ settings: { approval_waiting: true, turn_finished: true, turn_finished_min_minutes: 2, limit_low: true, limit_reset: true, session_stopped: true, needs_attention: true, managed_only: false } });
+      case 'notification_settings': return r({ settings: { approval_waiting: true, turn_finished: true, turn_finished_min_minutes: 2, limit_low: true, limit_reset: true, session_stopped: true, needs_attention: true, budget_alert: true, managed_only: false } });
       case 'terminal_screen': return r({ terminal_data: Array.from(new TextEncoder().encode(request.after ? '' : '\x1b[1mclaude\x1b[0m  ~/code/storefront\r\n\r\n> Writing the keyboard navigation test...\r\n')), cursor: 1, reset: !request.after });
       default: throw new Error(DEMO_NOTE);
     }

@@ -358,6 +358,14 @@ impl Database {
             "UPDATE usage_record SET timestamp = (SELECT COALESCE(s.last_event_at, s.started_at) FROM session s WHERE s.id = usage_record.session_id)
              WHERE timestamp < '1971-01-01' AND EXISTS (SELECT 1 FROM session s WHERE s.id = usage_record.session_id);",
         )?;
+        self.conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS conversation_presentation (
+                id TEXT PRIMARY KEY, title TEXT, archived INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS conversation_effort (
+                id TEXT PRIMARY KEY, agent TEXT NOT NULL, model TEXT NOT NULL, effort TEXT NOT NULL
+            );",
+        )?;
         // Conversations the person deleted from Gnomcode. The agent keeps its own history, so
         // this marker is what stops a re-read of that history from listing them again.
         self.conn.execute_batch("CREATE TABLE IF NOT EXISTS hidden_conversation (id TEXT PRIMARY KEY, hidden_at INTEGER NOT NULL);")?;

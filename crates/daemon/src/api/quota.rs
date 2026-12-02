@@ -17,7 +17,7 @@ pub(super) async fn quota_handler(
 #[derive(Serialize)]
 pub(crate) struct QuotaPoolView {
     #[serde(flatten)]
-    pub(super) snapshot: gnomcode_core::QuotaSnapshot,
+    pub(crate) snapshot: gnomcode_core::QuotaSnapshot,
     pub(super) remaining_pct: Option<f64>,
     /// The recorded window has reset; its old reading no longer describes capacity.
     pub(super) reset_passed: bool,
@@ -40,7 +40,7 @@ pub(crate) struct QuotaPoolView {
 }
 
 /// Quota views for the local API, annotated with why an opt-in live source has stopped updating.
-pub(super) fn quota_views_with_issues(
+pub(crate) fn quota_views_with_issues(
     snapshots: Vec<gnomcode_core::QuotaSnapshot>,
 ) -> Vec<QuotaPoolView> {
     let mut views = quota_views(snapshots);

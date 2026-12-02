@@ -2,17 +2,29 @@
 // run-out switch inline, and the overview panel on the right.
 import { highlightLines, isCode } from '../ui/highlight';
 import MarkdownIt from 'markdown-it';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type CSSProperties, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { CHAT_PAGE, type Approval, type Change, type GitBranch, type Chat as ChatT, type Message, type Model, type ProviderLimits, type Source } from '../data/source';
 import { ago, stamp, when } from '../ui/format';
 import { Icon } from '../ui/Icon';
+import { Confirm } from '../ui/Confirm';
 import { CopyButton, copyText } from '../ui/Copy';
 import { useRefreshOnReturn } from '../ui/live';
 import { SkChat, SkInline } from '../ui/Skeleton';
 import { Resizer, useStoredWidth } from '../ui/Resizer';
+import { WorkspaceToolControls, WorkspaceToolTabs } from '../ui/WorkspaceToolTabs';
+import { type ToolName, type WorkspacePane } from '../ui/workspace-layout';
+import { DiffView } from '../ui/DiffView';
+import { DockTargets, MovePaneControl, OverviewDivider, OverviewLayout, paneLabels, PaneDragHandle, SplitDividers, startPaneDrag, usePaneDrop, useSplitPanes, type useWorkspaceLayout } from '../ui/WorkspaceLayout';
 import { Composer } from '../shell/Composer';
+import { BrowserSection } from '../shell/BrowserSection';
+import { DeviceSection } from '../shell/DeviceSection';
+import { OrchestrationSection } from '../shell/OrchestrationSection';
+import { SessionToolbar } from '../shell/SessionToolbar';
+import { TasksSection } from '../shell/TasksSection';
+import type { WorkspaceBridge } from '../shell/Search';
 import { changesFromFiles, changesFromStatus, diffStats } from '../data/local';
-import { Attachments, followLink, onlyWebLinks, splitAttachments, ActionsSection, ArtifactsSection, FilesSection, FileView, mentionFiles, QueueSection, SetupNotice, TerminalPane, useSetup, withAttachments, type Preview } from './ChatTools';
+import { Attachments, followLink, onlyWebLinks, splitAttachments, ActionsSection, ArtifactsSection, FilesSection, FileView, mentionFiles, previewLocalFile, QueueSection, SetupNotice, SourcesSection, TerminalPane, toPreview, useSetup, withAttachments, type Preview } from './ChatTools';
 
 // html: false escapes any HTML in agent output, so rendering it is safe.
 // Code blocks in replies get the same colors as files.
@@ -261,14 +273,17 @@ function Working({ source, chat, messages }: { source: Source; chat: ChatT; mess
   );
 }
 
-export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }: {
+export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel, layout, onChanged, workspaceBridgeRef }: {
   source: Source;
   chat: ChatT;
   limits: ProviderLimits[] | null;
   onOpenChat: (id: string) => void;
   panelOpen: boolean;
+  onOpenPanel?: () => void;
+  layout: ReturnType<typeof useWorkspaceLayout>;
   /** Tells the shell to reload the chat list after an action (e.g. a switch changes the agent). */
   onChanged?: () => void;
+  workspaceBridgeRef?: React.MutableRefObject<WorkspaceBridge | null>;
 }) {
   const [latest, setLatest] = useState<Message[] | null>(null);
   // Older pages, loaded as the reader scrolls toward the top.
@@ -297,17 +312,43 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
   }, [loaded, sentAt]);
   const messages = useMemo(() => (loaded === null ? null : [...loaded, ...pending.filter((p) => !arrived(p))]), [loaded, pending, arrived]);
   const [approvals, setApprovals] = useState<Approval[]>([]);
+  const [approveScope, setApproveScope] = useState<Approval | null>(null);
+  const [endingApprovalSession, setEndingApprovalSession] = useState(false);
+  const visibleScope = approveScope && approvals.some((approval) => approval.id === approveScope.id) ? approveScope : null;
   const [error, setError] = useState('');
-  const [panelWidth, setPanelWidth] = useStoredWidth('gnomcode-app-panel-width', 340, 260, 560);
   const scroller = useRef<HTMLDivElement>(null);
   const [openDiff, setOpenDiffState] = useState<Change | null>(null);
-  const [preview, setPreview] = useState<Preview | null>(null);
+  const [sessionChanges, setSessionChanges] = useState<Change[]>([]);
+  const [gitBranchInfo, setGitBranchInfo] = useState<GitBranch | null>(null);
+  const [worktreeBranch, setWorktreeBranch] = useState<string | null>(null);
+  const [hasOrigin, setHasOrigin] = useState<boolean | undefined>(undefined);
+  const [changesTick, setChangesTick] = useState(0);
+  const handleBranchInfo = useCallback((b: GitBranch | null, wt: string | null, origin?: boolean) => {
+    setGitBranchInfo(b);
+    setWorktreeBranch(wt);
+    setHasOrigin(origin);
+  }, []);
+  const [previews, setPreviews] = useState<Preview[]>([]);
+  const [activePreviewPath, setActivePreviewPath] = useState<string | null>(null);
+  const preview = previews.find((item) => item.path === activePreviewPath) ?? previews.at(-1) ?? null;
   const [terminal, setTerminalKind] = useState<null | 'agent' | 'workspace'>(null);
-  const setTerminal = (on: boolean) => setTerminalKind(on ? 'agent' : null);
-  // One side pane at a time: a diff, a file, or the terminal.
-  const setOpenDiff = (c: Change | null) => { setOpenDiffState(c); if (c) { setPreview(null); setTerminal(false); } };
-  const openPreview = (p: Preview) => { setPreview(p); setOpenDiffState(null); setTerminal(false); };
-  const openTerminal = (kind: 'agent' | 'workspace' = 'agent') => { setTerminalKind(kind); setOpenDiffState(null); setPreview(null); };
+  const [activeTool, setActiveTool] = useState<ToolName>('file');
+  const [dragToolDock, setDragToolDock] = useState(false);
+  const { dock: toolDock, split: splitTools, order: toolOrder } = layout.tools;
+  const setOpenDiff = (c: Change | null) => { setOpenDiffState(c); if (c) { setActiveTool('diff'); splitPanes.select('diff'); } };
+  const openPreview = (p: Preview) => {
+    setPreviews((items) => items.some((item) => item.path === p.path) ? items.map((item) => item.path === p.path ? p : item) : [...items, p]);
+    setActivePreviewPath(p.path);
+    setActiveTool('file');
+    splitPanes.select('file');
+  };
+  const closePreview = (path: string) => {
+    const index = previews.findIndex((item) => item.path === path);
+    const next = previews.filter((item) => item.path !== path);
+    setPreviews(next);
+    if (path === activePreviewPath) setActivePreviewPath(next[Math.min(Math.max(index, 0), next.length - 1)]?.path ?? null);
+  };
+  const openTerminal = (kind: 'agent' | 'workspace' = 'agent') => { setTerminalKind(kind); setActiveTool('terminal'); splitPanes.select('terminal'); };
   const [hostSetup, reloadSetup] = useSetup(source, chat);
   const setup = hostSetup?.nativeTerminal && !hostSetup.blocker && chat.state === 'waiting' && approvals.length === 0
     ? { ...hostSetup, blocker: 'setup' as const }
@@ -315,6 +356,60 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
   const [toast, setToast] = useState('');
   const mention = useMemo(() => mentionFiles(source, chat.id), [source, chat.id]);
   const [diffWidth, setDiffWidth] = useStoredWidth('gnomcode-app-diff-width', 560, 320, 1100);
+  const [toolHeight, setToolHeight] = useStoredWidth('gnomcode-app-tool-height', 280, 150, 1000);
+  const toolIsVertical = toolDock === 'left' || toolDock === 'right';
+  const panes: WorkspacePane[] = ['chat'];
+  if (panelOpen) panes.push('overview');
+  if (preview) panes.push('file');
+  if (openDiff) panes.push('diff');
+  if (terminal) panes.push('terminal');
+  const [maxCols, setMaxCols] = useState(() => (typeof matchMedia === 'function' && matchMedia('(max-width: 1099px)').matches ? 2 : 3));
+  useEffect(() => {
+    if (typeof matchMedia !== 'function') return;
+    const mq = matchMedia('(max-width: 1099px)');
+    const sync = () => setMaxCols(mq.matches ? 2 : 3);
+    sync();
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, []);
+  const splitPanes = useSplitPanes(layout, panes, activeTool, maxCols);
+  const paneDrop = usePaneDrop(panes, (pane, target, placement) => { layout.move(pane, target, placement); splitPanes.select(pane); });
+
+  useEffect(() => {
+    if (!workspaceBridgeRef) return;
+    workspaceBridgeRef.current = {
+      chatId: chat.id,
+      openTabs: previews.map((p) => ({ path: p.path, name: p.name })),
+      panes,
+      searchDir: (dir) => source.command({ type: 'repo_files', session_id: chat.id, path: dir, recursive: dir === '' }, 'repo_files')
+        .then((r) => (r.entries as { name: string; path: string; kind: string }[]) || []),
+      activateTab: (path) => {
+        setActivePreviewPath(path);
+        setActiveTool('file');
+        splitPanes.select('file');
+      },
+      openFile: async (path) => {
+        const r = await source.command({ type: 'repo_file', session_id: chat.id, path }, 'repo_file');
+        openPreview({ ...toPreview(r), inRepo: true });
+      },
+      activatePane: (pane) => {
+        if (pane === 'file' || pane === 'diff' || pane === 'terminal') setActiveTool(pane);
+        splitPanes.select(pane);
+      },
+      commands: [
+        { id: 'layout-reset', title: 'Reset workspace layout', detail: 'Layout', action: () => { layout.setMaximized(false); layout.reset(); } },
+        ...(layout.canUndo ? [{ id: 'layout-undo', title: 'Undo workspace layout', detail: 'Layout', action: () => layout.undo() }] : []),
+        { id: 'layout-maximize', title: layout.maximized ? 'Restore overview' : 'Maximize overview', detail: 'Layout', action: () => layout.setMaximized(!layout.maximized) },
+        ...(['left', 'right', 'top', 'bottom'] as const).map((edge) => ({
+          id: `layout-dock-${edge}`,
+          title: `Dock overview ${edge}`,
+          detail: 'Layout',
+          action: () => layout.setDock(edge),
+        })),
+      ],
+    };
+    return () => { workspaceBridgeRef.current = null; };
+  });
   const atBottom = useRef(true);
 
   const loadSeq = useRef(0);
@@ -323,8 +418,8 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
     // Only the newest request may set the messages: an older, slower answer must not replace a newer one.
     const seq = ++loadSeq.current;
     source.messages(chat.id).then((m) => { if (seq !== loadSeq.current) return; setLatest(m); if (!pagedOlder.current) setMore(m.length >= CHAT_PAGE); }).catch(() => { if (seq === loadSeq.current) setLatest((m) => m ?? []); });
-    source.approvals().then((all) => setApprovals(all.filter((a) => a.chatId === chat.id))).catch(() => undefined);
-  }, [source, chat.id]);
+    source.approvals().then((all) => setApprovals(all.filter((a) => a.chatId === chat.id || a.chatId === chat.hostedId))).catch(() => undefined);
+  }, [source, chat.id, chat.hostedId]);
 
   useRefreshOnReturn(load);
   // Only a different chat starts from a blank conversation. Its state changing (a turn ending, or
@@ -412,9 +507,40 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
     });
   };
 
+  const titlebarSlot = typeof document === 'undefined' ? null : document.getElementById('titlebar-workspace-actions');
+  const moveControl = <MovePaneControl panes={panes} move={(pane, target, placement) => { layout.move(pane, target, placement); splitPanes.select(pane); }} canUndo={layout.canUndo} onUndo={layout.undo} />;
+
   return (
-    <div style={{ flex: 1, minWidth: 0, display: 'flex', gap: 0 }}>
-      <section className="panel chat" aria-label="Conversation">
+    <div className="chat-workspace" {...paneDrop.events} data-drop-pane={paneDrop.hint?.pane} data-drop-placement={paneDrop.hint?.placement} data-drop-label={paneDrop.hint?.label} data-dock={layout.edge} data-overview={panelOpen}
+      data-split-tree={String(!layout.maximized)} data-maximized={panelOpen && layout.maximized} style={{ '--overview-size': layout.ratio * 100 + '%' } as CSSProperties}>
+      {titlebarSlot ? createPortal(moveControl, titlebarSlot) : moveControl}
+      {splitPanes.groups.map(({ tabs, active, position }) => (
+        <div key={tabs[0]} className="split-pane-tabs" style={{ left: `calc(${position.left} + 4px)`, top: `calc(${position.top} + 4px)`, width: `calc(${position.width} - 8px)` }} role="group" aria-label="Grouped panes" data-tab-pane={active}>
+          {tabs.map((pane) => <button type="button" key={pane} className="btn" aria-pressed={active === pane} data-tab-pane={pane} draggable onDragStart={(event) => startPaneDrag(event, pane)}
+            onClick={() => splitPanes.select(pane)}>{paneLabels[pane]}</button>)}
+        </div>
+      ))}
+      <div className="chat-workspace-main" data-tool-dock={toolDock}>
+      <section className="panel chat" data-pane="chat" style={splitPanes.positions.chat} aria-label="Conversation">
+        <PaneDragHandle pane="chat" />
+        <SessionToolbar
+          source={source}
+          chat={chat}
+          messages={messages}
+          changes={sessionChanges}
+          gitBranch={gitBranchInfo}
+          worktreeBranch={worktreeBranch}
+          hasOrigin={hasOrigin}
+          onOpenDiff={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))}
+          onOpenSources={() => {
+            if (!panelOpen) onOpenPanel?.();
+            window.setTimeout(() => document.querySelector('[data-pane="overview"]')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 0);
+          }}
+          onOpenTerminal={() => openTerminal('workspace')}
+          onSendFeedback={watchOnly ? undefined : (feedback) => act(() => source.send(chat.id, feedback).then(() => load()))}
+          onRefresh={() => setChangesTick((t) => t + 1)}
+          onToast={setToast}
+        />
         <AskRail scroller={scroller} asks={(messages || []).filter((m) => m.role === 'user' && m.text.trim())} />
         <div className="chat-scroll" ref={scroller} onScroll={(e) => {
           const el = e.currentTarget;
@@ -447,7 +573,8 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
                 <span className="grow">{a.summary}</span>
                 <button type="button" className="btn primary" onClick={() => act(() => source.decide(a.id, true, false))}>Allow</button>
                 <button type="button" className="btn" onClick={() => act(() => source.decide(a.id, false, false))}>Deny</button>
-                <button type="button" className="btn" onClick={() => act(() => source.decide(a.id, true, true))}>Always in this chat</button>
+                {a.nativeSessionScope ? <button type="button" className="btn" onClick={() => setApproveScope(a)}>Allow this command for the session</button>
+                  : !source.connection && <button type="button" className="btn" onClick={() => act(() => source.decide(a.id, true, true))}>Always in this chat</button>}
               </div>
             ))}
 
@@ -461,7 +588,34 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
           </div>
         </div>
 
+        {visibleScope && <Confirm title="Allow this command for the agent session?"
+          body={`${visibleScope.nativeSessionScope}. To revoke it, end the agent session from Approval settings.`}
+          action="Allow for session" onCancel={() => setApproveScope(null)}
+          onConfirm={() => {
+            setApproveScope(null);
+            void act(() => source.decide(visibleScope.id, true, 'provider_session'));
+          }} />}
+        {endingApprovalSession && <Confirm title="End this agent session?"
+          body="This stops the current agent and clears its session approvals. The chat history stays available."
+          action="End session" onCancel={() => setEndingApprovalSession(false)}
+          onConfirm={() => {
+            setEndingApprovalSession(false);
+            void act(async () => {
+              await source.command({ type: 'end_approval_session', session_id: chat.id }, 'end_approval_session_ack');
+              setToast('Agent session ended. Session approvals cleared.');
+              reloadSetup();
+            });
+          }} />}
         <div className="chat-composer">
+          {!watchOnly && <details className="chat-approval-settings">
+            <summary className="btn"><Icon name="settings" size={14} />Approval settings</summary>
+            <div className="chat-approval-menu">
+              <strong>Ask for approval</strong>
+              <p>Allow once applies to the current request. When the provider offers an exact command scope, you can also approve it until the agent session ends.</p>
+              <button type="button" className="btn" onClick={() => openTerminal()}>Review in agent terminal</button>
+              {chat.managed && <button type="button" className="btn" onClick={() => setEndingApprovalSession(true)}>End agent session to clear approvals</button>}
+            </div>
+          </details>}
           {setup && <div className="composer-notice"><SetupNotice source={source} chat={chat} setup={setup} onDone={() => { reloadSetup(); load(); }} onTerminal={() => openTerminal()} /></div>}
           {error && <div className="composer-notice"><p className="error" role="alert">{error}</p></div>}
           {watchOnly ? (
@@ -479,6 +633,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
             limits={limits}
             agent={chat.agent}
             model={chat.model ?? null}
+            effortChat={chat.managed ? chat.id : undefined}
             onAgent={(provider, model) => (provider !== chat.agent || (model && model !== chat.model)) && act(() => (model ? Promise.resolve({ id: model }) : firstModel(source, provider)).then((m) => m ? source.switchModel(chat.id, provider, m.id) : Promise.reject(new Error('No model is available for that agent.'))))}
             project={chat.project}
             chips={false}
@@ -486,8 +641,9 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
             running={chat.state === 'running' && !setup?.blocker}
             sendBlocked={Boolean(setup?.blocker)}
             onStop={() => act(() => source.interrupt(chat.id))}
-            onSend={(text, { files, dueAt }) => act(async () => {
-              const message = await withAttachments(source, chat.id, text, files);
+            onPreviewFile={(file) => { void previewLocalFile(file).then(openPreview).catch((e: Error) => setError(e.message)); }}
+            onSend={(text, { files, dueAt, signal }) => act(async () => {
+              const message = await withAttachments(source, chat.id, text, files, signal);
               if (dueAt) {
                 await source.command({ type: 'schedule', session_id: chat.id, id: `s-${Date.now().toString(36)}`, text: message, due_at: dueAt }, 'schedule_ack');
                 setToast(`Scheduled for ${new Date(dueAt * 1000).toLocaleString()}.`);
@@ -512,47 +668,51 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onChanged }:
         </div>
       </section>
 
-      {terminal && <TerminalPane key={terminal} source={source} chat={chat} workspace={terminal === 'workspace'} onClose={() => setTerminal(false)} />}
-      {preview && (
-        <>
-          <Resizer width={diffWidth} onChange={setDiffWidth} side="right" label="Resize file view" />
-          <FileView source={source} chat={chat} preview={preview} width={diffWidth} onClose={() => setPreview(null)} onOpenFile={openPreview} />
-        </>
-      )}
-      {openDiff && (
-        <>
-          <Resizer width={diffWidth} onChange={setDiffWidth} side="right" label="Resize diff view" />
-          <DiffView change={openDiff} width={diffWidth} onClose={() => setOpenDiff(null)} />
-        </>
-      )}
+      {(terminal || preview || openDiff) && (() => {
+        const opened = { terminal, file: preview, diff: openDiff };
+        const visible = opened[activeTool] ? activeTool : toolOrder.find((name) => opened[name]) ?? activeTool;
+        const control = <WorkspaceToolControls dock={toolDock} split={splitTools}
+          multiple={Object.values(opened).filter(Boolean).length > 1}
+          onDock={(dock) => layout.setTools({ dock })} onSplit={() => layout.setTools({ split: !splitTools })}
+          onDragDock={setDragToolDock} />;
+        const tools = {
+          terminal: terminal && <TerminalPane key={terminal} source={source} chat={chat} workspace={terminal === 'workspace'} onClose={() => setTerminalKind(null)} layoutControl={<><PaneDragHandle pane="terminal" />{visible === 'terminal' ? control : null}</>} />,
+          file: preview && <FileView source={source} chat={chat} preview={preview} width={diffWidth} onClose={() => closePreview(preview.path)} onOpenFile={openPreview}
+            tabs={<div className="term-tabs" role="tablist" aria-label="Open files">{previews.map((item) => <div key={item.path} className="term-tab" data-active={item.path === preview.path || undefined}>
+              <button type="button" role="tab" aria-selected={item.path === preview.path} onClick={() => setActivePreviewPath(item.path)}>{item.name}</button>
+              <button type="button" className="term-tab-x" aria-label={`Close ${item.name}`} onClick={() => closePreview(item.path)}><Icon name="close" size={12} /></button>
+            </div>)}</div>}
+            layoutControl={<><PaneDragHandle pane="file" />{visible === 'file' ? control : null}</>} />,
+          diff: openDiff && <DiffView change={openDiff} changes={sessionChanges} onSelectChange={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))} storageKey={`gnomcode-diff-comments:${chat.workspace || chat.id}`} width={diffWidth} onClose={() => setOpenDiff(null)} onSendFeedback={watchOnly ? undefined : (feedback) => act(() => source.send(chat.id, feedback).then(() => load()))} layoutControl={<><PaneDragHandle pane="diff" />{visible === 'diff' ? control : null}</>} />,
+        };
+        return <>
+          <Resizer width={toolIsVertical ? diffWidth : toolHeight} onChange={toolIsVertical ? setDiffWidth : setToolHeight}
+            className="tool-divider" side={toolDock} label={visible === 'file' ? 'Resize file view' : visible === 'diff' ? 'Resize diff view' : 'Resize terminal'} />
+          <div className="workspace-tool-width" style={{ width: diffWidth, '--tool-height': toolHeight + 'px' } as CSSProperties}>
+            <WorkspaceToolTabs tools={tools} order={toolOrder} active={visible} activate={setActiveTool}
+              reorder={(order) => layout.setTools({ order })} split={splitTools} positions={splitPanes.positions} />
+          </div>
+        </>;
+      })()}
+      {dragToolDock && <div className="dock-targets tool-dock-targets" aria-hidden="true">
+        {(['left', 'right', 'top', 'bottom'] as const).map((edge) => <div key={edge} data-edge={edge}
+          onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; }}
+          onDrop={(event) => {
+            event.preventDefault();
+            if (event.dataTransfer.getData('application/x-gnomcode-tool-dock') === 'tools') layout.setTools({ dock: edge });
+            setDragToolDock(false);
+          }}>{edge}</div>)}
+      </div>}
+      </div>
       {panelOpen && (
         <>
-          <Resizer width={panelWidth} onChange={setPanelWidth} side="right" label="Resize overview panel" />
-          <Overview source={source} chat={chat} width={panelWidth} onOpenChat={onOpenChat} openFile={openDiff?.file ?? null} onOpenFile={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))} onPreview={openPreview} onTerminal={openTerminal} terminal={terminal} onToast={setToast} />
+          <OverviewDivider layout={layout} />
+          <Overview source={source} chat={chat} messages={messages} refreshKey={changesTick} position={layout.maximized ? undefined : splitPanes.positions.overview} layout={layout} onOpenChat={onOpenChat} openFile={openDiff?.file ?? null} onOpenFile={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))} onChanges={setSessionChanges} onBranchInfo={handleBranchInfo} onPreview={openPreview} onTerminal={openTerminal} terminal={terminal} onToast={setToast} />
         </>
       )}
+      <SplitDividers layout={layout} colDividers={splitPanes.colDividers} rowDividers={splitPanes.rowDividers} />
+      <DockTargets layout={layout} />
     </div>
-  );
-}
-
-/** One file's changes, with added and removed lines tinted. */
-function DiffView({ change, width, onClose }: { change: Change; width: number; onClose: () => void }) {
-  const lines = change.patch.replace(/\n$/, '').split('\n');
-  return (
-    <section className="panel diff-pane" style={{ width }} aria-label={`Changes in ${change.file}`}>
-      <header className="diff-head">
-        <span className="grow ellipsis" title={change.file}><b>{change.file.split('/').pop()}</b> <span className="faint">{change.file}</span></span>
-        <span className="add">+{change.added}</span><span className="del">-{change.removed}</span>
-        <button type="button" className="icon-btn" aria-label="Close diff" onClick={onClose}><Icon name="close" size={16} /></button>
-      </header>
-      <pre className="diff-body">
-        <div className="diff-lines">
-          {lines.map((l, i) => (
-            <span key={i} className={l.startsWith('@@') ? 'hunk' : l.startsWith('+') ? 'ins' : l.startsWith('-') ? 'rem' : ''}>{l || ' '}{'\n'}</span>
-          ))}
-        </div>
-      </pre>
-    </section>
   );
 }
 
@@ -582,8 +742,15 @@ function SwitchButton({ source, chat, target, name, onDone, onError }: { source:
 
 const GIT_LETTER: Record<string, string> = { modified: 'M', added: 'A', untracked: 'U', deleted: 'D', renamed: 'R', copied: 'C', conflicted: '!' };
 
-function Overview({ source, chat, width, onOpenChat, openFile, onOpenFile, onPreview, onTerminal, terminal, onToast }: { source: Source; chat: ChatT; width: number; onOpenChat: (id: string) => void; openFile: string | null; onOpenFile: (c: Change) => void; onPreview: (p: Preview) => void; onTerminal: (kind: 'agent' | 'workspace') => void; terminal: null | 'agent' | 'workspace'; onToast: (m: string) => void }) {
-  const [changes, setChanges] = useState<Change[] | null>(null);
+function Overview({ source, chat, messages, refreshKey = 0, position, layout, onOpenChat, openFile, onOpenFile, onChanges, onBranchInfo, onPreview, onTerminal, terminal, onToast }: { source: Source; chat: ChatT; messages: Message[] | null; refreshKey?: number; position?: CSSProperties; layout: ReturnType<typeof useWorkspaceLayout>; onOpenChat: (id: string) => void; openFile: string | null; onOpenFile: (c: Change) => void; onChanges?: (c: Change[]) => void; onBranchInfo?: (b: GitBranch | null, wt: string | null, origin?: boolean) => void; onPreview: (p: Preview) => void; onTerminal: (kind: 'agent' | 'workspace') => void; terminal: null | 'agent' | 'workspace'; onToast: (m: string) => void }) {
+  const [changes, setChangesState] = useState<Change[] | null>(null);
+  const setChanges = useCallback((next: Change[] | null | ((prev: Change[] | null) => Change[] | null)) => {
+    setChangesState((prev) => {
+      const resolved = typeof next === 'function' ? next(prev) : next;
+      if (resolved) onChanges?.(resolved);
+      return resolved;
+    });
+  }, [onChanges]);
   const [branch, setBranch] = useState<string | null>(null);
   const [showFiles, setShowFiles] = useState(true);
   const [gitBranch, setGitBranch] = useState<GitBranch | null>(null);
@@ -603,13 +770,28 @@ function Overview({ source, chat, width, onOpenChat, openFile, onOpenFile, onPre
           const parsed = diffStats(diff);
           setChanges(parsed.length === 0 && typeof r.status === 'string' ? changesFromStatus(r.status) : parsed);
         }
-        setBranch(typeof r.branch === 'string' ? r.branch : null);
-        setGitBranch(r.git_branch && typeof r.git_branch === 'object' ? (r.git_branch as GitBranch) : null);
+        const nextWt = typeof r.branch === 'string' ? r.branch : null;
+        const nextGit = r.git_branch && typeof r.git_branch === 'object' ? (r.git_branch as GitBranch) : null;
+        const nextHasOrigin = typeof r.has_origin === 'boolean' ? r.has_origin : undefined;
+        setBranch(nextWt);
+        setGitBranch(nextGit);
+        onBranchInfo?.(nextGit, nextWt, nextHasOrigin);
       })
-      .catch(() => source.changes(chat.id).then(setChanges).catch(() => setChanges((c) => c ?? [])));
-  }, [source, chat.id]);
+      .catch(() => {
+        void source.changes(chat.id).then(setChanges).catch(() => setChanges((c) => c ?? []));
+        void source.command({ type: 'worktree_status', session_id: chat.id }, 'worktree_status', 10000)
+          .then((ws) => {
+            const nextWt = typeof ws.branch === 'string' ? ws.branch : null;
+            if (nextWt) {
+              setBranch(nextWt);
+              onBranchInfo?.(null, nextWt, false);
+            }
+          })
+          .catch(() => undefined);
+      });
+  }, [source, chat.id, onBranchInfo]);
   useEffect(() => { setChanges(null); }, [chat.id]);
-  useEffect(() => { loadChanges(); }, [loadChanges, chat.lastAt]);
+  useEffect(() => { loadChanges(); }, [loadChanges, chat.lastAt, refreshKey]);
   useEffect(() => {
     const timer = window.setInterval(loadChanges, chat.state === 'running' ? 5000 : 20000);
     return () => window.clearInterval(timer);
@@ -620,8 +802,8 @@ function Overview({ source, chat, width, onOpenChat, openFile, onOpenFile, onPre
   const removed = (changes || []).reduce((n, c) => n + c.removed, 0);
 
   return (
-    <aside className="panel overview" style={{ width }} aria-label="Overview">
-      <div className="ov-label">Overview</div>
+    <aside className="panel overview" data-pane="overview" style={position} aria-label="Overview">
+      <OverviewLayout layout={layout} />
       <button type="button" className="ov-row" aria-pressed={terminal === 'agent'} onClick={() => onTerminal('agent')}><Icon name="terminal" /><span className="grow">Agent terminal</span></button>
       <button type="button" className="ov-row" aria-pressed={terminal === 'workspace'} onClick={() => onTerminal('workspace')}><Icon name="terminal" /><span className="grow">Workspace terminal</span></button>
       <button type="button" className="ov-row" aria-expanded={showFiles} onClick={() => setShowFiles((v) => !v)}>
@@ -648,7 +830,12 @@ function Overview({ source, chat, width, onOpenChat, openFile, onOpenFile, onPre
         );
       })}
       <FilesSection source={source} chat={chat} onOpen={onPreview} />
+      <SourcesSection source={source} chat={chat} messages={messages} onOpen={onPreview} />
       <ArtifactsSection source={source} chat={chat} onOpen={onPreview} />
+      <TasksSection source={source} chat={chat} onToast={onToast} />
+      <OrchestrationSection source={source} chat={chat} onOpenChat={onOpenChat} onToast={onToast} />
+      <BrowserSection source={source} chat={chat} onToast={onToast} />
+      <DeviceSection source={source} />
 
       <div className="ov-sep" />
       <div className="ov-label">Subagents{chat.subagents.length ? ` · ${chat.subagents.length}` : ''}</div>

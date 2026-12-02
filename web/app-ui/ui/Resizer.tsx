@@ -22,14 +22,15 @@ export function useStoredWidth(key: string, initial: number, min: number, max: n
 }
 
 /** `side` is where the pane sits: dragging away from it grows the pane. */
-export function Resizer({ width, onChange, side, label }: { width: number; onChange: (w: number) => void; side: 'left' | 'right'; label: string }) {
-  const start = useRef<{ x: number; w: number } | null>(null);
+export function Resizer({ width, onChange, side, label, className = '' }: { width: number; onChange: (w: number) => void; side: 'left' | 'right' | 'top' | 'bottom'; label: string; className?: string }) {
+  const start = useRef<{ position: number; w: number } | null>(null);
   const [dragging, setDragging] = useState(false);
-  const sign = side === 'left' ? 1 : -1;
+  const horizontal = side === 'top' || side === 'bottom';
+  const sign = side === 'left' || side === 'top' ? 1 : -1;
 
   const move = useCallback((e: PointerEvent) => {
-    if (start.current) onChange(start.current.w + sign * (e.clientX - start.current.x));
-  }, [onChange, sign]);
+    if (start.current) onChange(start.current.w + sign * ((horizontal ? e.clientY : e.clientX) - start.current.position));
+  }, [onChange, sign, horizontal]);
   const end = useCallback(() => {
     start.current = null;
     setDragging(false);
@@ -41,21 +42,24 @@ export function Resizer({ width, onChange, side, label }: { width: number; onCha
   return (
     <button
       type="button"
-      className={`resizer${dragging ? ' dragging' : ''}`}
+      className={`resizer ${className}${dragging ? ' dragging' : ''}`}
       role="separator"
-      aria-orientation="vertical"
+      aria-orientation={horizontal ? 'horizontal' : 'vertical'}
       aria-label={label}
       aria-valuenow={Math.round(width)}
       onPointerDown={(e) => {
-        start.current = { x: e.clientX, w: width };
+        start.current = { position: horizontal ? e.clientY : e.clientX, w: width };
         setDragging(true);
-        document.body.style.cursor = 'col-resize';
+        document.body.style.cursor = horizontal ? 'row-resize' : 'col-resize';
         window.addEventListener('pointermove', move);
         window.addEventListener('pointerup', end);
       }}
       onKeyDown={(e) => {
-        if (e.key === 'ArrowLeft') onChange(width - 16 * sign);
-        if (e.key === 'ArrowRight') onChange(width + 16 * sign);
+        const previous = horizontal ? 'ArrowUp' : 'ArrowLeft';
+        const next = horizontal ? 'ArrowDown' : 'ArrowRight';
+        if (e.key !== previous && e.key !== next) return;
+        e.preventDefault();
+        onChange(width + (e.key === previous ? -16 : 16) * sign);
       }}
     />
   );

@@ -141,9 +141,13 @@ self.addEventListener('notificationclick', (event) => {
   const targetUrl = (event.notification.data && event.notification.data.url) ? event.notification.data.url : '/console';
 
   event.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (clientList) => {
       for (const client of clientList) {
-        if (client.url.includes(targetUrl) && 'focus' in client) {
+        if (client.url.includes('/console') && 'focus' in client) {
+          client.postMessage({ type: 'gnomcode:open-notification', url: targetUrl });
+          if ('navigate' in client && targetUrl !== '/console') {
+            try { await client.navigate(targetUrl); } catch { /* postMessage handles hash route */ }
+          }
           return client.focus();
         }
       }

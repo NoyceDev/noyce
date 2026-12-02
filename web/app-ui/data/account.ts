@@ -4,7 +4,7 @@ import { supabase } from '../../lib/supabase';
 import { publishWidgetSnapshot } from '../../lib/widget-bridge';
 import { RemoteLink } from './remote';
 import { chatFromRow, limitsFromViews, type RawProvider, type RawSession, type RawWindow } from './local';
-import { CHAT_PAGE, isHiddenProject, type Agent, type Approval, type Change, type Chat, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust } from './source';
+import { CHAT_PAGE, catalogModels, isHiddenProject, type ProviderModels, type Agent, type Approval, type Change, type Chat, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust } from './source';
 import { diffStats } from './local';
 
 type Snapshot = {
@@ -29,6 +29,7 @@ export class AccountSource implements Source {
   };
   private snapshot: Snapshot | null = null;
   private snapshotAt = 0;
+  private snapshotHostId = '';
 
   constructor() {
     this.link.start();
@@ -38,14 +39,18 @@ export class AccountSource implements Source {
     return this.link.state === 'ready';
   }
 
-  /** The newest snapshot any of the user's desktops published, cached for 20 seconds. */
+  /** The newest snapshot for the selected desktop (or newest desktop), cached for 20 seconds. */
   private async snap(): Promise<Snapshot> {
-    if (this.snapshot && Date.now() - this.snapshotAt < 20000) return this.snapshot;
+    const activeHostId = this.link.desktopId || '';
+    if (this.snapshot && this.snapshotHostId === activeHostId && Date.now() - this.snapshotAt < 20000) return this.snapshot;
     const { data: { session } } = await supabase.auth.getSession();
     if (!session) throw new Error('Sign in to see your desktop.');
-    const { data, error } = await supabase.from('spawnt_desktops').select('live_snapshot,last_seen_at').eq('user_id', session.user.id).order('last_seen_at', { ascending: false }).limit(1);
+    let query = supabase.from('spawnt_desktops').select('live_snapshot,last_seen_at').eq('user_id', session.user.id);
+    if (activeHostId) query = query.eq('id', activeHostId);
+    const { data, error } = await query.order('last_seen_at', { ascending: false }).limit(1);
     if (error) throw new Error('Your account could not be reached.');
     this.snapshot = (data?.[0]?.live_snapshot as Snapshot) || {};
+    this.snapshotHostId = activeHostId;
     this.snapshotAt = Date.now();
     // The Android home-screen widgets read this copy (a no-op outside the app).
     const s = this.snapshot;
@@ -130,7 +135,7 @@ export class AccountSource implements Source {
 
   async models(): Promise<Model[]> {
     const reply = await this.link.request({ type: 'models' }, 'models');
-    return ((reply.providers as { agent: string; models?: { model: string; display_name: string }[] }[]) || []).flatMap((p) => (p.models || []).filter((m) => m.model !== '@default').map((m) => ({ agent: (p.agent === 'claude' ? 'claude-code' : p.agent) as Agent, id: m.model, name: m.display_name })));
+    return catalogModels(reply.providers as ProviderModels[] | undefined);
   }
 
   async changes(chatId: string): Promise<Change[]> {
@@ -145,15 +150,23 @@ export class AccountSource implements Source {
   async approvals(): Promise<Approval[]> {
     if (!this.live) return [];
     const reply = await this.link.request({ type: 'approvals' }, 'approvals');
-    return ((reply.items as { id: string; session_id: string; summary?: string; tool?: string }[]) || []).map((i) => ({ id: i.id, chatId: i.session_id, summary: i.summary || i.tool || 'The agent wants to continue' }));
+    return ((reply.items as { id: string; session_id: string; summary?: string; tool?: string; native_session_scope?: string }[]) || []).map((i) => ({ id: i.id, chatId: i.session_id, summary: i.summary || i.tool || 'The agent wants to continue', nativeSessionScope: i.native_session_scope }));
   }
 
-  async decide(id: string, allow: boolean): Promise<void> {
-    await this.link.request({ type: 'approval', id, decision: allow ? 'approve' : 'deny' }, 'approval_ack');
+  async decide(id: string, allow: boolean, always: boolean | "provider_session"): Promise<void> {
+    await this.link.request({ type: 'approval', id, decision: allow ? 'approve' : 'deny', ...(allow && always === 'provider_session' && { scope: always }) }, 'approval_ack');
   }
 
-  async launch(agent: Agent, folder: string, model?: string, options?: { worktree?: boolean }): Promise<string> {
-    const reply = await this.link.request({ type: 'launch', agent, repo_path: folder, model, worktree: Boolean(options?.worktree) }, 'launch_ack', undefined, 60000);
+  async launch(agent: Agent, folder: string, model?: string, options?: { worktree?: boolean; effort?: string; profileId?: string }): Promise<string> {
+    const reply = await this.link.request({
+      type: 'launch',
+      agent,
+      repo_path: folder,
+      model,
+      worktree: Boolean(options?.worktree),
+      effort: options?.effort,
+      ...(options?.profileId ? { profile_id: options.profileId } : {}),
+    }, 'launch_ack', undefined, 60000);
     return typeof reply.session_id === 'string' ? reply.session_id : '';
   }
 

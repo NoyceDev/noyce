@@ -1,4 +1,5 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, session, shell, Tray, type MenuItemConstructorOptions } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, session, shell, Tray, WebContentsView, type MenuItemConstructorOptions } from 'electron';
+import { clampBrowserBounds, EmbeddedBrowserController } from './browser';
 import squirrelStartup from 'electron-squirrel-startup';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { get, type IncomingMessage } from 'node:http';
@@ -255,6 +256,43 @@ async function start(): Promise<void> {
   handleLinks(current.webContents, daemonPort, url => { void shell.openExternal(url).catch(() => {}); });
   current.on('close', event => {
     if (!quitting && tray) { event.preventDefault(); current.hide(); }
+  });
+  const embeddedBrowser = new EmbeddedBrowserController(current, (opts) => new WebContentsView(opts));
+  current.on('closed', () => { embeddedBrowser.close(); });
+  const assertMainSender = (event: Electron.IpcMainInvokeEvent): void => {
+    if (event.sender !== current.webContents || event.senderFrame !== current.webContents.mainFrame || !isDaemonNavigation(event.senderFrame.url, daemonPort)) {
+      throw new Error('Invalid IPC sender');
+    }
+  };
+  ipcMain.handle('desktop:browser-open', async (event, opts: unknown) => {
+    assertMainSender(event);
+    const o = (opts && typeof opts === 'object' ? opts : {}) as Record<string, unknown>;
+    const bounds = clampBrowserBounds(o.bounds);
+    if (!bounds || typeof o.url !== 'string') throw new Error('Invalid browser open parameters');
+    return embeddedBrowser.open(typeof o.workspaceKey === 'string' ? o.workspaceKey : 'default', o.url, bounds);
+  });
+  ipcMain.handle('desktop:browser-navigate', async (event, url: unknown) => {
+    assertMainSender(event);
+    if (typeof url !== 'string') throw new Error('Invalid URL');
+    return embeddedBrowser.navigate(url);
+  });
+  ipcMain.handle('desktop:browser-bounds', (event, bounds: unknown) => {
+    assertMainSender(event);
+    const clamped = clampBrowserBounds(bounds);
+    if (clamped) embeddedBrowser.setBounds(clamped);
+  });
+  ipcMain.handle('desktop:browser-design-mode', async (event, enabled: unknown) => {
+    assertMainSender(event);
+    if (typeof enabled !== 'boolean') throw new Error('Invalid design mode flag');
+    return embeddedBrowser.setDesignMode(enabled);
+  });
+  ipcMain.handle('desktop:browser-inspect', async (event, includeScreenshot: unknown) => {
+    assertMainSender(event);
+    return embeddedBrowser.inspectLast(includeScreenshot === true);
+  });
+  ipcMain.handle('desktop:browser-close', (event) => {
+    assertMainSender(event);
+    embeddedBrowser.close();
   });
   ipcMain.handle('desktop:set-appearance', (event, theme: unknown, ...extra: unknown[]) => {
     if (extra.length || !['light','dark'].includes(String(theme)) || typeof theme !== 'string' || event.sender !== current.webContents || event.senderFrame !== current.webContents.mainFrame || !isDaemonNavigation(event.senderFrame.url, daemonPort)) throw new Error('Invalid IPC sender or appearance');

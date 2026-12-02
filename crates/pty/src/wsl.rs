@@ -24,6 +24,19 @@ fn valid_distro(distro: &str) -> bool {
 /// # Errors
 /// Returns [`Error::WorkspaceNotFound`] for an unsafe distro name or folder.
 pub fn wrap(distro: &str, linux_cwd: &str, inner: &LaunchCommand) -> Result<LaunchCommand, Error> {
+    wrap_with_env(distro, linux_cwd, inner, &[])
+}
+
+/// Wraps an agent command with explicit environment overrides inside `distro` at `linux_cwd`.
+///
+/// # Errors
+/// Returns [`Error::WorkspaceNotFound`] for an unsafe distro name or folder.
+pub fn wrap_with_env(
+    distro: &str,
+    linux_cwd: &str,
+    inner: &LaunchCommand,
+    env: &[(String, String)],
+) -> Result<LaunchCommand, Error> {
     if !valid_distro(distro) || !linux_cwd.starts_with('/') {
         return Err(Error::WorkspaceNotFound(format!("{distro}:{linux_cwd}")));
     }
@@ -33,8 +46,19 @@ pub fn wrap(distro: &str, linux_cwd: &str, inner: &LaunchCommand) -> Result<Laun
         "--cd".to_owned(),
         linux_cwd.to_owned(),
         "--exec".to_owned(),
-        inner.executable.clone(),
     ];
+    if !env.is_empty() {
+        arguments.push("env".to_owned());
+        for (key, value) in env {
+            if !key.is_empty()
+                && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                && !value.contains('\0')
+            {
+                arguments.push(format!("{key}={value}"));
+            }
+        }
+    }
+    arguments.push(inner.executable.clone());
     arguments.extend(inner.arguments.iter().cloned());
     Ok(LaunchCommand {
         executable: "wsl.exe".to_owned(),
@@ -152,5 +176,32 @@ mod tests {
         assert!(!probe_found("/mnt/c/Users/a/AppData/Roaming/npm/codex"));
         assert!(install_hint("codex", "Ubuntu").contains("not installed in Ubuntu"));
         assert_eq!(starting_message("Ubuntu"), "Starting Ubuntu...");
+    }
+
+    #[test]
+    fn wraps_with_profile_env_inside_wsl() {
+        let cmd = wrap_with_env(
+            "Ubuntu-22.04",
+            "/home/a/proj",
+            &agent("claude", &[]),
+            &[(
+                "CLAUDE_CONFIG_DIR".to_owned(),
+                "/home/a/.claude-work".to_owned(),
+            )],
+        )
+        .expect("ok");
+        assert_eq!(
+            cmd.arguments,
+            [
+                "-d",
+                "Ubuntu-22.04",
+                "--cd",
+                "/home/a/proj",
+                "--exec",
+                "env",
+                "CLAUDE_CONFIG_DIR=/home/a/.claude-work",
+                "claude"
+            ]
+        );
     }
 }

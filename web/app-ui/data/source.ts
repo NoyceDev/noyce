@@ -8,6 +8,7 @@ export type ChatState = 'running' | 'waiting' | 'idle';
 export type Trust = 'exact' | 'api' | 'estimated' | 'unknown';
 
 export interface Chat {
+  archived?: boolean;
   id: string;
   title: string;
   agent: Agent;
@@ -19,11 +20,24 @@ export interface Chat {
   /** The id Gnomcode gave the chat when it started it, before the agent's own history existed. */
   hostedId?: string;
   project: string;
+  workspace?: string;
   state: ChatState;
   lastAt: string;
   subagents: Chat[];
   costUsd?: number;
   costBasis?: Trust;
+  profileId?: string;
+  profileLabel?: string;
+}
+
+export interface ProviderProfile {
+  id: string;
+  label: string;
+  agent: string;
+  config_root: string;
+  env_var: string;
+  status: 'ready' | 'unavailable';
+  sign_in: 'signed_in' | 'signed_out' | 'unavailable' | 'unknown';
 }
 
 export interface LimitWindow {
@@ -68,12 +82,35 @@ export interface Approval {
   id: string;
   chatId: string;
   summary: string;
+  nativeSessionScope?: string;
+}
+
+interface ReasoningEffort {
+  levels: string[];
+  default?: string | null;
+}
+
+export interface ProviderModels {
+  agent: string;
+  models?: { model: string; display_name: string; reasoning_effort?: ReasoningEffort }[];
 }
 
 export interface Model {
   agent: Agent;
   id: string;
   name: string;
+  reasoningEffort?: ReasoningEffort;
+}
+
+export function catalogModels(providers: ProviderModels[] = []): Model[] {
+  return providers.flatMap(({ agent, models = [] }) =>
+    models.filter(({ model }) => model !== '@default').map(({ model, display_name, reasoning_effort }) => ({
+      agent: agent === 'claude' ? 'claude-code' : agent,
+      id: model,
+      name: display_name,
+      ...(reasoning_effort && { reasoningEffort: reasoning_effort }),
+    })),
+  );
 }
 
 export interface Change {
@@ -128,14 +165,22 @@ export interface DesktopApi {
   file(path: string): Promise<Blob>;
 }
 
+import type { HostCapabilities, PairedHost } from './host-selection';
+export type { HostCapabilities, PairedHost };
+
 /** How the account source reaches the desktop; absent for the local source. */
 export interface Connection {
   readonly state: 'signed-out' | 'finding' | 'no-desktop' | 'approving' | 'connecting' | 'ready' | 'offline';
   readonly desktopName: string;
+  readonly desktopId?: string;
+  readonly hosts?: PairedHost[];
+  readonly capabilities?: HostCapabilities | null;
   /** Why the link is not ready, in plain words (empty when it is, or when nothing is known). */
   readonly reason?: string;
   /** Drops the current link and builds a new one now. */
   reconnect?(): void;
+  /** Switches to another paired desktop host. */
+  selectHost?(desktopId: string): void;
   onChange(fn: () => void): () => void;
 }
 
@@ -168,9 +213,9 @@ export interface Source {
   changes(chatId: string): Promise<Change[]>;
   queue(chatId: string): Promise<{ id: string; text: string }[]>;
   approvals(): Promise<Approval[]>;
-  decide(id: string, allow: boolean, always: boolean): Promise<void>;
+  decide(id: string, allow: boolean, always: boolean | "provider_session"): Promise<void>;
   /** Starts a new chat in a folder; returns its id. */
-  launch(agent: Agent, folder: string, model?: string, options?: { worktree?: boolean }): Promise<string>;
+  launch(agent: Agent, folder: string, model?: string, options?: { worktree?: boolean; effort?: string; profileId?: string }): Promise<string>;
   /** Asks the desktop for a folder; null when cancelled or not available here. */
   chooseFolder(): Promise<string | null>;
   /** Recent projects with their folders, most recent first. */
