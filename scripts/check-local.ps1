@@ -25,7 +25,7 @@ $failed = @()
 # several worktrees each take the first free lane instead of queueing on one folder.
 # A lane is claimed for the whole run; a lane whose owner process is gone is reclaimed.
 $laneRoot = if ($env:GNOMCODE_CHECK_LANES) { $env:GNOMCODE_CHECK_LANES } else { Join-Path (Split-Path $root -Parent) 'gnomcode-build' }
-$laneCount = if ($env:GNOMCODE_CHECK_LANE_COUNT) { [int]$env:GNOMCODE_CHECK_LANE_COUNT } else { 10 }
+$laneCount = if ($env:GNOMCODE_CHECK_LANE_COUNT) { [int]$env:GNOMCODE_CHECK_LANE_COUNT } else { 6 }
 $laneLock = $null
 while (-not $laneLock) {
   foreach ($i in 1..$laneCount) {
