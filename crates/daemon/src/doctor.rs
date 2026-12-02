@@ -259,6 +259,24 @@ fn check_claude_signin(claude_dir: &Path, now: DateTime<Utc>) -> DoctorCheck {
         "expires_at": expires_at,
         "expires_in_seconds": expires_in_seconds,
     }));
+    let renewable = parsed
+        .get("claudeAiOauth")
+        .and_then(|oauth| oauth.get("refreshToken"))
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|token| !token.is_empty());
+    if delta_ms <= 0 && !renewable {
+        return DoctorCheck {
+            id: "claude_signin".into(),
+            label: "Claude sign-in".into(),
+            status: CheckStatus::Fail,
+            summary: format!(
+                "Claude sign-in expired {} ago and cannot renew itself, so Claude Code is signed out",
+                format_duration(-expires_in_seconds)
+            ),
+            fix: Some("Run `claude auth login` in a terminal to sign in again.".into()),
+            details,
+        };
+    }
     if delta_ms <= 0 {
         return DoctorCheck {
             id: "claude_signin".into(),
@@ -1087,7 +1105,7 @@ mod tests {
         let expired_exp = (now - chrono::Duration::minutes(5)).timestamp_millis();
         std::fs::write(
             claude.join(".credentials.json"),
-            serde_json::json!({"claudeAiOauth": {"accessToken": "t", "expiresAt": expired_exp}})
+            serde_json::json!({"claudeAiOauth": {"accessToken": "t", "refreshToken": "r", "expiresAt": expired_exp}})
                 .to_string(),
         )
         .expect("write");
@@ -1095,6 +1113,17 @@ mod tests {
         assert_eq!(
             check(&evaluate(&inputs), "claude_signin").status,
             CheckStatus::Warn
+        );
+        std::fs::write(
+            claude.join(".credentials.json"),
+            serde_json::json!({"claudeAiOauth": {"accessToken": "t", "expiresAt": expired_exp}})
+                .to_string(),
+        )
+        .expect("write");
+        // With nothing to renew it from, the person is signed out.
+        assert_eq!(
+            check(&evaluate(&inputs), "claude_signin").status,
+            CheckStatus::Fail
         );
 
         std::fs::write(

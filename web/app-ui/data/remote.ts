@@ -36,7 +36,9 @@ export function within<T>(promise: Promise<T>, ms: number): Promise<T> {
 }
 
 const ACTIVE_HOST_KEY = 'gnomcode-active-host';
-const ONLINE_WINDOW_MS = 120_000;
+// Matches the Devices list. The heartbeat is every 5 s but stamped by the desktop's own clock, so
+// this is only a hint: it never stops a phone that is already approved from trying the relay.
+const ONLINE_WINDOW_MS = 3 * 60 * 1000;
 
 /**
  * What the phone shows when setting up a link fails: what went wrong and what to do. Only known
@@ -55,6 +57,8 @@ export class RemoteLink {
   state: LinkState = 'finding';
   desktopName = '';
   desktopId = '';
+  /** A desktop the person switched to this session: kept even while it is away. */
+  private switchedTo = '';
   hosts: PairedHost[] = [];
   capabilities: HostCapabilities | null = null;
   reason = '';
@@ -89,6 +93,7 @@ export class RemoteLink {
     if (!desktopId || desktopId === this.desktopId) return;
     try { localStorage.setItem(ACTIVE_HOST_KEY, desktopId); } catch { /* storage unavailable */ }
     this.desktopId = desktopId;
+    this.switchedTo = desktopId;
     const match = this.hosts.find((h) => h.id === desktopId);
     if (match) this.desktopName = match.name;
     this.capabilities = null;
@@ -200,13 +205,16 @@ export class RemoteLink {
     if (!preferredId) {
       try { preferredId = localStorage.getItem(ACTIVE_HOST_KEY) || ''; } catch { preferredId = ''; }
     }
-    const desktop = pickActiveHost(this.hosts, preferredId || null);
-    if (!desktop) return null;
+    const desktop = pickActiveHost(this.hosts, preferredId || null, Boolean(this.switchedTo) && this.switchedTo === preferredId);
+    if (!desktop) {
+      // Desktops exist but none has Remote on: say so rather than "no desktop is shared".
+      if (!this.hosts.length) return null;
+      this.desktopId = this.hosts[0].id;
+      this.desktopName = this.hosts[0].name;
+      return 'remote-off';
+    }
     this.desktopId = desktop.id;
     this.desktopName = desktop.name || 'Your desktop';
-    // Waiting for an approval from a desktop that is away or has Remote off would never end.
-    if (!desktop.online) return 'away';
-    if (!desktop.remoteEnabled) return 'remote-off';
     for (let attempt = 0; attempt < 10; attempt++) {
       if (epoch !== this.epoch) return null;
       let saved = await within(enrollmentDevice(owner, desktop.id), 10000);
@@ -227,6 +235,9 @@ export class RemoteLink {
         if (error) throw error;
       }
       if (request?.offer && request.state === 'approved') return { offer: { ...request.offer, owner_id: owner, desktop_id: desktop.id, request_id: request.id }, name: this.desktopName };
+      // Waiting here for an approval from a desktop that is away would never end. The request is
+      // already filed, so the desktop shows it when it comes back.
+      if (!desktop.online) return 'away';
       this.set('approving');
       await new Promise((r) => setTimeout(r, 3000));
     }

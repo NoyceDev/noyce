@@ -409,7 +409,9 @@ function WslDistros({ api }: { api: DesktopApi }) {
   const [busy, setBusy] = useState('');
   const [notes, setNotes] = useState<Record<string, { ok: boolean; text: string }>>({});
   const distros = list.value?.distros || [];
-  if (list.value && distros.length === 0 && !list.error) return null;
+  // Only Windows with WSL has distros: show nothing until the list says there are some, so other
+  // systems never flash a WSL group that then disappears.
+  if (!list.error && distros.length === 0) return null;
   const setUp = async (name: string) => {
     setBusy(name);
     try {
@@ -424,16 +426,15 @@ function WslDistros({ api }: { api: DesktopApi }) {
   };
   return (
     <Group title="WSL">
-      {list.value === null && !list.error && <SkSettings rows={1} />}
       {distros.map((d) => (
         <Row
           key={d.name}
           title={d.label}
-          desc={notes[d.name]?.text || (!d.running ? 'Not running. Start it (open a terminal in it), then set it up here.' : d.claude_hook === 'integrated' ? 'Claude Code limits and approvals from this distro are shown separately.' : d.claude_hook === 'missing' ? 'Claude Code here is not set up, so its limits and approvals do not reach Gnomcode.' : 'No Claude Code settings found yet. Run Claude once in this distro, then set it up.')}
+          desc={notes[d.name]?.text || (!d.running ? 'Not running. Start it (open a terminal in it), then set it up here.' : d.claude_hook === 'integrated' ? 'Claude Code limits and approvals from this distro reach Gnomcode.' : d.claude_hook === 'missing' ? 'Claude Code here is not set up, so its limits and approvals do not reach Gnomcode.' : 'No Claude Code settings found yet. Run Claude once in this distro, then set it up.')}
         >
           {d.running && d.claude_hook !== 'integrated'
             ? <button type="button" className="btn outline" disabled={busy !== ''} onClick={() => void setUp(d.name)}>{busy === d.name ? 'Setting up...' : 'Set up'}</button>
-            : <span className={`status ${d.claude_hook === 'integrated' ? 'ok' : ''}`}>{d.claude_hook === 'integrated' ? 'Set up' : d.running ? 'Waiting' : 'Stopped'}</span>}
+            : <span className={`status ${d.claude_hook === 'integrated' ? 'ok' : ''}`}>{d.claude_hook === 'integrated' ? 'Set up' : 'Stopped'}</span>}
         </Row>
       ))}
       {list.error && <p className="error">{list.error} <button type="button" className="btn outline" onClick={list.reload}>Retry</button></p>}

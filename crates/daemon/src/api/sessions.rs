@@ -283,6 +283,11 @@ pub(super) async fn wsl_integrate_handler(
     validate_auth(&headers, &state.bearer_token)?;
     let distro = payload.distro;
     let result = tokio::task::spawn_blocking(move || {
+        // The tag becomes a file name and a status-line argument; refuse a name that cannot be kept
+        // apart rather than let this distro's limits land on the host's card.
+        if !gnomcode_core::wsl::valid_origin(&format!("wsl:{distro}")) {
+            return Err(format!("Gnomcode cannot keep Claude limits apart for \"{distro}\": a WSL distro name may use only letters, digits, dot, dash and underscore, up to 64 characters. Rename it with `wsl --export` and `wsl --import`, then set it up again."));
+        }
         let exe = std::env::current_exe().map_err(|_| "Gnomcode path unavailable".to_owned())?;
         let interop = gnomcode_platform::wsl::windows_to_wsl_path(&exe.to_string_lossy())
             .ok_or_else(|| "Gnomcode is not on a drive WSL can reach".to_owned())?;
@@ -300,19 +305,32 @@ pub(super) async fn wsl_integrate_handler(
                 .env("GNOMCODE_HOOK_EXE", &interop)
                 .env("GNOMCODE_STATUS_ORIGIN", format!("wsl:{distro}"))
                 .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null());
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
             #[cfg(windows)]
             {
                 use std::os::windows::process::CommandExt as _;
                 command.creation_flags(0x0800_0000);
             }
-            if !command.status().is_ok_and(|s| s.success()) {
-                return Err(format!("Integration failed in {distro}. Run `{interop} integrate claude` there."));
+            let output = command
+                .output()
+                .map_err(|_| format!("Gnomcode could not start its setup for {distro}. Restart Gnomcode, then try again."))?;
+            if !output.status.success() {
+                let why = String::from_utf8_lossy(&output.stderr);
+                let why = why.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or("").trim().trim_start_matches("Error: ");
+                return Err(if why.is_empty() {
+                    format!("Setup failed in {distro}. Run `{interop} integrate claude` there to see why.")
+                } else {
+                    format!("Setup failed in {distro}: {why}")
+                });
+            }
+            // Hooks are in, but a status line of the person's own was kept, so limits cannot be read.
+            if String::from_utf8_lossy(&output.stdout).contains("Limits status line skipped") {
+                return Err(format!("Hooks are set up in {distro}, but Claude Code there already uses its own status line, so Gnomcode cannot read its limits. Remove \"statusLine\" from {} in {distro}, then set it up again.", dir.join("settings.json").display()));
             }
             done += 1;
         }
-        Ok(format!("Set up in {distro} ({done} profile(s)). Its Claude limits appear on their own card after Claude Code there next updates its status line."))
+        Ok(format!("Set up in {distro} ({done} profile(s)). Its Claude limits appear in Limits after Claude Code there next updates its status line."))
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;

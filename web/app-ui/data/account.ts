@@ -226,7 +226,10 @@ export class AccountSource implements Source {
     // Desktops from 1.4.1 send the real per-range totals; older ones only the newest sessions.
     const reported = s.projects_by_timeline?.[range === 'all' ? 'all' : range];
     for (const row of reported || []) {
-      if (!isHiddenProject(row.name)) projects.set(row.name, { chats: row.sessions, tokens: row.total_tokens || 0, costUsd: row.cost_usd || 0 });
+      if (isHiddenProject(row.name)) continue;
+      // Two folders can share a name; add them up rather than let the later, smaller row replace the first.
+      const p = projects.get(row.name) || { chats: 0, tokens: 0, costUsd: 0 };
+      projects.set(row.name, { chats: p.chats + row.sessions, tokens: p.tokens + (row.total_tokens || 0), costUsd: p.costUsd + (row.cost_usd || 0) });
     }
     for (const row of reported ? [] : s.sessions || []) {
       const name = row.project_name || 'No project';

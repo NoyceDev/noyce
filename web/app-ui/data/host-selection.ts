@@ -12,14 +12,16 @@ export interface HostCapabilities {
   features: Record<string, boolean>;
 }
 
-/** Picks the explicitly selected host if remote-enabled, otherwise the first remote-enabled host. */
-export function pickActiveHost(hosts: PairedHost[], selectedId?: string | null): PairedHost | null {
+/**
+ * Picks the selected host if Remote is on there, otherwise the first host with Remote on. A remembered
+ * host that is away gives way to one that is online, so a closed laptop never blocks a running
+ * desktop; a host the person just switched to (`keepSelected`) is kept even while it is away.
+ */
+export function pickActiveHost(hosts: PairedHost[], selectedId?: string | null, keepSelected = false): PairedHost | null {
   const enabled = hosts.filter((h) => h.remoteEnabled);
-  if (selectedId) {
-    const match = enabled.find((h) => h.id === selectedId);
-    if (match) return match;
-  }
-  return enabled[0] ?? null;
+  const selected = selectedId ? enabled.find((h) => h.id === selectedId) : undefined;
+  if (selected && (selected.online || keepSelected)) return selected;
+  return enabled.find((h) => h.online) ?? selected ?? enabled[0] ?? null;
 }
 
 /** Parses a `host_capabilities` daemon reply into typed platform + feature flags. */

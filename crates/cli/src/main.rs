@@ -724,6 +724,20 @@ fn is_gnomcode_status_line(settings: &serde_json::Value) -> bool {
 
 fn cmd_integrate(agent: &str, remove: bool, approvals: bool, mcp: bool) -> Result<()> {
     anyhow::ensure!(agent == "claude", "only Claude Code hooks are supported");
+    // A WSL distro integrated from Windows tags its readings, so they never overwrite the host's.
+    // A tag that cannot be used fails before anything is written: falling back to no tag would
+    // send this distro's limits onto the host's card.
+    let origin_arg = match std::env::var("GNOMCODE_STATUS_ORIGIN") {
+        Ok(origin) if !origin.is_empty() => {
+            anyhow::ensure!(
+                gnomcode_ingest::valid_limits_origin(&origin),
+                "Cannot keep Claude limits apart for \"{}\": a WSL distro name may use only letters, digits, dot, dash and underscore, up to 64 characters. Rename the distro with `wsl --export` and `wsl --import`, then set it up again.",
+                origin.strip_prefix("wsl:").unwrap_or(&origin)
+            );
+            Some(origin)
+        }
+        _ => None,
+    };
     let config_dir = std::env::var("CLAUDE_CONFIG_DIR")
         .ok()
         .filter(|s| !s.trim().is_empty())
@@ -763,10 +777,8 @@ fn cmd_integrate(agent: &str, remove: bool, approvals: bool, mcp: bool) -> Resul
         }
         "removed"
     } else if settings.get("statusLine").is_none() || is_gnomcode_status_line(&settings) {
-        // A WSL distro integrated from Windows tags its readings, so they never overwrite the host's.
-        let origin = std::env::var("GNOMCODE_STATUS_ORIGIN")
-            .ok()
-            .filter(|o| gnomcode_ingest::valid_limits_origin(o))
+        let origin = origin_arg
+            .as_deref()
             .map(|o| format!(" --origin {o}"))
             .unwrap_or_default();
         settings["statusLine"] = serde_json::json!({"type": "command", "command": format!("\"{exe}\" statusline{origin}")});
@@ -774,8 +786,11 @@ fn cmd_integrate(agent: &str, remove: bool, approvals: bool, mcp: bool) -> Resul
     } else {
         "skipped: you already have a custom status line, so Claude limits stay unavailable"
     };
-    if path.exists() {
-        std::fs::copy(&path, config_dir.join("settings.json.gnomcode.bak"))?;
+    // Keep the first backup: it holds the person's settings from before Gnomcode, and setting up
+    // again (say, to upgrade a WSL distro) must not replace it with a copy Gnomcode already changed.
+    let backup = config_dir.join("settings.json.gnomcode.bak");
+    if path.exists() && !backup.exists() {
+        std::fs::copy(&path, &backup)?;
     }
     std::fs::write(&path, serde_json::to_vec_pretty(&settings)?)?;
     println!(
