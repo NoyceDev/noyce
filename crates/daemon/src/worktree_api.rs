@@ -133,6 +133,17 @@ pub(crate) async fn perform(
             if let Some(warning) = merged.cleanup_warning {
                 message.push_str(&format!(" {warning}"));
             }
+            if let Some(note) = crate::jira::notify_pr_event(
+                db,
+                id,
+                crate::jira::PrEvent::Merged,
+                &record.branch,
+                None,
+            )
+            .await
+            {
+                message.push_str(&format!(" {note}"));
+            }
             Outcome {
                 message,
                 merged_commit: merged.commit,
@@ -149,8 +160,20 @@ pub(crate) async fn perform(
         }
         Action::OpenPr => {
             let url = wt::open_pr(&record, gh).await?;
+            let mut message = "Pull request ready:".to_owned();
+            if let Some(note) = crate::jira::notify_pr_event(
+                db,
+                id,
+                crate::jira::PrEvent::Opened,
+                &record.branch,
+                Some(&url),
+            )
+            .await
+            {
+                message.push_str(&format!(" {note}"));
+            }
             Outcome {
-                message: "Pull request ready:".to_owned(),
+                message,
                 url: Some(url),
                 repo: Some(record.repo.clone()),
                 ..Outcome::default()

@@ -284,6 +284,7 @@ export interface Insights {
 export interface DesktopApi {
   get<T>(path: string): Promise<T>;
   post<T>(path: string, body?: unknown): Promise<T>;
+  put<T>(path: string, body?: unknown): Promise<T>;
   del<T>(path: string, body?: unknown): Promise<T>;
   /** Raw file download (for exports). */
   file(path: string): Promise<Blob>;

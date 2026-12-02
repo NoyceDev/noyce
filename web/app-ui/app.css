@@ -2425,3 +2425,33 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
   }
   .git-pane .menu-item, .git-pane .btn, .git-pane .icon-btn { min-height: 44px; }
 }
+
+/* Jira integration: settings, issue picker, and session header badge */
+.jira-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.jira-rule-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.jira-rule-form .input { flex: 1 1 130px; min-width: 0; }
+.jira-picker { width: min(680px, calc(100vw - 32px)); max-height: min(82vh, 720px); display: flex; flex-direction: column; gap: 12px; padding: 18px; }
+.jira-filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.jira-filter-bar .input { min-width: 180px; }
+.jira-jql-row { display: flex; gap: 8px; }
+.jira-error-box { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--r); background: var(--surface); }
+.jira-issue-list { flex: 1 1 auto; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; min-height: 140px; max-height: 360px; padding-right: 2px; }
+.jira-issue-row { width: 100%; text-align: left; display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--r); background: var(--surface); color: var(--text); cursor: pointer; }
+.jira-issue-row:hover { border-color: var(--muted); }
+.jira-issue-row.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.jira-issue-top { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 12px; }
+.jira-key { font-family: var(--mono); font-weight: 600; color: var(--accent); }
+.jira-issue-summary { font-weight: 500; line-height: 1.35; }
+.jira-picker-footer { display: flex; flex-direction: column; gap: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
+.jira-folder-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.jira-branch-hint { font-family: var(--mono); font-size: 12px; }
+.jira-session-badge { display: inline-flex; align-items: center; gap: 6px; padding: 2px 6px 2px 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); font-size: 12px; max-width: 240px; }
+.jira-session-link { font-family: var(--mono); font-weight: 600; color: var(--accent); text-decoration: none; white-space: nowrap; }
+.jira-session-link:hover { text-decoration: underline; }
+.jira-unlink-btn { width: 20px; height: 20px; min-width: 20px; min-height: 20px; padding: 0; }
+@media (max-width: 760px) {
+  .jira-picker { width: calc(100vw - 16px); max-height: calc(100vh - 24px); padding: 14px; }
+  .jira-filter-bar .input { flex: 1 1 100%; }
+  .jira-rule-form .input { flex: 1 1 100%; }
+  .jira-session-badge { max-width: 180px; }
+}
