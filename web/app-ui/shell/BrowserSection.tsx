@@ -1,3 +1,4 @@
+import { Select, SelectOption } from '../ui/Select';
 import { useState } from 'react';
 import type { Chat, Source } from '../data/source';
 import { Icon } from '../ui/Icon';
@@ -238,7 +239,7 @@ export function BrowserSection({ source, chat, onToast, onOpenPane }: {
                   </button>
                   <button type="button" className="btn sm" onClick={() => { void inspect(); }}>Inspect selected</button>
                   <label className="small row" style={{ gap: 4, alignItems: 'center' }}>
-                    <input type="checkbox" checked={includeShot} onChange={(e) => setIncludeShot(e.target.checked)} />
+                    <input className="control-check" type="checkbox" checked={includeShot} onChange={(e) => setIncludeShot(e.target.checked)} />
                     Screenshot
                   </label>
                 </div>
@@ -263,11 +264,11 @@ export function BrowserSection({ source, chat, onToast, onOpenPane }: {
           )}
           <div style={{ borderTop: '1px solid var(--border)', paddingTop: 8, display: 'grid', gap: 'var(--s2)' }}>
             <div className="row" style={{ gap: 'var(--s2)', flexWrap: 'wrap', alignItems: 'center' }}>
-              <select aria-label="Playwright device preset" style={{ minHeight: 28 }} value={pwPreset} onChange={(e) => setPwPreset(e.target.value as 'desktop' | 'mobile' | 'tablet')}>
-                <option value="desktop">Desktop (1280x800)</option>
-                <option value="mobile">Mobile (390x844)</option>
-                <option value="tablet">Tablet (768x1024)</option>
-              </select>
+              <Select aria-label="Playwright device preset" style={{ minHeight: 28 }} value={pwPreset} onValueChange={(nextValue) => setPwPreset(nextValue as 'desktop' | 'mobile' | 'tablet')}>
+                <SelectOption value="desktop">Desktop (1280x800)</SelectOption>
+                <SelectOption value="mobile">Mobile (390x844)</SelectOption>
+                <SelectOption value="tablet">Tablet (768x1024)</SelectOption>
+              </Select>
               <button type="button" className="btn sm" onClick={() => { void configurePlaywright(!pwEnabled); }}>
                 {pwEnabled ? 'Remove preset' : 'Enable Playwright'}
               </button>

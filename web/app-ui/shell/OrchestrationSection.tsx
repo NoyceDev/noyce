@@ -1,7 +1,8 @@
+import { Select, SelectOption } from '../ui/Select';
 import { useCallback, useEffect, useState } from 'react';
 import type { Chat, Source } from '../data/source';
 import { Icon } from '../ui/Icon';
-import { SkRows } from '../ui/Skeleton';
+import { LoadError, LoadingState, SkRows } from '../ui/Skeleton';
 
 interface WorkerNode {
   id: string;
@@ -124,26 +125,33 @@ export function OrchestrationSection({ source, chat, onOpenChat, onToast }: {
       </button>
       {open && (
         <div style={{ display: 'grid', gap: 8, padding: '6px 4px 10px' }}>
-          {error && <p className="error" role="alert" style={{ margin: 0 }}>{error}</p>}
+          {error && plans !== null && <LoadError what="orchestration plans" reason={error} onRetry={loadPlans} compact />}
           <div style={{ display: 'grid', gap: 'var(--s2)', border: '1px solid var(--border)', borderRadius: 8, padding: 8 }}>
             <input type="text" aria-label="Plan title" placeholder="Plan title..." value={title} onChange={(e) => setTitle(e.target.value)} disabled={creating} />
             <input type="text" aria-label="Worker prompt" placeholder="Worker prompt..." value={workerPrompt} onChange={(e) => setWorkerPrompt(e.target.value)} disabled={creating} />
             <div className="row" style={{ gap: 'var(--s2)', flexWrap: 'wrap' }}>
-              <select aria-label="Worker agent" value={workerAgent} onChange={(e) => setWorkerAgent(e.target.value as 'claude-code' | 'codex')} disabled={creating}>
-                <option value="claude-code">Claude Code</option>
-                <option value="codex">Codex</option>
-              </select>
-              <select aria-label="Max concurrency" value={concurrency} onChange={(e) => setConcurrency(Number(e.target.value))} disabled={creating}>
-                <option value={1}>1 concurrent</option>
-                <option value={2}>2 concurrent</option>
-                <option value={4}>4 concurrent</option>
-              </select>
+              <Select aria-label="Worker agent" value={workerAgent} onValueChange={(nextValue) => setWorkerAgent(nextValue as 'claude-code' | 'codex')} disabled={creating}>
+                <SelectOption value="claude-code">Claude Code</SelectOption>
+                <SelectOption value="codex">Codex</SelectOption>
+              </Select>
+              <Select aria-label="Max concurrency" value={concurrency} onValueChange={(nextValue) => setConcurrency(Number(nextValue))} disabled={creating}>
+                <SelectOption value={1}>1 concurrent</SelectOption>
+                <SelectOption value={2}>2 concurrent</SelectOption>
+                <SelectOption value={4}>4 concurrent</SelectOption>
+              </Select>
               <button type="button" className="btn sm" disabled={creating || !title.trim() || !workerPrompt.trim()} onClick={() => { void createPlan(); }}>
                 Draft plan
               </button>
             </div>
           </div>
-          {loading && plans === null && <SkRows n={2} />}
+          <LoadingState
+            loading={loading && plans === null}
+            error={plans === null ? error : undefined}
+            what="orchestration plans"
+            onRetry={loadPlans}
+            compact
+            skeleton={<SkRows n={2} />}
+          />
           {!loading && plans && plans.length === 0 && <p className="ov-empty">No orchestration plans yet.</p>}
           {plans && plans.map((plan) => (
             <div key={plan.id} style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 8, display: 'grid', gap: 'var(--s2)' }}>
