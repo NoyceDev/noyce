@@ -551,6 +551,51 @@ fn host_running_in(dir: &Path, session_id: &str) -> Result<bool, Error> {
     Ok(is_pid_alive(record.host_pid))
 }
 
+/// Environment variable carrying the parent daemon PID so `pty-host` exits if its parent dies.
+const PARENT_PID_ENV: &str = "GNOMCODE_PARENT_PID";
+
+/// Parses a non-zero parent PID from an environment value.
+fn parse_parent_pid(raw: Option<&str>) -> Option<u32> {
+    raw.and_then(|value| value.trim().parse::<u32>().ok())
+        .filter(|&pid| pid > 0)
+}
+
+/// Reads the parent daemon PID from the process environment, if set.
+fn parent_pid_from_env() -> Option<u32> {
+    parse_parent_pid(std::env::var(PARENT_PID_ENV).ok().as_deref())
+}
+
+/// Returns `true` when a tracked parent daemon PID is no longer alive.
+fn should_exit_for_parent(parent_pid: Option<u32>, check_alive: impl Fn(u32) -> bool) -> bool {
+    parent_pid.is_some_and(|pid| !check_alive(pid))
+}
+
+/// Best-effort termination of the hosted child process when the parent daemon is gone.
+fn terminate_child_pid(pid: u32) {
+    if pid == 0 {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        let mut cmd = std::process::Command::new("taskkill");
+        cmd.args(["/F", "/T", "/PID", &pid.to_string()]);
+        cmd.stdin(std::process::Stdio::null());
+        cmd.stdout(std::process::Stdio::null());
+        cmd.stderr(std::process::Stdio::null());
+        cmd.creation_flags(0x0800_0000);
+        let _ = cmd.status();
+    }
+    #[cfg(unix)]
+    {
+        let _ = std::process::Command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
+
 /// Checks whether a process ID is currently alive.
 #[must_use]
 pub fn is_pid_alive(pid: u32) -> bool {
@@ -1131,12 +1176,18 @@ pub(crate) async fn serve_host(parts: HostParts<'_>) -> Result<(), Error> {
 
     let server = axum::serve(listener, app);
     let session_id_clean = session_id.to_owned();
+    let parent_pid = parent_pid_from_env();
     tokio::select! {
         _ = server => {},
         _ = async {
             while !stopping.load(Ordering::Relaxed) {
                 tokio::time::sleep(Duration::from_millis(500)).await;
                 if !is_pid_alive(child_pid) {
+                    break;
+                }
+                if should_exit_for_parent(parent_pid, is_pid_alive) {
+                    stopping.store(true, Ordering::Relaxed);
+                    terminate_child_pid(child_pid);
                     break;
                 }
             }
@@ -2043,10 +2094,12 @@ async fn launch_session_with_resume_and_env(
         args.extend(["--env".into(), format!("{key}={value}")]);
     }
 
+    let parent_pid = std::process::id().to_string();
     #[cfg(windows)]
     {
         let mut cmd = std::process::Command::new(exe);
         cmd.args(&args);
+        cmd.env(PARENT_PID_ENV, &parent_pid);
         for (key, value) in env_overrides {
             cmd.env(key, value);
         }
@@ -2060,6 +2113,7 @@ async fn launch_session_with_resume_and_env(
     {
         let mut cmd = std::process::Command::new(exe);
         cmd.args(&args);
+        cmd.env(PARENT_PID_ENV, &parent_pid);
         for (key, value) in env_overrides {
             cmd.env(key, value);
         }
@@ -3962,5 +4016,27 @@ mod generic_cli_tests {
             assert!(!item.structured_usage);
             assert!(!item.resume);
         }
+    }
+
+    #[test]
+    fn parse_parent_pid_accepts_positive_u32_only() {
+        assert_eq!(parse_parent_pid(Some("12345")), Some(12345));
+        assert_eq!(parse_parent_pid(Some(" 42 ")), Some(42));
+        assert_eq!(parse_parent_pid(Some("0")), None);
+        assert_eq!(parse_parent_pid(Some("")), None);
+        assert_eq!(parse_parent_pid(Some("not-a-pid")), None);
+        assert_eq!(parse_parent_pid(None), None);
+    }
+
+    #[test]
+    fn should_exit_for_parent_detects_missing_parent_process() {
+        assert!(!should_exit_for_parent(None, |_| false));
+        assert!(!should_exit_for_parent(Some(100), |_| true));
+        assert!(should_exit_for_parent(Some(100), |_| false));
+        // Current process is alive, so pty-host must keep running.
+        assert!(!should_exit_for_parent(
+            Some(std::process::id()),
+            is_pid_alive
+        ));
     }
 }

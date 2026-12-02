@@ -205,8 +205,12 @@ public class SetupForm : Form
         try {
             step++;
             if (step == 2) {
-                lblStatus.Text = "Creating installation directory...";
+                lblStatus.Text = "Removing previous installation and stopping background processes...";
                 progressBar.Value = 20;
+                string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                string desktopDir = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+                string startMenuPrograms = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"Microsoft\Windows\Start Menu\Programs");
+                InstallerIntegration.UninstallLegacySquirrel(Registry.CurrentUser, localAppData, desktopDir, startMenuPrograms);
                 Directory.CreateDirectory(installDir);
             } else if (step == 4) {
                 lblStatus.Text = "Installing gnomcode engine...";
@@ -239,22 +243,17 @@ public class SetupForm : Form
             lblStatus.Text = "Installation failed. Close setup and try again.";
             ControlBox = true;
             cancelButton.Enabled = true;
-            MessageBox.Show(this, ex.Message, "gnomcode Setup", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            string recovery = "Gnomcode could not finish installing.\n\nReason: " + ex.Message +
+                "\n\nHow to recover: Close any open Gnomcode windows or terminal sessions, wait a few seconds, and run Gnomcode Setup again. If files are still locked, restart Windows and re-run setup.";
+            MessageBox.Show(this, recovery, "gnomcode Setup", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 
     private void ExtractEmbeddedFiles()
     {
-        foreach (Process process in Process.GetProcessesByName("gnomcode")) {
-            try {
-                if (String.Equals(process.MainModule.FileName, exeDest, StringComparison.OrdinalIgnoreCase)) {
-                    process.Kill();
-                    process.WaitForExit(3000);
-                }
-            } catch {}
-            process.Dispose();
-        }
-        InstallerIntegration.StopTrayProcesses(installDir);
+        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string squirrelDir = InstallerIntegration.FindSquirrelInstallDir(Registry.CurrentUser, localAppData);
+        InstallerIntegration.StopGnomcodeProcesses(installDir, squirrelDir);
 
         Assembly asm = Assembly.GetExecutingAssembly();
         foreach (string resName in asm.GetManifestResourceNames()) {
@@ -465,18 +464,181 @@ public static class InstallerIntegration
         }
     }
 
-    public static void StopTrayProcesses(string installDir) {
-        string desktop=Path.GetFullPath(Path.Combine(installDir,"desktop"))+Path.DirectorySeparatorChar;
-        foreach(Process process in Process.GetProcesses()) {
-            try {
-                if(process.ProcessName!="gnomcode-desktop" && process.ProcessName!="gnomcode")continue;
-                string exe=process.MainModule.FileName;
-                if(exe.StartsWith(desktop,StringComparison.OrdinalIgnoreCase)) {process.Kill();process.WaitForExit(3000);}
-            }catch{} finally{process.Dispose();}
+    public static string FindSquirrelInstallDir(RegistryKey user, string localAppData) {
+        using (RegistryKey uninstallRoot = user.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall")) {
+            if (uninstallRoot != null) {
+                foreach (string subName in uninstallRoot.GetSubKeyNames()) {
+                    using (RegistryKey sub = uninstallRoot.OpenSubKey(subName)) {
+                        if (sub == null) continue;
+                        string uninstallStr = (sub.GetValue("UninstallString") as string) ?? "";
+                        string quietStr = (sub.GetValue("QuietUninstallString") as string) ?? "";
+                        string displayName = (sub.GetValue("DisplayName") as string) ?? "";
+                        string installLoc = (sub.GetValue("InstallLocation") as string) ?? "";
+                        bool isSquirrel = uninstallStr.IndexOf("Update.exe", StringComparison.OrdinalIgnoreCase) >= 0
+                            || quietStr.IndexOf("Update.exe", StringComparison.OrdinalIgnoreCase) >= 0;
+                        bool isGnomcode = subName.IndexOf("gnomcode", StringComparison.OrdinalIgnoreCase) >= 0
+                            || displayName.IndexOf("gnomcode", StringComparison.OrdinalIgnoreCase) >= 0
+                            || installLoc.IndexOf("gnomcode", StringComparison.OrdinalIgnoreCase) >= 0;
+                        if (isSquirrel && isGnomcode) {
+                            if (!string.IsNullOrEmpty(installLoc) && File.Exists(Path.Combine(installLoc, "Update.exe"))) {
+                                return installLoc;
+                            }
+                            string fromUninstall = ExtractExeDirectory(uninstallStr, "Update.exe");
+                            if (!string.IsNullOrEmpty(fromUninstall) && File.Exists(Path.Combine(fromUninstall, "Update.exe"))) {
+                                return fromUninstall;
+                            }
+                        }
+                    }
+                }
+            }
         }
+        if (!string.IsNullOrEmpty(localAppData)) {
+            string defaultSquirrel = Path.Combine(localAppData, "gnomcode");
+            if (File.Exists(Path.Combine(defaultSquirrel, "Update.exe"))) {
+                return defaultSquirrel;
+            }
+        }
+        return null;
+    }
+
+    private static string ExtractExeDirectory(string commandLine, string exeName) {
+        if (string.IsNullOrEmpty(commandLine)) return null;
+        int idx = commandLine.IndexOf(exeName, StringComparison.OrdinalIgnoreCase);
+        if (idx < 0) return null;
+        string prefix = commandLine.Substring(0, idx + exeName.Length).Trim();
+        if (prefix.StartsWith("\"")) prefix = prefix.Substring(1);
+        int quote = prefix.IndexOf('"');
+        if (quote >= 0) prefix = prefix.Substring(0, quote);
+        try { return Path.GetDirectoryName(Path.GetFullPath(prefix)); } catch { return null; }
+    }
+
+    public static void RemoveLegacySquirrelShortcuts(string desktopDir, string startMenuProgramsDir) {
+        string[] names = new[] { "Gnomcode.lnk", "gnomcode.lnk", "gnomcode-desktop.lnk", "Gnomcode Console.lnk" };
+        if (!string.IsNullOrEmpty(desktopDir) && Directory.Exists(desktopDir)) {
+            foreach (string name in names) {
+                string p = Path.Combine(desktopDir, name);
+                try { if (File.Exists(p)) File.Delete(p); } catch {}
+            }
+        }
+        if (!string.IsNullOrEmpty(startMenuProgramsDir) && Directory.Exists(startMenuProgramsDir)) {
+            foreach (string name in names) {
+                string p = Path.Combine(startMenuProgramsDir, name);
+                try { if (File.Exists(p)) File.Delete(p); } catch {}
+            }
+            foreach (string sub in new[] { "Wahaj", "gnomcode", "Gnomcode" }) {
+                string folder = Path.Combine(startMenuProgramsDir, sub);
+                if (!Directory.Exists(folder)) continue;
+                foreach (string name in names) {
+                    string p = Path.Combine(folder, name);
+                    try { if (File.Exists(p)) File.Delete(p); } catch {}
+                }
+                try {
+                    if (Directory.GetFileSystemEntries(folder).Length == 0) Directory.Delete(folder, false);
+                } catch {}
+            }
+        }
+    }
+
+    public static bool UninstallLegacySquirrel(RegistryKey user, string localAppData, string desktopDir, string startMenuProgramsDir) {
+        string squirrelDir = FindSquirrelInstallDir(user, localAppData);
+        if (string.IsNullOrEmpty(squirrelDir)) return false;
+
+        StopGnomcodeProcesses(squirrelDir, squirrelDir);
+
+        string updateExe = Path.Combine(squirrelDir, "Update.exe");
+        if (File.Exists(updateExe)) {
+            try {
+                using (Process p = Process.Start(new ProcessStartInfo {
+                    FileName = updateExe,
+                    Arguments = "--uninstall -s",
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    WindowStyle = ProcessWindowStyle.Hidden
+                })) {
+                    if (p != null) p.WaitForExit(15000);
+                }
+            } catch {}
+        }
+
+        // Remove any Squirrel uninstall registry entries so Windows does not show two Gnomcode entries.
+        using (RegistryKey uninstallRoot = user.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall", true)) {
+            if (uninstallRoot != null) {
+                var toRemove = new List<string>();
+                foreach (string subName in uninstallRoot.GetSubKeyNames()) {
+                    using (RegistryKey sub = uninstallRoot.OpenSubKey(subName)) {
+                        if (sub == null) continue;
+                        string uninstallStr = (sub.GetValue("UninstallString") as string) ?? "";
+                        string quietStr = (sub.GetValue("QuietUninstallString") as string) ?? "";
+                        string displayName = (sub.GetValue("DisplayName") as string) ?? "";
+                        bool isSquirrel = uninstallStr.IndexOf("Update.exe", StringComparison.OrdinalIgnoreCase) >= 0
+                            || quietStr.IndexOf("Update.exe", StringComparison.OrdinalIgnoreCase) >= 0;
+                        bool isGnomcode = subName.IndexOf("gnomcode", StringComparison.OrdinalIgnoreCase) >= 0
+                            || displayName.IndexOf("gnomcode", StringComparison.OrdinalIgnoreCase) >= 0;
+                        if (isSquirrel && isGnomcode) toRemove.Add(subName);
+                    }
+                }
+                foreach (string subName in toRemove) {
+                    try { uninstallRoot.DeleteSubKeyTree(subName, false); } catch {}
+                }
+            }
+        }
+
+        RemoveLegacySquirrelShortcuts(desktopDir, startMenuProgramsDir);
+
+        // Clean up Squirrel-owned files and app-* folders; never touch ~/.gnomcode or unrelated files.
+        foreach (string file in new[] { "Update.exe", "SquirrelSetup.log", "gnomcode-desktop.exe" }) {
+            string p = Path.Combine(squirrelDir, file);
+            try { if (File.Exists(p)) File.Delete(p); } catch {}
+        }
+        try {
+            string packages = Path.Combine(squirrelDir, "packages");
+            if (Directory.Exists(packages)) Directory.Delete(packages, true);
+        } catch {}
+        try {
+            if (Directory.Exists(squirrelDir)) {
+                foreach (string appDir in Directory.GetDirectories(squirrelDir, "app-*")) {
+                    try { Directory.Delete(appDir, true); } catch {}
+                }
+            }
+        } catch {}
+
+        return true;
+    }
+
+    public static void StopGnomcodeProcesses(string installDir, string squirrelDir) {
+        var roots = new List<string>();
+        if (!string.IsNullOrEmpty(installDir)) {
+            roots.Add(Path.GetFullPath(installDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar);
+        }
+        if (!string.IsNullOrEmpty(squirrelDir)) {
+            string sqRoot = Path.GetFullPath(squirrelDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            if (!roots.Contains(sqRoot, StringComparer.OrdinalIgnoreCase)) roots.Add(sqRoot);
+        }
+        int selfPid = Process.GetCurrentProcess().Id;
+        foreach (Process process in Process.GetProcesses()) {
+            try {
+                if (process.Id == selfPid) continue;
+                string name = process.ProcessName;
+                if (!String.Equals(name, "gnomcode-desktop", StringComparison.OrdinalIgnoreCase)
+                    && !String.Equals(name, "gnomcode", StringComparison.OrdinalIgnoreCase)
+                    && !String.Equals(name, "Update", StringComparison.OrdinalIgnoreCase)) {
+                    continue;
+                }
+                string exe = process.MainModule.FileName;
+                bool underRoot = roots.Any(r => exe.StartsWith(r, StringComparison.OrdinalIgnoreCase));
+                if (underRoot) {
+                    process.Kill();
+                    process.WaitForExit(3000);
+                }
+            } catch {} finally { process.Dispose(); }
+        }
+        StopTrayProcesses(installDir);
+    }
+
+    public static void StopTrayProcesses(string installDir) {
         string tray = Path.Combine(installDir, "tray.ps1").Replace("'", "''");
         string profile = Path.Combine(installDir, "AppProfile").Replace("'", "''");
-        string script = "Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and ((($_.Name -eq 'powershell.exe' -or $_.Name -eq 'pwsh.exe') -and $_.CommandLine.IndexOf('" + tray + "', [StringComparison]::OrdinalIgnoreCase) -ge 0) -or (($_.Name -eq 'msedge.exe' -or $_.Name -eq 'chrome.exe') -and $_.CommandLine.IndexOf('" + profile + "', [StringComparison]::OrdinalIgnoreCase) -ge 0)) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }";
+        string script = "Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and ((($_.Name -eq 'powershell.exe' -or $_.Name -eq 'pwsh.exe') -and $_.CommandLine.IndexOf('" + tray + "', [StringComparison]::OrdinalIgnoreCase) -ge 0) -or (($_.Name -eq 'msedge.exe' -or $_.Name -eq 'chrome.exe') -and $_.CommandLine.IndexOf('" + profile + "', [StringComparison]::OrdinalIgnoreCase) -ge 0) -or ($_.Name -eq 'gnomcode.exe' -and $_.CommandLine.IndexOf('pty-host', [StringComparison]::OrdinalIgnoreCase) -ge 0)) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }";
         using (Process cleanup = Process.Start(new ProcessStartInfo {
             FileName = "powershell.exe", Arguments = "-NoProfile -EncodedCommand " + Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(script)),
             UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden
@@ -658,11 +820,7 @@ public class UninstallForm : Form
     private void KillGnomcodeProcesses()
     {
         try {
-            foreach (Process p in Process.GetProcessesByName("gnomcode")) {
-                try { if (String.Equals(p.MainModule.FileName, Path.Combine(installDir, "gnomcode.exe"), StringComparison.OrdinalIgnoreCase)) { p.Kill(); p.WaitForExit(2000); } } catch {}
-                p.Dispose();
-            }
-            InstallerIntegration.StopTrayProcesses(installDir);
+            InstallerIntegration.StopGnomcodeProcesses(installDir, null);
         } catch {}
     }
 

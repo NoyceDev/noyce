@@ -114,6 +114,50 @@ public static class CheckInstallerOptions {
                 } finally {
                     Directory.Delete(fakeInstall, true);
                 }
+
+                // Legacy Squirrel detection and cleanup tests
+                var findSquirrel = integration.GetMethod("FindSquirrelInstallDir");
+                var uninstallSquirrel = integration.GetMethod("UninstallLegacySquirrel");
+                Assert(findSquirrel != null && uninstallSquirrel != null, "Missing Squirrel cleanup helpers");
+                string sqBase = Path.Combine(Path.GetTempPath(), "gnomcode-squirrel-test-" + Guid.NewGuid().ToString("N"));
+                string sqLocal = Path.Combine(sqBase, "LocalAppData");
+                string sqDir = Path.Combine(sqLocal, "gnomcode");
+                string sqDesktop = Path.Combine(sqBase, "Desktop");
+                string sqStartMenu = Path.Combine(sqBase, "StartMenu");
+                string sqStartWahaj = Path.Combine(sqStartMenu, "Wahaj");
+                string userDataDir = Path.Combine(sqBase, ".gnomcode");
+                Directory.CreateDirectory(Path.Combine(sqDir, "app-1.3.0"));
+                Directory.CreateDirectory(Path.Combine(sqDir, "packages"));
+                Directory.CreateDirectory(sqDesktop);
+                Directory.CreateDirectory(sqStartWahaj);
+                Directory.CreateDirectory(userDataDir);
+                try {
+                    File.WriteAllText(Path.Combine(sqDir, "Update.exe"), "stub");
+                    File.WriteAllText(Path.Combine(sqDir, "gnomcode-desktop.exe"), "stub");
+                    File.WriteAllText(Path.Combine(sqDir, "SquirrelSetup.log"), "log");
+                    File.WriteAllText(Path.Combine(sqDir, "app-1.3.0", "gnomcode-desktop.exe"), "stub");
+                    File.WriteAllText(Path.Combine(sqDesktop, "Gnomcode.lnk"), "lnk");
+                    File.WriteAllText(Path.Combine(sqStartWahaj, "Gnomcode.lnk"), "lnk");
+                    File.WriteAllText(Path.Combine(userDataDir, "state.db"), "keep-user-data");
+                    using (RegistryKey sqKey = root.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\gnomcode")) {
+                        sqKey.SetValue("DisplayName", "Gnomcode");
+                        sqKey.SetValue("InstallLocation", sqDir);
+                        sqKey.SetValue("UninstallString", "\"" + Path.Combine(sqDir, "Update.exe") + "\" --uninstall");
+                    }
+                    string detected = (string)findSquirrel.Invoke(null, new object[] { root, sqLocal });
+                    Assert(string.Equals(detected, sqDir, StringComparison.OrdinalIgnoreCase), "Must detect legacy Squirrel install");
+                    bool removed = (bool)uninstallSquirrel.Invoke(null, new object[] { root, sqLocal, sqDesktop, sqStartMenu });
+                    Assert(removed, "Must report legacy Squirrel install removed");
+                    Assert(!File.Exists(Path.Combine(sqDir, "Update.exe")), "Must remove Squirrel Update.exe");
+                    Assert(!Directory.Exists(Path.Combine(sqDir, "app-1.3.0")), "Must remove Squirrel app-* folder");
+                    Assert(!File.Exists(Path.Combine(sqDesktop, "Gnomcode.lnk")), "Must remove legacy desktop shortcut");
+                    Assert(!File.Exists(Path.Combine(sqStartWahaj, "Gnomcode.lnk")), "Must remove legacy Start menu shortcut");
+                    Assert(!Directory.Exists(sqStartWahaj), "Must prune empty legacy Start menu folder");
+                    Assert(root.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\gnomcode") == null, "Must remove legacy Squirrel uninstall registry entry");
+                    Assert(File.ReadAllText(Path.Combine(userDataDir, "state.db")) == "keep-user-data", "Must never touch user data in .gnomcode");
+                } finally {
+                    Directory.Delete(sqBase, true);
+                }
             }
         } finally { Registry.CurrentUser.DeleteSubKeyTree(testKey, false); }
         Console.WriteLine("PASS: setup waits for consent, exposes options, quotes/removes Explorer integration and preserves unrelated files on uninstall");
