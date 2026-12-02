@@ -1,0 +1,54 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { register } from 'node:module';
+
+register('./ts-resolve-hook.mjs', import.meta.url);
+const { limitsForOrigin, originOfWorkspace, originOfDistro, originName, noLimitsText } = await import(new URL('../app-ui/data/limits-origin.ts', import.meta.url));
+
+const card = (provider, leftPct, origins) => ({ provider, name: provider, plan: null, headline: { leftPct }, windows: [], note: null, ...(origins ? { account: 'x', origins } : {}) });
+const limits = [
+  card('claude', 0, ['']),
+  card('claude', 80, ['wsl:Ubuntu-22.04']),
+  card('claude', 33, ['wsl:Debian']),
+  card('codex', 55, ['', 'wsl:Debian']),
+  card('antigravity', 12),
+  card('gemini', 70, ['wsl:Ubuntu-22.04']),
+];
+
+test('each environment gets its own reading for the same provider', () => {
+  assert.equal(limitsForOrigin(limits, 'claude', '').headline.leftPct, 0);
+  assert.equal(limitsForOrigin(limits, 'claude', 'wsl:Ubuntu-22.04').headline.leftPct, 80);
+  assert.equal(limitsForOrigin(limits, 'claude', 'wsl:Debian').headline.leftPct, 33);
+});
+
+test('a card covering several origins serves each of them', () => {
+  assert.equal(limitsForOrigin(limits, 'codex', '').headline.leftPct, 55);
+  assert.equal(limitsForOrigin(limits, 'codex', 'wsl:Debian').headline.leftPct, 55);
+  assert.equal(limitsForOrigin(limits, 'codex', 'wsl:Ubuntu-22.04'), null);
+});
+
+test('a provider without origins is a host reading and never shown for another environment', () => {
+  assert.equal(limitsForOrigin(limits, 'antigravity', '').headline.leftPct, 12);
+  assert.equal(limitsForOrigin(limits, 'antigravity', 'wsl:Debian'), null);
+});
+
+test('an environment that never reported gets null, not the other environment number', () => {
+  assert.equal(limitsForOrigin(limits, 'gemini', ''), null);
+  assert.equal(limitsForOrigin(limits, 'claude', 'wsl:Arch'), null);
+  assert.equal(limitsForOrigin(null, 'claude', ''), null);
+});
+
+test('origins come from workspace paths and distro names', () => {
+  assert.equal(originOfWorkspace('\\\\wsl.localhost\\Ubuntu-22.04\\home\\me\\app'), 'wsl:Ubuntu-22.04');
+  assert.equal(originOfWorkspace('//wsl$/Debian/home'), 'wsl:Debian');
+  assert.equal(originOfWorkspace('C:\\Users\\me\\app'), '');
+  assert.equal(originOfWorkspace(undefined), '');
+  assert.equal(originOfDistro('Debian'), 'wsl:Debian');
+  assert.equal(originOfDistro(null), '');
+});
+
+test('the empty message names the agent and the environment from data', () => {
+  assert.equal(noLimitsText('Codex', originName('wsl:Debian')), 'No Codex limits reported from WSL: Debian yet');
+  assert.equal(noLimitsText('Gemini', originName('')), 'No Gemini limits reported from this computer yet');
+});

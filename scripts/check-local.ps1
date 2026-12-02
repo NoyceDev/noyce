@@ -14,9 +14,6 @@ param(
   [string[]]$E2ESpecs = @()
 )
 $ErrorActionPreference = 'Continue'
-# Local e2e is opt-in (GNOMCODE_LOCAL_E2E=1): CI on next runs the full e2e suite, and a local
-# full app build costs 15+ minutes when many worktrees check at once.
-if (-not $env:GNOMCODE_LOCAL_E2E) { $SkipE2E = $true }
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 $failed = @()
@@ -25,7 +22,7 @@ $failed = @()
 # several worktrees each take the first free lane instead of queueing on one folder.
 # A lane is claimed for the whole run; a lane whose owner process is gone is reclaimed.
 $laneRoot = if ($env:GNOMCODE_CHECK_LANES) { $env:GNOMCODE_CHECK_LANES } else { Join-Path (Split-Path $root -Parent) 'gnomcode-build' }
-$laneCount = if ($env:GNOMCODE_CHECK_LANE_COUNT) { [int]$env:GNOMCODE_CHECK_LANE_COUNT } else { 10 }
+$laneCount = if ($env:GNOMCODE_CHECK_LANE_COUNT) { [int]$env:GNOMCODE_CHECK_LANE_COUNT } else { 6 }
 $laneLock = $null
 while (-not $laneLock) {
   foreach ($i in 1..$laneCount) {
@@ -46,14 +43,6 @@ while (-not $laneLock) {
   if (-not $laneLock) { Write-Host '==> all build lanes busy, waiting'; Start-Sleep -Seconds 10 }
 }
 Write-Host "==> build lane: $env:CARGO_TARGET_DIR"
-# Lanes are shared by worktrees. Cargo decides freshness of workspace crates by file times, so a
-# lane last used by another worktree can reuse that worktree's gnomcode-* builds. When the lane
-# changes worktree, drop only the workspace crates' fingerprints; dependencies stay cached.
-$ownerFile = Join-Path $env:CARGO_TARGET_DIR '.worktree'
-if ((Get-Content $ownerFile -ErrorAction SilentlyContinue) -ne $root) {
-  Get-ChildItem (Join-Path $env:CARGO_TARGET_DIR 'debug\.fingerprint') -Directory -Filter 'gnomcode*' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-  Set-Content -Path $ownerFile -Value $root
-}
 # Check builds need no debugger info or incremental cache (useless across worktrees):
 # much smaller lanes and faster links. Panics and test failures still show file:line.
 $env:CARGO_PROFILE_DEV_DEBUG = '0'

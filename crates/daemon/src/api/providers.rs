@@ -45,8 +45,8 @@ pub(crate) struct ProviderOverview {
     /// account, so single-account output is unchanged.
     #[serde(skip_serializing_if = "Option::is_none")]
     account: Option<String>,
-    /// Quota origins (`""` for this computer, `wsl:<distro>`) this card covers; set with
-    /// `account` so a client can pick the card matching a conversation's origin.
+    /// Quota origins (`""` for this computer, `wsl:<distro>`) this card covers; so a
+    /// client can pick the card matching a conversation's origin.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     origins: Vec<String>,
 }
@@ -238,7 +238,7 @@ fn account_groups(
         }
     }
     if origins.len() <= 1 {
-        return vec![(None, Vec::new(), windows)];
+        return vec![(None, origins, windows)];
     }
     origins.sort();
     let mut groups: Vec<(String, String, Vec<String>, Vec<QuotaPoolView>)> = Vec::new();
@@ -270,7 +270,7 @@ fn account_groups(
             if several {
                 (Some(label), origins, group)
             } else {
-                (None, Vec::new(), group)
+                (None, origins, group)
             }
         })
         .collect()
@@ -644,6 +644,7 @@ mod tests {
         });
         assert_eq!(cards.len(), 1);
         assert_eq!(cards[0].account, None);
+        assert_eq!(cards[0].origins, ["", "wsl:Ubuntu"]);
         assert_eq!(cards[0].windows.len(), 1);
         assert_eq!(cards[0].windows[0].snapshot.used_pct, 60.0);
         let json = serde_json::to_value(&cards[0]).expect("json");
