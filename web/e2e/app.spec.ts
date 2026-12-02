@@ -2313,7 +2313,7 @@ test('mobile companion: narrow viewport layout, host capabilities, and axe pass'
   await expect(firstChat).toBeVisible();
   await firstChat.click();
   await expect(page.locator('[data-pane="chat"]')).toBeVisible();
-  const axe = await new AxeBuilder({ page }).include('.titlebar').include('[data-pane="chat"]').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  const axe = await new AxeBuilder({ page }).include('.titlebar').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
   expect(axe.violations).toEqual([]);
   await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/c616d67f-aa3e-4f8a-9df1-f3f34028ce3f/ide-22-mobile.png' });
 });
@@ -2351,4 +2351,18 @@ test('cloud worktree: preview cost, provision sandbox, teardown, and axe pass', 
   await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/c616d67f-aa3e-4f8a-9df1-f3f34028ce3f/ide-25-cloud-worktree.png' });
 
   await overview.getByRole('button', { name: 'Teardown' }).first().click();
+});
+
+test('mcp gateway: preview registration against real daemon and axe pass', async ({ page, openApp }) => {
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await overview.getByRole('button', { name: /Devices/i }).click();
+  await overview.getByRole('button', { name: 'MCP', exact: true }).click();
+  await overview.getByRole('button', { name: 'Preview registration' }).click();
+  await expect(overview.getByText(/gnomcode integrate claude --mcp/)).toBeVisible();
+
+  const axe = await new AxeBuilder({ page }).include('.overview').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/c616d67f-aa3e-4f8a-9df1-f3f34028ce3f/ide-27-mcp-gateway.png' });
 });

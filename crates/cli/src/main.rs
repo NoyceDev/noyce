@@ -104,6 +104,9 @@ enum Commands {
         /// Do not install the approval hooks (phone and console approve/deny).
         #[arg(long)]
         no_approvals: bool,
+        /// Also register or remove the `gnomcode mcp-server` entry in `mcpServers`.
+        #[arg(long)]
+        mcp: bool,
     },
     /// Run repeatable quality evaluations (reports only).
     Evals {
@@ -276,7 +279,8 @@ async fn main() -> Result<()> {
             agent,
             remove,
             no_approvals,
-        } => cmd_integrate(&agent, remove, !no_approvals),
+            mcp,
+        } => cmd_integrate(&agent, remove, !no_approvals, mcp),
         Commands::Evals { action } => evals::run(action),
         Commands::Hook => cmd_hook(),
         Commands::Limits {
@@ -707,7 +711,7 @@ fn is_gnomcode_status_line(settings: &serde_json::Value) -> bool {
         .is_some_and(|command| command.contains("gnomcode") && command.ends_with(" statusline"))
 }
 
-fn cmd_integrate(agent: &str, remove: bool, approvals: bool) -> Result<()> {
+fn cmd_integrate(agent: &str, remove: bool, approvals: bool, mcp: bool) -> Result<()> {
     anyhow::ensure!(agent == "claude", "only Claude Code hooks are supported");
     let config_dir = std::env::var("CLAUDE_CONFIG_DIR")
         .ok()
@@ -736,6 +740,9 @@ fn cmd_integrate(agent: &str, remove: bool, approvals: bool) -> Result<()> {
             .into_owned(),
     };
     integrate::apply_hooks(&mut settings, &exe, remove, approvals)?;
+    if mcp {
+        integrate::apply_mcp_server(&mut settings, &exe, remove)?;
+    }
     let status_line = if remove {
         if is_gnomcode_status_line(&settings) {
             settings
