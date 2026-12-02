@@ -669,24 +669,9 @@ pub(crate) async fn recover(
 }
 
 /// Stages all workspace changes and creates a commit with `message`.
+#[cfg(test)]
 pub(crate) async fn git_commit(workspace: &Path, message: &str) -> Result<String, WorktreeError> {
-    let trimmed = message.trim();
-    if trimmed.is_empty() {
-        return Err(WorktreeError::Git("Commit message cannot be empty.".into()));
-    }
-    let top = git(workspace, &["rev-parse", "--show-toplevel"])
-        .await
-        .map_err(|e| match e {
-            WorktreeError::GitMissing => e,
-            _ => WorktreeError::NotGit,
-        })?;
-    let top = PathBuf::from(top);
-    if git(&top, &["status", "--porcelain"]).await?.is_empty() {
-        return Err(WorktreeError::Git("No changes to commit.".into()));
-    }
-    git(&top, &["add", "-A"]).await?;
-    git(&top, &["commit", "-q", "-m", trimmed]).await?;
-    git(&top, &["rev-parse", "--short", "HEAD"]).await
+    git_commit_options(workspace, message, false, false).await
 }
 
 /// Pushes the active branch to `origin` without `--force`.
@@ -831,6 +816,355 @@ pub(crate) async fn git_branches(workspace: &Path) -> Result<(Vec<String>, bool)
         .collect();
     let dirty = !git(workspace, &["status", "--porcelain"]).await?.is_empty();
     Ok((branches, dirty))
+}
+
+/// Branch entry with upstream and ahead/behind counts for the Git pane.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct GitBranchDetail {
+    pub(crate) name: String,
+    pub(crate) upstream: Option<String>,
+    pub(crate) ahead: u64,
+    pub(crate) behind: u64,
+    pub(crate) current: bool,
+}
+
+/// Lists local and remote branches with ahead/behind counts relative to their upstream.
+pub(crate) async fn git_branch_details(
+    workspace: &Path,
+) -> Result<Vec<GitBranchDetail>, WorktreeError> {
+    let refs = git(
+        workspace,
+        &[
+            "for-each-ref",
+            "--format=%(HEAD)\x1f%(refname:short)\x1f%(upstream:short)\x1f%(upstream:track)",
+            "refs/heads",
+            "refs/remotes",
+        ],
+    )
+    .await?;
+    let mut details = Vec::new();
+    for line in refs.lines() {
+        let mut parts = line.split('\x1f');
+        let head = parts.next().unwrap_or("");
+        let name = parts.next().unwrap_or("");
+        let upstream = parts.next().unwrap_or("");
+        let track = parts.next().unwrap_or("");
+        if name.is_empty() || name.ends_with("/HEAD") {
+            continue;
+        }
+        let (ahead, behind) = parse_track_counts(track);
+        details.push(GitBranchDetail {
+            name: name.to_owned(),
+            upstream: (!upstream.is_empty()).then(|| upstream.to_owned()),
+            ahead,
+            behind,
+            current: head == "*",
+        });
+    }
+    Ok(details)
+}
+
+fn parse_track_counts(track: &str) -> (u64, u64) {
+    let inner = track
+        .trim()
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or("");
+    let mut ahead = 0;
+    let mut behind = 0;
+    for part in inner.split(',') {
+        let p = part.trim();
+        if let Some(n) = p.strip_prefix("ahead ") {
+            ahead = n.trim().parse().unwrap_or(0);
+        } else if let Some(n) = p.strip_prefix("behind ") {
+            behind = n.trim().parse().unwrap_or(0);
+        }
+    }
+    (ahead, behind)
+}
+
+fn validate_repo_rel_path(path: &str) -> Result<&str, WorktreeError> {
+    let trimmed = path.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('-')
+        || trimmed.contains('\0')
+        || trimmed.split(['/', '\\']).any(|seg| seg == "..")
+    {
+        return Err(WorktreeError::Git(
+            "Invalid file path. Choose a file inside the repository.".into(),
+        ));
+    }
+    Ok(trimmed)
+}
+
+/// Stages a single file inside the workspace repository.
+pub(crate) async fn git_stage(workspace: &Path, path: &str) -> Result<String, WorktreeError> {
+    let rel = validate_repo_rel_path(path)?;
+    let top = PathBuf::from(git(workspace, &["rev-parse", "--show-toplevel"]).await?);
+    git(&top, &["add", "--", rel]).await?;
+    Ok(format!("Staged {rel}."))
+}
+
+/// Unstages a single file inside the workspace repository.
+pub(crate) async fn git_unstage(workspace: &Path, path: &str) -> Result<String, WorktreeError> {
+    let rel = validate_repo_rel_path(path)?;
+    let top = PathBuf::from(git(workspace, &["rev-parse", "--show-toplevel"]).await?);
+    let has_head = git_succeeds(&top, &["rev-parse", "--verify", "HEAD"]).await?;
+    if has_head {
+        git(&top, &["reset", "-q", "HEAD", "--", rel]).await?;
+    } else {
+        git(&top, &["rm", "--cached", "--", rel]).await?;
+    }
+    Ok(format!("Unstaged {rel}."))
+}
+
+/// Commits either staged changes (`staged_only = true`) or all changes, and optionally pushes.
+pub(crate) async fn git_commit_options(
+    workspace: &Path,
+    message: &str,
+    staged_only: bool,
+    push: bool,
+) -> Result<String, WorktreeError> {
+    let trimmed = message.trim();
+    if trimmed.is_empty() {
+        return Err(WorktreeError::Git("Commit message cannot be empty.".into()));
+    }
+    let top = git(workspace, &["rev-parse", "--show-toplevel"])
+        .await
+        .map_err(|e| match e {
+            WorktreeError::GitMissing => e,
+            _ => WorktreeError::NotGit,
+        })?;
+    let top = PathBuf::from(top);
+    if staged_only {
+        if git(&top, &["diff", "--cached", "--name-only"])
+            .await?
+            .is_empty()
+        {
+            return Err(WorktreeError::Git(
+                "No staged changes to commit. Stage at least one file first, then try again."
+                    .into(),
+            ));
+        }
+    } else {
+        if git(&top, &["status", "--porcelain"]).await?.is_empty() {
+            return Err(WorktreeError::Git("No changes to commit.".into()));
+        }
+        git(&top, &["add", "-A"]).await?;
+    }
+    git(&top, &["commit", "-q", "-m", trimmed]).await?;
+    let sha = git(&top, &["rev-parse", "--short", "HEAD"]).await?;
+    if push {
+        git_push(&top).await.map_err(|error| {
+            WorktreeError::Git(format!(
+                "Committed {sha}, but push failed: {error}. Check your remote access and push again."
+            ))
+        })?;
+    }
+    Ok(sha)
+}
+
+/// One Git stash entry, newest first.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct GitStashEntry {
+    pub(crate) reference: String,
+    pub(crate) sha: String,
+    pub(crate) message: String,
+    pub(crate) branch: String,
+    pub(crate) created_at: String,
+    pub(crate) gnomcode: bool,
+}
+
+fn parse_stash_subject(subject: &str) -> (String, String) {
+    for prefix in ["On ", "WIP on "] {
+        if let Some(rest) = subject.strip_prefix(prefix)
+            && let Some((branch, msg)) = rest.split_once(": ")
+        {
+            return (branch.trim().to_owned(), msg.trim().to_owned());
+        }
+    }
+    (String::new(), subject.trim().to_owned())
+}
+
+fn validate_stash_ref(reference: &str) -> Result<&str, WorktreeError> {
+    let trimmed = reference.trim();
+    let valid = trimmed
+        .strip_prefix("stash@{")
+        .and_then(|s| s.strip_suffix('}'))
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    if !valid {
+        return Err(WorktreeError::Git(
+            "Invalid stash reference. Refresh the stash list and try again.".into(),
+        ));
+    }
+    Ok(trimmed)
+}
+
+/// Lists Git stashes newest first.
+pub(crate) async fn git_stashes(workspace: &Path) -> Result<Vec<GitStashEntry>, WorktreeError> {
+    let out = git(
+        workspace,
+        &["stash", "list", "--format=%gd\x1f%H\x1f%cI\x1f%gs"],
+    )
+    .await?;
+    let mut entries = Vec::new();
+    for line in out.lines() {
+        let mut parts = line.split('\x1f');
+        let reference = parts.next().unwrap_or("").trim();
+        let sha = parts.next().unwrap_or("").trim();
+        let created_at = parts.next().unwrap_or("").trim();
+        let subject = parts.next().unwrap_or("").trim();
+        if reference.is_empty() {
+            continue;
+        }
+        let (branch, message) = parse_stash_subject(subject);
+        let gnomcode = message.starts_with("Gnomcode ");
+        entries.push(GitStashEntry {
+            reference: reference.to_owned(),
+            sha: sha.to_owned(),
+            message,
+            branch,
+            created_at: created_at.to_owned(),
+            gnomcode,
+        });
+    }
+    Ok(entries)
+}
+
+/// Applies (or pops) a Git stash. On conflict, the stash is always kept and conflicting files are reported.
+/// Refuses to act when `stash_ref` no longer points at the stash the user saw (`expected_sha`).
+async fn ensure_stash_unchanged(
+    top: &Path,
+    stash_ref: &str,
+    expected_sha: Option<&str>,
+) -> Result<(), WorktreeError> {
+    let Some(expected) = expected_sha.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(());
+    };
+    let current = git(top, &["rev-parse", "--verify", "--quiet", stash_ref])
+        .await
+        .unwrap_or_default();
+    if current != expected {
+        return Err(WorktreeError::Git(format!(
+            "Stash list changed since it was loaded, so {stash_ref} is no longer the stash you chose. Nothing was changed. Refresh the Git pane and try again."
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) async fn git_stash_apply_checked(
+    workspace: &Path,
+    reference: &str,
+    pop: bool,
+    expected_sha: Option<&str>,
+) -> Result<String, WorktreeError> {
+    let stash_ref = validate_stash_ref(reference)?;
+    let top = PathBuf::from(git(workspace, &["rev-parse", "--show-toplevel"]).await?);
+    ensure_stash_unchanged(&top, stash_ref, expected_sha).await?;
+    if let Err(error) = git(&top, &["stash", "apply", stash_ref]).await {
+        let conflicts = git(&top, &["diff", "--name-only", "--diff-filter=U"])
+            .await
+            .unwrap_or_default();
+        let files: Vec<&str> = conflicts.lines().filter(|l| !l.trim().is_empty()).collect();
+        if !files.is_empty() {
+            return Err(WorktreeError::Git(format!(
+                "Applying {stash_ref} caused conflicts in {}. The stash was kept so no work was lost. Resolve the conflicts in those files, or discard only the applied stash changes to them by running `git restore --source=HEAD --staged --worktree -- {}` in a terminal. Your other uncommitted changes stay untouched.",
+                files.join(", "),
+                files.join(" ")
+            )));
+        }
+        return Err(WorktreeError::Git(format!(
+            "Could not apply {stash_ref}: {error}. The stash was kept so no work was lost. Commit or stash your current changes, then try again."
+        )));
+    }
+    if pop {
+        git(&top, &["stash", "drop", stash_ref]).await?;
+        Ok(format!("Popped {stash_ref}."))
+    } else {
+        Ok(format!("Applied {stash_ref}."))
+    }
+}
+
+/// Drops a Git stash permanently.
+pub(crate) async fn git_stash_drop_checked(
+    workspace: &Path,
+    reference: &str,
+    expected_sha: Option<&str>,
+) -> Result<String, WorktreeError> {
+    let stash_ref = validate_stash_ref(reference)?;
+    let top = PathBuf::from(git(workspace, &["rev-parse", "--show-toplevel"]).await?);
+    ensure_stash_unchanged(&top, stash_ref, expected_sha).await?;
+    git(&top, &["stash", "drop", stash_ref]).await?;
+    Ok(format!("Dropped {stash_ref}."))
+}
+
+/// One commit row for the Recent commits list.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct GitLogEntry {
+    pub(crate) sha: String,
+    pub(crate) full_sha: String,
+    pub(crate) subject: String,
+    pub(crate) author: String,
+    pub(crate) committed_at: String,
+}
+
+/// Lists the most recent commits (up to `limit`, clamped to 1..=50).
+pub(crate) async fn git_log(
+    workspace: &Path,
+    limit: usize,
+) -> Result<Vec<GitLogEntry>, WorktreeError> {
+    let top = PathBuf::from(git(workspace, &["rev-parse", "--show-toplevel"]).await?);
+    if !git_succeeds(&top, &["rev-parse", "--verify", "HEAD"]).await? {
+        return Ok(Vec::new());
+    }
+    let count = limit.clamp(1, 50).to_string();
+    let out = git(
+        &top,
+        &["log", "-n", &count, "--format=%h\x1f%H\x1f%s\x1f%an\x1f%cI"],
+    )
+    .await?;
+    let mut entries = Vec::new();
+    for line in out.lines() {
+        let mut parts = line.split('\x1f');
+        let sha = parts.next().unwrap_or("").trim();
+        let full_sha = parts.next().unwrap_or("").trim();
+        let subject = parts.next().unwrap_or("").trim();
+        let author = parts.next().unwrap_or("").trim();
+        let committed_at = parts.next().unwrap_or("").trim();
+        if sha.is_empty() {
+            continue;
+        }
+        entries.push(GitLogEntry {
+            sha: sha.to_owned(),
+            full_sha: full_sha.to_owned(),
+            subject: subject.to_owned(),
+            author: author.to_owned(),
+            committed_at: committed_at.to_owned(),
+        });
+    }
+    Ok(entries)
+}
+
+/// Returns the unified diff for a commit SHA (capped at 1 MiB).
+pub(crate) async fn git_commit_diff(workspace: &Path, sha: &str) -> Result<String, WorktreeError> {
+    let trimmed = sha.trim();
+    if trimmed.len() < 4 || trimmed.len() > 40 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(WorktreeError::Git(
+            "Invalid commit hash. Select a commit from the list and try again.".into(),
+        ));
+    }
+    let top = PathBuf::from(git(workspace, &["rev-parse", "--show-toplevel"]).await?);
+    let mut diff = git(&top, &["show", "--patch", "--no-color", trimmed]).await?;
+    const MAX_DIFF_BYTES: usize = 1024 * 1024;
+    if diff.len() > MAX_DIFF_BYTES {
+        let mut end = MAX_DIFF_BYTES;
+        while !diff.is_char_boundary(end) {
+            end -= 1;
+        }
+        diff.truncate(end);
+        diff.push_str("\n... (diff truncated at 1 MiB)\n");
+    }
+    Ok(diff)
 }
 
 async fn require_idle_checkout(top: &Path) -> Result<(), WorktreeError> {
@@ -1008,10 +1342,12 @@ pub(crate) struct PrReviewItem {
 /// Pre-flight PR, remote, target, CI check, and review status for a checkout.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct PrStatus {
+    pub(crate) forge: crate::forge::ForgeKind,
     pub(crate) branch: String,
     pub(crate) remote: Option<String>,
     pub(crate) dirty: bool,
     pub(crate) existing_pr: Option<PrSummary>,
+    pub(crate) approvals: Option<crate::forge::PrApprovals>,
     pub(crate) checks: Vec<PrCheckItem>,
     pub(crate) reviews: Vec<PrReviewItem>,
     pub(crate) gh_error: Option<String>,
@@ -1148,11 +1484,48 @@ pub(crate) async fn git_pr_status(workspace: &Path, gh: &str) -> Result<PrStatus
     let dirty = !git(&top, &["status", "--porcelain"]).await?.is_empty();
 
     let mut existing_pr = None;
+    let mut approvals = None;
     let mut checks = Vec::new();
     let mut reviews = Vec::new();
     let mut gh_error = None;
 
-    if remote.is_some() {
+    let detected = remote
+        .as_deref()
+        .map(|url| crate::forge::detect_forge(url, None));
+    let forge = detected
+        .as_ref()
+        .map_or(crate::forge::ForgeKind::Unknown, |d| d.kind);
+
+    if let Some(ref detected_forge) = detected
+        && detected_forge.kind == crate::forge::ForgeKind::Bitbucket
+    {
+        match crate::forge::load_bitbucket_config() {
+            Some(cfg) => {
+                match crate::forge::bitbucket_pr_status(
+                    &detected_forge.api_base,
+                    &detected_forge.project_path,
+                    &branch,
+                    &cfg.username,
+                    &cfg.token,
+                )
+                .await
+                {
+                    Ok(pr) => {
+                        existing_pr = pr.existing_pr;
+                        approvals = pr.approvals;
+                        checks = pr.checks;
+                        reviews = pr.reviews;
+                    }
+                    Err(err) => {
+                        gh_error = Some(err.to_string());
+                    }
+                }
+            }
+            None => {
+                gh_error = Some(crate::forge::ForgeError::BitbucketMissingCredentials.to_string());
+            }
+        }
+    } else if remote.is_some() {
         match run(
             gh,
             &top,
@@ -1197,10 +1570,12 @@ pub(crate) async fn git_pr_status(workspace: &Path, gh: &str) -> Result<PrStatus
     }
 
     Ok(PrStatus {
+        forge,
         branch,
         remote,
         dirty,
         existing_pr,
+        approvals,
         checks,
         reviews,
         gh_error,
@@ -1231,10 +1606,38 @@ pub(crate) async fn git_open_pr_with_draft(
         ));
     }
     let branch = git_push(&top).await?;
-    let mut args = vec!["pr", "create", "--head", &branch];
     let title_trimmed = title.map(str::trim).filter(|s| !s.is_empty());
     let body_trimmed = body.map(str::trim).filter(|s| !s.is_empty());
     let base_trimmed = base.map(str::trim).filter(|s| !s.is_empty());
+
+    if status.forge == crate::forge::ForgeKind::Bitbucket {
+        let cfg = crate::forge::load_bitbucket_config().ok_or_else(|| {
+            WorktreeError::PullRequest(
+                crate::forge::ForgeError::BitbucketMissingCredentials.to_string(),
+            )
+        })?;
+        let remote_url = status.remote.as_deref().unwrap_or("");
+        let detected = crate::forge::detect_forge(remote_url, None);
+        let target = base_trimmed.unwrap_or("main");
+        return crate::forge::bitbucket_create_pr(
+            &detected.api_base,
+            &detected.project_path,
+            &cfg.username,
+            &cfg.token,
+            &branch,
+            target,
+            title_trimmed.unwrap_or(&branch),
+            body_trimmed.unwrap_or(""),
+        )
+        .await
+        .map_err(|err| {
+            WorktreeError::PullRequest(format!(
+                "Pushed {branch} to origin, but pull request creation failed: {err}"
+            ))
+        });
+    }
+
+    let mut args = vec!["pr", "create", "--head", &branch];
     if let Some(t) = title_trimmed {
         args.extend(["--title", t]);
         args.extend(["--body", body_trimmed.unwrap_or("")]);
@@ -1285,10 +1688,104 @@ fn first_url(text: &str) -> Option<String> {
         .map(|word| word.trim_end_matches(['.', ',', ')']).to_owned())
 }
 
-/// Pushes the session branch (never forced) and opens a pull request with `gh`.
+/// Merges an open Pull Request for the current branch on Bitbucket Cloud or GitHub.
+pub(crate) async fn git_merge_pr(
+    workspace: &Path,
+    gh: &str,
+    pr_number: Option<u64>,
+    message: Option<&str>,
+) -> Result<String, WorktreeError> {
+    let status = git_pr_status(workspace, gh).await?;
+    let pr_id = pr_number
+        .or_else(|| status.existing_pr.as_ref().map(|p| p.number))
+        .ok_or_else(|| {
+            WorktreeError::PullRequest(
+                "No open pull request was found for this branch. Create a pull request first, then try merging again.".into(),
+            )
+        })?;
+
+    if status.forge == crate::forge::ForgeKind::Bitbucket {
+        let cfg = crate::forge::load_bitbucket_config().ok_or_else(|| {
+            WorktreeError::PullRequest(
+                crate::forge::ForgeError::BitbucketMissingCredentials.to_string(),
+            )
+        })?;
+        let remote_url = status.remote.as_deref().unwrap_or("");
+        let detected = crate::forge::detect_forge(remote_url, None);
+        let outcome = crate::forge::bitbucket_merge_pr(
+            &detected.api_base,
+            &detected.project_path,
+            pr_id,
+            &cfg.username,
+            &cfg.token,
+            message,
+        )
+        .await
+        .map_err(|err| WorktreeError::PullRequest(err.to_string()))?;
+        return Ok(match (outcome.queued, outcome.commit) {
+            (true, _) => format!(
+                "Merge of Bitbucket pull request #{pr_id} started. Bitbucket finishes it in the background, so reopen this panel in a moment to confirm."
+            ),
+            (false, Some(sha)) => format!("Merged Bitbucket pull request #{pr_id} ({sha})."),
+            (false, None) => format!("Merged Bitbucket pull request #{pr_id}."),
+        });
+    }
+
+    if status.forge == crate::forge::ForgeKind::Gitlab {
+        return Err(WorktreeError::PullRequest(
+            "Merging from Gnomcode is supported for GitHub and Bitbucket Cloud only, and this remote is GitLab. Merge the pull request on your forge's website instead.".into(),
+        ));
+    }
+
+    let top = PathBuf::from(git(workspace, &["rev-parse", "--show-toplevel"]).await?);
+    let pr_arg = pr_id.to_string();
+    let out = run(gh, &top, &["pr", "merge", &pr_arg, "--merge"]).await?;
+    if out.ok {
+        Ok(format!("Merged pull request #{pr_id}."))
+    } else {
+        let text = if out.stderr.is_empty() {
+            out.stdout
+        } else {
+            out.stderr
+        };
+        Err(WorktreeError::PullRequest(last_line(&text)))
+    }
+}
+
+/// Pushes the session branch (never forced) and opens a pull request with `gh` or Bitbucket API.
 /// Returns the pull request URL. The worktree stays in place.
 pub(crate) async fn open_pr(record: &WorktreeRecord, gh: &str) -> Result<String, WorktreeError> {
     let path = Path::new(&record.path);
+    let remote = git(path, &["remote", "get-url", "origin"]).await.ok();
+    if let Some(ref remote_url) = remote {
+        let detected = crate::forge::detect_forge(remote_url, None);
+        if detected.kind == crate::forge::ForgeKind::Bitbucket {
+            let cfg = crate::forge::load_bitbucket_config().ok_or_else(|| {
+                WorktreeError::PullRequest(
+                    crate::forge::ForgeError::BitbucketMissingCredentials.to_string(),
+                )
+            })?;
+            commit_all(record).await?;
+            if commits_ahead(record).await? == 0 {
+                return Err(WorktreeError::PullRequest(
+                    "this worktree has no changes yet".into(),
+                ));
+            }
+            git(path, &["push", "-u", "origin", &record.branch]).await?;
+            return crate::forge::bitbucket_create_pr(
+                &detected.api_base,
+                &detected.project_path,
+                &cfg.username,
+                &cfg.token,
+                &record.branch,
+                &record.base_branch,
+                &record.branch,
+                "",
+            )
+            .await
+            .map_err(|err| WorktreeError::PullRequest(err.to_string()));
+        }
+    }
     let ready = match run(gh, path, &["auth", "status"]).await {
         Ok(out) => out.ok,
         Err(WorktreeError::GitMissing) => false,
@@ -2190,5 +2687,182 @@ mod tests {
             .expect_err("pr create fails");
         assert!(err.to_string().contains("Pushed"));
         assert!(err.to_string().contains("PR creation failed"));
+    }
+
+    #[tokio::test]
+    async fn git_stage_unstage_and_staged_commit() {
+        let repo = repo();
+        std::fs::write(repo.path().join("a.txt"), "changed a\n").expect("a");
+        std::fs::write(repo.path().join("b.txt"), "new b\n").expect("b");
+
+        git_stage(repo.path(), "a.txt").await.expect("stage a");
+        let staged = sh(repo.path(), &["diff", "--cached", "--name-only"]);
+        assert_eq!(staged, "a.txt");
+
+        git_unstage(repo.path(), "a.txt").await.expect("unstage a");
+        assert!(sh(repo.path(), &["diff", "--cached", "--name-only"]).is_empty());
+
+        let err = git_commit_options(repo.path(), "nothing staged", true, false)
+            .await
+            .expect_err("staged_only requires staged files");
+        assert!(err.to_string().contains("No staged changes"));
+
+        git_stage(repo.path(), "a.txt")
+            .await
+            .expect("stage a again");
+        let sha = git_commit_options(repo.path(), "only a", true, false)
+            .await
+            .expect("commit staged");
+        assert!(!sha.is_empty());
+        // b.txt must remain untracked
+        let status = sh(repo.path(), &["status", "--porcelain"]);
+        assert!(status.contains("?? b.txt"));
+        assert!(!status.contains("a.txt"));
+    }
+
+    #[tokio::test]
+    async fn git_stashes_list_apply_pop_drop_and_conflict_preserves_stash() {
+        let repo = repo();
+        std::fs::write(repo.path().join("a.txt"), "stashed version\n").expect("a");
+        let sha = stash_changes(repo.path())
+            .await
+            .expect("stash")
+            .expect("some");
+        assert!(!sha.is_empty());
+
+        let list = git_stashes(repo.path()).await.expect("list");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].reference, "stash@{0}");
+        assert!(list[0].gnomcode);
+        assert_eq!(list[0].branch, "main");
+
+        // Create a conflicting change on a.txt
+        std::fs::write(repo.path().join("a.txt"), "conflicting version\n").expect("conflict");
+        sh(repo.path(), &["add", "a.txt"]);
+        sh(repo.path(), &["commit", "-q", "-m", "conflict commit"]);
+
+        let err = git_stash_apply_checked(repo.path(), "stash@{0}", true, None)
+            .await
+            .expect_err("conflict");
+        let msg = err.to_string();
+        assert!(msg.contains("a.txt"), "should name conflicting file: {msg}");
+        assert!(msg.contains("kept"), "should explain stash was kept: {msg}");
+
+        // Stash must still exist after failed pop
+        let after_conflict = git_stashes(repo.path()).await.expect("list after conflict");
+        assert_eq!(after_conflict.len(), 1);
+
+        // Drop removes it
+        git_stash_drop_checked(repo.path(), "stash@{0}", None)
+            .await
+            .expect("drop");
+        assert!(git_stashes(repo.path()).await.expect("empty").is_empty());
+    }
+
+    #[tokio::test]
+    async fn git_stash_actions_refuse_a_stale_reference() {
+        let repo = repo();
+        std::fs::write(repo.path().join("a.txt"), "first stash\n").expect("a");
+        stash_changes(repo.path())
+            .await
+            .expect("stash")
+            .expect("some");
+        let first = git_stashes(repo.path()).await.expect("list")[0].sha.clone();
+        // A newer stash pushes the first one to stash@{1}.
+        std::fs::write(repo.path().join("a.txt"), "second stash\n").expect("a2");
+        stash_changes(repo.path())
+            .await
+            .expect("stash2")
+            .expect("some2");
+
+        let err = git_stash_drop_checked(repo.path(), "stash@{0}", Some(&first))
+            .await
+            .expect_err("stale ref must be refused");
+        assert!(err.to_string().contains("Stash list changed"), "{err}");
+        let err = git_stash_apply_checked(repo.path(), "stash@{0}", true, Some(&first))
+            .await
+            .expect_err("stale pop must be refused");
+        assert!(err.to_string().contains("Stash list changed"), "{err}");
+        assert_eq!(git_stashes(repo.path()).await.expect("list").len(), 2);
+
+        git_stash_drop_checked(repo.path(), "stash@{1}", Some(&first))
+            .await
+            .expect("matching sha drops");
+        assert_eq!(git_stashes(repo.path()).await.expect("list").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn git_stash_conflict_recovery_is_not_destructive_and_user_stashes_are_not_gnomcode() {
+        let repo = repo();
+        std::fs::write(repo.path().join("a.txt"), "stashed version\n").expect("a");
+        stash_changes(repo.path())
+            .await
+            .expect("stash")
+            .expect("some");
+        std::fs::write(repo.path().join("a.txt"), "conflicting\n").expect("c");
+        sh(repo.path(), &["add", "a.txt"]);
+        sh(repo.path(), &["commit", "-q", "-m", "conflict"]);
+        let err = git_stash_apply_checked(repo.path(), "stash@{0}", false, None)
+            .await
+            .expect_err("conflict");
+        let msg = err.to_string();
+        assert!(!msg.contains("checkout -- ."), "{msg}");
+        assert!(
+            msg.contains("git restore") && msg.contains("a.txt"),
+            "{msg}"
+        );
+
+        sh(repo.path(), &["reset", "-q", "--hard"]);
+        std::fs::write(repo.path().join("b.txt"), "x\n").expect("b");
+        sh(
+            repo.path(),
+            &["stash", "push", "-u", "-m", "notes about Gnomcode usage"],
+        );
+        let list = git_stashes(repo.path()).await.expect("list");
+        let user = list
+            .iter()
+            .find(|s| s.message.contains("notes about"))
+            .expect("user stash");
+        assert!(!user.gnomcode);
+    }
+
+    #[tokio::test]
+    async fn git_log_and_commit_diff_return_recent_commits() {
+        let repo = repo();
+        std::fs::write(repo.path().join("a.txt"), "two\n").expect("a");
+        sh(repo.path(), &["add", "a.txt"]);
+        sh(repo.path(), &["commit", "-q", "-m", "second commit"]);
+
+        let entries = git_log(repo.path(), 20).await.expect("log");
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].subject, "second commit");
+        assert_eq!(entries[1].subject, "init");
+
+        let diff = git_commit_diff(repo.path(), &entries[0].sha)
+            .await
+            .expect("diff");
+        assert!(diff.contains("+two"));
+        assert!(diff.contains("-one"));
+    }
+
+    #[tokio::test]
+    async fn git_branch_details_reports_ahead_behind() {
+        let repo = repo();
+        let remote = tempfile::tempdir().expect("remote");
+        sh(remote.path(), &["init", "-q", "--bare"]);
+        sh(
+            repo.path(),
+            &["remote", "add", "origin", &remote.path().to_string_lossy()],
+        );
+        sh(repo.path(), &["push", "-q", "-u", "origin", "main"]);
+        std::fs::write(repo.path().join("a.txt"), "ahead\n").expect("a");
+        sh(repo.path(), &["add", "a.txt"]);
+        sh(repo.path(), &["commit", "-q", "-m", "ahead commit"]);
+
+        let details = git_branch_details(repo.path()).await.expect("details");
+        let main = details.iter().find(|b| b.name == "main").expect("main");
+        assert!(main.current);
+        assert_eq!(main.ahead, 1);
+        assert_eq!(main.behind, 0);
     }
 }

@@ -5,6 +5,7 @@
 //! `worktree_open_pr` (reply `worktree_action_ack`) and `session_changes`.
 
 use crate::api::{AppState, validate_auth};
+use crate::worktree_recipe::{self as recipe, ConsentDecision};
 use crate::worktree_session::{self as wt, WorktreeError, WorktreeRecord};
 use axum::Json;
 use axum::extract::{Path as AxumPath, State};
@@ -46,6 +47,8 @@ pub(crate) struct Outcome {
     pub(crate) message: String,
     pub(crate) url: Option<String>,
     pub(crate) merged_commit: Option<String>,
+    /// Original repository, set when a pull request was opened (for notifications).
+    pub(crate) repo: Option<String>,
 }
 
 impl Outcome {
@@ -149,6 +152,7 @@ pub(crate) async fn perform(
             Outcome {
                 message: "Pull request ready:".to_owned(),
                 url: Some(url),
+                repo: Some(record.repo.clone()),
                 ..Outcome::default()
             }
         }
@@ -191,7 +195,13 @@ async fn http_action(
         )
         .await
         {
-            Ok(outcome) => Json(outcome.body()).into_response(),
+            Ok(outcome) => {
+                if matches!(action, Action::OpenPr) {
+                    notify_pr_opened(&state.db, &id, outcome.repo.as_deref(), outcome.url.clone())
+                        .await;
+                }
+                Json(outcome.body()).into_response()
+            }
             Err(error) => (
                 error.status(),
                 Json(json!({"ok":false,"message":error.to_string()})),
@@ -265,6 +275,87 @@ pub(crate) async fn status_handler(
     })
 }
 
+/// Request body for `POST /api/v1/sessions/{id}/worktree/setup/consent`.
+#[derive(Debug, serde::Deserialize)]
+pub(crate) struct SetupConsentBody {
+    decision: ConsentDecision,
+    #[serde(default)]
+    overwrite: bool,
+}
+
+/// Request body for `POST /api/v1/sessions/{id}/worktree/setup/retry`.
+#[derive(Debug, Default, serde::Deserialize)]
+pub(crate) struct SetupRetryBody {
+    #[serde(default)]
+    overwrite: bool,
+}
+
+/// `GET /api/v1/sessions/{id}/worktree/setup`.
+pub(crate) async fn setup_status_handler(
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    State(state): State<AppState>,
+) -> Result<Response, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    let root = wt::managed_root();
+    Ok(match find(&state.db, &root, &id).await {
+        Ok(record) => {
+            let setup = recipe::load_state(&root, &record.session_id);
+            Json(json!({"ok": true, "setup": setup})).into_response()
+        }
+        Err(error) => (
+            error.status(),
+            Json(json!({"ok": false, "message": error.to_string()})),
+        )
+            .into_response(),
+    })
+}
+
+/// `POST /api/v1/sessions/{id}/worktree/setup/consent`.
+pub(crate) async fn setup_consent_handler(
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    State(state): State<AppState>,
+    Json(body): Json<SetupConsentBody>,
+) -> Result<Response, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    let root = wt::managed_root();
+    Ok(match find(&state.db, &root, &id).await {
+        Ok(record) => {
+            let setup = recipe::apply_consent(&root, &record, body.decision, body.overwrite);
+            Json(json!({"ok": true, "setup": setup})).into_response()
+        }
+        Err(error) => (
+            error.status(),
+            Json(json!({"ok": false, "message": error.to_string()})),
+        )
+            .into_response(),
+    })
+}
+
+/// `POST /api/v1/sessions/{id}/worktree/setup/retry`.
+pub(crate) async fn setup_retry_handler(
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    State(state): State<AppState>,
+    body: Option<Json<SetupRetryBody>>,
+) -> Result<Response, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    let root = wt::managed_root();
+    let overwrite = body.is_some_and(|Json(b)| b.overwrite);
+    Ok(match find(&state.db, &root, &id).await {
+        Ok(record) => {
+            let setup = recipe::retry_setup(&root, &record, overwrite);
+            Json(json!({"ok": true, "setup": setup})).into_response()
+        }
+        Err(error) => (
+            error.status(),
+            Json(json!({"ok": false, "message": error.to_string()})),
+        )
+            .into_response(),
+    })
+}
+
 /// E2EE Remote worktree requests and the `session_changes` alias.
 pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
     let kind = request
@@ -303,15 +394,70 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             Err(error) => json!({"type": "error", "message": error.to_string()}),
         };
     }
+    if kind == "worktree_setup_status" {
+        let root = wt::managed_root();
+        return match find(db, &root, id).await {
+            Ok(record) => {
+                let setup = recipe::load_state(&root, &record.session_id);
+                json!({"type": "worktree_setup_status", "session_id": id, "setup": setup})
+            }
+            Err(error) => json!({"type": "error", "message": error.to_string()}),
+        };
+    }
+    if kind == "worktree_setup_consent" {
+        let root = wt::managed_root();
+        let decision = match request.get("decision").and_then(Value::as_str) {
+            Some("allow_once") => ConsentDecision::AllowOnce,
+            Some("always") => ConsentDecision::Always,
+            Some("skip") => ConsentDecision::Skip,
+            _ => {
+                return json!({"type": "error", "message": "Choose allow_once, always, or skip."});
+            }
+        };
+        let overwrite = request
+            .get("overwrite")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        return match find(db, &root, id).await {
+            Ok(record) => {
+                let setup = recipe::apply_consent(&root, &record, decision, overwrite);
+                json!({"type": "worktree_setup_status", "session_id": id, "setup": setup})
+            }
+            Err(error) => json!({"type": "error", "message": error.to_string()}),
+        };
+    }
+    if kind == "worktree_setup_retry" {
+        let root = wt::managed_root();
+        let overwrite = request
+            .get("overwrite")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        return match find(db, &root, id).await {
+            Ok(record) => {
+                let setup = recipe::retry_setup(&root, &record, overwrite);
+                json!({"type": "worktree_setup_status", "session_id": id, "setup": setup})
+            }
+            Err(error) => json!({"type": "error", "message": error.to_string()}),
+        };
+    }
     if matches!(
         kind,
         "git_pr_status"
             | "git_branches"
+            | "git_stage"
+            | "git_unstage"
             | "git_commit"
             | "git_push"
             | "git_sync"
             | "git_switch_branch"
             | "git_open_pr"
+            | "git_merge_pr"
+            | "git_stashes"
+            | "git_stash_apply"
+            | "git_stash_pop"
+            | "git_stash_drop"
+            | "git_log"
+            | "git_commit_diff"
             | "worktree_move"
     ) {
         return git_remote_command(db, request, kind, id).await;
@@ -327,6 +473,9 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
     };
     match perform(db, &wt::managed_root(), id, action, "gh", wt::in_use).await {
         Ok(outcome) => {
+            if matches!(action, Action::OpenPr) {
+                notify_pr_opened(db, id, outcome.repo.as_deref(), outcome.url.clone()).await;
+            }
             let mut reply = outcome.body();
             reply["type"] = json!("worktree_action_ack");
             reply["session_id"] = json!(id);
@@ -335,6 +484,30 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
         }
         Err(error) => json!({"type":"error","message":error.to_string()}),
     }
+}
+
+/// Sends a metadata-only Slack event naming the real project and agent.
+async fn notify_pr_opened(
+    db: &Arc<Mutex<Database>>,
+    id: &str,
+    repo: Option<&str>,
+    url: Option<String>,
+) {
+    let (mut project_name, mut project_key, agent) = crate::slack::session_project(db, id).await;
+    if let Some(repo) = repo {
+        (project_name, project_key) = crate::slack::project_from_repo(repo);
+    }
+    crate::slack::dispatch(
+        db.clone(),
+        crate::slack::SlackEvent {
+            kind: crate::slack::SlackEventKind::PrOpened,
+            project_name,
+            project_key,
+            agent_name: agent.unwrap_or_else(|| "Agent".to_owned()),
+            summary: None,
+            link_url: url,
+        },
+    );
 }
 
 async fn git_remote_command(
@@ -353,7 +526,30 @@ async fn git_remote_command(
     if kind == "git_branches" {
         return match wt::git_branches(&workspace).await {
             Ok((branches, dirty)) => {
-                json!({"type": "git_branches", "branches": branches, "dirty": dirty})
+                let details = wt::git_branch_details(&workspace).await.unwrap_or_default();
+                json!({"type": "git_branches", "branches": branches, "dirty": dirty, "details": details})
+            }
+            Err(error) => json!({"type": "error", "message": error.to_string()}),
+        };
+    }
+    if kind == "git_stashes" {
+        return match wt::git_stashes(&workspace).await {
+            Ok(stashes) => json!({"type": "git_stashes", "session_id": id, "stashes": stashes}),
+            Err(error) => json!({"type": "error", "message": error.to_string()}),
+        };
+    }
+    if kind == "git_log" {
+        let limit = request.get("limit").and_then(Value::as_u64).unwrap_or(20) as usize;
+        return match wt::git_log(&workspace, limit).await {
+            Ok(commits) => json!({"type": "git_log", "session_id": id, "commits": commits}),
+            Err(error) => json!({"type": "error", "message": error.to_string()}),
+        };
+    }
+    if kind == "git_commit_diff" {
+        let sha = request.get("sha").and_then(Value::as_str).unwrap_or("");
+        return match wt::git_commit_diff(&workspace, sha).await {
+            Ok(diff) => {
+                json!({"type": "git_commit_diff", "session_id": id, "sha": sha, "diff": diff})
             }
             Err(error) => json!({"type": "error", "message": error.to_string()}),
         };
@@ -365,11 +561,66 @@ async fn git_remote_command(
         };
     }
     let result: Result<(String, Option<String>), WorktreeError> = match kind {
+        "git_stage" => {
+            let path = request.get("path").and_then(Value::as_str).unwrap_or("");
+            wt::git_stage(&workspace, path).await.map(|msg| (msg, None))
+        }
+        "git_unstage" => {
+            let path = request.get("path").and_then(Value::as_str).unwrap_or("");
+            wt::git_unstage(&workspace, path)
+                .await
+                .map(|msg| (msg, None))
+        }
         "git_commit" => {
             let msg = request.get("message").and_then(Value::as_str).unwrap_or("");
-            wt::git_commit(&workspace, msg)
+            let staged_only = request
+                .get("staged_only")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let push = request
+                .get("push")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            wt::git_commit_options(&workspace, msg, staged_only, push)
                 .await
-                .map(|sha| (format!("Committed {sha}."), None))
+                .map(|sha| {
+                    let text = if push {
+                        format!("Committed {sha} and pushed.")
+                    } else {
+                        format!("Committed {sha}.")
+                    };
+                    (text, None)
+                })
+        }
+        "git_stash_apply" => {
+            let reference = request
+                .get("reference")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let sha = request.get("sha").and_then(Value::as_str);
+            wt::git_stash_apply_checked(&workspace, reference, false, sha)
+                .await
+                .map(|msg| (msg, None))
+        }
+        "git_stash_pop" => {
+            let reference = request
+                .get("reference")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let sha = request.get("sha").and_then(Value::as_str);
+            wt::git_stash_apply_checked(&workspace, reference, true, sha)
+                .await
+                .map(|msg| (msg, None))
+        }
+        "git_stash_drop" => {
+            let reference = request
+                .get("reference")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let sha = request.get("sha").and_then(Value::as_str);
+            wt::git_stash_drop_checked(&workspace, reference, sha)
+                .await
+                .map(|msg| (msg, None))
         }
         "git_push" => wt::git_push(&workspace)
             .await
@@ -395,9 +646,26 @@ async fn git_remote_command(
             let title = request.get("title").and_then(Value::as_str);
             let body = request.get("body").and_then(Value::as_str);
             let base = request.get("base").and_then(Value::as_str);
-            wt::git_open_pr_with_draft(&workspace, "gh", title, body, base)
+            match wt::git_open_pr_with_draft(&workspace, "gh", title, body, base).await {
+                Ok(url) => {
+                    notify_pr_opened(
+                        db,
+                        id,
+                        Some(&workspace.to_string_lossy()),
+                        Some(url.clone()),
+                    )
+                    .await;
+                    Ok(("Pull request ready:".to_owned(), Some(url)))
+                }
+                Err(error) => Err(error),
+            }
+        }
+        "git_merge_pr" => {
+            let pr_number = request.get("pr_number").and_then(Value::as_u64);
+            let message = request.get("message").and_then(Value::as_str);
+            wt::git_merge_pr(&workspace, "gh", pr_number, message)
                 .await
-                .map(|url| ("Pull request ready:".to_owned(), Some(url)))
+                .map(|msg| (msg, None))
         }
         "worktree_move" => {
             let branch = request.get("branch").and_then(Value::as_str);
@@ -488,9 +756,10 @@ pub(crate) async fn prepare_launch(
     if !wanted {
         return Ok(None);
     }
-    wt::create(&wt::managed_root(), repo, session_id, branch)
-        .await
-        .map(Some)
+    let root = wt::managed_root();
+    let record = wt::create(&root, repo, session_id, branch).await?;
+    let _ = recipe::initialize_for_worktree(&root, &record);
+    Ok(Some(record))
 }
 
 /// Removes a worktree whose agent failed to start.

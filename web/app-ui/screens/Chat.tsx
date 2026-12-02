@@ -16,11 +16,13 @@ import { useRefreshOnReturn } from '../ui/live';
 import { LoadingState, SkChat, SkInline } from '../ui/Skeleton';
 import { Resizer, useStoredWidth } from '../ui/Resizer';
 import { WorkspaceToolControls, WorkspaceToolTabs } from '../ui/WorkspaceToolTabs';
-import { type ToolName, type WorkspacePane } from '../ui/workspace-layout';
+import { GRID_LIMIT, type ToolName, type WorkspacePane } from '../ui/workspace-layout';
 import { BrowserPane } from '../ui/BrowserPane';
 import { PreviewPorts } from '../ui/PreviewPorts';
 import { DiffView } from '../ui/DiffView';
 import { ConflictsSection } from '../shell/ConflictsSection';
+import { ProofSection } from '../ui/ProofSection';
+import { GitPane } from '../ui/GitPane';
 import { DockTargets, MovePaneControl, OverviewDivider, OverviewLayout, paneLabels, PaneDragHandle, SplitDividers, startPaneDrag, usePaneDrop, useSplitPanes, type useWorkspaceLayout } from '../ui/WorkspaceLayout';
 import { Composer } from '../shell/Composer';
 import { BrowserSection } from '../shell/BrowserSection';
@@ -30,6 +32,7 @@ import { WorkerOfBanner, WorkersSection } from '../shell/WorkersSection';
 import { SessionToolbar } from '../shell/SessionToolbar';
 import { TasksSection } from '../shell/TasksSection';
 import { PrLoopSection } from '../ui/PrPanel';
+import { WorktreeSetupPanel } from '../shell/WorktreeSetupPanel';
 import type { WorkspaceBridge } from '../shell/Search';
 import { changesFromFiles, changesFromStatus, diffStats } from '../data/local';
 import { Attachments, followLink, onlyWebLinks, openWorkspaceFile, splitAttachments, ActionsSection, ArtifactsSection, FilesSection, FileView, mentionFiles, previewLocalFile, QueueSection, SetupNotice, SourcesSection, TerminalPane, toPreview, useSetup, withAttachments, type Preview } from './ChatTools';
@@ -494,12 +497,17 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
     ? { ...hostSetup, blocker: 'setup' as const }
     : hostSetup;
   const [toast, setToast] = useState('');
+  const [gitPaneOpen, setGitPaneOpen] = useState(false);
+  const [gitFocusSeq, setGitFocusSeq] = useState(0);
+  const [stashCount, setStashCount] = useState(0);
+  const [replacePickerOpen, setReplacePickerOpen] = useState(false);
   const mention = useMemo(() => mentionFiles(source, chat.id), [source, chat.id]);
   const [diffWidth, setDiffWidth] = useStoredWidth('gnomcode-app-diff-width', 560, 320, 1100);
   const [toolHeight, setToolHeight] = useStoredWidth('gnomcode-app-tool-height', 280, 150, 1000);
   const toolIsVertical = toolDock === 'left' || toolDock === 'right';
   const panes: WorkspacePane[] = ['chat'];
   if (panelOpen) panes.push('overview');
+  if (gitPaneOpen) panes.push('git');
   for (const item of previews) panes.push(`file:${item.path}`);
   for (const view of terminalViews) panes.push(`terminal:${view.id}`);
   for (const view of browserViews) panes.push(`browser:${view.id}`);
@@ -519,6 +527,74 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
     splitPanes.select(pane);
     if (matchMedia('(max-width: 760px)').matches && pane !== 'overview') onClosePanel?.();
   }
+  const openGitPane = useCallback(() => {
+    if (gitPaneOpen) {
+      setGitFocusSeq((n) => n + 1);
+      activatePane('git');
+      return;
+    }
+    const isPhone = typeof matchMedia === 'function' && matchMedia('(max-width: 760px)').matches;
+    if (!isPhone && panes.length >= GRID_LIMIT) {
+      setReplacePickerOpen(true);
+      return;
+    }
+    setGitPaneOpen(true);
+    setGitFocusSeq((n) => n + 1);
+    activatePane('git');
+  }, [gitPaneOpen, panes.length]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const replacePaneWithGit = (pane: WorkspacePane) => {
+    if (pane === 'overview') onClosePanel?.();
+    else if (pane === 'diff') setOpenDiff(null);
+    else if (pane === 'terminal') setTerminalKind(null);
+    else if (pane.startsWith('file:')) setPreviews((list) => list.filter((p) => `file:${p.path}` !== pane));
+    else if (pane.startsWith('terminal:')) setTerminalViews((list) => list.filter((t) => `terminal:${t.id}` !== pane));
+    else if (pane.startsWith('browser:')) setBrowserViews((list) => list.filter((b) => `browser:${b.id}` !== pane));
+    setReplacePickerOpen(false);
+    setGitPaneOpen(true);
+    setGitFocusSeq((n) => n + 1);
+    activatePane('git');
+  };
+
+  useEffect(() => {
+    let alive = true;
+    source.command({ type: 'git_stashes', session_id: chat.id }, 'git_stashes')
+      .then((r) => { if (alive && Array.isArray(r.stashes)) setStashCount(r.stashes.length); })
+      .catch(() => { if (alive) setStashCount(0); });
+    return () => { alive = false; };
+  }, [source, chat.id, changesTick]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'g') {
+        e.preventDefault();
+        openGitPane();
+      } else if (e.key === 'Escape' && replacePickerOpen) {
+        e.preventDefault();
+        setReplacePickerOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [openGitPane, replacePickerOpen]);
+  const replaceDialog = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!replacePickerOpen) return;
+    const opener = document.activeElement as HTMLElement | null;
+    const dialog = replaceDialog.current;
+    dialog?.querySelector<HTMLElement>('.git-list button')?.focus();
+    const trap = (e: KeyboardEvent) => {
+      if (e.key !== 'Tab' || !dialog) return;
+      const items = Array.from(dialog.querySelectorAll<HTMLElement>('button:not(:disabled)'));
+      if (items.length === 0) return;
+      const first = items[0], last = items[items.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+      else if (!dialog.contains(document.activeElement)) { e.preventDefault(); first.focus(); }
+    };
+    window.addEventListener('keydown', trap);
+    return () => { window.removeEventListener('keydown', trap); opener?.focus?.(); };
+  }, [replacePickerOpen]);
   useEffect(() => {
     const media = matchMedia('(max-width: 760px)');
     const sync = () => { if (media.matches) { if (panelOpen) splitPanes.select('overview'); else if (splitPanes.activePane === 'overview') splitPanes.select('chat'); } };
@@ -750,20 +826,13 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
         <SessionToolbar
           source={source}
           chat={chat}
-          messages={messages}
           changes={sessionChanges}
           gitBranch={gitBranchInfo}
           worktreeBranch={worktreeBranch}
-          hasUnsavedFiles={dirtyFiles.length > 0}
-          hasOrigin={hasOrigin}
-          onOpenDiff={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))}
-          onOpenSources={() => {
-            if (!panelOpen) onOpenPanel?.();
-            window.setTimeout(() => document.querySelector('[data-pane="overview"]')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 0);
-          }}
-          onOpenTerminal={() => openTerminal('workspace')}
+          stashCount={stashCount}
+          gitPaneOpen={gitPaneOpen}
+          onOpenGit={openGitPane}
           previewPorts={<PreviewPorts key={chat.id} source={source} sessionId={chat.hostedId || chat.id} onOpenPane={openBrowser} />}
-          onSendFeedback={watchOnly ? undefined : (feedback) => act(() => source.send(chat.id, feedback).then(() => load()))}
           onRefresh={() => setChangesTick((t) => t + 1)}
           onToast={setToast}
         />
@@ -790,6 +859,25 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
             </button>
           ))}
         </details>}
+        <WorktreeSetupPanel
+          source={source}
+          sessionId={chat.id}
+          onApplyTabs={(tabs) => {
+            for (const raw of tabs) {
+              const tab = raw.trim();
+              if (tab === 'terminal') openTerminal('workspace');
+              else if (tab === 'overview' || tab === 'files' || tab === 'changes') {
+                if (!panelOpen) onOpenPanel?.();
+              } else if (tab.startsWith('file:')) {
+                const filePath = tab.slice(5).trim();
+                if (filePath) {
+                  void openWorkspaceFile(source, chat.hostedId || chat.id, filePath).then(openPreview).catch(() => undefined);
+                }
+              }
+            }
+          }}
+          onToast={setToast}
+        />
         <AskRail scroller={scroller} asks={(messages || []).filter((m) => m.role === 'user' && m.text.trim())} />
         <div className="chat-scroll" ref={scroller} onScroll={(e) => {
           const el = e.currentTarget;
@@ -969,6 +1057,51 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
           )}
         </div>
       </section>
+
+      {gitPaneOpen && (
+        <GitPane
+          source={source}
+          chat={chat}
+          changes={sessionChanges}
+          gitBranch={gitBranchInfo}
+          worktreeBranch={worktreeBranch}
+          hasOrigin={hasOrigin}
+          hasUnsavedFiles={dirtyFiles.length > 0}
+          focusSearchSeq={gitFocusSeq}
+          position={splitPanes.positions.git}
+          onOpenDiff={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))}
+          onRefresh={() => setChangesTick((t) => t + 1)}
+          onSendFeedback={watchOnly ? undefined : (feedback) => act(() => source.send(chat.id, feedback).then(() => load()))}
+          onStashesCount={setStashCount}
+          onToast={setToast}
+          onClose={() => setGitPaneOpen(false)}
+        />
+      )}
+
+      {replacePickerOpen && (
+        <div className="modal-backdrop" role="presentation" onClick={() => setReplacePickerOpen(false)}>
+          <div ref={replaceDialog} className="modal replace-pane-modal" role="dialog" aria-modal="true" aria-labelledby="replace-pane-title" onClick={(e) => e.stopPropagation()}>
+            <header className="diff-head">
+              <h2 id="replace-pane-title" className="grow">Replace which pane?</h2>
+              <button type="button" className="icon-btn" aria-label="Cancel" onClick={() => setReplacePickerOpen(false)}><Icon name="close" size={16} /></button>
+            </header>
+            <div className="replace-pane-body">
+              <p className="small faint">The workspace grid is full ({GRID_LIMIT} panes). Choose an open pane to replace with Git, or press Escape to cancel.</p>
+              <div className="git-list" role="list">
+                {panes.filter((p) => p !== 'chat' && p !== 'git').map((p) => (
+                  <button key={p} type="button" className="menu-item" onClick={() => replacePaneWithGit(p)}>
+                    <span className="grow ellipsis">{paneLabels[p]}</span>
+                    <span className="sub">Replace</span>
+                  </button>
+                ))}
+              </div>
+              <div className="row-actions">
+                <button type="button" className="btn sm" onClick={() => setReplacePickerOpen(false)}>Cancel</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {(terminal || preview || openDiff) && (() => {
         const opened = { terminal, file: preview, diff: openDiff };
@@ -1157,6 +1290,7 @@ function Overview({ source, chat, messages, refreshKey = 0, position, layout, on
       <FilesSection source={source} chat={chat} onOpen={onPreview} />
       <SourcesSection source={source} chat={chat} messages={messages} onOpen={onPreview} />
       <ArtifactsSection source={source} chat={chat} onOpen={onPreview} />
+      <ProofSection source={source} sessionId={chat.id} compact />
       <TasksSection source={source} chat={chat} onToast={onToast} />
       <PrLoopSection source={source} chat={chat} onSendToAgent={onSendToAgent} onToast={onToast} />
       <WorkersSection source={source} chat={chat} onOpenChat={onOpenChat} onToast={onToast} />

@@ -537,6 +537,109 @@ impl Database {
             .execute("DELETE FROM desktop_preferences WHERE key = ?1", [key])?;
         Ok(())
     }
+
+    /// Reads non-secret Slack notification settings.
+    ///
+    /// # Errors
+    /// Returns [`Error`] on SQLite query failure.
+    pub fn get_slack_settings(&self) -> Result<SlackSettings, Error> {
+        let raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM desktop_preferences WHERE key = 'slack_settings'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(raw
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default())
+    }
+
+    /// Saves non-secret Slack notification settings (never stores tokens or webhook URLs).
+    ///
+    /// # Errors
+    /// Returns [`Error`] on SQLite write or serialization failure.
+    pub fn save_slack_settings(&self, settings: &SlackSettings) -> Result<(), Error> {
+        self.conn.execute(
+            "INSERT INTO desktop_preferences(key,value) VALUES ('slack_settings',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [serde_json::to_string(settings)?],
+        )?;
+        Ok(())
+    }
+
+    /// Clears saved Slack notification settings.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if deletion fails.
+    pub fn clear_slack_settings(&self) -> Result<(), Error> {
+        self.conn_delete_pref("slack_settings")
+    }
+}
+
+/// Connection mode for Slack notifications.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlackMode {
+    /// Slack Bot User OAuth Token (`xoxb-...`).
+    #[default]
+    BotToken,
+    /// Slack Incoming Webhook URL.
+    Webhook,
+}
+
+/// Reference to a Slack channel chosen by the user.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SlackChannelRef {
+    /// Slack channel ID (e.g. `C0123456789`).
+    pub id: String,
+    /// Human-readable channel name without `#`.
+    pub name: String,
+}
+
+/// Per-event notification toggles for Slack.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct SlackEvents {
+    /// Notify when an agent finishes a turn or task.
+    pub agent_finished: bool,
+    /// Notify when an agent waits for user input or approval.
+    pub agent_needs_input: bool,
+    /// Notify when an agent encounters an error.
+    pub agent_errored: bool,
+    /// Notify when an agent opens or merges a pull request.
+    pub pr_activity: bool,
+}
+
+impl Default for SlackEvents {
+    fn default() -> Self {
+        Self {
+            agent_finished: true,
+            agent_needs_input: true,
+            agent_errored: true,
+            pr_activity: true,
+        }
+    }
+}
+
+/// Non-secret Slack integration settings persisted in SQLite.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct SlackSettings {
+    /// Whether Slack notifications are enabled.
+    pub enabled: bool,
+    /// Connection mode (`bot_token` or `webhook`).
+    pub mode: SlackMode,
+    /// Connected Slack workspace/team name (when known).
+    pub workspace_name: Option<String>,
+    /// Connected bot username (when using bot token mode).
+    pub bot_user: Option<String>,
+    /// Default channel for notifications (bot token mode).
+    pub default_channel: Option<SlackChannelRef>,
+    /// Per-project channel overrides keyed by project path or name.
+    pub project_channels: std::collections::BTreeMap<String, SlackChannelRef>,
+    /// Per-event notification toggles.
+    pub events: SlackEvents,
 }
 
 #[cfg(test)]

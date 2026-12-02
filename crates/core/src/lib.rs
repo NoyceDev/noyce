@@ -21,6 +21,7 @@ pub mod routing;
 pub mod rules;
 pub mod subagent;
 pub mod update;
+pub mod worktree_recipe;
 pub mod wsl;
 
 use chrono::{DateTime, Utc};
