@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-const routes = ['/', '/downloads', '/docs', '/docs/getting-started', '/docs/supported-agents', '/docs/model-switching', '/docs/remote-access', '/docs/prompt-from-phone', '/docs/quota-and-cost', '/docs/model-pricing', '/docs/automate-multiple-agents', '/docs/faq', '/docs/quota-limits-explained', '/docs/privacy', '/docs/claude-code-vs-codex', '/docs/switch-when-limit-reached', '/docs/approve-from-phone', '/docs/search-ai-coding-history', '/docs/compare-ai-coding-agents', '/docs/android-app', '/privacy', '/terms'];
+const routes = ['/', '/downloads', '/docs', '/docs/getting-started', '/docs/supported-agents', '/docs/model-switching', '/docs/remote-access', '/docs/prompt-from-phone', '/docs/quota-and-cost', '/docs/model-pricing', '/docs/automate-multiple-agents', '/docs/faq', '/docs/quota-limits-explained', '/docs/privacy', '/docs/claude-code-vs-codex', '/docs/switch-when-limit-reached', '/docs/approve-from-phone', '/docs/search-ai-coding-history', '/docs/compare-ai-coding-agents', '/docs/android-app', '/docs/workspace-ide', '/docs/orchestration-and-qa', '/docs/remote-and-extensibility', '/privacy', '/terms'];
 for (const width of [390, 1440]) {
  for (const theme of ['dark','light']) {
   test(`marketing and docs remain readable at ${width}px ${theme}`, async ({ page }, info) => {

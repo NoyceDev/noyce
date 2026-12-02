@@ -4,8 +4,8 @@ import { landingFaq } from "../lib/landing-faq";
 
 export const metadata = pageMetadata(
   "",
-  "Gnomcode: Claude Code, Codex and Antigravity in One App",
-  "Free open source app to chat with Claude Code, Codex and Antigravity, switch when a limit hits, and approve from your phone."
+  "Gnomcode ADE: Open-Source Agentic Development Environment",
+  "Run Claude Code, Codex, Antigravity, and generic CLIs in parallel across isolated Git worktrees with Monaco, diff review, DAG orchestration, device QA, MCP, bots, and encrypted phone control."
 );
 
 const softwareApp = buildSoftwareAppJsonLd();
