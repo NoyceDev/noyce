@@ -30,6 +30,7 @@ import { OrchestrationSection } from '../shell/OrchestrationSection';
 import { SessionToolbar } from '../shell/SessionToolbar';
 import { TasksSection } from '../shell/TasksSection';
 import { PrLoopSection } from '../ui/PrPanel';
+import { WorktreeSetupPanel } from '../shell/WorktreeSetupPanel';
 import type { WorkspaceBridge } from '../shell/Search';
 import { changesFromFiles, changesFromStatus, diffStats } from '../data/local';
 import { Attachments, followLink, onlyWebLinks, openWorkspaceFile, splitAttachments, ActionsSection, ArtifactsSection, FilesSection, FileView, mentionFiles, previewLocalFile, QueueSection, SetupNotice, SourcesSection, TerminalPane, toPreview, useSetup, withAttachments, type Preview } from './ChatTools';
@@ -789,6 +790,25 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
             </button>
           ))}
         </details>}
+        <WorktreeSetupPanel
+          source={source}
+          sessionId={chat.id}
+          onApplyTabs={(tabs) => {
+            for (const raw of tabs) {
+              const tab = raw.trim();
+              if (tab === 'terminal') openTerminal('workspace');
+              else if (tab === 'overview' || tab === 'files' || tab === 'changes') {
+                if (!panelOpen) onOpenPanel?.();
+              } else if (tab.startsWith('file:')) {
+                const filePath = tab.slice(5).trim();
+                if (filePath) {
+                  void openWorkspaceFile(source, chat.hostedId || chat.id, filePath).then(openPreview).catch(() => undefined);
+                }
+              }
+            }
+          }}
+          onToast={setToast}
+        />
         <AskRail scroller={scroller} asks={(messages || []).filter((m) => m.role === 'user' && m.text.trim())} />
         <div className="chat-scroll" ref={scroller} onScroll={(e) => {
           const el = e.currentTarget;

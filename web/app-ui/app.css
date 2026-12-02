@@ -1440,6 +1440,41 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
 @media (max-width: 720px) {
   .slack-picker-btn { width: 100%; min-width: 0; }
   .slack-picker-menu { left: 0; right: 0; min-width: 0; max-width: 100%; }
+/* Worktree setup recipe consent dialog and progress/failure banner. */
+.wt-setup-modal { width: min(540px, calc(100vw - 24px)); max-height: min(82vh, 640px); overflow-y: auto; padding: var(--s4); display: flex; flex-direction: column; gap: var(--s3); }
+.wt-setup-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); }
+.wt-setup-head h2 { margin: 0; font-size: var(--t-title, 16px); font-weight: 600; color: var(--text); }
+.wt-setup-hash { font: 500 11px/1.2 var(--mono, ui-monospace, monospace); color: var(--muted); background: var(--raised); border: 1px solid var(--line); border-radius: var(--r-sm, 6px); padding: 3px 7px; }
+.wt-setup-desc { margin: 0; font-size: var(--t-small, 13px); color: var(--muted); line-height: 1.45; }
+.wt-setup-section { display: flex; flex-direction: column; gap: 6px; }
+.wt-setup-label { font-size: 12px; font-weight: 600; color: var(--text); }
+.wt-setup-list { list-style: none; margin: 0; padding: 8px 10px; border-radius: var(--r-md, 8px); border: 1px solid var(--line); background: var(--canvas); display: flex; flex-direction: column; gap: 4px; max-height: 140px; overflow-y: auto; }
+.wt-setup-list code { font: 500 12px/1.4 var(--mono, ui-monospace, monospace); color: var(--text); word-break: break-all; }
+.wt-setup-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: var(--s2); margin-top: var(--s1); }
+.wt-setup-error { margin: 0; padding: 8px 10px; border-radius: var(--r-sm, 6px); background: var(--warn-bg); color: var(--danger); font-size: 12px; line-height: 1.4; }
+
+.wt-setup-banner { margin: var(--s2) var(--s3) 0; padding: var(--s3); border-radius: var(--r-md, 10px); border: 1px solid var(--line-strong); background: var(--panel); display: flex; flex-direction: column; gap: var(--s2); }
+.wt-setup-banner.is-failed { border-color: var(--danger); background: var(--warn-bg); }
+.wt-setup-banner-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--s2); }
+.wt-setup-banner-title { font-size: 13px; font-weight: 600; color: var(--text); }
+.wt-setup-banner-actions { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.wt-setup-failure-detail { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text); line-height: 1.4; }
+.wt-setup-failure-detail p { margin: 0; }
+.wt-setup-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.wt-step { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; font-size: 12px; color: var(--muted); }
+.wt-step-badge { font: 600 11px/1.2 var(--font, system-ui, sans-serif); color: var(--muted); background: var(--canvas); border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; }
+.wt-step.is-completed .wt-step-badge { color: var(--ok); }
+.wt-step.is-failed .wt-step-badge { color: var(--danger); }
+.wt-step.is-running .wt-step-badge { color: var(--accent); }
+.wt-step-label { font-family: var(--mono, ui-monospace, monospace); color: var(--text); word-break: break-all; }
+.wt-step-detail { color: var(--danger); }
+
+@media (max-width: 760px) {
+  .modal-backdrop:has(.wt-setup-modal) { align-items: flex-end; padding: 0; }
+  .wt-setup-modal { width: 100%; max-height: calc(100dvh - 24px); border-radius: var(--r-lg) var(--r-lg) 0 0; padding-bottom: calc(var(--s4) + env(safe-area-inset-bottom)); }
+  .wt-setup-actions { flex-direction: column-reverse; }
+  .wt-setup-actions .btn { width: 100%; justify-content: center; }
+  .wt-setup-banner { margin: var(--s2) var(--s2) 0; }
 }
 
 /* Unified cross-worktree activity feed pane & phone full-screen sheet */
