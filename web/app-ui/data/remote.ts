@@ -32,6 +32,19 @@ export function within<T>(promise: Promise<T>, ms: number): Promise<T> {
 const ACTIVE_HOST_KEY = 'gnomcode-active-host';
 const ONLINE_WINDOW_MS = 120_000;
 
+/**
+ * What the phone shows when setting up a link fails: what went wrong and what to do. Only known
+ * setup failures get their own line; anything else is treated as a directory or relay that did not answer.
+ */
+export function setupFailureReason(error: unknown, online: boolean): string {
+  if (!online) return 'This device is offline. It reconnects on its own once it is back online.';
+  const message = error instanceof Error ? error.message : '';
+  if (message === 'Update your desktop app.') return 'Gnomcode on your computer is older than this app. Update Gnomcode on your computer; this phone connects once it is updated.';
+  if (message === 'Missing device key') return 'This phone\'s pairing with your desktop was incomplete, so it will ask your desktop to approve this phone again. Accept the prompt in Gnomcode on your computer.';
+  if (message === 'A setup step did not answer') return 'Your account did not answer in time. Retrying in 15 seconds.';
+  return 'Could not reach the account directory or the relay. Retrying in 15 seconds.';
+}
+
 export class RemoteLink {
   state: LinkState = 'finding';
   desktopName = '';
@@ -241,7 +254,11 @@ export class RemoteLink {
       const saved = await within(savedDevice(session.user.id, link.desktop_id!), 10000);
       let proofKey = saved?.proofKey || null;
       const keys = proofKey ? await generateKeyPair() : saved?.enrollment;
-      if (!keys) throw new Error('Missing device key');
+      if (!keys) {
+        // A saved record with neither key can never connect; drop it so the next try pairs again.
+        await forgetDevice(session.user.id, link.desktop_id).catch(() => undefined);
+        throw new Error('Missing device key');
+      }
       this.set('connecting');
       const ws = new WebSocket(`${link.relay.replace(/\/$/, '')}/${link.room}?role=phone`);
       ws.binaryType = 'arraybuffer';
@@ -304,9 +321,9 @@ export class RemoteLink {
         // 2s, 4s, 8s ... up to 30s; a link that came up resets this.
         this.retry = setTimeout(() => void this.connect(), Math.min(30000, 2000 * 2 ** Math.min(this.failures++, 4)));
       };
-    } catch {
+    } catch (error) {
       if (epoch !== this.epoch) return;
-      this.reason = navigator.onLine === false ? 'This device is offline.' : 'Could not reach the account directory or the relay.';
+      this.reason = setupFailureReason(error, navigator.onLine !== false);
       this.set('offline');
       this.retry = setTimeout(() => void this.connect(), 15000);
     }
