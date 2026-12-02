@@ -438,9 +438,10 @@ pub(super) async fn delete_conversation_handler(
     State(state): State<AppState>,
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
-    // A running agent is stopped first; "not found" only means nothing was hosted.
-    let _ = stop_session_handler(headers.clone(), Path(id.clone()), State(state.clone())).await;
+    // One hold across stop and delete, so no prompt delivery or restart can start the agent
+    // again in between. A running agent is stopped first; nothing hosted is not an error here.
     let _control = crate::CONVERSATION_CONTROL.lock().await;
+    stop_conversation_locked(&state, &id).await;
     let hosted = gnomcode_pty::list_active_sessions();
     let native = {
         let db = state.db.lock().await;
@@ -471,12 +472,72 @@ pub(super) async fn delete_conversation_handler(
     Ok(Json(json!({ "ok": true, "session_id": id })))
 }
 
+/// How long Stop waits for a prompt delivery or restart already under way for any chat. Kept
+/// under the desktop app's five-second request timeout so the answer always arrives.
+const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(4);
+
 pub(super) async fn stop_session_handler(
     headers: HeaderMap,
     Path(id): Path<String>,
     State(state): State<AppState>,
-) -> Result<impl IntoResponse, StatusCode> {
+) -> Result<axum::response::Response, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
+    Ok(stop_conversation(&state, &id, STOP_WAIT).await)
+}
+
+/// Stops the chat's agent once no prompt delivery, restart, switch or interrupt is in progress
+/// (they all hold [`crate::CONVERSATION_CONTROL`]), so a message being sent reaches the agent
+/// before it stops and nothing restarts the agent mid-stop.
+async fn stop_conversation(
+    state: &AppState,
+    id: &str,
+    wait: std::time::Duration,
+) -> axum::response::Response {
+    stop_serialized(&crate::CONVERSATION_CONTROL, id, wait, || {
+        stop_conversation_locked(state, id)
+    })
+    .await
+}
+
+/// Runs `stop` under `control`, waiting at most `wait` for work already under way. The hold is
+/// shared by every chat and kept for whole starts and switches, so when the wait runs out Stop
+/// goes ahead anyway: a start that hangs must never make the agent unstoppable. Only when
+/// nothing could be stopped while still busy does it ask the user to try again.
+async fn stop_serialized<F, Fut>(
+    control: &tokio::sync::Mutex<()>,
+    id: &str,
+    wait: std::time::Duration,
+    stop: F,
+) -> axum::response::Response
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let held = tokio::time::timeout(wait, control.lock()).await.ok();
+    let busy = held.is_none();
+    let stopped = stop().await;
+    drop(held);
+    if stopped {
+        Json(json!({ "ok": true, "session_id": id })).into_response()
+    } else if busy {
+        (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "ok": false,
+                "status": "busy",
+                "message": "The agent was not stopped because Gnomcode is still sending it a message or starting it. Wait a few seconds, then press Stop again.",
+            })),
+        )
+            .into_response()
+    } else {
+        StatusCode::NOT_FOUND.into_response()
+    }
+}
+
+/// Stops every host of the chat; the caller normally holds [`crate::CONVERSATION_CONTROL`]. Returns
+/// whether any host was stopped (a host that had already exited counts as stopped).
+async fn stop_conversation_locked(state: &AppState, id: &str) -> bool {
+    let id = id.to_owned();
     let target_ids = {
         let db = state.db.lock().await;
         let sessions = db.list_active_sessions(usize::MAX).unwrap_or_default();
@@ -503,11 +564,7 @@ pub(super) async fn stop_session_handler(
             stopped_any = true;
         }
     }
-    if stopped_any {
-        Ok(Json(json!({ "ok": true, "session_id": id })))
-    } else {
-        Err(StatusCode::NOT_FOUND)
-    }
+    stopped_any
 }
 
 pub(super) async fn list_hosted_sessions_handler(
@@ -1282,6 +1339,76 @@ mod tests {
             super::validate_pty_auth(&headers, Some("wrong"), "secret"),
             Err(StatusCode::UNAUTHORIZED)
         );
+    }
+
+    #[tokio::test]
+    async fn stop_runs_after_a_delivery_in_progress_and_never_refuses_a_stuck_one() {
+        use std::sync::Mutex as StdMutex;
+        let control = tokio::sync::Mutex::new(());
+        let log = Arc::new(StdMutex::new(Vec::<&str>::new()));
+
+        // A delivery that finishes in time: Stop runs only after it, under the hold.
+        let delivering = control.lock().await;
+        let stop = super::stop_serialized(
+            &control,
+            "stop-unit",
+            std::time::Duration::from_secs(30),
+            || {
+                let log = log.clone();
+                async move {
+                    log.lock().expect("log").push("stop");
+                    true
+                }
+            },
+        );
+        let delivery = async {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            log.lock().expect("log").push("delivered");
+            drop(delivering);
+        };
+        let (stopped, ()) = tokio::join!(stop, delivery);
+        assert_eq!(stopped.status(), StatusCode::OK);
+        assert_eq!(*log.lock().expect("log"), vec!["delivered", "stop"]);
+
+        // A start or switch that hangs past the wait: Stop still stops the agent.
+        let stuck = control.lock().await;
+        let forced = super::stop_serialized(
+            &control,
+            "stop-unit",
+            std::time::Duration::from_millis(50),
+            || async { true },
+        )
+        .await;
+        assert_eq!(forced.status(), StatusCode::OK);
+
+        // Nothing could be stopped while still busy: explain what to do.
+        let busy = super::stop_serialized(
+            &control,
+            "stop-unit",
+            std::time::Duration::from_millis(50),
+            || async { false },
+        )
+        .await;
+        drop(stuck);
+        assert_eq!(busy.status(), StatusCode::CONFLICT);
+        let body = axum::body::to_bytes(busy.into_body(), 4096)
+            .await
+            .expect("body");
+        let body = String::from_utf8_lossy(&body);
+        assert!(
+            body.contains("still sending it a message") && body.contains("press Stop again"),
+            "{body}"
+        );
+
+        // Not busy and nothing hosted: not found.
+        let missing = super::stop_serialized(
+            &control,
+            "stop-unit",
+            std::time::Duration::from_millis(50),
+            || async { false },
+        )
+        .await;
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]
