@@ -17,7 +17,7 @@ import { GenericCliSettings } from './GenericCliSettings';
 import { WorkersSettings } from './WorkersSettings';
 import { SlackSettings } from './SlackSettings';
 
-const SECTIONS = ['General', 'Agents', 'Bitbucket', 'Quick actions', 'Notifications', 'Slack', 'Devices and phone', 'Account', 'Appearance', 'Plugins', 'Security', 'Advanced', 'Diagnostics', 'About'] as const;
+const SECTIONS = ['General', 'Agents', 'Bitbucket', 'GitLab', 'Quick actions', 'Notifications', 'Slack', 'Devices and phone', 'Account', 'Appearance', 'Plugins', 'Security', 'Advanced', 'Diagnostics', 'About'] as const;
 export type SettingsSection = (typeof SECTIONS)[number];
 type Section = SettingsSection;
 /** What the website and phone can change; the rest is set on the desktop itself. */
@@ -142,6 +142,7 @@ export function Settings({ source, onClose, initial, onLaunched }: { source: Sou
               {section === 'Devices and phone' && api && <Devices api={api} onOpenAccount={() => setSection('Account')} />}
               {section === 'Account' && api && <Account api={api} />}
               {section === 'Appearance' && <Appearance />}
+              {section === 'GitLab' && api && <GitLabSettings api={api} />}
               {section === 'Advanced' && api && <Advanced api={api} />}
               {section === 'Diagnostics' && api && <Diagnostics api={api} />}
               {section === 'About' && api && <About api={api} />}
@@ -1123,6 +1124,154 @@ function BitbucketSettings({ api }: { api: DesktopApi }) {
               onClick={() => void clearCredentials()}
             >
               Remove credentials
+            </button>
+          )}
+        </div>
+      </div>
+      {(loadError || err) && (
+        <div className="set-row">
+          <p className="error small" role="alert">{err || loadError}</p>
+        </div>
+      )}
+      {notice && (
+        <div className="set-row">
+          <p className="small" role="status">{notice}</p>
+        </div>
+      )}
+    </Group>
+  );
+}
+
+interface GitLabStatus {
+  configured: boolean;
+  host: string;
+}
+
+function GitLabSettings({ api }: { api: DesktopApi }) {
+  const { value, error: loadError, reload } = useSetting<GitLabStatus>(api, 'settings/gitlab');
+  const [host, setHost] = useState('gitlab.com');
+  const [token, setToken] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [err, setErr] = useState('');
+
+  useEffect(() => {
+    if (value?.host) setHost(value.host);
+  }, [value?.host]);
+
+  if (!value && !loadError) return <SkSettings rows={3} />;
+
+  const saveToken = async () => {
+    setBusy(true);
+    setErr('');
+    setNotice('');
+    try {
+      await api.post('settings/gitlab', { host: host.trim() || 'gitlab.com', token });
+      setToken('');
+      setNotice('GitLab settings saved on this computer.');
+      reload();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Could not save GitLab token.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const testConnection = async () => {
+    setBusy(true);
+    setErr('');
+    setNotice('');
+    try {
+      const res = await api.post<{ ok: boolean; message?: string }>('settings/gitlab/test', {
+        host: host.trim() || 'gitlab.com',
+        token,
+      });
+      setNotice(res.message || 'Connected to GitLab.');
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Could not connect to GitLab.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const clearToken = async () => {
+    setBusy(true);
+    setErr('');
+    setNotice('');
+    try {
+      await api.post('settings/gitlab', { clear: true });
+      setToken('');
+      setHost('gitlab.com');
+      setNotice('GitLab token removed.');
+      reload();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Could not remove GitLab token.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Group title="GitLab connection">
+      <Row
+        title="GitLab host"
+        desc="Use gitlab.com or your self-hosted GitLab URL (for example, https://git.example.com)."
+      >
+        <input
+          id="gitlab-host"
+          aria-label="GitLab host"
+          type="text"
+          value={host}
+          onChange={(e) => setHost(e.target.value)}
+          placeholder="gitlab.com"
+          style={{ width: '100%', maxWidth: 260 }}
+        />
+      </Row>
+      <Row
+        title="Personal access token"
+        desc={
+          value?.configured
+            ? 'Token is saved on this computer, readable only by your user account. Enter a new token to replace it, or leave blank to keep it when changing only the host.'
+            : 'Stored on this computer, readable only by your user account (not the OS keychain), never in logs. Requires the api scope.'
+        }
+      >
+        <div style={{ width: '100%', maxWidth: 260 }}>
+          <PasswordInput
+            id="gitlab-token"
+            aria-label="GitLab personal access token"
+            value={token}
+            onChange={(e) => setToken(e.target.value)}
+            placeholder={value?.configured ? 'Saved (enter to replace)' : 'glpat-...'}
+            autoComplete="off"
+          />
+        </div>
+      </Row>
+      <div className="set-row">
+        <div className="row-actions" style={{ flexWrap: 'wrap', gap: 8 }}>
+          <button
+            type="button"
+            className="btn primary sm"
+            disabled={busy || (!token.trim() && !(value?.configured && host.trim() !== value.host))}
+            onClick={() => void saveToken()}
+          >
+            {busy ? 'Working...' : token.trim() ? 'Save token' : 'Save host'}
+          </button>
+          <button
+            type="button"
+            className="btn sm"
+            disabled={busy || (!token.trim() && !value?.configured)}
+            onClick={() => void testConnection()}
+          >
+            Test connection
+          </button>
+          {value?.configured && (
+            <button
+              type="button"
+              className="btn sm"
+              disabled={busy}
+              onClick={() => void clearToken()}
+            >
+              Remove token
             </button>
           )}
         </div>
