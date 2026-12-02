@@ -1,3 +1,4 @@
+import { Select, SelectOption } from './Select';
 import { useId, useRef, type CSSProperties, type ReactNode, type DragEvent } from 'react';
 import { Icon } from './Icon';
 import { moveTool, type DockEdge, type ToolName } from './workspace-layout';
@@ -19,7 +20,7 @@ export function WorkspaceToolTabs({ tools, order, active, activate, reorder, spl
   const visible = order.filter((tool) => tools[tool]);
   return <section className="workspace-tool-group" data-split={split} aria-label="Open tools">
     {visible.length > 1 && <div className="workspace-tool-tabs" role="tablist" aria-label="Open tools">
-      {visible.map((tool, index) => <button type="button" key={tool} ref={(button) => { buttons.current[tool] = button; }}
+      {visible.map((tool, index) => <button type="button" className="workspace-tool-tab" key={tool} ref={(button) => { buttons.current[tool] = button; }}
         id={`${id}-tab-${tool}`} role="tab" aria-controls={`${id}-panel-${tool}`} aria-selected={tool === active}
         tabIndex={active === tool ? 0 : -1}
         draggable onDragStart={(event) => { dragging.current = tool; event.dataTransfer.setData('text/plain', labels[tool]); }}
@@ -73,10 +74,10 @@ export function WorkspaceToolControls({ dock, split, multiple, onDock, onSplit, 
       }} onDragEnd={() => onDragDock(false)}><Icon name="layout" size={16} /></summary>
     <div className="workspace-tool-control-menu">
       <label className="workspace-tool-dock">Dock tools
-        <select aria-label="Dock tools" value={dock} onChange={(event) => onDock(event.target.value as DockEdge)}>
-          <option value="left">Left</option><option value="right">Right</option>
-          <option value="top">Top</option><option value="bottom">Bottom</option>
-        </select>
+        <Select aria-label="Dock tools" value={dock} onValueChange={(nextValue) => onDock(nextValue as DockEdge)}>
+          <SelectOption value="left">Left</SelectOption><SelectOption value="right">Right</SelectOption>
+          <SelectOption value="top">Top</SelectOption><SelectOption value="bottom">Bottom</SelectOption>
+        </Select>
       </label>
       {multiple && <button type="button" className="btn" aria-pressed={split} onClick={onSplit}>
         {split ? 'Group as tabs' : 'Split tools'}

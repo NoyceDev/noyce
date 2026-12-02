@@ -1,4 +1,5 @@
 // Automations: chats waiting to continue after a limit resets, and spending rules.
+import { Select, SelectOption } from '../ui/Select';
 import { type FormEvent, useCallback, useEffect, useState } from 'react';
 import type { DesktopApi, Source } from '../data/source';
 import { LoadError, LoadingState, SkRows } from '../ui/Skeleton';
@@ -145,7 +146,7 @@ function AutomationsBody({ api, source }: { api: DesktopApi; source: Source }) {
         {view === 'runs' && <section aria-label="Automation runs"><h2>Runs &amp; results</h2><p className="set-desc">Review a task before starting it. Once launched, open its chat to see output, approvals, changes, and the agent terminal.</p>
           {runsFailed && <p className="error" role="alert">Could not refresh runs. Previously loaded results may be out of date.</p>}
           {!runsFailed && runs.length === 0 && <p className="automation-empty">No runs yet. Choose Run now on a recurring task, or create a bot task.</p>}
-          {runs.slice().reverse().map((item) => <article key={item.id} className="automation-run"><div className="page-head"><h3>{item.name}</h3><span className="automation-capability">{{ awaiting_approval: 'Needs your approval', queued: 'Queued', launching: 'Starting agent', waiting_for_agent: 'Waiting for agent readiness', running: 'Agent working', completed: 'Finished · review result', failed: 'Needs attention', stopping: 'Stop requested · awaiting confirmation', stopped: 'Stopped' }[item.status] ?? item.status}</span></div><p className="set-desc">{item.agent} · {item.repo} · {new Date(item.created_at).toLocaleString()}</p><details><summary>Review task instructions</summary><pre className="automation-prompt">{item.prompt}</pre></details>
+          {runs.slice().reverse().map((item) => <article key={item.id} className="automation-run"><div className="page-head"><h3>{item.name}</h3><span className="automation-capability">{{ awaiting_approval: 'Needs your approval', queued: 'Queued', launching: 'Starting agent', waiting_for_agent: 'Waiting for agent readiness', running: 'Agent working', completed: 'Finished · review result', failed: 'Needs attention', stopping: 'Stop requested · awaiting confirmation', stopped: 'Stopped' }[item.status] ?? item.status}</span></div><p className="set-desc">{item.agent} · {item.repo} · {new Date(item.created_at).toLocaleString()}</p><details><summary className="btn control-disclosure">Review task instructions</summary><pre className="automation-prompt">{item.prompt}</pre></details>
             {item.error && <p className="error" role="status">{item.error}</p>}
             <div className="row-actions">{item.status === 'awaiting_approval' && <button type="button" className="btn primary" disabled={pending} onClick={() => run(() => source.command({ type: 'automation_run_action', id: item.id, action: 'start' }, 'automation_run_updated'))}>Approve &amp; start</button>}
               {item.launched && <a className="btn" href={`#/chat/${encodeURIComponent(item.session_id)}`}>Open agent chat &amp; terminal</a>}
@@ -197,9 +198,9 @@ function AutomationsBody({ api, source }: { api: DesktopApi; source: Source }) {
             </div>
           )}
           <form className="rule-form" onSubmit={addRule}>
-            <label>Agent<select id="rule-agent" value={agent} onChange={(e) => setAgent(e.target.value)}>{AGENTS.map(([v, t]) => <option key={v} value={v}>{t}</option>)}</select></label>
+            <label>Agent<Select aria-label="Agent" id="rule-agent" value={agent} onValueChange={setAgent}>{AGENTS.map(([v, t]) => <SelectOption key={v} value={v}>{t}</SelectOption>)}</Select></label>
             <label>Spend limit in dollars<span className="money-input">$<input id="rule-spend" type="number" min="1" step="1" placeholder="25" value={spend} onChange={(e) => setSpend(e.target.value)} /></span></label>
-            <label>Then<select id="rule-action" value={action} onChange={(e) => setAction(e.target.value)}><option value="Warn">Warn me</option><option value="HardStop">Stop the chat</option></select></label>
+            <label>Then<Select aria-label="Then" id="rule-action" value={action} onValueChange={setAction}><SelectOption value="Warn">Warn me</SelectOption><SelectOption value="HardStop">Stop the chat</SelectOption></Select></label>
             <button type="submit" className="btn primary" disabled={!spend}>Add rule</button>
           </form>
         </section>
@@ -237,14 +238,14 @@ function AutomationsBody({ api, source }: { api: DesktopApi; source: Source }) {
           )}
           <form className="automation-form" aria-label="Create recurring task" onSubmit={addJob} hidden={!creating}>
             <h3>Set up a recurring task</h3>
-            <label>Agent<select aria-label="Task agent" value={workerAgent} onChange={(e) => setWorkerAgent(e.target.value)}>{AGENTS.filter(([id]) => id).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
+            <label>Agent<Select aria-label="Task agent" value={workerAgent} onValueChange={setWorkerAgent}>{AGENTS.filter(([id]) => id).map(([id, label]) => <SelectOption key={id} value={id}>{label}</SelectOption>)}</Select></label>
             <label>Task name<input type="text" aria-label="Schedule name" placeholder="Check project health" required value={jobName} onChange={(e) => setJobName(e.target.value)} /></label>
             <label>Project folder<div className="row"><input type="text" aria-label="Repository path" placeholder="Full path to your project" required value={jobRepo} onChange={(e) => setJobRepo(e.target.value)} /><button type="button" className="btn" onClick={() => { void source.chooseFolder().then((folder) => { if (folder) setJobRepo(folder); }).catch((e: Error) => setError(e.message)); }}>Browse</button></div></label>
-            <label>When should it be requested?<select aria-label="Trigger type" value={jobTrigger} onChange={(e) => setJobTrigger(e.target.value)}>
-              <option value="interval">Interval</option>
-              <option value="pr_check_failed">PR check failed</option>
-              <option value="pr_opened">PR opened</option>
-            </select></label>
+            <label>When should it be requested?<Select aria-label="Trigger type" value={jobTrigger} onValueChange={setJobTrigger}>
+              <SelectOption value="interval">Interval</SelectOption>
+              <SelectOption value="pr_check_failed">PR check failed</SelectOption>
+              <SelectOption value="pr_opened">PR opened</SelectOption>
+            </Select></label>
             <label>Interval in minutes<input type="number" aria-label="Interval minutes" min="5" max="10080" value={jobInterval} onChange={(e) => setJobInterval(e.target.value)} required /></label>
             <label>What should the agent do?<textarea aria-label="Maintenance prompt" rows={4} placeholder="Run the project checks. Summarize failures and propose fixes." required value={jobPrompt} onChange={(e) => setJobPrompt(e.target.value)} /></label><p className="set-desc">Each run asks for approval before starting. Native agent permission prompts still apply. Changes stay in an isolated worktree until you review them.</p>
             <button type="submit" className="btn primary" disabled={pending || !jobName.trim() || !jobRepo.trim() || !jobPrompt.trim()}>Save recurring task</button>
@@ -259,10 +260,10 @@ function AutomationsBody({ api, source }: { api: DesktopApi; source: Source }) {
           <h2>Event inbox</h2>
           <p className="set-desc">Configure a local worker, then give it a task. Each approved task runs in its own agent chat and worktree. Automatic GitHub, Linear, or Slack event delivery needs a separately authenticated integration; this form does not connect an account.</p>
           <form className="automation-form" aria-label="Configure bot worker" onSubmit={(event) => { event.preventDefault(); run(() => source.command({ type: 'bot_connector_save', kind: botKind, enabled: true, authorized_targets: [...new Set([...(connectors.find((item) => item.kind === botKind)?.authorized_targets ?? []), botTarget.trim()])], budget_usd: Number(botBudget), token_valid: connectors.find((item) => item.kind === botKind)?.token_valid ?? false, repo: botRepo.trim(), agent: workerAgent, instructions: botInstructions.trim() }, 'bot_connector_saved')); }}>
-            <h3>Set up a bot worker</h3><label>Source<select aria-label="Connector kind" value={botKind} onChange={(event) => setBotKind(event.target.value as typeof botKind)}><option value="github">GitHub</option><option value="linear">Linear</option><option value="slack">Slack</option></select></label>
+            <h3>Set up a bot worker</h3><label>Source<Select aria-label="Connector kind" value={botKind} onValueChange={(nextValue) => setBotKind(nextValue as typeof botKind)}><SelectOption value="github">GitHub</SelectOption><SelectOption value="linear">Linear</SelectOption><SelectOption value="slack">Slack</SelectOption></Select></label>
             <label>Allowed repository or channel<input aria-label="Authorized repo or channel" placeholder="owner/repo or #channel" required value={botTarget} onChange={(event) => setBotTarget(event.target.value)} /></label>
             <label>Local project folder<input aria-label="Bot project folder" placeholder="Full path to a local Git project" required value={botRepo} onChange={(event) => setBotRepo(event.target.value)} /></label>
-            <label>Agent<select aria-label="Bot agent" value={workerAgent} onChange={(event) => setWorkerAgent(event.target.value)}>{AGENTS.filter(([id]) => id).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
+            <label>Agent<Select aria-label="Bot agent" value={workerAgent} onValueChange={setWorkerAgent}>{AGENTS.filter(([id]) => id).map(([id, label]) => <SelectOption key={id} value={id}>{label}</SelectOption>)}</Select></label>
             <label>Owner instructions<textarea aria-label="Bot task instructions" rows={3} required value={botInstructions} onChange={(event) => setBotInstructions(event.target.value)} placeholder="Investigate the requested change, run checks, and summarize the result. Do not publish changes." /></label>
             <label>Observed spending threshold (API equivalent, USD)<input aria-label="Bot spending threshold" type="number" min="0.01" step="0.01" required value={botBudget} onChange={(event) => setBotBudget(event.target.value)} /></label><p className="set-desc">Stops when observed usage reaches the threshold. Missing or delayed provider usage can cause overshoot; this is not a provider billing cap.</p>
             <button type="submit" className="btn primary" disabled={pending}>Save bot worker</button>
@@ -298,7 +299,7 @@ function AutomationsBody({ api, source }: { api: DesktopApi; source: Source }) {
         {view === 'memory' && <>
         <section aria-label="Bot memory">
           <p className="set-desc">Advanced configuration for incoming event tasks. These instructions do not start a bot or replace instructions in an existing agent chat.</p>
-          <label>Connector<select aria-label="Memory connector" value={botKind} onChange={(e) => setBotKind(e.target.value as typeof botKind)}><option value="github">GitHub</option><option value="linear">Linear</option><option value="slack">Slack</option></select></label>
+          <label>Connector<Select aria-label="Memory connector" value={botKind} onValueChange={(nextValue) => setBotKind(nextValue as typeof botKind)}><SelectOption value="github">GitHub</SelectOption><SelectOption value="linear">Linear</SelectOption><SelectOption value="slack">Slack</SelectOption></Select></label>
           {memoryFailed && <p role="alert" className="error">Could not load memory. Retry before editing.</p>}
           <h2>Bot instructions &amp; memory ({botKind})</h2>
           <p className="set-desc">Owner-editable instructions and local Markdown memory. External tasks are kept as data and cannot rewrite instructions. v{botMemory.version} · {botMemory.provenance.length} provenance entries</p>
