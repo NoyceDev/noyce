@@ -9,6 +9,7 @@ const pages: Array<[string, number]> = [
   ["/docs/supported-agents", 0.7], ["/docs/model-switching", 0.7], ["/docs/claude-code-vs-codex", 0.7],
   ["/docs/prompt-from-phone", 0.6], ["/docs/remote-access", 0.6], ["/docs/quota-and-cost", 0.6],
   ["/docs/quota-limits-explained", 0.6], ["/docs/model-pricing", 0.6], ["/docs/automate-multiple-agents", 0.6],
+  ["/docs/workspace-ide", 0.7], ["/docs/orchestration-and-qa", 0.7], ["/docs/remote-and-extensibility", 0.7],
   ["/changelog", 0.6], ["/docs/privacy", 0.4], ["/privacy", 0.3], ["/terms", 0.3],
 ];
 

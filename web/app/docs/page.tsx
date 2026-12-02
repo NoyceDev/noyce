@@ -24,6 +24,7 @@ const docsJsonLd = {
 export default function DocsPage() {
   const sections = [
     { id: "quickstart", title: "Getting started" },
+    { id: "ide-features", title: "Agentic IDE features" },
     { id: "supported-agents", title: "Supported Agents & Logs" },
     { id: "privacy", title: "Privacy Invariants" },
     { id: "cli", title: "CLI Command Reference" },
@@ -66,7 +67,7 @@ export default function DocsPage() {
           </header>
 
           {/* Section 1: Quickstart */}
-          <section id="guides"><h2>Gnomcode guides</h2><p>Choose a workflow, then check capability and release details.</p><ul className="sp-guide-related"><li><Link href="/docs/getting-started">Getting started</Link></li><li><Link href="/docs/model-switching">Model switching</Link></li><li><Link href="/docs/remote-access">Remote access</Link></li><li><Link href="/docs/supported-agents">Supported agents</Link></li><li><Link href="/docs/quota-and-cost">Quota and cost</Link></li><li><Link href="/docs/model-pricing">Model pricing</Link></li><li><Link href="/docs/automate-multiple-agents">Automate multiple agents</Link></li><li><Link href="/docs/prompt-from-phone">Prompt from phone</Link></li><li><Link href="/docs/faq">FAQ</Link></li><li><Link href="/docs/quota-limits-explained">Quota limits explained</Link></li><li><Link href="/docs/privacy">Privacy</Link></li><li><Link href="/docs/claude-code-vs-codex">Claude Code vs Codex</Link></li><li><Link href="/docs/switch-when-limit-reached">When a limit runs out</Link></li><li><Link href="/docs/approve-from-phone">Approve from your phone</Link></li><li><Link href="/docs/search-ai-coding-history">Search your chats</Link></li><li><Link href="/docs/compare-ai-coding-agents">Compare agents</Link></li><li><Link href="/docs/android-app">Android app</Link></li></ul></section>
+          <section id="guides"><h2>Gnomcode guides</h2><p>Choose a workflow, then check capability and release details.</p><ul className="sp-guide-related"><li><Link href="/docs/getting-started">Getting started</Link></li><li><Link href="/docs/model-switching">Model switching</Link></li><li><Link href="/docs/remote-access">Remote access</Link></li><li><Link href="/docs/supported-agents">Supported agents</Link></li><li><Link href="/docs/quota-and-cost">Quota and cost</Link></li><li><Link href="/docs/model-pricing">Model pricing</Link></li><li><Link href="/docs/automate-multiple-agents">Automate multiple agents</Link></li><li><Link href="/docs/prompt-from-phone">Prompt from phone</Link></li><li><Link href="/docs/faq">FAQ</Link></li><li><Link href="/docs/quota-limits-explained">Quota limits explained</Link></li><li><Link href="/docs/privacy">Privacy</Link></li><li><Link href="/docs/claude-code-vs-codex">Claude Code vs Codex</Link></li><li><Link href="/docs/switch-when-limit-reached">When a limit runs out</Link></li><li><Link href="/docs/approve-from-phone">Approve from your phone</Link></li><li><Link href="/docs/search-ai-coding-history">Search your chats</Link></li><li><Link href="/docs/compare-ai-coding-agents">Compare agents</Link></li><li><Link href="/docs/android-app">Android app</Link></li><li><Link href="/docs/workspace-ide">Workspace IDE &amp; diff review</Link></li><li><Link href="/docs/orchestration-and-qa">Orchestration &amp; device QA</Link></li><li><Link href="/docs/remote-and-extensibility">Remote, MCP, plugins &amp; bots</Link></li></ul></section>
           <section id="quickstart" className="mb-14 scroll-mt-24">
             <h2>
               Quickstart
@@ -81,6 +82,39 @@ export default function DocsPage() {
               Once installed, verify the installation by running:
             </p>
             <CopyCommand command="gnomcode status" />
+          </section>
+
+          {/* Section 1.5: Agentic IDE Features */}
+          <section id="ide-features" className="mb-14 scroll-mt-24">
+            <h2>
+              Agentic IDE features
+            </h2>
+            <p className="text-muted text-sm leading-relaxed mb-6">
+              Beyond multi-agent chat and quota handoffs, Gnomcode includes a full local-first workspace, multi-surface QA, remote hosts, MCP extensibility, durable automations, bot inboxes, and local dictation.
+            </p>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 font-mono text-xs">
+              <div className="bg-card border border-border rounded-lg p-5">
+                <div className="font-bold text-foreground text-sm mb-2">Workspace IDE</div>
+                <p className="text-muted leading-relaxed mb-3">
+                  3x3 bento workspace grid, Monaco editor with diagnostics, Quick Open, isolated Git worktrees, inline/split diff review with line comments, Git/PR toolbar, terminal continuity, generic CLI discovery, and provider profiles.
+                </p>
+                <Link href="/docs/workspace-ide" className="text-accent underline">Read Workspace IDE guide</Link>
+              </div>
+              <div className="bg-card border border-border rounded-lg p-5">
+                <div className="font-bold text-foreground text-sm mb-2">Orchestration &amp; QA</div>
+                <p className="text-muted leading-relaxed mb-3">
+                  GitHub/Linear tasks, DAG worker orchestration with quota stops, scriptable CLI (gnomcode ctl), embedded Browser &amp; Remote Design Mode, Playwright presets, Android ADB, macOS iOS Simulator, and window-scoped Desktop QA.
+                </p>
+                <Link href="/docs/orchestration-and-qa" className="text-accent underline">Read Orchestration &amp; QA guide</Link>
+              </div>
+              <div className="bg-card border border-border rounded-lg p-5">
+                <div className="font-bold text-foreground text-sm mb-2">Remote, MCP, Plugins &amp; Bots</div>
+                <p className="text-muted leading-relaxed mb-3">
+                  Push alerts, multi-host mobile companion, headless host CLI, SSH workspaces &amp; tunnels, cloud worktree sandboxes, stdio MCP server &amp; gateway, TOML plugins, scheduled automations, bot inboxes with redacted Markdown memory, and local dictation.
+                </p>
+                <Link href="/docs/remote-and-extensibility" className="text-accent underline">Read Remote &amp; Extensibility guide</Link>
+              </div>
+            </div>
           </section>
 
           {/* Section 2: Supported Agents */}

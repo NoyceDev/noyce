@@ -17,12 +17,12 @@ const agents = [
   { name: "Antigravity", provider: "antigravity" },
 ] as const;
 const features = [
-  ["Hit a limit. Keep the task moving.", "When Claude Code, Codex or Antigravity runs out, Gnomcode switches to another agent with a compact briefing of the goal and changed files. Switch by hand, ask first, or let it switch for you. The original history stays."],
-  ["See what the agent really did.", "Read its reasoning, the commands it ran, the files it edited and the screenshots its tools took, in the same chat. Tool steps fold into one quiet line you can open. Only a short redacted summary is stored, never tool output."],
-  ["Away from your desk. Still in control.", "Read the conversation, send the next instruction and approve or deny what an agent is waiting on from your phone, over an end-to-end encrypted channel. Approvals show on every screen, and nothing is ever approved automatically."],
-  ["Two agents, one request.", "Give the same task to two agents at once, each in its own copy of your project. Compare their answers and changed files side by side, keep the one you like and discard the other."],
-  ["Find anything you ever asked.", "Search words inside every chat across all three agents, on your own computer. History from before you installed Gnomcode is included, and nothing leaves your machine."],
-  ["One view of usage and limits.", "Compare tokens, estimated API-equivalent spend and remaining quota across agents, and see what your plan is worth each month. Every number is labelled exact, estimated, from the vendor API or unknown, and unknown stays unknown."],
+  ["Parallel Worktrees & Bento IDE", "Dock Overview, Files, Changes, Terminal, and Preview in a 3x3 bento grid. Edit in Monaco with local diagnostics, jump via Quick Open, and review inline or side-by-side diffs with line comments."],
+  ["Seamless Limit Handoffs", "When Claude Code, Codex, or Antigravity hits a limit, hand off to another agent with a compact briefing of the goal and changed files while preserving original history."],
+  ["Tasks & DAG Orchestration", "Pull GitHub and Linear tasks with worktree previews, fan out parallel DAG worker plans with quota stops and provenance, and automate workflows with gnomcode ctl."],
+  ["Multi-Surface QA & Design Mode", "Inspect live UI in embedded Browser or host-owned Remote Design Mode, run Playwright presets, drive Android ADB and macOS iOS Simulator, and run window-scoped Desktop QA."],
+  ["Remote, SSH, Cloud & MCP", "Approve from your phone with push alerts, enroll headless hosts, forward SSH workspace ports, provision cloud worktrees, and connect stdio MCP server, scoped gateway, and TOML plugins."],
+  ["Automations, Bots & Local Dictation", "Run durable scheduled prompts, enable GitHub/Linear/Slack bot inboxes with write approval, store redacted Markdown bot memory, and dictate locally with press-to-talk."],
 ];
 
 
@@ -97,7 +97,7 @@ export default function LandingPage() {
 
     <div id="content">
       <section className="sp-hero sp-width">
-        <div className="sp-hero-copy"><h1>When one AI coding agent runs out, keep going in another.</h1><p>Gnomcode is an open source app for Claude Code, Codex and Antigravity. Chat with all three in one place, switch with a handoff when a limit hits, and approve or steer them from your phone.</p><div className="sp-actions"><Link className="sp-button-primary" href="/downloads">{downloadLabel} <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6" /></svg></Link><a className="sp-button-outline" href="#demo">Try the live demo <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M12 5v14m-6-6 6 6 6-6" /></svg></a></div><small>Open source under Apache-2.0, with no account needed to start. For Windows, macOS, Linux and Android.</small></div>
+        <div className="sp-hero-copy"><h1>The open-source Agentic Development Environment.</h1><p>Run Claude Code, Codex, Antigravity, and generic CLIs in parallel across isolated Git worktrees. Edit in Monaco, review diffs, orchestrate DAG workers, test web/mobile/desktop, and approve from your phone.</p><div className="sp-actions"><Link className="sp-button-primary" href="/downloads">{downloadLabel} <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6" /></svg></Link><a className="sp-button-outline" href="#demo">Try the live demo <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M12 5v14m-6-6 6 6 6-6" /></svg></a></div><small>Gnomcode ADE — Apache-2.0, local-first, no account needed to start. Windows, macOS, Linux, and Android.</small></div>
         <HeroScreens />
       </section>
 
@@ -105,7 +105,7 @@ export default function LandingPage() {
 
       <section className="sp-marquee" id="agents" aria-label="Supported agents"><div className="sp-width"><span className="sp-label">Works with</span><ul className="sp-agent-row">{agents.map((agent) => <li className="sp-agent-item" key={agent.name}><ProviderLogo provider={agent.provider} size={24} /><strong>{agent.name}</strong></li>)}</ul></div></section>
 
-      <section className="sp-features sp-width" id="features" data-reveal><div className="sp-section-head"><h2>Everything you need to run more than one AI coding agent.</h2></div><div className="sp-feature-grid">{features.map(([title, copy]) => <article key={title}><h3>{title}</h3><p>{copy}</p><span className="sp-feature-line" aria-hidden="true" /></article>)}</div></section>
+      <section className="sp-features sp-width" id="features" data-reveal><div className="sp-section-head"><h2>Built for parallel agentic engineering.</h2></div><div className="sp-feature-grid">{features.map(([title, copy]) => <article key={title}><h3>{title}</h3><p>{copy}</p><span className="sp-feature-line" aria-hidden="true" /></article>)}</div></section>
 
       <section className="sp-demo sp-width" id="demo" aria-labelledby="demo-title">
         <div className="sp-section-head"><div><h2 id="demo-title">Try the real app.</h2><p>This is Gnomcode itself, running on made-up data. Open <b>Build the checkout flow</b>: Claude Code is almost out of its limit, so press <b>Switch to Codex</b>.</p></div><span>Live demo</span></div>
