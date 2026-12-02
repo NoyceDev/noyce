@@ -5,7 +5,8 @@ import type { Chat, MessageSearchFilters, MessageSearchHit, MessageSearchPage, P
 import type { WorkspacePane } from '../ui/workspace-layout';
 import { ago } from '../ui/format';
 import { Icon } from '../ui/Icon';
-import { SkRows } from '../ui/Skeleton';
+import { Select, SelectOption } from '../ui/Select';
+import { LoadingState, SkRows } from '../ui/Skeleton';
 import { paneLabels } from '../ui/WorkspaceLayout';
 import {
   dateRangeToBounds,
@@ -426,17 +427,17 @@ export function Search({
                 </button>
               ))}
               {visibleProjects.length > 0 && (
-                <select
-                  className="search-chip search-select"
+                <Select
+                  className="search-select"
                   aria-label="Filter by project"
                   value={projectFilter}
-                  onChange={(e) => setProjectFilter(e.target.value)}
+                  onValueChange={setProjectFilter}
                 >
-                  <option value="">All projects</option>
+                  <SelectOption value="">All projects</SelectOption>
                   {visibleProjects.map((p) => (
-                    <option key={p.id} value={p.id}>{p.name}</option>
+                    <SelectOption key={p.id} value={p.id}>{p.name}</SelectOption>
                   ))}
-                </select>
+                </Select>
               )}
               {hasActiveFilters && (
                 <button type="button" className="search-chip search-chip-clear" onClick={clearFilters}>
@@ -460,13 +461,14 @@ export function Search({
         <div id="search-results" role="listbox" aria-label={dialogLabel} className="search-results">
           {tab === 'quick' ? (
             <>
-              {searching && <SkRows n={4} icon={false} />}
-              {fileError && (
-                <div className="search-error" role="status">
-                  <span className="set-desc">{fileError}</span>
-                  <button type="button" className="btn" onClick={() => setRetryTick((n) => n + 1)}>Retry</button>
-                </div>
-              )}
+              <LoadingState
+                loading={searching}
+                error={fileError}
+                what="workspace files"
+                onRetry={() => setRetryTick((n) => n + 1)}
+                compact
+                skeleton={<SkRows n={3} />}
+              />
               {!searching && results.length === 0 && <p className="search-empty">No results.</p>}
               {results.map((c, i) => (
                 <button

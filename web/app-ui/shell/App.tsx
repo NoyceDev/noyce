@@ -1,12 +1,13 @@
 // The app frame shared by desktop, web and phone. Navigation lives in the URL hash so
 // Back/Forward and reloads keep your place.
 import { sidebarChatHits } from './message-search';
+import { Select, SelectOption } from '../ui/Select';
 import { getNotificationPermission, requestNotificationPermission, triggerServerPushTest } from '../../lib/notifications';
 import { type CSSProperties, useCallback, useEffect, useRef, useState } from 'react';
 import type { Approval, Chat as ChatItem, Project, ProviderLimits, Source, Today } from '../data/source';
 import { money, compact, ago, reason } from '../ui/format';
 import { Icon, Mark } from '../ui/Icon';
-import { SkChat } from '../ui/Skeleton';
+import { LoadingState, SkChat } from '../ui/Skeleton';
 import { Search, type WorkspaceBridge } from './Search';
 import { shortcutAction, type PaletteMode } from './quick-open';
 import { useRefreshOnReturn } from '../ui/live';
@@ -366,18 +367,18 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
           <div className="host-pill bar-secondary" data-testid="active-host-pill" data-state={link}>
             <span className={`host-dot ${link === 'ready' ? 'online' : 'offline'}`} aria-hidden="true" />
             {hostSnap.hosts.length > 1 && source.connection.selectHost ? (
-              <select
+              <Select
                 className="host-select"
                 aria-label="Active host"
                 value={hostSnap.id}
-                onChange={(e) => { source.connection?.selectHost?.(e.target.value); refresh(); }}
+                onValueChange={(nextValue) => { source.connection?.selectHost?.(nextValue); refresh(); }}
               >
                 {hostSnap.hosts.map((h) => (
-                  <option key={h.id} value={h.id} disabled={!h.remoteEnabled}>
+                  <SelectOption key={h.id} value={h.id} disabled={!h.remoteEnabled}>
                     {h.name}{h.online ? '' : ' (offline)'}
-                  </option>
+                  </SelectOption>
                 ))}
-              </select>
+              </Select>
             ) : (
               <button type="button" className="host-btn" onClick={() => setSettingsOpen(true)} title={hostSnap.caps ? `${hostSnap.caps.platform} (${hostSnap.caps.arch})` : undefined}>
                 {hostSnap.name || 'No host'}
@@ -439,7 +440,7 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
         )}
         {route.view === 'chat' && current && <Chat key={route.chatId || current.id} source={source} chat={current} limits={limits} onOpenChat={(id) => go('chat', id)} panelOpen={panelOpen} onOpenPanel={() => setPanelOpen(true)} onClosePanel={() => setPanelOpen(false)} layout={workspaceLayout} onChanged={refresh} workspaceBridgeRef={workspaceBridgeRef} focusEventId={focusEventId} onFocused={() => setFocusEventId(null)} />}
         {route.view === 'chat' && !current && (
-          <main className="panel empty" style={{ flex: 1 }}>{chats === null ? <div style={{ width: 'min(720px, 100%)', margin: '0 auto', alignSelf: 'flex-start', padding: 28 }}><SkChat /></div> : 'This chat is not on this computer.'}</main>
+          <main className="panel empty" style={{ flex: 1 }}>{chats === null ? <div style={{ width: 'min(720px, 100%)', margin: '0 auto', alignSelf: 'flex-start', padding: 28 }}><LoadingState loading what="the conversation" skeleton={<SkChat />} /></div> : 'This chat is not on this computer.'}</main>
         )}
         {route.view === 'compare' && route.chatId && route.chatId.split(',').length === 2 && <Compare source={source} ids={route.chatId.split(',') as [string, string]} chats={chats} onOpenChat={(id) => go('chat', id)} onChanged={refresh} onDone={() => go('home')} />}
         {route.view === 'insights' && <Insights source={source} limits={limits} limitsError={limitsError || undefined} onRetryLimits={refresh} />}

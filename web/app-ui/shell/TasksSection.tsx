@@ -1,7 +1,8 @@
+import { Select, SelectOption } from '../ui/Select';
 import { useCallback, useEffect, useState } from 'react';
 import type { Chat, Source } from '../data/source';
 import { Icon } from '../ui/Icon';
-import { SkRows } from '../ui/Skeleton';
+import { LoadError, LoadingState, SkRows } from '../ui/Skeleton';
 import { reason } from '../ui/format';
 
 interface TaskItem {
@@ -157,25 +158,29 @@ export function TasksSection({ source, chat, onToast }: {
               onClick={() => { setProvider('github'); setPage(0); setSelected(null); }}>GitHub</button>
             <button type="button" className="btn sm" aria-pressed={provider === 'linear'}
               onClick={() => { setProvider('linear'); setPage(0); setSelected(null); }}>Linear</button>
-            <select aria-label="Task state filter" value={stateFilter}
-              onChange={(e) => { setStateFilter(e.target.value as 'open' | 'closed' | 'all'); setPage(0); }}>
-              <option value="open">Open</option>
-              <option value="closed">Closed</option>
-              <option value="all">All</option>
-            </select>
+            <Select aria-label="Task state filter" value={stateFilter}
+              onValueChange={(nextValue) => { setStateFilter(nextValue as 'open' | 'closed' | 'all'); setPage(0); }}>
+              <SelectOption value="open">Open</SelectOption>
+              <SelectOption value="closed">Closed</SelectOption>
+              <SelectOption value="all">All</SelectOption>
+            </Select>
             <button type="button" className="btn sm" disabled={loading} onClick={loadTasks}>Refresh</button>
           </div>
           <input type="search" aria-label="Search tasks" placeholder="Filter tasks..."
             value={query} onChange={(e) => { setQuery(e.target.value); setPage(0); }} />
           {staleWarning && <p className="faint small" role="status">{staleWarning}</p>}
           {unavailable && <p className="ov-empty">{unavailable}</p>}
-          {error && (
-            <div className="row" style={{ gap: 'var(--s2)', alignItems: 'center' }}>
-              <p className="error" role="alert" style={{ margin: 0 }}>{error}</p>
-              <button type="button" className="btn sm" onClick={loadTasks}>Retry</button>
-            </div>
+          <LoadingState
+            loading={loading && tasks === null}
+            error={tasks === null ? error : undefined}
+            what="tasks"
+            onRetry={loadTasks}
+            compact
+            skeleton={<SkRows n={3} />}
+          />
+          {error && tasks !== null && (
+            <LoadError what="tasks" reason={error} onRetry={loadTasks} compact />
           )}
-          {loading && tasks === null && <SkRows n={3} />}
           {!loading && !unavailable && !error && tasks && tasks.length === 0 && (
             <p className="ov-empty">No matching tasks.</p>
           )}
