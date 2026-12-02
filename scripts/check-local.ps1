@@ -3,9 +3,9 @@
 # -Quick: skips Rust entirely when the branch changes no .rs or Cargo files; otherwise fmt, plus
 # clippy and tests only for -RustPackages. E2E runs only the -E2ESpecs spec files.
 # CI on the integration branch runs everything.
-# Several worktrees may share one CARGO_TARGET_DIR. The build that produces the
-# gnomcode binary under test runs under a lock and the binary is copied out, so
-# parallel checks never test each other's builds.
+# Parallel worktrees each claim one of three build lanes (..\gnomcode-build\lane-N, override
+# with GNOMCODE_CHECK_LANES). The binary under test is copied out of the lane, so parallel
+# checks never test each other's builds.
 param(
   [switch]$SkipE2E,
   [string]$E2EGrep = '',
@@ -18,6 +18,38 @@ $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 $failed = @()
 
+# Build lanes: cargo lets one build use a target dir at a time, so parallel checks from
+# several worktrees each take the first free lane instead of queueing on one folder.
+# A lane is claimed for the whole run; a lane whose owner process is gone is reclaimed.
+$laneRoot = if ($env:GNOMCODE_CHECK_LANES) { $env:GNOMCODE_CHECK_LANES } else { Join-Path (Split-Path $root -Parent) 'gnomcode-build' }
+$laneCount = 3
+$laneLock = $null
+while (-not $laneLock) {
+  foreach ($i in 1..$laneCount) {
+    $lane = Join-Path $laneRoot "lane-$i"
+    New-Item -ItemType Directory -Force -Path $lane | Out-Null
+    $claim = Join-Path $lane '.claimed-by'
+    if (Test-Path $claim) {
+      $owner = Get-Content $claim -ErrorAction SilentlyContinue
+      if ($owner -and (Get-Process -Id $owner -ErrorAction SilentlyContinue)) { continue }
+      Remove-Item $claim -Force -ErrorAction SilentlyContinue
+    }
+    try {
+      $stream = [System.IO.File]::Open($claim, 'CreateNew', 'Write')
+      $bytes = [Text.Encoding]::ASCII.GetBytes("$PID"); $stream.Write($bytes, 0, $bytes.Length); $stream.Close()
+      $laneLock = $claim; $env:CARGO_TARGET_DIR = $lane; break
+    } catch { continue }
+  }
+  if (-not $laneLock) { Write-Host '==> all build lanes busy, waiting'; Start-Sleep -Seconds 10 }
+}
+Write-Host "==> build lane: $env:CARGO_TARGET_DIR"
+# Check builds need no debugger info or incremental cache (useless across worktrees):
+# much smaller lanes and faster links. Panics and test failures still show file:line.
+$env:CARGO_PROFILE_DEV_DEBUG = '0'
+$env:CARGO_PROFILE_TEST_DEBUG = '0'
+$env:CARGO_INCREMENTAL = '0'
+try {
+
 function Step($name, [scriptblock]$body) {
   Write-Host "==> $name"
   & $body
@@ -26,7 +58,9 @@ function Step($name, [scriptblock]$body) {
 
 if ($Quick) {
   # Files this branch changes against the integration branch, committed or not.
-  $changed = @(git diff --name-only origin/next...HEAD 2>$null) + @(git status --porcelain 2>$null | ForEach-Object { $_.Substring(3) })
+  # Working tree vs the tip of next: counts this branch's own edits, committed or not, and never
+  # files a not-yet-committed merge of next brought in.
+  $changed = @(git diff --name-only origin/next 2>$null) + @(git ls-files --others --exclude-standard 2>$null)
   $rustChanged = @($changed | Where-Object { $_ -match '\.rs$|Cargo\.(toml|lock)$' }).Count -gt 0
   if (-not $rustChanged) {
     Write-Host '==> Rust: no .rs or Cargo changes, skipping fmt, clippy and tests (CI on next runs them)'
@@ -80,6 +114,10 @@ if (-not $SkipE2E) {
     else { npx playwright test --reporter=line --output=$out | Select-Object -Last 12 }
     Pop-Location
   }
+}
+
+} finally {
+  Remove-Item $laneLock -Force -ErrorAction SilentlyContinue
 }
 
 if ($failed.Count) { Write-Host "CHECKS FAILED: $($failed -join ', ')"; exit 1 }
