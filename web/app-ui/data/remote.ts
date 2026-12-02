@@ -23,9 +23,14 @@ const HANDSHAKE_MS = 20000;
  * Settles with `promise`, or fails once `ms` pass. A phone back from the background can leave the
  * session or device-key lookup waiting for good, and the link must never wait on it forever.
  */
+/** Setup failures the phone explains on their own line; thrown and matched by these exact values. */
+export const SETUP_TIMEOUT = 'A setup step did not answer';
+export const DESKTOP_TOO_OLD = 'Update your desktop app.';
+export const PAIRING_GONE = 'Missing device key';
+
 export function within<T>(promise: Promise<T>, ms: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const limit = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('A setup step did not answer')), ms); });
+  const limit = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(SETUP_TIMEOUT)), ms); });
   return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
 }
 
@@ -39,9 +44,9 @@ const ONLINE_WINDOW_MS = 120_000;
 export function setupFailureReason(error: unknown, online: boolean): string {
   if (!online) return 'This device is offline. It reconnects on its own once it is back online.';
   const message = error instanceof Error ? error.message : '';
-  if (message === 'Update your desktop app.') return 'Gnomcode on your computer is older than this app. Update Gnomcode on your computer; this phone connects once it is updated.';
-  if (message === 'Missing device key') return 'This phone\'s pairing with your desktop was incomplete, so it will ask your desktop to approve this phone again. Accept the prompt in Gnomcode on your computer.';
-  if (message === 'A setup step did not answer') return 'Your account did not answer in time. Retrying in 15 seconds.';
+  if (message === DESKTOP_TOO_OLD) return 'Gnomcode on your computer is older than this app. Update Gnomcode on your computer; this phone connects once it is updated.';
+  if (message === PAIRING_GONE) return 'This phone\'s saved pairing with your desktop was removed, so it will ask your desktop to approve it again. Accept the prompt in Gnomcode on your computer.';
+  if (message === SETUP_TIMEOUT) return 'Setting up the link took too long on this device. Retrying in 15 seconds.';
   return 'Could not reach the account directory or the relay. Retrying in 15 seconds.';
 }
 
@@ -250,15 +255,12 @@ export class RemoteLink {
       }
       if (!found) return this.set('no-desktop');
       const link = found.offer;
-      if (!/^[a-zA-Z0-9_-]{16,128}$/.test(link.room) || !/^[0-9a-f]{64}$/.test(link.key) || link.protocol_version !== 3) throw new Error('Update your desktop app.');
+      if (!/^[a-zA-Z0-9_-]{16,128}$/.test(link.room) || !/^[0-9a-f]{64}$/.test(link.key) || link.protocol_version !== 3) throw new Error(DESKTOP_TOO_OLD);
       const saved = await within(savedDevice(session.user.id, link.desktop_id!), 10000);
       let proofKey = saved?.proofKey || null;
       const keys = proofKey ? await generateKeyPair() : saved?.enrollment;
-      if (!keys) {
-        // A saved record with neither key can never connect; drop it so the next try pairs again.
-        await forgetDevice(session.user.id, link.desktop_id).catch(() => undefined);
-        throw new Error('Missing device key');
-      }
+      // Removed since it was looked up (another tab, sign-out, app lock); the next try pairs again.
+      if (!keys) throw new Error(PAIRING_GONE);
       this.set('connecting');
       const ws = new WebSocket(`${link.relay.replace(/\/$/, '')}/${link.room}?role=phone`);
       ws.binaryType = 'arraybuffer';
