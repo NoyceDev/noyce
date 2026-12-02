@@ -65,7 +65,7 @@ function ReplyMarkdown({ text, thought = false }: { text: string; thought?: bool
   }} />;
 }
 
-type Step = { tool: string; text: string };
+type Step = { id: string; tool: string; text: string };
 type Block =
   | { kind: 'message'; m: Message }
   | { kind: 'thought'; m: Message }
@@ -85,7 +85,7 @@ function blocks(messages: Message[]): Block[] {
       let group = out[out.length - 1];
       if (group?.kind !== 'tools') { group = { kind: 'tools', steps: [], images: [] }; out.push(group); }
       if (m.tool === 'image') group.images.push({ id: m.id, count: Math.max(1, m.text.split('[Image]').length - 1) });
-      else group.steps.push({ tool: m.tool || 'Tool', text: m.text.trim() });
+      else group.steps.push({ id: m.id, tool: m.tool || 'Tool', text: m.text.trim() });
     } else if (m.thought) out.push({ kind: 'thought', m });
     else out.push({ kind: 'message', m });
   }
@@ -221,7 +221,7 @@ function UserMessage({ source, chat, m, onOpen }: { source: Source; chat: ChatT;
     return { ...split, body: lines.join('\n'), images };
   }, [m.text]);
   return (
-    <div className="bubble-wrap" data-ask={m.id}>
+    <div className="bubble-wrap" data-ask={m.id} data-event-id={m.id}>
       {images > 0 && <HistoryImages source={source} eventId={m.id} count={images} onOpen={onOpen} />}
       {body.trim() && <ClampedBubble text={body} />}
       {files.length > 0 && <Attachments source={source} chat={chat} files={files} onOpen={onOpen} />}
@@ -320,7 +320,7 @@ function Working({ source, chat, messages }: { source: Source; chat: ChatT; mess
   );
 }
 
-export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel, onClosePanel, layout, onChanged, workspaceBridgeRef }: {
+export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel, onClosePanel, layout, onChanged, workspaceBridgeRef, focusEventId, onFocused }: {
   source: Source;
   chat: ChatT;
   limits: ProviderLimits[] | null;
@@ -332,6 +332,9 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
   /** Tells the shell to reload the chat list after an action (e.g. a switch changes the agent). */
   onChanged?: () => void;
   workspaceBridgeRef?: React.MutableRefObject<WorkspaceBridge | null>;
+  /** Optional message event id to scroll into view and briefly highlight (e.g. from search). */
+  focusEventId?: string | null;
+  onFocused?: () => void;
 }) {
   const [latest, setLatest] = useState<Message[] | null>(null);
   const heldLatest = useRef<Message[] | null>(null);
@@ -342,6 +345,22 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
   const loadingOlder = useRef(false);
   const pagedOlder = useRef(false);
   const keepFrom = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!focusEventId || !latest) return;
+    const target = scroller.current?.querySelector(`[data-event-id="${CSS.escape(focusEventId)}"]`) as HTMLElement | null;
+    if (!target) return;
+    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    target.classList.add('msg-focus');
+    const timer = window.setTimeout(() => {
+      target.classList.remove('msg-focus');
+      onFocused?.();
+    }, 2200);
+    return () => {
+      window.clearTimeout(timer);
+      target.classList.remove('msg-focus');
+    };
+  }, [focusEventId, latest, older, onFocused]);
   // What you just sent shows at once, until the agent's own history has it.
   const [pending, setPending] = useState<Message[]>([]);
   useEffect(() => {
@@ -735,7 +754,9 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
             {loadError && <p className="notice" role="alert"><span className="grow">{loadError}</span><button type="button" className="btn sm" onClick={load}>Retry</button></p>}
             {messages !== null && view.length === 0 && !loadError && chat.state !== 'running' && <p className="empty">No messages yet. Say what you want to build.</p>}
             {view.map((b, i) => b.kind === 'tools' ? (
-              <ToolGroup key={`t${i}`} source={source} steps={b.steps} images={b.images} onOpen={openPreview} />
+              <div key={`t${i}`} data-event-id={focusEventId && b.steps.some((s) => s.id === focusEventId) ? focusEventId : undefined}>
+                <ToolGroup source={source} steps={b.steps} images={b.images} onOpen={openPreview} />
+              </div>
             ) : b.kind === 'thought' ? (
               <ReplyMarkdown key={b.m.id} text={b.m.text} thought />
             ) : b.m.role === 'user' ? (
@@ -748,7 +769,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
 
               />
             ) : (
-              <div key={b.m.id} className="reply">
+              <div key={b.m.id} className="reply" data-event-id={b.m.id}>
                 <ReplyMarkdown text={b.m.text} />
                 <div className="reply-meta">
                   <CopyButton text={b.m.text} label="Copy reply" />

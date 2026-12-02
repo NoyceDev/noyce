@@ -199,6 +199,35 @@ export interface AccountInfo {
 /** A reply in the desktop command protocol. */
 export type Reply = Record<string, unknown> & { type: string };
 
+export interface MessageSearchFilters {
+  project?: string;
+  agent?: string;
+  from?: string;
+  to?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface MessageSearchHit {
+  event_id: string;
+  chat_id: string;
+  title: string;
+  project_id: string;
+  project: string;
+  agent: string;
+  role: string;
+  timestamp: string;
+  snippet: string;
+}
+
+export interface MessageSearchPage {
+  query: string;
+  hits: MessageSearchHit[];
+  total: number;
+  has_more: boolean;
+  indexing: boolean;
+}
+
 export interface Source {
   /** "local" on the desktop, "account" on the website and phone. */
   readonly kind: 'local' | 'account';
@@ -246,6 +275,8 @@ export interface Source {
   connection?: Connection;
   /** When the desktop last produced the data being shown (ISO time), if known. */
   dataAsOf?(): string | undefined;
+  /** Full-text searches messages across all non-deleted chats on the desktop. */
+  searchMessages?(query: string, filters?: MessageSearchFilters): Promise<MessageSearchPage>;
   /** Null when the desktop is not reachable from here. */
   desktop: DesktopApi | null;
 }

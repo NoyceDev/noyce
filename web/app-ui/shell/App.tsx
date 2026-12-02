@@ -205,6 +205,7 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
   const [settingsOpen, setSettingsOpen] = useState(false);
   const closeSettings = useCallback(() => setSettingsOpen(false), []);
   const [searchMode, setSearchMode] = useState<PaletteMode | null>(null);
+  const [focusEventId, setFocusEventId] = useState<string | null>(null);
   const workspaceBridgeRef = useRef<WorkspaceBridge | null>(null);
   // A chosen accent is derived for the current light, dark or high-contrast theme.
   useEffect(() => { applyAccent(readAccent()); }, []);
@@ -396,6 +397,7 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
           chats={(chats || []).filter((c) => !c.archived).flatMap((c) => [c, ...c.subagents])}
           projects={projects}
           workspace={route.view === 'chat' ? workspaceBridgeRef.current : null}
+          onSearchMessages={source.searchMessages ? (q, f) => source.searchMessages!(q, f) : undefined}
           commands={[
             { id: 'nav-home', title: 'New chat', detail: 'Navigation', action: () => go('home') },
             { id: 'nav-insights', title: 'Insights', detail: 'Navigation', action: () => go('insights') },
@@ -409,7 +411,7 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
               action: () => setPanelOpen((open) => !open),
             }] : []),
           ]}
-          onOpen={(id) => go('chat', id)}
+          onOpen={(id, eventId) => { setFocusEventId(eventId ?? null); go('chat', id); }}
           onOpenProject={(p) => { setStartIn(p); go('home'); }}
           onClose={() => setSearchMode(null)}
         />
@@ -434,7 +436,7 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
         {route.view === 'home' && (
           <Home key={startIn?.folder || 'home'} startIn={startIn} source={source} name={name} chats={chats?.filter((chat) => !chat.archived) ?? null} limits={limits} agent={agent} onAgent={setAgent} onOpenChat={(id) => go('chat', id)} onLaunched={(id) => { refresh(); setLaunchedAt(Date.now()); go('chat', id); }} onCompare={(a, b) => { refresh(); setLaunchedAt(Date.now()); go('compare', `${a},${b}`); }} />
         )}
-        {route.view === 'chat' && current && <Chat key={route.chatId || current.id} source={source} chat={current} limits={limits} onOpenChat={(id) => go('chat', id)} panelOpen={panelOpen} onOpenPanel={() => setPanelOpen(true)} onClosePanel={() => setPanelOpen(false)} layout={workspaceLayout} onChanged={refresh} workspaceBridgeRef={workspaceBridgeRef} />}
+        {route.view === 'chat' && current && <Chat key={route.chatId || current.id} source={source} chat={current} limits={limits} onOpenChat={(id) => go('chat', id)} panelOpen={panelOpen} onOpenPanel={() => setPanelOpen(true)} onClosePanel={() => setPanelOpen(false)} layout={workspaceLayout} onChanged={refresh} workspaceBridgeRef={workspaceBridgeRef} focusEventId={focusEventId} onFocused={() => setFocusEventId(null)} />}
         {route.view === 'chat' && !current && (
           <main className="panel empty" style={{ flex: 1 }}>{chats === null ? <div style={{ width: 'min(720px, 100%)', margin: '0 auto', alignSelf: 'flex-start', padding: 28 }}><SkChat /></div> : 'This chat is not on this computer.'}</main>
         )}

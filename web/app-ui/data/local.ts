@@ -396,4 +396,15 @@ export class LocalSource implements Source {
   async chooseFolder(): Promise<string | null> {
     return (await bridge()?.chooseWorkspace?.()) ?? null;
   }
+
+  async searchMessages(query: string, filters: import('./source').MessageSearchFilters = {}): Promise<import('./source').MessageSearchPage> {
+    const params = new URLSearchParams({ q: query });
+    if (filters.project) params.set('project', filters.project);
+    if (filters.agent) params.set('agent', filters.agent);
+    if (filters.from) params.set('from', filters.from);
+    if (filters.to) params.set('to', filters.to);
+    if (filters.limit != null) params.set('limit', String(filters.limit));
+    if (filters.offset != null) params.set('offset', String(filters.offset));
+    return get<import('./source').MessageSearchPage>(`/api/v1/search/messages?${params.toString()}`);
+  }
 }

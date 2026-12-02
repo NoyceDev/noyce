@@ -154,6 +154,7 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/v1/sessions", get(list_sessions_handler))
         .route("/api/v1/conversations", get(list_conversations_handler))
+        .route("/api/v1/search/messages", get(search_messages_handler))
         .route("/api/v1/sessions/hosted", get(list_hosted_sessions_handler))
         .route("/api/v1/sessions/launch", post(launch_session_handler))
         .route("/api/v1/wsl/distros", get(wsl_distros_handler))

@@ -2,6 +2,168 @@
 
 use super::*;
 
+/// Query parameters for full-text message search across all chats.
+#[derive(Debug, Deserialize)]
+pub struct SearchMessagesQuery {
+    /// Search query string (1..=200 chars).
+    pub q: Option<String>,
+    /// Optional project id or display name filter.
+    pub project: Option<String>,
+    /// Optional agent filter (`claude`, `codex`, `antigravity`).
+    pub agent: Option<String>,
+    /// Optional inclusive lower date/time bound (`YYYY-MM-DD` or RFC 3339).
+    pub from: Option<String>,
+    /// Optional inclusive upper date/time bound (`YYYY-MM-DD` or RFC 3339).
+    pub to: Option<String>,
+    /// Maximum hits per page (`1..=100`, default 30).
+    pub limit: Option<usize>,
+    /// Zero-based pagination offset (max 10,000).
+    pub offset: Option<usize>,
+}
+
+const MAX_SEARCH_QUERY_CHARS: usize = 200;
+const MAX_SEARCH_FILTER_CHARS: usize = 128;
+const MAX_SEARCH_OFFSET: usize = 10_000;
+
+fn normalize_date_bound(raw: &str, end_of_day: bool) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.len() == 10
+        && trimmed.as_bytes()[4] == b'-'
+        && trimmed.as_bytes()[7] == b'-'
+        && chrono::NaiveDate::parse_from_str(trimmed, "%Y-%m-%d").is_ok()
+    {
+        return Ok(if end_of_day {
+            format!("{trimmed}T23:59:59.999Z")
+        } else {
+            format!("{trimmed}T00:00:00Z")
+        });
+    }
+    chrono::DateTime::parse_from_rfc3339(trimmed)
+        .map(|dt| dt.with_timezone(&chrono::Utc).to_rfc3339())
+        .map_err(|_| {
+            format!(
+                "Invalid date filter '{trimmed}'. Use YYYY-MM-DD or an ISO-8601 timestamp, then try again."
+            )
+        })
+}
+
+/// Validates and normalizes search parameters shared by HTTP and Remote dispatch.
+pub(crate) fn validate_search_params(
+    raw_query: Option<&str>,
+    project: Option<&str>,
+    agent: Option<&str>,
+    from: Option<&str>,
+    to: Option<&str>,
+    limit: Option<usize>,
+    offset: Option<usize>,
+) -> Result<(String, gnomcode_store::ChatSearchFilters), String> {
+    let query = raw_query.unwrap_or("").trim();
+    if query.is_empty() {
+        return Err("Enter at least one search term to search messages.".to_owned());
+    }
+    if query.chars().count() > MAX_SEARCH_QUERY_CHARS {
+        return Err(format!(
+            "Search query is too long (maximum {MAX_SEARCH_QUERY_CHARS} characters). Shorten your query and try again."
+        ));
+    }
+    let project = project.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(p) = project
+        && p.chars().count() > MAX_SEARCH_FILTER_CHARS
+    {
+        return Err(
+            "Project filter is too long. Pick a project from the list and try again.".to_owned(),
+        );
+    }
+    let agent = match agent.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(a) => {
+            let lower = a.to_ascii_lowercase();
+            match lower.as_str() {
+                "claude" | "claude-code" => Some("claude-code".to_owned()),
+                "codex" => Some("codex".to_owned()),
+                "antigravity" => Some("antigravity".to_owned()),
+                _ => {
+                    return Err(format!(
+                        "Unknown agent filter '{a}'. Choose Claude, Codex, or Antigravity, then try again."
+                    ));
+                }
+            }
+        }
+        None => None,
+    };
+    let from = match from.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(v) => Some(normalize_date_bound(v, false)?),
+        None => None,
+    };
+    let to = match to.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(v) => Some(normalize_date_bound(v, true)?),
+        None => None,
+    };
+    if let (Some(f), Some(t)) = (&from, &to)
+        && f > t
+    {
+        return Err(
+            "The start date is after the end date. Adjust the date range and try again.".to_owned(),
+        );
+    }
+    let limit = limit.unwrap_or(30).clamp(1, 100);
+    let offset = offset.unwrap_or(0).min(MAX_SEARCH_OFFSET);
+    Ok((
+        query.to_owned(),
+        gnomcode_store::ChatSearchFilters {
+            project: project.map(str::to_owned),
+            agent,
+            from,
+            to,
+            limit,
+            offset,
+        },
+    ))
+}
+
+pub(super) async fn search_messages_handler(
+    headers: HeaderMap,
+    Query(query): Query<SearchMessagesQuery>,
+    State(state): State<AppState>,
+) -> Result<impl IntoResponse, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    let (needle, filters) = match validate_search_params(
+        query.q.as_deref(),
+        query.project.as_deref(),
+        query.agent.as_deref(),
+        query.from.as_deref(),
+        query.to.as_deref(),
+        query.limit,
+        query.offset,
+    ) {
+        Ok(valid) => valid,
+        Err(message) => {
+            return Ok((StatusCode::BAD_REQUEST, Json(json!({ "error": message }))));
+        }
+    };
+    let db = state.db.lock().await;
+    match db.search_chat_messages(&needle, &filters) {
+        Ok(page) => Ok((
+            StatusCode::OK,
+            Json(json!({
+                "query": needle,
+                "hits": page.hits,
+                "total": page.total,
+                "has_more": page.has_more,
+                "indexing": page.indexing,
+            })),
+        )),
+        Err(err) => {
+            tracing::warn!(error = %err, "message search failed");
+            Ok((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "error": "Could not search local chat history right now. Wait a moment and try again."
+                })),
+            ))
+        }
+    }
+}
+
 /// Query parameters for retrieving chat events.
 #[derive(Debug, Deserialize)]
 pub struct ChatQuery {
@@ -490,5 +652,173 @@ mod tests {
                 .is_some_and(|u| u.starts_with("data:image/png;base64,"))
         );
         let _ = std::fs::remove_file(&img_path);
+    }
+
+    #[tokio::test]
+    async fn search_messages_endpoint_validates_filters_and_paginates() {
+        let mut db = gnomcode_store::Database::open_in_memory().expect("db");
+        let p1 = gnomcode_core::Project {
+            id: "proj-alpha".into(),
+            canonical_key: "alpha".into(),
+            repo_root: "/repo/alpha".into(),
+            name: "Alpha".into(),
+            git_branch: Some("main".into()),
+        };
+        let p2 = gnomcode_core::Project {
+            id: "proj-beta".into(),
+            canonical_key: "beta".into(),
+            repo_root: "/repo/beta".into(),
+            name: "Beta".into(),
+            git_branch: Some("main".into()),
+        };
+        let s1 = gnomcode_core::Session {
+            id: "claude:s1".into(),
+            agent: gnomcode_core::AgentId::ClaudeCode,
+            surface: gnomcode_core::Surface::Cli,
+            project_id: "proj-alpha".into(),
+            parent_session_id: None,
+            model: Some("claude-sonnet-4".into()),
+            title: Some("Fix webhook retries".into()),
+            state: gnomcode_core::SessionState::Idle,
+            pid: None,
+            started_at: chrono::DateTime::parse_from_rfc3339("2026-11-10T10:00:00Z")
+                .expect("ts")
+                .with_timezone(&chrono::Utc),
+            last_event_at: chrono::DateTime::parse_from_rfc3339("2026-11-10T10:05:00Z")
+                .expect("ts")
+                .with_timezone(&chrono::Utc),
+        };
+        let s2 = gnomcode_core::Session {
+            id: "codex:s2".into(),
+            agent: gnomcode_core::AgentId::Codex,
+            surface: gnomcode_core::Surface::Cli,
+            project_id: "proj-beta".into(),
+            parent_session_id: None,
+            model: Some("o3".into()),
+            title: Some("Deploy worker".into()),
+            state: gnomcode_core::SessionState::Idle,
+            pid: None,
+            started_at: chrono::DateTime::parse_from_rfc3339("2026-11-12T10:00:00Z")
+                .expect("ts")
+                .with_timezone(&chrono::Utc),
+            last_event_at: chrono::DateTime::parse_from_rfc3339("2026-11-12T10:05:00Z")
+                .expect("ts")
+                .with_timezone(&chrono::Utc),
+        };
+        let events = vec![
+            gnomcode_core::ChatEvent {
+                event_id: "evt-1".into(),
+                session_id: "claude:s1".into(),
+                turn_index: 1,
+                role: gnomcode_core::ChatRole::User,
+                content: "Webhook delivery fails when signature header is missing".into(),
+                tool_name: None,
+                status: None,
+                created_at: chrono::DateTime::parse_from_rfc3339("2026-11-10T10:01:00Z")
+                    .expect("ts")
+                    .with_timezone(&chrono::Utc),
+            },
+            gnomcode_core::ChatEvent {
+                event_id: "evt-2".into(),
+                session_id: "codex:s2".into(),
+                turn_index: 1,
+                role: gnomcode_core::ChatRole::Assistant,
+                content: "Added webhook backoff retry queue".into(),
+                tool_name: None,
+                status: None,
+                created_at: chrono::DateTime::parse_from_rfc3339("2026-11-12T10:02:00Z")
+                    .expect("ts")
+                    .with_timezone(&chrono::Utc),
+            },
+        ];
+        let cp = gnomcode_store::SourceCheckpoint {
+            file_path: "test-search.jsonl".into(),
+            last_read_offset: 0,
+            file_size: 10,
+            fingerprint: "fp-search".into(),
+            last_ingested_at: chrono::Utc::now(),
+        };
+        db.commit_batch_with_chat(&[p1, p2], &[s1, s2], &[], &[], &[], &cp, &events)
+            .expect("commit");
+
+        let app = build_router(AppState {
+            db: Arc::new(Mutex::new(db)),
+            bearer_token: "search-token".into(),
+            orchestrator: None,
+            remote: Arc::new(crate::remote::RemoteManager::new()),
+        });
+
+        // 1. Valid search returns both hits with highlighted snippets.
+        let req = Request::builder()
+            .uri("/api/v1/search/messages?q=webhook&limit=1&offset=0")
+            .header("Host", "127.0.0.1")
+            .header("Authorization", "Bearer search-token")
+            .body(Body::empty())
+            .expect("req");
+        let res = app.clone().oneshot(req).await.expect("res");
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(res.into_body(), 16384)
+            .await
+            .expect("body");
+        let payload: Value = serde_json::from_slice(&body).expect("json");
+        assert_eq!(payload["total"], 2);
+        assert_eq!(payload["has_more"], true);
+        assert_eq!(payload["hits"][0]["event_id"], "evt-2");
+        assert_eq!(payload["hits"][0]["chat_id"], "codex:s2");
+        assert!(
+            payload["hits"][0]["snippet"]
+                .as_str()
+                .is_some_and(|s| s.contains("<mark>"))
+        );
+
+        // 2. Filter by agent and date range.
+        let req = Request::builder()
+            .uri("/api/v1/search/messages?q=webhook&agent=claude&from=2026-11-10&to=2026-11-10")
+            .header("Host", "127.0.0.1")
+            .header("Authorization", "Bearer search-token")
+            .body(Body::empty())
+            .expect("req");
+        let res = app.clone().oneshot(req).await.expect("res");
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(res.into_body(), 16384)
+            .await
+            .expect("body");
+        let payload: Value = serde_json::from_slice(&body).expect("json");
+        assert_eq!(payload["total"], 1);
+        assert_eq!(payload["hits"][0]["chat_id"], "claude:s1");
+
+        // 3. Empty query returns 400 with actionable error.
+        let req = Request::builder()
+            .uri("/api/v1/search/messages?q=%20%20")
+            .header("Host", "127.0.0.1")
+            .header("Authorization", "Bearer search-token")
+            .body(Body::empty())
+            .expect("req");
+        let res = app.clone().oneshot(req).await.expect("res");
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        let body = axum::body::to_bytes(res.into_body(), 16384)
+            .await
+            .expect("body");
+        let payload: Value = serde_json::from_slice(&body).expect("json");
+        assert!(payload["error"].as_str().is_some_and(|m| !m.is_empty()));
+
+        // 4. Invalid date returns 400.
+        let req = Request::builder()
+            .uri("/api/v1/search/messages?q=webhook&from=not-a-date")
+            .header("Host", "127.0.0.1")
+            .header("Authorization", "Bearer search-token")
+            .body(Body::empty())
+            .expect("req");
+        let res = app.clone().oneshot(req).await.expect("res");
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+        // 5. Missing auth returns 401.
+        let req = Request::builder()
+            .uri("/api/v1/search/messages?q=webhook")
+            .header("Host", "127.0.0.1")
+            .body(Body::empty())
+            .expect("req");
+        let res = app.oneshot(req).await.expect("res");
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
     }
 }

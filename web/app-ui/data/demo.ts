@@ -229,4 +229,10 @@ export class DemoSource implements Source {
       default: throw new Error(DEMO_NOTE);
     }
   }
+
+  async searchMessages(query: string): Promise<import('./source').MessageSearchPage> {
+    const q = query.trim().toLowerCase();
+    if (!q) return { query, hits: [], total: 0, has_more: false, indexing: false };
+    return { query, hits: [], total: 0, has_more: false, indexing: false };
+  }
 }

@@ -1270,21 +1270,41 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
             }
         }
         Some("search") => {
-            let query = request.get("query").and_then(Value::as_str).unwrap_or("");
-            if query.len() > 200 {
-                return json!({"type":"error","message":"Search is too long"});
-            }
+            let raw_query = request.get("query").and_then(Value::as_str);
+            let project = request.get("project").and_then(Value::as_str);
+            let agent = request.get("agent").and_then(Value::as_str);
+            let from = request.get("from").and_then(Value::as_str);
+            let to = request.get("to").and_then(Value::as_str);
             let limit = request
                 .get("limit")
                 .and_then(Value::as_u64)
-                .unwrap_or(40)
-                .clamp(1, 100) as usize;
+                .map(|v| v as usize);
+            let offset = request
+                .get("offset")
+                .and_then(Value::as_u64)
+                .map(|v| v as usize);
+            let (needle, filters) = match crate::api::validate_search_params(
+                raw_query, project, agent, from, to, limit, offset,
+            ) {
+                Ok(valid) => valid,
+                Err(message) => return json!({"type":"error","message":message}),
+            };
             let db = db.lock().await;
-            match db.search_chat_content(query, limit) {
-                Ok(hits) => {
-                    json!({"type":"search","query":query,"hits":hits.into_iter().map(|(session_id, snippet, at)| json!({"session_id":session_id,"snippet":snippet,"at":at})).collect::<Vec<_>>()})
+            match db.search_chat_messages(&needle, &filters) {
+                Ok(page) => {
+                    json!({
+                        "type": "search",
+                        "query": needle,
+                        "hits": page.hits,
+                        "total": page.total,
+                        "has_more": page.has_more,
+                        "indexing": page.indexing,
+                    })
                 }
-                Err(_) => json!({"type":"error","message":"Could not search"}),
+                Err(_) => json!({
+                    "type": "error",
+                    "message": "Could not search local chat history right now. Wait a moment and try again."
+                }),
             }
         }
         Some("chat") => {
