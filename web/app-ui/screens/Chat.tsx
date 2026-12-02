@@ -65,7 +65,7 @@ function ReplyMarkdown({ text, thought = false }: { text: string; thought?: bool
   }} />;
 }
 
-type Step = { tool: string; text: string };
+type Step = { id?: string; tool: string; text: string };
 type Block =
   | { kind: 'message'; m: Message }
   | { kind: 'thought'; m: Message }
@@ -85,7 +85,7 @@ function blocks(messages: Message[]): Block[] {
       let group = out[out.length - 1];
       if (group?.kind !== 'tools') { group = { kind: 'tools', steps: [], images: [] }; out.push(group); }
       if (m.tool === 'image') group.images.push({ id: m.id, count: Math.max(1, m.text.split('[Image]').length - 1) });
-      else group.steps.push({ tool: m.tool || 'Tool', text: m.text.trim() });
+      else group.steps.push({ id: m.id, tool: m.tool || 'Tool', text: m.text.trim() });
     } else if (m.thought) out.push({ kind: 'thought', m });
     else out.push({ kind: 'message', m });
   }
