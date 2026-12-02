@@ -1152,6 +1152,7 @@ button.tool-line:hover { color: var(--text-2); }
 .segmented { box-sizing: border-box; height: var(--control-height); padding: 0; border: 0; gap: 0; }
 .segmented button { box-sizing: border-box; height: var(--control-height); min-height: var(--control-height); }
 
+.chat-workspace[data-split-tree='true'] > .overview, .chat-workspace .overview { overflow-y: auto; }
 .bubble-wrap.queued { position: relative; }
 .queued-actions { display: none; align-items: center; gap: 4px; justify-content: flex-end; margin-top: 4px; }
 .bubble-wrap.queued:hover .queued-actions,
