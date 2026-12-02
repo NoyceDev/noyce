@@ -220,6 +220,12 @@ mod tests {
     }
 
     #[test]
+    fn active_window_is_fifteen_minutes_like_the_web_app() {
+        // web/app-ui/data/activity.ts ACTIVE_WINDOW_MS must stay equal to this.
+        assert_eq!(RECENT_ACTIVITY_GRACE_MS, 15 * 60 * 1000);
+    }
+
+    #[test]
     fn rules_apply_without_provider_specific_exceptions() {
         assert_eq!(
             classify_presence("idle", Some(900_000), false),

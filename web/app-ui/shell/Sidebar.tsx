@@ -5,6 +5,7 @@ import { type Chat, type Project, isHiddenProject } from '../data/source';
 import { Confirm } from '../ui/Confirm';
 import { ChatActions } from '../ui/ChatActions';
 import type { Source } from '../data/source';
+import { dotState } from '../data/activity';
 import { ago } from '../ui/format';
 import { Icon } from '../ui/Icon';
 import { LoadingState, SkRows } from '../ui/Skeleton';
@@ -167,7 +168,7 @@ export function Sidebar({ chats, projects, searchContent, width, view, chatId, o
               </div>
               {isOpen && list.map((c) => (
                 <div className="chat-row-wrap" key={c.id}><button type="button" className="chat-row" aria-current={chatId === c.id || (chatId && chatId === c.hostedId) ? 'page' : undefined} onClick={() => onOpenChat(c.id)}>
-                  <span className={`dot ${c.state === 'idle' ? 'none' : c.state}`} aria-label={c.state === 'idle' ? undefined : c.state === 'running' ? 'Running' : 'Needs you'} />
+                  <span className={`dot ${dotState(c)}`} aria-label={dotState(c) === 'none' ? undefined : dotState(c) === 'running' ? 'Running' : 'Needs you'} />
                   <span className="title">{c.title}</span>
                   <span className="when">{ago(c.lastAt)}</span>
                   {found.get(c.id) && <span className="hit">{found.get(c.id)}</span>}

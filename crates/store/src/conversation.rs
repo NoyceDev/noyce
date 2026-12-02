@@ -274,6 +274,24 @@ impl Database {
         Ok(self.conn.query_row("SELECT host_id,native_id,needs_context FROM conversation_member WHERE conversation_id=?1 ORDER BY position DESC LIMIT 1",[root],|row| Ok((row.get(0)?,row.get(1)?,row.get(2)?))).optional()?)
     }
 
+    /// Every ID a conversation goes by: its own, each current host and each native session.
+    /// Sorted, once each.
+    ///
+    /// # Errors
+    /// Returns an error if the lookup fails.
+    pub fn conversation_member_ids(&self, id: &str) -> Result<Vec<String>, Error> {
+        let root = self.conversation_id(id)?;
+        let mut statement = self.conn.prepare(
+            "SELECT ?1 UNION SELECT host_id FROM conversation_member WHERE conversation_id=?1
+             UNION SELECT native_id FROM conversation_member WHERE conversation_id=?1 AND native_id IS NOT NULL
+             ORDER BY 1",
+        )?;
+        let ids = statement
+            .query_map([&root], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(ids)
+    }
+
     /// Hosts bound to a thinking, tool or approval session that are absent from `live_hosts`:
     /// the candidates [`Self::end_exited_hosted_sessions`] would end.
     ///
@@ -723,6 +741,26 @@ mod tests {
             db.conversation_chat("first-host", None, None)
                 .expect("empty")
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn member_ids_name_the_conversation_its_hosts_and_native_sessions() {
+        let db = Database::open_in_memory().expect("db");
+        db.bind_conversation_host("host-a", "codex:first")
+            .expect("bind");
+        db.continue_conversation("host-a", "host-b")
+            .expect("switch");
+        db.bind_conversation_host("host-b", "claude-code:second")
+            .expect("bind");
+        assert_eq!(
+            db.conversation_member_ids("claude-code:second")
+                .expect("ids"),
+            ["claude-code:second", "codex:first", "host-a", "host-b"]
+        );
+        assert_eq!(
+            db.conversation_member_ids("lonely").expect("ids"),
+            ["lonely"]
         );
     }
 

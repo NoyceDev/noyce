@@ -1122,10 +1122,19 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
                         }
                     }
                     match active_conversation_id(&db, id, &sessions, &hosted) {
-                        Ok(native) => db
-                            .delete_session_chat_with_host(&native, id)
-                            .and_then(|_| db.hide_conversation(id))
-                            .and_then(|()| db.hide_conversation(&native)),
+                        Ok(native) => {
+                            let ids = crate::attachments::chat_attachment_ids(&db, id, &native);
+                            let deleted = db
+                                .delete_session_chat_with_host(&native, id)
+                                .and_then(|_| db.hide_conversation(id))
+                                .and_then(|()| db.hide_conversation(&native));
+                            if deleted.is_ok() {
+                                tokio::spawn(
+                                    crate::attachments::remove_chat_attachments_everywhere(ids),
+                                );
+                            }
+                            deleted
+                        }
                         Err(error) => Err(error),
                     }
                 }

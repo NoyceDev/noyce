@@ -522,7 +522,12 @@ details[open] > .control-disclosure::before { transform: rotate(45deg); }
 .branch-options { display: grid; gap: var(--s1); max-height: 220px; overflow-y: auto; }
 .pane-actions { display: flex; align-items: center; gap: var(--s2); padding: var(--s2); }
 .add-pane { position: relative; }
-.add-pane-menu { position: absolute; left: 0; top: 100%; z-index: 20; min-width: 250px; max-width: min(400px, 85vw); background: var(--panel); border: 1px solid var(--line-strong); border-radius: var(--r-sm); padding: var(--s3); display: grid; gap: var(--s2); }
+.add-pane-heading { color: var(--muted); font-size: var(--t-small); padding: var(--s2) var(--s3) 0; }
+.add-pane-item { min-width: 0; max-width: 100%; justify-content: flex-start; text-align: left; }
+.add-pane-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.add-pane-outside { box-sizing: border-box; height: var(--control-height); padding: 0 var(--s3); display: flex; align-items: center; color: var(--muted); }
+.add-pane-empty, .add-pane-note { margin: 0; padding: 0 var(--s3); color: var(--muted); font-size: var(--t-small); overflow-wrap: anywhere; }
+.add-pane-menu { box-sizing: border-box; position: absolute; left: 0; top: 100%; z-index: 20; width: max-content; min-width: min(250px, calc(100vw - 2 * var(--s3))); max-width: min(360px, calc(100vw - 2 * var(--s3))); background: var(--panel); border: 1px solid var(--line-strong); border-radius: var(--r-sm); padding: var(--s3); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s2); }
 .instance-pane { min-width: 0; min-height: 0; }
 .instance-pane > :is(.term-pane, .diff-pane) { display: flex; flex-direction: column; width: 100% !important; height: 100%; min-width: 0; margin: 0; border: 0; }
 .instance-pane > .browser-pane { display: flex; flex-direction: column; width: 100%; height: 100%; min-width: 0; margin: 0; border: 0; }
@@ -1011,7 +1016,7 @@ button.tool-line:hover { color: var(--text-2); }
   .overview-layout-actions { display: flex; flex-wrap: wrap; gap: var(--s1); }
   .overview-layout-actions .btn { font-size: var(--t-small); padding-inline: var(--s2); }
   .overview-layout label { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); font-size: var(--t-small); }
-  .overview-layout form { display: grid; gap: var(--s2); }
+  .overview-layout form { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s2); }
   .overview-layout input { width: 100%; min-height: 32px; padding-inline: var(--s2); }
   .overview-layout input { color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; min-height: 28px; }
   .dock-targets { position: absolute; inset: 0; z-index: 9; pointer-events: none; }
@@ -1299,4 +1304,18 @@ button.tool-line:hover { color: var(--text-2); }
   .titlebar[data-chat='true'] .crumb b { font-weight: 600; }
   .titlebar .chat-actions > summary { min-width: 44px; min-height: 44px; color: var(--muted); }
   .titlebar .chat-actions > summary svg { width: 20px; height: 20px; stroke-width: 2.6; }
+}
+
+/* Pointer cursor for everything clickable, one rule set (zero specificity so grab/resize cursors above still win). */
+:where(button, [role="button"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"], [role="tab"], [role="switch"], [role="checkbox"], [role="radio"], a[href], summary, label[for], select, input[type="checkbox"], input[type="radio"], input[type="range"], input[type="color"], input[type="file"], .btn, .chat-row, .check-item, .chip, .pill) { cursor: pointer; }
+:where(button, [role="button"], [role="menuitem"], [role="option"], [role="tab"], summary, a[href], label[for], .btn, .chat-row, .chip, .pill) :where(span, svg, strong, small, em, b, i, img) { cursor: inherit; user-select: none; }
+:where(button, [role="button"], [role="menuitem"], [role="tab"], summary, .btn, .chip, .pill) { user-select: none; }
+:where(button:disabled, [aria-disabled="true"], [role="button"][aria-disabled="true"], .btn:disabled, select:disabled, input:disabled) { cursor: not-allowed; }
+:where([role="separator"][aria-orientation="vertical"], .resizer, .split-pane-divider) { cursor: col-resize; }
+:where(input:not([type]), input[type="text"], input[type="search"], input[type="url"], input[type="email"], input[type="password"], input[type="number"], textarea, [contenteditable="true"], [contenteditable="plaintext-only"]) { cursor: text; }
+.add-pane-outside { cursor: default; }
+.add-pane-tag { flex: none; margin-left: auto; padding: 0 var(--s2); border-radius: var(--r-sm); background: var(--raised); color: var(--muted); font-size: var(--t-small); }
+@media (max-width: 600px) {
+  .add-pane { position: static; }
+  .add-pane-menu { position: fixed; left: var(--s3); right: var(--s3); top: auto; width: auto; min-width: 0; max-width: none; margin-top: var(--s2); }
 }

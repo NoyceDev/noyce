@@ -1,5 +1,7 @@
 // A conversation: readable centred column, quiet tool activity, approvals and the
 // run-out switch inline, and the overview panel on the right.
+import { dotState } from '../data/activity';
+import { addPaneChoices } from './addPaneChoices';
 import { highlightLines, isCode } from '../ui/highlight';
 import MarkdownIt from 'markdown-it';
 import { type CSSProperties, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -401,6 +403,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
   const [browserViews, setBrowserViews] = useState<{ id: string; url: string }[]>([]);
   const [terminalViews, setTerminalViews] = useState<{ id: string; chat: ChatT; workspace: boolean }[]>([]);
   const [agentChoices, setAgentChoices] = useState<ChatT[]>([]);
+  const paneChoices = addPaneChoices(agentChoices, chat.id);
   const [activeTool, setActiveTool] = useState<ToolName>('file');
   const [dragToolDock, setDragToolDock] = useState(false);
   const { dock: toolDock, split: splitTools, order: toolOrder } = layout.tools;
@@ -524,7 +527,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
       },
       openFile: async (path) => {
         const r = await source.command({ type: 'repo_file', session_id: chat.id, path }, 'repo_file');
-        openPreview({ ...toPreview(r), inRepo: true });
+        openPreview({ ...toPreview(r), inRepo: r.attachment !== true });
       },
       activatePane: (pane) => {
         if (pane === 'file' || pane === 'diff' || pane === 'terminal') setActiveTool(pane);
@@ -698,9 +701,14 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
             <div className="add-pane-menu" onClick={(event) => { if ((event.target as Element).closest('button')) { const menu = event.currentTarget.closest('details'); if (menu) menu.open = false; } }}><button type="button" className="btn" onClick={() => openTerminal('workspace', true)}>New workspace terminal</button>
               <button type="button" className="btn" onClick={() => openTerminal('agent')}>Main agent terminal</button>
               <button type="button" className="btn" onClick={() => openBrowser('http://localhost:3000')}>New browser preview</button>
-              <span className="small faint">Attach another running agent</span>
-              {agentChoices.flatMap((item) => [item, ...item.subagents]).filter((item) => item.id !== chat.id && (item.hostedId || item.managed) && !['ended', 'error'].includes(item.state)).map((item) => <button key={item.id} type="button" className="btn" onClick={() => attachTerminal(item.hostedId || item.id, item, false)}>{item.title || item.project} · {item.agent}</button>)}
-              {!agentChoices.some((item) => item.id !== chat.id && (item.hostedId || item.managed)) && <span className="small faint">Start another agent chat to attach its terminal here.</span>}
+              <span className="add-pane-heading">Attach another running agent</span>
+              {paneChoices.attachable.map((item) => { const label = `${item.title || item.project} · ${item.agent}`; return <button key={item.id} type="button" className="btn add-pane-item" title={label} aria-label={label} onClick={() => attachTerminal(item.hostedId || item.id, item, false)}><span className="add-pane-label">{label}</span>{item.state === 'waiting' && <span className="add-pane-tag">Waiting</span>}</button>; })}
+              {paneChoices.attachable.length === 0 && <span className="add-pane-empty">No agents are running right now.</span>}
+              {paneChoices.outside.length > 0 && <>
+                <span className="add-pane-heading">Running outside Gnomcode</span>
+                <p className="add-pane-note">Started in another app, so Gnomcode can watch these but cannot attach a terminal. Open one and choose Continue in Gnomcode to take it over.</p>
+                {paneChoices.outside.map((item) => { const label = `${item.title || item.project} · ${item.agent}`; return <span key={item.id} className="add-pane-item add-pane-outside" title={label} aria-label={`${label}, running outside Gnomcode`}><span className="add-pane-label">{label}</span></span>; })}
+              </>}
             </div>
           </details>
         </div>
@@ -1071,7 +1079,7 @@ function Overview({ source, chat, messages, refreshKey = 0, position, layout, on
       {chat.subagents.length === 0 && <p className="ov-empty">None in this chat.</p>}
       {chat.subagents.map((s) => (
         <button key={s.id} type="button" className="ov-row" onClick={() => onOpenChat(s.id)}>
-          <span className={`dot ${s.state === 'idle' ? 'none' : s.state}`} aria-hidden="true" />
+          <span className={`dot ${dotState(s)}`} aria-hidden="true" />
           <span className="grow ellipsis">{s.title}</span><span className="meta">{s.state === 'running' ? 'running' : ago(s.lastAt)}</span>
         </button>
       ))}
