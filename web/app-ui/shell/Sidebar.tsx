@@ -7,7 +7,7 @@ import { ChatActions } from '../ui/ChatActions';
 import type { Source } from '../data/source';
 import { ago } from '../ui/format';
 import { Icon } from '../ui/Icon';
-import { SkRows } from '../ui/Skeleton';
+import { LoadingState, SkRows } from '../ui/Skeleton';
 import { usePref } from '../ui/prefs';
 
 const PER_PROJECT = 5;
@@ -128,15 +128,15 @@ export function Sidebar({ chats, projects, searchContent, width, view, chatId, o
             <div className="label">Sort projects</div>
             <div className="filter-pills">{([['recent', 'Most recent'], ['name', 'Name']] as const).map(([v, l]) => <button key={v} type="button" className="pill-btn" aria-pressed={sort === v} onClick={() => setSort(v)}>{l}</button>)}</div>
             <hr />
-            <label className="menu-item check-item"><input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} /><span className="grow">Show archived projects</span></label>
-            <label className="menu-item check-item"><input type="checkbox" checked={showTemp} onChange={(e) => setShowTemp(e.target.checked)} /><span className="grow">Show scratch, temp and agent folders</span></label>
+            <label className="menu-item check-item"><input className="control-check" type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} /><span className="grow">Show archived projects</span></label>
+            <label className="menu-item check-item"><input className="control-check" type="checkbox" checked={showTemp} onChange={(e) => setShowTemp(e.target.checked)} /><span className="grow">Show scratch, temp and agent folders</span></label>
             {filtering && <button type="button" className="menu-item" onClick={() => { setAgentFilter('all'); setStateFilter('all'); setQuery(''); }}><span className="grow">Clear filters</span></button>}
           </div>
         )}
       </div>
 
       <div className="tree">
-        {chats === null && <SkRows n={9} />}
+        <LoadingState loading={chats === null} what="your chats" compact skeleton={<SkRows n={9} />} />
         {chats !== null && groups.length === 0 && <p className="empty">{filtering ? 'No chats match these filters.' : 'No chats yet. Start one with New chat.'}</p>}
         {groups.slice(0, projectLimit).map((g, i) => {
           const isOpen = open[g.project] ?? (filtering || i < 3);

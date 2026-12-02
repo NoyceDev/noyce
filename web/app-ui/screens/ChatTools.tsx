@@ -12,7 +12,7 @@ import { Icon } from '../ui/Icon';
 import { ImageViewer } from '../ui/ImageViewer';
 import { MonacoEditor, type MonacoDiagnostic } from '../ui/MonacoEditor';
 import { saveToDevice } from '../ui/save';
-import { SkRows } from '../ui/Skeleton';
+import { LoadError, LoadingState, SkRows } from '../ui/Skeleton';
 
 const str = (v: unknown, fallback = '') => (typeof v === 'string' ? v : fallback);
 
@@ -257,7 +257,7 @@ function XTermView({ source, terminalId }: { source: Source; terminalId: string 
       {/* Shown on touch screens. A press must not take focus, or the phone keyboard closes. */}
       <div className="term-keys" role="toolbar" aria-label="Terminal keys">
         {TERM_KEYS.map((k) => (
-          <button key={k.key} type="button" aria-label={k.name} onPointerDown={(e) => e.preventDefault()} onClick={() => sendKey.current(k.key)}>{k.label}</button>
+          <button key={k.key} type="button" className="term-key" aria-label={k.name} onPointerDown={(e) => e.preventDefault()} onClick={() => sendKey.current(k.key)}>{k.label}</button>
         ))}
       </div>
     </>
@@ -309,14 +309,24 @@ export function TerminalPane({ source, chat, workspace = false, terminalId, labe
         <div className="term-tabs" role="tablist" aria-label="Terminals">
           {shells.map((id, n) => (
             <div key={id} className="term-tab" data-active={id === active || undefined}>
-              <button type="button" role="tab" aria-selected={id === active} onClick={() => setActive(id)}><Icon name="terminal" size={13} />Shell {n + 1}</button>
+              <button type="button" className="term-tab-label" role="tab" aria-selected={id === active} onClick={() => setActive(id)}><Icon name="terminal" size={13} />Shell {n + 1}</button>
               <button type="button" className="term-tab-x" aria-label={`Close shell ${n + 1}`} title="Close and end this shell" onClick={() => close(id)}><Icon name="close" size={12} /></button>
             </div>
           ))}
         </div>
       )}
       {error && <p className="term-note" role="status">{error}</p>}
-      {workspace && shells === null && <div style={{ padding: 16 }}><SkRows n={3} icon={false} /></div>}
+      {workspace && shells === null && (
+        <div style={{ padding: 16 }}>
+          <LoadingState
+            loading
+            what="the terminal"
+            slowHint="Starting a shell can take a moment."
+            compact
+            skeleton={<SkRows n={3} icon={false} />}
+          />
+        </div>
+      )}
       {active && (workspace || chat.managed || chat.hostedId) && <XTermView key={active} source={source} terminalId={active} />}
     </section>
   );
@@ -526,6 +536,7 @@ export function FilesSection({ source, chat, onOpen }: { source: Source; chat: C
   const [path, setPath] = useState('');
   const [entries, setEntries] = useState<Entry[] | null>(null);
   const [error, setError] = useState('');
+  const [retryTick, setRetryTick] = useState(0);
   const [scrollTop, setScrollTop] = useState(0);
   useEffect(() => {
     if (!open) return;
@@ -533,7 +544,7 @@ export function FilesSection({ source, chat, onOpen }: { source: Source; chat: C
     source.command({ type: 'repo_files', session_id: chat.id, path }, 'repo_files')
       .then((r) => setEntries(((r.entries as Entry[]) || []).sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === 'dir' ? -1 : 1))))
       .catch((e: Error) => { setEntries([]); setError(e.message); });
-  }, [open, path, source, chat.id]);
+  }, [open, path, source, chat.id, retryTick]);
   const read = (p: string) => source.command({ type: 'repo_file', session_id: chat.id, path: p }, 'repo_file').then((r) => onOpen({ ...toPreview(r), inRepo: r.attachment !== true })).catch((e: Error) => setError(e.message));
   return (
     <>
@@ -541,8 +552,14 @@ export function FilesSection({ source, chat, onOpen }: { source: Source; chat: C
       {open && (
         <div className="ov-tree">
           {path && <button type="button" className="ov-file" onClick={() => setPath(path.split('/').slice(0, -1).join('/'))}><Icon name="back" size={14} /><span className="grow ellipsis">{path}</span></button>}
-          {entries === null && <SkRows n={6} />}
-          {error && <p className="ov-empty">{error}</p>}
+          <LoadingState
+            loading={entries === null}
+            error={error}
+            what="folder contents"
+            onRetry={() => setRetryTick((n) => n + 1)}
+            compact
+            skeleton={<SkRows n={6} />}
+          />
           {entries?.length === 0 && !error && <p className="ov-empty">This folder is empty.</p>}
           {entries && entries.length > 80 ? (
             <div className="ov-tree-window" onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}>
@@ -616,8 +633,7 @@ export function ArtifactsSection({ source, chat, onOpen }: { source: Source; cha
     <>
       <div className="ov-sep" />
       <div className="ov-label">Artifacts</div>
-      {failed && <p className="ov-empty" role="status">Could not load artifacts: {failed}</p>}
-      {failed && <button type="button" className="ov-file" onClick={() => setRetry((n) => n + 1)}>Retry loading artifacts</button>}
+      {failed && <LoadError what="artifacts" reason={failed} recovery="" onRetry={() => setRetry((n) => n + 1)} compact />}
       {visible.length > 0 && <p className="ov-empty">Files linked in agent replies.</p>}
       {(all ? visible : visible.slice(0, 5)).map((a) => (
         <button key={str(a.id) || str(a.path)} type="button" className="ov-file" title={str(a.path)} onClick={() => onOpen(toPreview(a))}>
@@ -685,8 +701,14 @@ export function QueueSection({ source, chat }: { source: Source; chat: Chat }) {
   return (
     <>
       <div className="ov-label">Queued</div>
-      {loadFailed && <p className="ov-empty" role="status">Could not load queued messages.</p>}
-      {loadFailed && <button type="button" className="ov-file" onClick={load}>Retry loading queued messages</button>}
+      <LoadingState
+        loading={items === null}
+        error={loadFailed ? 'the desktop did not answer' : ''}
+        what="queued messages"
+        onRetry={load}
+        compact
+        skeleton={<SkRows n={2} icon={false} />}
+      />
       {!loadFailed && items?.length === 0 && <p className="ov-empty">Messages you send while the agent works, or schedule for later, wait here.</p>}
       {items?.map((q) => {
         const timed = scheduledLater(q);
@@ -847,12 +869,13 @@ export function FolderBrowser({ source, start, onPick, onClose }: { source: Sour
   const [typed, setTyped] = useState('');
   const [listing, setListing] = useState<{ path: string; parent: string | null; roots: string[]; folders: { path: string; name: string }[] } | null>(null);
   const [error, setError] = useState('');
+  const [retryTick, setRetryTick] = useState(0);
   useEffect(() => {
     setError('');
     source.command(path ? { type: 'workspaces', path } : { type: 'workspaces' }, 'workspaces')
       .then((r) => { const l = { path: str(r.path), parent: typeof r.parent === 'string' ? r.parent : null, roots: (r.roots as string[]) || [], folders: ((r.folders as { path: string; name: string }[]) || []).sort((a, b) => Number(a.name.startsWith('.')) - Number(b.name.startsWith('.'))) }; setListing(l); setTyped(l.path); })
       .catch((e: Error) => setError(e.message));
-  }, [path, source]);
+  }, [path, source, retryTick]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
     window.addEventListener('keydown', onKey);
@@ -869,8 +892,14 @@ export function FolderBrowser({ source, start, onPick, onClose }: { source: Sour
         </form>
         <div className="browser-list">
           {listing?.parent && <button type="button" className="ov-file" onClick={() => setPath(listing.parent)}><Icon name="back" size={14} /><span className="grow">Up one folder</span></button>}
-          {!listing && !error && <SkRows n={7} />}
-          {error && <p className="ov-empty" role="alert">{error}</p>}
+          <LoadingState
+            loading={!listing && !error}
+            error={error}
+            what="this folder"
+            onRetry={() => setRetryTick((n) => n + 1)}
+            compact
+            skeleton={<SkRows n={7} />}
+          />
           {listing?.folders.map((f) => <button key={f.path} type="button" className="ov-file" onClick={() => setPath(f.path)}><Icon name="folder" size={14} /><span className="grow ellipsis">{f.name}</span></button>)}
           {listing && listing.folders.length === 0 && <p className="ov-empty">No folders inside.</p>}
           {listing && listing.roots.length > 1 && <div className="ov-label">Drives</div>}
