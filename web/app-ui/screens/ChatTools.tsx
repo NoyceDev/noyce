@@ -338,7 +338,7 @@ export function TerminalPane({ source, chat, workspace = false, terminalId, labe
 function CodeView({ text, language, path }: { text: string; language: string; path: string }) {
   const lines = useMemo(() => highlightLines(text, language, path), [text, language, path]);
   return (
-    <div className="code-view" role="region" aria-label={`${path.split('/').pop() || 'File'} contents`} tabIndex={0} style={{ ['--gutter' as string]: `${String(lines.length).length + 1}ch` }}>
+    <div className="code-view" role="region" aria-label={`${path.split(/[\\/]/).pop() || 'File'} contents`} tabIndex={0} style={{ ['--gutter' as string]: `${String(lines.length).length + 1}ch` }}>
       {lines.map((html, i) => <div key={i} className="cl"><span className="ln" aria-hidden="true">{i + 1}</span><code dangerouslySetInnerHTML={{ __html: html || ' ' }} /></div>)}
     </div>
   );
@@ -353,7 +353,7 @@ export function onlyWebLinks(md: MarkdownIt): void {
 
 /** Opens a file in the chat's folder for the file pane; rejects when it is not there. */
 export function openWorkspaceFile(source: Source, chatId: string, path: string, lookupByName = false): Promise<Preview> {
-  return source.command({ type: 'repo_file', session_id: chatId, path, ...(lookupByName ? { lookup_by_name: true } : {}) }, 'repo_file').then((r) => ({ ...toPreview(r), inRepo: true }));
+  return source.command({ type: 'repo_file', session_id: chatId, path, ...(lookupByName ? { lookup_by_name: true } : {}) }, 'repo_file').then((r) => ({ ...toPreview(r), inRepo: r.attachment !== true }));
 }
 
 /** Resolves "./a/../b.md" against a folder ("docs") into a path inside the chat's folder, or null if it escapes. */
@@ -390,7 +390,7 @@ export function followLink(event: { target: EventTarget | null; preventDefault: 
 }
 
 export function toPreview(r: Reply): Preview {
-  return { path: str(r.path), name: str(r.name) || str(r.title) || str(r.path).split('/').pop() || '', kind: str(r.kind), language: str(r.language), content: typeof r.content === 'string' ? r.content : undefined, dataUrl: typeof r.data_url === 'string' ? r.data_url : undefined, revision: typeof r.revision === 'string' ? r.revision : undefined, truncated: Boolean(r.truncated) };
+  return { path: str(r.path), name: str(r.name) || str(r.title) || str(r.path).split(/[\\/]/).pop() || '', kind: str(r.kind), language: str(r.language), content: typeof r.content === 'string' ? r.content : undefined, dataUrl: typeof r.data_url === 'string' ? r.data_url : undefined, revision: typeof r.revision === 'string' ? r.revision : undefined, truncated: Boolean(r.truncated) };
 }
 
 const EDITABLE = new Set(['text', 'code', 'markdown', 'json', 'csv']);
@@ -545,7 +545,7 @@ export function FilesSection({ source, chat, onOpen }: { source: Source; chat: C
       .then((r) => setEntries(((r.entries as Entry[]) || []).sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === 'dir' ? -1 : 1))))
       .catch((e: Error) => { setEntries([]); setError(e.message); });
   }, [open, path, source, chat.id, retryTick]);
-  const read = (p: string) => source.command({ type: 'repo_file', session_id: chat.id, path: p }, 'repo_file').then((r) => onOpen({ ...toPreview(r), inRepo: true })).catch((e: Error) => setError(e.message));
+  const read = (p: string) => source.command({ type: 'repo_file', session_id: chat.id, path: p }, 'repo_file').then((r) => onOpen({ ...toPreview(r), inRepo: r.attachment !== true })).catch((e: Error) => setError(e.message));
   return (
     <>
       <button type="button" className="ov-row" aria-expanded={open} onClick={() => setOpen((v) => !v)}><Icon name="folder" /><span className="grow">Files</span><Icon name={open ? 'chevronDown' : 'chevronRight'} size={14} /></button>
@@ -822,7 +822,7 @@ export async function previewLocalFile(file: File): Promise<Preview> {
   return { path: file.name, name: file.name, kind, language, content: await file.text(), truncated: false, inRepo: false };
 }
 
-/** Copies files into the chat's folder on the desktop and returns the message to send. */
+/** Saves files in Gnomcode's data folder on the desktop (never in the project) and returns the message to send. */
 export async function withAttachments(source: Source, chatId: string, text: string, files: File[], signal?: AbortSignal): Promise<string> {
   if (files.length === 0) return text;
   const paths: string[] = [];
@@ -937,11 +937,11 @@ export function Attachments({ source, chat, files, onOpen }: { source: Source; c
     }
     return () => { alive = false; };
   }, [source, chat.id, files]);
-  const open = (path: string) => { setFailed(''); source.command({ type: 'repo_file', session_id: chat.id, path }, 'repo_file').then((r) => onOpen({ ...toPreview(r), inRepo: true })).catch((e: Error) => setFailed(`Could not open ${path.split('/').pop() || path}: ${reason(e, 'no answer')}. It may have been moved or deleted.`)); };
+  const open = (path: string) => { setFailed(''); source.command({ type: 'repo_file', session_id: chat.id, path }, 'repo_file').then((r) => onOpen({ ...toPreview(r), inRepo: r.attachment !== true })).catch((e: Error) => setFailed(`Could not open ${path.split(/[\\/]/).pop() || path}: ${reason(e, 'no answer')}. It may have been moved or deleted.`)); };
   return (
     <div className="attachments">
       {files.map((path) => {
-        const name = path.split('/').pop() || path;
+        const name = path.split(/[\\/]/).pop() || path;
         return thumbs[path]
           ? <button key={path} type="button" className="attach-thumb" title={name} onClick={() => open(path)}><img src={thumbs[path]} alt={name} /></button>
           : <button key={path} type="button" className="attach-chip" title={path} onClick={() => open(path)}><Icon name={IMAGE.test(path) ? 'file' : 'attach'} size={13} /><span className="ellipsis">{name}</span></button>;

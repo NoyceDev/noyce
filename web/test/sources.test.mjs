@@ -59,3 +59,13 @@ test('collectSessionSources extracts and deduplicates session attachment paths',
     { path: '.gnomcode/attachments/c3-shot.png', name: 'c3-shot.png', kind: 'image' },
   ]);
 });
+
+test('collectSessionSources names attachments kept in the data folder by their file name', () => {
+  const sources = collectSessionSources([
+    {
+      role: 'user',
+      text: 'Look\n\nAttached files:\n- C:\\Users\\me\\.gnomcode\\attachments\\host-1\\a1-shot.png\n- /mnt/c/Users/me/.gnomcode/attachments/host-1/b2-notes.md',
+    },
+  ]);
+  assert.deepEqual(sources.map((s) => s.name), ['a1-shot.png', 'b2-notes.md']);
+});

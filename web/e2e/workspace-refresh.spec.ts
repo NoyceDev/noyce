@@ -77,7 +77,7 @@ test('separate workspace shells and a second agent have independent pane identit
     const response = await route.fetch();
     const body = await response.json();
     const first = body.sessions?.[0];
-    if (first) { first.managed = true; body.sessions.push({ ...first, id: 'codex:worker-fixture', title: 'Review worker', hosted_id: 'worker-fixture', managed: true }); }
+    if (first) { first.managed = true; body.sessions.push({ ...first, id: 'codex:worker-fixture', title: 'Review worker', hosted_id: 'worker-fixture', managed: true, live: { state: 'working' } }); }
     await route.fulfill({ response, json: body });
   });
   let shells = 0;
@@ -511,4 +511,65 @@ test('overview pane scrolls vertically when content overflows', async ({ page, o
   await expect(overview.getByText('Actions', { exact: true })).toBeInViewport({ ratio: 1 });
   const bounds = (await overview.boundingBox())!;
   expect(bounds.y + bounds.height).toBeLessThanOrEqual(650);
+});
+
+for (const [label, viewport] of [['desktop', { width: 1280, height: 800 }], ['390px phone', { width: 390, height: 800 }]] as const) {
+  test(`add pane menu lists only running chats and keeps long titles on one line (${label})`, async ({ page, openApp }) => {
+    await page.setViewportSize(viewport);
+    const long = 'Investigate the intermittent checkout failure across every region and write a very long summary of what happened '.repeat(3).trim();
+    await page.route(/\/api\/v1\/sessions\?/, async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      const first = body.sessions?.[0];
+      if (first) {
+        first.live = undefined; first.home_group = undefined;
+        body.sessions.push(
+          { ...first, id: 'codex:long', title: long, hosted_id: 'long', managed: true, live: { state: 'working' }, last_event_at: '2026-12-02T10:00:00Z' },
+          { ...first, id: 'codex:old', project_name: 'stale-project', repo_path: 'C:/stale-project', title: 'yeH', hosted_id: 'old', managed: true, last_event_at: new Date(Date.now() - 20 * 60000).toISOString() },
+          { ...first, id: 'codex:pause', project_name: 'pause-project', repo_path: 'C:/pause-project', title: 'Paused ten minutes', hosted_id: 'pause', managed: true, last_event_at: new Date(Date.now() - 10 * 60000).toISOString() },
+          { ...first, id: 'codex:cli', title: 'Terminal run', managed: false, surface_label: 'a terminal', live: { state: 'working' }, last_event_at: '2026-12-01T10:00:00Z' },
+        );
+      }
+      await route.fulfill({ response, json: body });
+    });
+    await openApp();
+    const showSidebar = page.getByRole('button', { name: 'Show sidebar' });
+    if (await showSidebar.isVisible()) await showSidebar.click();
+    await page.locator('.chat-row').filter({ hasNotText: /Paused ten minutes|yeH|Terminal run|Investigate the/ }).first().click();
+    await page.getByText('Add pane', { exact: true }).click();
+    const menu = page.locator('.add-pane-menu');
+    await expect(menu.getByRole('button', { name: new RegExp(`^${long.slice(0, 20)}`) })).toHaveAttribute('title', `${long} · codex`);
+    await expect(menu.getByRole('button', { name: /yeH/ })).toHaveCount(0);
+    // A chat idle for 10 minutes is still active: the sidebar dot and the menu agree. At 20 minutes neither shows it.
+    await expect(menu.getByRole('button', { name: /Paused ten minutes/ })).toBeVisible();
+    await expect(page.locator('.chat-row', { hasText: 'Paused ten minutes' }).locator('.dot.running')).toHaveCount(1);
+    await expect(page.locator('.chat-row', { hasText: 'yeH' }).locator('.dot.running')).toHaveCount(0);
+    await expect(menu.getByText('Running outside Gnomcode')).toBeVisible();
+    await expect(menu.getByText(/Continue in Gnomcode to take it over/)).toBeVisible();
+    await expect(menu.locator('.add-pane-outside')).toHaveCount(1);
+    const box = (await menu.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
+    expect(box.width).toBeLessThanOrEqual(360);
+    for (const row of await menu.locator('.add-pane-item').all()) {
+      const r = (await row.boundingBox())!;
+      expect(r.height).toBeLessThanOrEqual(48);
+      expect(r.x + r.width).toBeLessThanOrEqual(box.x + box.width);
+    }
+  });
+}
+
+test('clickable controls show the pointer cursor across the main screens', async ({ page, openApp }) => {
+  const cursor = (loc: import('@playwright/test').Locator) => loc.first().evaluate((el) => getComputedStyle(el).cursor);
+  await openApp();
+  await expect.poll(() => cursor(page.locator('.chat-row'))).toBe('pointer');
+  await page.locator('.chat-row').first().click();
+  await expect.poll(() => cursor(page.getByText('Add pane', { exact: true }))).toBe('pointer');
+  await page.getByText('Add pane', { exact: true }).click();
+  await expect.poll(() => cursor(page.getByRole('button', { name: 'New workspace terminal' }))).toBe('pointer');
+  await expect.poll(() => cursor(page.getByRole('button', { name: 'New workspace terminal' }).locator('xpath=..'))).not.toBe('text');
+  for (const hash of ['#/settings', '#/limits', '#/insights', '#/automations']) {
+    await openApp(hash);
+    await expect.poll(() => cursor(page.locator('main button:not([disabled]), .btn:not([disabled])'))).toBe('pointer');
+  }
 });
