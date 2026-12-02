@@ -13,7 +13,8 @@ import { applyAccent, readAccent, syncNativeBars } from '../../lib/theme';
 import { Resizer, useStoredWidth } from '../ui/Resizer';
 import { Home } from '../screens/Home';
 import { Chat } from '../screens/Chat';
-import { Settings } from '../screens/Settings';
+import { Settings, type SettingsSection } from '../screens/Settings';
+import { desktopAccountState, onDesktopAccountChanged, shouldShowSignedOutBanner, type DesktopAccountSession, type DesktopAccountState } from '../ui/account-status';
 import { Compare } from '../screens/Compare';
 import { Insights } from '../screens/Insights';
 import { Automations } from '../screens/Automations';
@@ -202,7 +203,27 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
     });
   };
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const closeSettings = useCallback(() => setSettingsOpen(false), []);
+  const [settingsInitial, setSettingsInitial] = useState<SettingsSection | undefined>(undefined);
+  const openSettings = useCallback((section?: SettingsSection) => {
+    setSettingsInitial(section);
+    setSettingsOpen(true);
+  }, []);
+  const closeSettings = useCallback(() => {
+    setSettingsOpen(false);
+    setSettingsInitial(undefined);
+  }, []);
+  const [desktopAccount, setDesktopAccount] = useState<DesktopAccountState>(() => desktopAccountState(null));
+  const refreshDesktopAccount = useCallback(() => {
+    if (source.kind !== 'local' || !source.desktop) return;
+    source.desktop.get<DesktopAccountSession>('auth/session')
+      .then((session) => setDesktopAccount(desktopAccountState(session)))
+      .catch((e: unknown) => setDesktopAccount(desktopAccountState(null, e instanceof Error ? e.message : 'Could not check account status')));
+  }, [source]);
+  useEffect(() => {
+    if (source.kind !== 'local' || !source.desktop) return;
+    refreshDesktopAccount();
+    return onDesktopAccountChanged(refreshDesktopAccount);
+  }, [source, refreshDesktopAccount]);
   const [searchMode, setSearchMode] = useState<PaletteMode | null>(null);
   const workspaceBridgeRef = useRef<WorkspaceBridge | null>(null);
   // A chosen accent is derived for the current light, dark or high-contrast theme.
@@ -264,7 +285,8 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
     source.limits().then((l) => { setLimits(l); setLimitsError(''); }).catch((e: Error) => { setLimitsError(e.message || 'no answer'); setLimits((l) => l ?? []); });
     source.today().then(setToday).catch(() => undefined);
     source.projects().then(setProjects).catch(() => undefined);
-  }, [source, link]);
+    refreshDesktopAccount();
+  }, [source, link, refreshDesktopAccount]);
   useEffect(() => {
     const sw = typeof navigator !== 'undefined' ? navigator.serviceWorker : undefined;
     if (!sw) return;
@@ -397,6 +419,15 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
         />
       )}
       {link === 'ready' && source.connection && <NotifyPrompt />}
+      {shouldShowSignedOutBanner(source.kind, desktopAccount) && (
+        <section className="notice account-banner" role="status" aria-label="Account status">
+          <div className="grow">
+            <b>This desktop is signed out</b>
+            <div className="set-desc">Phone Remote and cloud sync of usage totals are paused until you sign in.</div>
+          </div>
+          <button type="button" className="btn primary" onClick={() => openSettings('Account')}>Sign in</button>
+        </section>
+      )}
       {link === 'ready' && <ApprovalBar source={source} chats={chats} activeChat={route.chatId} onOpen={(id) => go('chat', id)} />}
       {link !== 'ready' && LINK_TEXT[link] && (
         <div className="link-bar" role="status">
@@ -431,7 +462,7 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
         <button type="button" className="tab" aria-current={route.view === 'insights' && !sidebarOpen && !settingsOpen ? 'page' : undefined} onClick={() => { setSettingsOpen(false); go('insights'); }}><Icon name="insights" size={21} />Insights</button>
         <button type="button" className="tab" aria-current={settingsOpen ? 'page' : undefined} onClick={() => { setSidebarOpen(false); setSettingsOpen(true); }}><Icon name="settings" size={21} />Settings</button>
       </nav>
-      {settingsOpen && <Settings source={source} onClose={closeSettings} />}
+      {settingsOpen && <Settings source={source} onClose={closeSettings} initial={settingsInitial} />}
       {toast && <div className="toast" role="status" onAnimationEnd={() => setToast('')}>{toast}</div>}
     </div>
   );

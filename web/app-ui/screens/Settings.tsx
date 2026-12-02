@@ -10,9 +10,11 @@ import { usePref } from '../ui/prefs';
 import { AppLockSettings } from '../../components/AppLockGate';
 import { disableDeviceNotifications, getNotificationPermission, requestNotificationPermission, triggerServerPushTest } from '../../lib/notifications';
 import { reason } from '../ui/format';
+import { notifyDesktopAccountChanged, onDesktopAccountChanged } from '../ui/account-status';
 
 const SECTIONS = ['General', 'Agents', 'Quick actions', 'Notifications', 'Devices and phone', 'Account', 'Appearance', 'Plugins', 'Security', 'Advanced', 'Diagnostics', 'About'] as const;
-type Section = (typeof SECTIONS)[number];
+export type SettingsSection = (typeof SECTIONS)[number];
+type Section = SettingsSection;
 /** What the website and phone can change; the rest is set on the desktop itself. */
 const ACCOUNT_SECTIONS: Section[] = ['Account', 'Appearance', 'Notifications', 'Quick actions', 'Security'];
 const phone = () => typeof window !== 'undefined' && window.matchMedia('(max-width: 720px)').matches;
@@ -117,7 +119,7 @@ export function Settings({ source, onClose, initial }: { source: Source; onClose
             <>
               {section === 'General' && api && <General api={api} />}
               {section === 'Agents' && api && <Agents api={api} />}
-              {section === 'Devices and phone' && api && <Devices api={api} />}
+              {section === 'Devices and phone' && api && <Devices api={api} onOpenAccount={() => setSection('Account')} />}
               {section === 'Account' && api && <Account api={api} />}
               {section === 'Appearance' && <Appearance />}
               {section === 'Advanced' && api && <Advanced api={api} />}
@@ -565,12 +567,25 @@ function QuickActions({ source }: { source: Source }) {
 
 type Device = { id: string; label?: string; name?: string; kind?: string; last_seen_at?: string | null };
 
-function Devices({ api }: { api: DesktopApi }) {
+function Devices({ api, onOpenAccount }: { api: DesktopApi; onOpenAccount: () => void }) {
   const d = useSetting<{ account_access: boolean; devices: Device[] }>(api, 'remote/devices');
   const account = useSetting<{ paired: boolean }>(api, 'auth/session');
+  useEffect(() => onDesktopAccountChanged(() => {
+    account.reload();
+    d.reload();
+  }), [account.reload, d.reload]);
   if (d.value === null && !d.error) return <SkSettings rows={3} />;
   return (
     <>
+      {account.value && !account.value.paired && (
+        <section className="notice" role="status" aria-label="Account status">
+          <div className="grow">
+            <b>This desktop is signed out</b>
+            <div className="set-desc">Phone Remote and cloud sync of usage totals are paused until you sign in.</div>
+          </div>
+          <button type="button" className="btn primary" onClick={onOpenAccount}>Sign in</button>
+        </section>
+      )}
       <Group>
         <Row title="Use this desktop from your phone" desc={account.value?.paired ? 'Any device signed in to your account can open its chats.' : 'Sign in under Account first.'}>
           <Switch label="Use this desktop from your phone" disabled={!account.value?.paired} on={Boolean(d.value?.account_access)} onChange={(on) => d.save(() => api.post('remote/devices', { type: on ? 'enable_account_access' : 'disable_account_access', remote_access_confirmed: on }))} />
@@ -595,6 +610,7 @@ function Account({ api }: { api: DesktopApi }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [note, setNote] = useState('');
+  useEffect(() => onDesktopAccountChanged(session.reload), [session.reload]);
   const setFeature = (key: string, on: boolean) => features.save(() => api.post('settings/features', { ...features.value, [key]: on }));
   if (session.value === null && !session.error) return <SkSettings rows={2} />;
 
@@ -608,11 +624,11 @@ function Account({ api }: { api: DesktopApi }) {
       while (Date.now() < until) {
         await new Promise((r) => setTimeout(r, 3000));
         const s = await api.get<{ paired: boolean }>('auth/session').catch(() => null);
-        if (s?.paired) { setNote(''); session.reload(); return; }
+        if (s?.paired) { setNote(''); session.reload(); notifyDesktopAccountChanged(); return; }
       }
-      setNote('GitHub sign-in timed out. Try again.');
+      setNote('GitHub sign-in timed out. Try again or sign in with email below.');
     } catch {
-      setNote('GitHub sign-in could not start.');
+      setNote('Could not start GitHub sign-in. Check your connection or sign in with email below.');
     }
   };
 
@@ -621,7 +637,7 @@ function Account({ api }: { api: DesktopApi }) {
       <>
         <Group>
           <Row title={session.value.email || 'Signed in'} desc="Your account on this desktop." >
-            <button type="button" className="btn outline" onClick={() => session.save(() => api.del('auth/session'))}>Sign out</button>
+            <button type="button" className="btn outline" onClick={() => session.save(() => api.del('auth/session').then(() => notifyDesktopAccountChanged()))}>Sign out</button>
           </Row>
         </Group>
         <Group title="What this desktop shares">
@@ -640,6 +656,12 @@ function Account({ api }: { api: DesktopApi }) {
   }
   return (
     <>
+      <section className="notice" role="status" aria-label="Account status">
+        <div className="grow">
+          <b>This desktop is signed out</b>
+          <div className="set-desc">Phone Remote and cloud sync of usage totals are paused. Sign in below to reconnect this desktop without restarting.</div>
+        </div>
+      </section>
       <Group>
         <Row title="Continue with GitHub" desc="Opens your browser, then comes back here.">
           <button type="button" className="btn primary" onClick={() => void github()}>Continue with GitHub</button>
@@ -648,7 +670,10 @@ function Account({ api }: { api: DesktopApi }) {
       <Group title="Or use email">
         <form className="set-form" onSubmit={(e) => {
           e.preventDefault();
-          session.save(() => api.post('auth/signin', { email: email.trim(), password, remote_access_confirmed: true }).then(() => setPassword('')));
+          session.save(() => api.post('auth/signin', { email: email.trim(), password, remote_access_confirmed: true }).then(() => {
+            setPassword('');
+            notifyDesktopAccountChanged();
+          }));
         }}>
           <label htmlFor="acc-email">Email</label>
           <input id="acc-email" type="email" autoComplete="username" required value={email} onChange={(e) => setEmail(e.target.value)} />

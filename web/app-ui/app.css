@@ -363,7 +363,16 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
 .inline-ask, .notice { display: flex; flex-wrap: wrap; align-items: center; gap: 10px var(--s3); padding: var(--s3) 14px; border-radius: var(--r-md); border: 1px solid var(--line-strong); background: var(--raised); }
 .inline-ask .grow, .notice .grow { flex: 1 1 260px; min-width: 0; }
 .notice { border-color: var(--warn-line); background: var(--warn-bg); color: var(--warn-text); }
+.notice .set-desc { color: inherit; opacity: 0.9; }
 .notice .btn.primary { background: var(--warn); color: var(--on-warn, #1a1200); }
+.account-banner { margin: 0 var(--s3) var(--s2); }
+@media (max-width: 720px) {
+  .account-banner { flex-wrap: nowrap; padding: var(--s2) var(--s3); gap: var(--s2); }
+  .account-banner .grow { flex: 1 1 auto; }
+  .account-banner .set-desc { display: none; }
+  .account-banner .btn { flex: none; }
+}
+.settings .notice { margin-bottom: var(--s4); }
 .error { color: var(--danger); margin: 0; }
 .chat-composer { padding: var(--s4) var(--s5) 22px; }
 .chat-composer > div { max-width: 780px; margin: 0 auto; }
