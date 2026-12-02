@@ -262,10 +262,7 @@ pub fn normalize_site_url(raw: &str) -> Result<String, JiraError> {
         .split(['/', '?', '#'])
         .next()
         .unwrap_or("");
-    if host_part.is_empty()
-        || host_part.contains(char::is_whitespace)
-        || host_part.contains('@')
-    {
+    if host_part.is_empty() || host_part.contains(char::is_whitespace) || host_part.contains('@') {
         return Err(JiraError::invalid_request("site URL has an invalid host"));
     }
     if is_http {
@@ -1068,7 +1065,10 @@ pub(crate) async fn test_connection_handler(
             .site_url
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| saved.site_url.clone());
-        let has_new_token = req.api_token.as_deref().is_some_and(|t| !t.trim().is_empty());
+        let has_new_token = req
+            .api_token
+            .as_deref()
+            .is_some_and(|t| !t.trim().is_empty());
         if test_needs_fresh_token(&saved.site_url, &site_url, has_new_token) {
             return JiraError::invalid_request(
                 "enter the API token again to test a different site, so the saved token is never sent to a new address",
@@ -1671,9 +1671,25 @@ mod tests {
 
     #[test]
     fn changed_site_url_needs_a_fresh_token() {
-        assert!(test_needs_fresh_token("https://a.atlassian.net", "https://b.atlassian.net", false));
-        assert!(!test_needs_fresh_token("https://a.atlassian.net", "https://a.atlassian.net/", false));
-        assert!(!test_needs_fresh_token("https://a.atlassian.net", "https://b.atlassian.net", true));
-        assert!(!test_needs_fresh_token("", "https://b.atlassian.net", false));
+        assert!(test_needs_fresh_token(
+            "https://a.atlassian.net",
+            "https://b.atlassian.net",
+            false
+        ));
+        assert!(!test_needs_fresh_token(
+            "https://a.atlassian.net",
+            "https://a.atlassian.net/",
+            false
+        ));
+        assert!(!test_needs_fresh_token(
+            "https://a.atlassian.net",
+            "https://b.atlassian.net",
+            true
+        ));
+        assert!(!test_needs_fresh_token(
+            "",
+            "https://b.atlassian.net",
+            false
+        ));
     }
 }
