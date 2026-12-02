@@ -1928,7 +1928,7 @@ test('session toolbar: git menu states, dirty switch guard, failed push, narrow 
   await toolbar.getByRole('button', { name: 'Git' }).click();
   const menu = page.getByRole('menu', { name: 'Session Git actions' });
   await expect(menu).toBeVisible();
-  await expect(menu.getByRole('menuitem', { name: /Switch branch/ })).toBeDisabled();
+  await expect(menu.getByRole('menuitem', { name: /Switch branch/ })).toBeEnabled();
 
   // Failed push surfaces inline error
   await menu.getByRole('menuitem', { name: 'Push' }).click();
