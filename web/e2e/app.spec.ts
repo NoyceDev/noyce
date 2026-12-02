@@ -152,6 +152,7 @@ test('on a desktop the chat header keeps its controls and the chat menu stays a 
   await expect(menu.getByRole('button', { name: 'Rename', exact: true })).toBeVisible();
   await expect(menu.getByRole('button', { name: 'Search', exact: true })).toBeHidden();
   await expect(menu.getByRole('button', { name: 'Close menu' })).toBeHidden();
+  await menu.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
   expect((await menu.boundingBox())?.width).toBe(300);
 });
 
