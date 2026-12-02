@@ -891,7 +891,17 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
           onDragDock={setDragToolDock} />;
         const tools = {
           terminal: terminal && <TerminalPane key={terminal} source={source} chat={chat} workspace={terminal === 'workspace'} onClose={() => setTerminalKind(null)} layoutControl={<><PaneDragHandle pane="terminal" />{visible === 'terminal' ? control : null}</>} />,
-          diff: openDiff && <DiffView change={openDiff} changes={sessionChanges} onSelectChange={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))} storageKey={`gnomcode-diff-comments:${chat.workspace || chat.id}`} width={diffWidth} onClose={() => setOpenDiff(null)} onSendFeedback={watchOnly ? undefined : (feedback) => act(() => source.send(chat.id, feedback).then(() => load()))} layoutControl={<><PaneDragHandle pane="diff" />{visible === 'diff' ? control : null}</>} />,
+          diff: openDiff && <DiffView key={chat.id} source={source} sessionId={chat.id} change={openDiff} changes={sessionChanges} onSelectChange={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))} width={diffWidth} onClose={() => setOpenDiff(null)} onSendFeedback={watchOnly ? undefined : (feedback, id) => act(async () => {
+            if (source.sendWithReceipt) {
+              const receipt = await source.sendWithReceipt(chat.id, feedback, id);
+              if (receipt.status === 'queued') {
+                setToast('Review comments queued for the next turn.');
+                window.dispatchEvent(new Event('gnomcode:queue-changed'));
+              }
+            } else {
+              await source.send(chat.id, feedback);
+            }
+          })} layoutControl={<><PaneDragHandle pane="diff" />{visible === 'diff' ? control : null}</>} />,
         };
         return <>
           <Resizer width={toolIsVertical ? diffWidth : toolHeight} onChange={toolIsVertical ? setDiffWidth : setToolHeight}
