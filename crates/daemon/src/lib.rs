@@ -16,6 +16,7 @@ mod chat_images;
 mod cloud_worktree;
 mod continue_here;
 mod desktop_control;
+mod dictation;
 pub mod doctor;
 pub mod features;
 pub mod handoff_eval;
