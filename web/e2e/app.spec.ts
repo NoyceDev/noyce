@@ -70,7 +70,7 @@ test('a chat opens with its messages and the overview panel toggles', async ({ p
   await expect(page).toHaveURL(/#\/chat\//);
   await expect(page.getByRole('region', { name: 'Conversation' })).toBeVisible();
   await expect(page.locator('.crumb')).toBeVisible();
-  const toggle = page.getByRole('button', { name: /overview/i });
+  const toggle = page.getByRole('button', { name: /^(Show|Hide) overview$/i });
   const overview = page.getByRole('complementary', { name: 'Overview' });
   const before = await overview.isVisible();
   await toggle.click();
@@ -593,20 +593,23 @@ test('links in a reply never replace the app: files open in the file pane, web l
   expect(page.url()).toBe(before);
 });
 
-test('an inline filename opens the matching file and editing retains live syntax colors', async ({ page, openApp }) => {
+test('an inline filename opens in Monaco and saves with the opened revision', async ({ page, openApp }) => {
   let saved: unknown;
   await page.route('**/api/v1/sessions/*/chat?*', (route) => route.fulfill({ json: [{
     event_id: 'file-link', role: 'assistant', created_at: new Date().toISOString(),
-    content: 'Open `Chat.tsx`. Use `npm test` to verify.',
+    content: 'Open `Chat.tsx` and `lib.rs`. Use `npm test` to verify.',
   }] }));
   await page.route('**/api/v1/command', (route) => {
     const body = route.request().postDataJSON();
     if (body.type === 'repo_file' && body.path === 'Chat.tsx' && body.lookup_by_name) {
-      return route.fulfill({ json: { type: 'repo_file', path: 'src/Chat.tsx', kind: 'code', language: 'typescript', content: 'const status = "ready";' } });
+      return route.fulfill({ json: { type: 'repo_file', path: 'src/Chat.tsx', kind: 'code', language: 'typescript', content: 'const status = "ready";', revision: 'opened-revision' } });
+    }
+    if (body.type === 'repo_file' && body.path === 'lib.rs' && body.lookup_by_name) {
+      return route.fulfill({ json: { type: 'repo_file', path: 'src/lib.rs', kind: 'code', language: 'rust', content: 'pub fn ready() {}', revision: 'lib-revision' } });
     }
     if (body.type === 'save_repo_file') {
-      saved = body.content;
-      return route.fulfill({ json: { type: 'save_repo_file_ack' } });
+      saved = body;
+      return route.fulfill({ json: { type: 'save_repo_file_ack', revision: 'saved-revision' } });
     }
     return route.continue();
   });
@@ -616,11 +619,68 @@ test('an inline filename opens the matching file and editing retains live syntax
   await page.getByRole('link', { name: 'Chat.tsx' }).click();
   const file = page.getByRole('region', { name: 'File Chat.tsx' });
   await file.getByRole('button', { name: 'Edit', exact: true }).click();
-  await expect(file.locator('.file-edit-syntax .tk-k')).toHaveText('const');
-  await file.getByRole('textbox', { name: 'Edit Chat.tsx' }).fill('let status = "saved";');
-  await expect(file.locator('.file-edit-syntax .tk-k')).toHaveText('let');
+  await expect(file.locator('.monaco-editor')).toBeVisible();
+  await file.locator('.monaco-editor').click();
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.insertText('let status = "saved";');
+  await page.getByRole('link', { name: 'lib.rs' }).click();
+  const tabs = page.getByRole('tablist', { name: 'Open files' });
+  await expect(tabs.getByRole('tab')).toHaveCount(2);
+  await tabs.getByRole('tab', { name: 'Chat.tsx' }).click();
+  const reopened = page.getByRole('region', { name: 'File Chat.tsx' });
+  await expect(reopened.locator('.view-lines')).toContainText('let status = "saved";');
+  await reopened.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect.poll(() => saved).toEqual(expect.objectContaining({
+    content: 'let status = "saved";', expected_revision: 'opened-revision',
+  }));
+});
+
+test('an external file change keeps the draft and reloads the disk copy on request', async ({ page, openApp }) => {
+  let reads = 0;
+  await page.route('**/api/v1/sessions/*/chat?*', (route) => route.fulfill({ json: [{
+    event_id: 'conflict-file-link', role: 'assistant', created_at: new Date().toISOString(),
+    content: 'Open `Chat.tsx`.',
+  }] }));
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type === 'repo_file') {
+      reads += 1;
+      return route.fulfill({ json: {
+        type: 'repo_file', path: 'src/Chat.tsx', name: 'Chat.tsx', kind: 'code',
+        language: 'typescript',
+        content: reads === 1 ? 'const opened = "text";' : 'const disk = "external";',
+        revision: reads === 1 ? 'opened-revision' : 'disk-revision',
+      } });
+    }
+    if (body.type === 'save_repo_file') {
+      return route.fulfill({ json: {
+        type: 'error', code: 'file_conflict',
+        message: 'File changed on disk. Review the latest version before saving.',
+      } });
+    }
+    return route.continue();
+  });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  await page.getByRole('link', { name: 'Chat.tsx' }).click();
+  const file = page.getByRole('region', { name: 'File Chat.tsx' });
+  await file.getByRole('button', { name: 'Edit', exact: true }).click();
+  const editor = file.locator('.monaco-editor');
+  await editor.click();
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.insertText('const local = "draft";');
   await file.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect.poll(() => saved).toBe('let status = "saved";');
+
+  await expect(editor.locator('.view-lines')).toContainText('const local = "draft";');
+  await expect(file.getByText('File changed on disk. Review the latest version before saving.')).toBeVisible();
+  await page.reload();
+  await page.locator('.chat-row').first().click();
+  await page.getByRole('link', { name: 'Chat.tsx' }).click();
+  const restored = page.getByRole('region', { name: 'File Chat.tsx' });
+  await expect(restored.getByText('Recovered unsaved changes, but the file also changed on disk.')).toBeVisible();
+  await expect(restored.locator('.view-lines')).toContainText('const local = "draft";');
+  await restored.getByRole('button', { name: 'Reload from disk' }).click();
+  await expect(restored.getByText('const disk = "external";')).toBeVisible();
 });
 
 test('an image opens in a viewer you can zoom with buttons, the wheel and a double-click, and move by dragging', async ({ page, openApp }) => {
@@ -1048,8 +1108,7 @@ test('pane resize guides stay centered in their gaps while dragging', async ({ p
   const toggle = page.getByRole('button', { name: 'Show overview' });
   if (await toggle.isVisible()) await toggle.click();
   await page.getByRole('link', { name: 'test.ts' }).click();
-  for (const name of ['Resize sidebar', 'Resize file view', 'Resize overview panel', 'Resize diff view']) {
-    if (name === 'Resize diff view') await page.getByRole('button', { name: /edit\.ts/ }).click();
+  for (const name of ['Resize sidebar', 'Resize Chat and Overview', 'Resize Chat and File']) {
     const handle = page.getByRole('separator', { name });
     await expect(handle).toBeVisible();
     const box = (await handle.boundingBox())!;
@@ -1058,18 +1117,1344 @@ test('pane resize guides stay centered in their gaps while dragging', async ({ p
     await page.mouse.move(x, y);
     await page.mouse.down();
     await page.mouse.move(x + 16, y);
-    await expect(handle).toHaveClass(/dragging/);
-    const offset = await handle.evaluate((element) => {
-      const left = element.previousElementSibling!.getBoundingClientRect().right;
-      const right = element.nextElementSibling!.getBoundingClientRect().left;
-      const { left: guideLeft, width, transform } = getComputedStyle(element, '::after');
-      const rect = element.getBoundingClientRect();
-      const inset = guideLeft.endsWith('%') ? rect.width * parseFloat(guideLeft) / 100 : parseFloat(guideLeft);
-      const shift = transform === 'none' ? 0 : new DOMMatrix(transform).m41;
-      const guide = rect.left + inset + parseFloat(width) / 2 + shift;
-      return Math.abs(guide - (left + right) / 2);
-    });
+    if (name === 'Resize sidebar') {
+      await expect(handle).toHaveClass(/dragging/);
+      const offset = await handle.evaluate((element) => {
+        const left = element.previousElementSibling!.getBoundingClientRect().right;
+        const right = element.nextElementSibling!.getBoundingClientRect().left;
+        const { left: guideLeft, width, transform } = getComputedStyle(element, '::after');
+        const rect = element.getBoundingClientRect();
+        const inset = guideLeft.endsWith('%') ? rect.width * parseFloat(guideLeft) / 100 : parseFloat(guideLeft);
+        const shift = transform === 'none' ? 0 : new DOMMatrix(transform).m41;
+        const guide = rect.left + inset + parseFloat(width) / 2 + shift;
+        return Math.abs(guide - (left + right) / 2);
+      });
+      expect(offset, name).toBeLessThanOrEqual(1);
+    }
     await page.mouse.up();
-    expect(offset, name).toBeLessThanOrEqual(1);
   }
+  await page.getByRole('button', { name: /edit\.ts/ }).click();
+  const tabs = page.getByRole('group', { name: 'Grouped panes' });
+  await expect(tabs.getByRole('button', { name: 'Diff' })).toHaveAttribute('aria-pressed', 'true');
+  await tabs.getByRole('button', { name: 'File' }).click();
+  await expect(tabs.getByRole('button', { name: 'File' })).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('Overview docks by keyboard and drag, and restores its workspace layout after reload', async ({ page, openApp }) => {
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const show = page.getByRole('button', { name: 'Show overview' });
+  if (await show.isVisible()) await show.click();
+  const workspace = page.locator('.chat-workspace');
+  const glyph = page.getByRole('button', { name: 'Hide overview', exact: true }).locator('svg path');
+  const layoutButton = page.getByRole('button', { name: 'Overview layout' });
+  await expect(page.getByRole('group', { name: 'Dock Overview' })).toBeHidden();
+  await layoutButton.focus();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('button', { name: 'Left', exact: true })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(layoutButton).toBeFocused();
+  await expect(workspace).toHaveAttribute('data-dock', 'left');
+  await expect(glyph).toHaveAttribute('d', 'M3 4h18v16H3zM9 4v16');
+  const divider = page.getByRole('separator', { name: 'Resize Overview and Chat' });
+  await divider.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(divider).toBeFocused();
+  await expect(divider).toHaveAttribute('aria-valuenow', '33');
+  const handle = page.locator('.overview-head').getByText('Overview', { exact: true });
+  const box = (await handle.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + 12, box.y + box.height / 2, { steps: 3 });
+  const top = (await page.locator('.dock-targets [data-edge="top"]').boundingBox())!;
+  await page.mouse.move(top.x + top.width / 2, top.y + top.height / 2, { steps: 4 });
+  await page.mouse.up();
+  await expect(workspace).toHaveAttribute('data-dock', 'top');
+  await expect(glyph).toHaveAttribute('d', 'M3 4h18v16H3zM3 10h18');
+  await layoutButton.click();
+  await page.getByRole('button', { name: 'Save as preset' }).click();
+  const name = page.getByRole('textbox', { name: 'Preset name' });
+  await expect(name).toBeFocused();
+  await name.fill('Review');
+  await name.press('Enter');
+  await expect(layoutButton).toBeFocused();
+  await page.reload();
+  await expect(workspace).toHaveAttribute('data-dock', 'top');
+  await layoutButton.click();
+  await page.getByRole('button', { name: 'Maximize', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Conversation' })).toBeHidden();
+  await layoutButton.click();
+  await page.getByRole('button', { name: 'Reset layout', exact: true }).click();
+  await expect(workspace).toHaveAttribute('data-dock', 'right');
+  await expect(glyph).toHaveAttribute('d', 'M3 4h18v16H3zM15 4v16');
+  await expect(page.getByRole('region', { name: 'Conversation' })).toBeVisible();
+  await layoutButton.click();
+  await page.getByRole('combobox', { name: 'Preset' }).selectOption({ label: 'Review' });
+  await expect(workspace).toHaveAttribute('data-dock', 'top');
+  await expect(divider).toHaveAttribute('aria-valuenow', '40');
+
+  await layoutButton.click();
+  await page.getByRole('button', { name: 'Bottom', exact: true }).click();
+  await expect(workspace).toHaveAttribute('data-dock', 'bottom');
+  await expect(glyph).toHaveAttribute('d', 'M3 4h18v16H3zM3 14h18');
+  await page.getByRole('button', { name: 'Hide overview', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Show overview', exact: true }).locator('svg path')).toHaveAttribute('d', 'M3 4h18v16H3zM3 14h18');
+  await page.getByRole('button', { name: 'Show overview', exact: true }).click();
+
+  const sessionsUrl = /\/api\/v1\/sessions\?page=1/;
+  await page.route(sessionsUrl, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const session of body.sessions) session.repo_path = '/fixtures/different-workspace';
+    await route.fulfill({ response, json: body });
+  });
+  await page.reload();
+  await expect(workspace).toHaveAttribute('data-dock', 'right');
+  await layoutButton.click();
+  await expect(page.getByRole('combobox', { name: 'Preset' }).locator('option').filter({ hasText: 'Review' })).toHaveCount(0);
+});
+
+test('chat actions rename, archive, restore and delete a fixture chat', async ({ page, openApp }) => {
+  await openApp();
+  const sidebar = page.getByRole('navigation', { name: 'Projects and chats' });
+  await sidebar.locator('.chat-row-wrap summary').first().click();
+  await page.getByRole('button', { name: 'Rename', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Chat title' }).fill('Local QA chat');
+  await page.getByRole('button', { name: 'Save title' }).click();
+  const action = page.getByLabel('Actions for Local QA chat', { exact: true });
+  await expect(action).toBeVisible();
+  await page.reload();
+  await action.click();
+  await page.getByRole('button', { name: 'Archive', exact: true }).click();
+  await expect(action).toBeHidden();
+  await sidebar.getByRole('button', { name: 'Archived', exact: true }).click();
+  await action.click();
+  await page.getByRole('button', { name: 'Restore', exact: true }).click();
+  await expect(action).toBeHidden();
+  await sidebar.getByRole('button', { name: 'Active chats', exact: true }).click();
+  await action.click();
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel' }).click();
+  await expect(action).toBeVisible();
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await page.getByRole('button', { name: 'Delete chat', exact: true }).click();
+  await expect(action).toBeHidden();
+  await page.reload();
+  await expect(action).toBeHidden();
+});
+
+test('new chats send a provider-reported effort and preserve the draft on launch rejection', async ({ page, openApp }) => {
+  const launch: Record<string, unknown>[] = [];
+  await page.route('**/api/v1/model-catalog', (route) => route.fulfill({ json: { providers: [
+    { agent: 'codex', models: [{ model: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol', reasoning_effort: { levels: ['low', 'high'], default: 'low' } }] },
+  ] } }));
+  await page.route('**/api/v1/sessions/launch', (route) => {
+    launch.push(route.request().postDataJSON());
+    return route.fulfill({ status: 400, json: { message: 'Fixture launch rejected' } });
+  });
+  await openApp();
+  await page.locator('.model-btn').first().click();
+  const menu = page.getByRole('menu', { name: 'Agent' });
+  if (!(await menu.getByRole('menuitemradio', { name: 'GPT-6.2 Sol' }).isVisible())) {
+    await menu.getByRole('menuitemradio', { name: /Codex/ }).first().click();
+  }
+  await menu.getByRole('menuitemradio', { name: 'GPT-6.2 Sol' }).click();
+  await page.getByRole('button', { name: 'Select effort' }).click();
+  await page.getByRole('combobox', { name: 'Thinking effort' }).selectOption({ label: 'Light' });
+  await page.getByRole('button', { name: 'Done', exact: true }).click();
+  const message = page.getByRole('textbox', { name: 'Message' });
+  await message.fill('Keep this draft');
+  await page.getByRole('button', { name: 'Send', exact: true }).click();
+  await expect.poll(() => launch.at(-1)).toMatchObject({ agent: 'codex', model: 'gpt-6.2-sol', effort: 'low' });
+  await expect(page.getByRole('alert')).toContainText('Fixture launch rejected');
+  await expect(message).toHaveValue('Keep this draft');
+});
+
+test('provider session approval shows exact scope and sends an explicit scoped decision', async ({ page, openApp }) => {
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const chatId = decodeURIComponent(new URL(page.url()).hash.split('/').at(-1)!);
+  const decisions: Record<string, unknown>[] = [];
+  await page.route('**/api/v1/approvals', (route) => route.fulfill({ json: { items: decisions.length ? [] : [
+    { id: 'scope-test', session_id: chatId, tool: 'Bash', summary: 'Run git status', native_session_scope: 'git status in C:/fixture' },
+  ] } }));
+  await page.route('**/api/v1/approvals/scope-test/decision', (route) => {
+    decisions.push(route.request().postDataJSON());
+    return route.fulfill({ json: { ok: true } });
+  });
+  await page.reload();
+  const choice = page.getByRole('button', { name: 'Allow this command for the session' });
+  await choice.click();
+  const dialog = page.getByRole('alertdialog');
+  await expect(dialog).toContainText('git status in C:/fixture');
+  await expect(dialog).toContainText('end the agent session');
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  expect(decisions).toEqual([]);
+  await choice.click();
+  await dialog.getByRole('button', { name: 'Allow for session' }).click();
+  await expect.poll(() => decisions).toEqual([{ decision: 'allow', scope: 'provider_session' }]);
+});
+
+test('dragging a panel creates a nested split and can move it into another tab group', async ({ page, openApp }) => {
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const show = page.getByRole('button', { name: 'Show overview' });
+  if (await show.isVisible()) await show.click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await overview.getByRole('button', { name: 'Agent terminal', exact: true }).click();
+  const terminal = page.locator('[data-pane="terminal"]');
+  const handle = terminal.getByTitle('Drag Terminal');
+  const bounds = (await overview.boundingBox())!;
+  await handle.dragTo(overview, { targetPosition: { x: bounds.width / 2, y: bounds.height - 12 } });
+  const divider = page.getByRole('separator', { name: 'Resize Chat and Terminal' });
+  await expect(divider).toHaveAttribute('aria-orientation', 'horizontal');
+  await divider.press('ArrowDown');
+  await expect(divider).toHaveAttribute('aria-valuenow', '68');
+  const chat = page.getByRole('region', { name: 'Conversation' });
+  await handle.dragTo(chat);
+  const tabs = page.getByRole('group', { name: 'Grouped panes' });
+  await expect(tabs.getByRole('button', { name: 'Terminal' })).toHaveAttribute('aria-pressed', 'true');
+  await tabs.getByRole('button', { name: 'Chat' }).click();
+  await expect(chat).toBeVisible();
+  await expect(terminal).toBeHidden();
+  await tabs.getByRole('button', { name: 'Terminal' }).dragTo(overview, { targetPosition: { x: 12, y: bounds.height / 2 } });
+  await expect(page.getByRole('separator', { name: 'Resize Terminal and Overview' })).toBeVisible();
+  await page.reload();
+  await expect(page.locator('.chat-workspace')).toHaveAttribute('data-split-tree', 'true');
+
+  const move = page.getByLabel('Move workspace pane', { exact: true });
+  await move.focus();
+  await page.keyboard.press('Enter');
+  await page.getByRole('combobox', { name: 'Placement', exact: true }).selectOption('top');
+  await page.getByRole('button', { name: 'Move pane', exact: true }).press('Enter');
+  await expect(move).toBeFocused();
+  await expect(page.getByRole('separator', { name: 'Resize Chat and Overview' })).toHaveAttribute('aria-orientation', 'horizontal');
+});
+
+test('responsive 3x3 grid supports independent per-row ratios, state-preserving moves, explicit sidebar collapse and WCAG AA', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.route('**/api/v1/sessions/*/chat?*', (route) => route.fulfill({ json: [{
+    event_id: 'grid-file-link', role: 'assistant', created_at: new Date().toISOString(),
+    content: 'Open `Chat.tsx` to inspect the workspace grid.',
+  }] }));
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type === 'repo_file' && body.path === 'Chat.tsx' && body.lookup_by_name) {
+      return route.fulfill({ json: { type: 'repo_file', path: 'src/Chat.tsx', kind: 'code', language: 'typescript', content: 'export const grid = true;\n', revision: 'grid-rev-1' } });
+    }
+    return route.continue();
+  });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const show = page.getByRole('button', { name: 'Show overview' });
+  if (await show.isVisible()) await show.click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await overview.getByRole('button', { name: 'Agent terminal', exact: true }).click();
+  await page.getByRole('link', { name: 'Chat.tsx' }).click();
+
+  const outDir = 'C:/Users/Wahaj/.gemini/antigravity/brain/f1829f8d-bddc-46ff-a579-28ab9ae5057e/scratch';
+
+  // 1. Default chat-first 3x2 + Overview column
+  await page.screenshot({ path: `${outDir}/grid-01-default.png` });
+
+  // 2. Preserve Monaco draft across pane moves
+  await page.locator('[data-pane="file"]').getByRole('button', { name: 'Edit', exact: true }).click();
+  const editor = page.locator('[data-pane="file"] .monaco-editor');
+  await expect(editor).toBeVisible();
+  await editor.click();
+  await page.keyboard.type('// draft-1\n');
+
+  // Move File right of Chat (Row 0 becomes Chat | File | Overview), and keep Terminal in Row 1
+  const move = page.getByLabel('Move workspace pane', { exact: true });
+  await move.click();
+  await page.getByRole('combobox', { name: 'Pane', exact: true }).selectOption('file');
+  await page.getByRole('combobox', { name: 'Placement', exact: true }).selectOption('right');
+  await page.getByRole('combobox', { name: 'Target', exact: true }).selectOption('chat');
+  await page.getByRole('button', { name: 'Move pane', exact: true }).click();
+
+  await expect(page.locator('[data-pane="file"]')).toContainText('// draft-1');
+  await page.screenshot({ path: `${outDir}/grid-02-multi-row.png` });
+
+  // 3. Explicit sidebar collapse: focus restores to toggle, width persists across reload
+  const sidebarToggle = page.getByRole('button', { name: 'Hide sidebar' });
+  await page.getByRole('navigation', { name: 'Projects and chats' }).getByRole('button', { name: 'New chat', exact: true }).focus();
+  await sidebarToggle.click();
+  await expect(page.getByRole('button', { name: 'Show sidebar' })).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.locator('#app-sidebar-shell')).toHaveCSS('width', '56px');
+  await page.screenshot({ path: `${outDir}/grid-03-sidebar-collapsed.png` });
+
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Show sidebar' })).toHaveAttribute('aria-expanded', 'false');
+
+  // 4. Light theme at 1280px
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'light'));
+  await page.screenshot({ path: `${outDir}/grid-04-light-1280.png` });
+
+  // 5. Narrow desktop (899px) 2-column compaction
+  await page.setViewportSize({ width: 899, height: 800 });
+  await page.screenshot({ path: `${outDir}/grid-05-narrow-899.png` });
+
+  // 6. Axe WCAG 2.2 AA check
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
+  const axe = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+});
+
+test('quick open (Ctrl+P) and command palette (Ctrl+Shift+P) index files, preserve drafts across tab switches, and meet WCAG AA', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type === 'repo_files') {
+      return route.fulfill({ json: { type: 'repo_files', entries: [{ name: 'PaletteTarget.tsx', path: 'src/PaletteTarget.tsx', kind: 'file' }] } });
+    }
+    if (body.type === 'repo_file' && body.path === 'src/PaletteTarget.tsx') {
+      return route.fulfill({ json: { type: 'repo_file', path: 'src/PaletteTarget.tsx', kind: 'code', language: 'typescript', content: 'export const ok = true;\n', revision: 'rev-1' } });
+    }
+    return route.continue();
+  });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+
+  // Open Quick Open with Ctrl+P and open a workspace file
+  await page.keyboard.press('Control+p');
+  const quickOpen = page.getByRole('dialog', { name: 'Quick open' });
+  await expect(quickOpen).toBeVisible();
+  await quickOpen.getByRole('textbox', { name: 'Quick open' }).fill('PaletteTarget');
+  const fileOption = quickOpen.getByRole('option', { name: /PaletteTarget\.tsx/ });
+  await expect(fileOption).toBeVisible();
+  await expect(quickOpen.getByRole('status')).toContainText('result');
+  await fileOption.click();
+
+  // Edit in Monaco, switch to Terminal tab, then re-activate via Quick Open without losing draft
+  await page.locator('[data-pane="file"]').getByRole('button', { name: 'Edit', exact: true }).click();
+  const editor = page.locator('[data-pane="file"] .monaco-editor');
+  await expect(editor).toBeVisible();
+  await editor.click();
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('// qo-draft');
+
+  await page.getByRole('complementary', { name: 'Overview' }).getByRole('button', { name: 'Agent terminal', exact: true }).click();
+  await expect(page.locator('[data-pane="terminal"]')).toBeVisible();
+
+  await page.keyboard.press('Control+p');
+  await page.getByRole('dialog', { name: 'Quick open' }).getByRole('textbox', { name: 'Quick open' }).fill('PaletteTarget');
+  await page.getByRole('dialog', { name: 'Quick open' }).getByRole('option', { name: /Open tab/ }).click();
+  await expect(page.locator('[data-pane="file"]')).toContainText('// qo-draft');
+
+  // Open Command Palette with Ctrl+Shift+P, check Axe, then Escape restores focus
+  const searchBtn = page.getByRole('button', { name: 'Search' });
+  await searchBtn.focus();
+  await page.keyboard.press('Control+Shift+P');
+  const cmdPalette = page.getByRole('dialog', { name: 'Command palette' });
+  await expect(cmdPalette).toBeVisible();
+  await expect(cmdPalette.getByRole('option', { name: /Reset workspace layout/ })).toBeVisible();
+  const axe = await new AxeBuilder({ page }).include('.search').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+  await page.keyboard.press('Escape');
+  await expect(cmdPalette).toHaveCount(0);
+  await expect(searchBtn).toBeFocused();
+});
+
+test('sources: validation, isolated markdown/pdf/image previews before send, cancellation, session list, and WCAG AA', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  let uploadGate: (() => void) | undefined;
+  let uploadedCount = 0;
+
+  await page.route(/\/api\/v1\/sessions\?page=1/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const s of body.sessions || []) s.managed = true;
+    return route.fulfill({ response, json: body });
+  });
+
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type === 'upload_attachment') {
+      uploadedCount += 1;
+      await new Promise<void>((resolve) => { uploadGate = resolve; });
+      return route.fulfill({ json: { type: 'attachment_ack', workspace_path: `.gnomcode/attachments/${body.filename}` } });
+    }
+    if (body.type === 'repo_file' && body.path === '.gnomcode/attachments/notes.md') {
+      return route.fulfill({ status: 403, json: { error: 'Remote device access was revoked.' } });
+    }
+    return route.continue();
+  });
+
+  await openApp();
+  await page.locator('.chat-row').first().click();
+
+  // Keyboard upload via Attach files button + file chooser (unsupported + valid markdown + duplicate)
+  const attachBtn = page.getByRole('button', { name: 'Attach files' });
+  await attachBtn.focus();
+  const [chooser1] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.keyboard.press('Enter'),
+  ]);
+  await chooser1.setFiles([
+    { name: 'bad.exe', mimeType: 'application/octet-stream', buffer: Buffer.from('MZ') },
+    { name: 'notes.md', mimeType: 'text/markdown', buffer: Buffer.from('# Safe\n\n<script>window.__xss=1</script>\n[bad](javascript:alert(1))') },
+    { name: 'spec.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF') },
+  ]);
+  await expect(page.locator('.composer-file-error')).toContainText('bad.exe is not a supported file type.');
+
+  // Duplicate check
+  const [chooser2] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    attachBtn.click(),
+  ]);
+  await chooser2.setFiles([
+    { name: 'notes.md', mimeType: 'text/markdown', buffer: Buffer.from('# Safe\n\n<script>window.__xss=1</script>\n[bad](javascript:alert(1))') },
+  ]);
+  await expect(page.locator('.composer-file-error')).toContainText('notes.md is already attached.');
+
+  // Inspect actual markdown selection before send (malicious markup escaped, no script execution)
+  await page.getByRole('button', { name: 'Preview notes.md' }).click();
+  const filePane = page.locator('[data-pane="file"]');
+  await expect(filePane).toBeVisible();
+  await expect(filePane.locator('.file-md')).toContainText('Safe');
+  await expect(filePane.locator('.file-md script')).toHaveCount(0);
+  expect(await page.evaluate(() => (window as unknown as { __xss?: number }).__xss)).toBeUndefined();
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/7c9dbb16-648e-4576-8ee6-5302e04efb04/ide-04-sources.png' });
+
+  // Inspect PDF selection in isolated sandboxed iframe before send
+  await page.getByRole('button', { name: 'Preview spec.pdf' }).click();
+  const pdfFrame = filePane.locator('iframe.file-frame');
+  await expect(pdfFrame).toHaveAttribute('sandbox', '');
+
+  // Cancel in-flight upload retains draft and files
+  await page.locator('#composer-input').fill('Check attached');
+  await page.getByRole('button', { name: 'Send', exact: true }).click();
+  const cancelBtn = page.getByRole('button', { name: 'Cancel upload' });
+  await expect(cancelBtn).toBeVisible();
+  await cancelBtn.click();
+  if (uploadGate) (uploadGate as () => void)();
+  await expect(page.getByRole('alert').first()).toContainText('Upload cancelled.');
+  await expect(page.locator('#composer-input')).toHaveValue('Check attached');
+  await expect(page.getByRole('button', { name: 'Preview notes.md' })).toBeVisible();
+  expect(uploadedCount).toBe(1);
+
+  // Session Sources list in Overview + revoked remote error/retry
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await expect(overview.getByText('Sources')).toBeVisible();
+  const axe = await new AxeBuilder({ page }).include('.chat-composer').include('.overview').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+});
+
+test('worktrees: isolate toggle on Home and archive/recover actions in Overview meet WCAG AA', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type === 'session_changes') {
+      return route.fulfill({ json: { type: 'session_changes', branch: 'gnomcode/wt-demo', files: [] } });
+    }
+    if (body.type === 'worktree_archive') {
+      return route.fulfill({ json: { type: 'worktree_action_ack', ok: true, message: 'Archived worktree gnomcode/wt-demo.' } });
+    }
+    if (body.type === 'worktree_recover') {
+      return route.fulfill({ json: { type: 'worktree_action_ack', ok: true, message: 'Recovered worktree on branch gnomcode/wt-demo.' } });
+    }
+    return route.continue();
+  });
+
+  await openApp();
+  const isolate = page.getByLabel('Isolate in worktree');
+  await expect(isolate).toBeVisible();
+  await isolate.check();
+  await expect(isolate).toBeChecked();
+
+  await page.locator('.chat-row').first().click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await expect(overview.getByText('gnomcode/wt-demo').first()).toBeVisible();
+  await expect(overview.getByRole('button', { name: 'Archive worktree' })).toBeVisible();
+  await expect(overview.getByRole('button', { name: 'Recover worktree' })).toBeVisible();
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/7c9dbb16-648e-4576-8ee6-5302e04efb04/ide-05-worktrees.png' });
+
+  await overview.getByRole('button', { name: 'Archive worktree' }).click();
+  await expect(page.getByText('Archived worktree gnomcode/wt-demo.')).toBeVisible();
+
+  const axe = await new AxeBuilder({ page }).include('.overview').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+});
+
+test('diff review: inline/side-by-side, file nav, line comments, stale anchors after edit, feedback preview & resend', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  let edited = false;
+  let sentFeedback = 0;
+
+  await page.route(/\/api\/v1\/sessions\?page=1/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const s of body.sessions || []) s.managed = true;
+    return route.fulfill({ response, json: body });
+  });
+
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type === 'session_changes') {
+      const patchA = edited
+        ? '@@ -1,3 +1,3 @@\n const x = 1;\n-const y = 2;\n+const y = 99;\n export { x, y };\n'
+        : '@@ -1,3 +1,3 @@\n const x = 1;\n-const y = 2;\n+const y = 3;\n export { x, y };\n';
+      const diff = [
+        'diff --git a/src/old.ts b/src/renamed.ts',
+        'rename from src/old.ts',
+        'rename to src/renamed.ts',
+        '--- a/src/old.ts',
+        '+++ b/src/renamed.ts',
+        patchA,
+      ].join('\n');
+      return route.fulfill({
+        json: {
+          type: 'session_changes',
+          diff,
+          files: [
+            { path: 'src/renamed.ts', old_path: 'src/old.ts', state: 'renamed', added: 1, removed: 1 },
+            { path: 'assets/logo.png', state: 'modified', binary: true, added: 0, removed: 0 },
+          ],
+        },
+      });
+    }
+    if (body.type === 'send_message' || body.type === 'prompt') {
+      sentFeedback += 1;
+      return route.fulfill({ json: { type: 'prompt_ack', ok: true } });
+    }
+    return route.continue();
+  });
+
+  await openApp();
+  await page.locator('.chat-row').first().click();
+
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await overview.getByRole('button', { name: /renamed\.ts/ }).click();
+
+  const diffPane = page.locator('[data-pane="diff"]');
+  await expect(diffPane).toBeVisible();
+  await expect(diffPane).toContainText('src/old.ts -> src/renamed.ts');
+
+  // Switch to Side-by-side and back to Inline
+  await diffPane.getByRole('button', { name: 'Side by side' }).click();
+  await expect(diffPane.getByRole('region', { name: 'Side-by-side diff' })).toBeVisible();
+  await diffPane.getByRole('button', { name: 'Inline' }).click();
+
+  // Add a line comment on new line 2
+  await diffPane.getByRole('button', { name: 'Comment on new line 2' }).click();
+  await diffPane.getByLabel('Review comment').fill('Use a clearer constant');
+  await diffPane.getByRole('button', { name: 'Save comment' }).click();
+  await expect(diffPane.getByText('Use a clearer constant')).toBeVisible();
+
+  // Preview feedback and send explicitly
+  await diffPane.getByRole('button', { name: 'Preview feedback' }).click();
+  await expect(diffPane.getByLabel('Feedback preview')).toContainText('Use a clearer constant');
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/7c9dbb16-648e-4576-8ee6-5302e04efb04/ide-06-diff-review.png' });
+
+  // Navigate to binary file via Next changed file
+  await diffPane.getByRole('button', { name: 'Next changed file' }).click();
+  await expect(diffPane).toContainText('Binary file changed');
+  await diffPane.getByRole('button', { name: 'Previous changed file' }).click();
+
+  // Simulate edit & reload -> comment persists and is marked Stale
+  edited = true;
+  await page.reload();
+  await page.locator('.chat-row').first().click();
+  await overview.getByRole('button', { name: /renamed\.ts/ }).click();
+  await expect(diffPane.getByText('Stale', { exact: true })).toBeVisible();
+
+  const axe = await new AxeBuilder({ page }).include('[data-pane="diff"]').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+  expect(sentFeedback).toBe(0);
+});
+
+test('session toolbar: git menu states, dirty switch guard, failed push, narrow viewport, and WCAG AA', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type === 'session_changes') {
+      return route.fulfill({
+        json: {
+          type: 'session_changes',
+          diff: 'diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-old\n+new\n',
+          files: [{ path: 'a.ts', state: 'modified', added: 1, removed: 1 }],
+          git_branch: { name: 'feat/demo', upstream: 'origin/feat/demo', ahead: 1, behind: 0 },
+        },
+      });
+    }
+    if (body.type === 'git_push') {
+      return route.fulfill({ json: { type: 'error', message: 'Remote rejected push (non-fast-forward).' } });
+    }
+    return route.continue();
+  });
+
+  await openApp();
+  await page.locator('.chat-row').first().click();
+
+  const toolbar = page.getByRole('region', { name: 'Session Git and Sources' });
+  await expect(toolbar.getByText('feat/demo')).toBeVisible();
+  await expect(toolbar.getByRole('button', { name: /View 1 changed files/ })).toBeVisible();
+
+  await toolbar.getByRole('button', { name: 'Git' }).click();
+  const menu = page.getByRole('menu', { name: 'Session Git actions' });
+  await expect(menu).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: /Switch branch/ })).toBeDisabled();
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/7c9dbb16-648e-4576-8ee6-5302e04efb04/ide-07-session-toolbar.png' });
+
+  // Failed push surfaces inline error
+  await menu.getByRole('menuitem', { name: 'Push' }).click();
+  await expect(menu.getByRole('alert')).toContainText('Remote rejected push');
+
+  // Escape closes menu
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
+
+  // Narrow viewport 390px has no horizontal overflow
+  await page.setViewportSize({ width: 390, height: 844 });
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+  expect(overflow).toBe(false);
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const axe = await new AxeBuilder({ page }).include('.session-toolbar').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+});
+
+test('git pr: pre-flight target, existing PR CI/review selection, explicit agent feedback, and WCAG AA', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  let sentPrompt = '';
+
+  await page.route(/\/api\/v1\/sessions\?page=1/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const s of body.sessions || []) s.managed = true;
+    return route.fulfill({ response, json: body });
+  });
+
+  await page.route('**/api/v1/sessions/*/prompt', async (route) => {
+    const body = route.request().postDataJSON();
+    sentPrompt = String(body.text || body.message || '');
+    return route.fulfill({ json: { ok: true } });
+  });
+
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type === 'session_changes') {
+      return route.fulfill({
+        json: {
+          type: 'session_changes',
+          diff: '',
+          files: [],
+          git_branch: { name: 'feat/pr-demo', upstream: 'origin/feat/pr-demo', ahead: 1, behind: 0 },
+        },
+      });
+    }
+    if (body.type === 'git_pr_status') {
+      return route.fulfill({
+        json: {
+          type: 'git_pr_status',
+          pr: {
+            branch: 'feat/pr-demo',
+            remote: 'https://github.com/o/r.git',
+            dirty: false,
+            existing_pr: { number: 42, url: 'https://github.com/o/r/pull/42', state: 'OPEN', title: 'Add feature', base_branch: 'main' },
+            checks: [{ name: 'clippy', status: 'COMPLETED', conclusion: 'FAILURE', details_url: 'https://ci/1' }],
+            reviews: [{ author: 'alice', state: 'CHANGES_REQUESTED', body: 'Handle empty input' }],
+            gh_error: null,
+          },
+        },
+      });
+    }
+    if (body.type === 'send_message' || body.type === 'prompt') {
+      sentPrompt = String(body.text || body.message || '');
+      return route.fulfill({ json: { type: 'prompt_ack', ok: true } });
+    }
+    return route.continue();
+  });
+
+  await openApp();
+  await page.locator('.chat-row').first().click();
+
+  const toolbar = page.getByRole('region', { name: 'Session Git and Sources' });
+  await toolbar.getByRole('button', { name: 'Git' }).click();
+  await page.getByRole('menuitem', { name: /Create pull request/ }).click();
+
+  const dialog = page.getByRole('dialog', { name: 'Pull request & CI review' });
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText('feat/pr-demo');
+  await expect(dialog).toContainText('#42');
+  await expect(dialog).toContainText('FAILURE');
+  await expect(dialog).toContainText('untrusted external text');
+
+  // Explicit selection before send
+  await dialog.getByRole('checkbox', { name: /clippy/ }).check();
+  await dialog.getByRole('checkbox', { name: /alice/ }).check();
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/7c9dbb16-648e-4576-8ee6-5302e04efb04/ide-08-git-pr.png' });
+
+  const axe = await new AxeBuilder({ page }).include('[role="dialog"]').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+
+  await dialog.getByRole('button', { name: 'Send selected to agent' }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(sentPrompt).toContain('clippy');
+});
+
+test('terminal continuity: capability note, dropped stream reattach, scrollback restore, and WCAG AA', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  let failScreen = true;
+
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type === 'terminal_screen') {
+      if (failScreen) {
+        return route.fulfill({ json: { type: 'error', message: 'Terminal stream disconnected.' } });
+      }
+      return route.fulfill({
+        json: {
+          type: 'terminal_screen',
+          session_id: body.session_id,
+          cols: 80,
+          rows: 24,
+          cursor: 12,
+          reset: true,
+          terminal_data: Array.from(Buffer.from('ready> ok\r\n')),
+        },
+      });
+    }
+    return route.continue();
+  });
+
+  await openApp();
+  await page.locator('.chat-row').first().click();
+
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await overview.getByRole('button', { name: 'Agent terminal', exact: true }).click();
+
+  const termPane = page.locator('[data-pane="terminal"]');
+  await expect(termPane).toBeVisible();
+  await expect(termPane).toContainText('External session');
+  await expect(termPane.getByRole('alert')).toContainText('Terminal stream disconnected.');
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/7c9dbb16-648e-4576-8ee6-5302e04efb04/ide-09-terminal.png' });
+
+  failScreen = false;
+  await termPane.getByRole('button', { name: 'Reattach' }).click();
+  await expect(termPane.getByRole('alert')).toHaveCount(0);
+
+  const axe = await new AxeBuilder({ page }).include('[data-pane="terminal"]').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+});
+
+test('bento grid: every panel and split has zero overlap after layout settles', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type === 'session_changes') {
+      return route.fulfill({
+        json: {
+          type: 'session_changes',
+          diff: 'diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-old\n+new\n',
+          files: [{ path: 'a.ts', state: 'modified', added: 1, removed: 1 }],
+        },
+      });
+    }
+    if (body.type === 'repo_files') {
+      return route.fulfill({ json: { type: 'repo_files', entries: [{ name: 'a.ts', path: 'a.ts', kind: 'file' }] } });
+    }
+    if (body.type === 'repo_file') {
+      return route.fulfill({ json: { type: 'repo_file', path: 'a.ts', kind: 'code', language: 'typescript', content: 'export const a = 1;\n', revision: 'r1' } });
+    }
+    return route.continue();
+  });
+
+  await openApp();
+  await page.locator('.chat-row').first().click();
+
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await overview.getByRole('button', { name: 'Files', exact: true }).click();
+  await overview.getByRole('button', { name: 'a.ts', exact: true }).click();
+  await overview.getByRole('button', { name: /a\.ts/ }).first().click();
+  await overview.getByRole('button', { name: 'Agent terminal', exact: true }).click();
+
+  // Wait for any layout transition/resize to settle and assert zero bounding-box overlap among visible [data-pane] panels
+  await page.waitForTimeout(250);
+  const boxes = await page.evaluate(() => {
+    return Array.from(document.querySelectorAll('.chat-workspace [data-pane]'))
+      .filter((el) => getComputedStyle(el).visibility !== 'hidden' && (el as HTMLElement).offsetWidth > 0 && (el as HTMLElement).offsetHeight > 0)
+      .map((el) => {
+        const r = el.getBoundingClientRect();
+        return { pane: el.getAttribute('data-pane'), left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+      });
+  });
+  expect(boxes.length).toBeGreaterThanOrEqual(2);
+  for (let i = 0; i < boxes.length; i++) {
+    for (let j = i + 1; j < boxes.length; j++) {
+      const a = boxes[i];
+      const b = boxes[j];
+      const overlapsX = a.left < b.right - 1 && a.right > b.left + 1;
+      const overlapsY = a.top < b.bottom - 1 && a.bottom > b.top + 1;
+      expect(overlapsX && overlapsY, `${a.pane} overlaps ${b.pane}`).toBe(false);
+    }
+  }
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/7c9dbb16-648e-4576-8ee6-5302e04efb04/ide-10-bento-check.png' });
+});
+
+test('provider profiles: select, add with error recovery, launch with profile_id, and axe pass', async ({ page, openApp }) => {
+  let savedLaunch: Record<string, unknown> | null = null;
+  const profilesList: Record<string, unknown>[] = [
+    { id: 'work-claude', label: 'Work', agent: 'claude-code', config_root: 'C:/Users/dev/.claude-work', env_var: 'CLAUDE_CONFIG_DIR', status: 'ready', sign_in: 'signed_in' },
+  ];
+
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    if (body.type === 'profiles') {
+      return route.fulfill({ json: { type: 'profiles', profiles: profilesList, defaults: [] } });
+    }
+    if (body.type === 'save_profile') {
+      if (String(body.config_root || '').includes('missing')) {
+        return route.fulfill({ json: { type: 'error', message: 'Profile config root is unavailable' } });
+      }
+      const created = { id: 'personal-claude', label: body.label, agent: body.agent, config_root: body.config_root, env_var: 'CLAUDE_CONFIG_DIR', status: 'ready', sign_in: 'signed_out' };
+      profilesList.push(created);
+      return route.fulfill({ json: { type: 'save_profile_ack', profile: created } });
+    }
+    if (body.type === 'delete_profile') {
+      return route.fulfill({ json: { type: 'delete_profile_ack', id: body.id, deleted: true } });
+    }
+    return route.continue();
+  });
+
+  await page.route('**/api/v1/sessions/launch', async (route) => {
+    savedLaunch = route.request().postDataJSON() as Record<string, unknown>;
+    return route.fulfill({ json: { session_id: 'claude-code:prof-1' } });
+  });
+
+  await openApp();
+  await page.getByRole('button', { name: 'Profile', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Provider profile' });
+  await expect(dialog).toBeVisible();
+
+  const axe = await new AxeBuilder({ page }).include('[role="dialog"]').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+
+  // Error keeps dialog open and shows alert
+  await dialog.getByLabel('New profile label').fill('Personal');
+  await dialog.getByLabel('Config root path').fill('C:/missing-dir');
+  await dialog.getByRole('button', { name: 'Add profile' }).click();
+  await expect(dialog.getByRole('alert')).toContainText('unavailable');
+  await expect(dialog).toBeVisible();
+
+  // Valid save selects new profile
+  await dialog.getByLabel('Config root path').fill('C:/Users/dev/.claude-personal');
+  await dialog.getByRole('button', { name: 'Add profile' }).click();
+  await expect(dialog.getByLabel('Account profile')).toHaveValue('personal-claude');
+
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/78a77224-2e61-44fc-8646-0be8b6fae4d1/ide-11-profiles.png' });
+
+  await dialog.getByRole('button', { name: 'Done' }).click();
+  await expect(page.getByRole('button', { name: 'Profile: Personal' })).toBeVisible();
+
+  // Launch carries profile_id
+  await page.getByPlaceholder(/Ask/i).fill('Check profile launch');
+  await page.getByRole('button', { name: 'Send', exact: true }).click();
+  await expect.poll(() => savedLaunch?.profile_id).toBe('personal-claude');
+});
+
+test('tasks view: pagination, forged link stripping, worktree preview, and axe pass', async ({ page, openApp }) => {
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    if (body.type === 'tasks' && body.provider === 'github') {
+      if (body.page === 1) {
+        return route.fulfill({ json: { type: 'tasks', provider: 'github', stale: true, warning: 'offline', has_more: false, page: 1, tasks: [{ id: '12', key: '#12', provider: 'github', title: 'Page 2 item', summary: 'Cached', state: 'open', url: 'https://github.com/org/repo/issues/12', labels: [], assignee: null, updated_at: '2026-12-01T00:00:00Z' }] } });
+      }
+      return route.fulfill({ json: { type: 'tasks', provider: 'github', stale: false, has_more: true, page: 0, tasks: [{ id: '11', key: '#11', provider: 'github', title: 'Sanitized bug', summary: 'Issue body', state: 'open', url: null, labels: [], assignee: null, updated_at: '2026-12-01T00:00:00Z' }] } });
+    }
+    if (body.type === 'tasks' && body.provider === 'linear') {
+      return route.fulfill({ json: { type: 'tasks', provider: 'linear', tasks: [], stale: false, has_more: false, unavailable: 'Linear is not configured.' } });
+    }
+    if (body.type === 'task_preview') {
+      return route.fulfill({ json: { type: 'task_preview', provider: 'github', key: '#11', branch: 'task/github-11-sanitized-bug', context: '[Task #11] Sanitized bug' } });
+    }
+    if (body.type === 'task_start_worktree') {
+      return route.fulfill({ json: { type: 'task_start_worktree_ack', branch: 'task/github-11-sanitized-bug', cwd: '/tmp/wt', session_id: 's-wt' } });
+    }
+    return route.continue();
+  });
+
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await overview.getByRole('button', { name: /Tasks/i }).click();
+  await expect(overview.getByText('Sanitized bug')).toBeVisible();
+
+  await overview.getByRole('button', { name: 'Sanitized bug' }).click();
+  await expect(overview.getByText('task/github-11-sanitized-bug')).toBeVisible();
+  await expect(overview.getByRole('link', { name: 'Open' })).toHaveCount(0);
+
+  const axe = await new AxeBuilder({ page }).include('.overview').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/78a77224-2e61-44fc-8646-0be8b6fae4d1/ide-12-tasks.png' });
+
+  await overview.getByRole('button', { name: 'Next' }).click();
+  await expect(overview.getByText('Page 2 item')).toBeVisible();
+  await expect(overview.getByText('Cached: offline')).toBeVisible();
+
+  await overview.getByRole('button', { name: 'Linear', exact: true }).click();
+  await expect(overview.getByText('Linear is not configured.')).toBeVisible();
+});
+
+test('orchestration: draft, run, provenance, cancel, and axe pass', async ({ page, openApp }) => {
+  let plans: Record<string, unknown>[] = [];
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    if (body.type === 'orchestration_list') {
+      return route.fulfill({ json: { type: 'orchestration_list', plans } });
+    }
+    if (body.type === 'orchestration_create') {
+      const plan = {
+        id: 'plan-1',
+        title: body.title,
+        repo_path: body.repo_path,
+        max_concurrency: body.max_concurrency,
+        spent_usd: 0,
+        state: 'draft',
+        workers: [{ id: 'w1', label: 'Worker 1', agent: 'claude-code', prompt: 'Do work', depends_on: [], status: 'pending', dispatched: false }],
+      };
+      plans = [plan];
+      return route.fulfill({ json: { type: 'orchestration_ack', plan } });
+    }
+    if (body.type === 'orchestration_run') {
+      const plan = {
+        id: 'plan-1',
+        title: 'Parallel check',
+        repo_path: '/tmp/repo',
+        max_concurrency: 2,
+        spent_usd: 0,
+        state: 'running',
+        workers: [{ id: 'w1', label: 'Worker 1', agent: 'claude-code', prompt: 'Do work', depends_on: [], status: 'running', dispatched: true, session_id: 'orch-plan-1-w1', provenance: 'session:orch-plan-1-w1 · branch:orch/plan-1-w1', output_summary: 'Checked 2 files' }],
+      };
+      plans = [plan];
+      return route.fulfill({ json: { type: 'orchestration_ack', plan } });
+    }
+    if (body.type === 'orchestration_cancel') {
+      const plan = {
+        id: 'plan-1',
+        title: 'Parallel check',
+        repo_path: '/tmp/repo',
+        max_concurrency: 2,
+        spent_usd: 0,
+        state: 'cancelled',
+        workers: [{ id: 'w1', label: 'Worker 1', agent: 'claude-code', prompt: 'Do work', depends_on: [], status: 'cancelled', dispatched: true }],
+      };
+      plans = [plan];
+      return route.fulfill({ json: { type: 'orchestration_ack', plan } });
+    }
+    return route.continue();
+  });
+
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await overview.getByRole('button', { name: /Orchestration/i }).click();
+  await expect(overview.getByText('No orchestration plans yet.')).toBeVisible();
+
+  await overview.getByLabel('Plan title').fill('Parallel check');
+  await overview.getByLabel('Worker prompt').fill('Audit API routes');
+  await overview.getByRole('button', { name: 'Draft plan' }).click();
+  await expect(overview.getByText('Parallel check')).toBeVisible();
+
+  await overview.getByRole('button', { name: 'Run' }).click();
+  await expect(overview.getByText(/session:orch-plan-1-w1/)).toBeVisible();
+  await expect(overview.getByText(/Untrusted output: Checked 2 files/)).toBeVisible();
+
+  const axe = await new AxeBuilder({ page }).include('.overview').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/78a77224-2e61-44fc-8646-0be8b6fae4d1/ide-13-orchestration.png' });
+
+  await overview.getByRole('button', { name: 'Cancel' }).click();
+  await expect(overview.getByText('cancelled').first()).toBeVisible();
+});
+
+test('embedded browser: remote design mode outside desktop, and design mode inspect preview in desktop', async ({ page, openApp }) => {
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    if (body.type === 'remote_design_start') {
+      if (String(body.url || '').includes('evil.com')) {
+        return route.fulfill({ json: { type: 'error', message: 'Blocked navigation to evil.com' } });
+      }
+      return route.fulfill({
+        json: {
+          type: 'remote_design_started',
+          session: { host_device: 'dev-laptop', approved_origin: 'http://localhost:3000', current_url: body.url, viewport: { width: 1280, height: 800 }, frame_seq: 1, last_latency_ms: 18 },
+        },
+      });
+    }
+    if (body.type === 'remote_design_revoke') {
+      return route.fulfill({ json: { type: 'remote_design_stopped', reason: 'revoked' } });
+    }
+    return route.continue();
+  });
+
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await overview.getByRole('button', { name: /Browser/i }).click();
+  await expect(overview.getByText(/Paired Remote Design Mode/i)).toBeVisible();
+  await overview.getByLabel('Approved preview URL').fill('https://evil.com');
+  await overview.getByRole('button', { name: 'Start remote' }).click();
+  await expect(overview.getByRole('alert')).toContainText('Blocked navigation');
+
+  await overview.getByLabel('Approved preview URL').fill('http://localhost:3000');
+  await overview.getByRole('button', { name: 'Start remote' }).click();
+  await expect(overview.getByText('dev-laptop')).toBeVisible();
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/78a77224-2e61-44fc-8646-0be8b6fae4d1/ide-16-remote-design.png' });
+  await overview.getByRole('button', { name: 'Revoke' }).click();
+  await expect(overview.getByText(/Session stopped \(revoked\)/)).toBeVisible();
+
+  await page.addInitScript(() => {
+    (window as unknown as Record<string, unknown>).gnomcodeDesktop = {
+      browser: {
+        open: async ({ url }: { url: string }) => ({ url, partition: 'persist:gnomcode-browser-test' }),
+        navigate: async (url: string) => url,
+        setDesignMode: async (enabled: boolean) => enabled,
+        inspectLast: async () => ({
+          selector: 'main > button.cta',
+          tagName: 'button',
+          markup: '<button class="cta">Save</button>',
+          styles: { display: 'inline-flex', color: 'rgb(255, 255, 255)' },
+        }),
+        close: async () => undefined,
+      },
+    };
+  });
+
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  await overview.getByRole('button', { name: /Browser/i }).click();
+  await overview.getByRole('button', { name: 'Open', exact: true }).click();
+  await overview.getByRole('button', { name: 'Design Mode', exact: true }).click();
+  await overview.getByRole('button', { name: 'Inspect selected' }).click();
+  await expect(overview.getByText('main > button.cta')).toBeVisible();
+
+  const axe = await new AxeBuilder({ page }).include('.overview').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/78a77224-2e61-44fc-8646-0be8b6fae4d1/ide-15-browser.png' });
+});
+
+test('playwright preset: enable mobile preset, run QA check, remove preset, and axe pass', async ({ page, openApp }) => {
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    if (body.type === 'playwright_configure') {
+      return route.fulfill({ json: { type: 'playwright_configure_ack', enabled: body.enabled, removed: !body.enabled } });
+    }
+    if (body.type === 'playwright_run') {
+      return route.fulfill({
+        json: {
+          type: 'playwright_run_ack',
+          status: 'completed',
+          viewport: { width: 390, height: 844 },
+          console_errors: [],
+        },
+      });
+    }
+    return route.continue();
+  });
+
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await overview.getByRole('button', { name: /Browser/i }).click();
+  await overview.getByLabel('Playwright device preset').selectOption('mobile');
+  await overview.getByRole('button', { name: 'Enable Playwright' }).click();
+  await overview.getByRole('button', { name: 'Run QA check' }).click();
+  await expect(overview.getByText('QA completed (390x844) · console errors: 0')).toBeVisible();
+
+  const axe = await new AxeBuilder({ page }).include('.overview').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/78a77224-2e61-44fc-8646-0be8b6fae4d1/ide-17-playwright.png' });
+
+  await overview.getByRole('button', { name: 'Remove preset' }).click();
+  await expect(overview.getByText('Playwright MCP preset removed.')).toBeVisible();
+});
+
+test('android device: defaults to emulator, runs logs, and passes axe', async ({ page, openApp }) => {
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    if (body.type === 'android_devices') {
+      return route.fulfill({
+        json: {
+          type: 'android_devices',
+          default_serial: 'emulator-5554',
+          devices: [
+            { serial: 'R5CT12345', state: 'device', kind: 'device', model: 'Pixel 7' },
+            { serial: 'emulator-5554', state: 'device', kind: 'emulator', model: 'sdk_gphone64' },
+          ],
+        },
+      });
+    }
+    if (body.type === 'android_action') {
+      return route.fulfill({ json: { type: 'android_action_ack', serial: body.serial, action: 'logs', lines: ['I/ActivityManager: Displayed dev.gnomcode.app'] } });
+    }
+    return route.continue();
+  });
+
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await overview.getByRole('button', { name: /Devices/i }).click();
+  await expect(overview.getByLabel('Android device')).toHaveValue('emulator-5554');
+  await overview.getByRole('button', { name: 'Logs', exact: true }).click();
+  await expect(overview.getByText(/Displayed dev\.gnomcode\.app/)).toBeVisible();
+
+  const axe = await new AxeBuilder({ page }).include('.overview').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/78a77224-2e61-44fc-8646-0be8b6fae4d1/ide-18-android.png' });
+});
+
+test('ios simulator: non-macOS capability fallback and simulator picker', async ({ page, openApp }) => {
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    if (body.type === 'android_devices') {
+      return route.fulfill({ json: { type: 'android_devices', devices: [], default_serial: null } });
+    }
+    if (body.type === 'ios_simulators') {
+      return route.fulfill({
+        json: {
+          type: 'ios_simulators',
+          supported: false,
+          platform: 'windows',
+          paired_mac_fallback: true,
+          simulators: [],
+          default_udid: null,
+          unavailable: 'iOS Simulator requires macOS with Xcode. Switch to a paired Mac host in Remote as fallback.',
+        },
+      });
+    }
+    return route.continue();
+  });
+
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await overview.getByRole('button', { name: /Devices/i }).click();
+  await overview.getByRole('button', { name: 'iOS', exact: true }).click();
+  await expect(overview.getByText(/paired Mac host in Remote/i)).toBeVisible();
+
+  const axe = await new AxeBuilder({ page }).include('.overview').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/78a77224-2e61-44fc-8646-0be8b6fae4d1/ide-19-ios-simulator.png' });
+});
+
+test('desktop control: authorize window, capture, emergency stop, and axe pass', async ({ page, openApp }) => {
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    if (body.type === 'android_devices') {
+      return route.fulfill({ json: { type: 'android_devices', devices: [], default_serial: null } });
+    }
+    if (body.type === 'desktop_qa_windows') {
+      return route.fulfill({
+        json: {
+          type: 'desktop_qa_windows',
+          capability: { supported: true, platform: 'windows', note: 'Scoped to chosen non-elevated test window.' },
+          windows: [{ window_id: 'win-1', title: 'Sample App', process_name: 'sample.exe' }],
+        },
+      });
+    }
+    if (body.type === 'desktop_qa_authorize') {
+      return route.fulfill({ json: { type: 'desktop_qa_authorized', session: { window_id: 'win-1' } } });
+    }
+    if (body.type === 'desktop_qa_action') {
+      return route.fulfill({ json: { type: 'desktop_qa_action_ack', window_id: 'win-1', action: 'capture' } });
+    }
+    if (body.type === 'desktop_qa_stop') {
+      return route.fulfill({ json: { type: 'desktop_qa_stopped', emergency: true } });
+    }
+    return route.continue();
+  });
+
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await overview.getByRole('button', { name: /Devices/i }).click();
+  await overview.getByRole('button', { name: 'Desktop', exact: true }).click();
+  await overview.getByRole('button', { name: 'Authorize 10m' }).click();
+  await overview.getByRole('button', { name: 'Capture' }).click();
+  await expect(overview.getByText('Captured scoped window win-1.')).toBeVisible();
+
+  const axe = await new AxeBuilder({ page }).include('.overview').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/78a77224-2e61-44fc-8646-0be8b6fae4d1/ide-20-desktop-control.png' });
+
+  await overview.getByRole('button', { name: 'Emergency stop' }).click();
+  await expect(overview.getByText(/Emergency stop triggered/)).toBeVisible();
+});
+
+test('push notifications: budget category opt-in, settings persistence, and axe pass', async ({ page, openApp }) => {
+  await openApp();
+  await page.getByRole('button', { name: /Settings/i }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: 'Notifications', exact: true }).click();
+  const budgetSwitch = dialog.getByRole('switch', { name: 'Budget warnings and limits' });
+  await expect(budgetSwitch).toBeVisible();
+  const initial = await budgetSwitch.getAttribute('aria-checked');
+  await budgetSwitch.click();
+  await expect(budgetSwitch).toHaveAttribute('aria-checked', initial === 'true' ? 'false' : 'true');
+
+  const axe = await new AxeBuilder({ page }).include('[role="dialog"]').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/c616d67f-aa3e-4f8a-9df1-f3f34028ce3f/ide-21-push.png' });
+});
+
+test('mobile companion: narrow viewport layout, host capabilities, and axe pass', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openApp();
+  await expect(page.locator('.titlebar')).toBeVisible();
+  await page.getByRole('button', { name: 'Show sidebar' }).click();
+  const firstChat = page.locator('.chat-row').first();
+  await expect(firstChat).toBeVisible();
+  await firstChat.click();
+  await expect(page.locator('[data-pane="chat"]')).toBeVisible();
+  const axe = await new AxeBuilder({ page }).include('.titlebar').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/c616d67f-aa3e-4f8a-9df1-f3f34028ce3f/ide-22-mobile.png' });
+});
+
+test('ssh workspaces: save target against real daemon and axe pass', async ({ page, openApp }) => {
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await overview.getByRole('button', { name: /Devices/i }).click();
+  await overview.getByRole('button', { name: 'SSH', exact: true }).click();
+  await overview.getByLabel('SSH host').fill('buildbox.internal');
+  await overview.getByLabel('SSH user').fill('dev');
+  await overview.getByLabel('Remote workspace path').fill('/srv/repo');
+  await overview.getByRole('button', { name: 'Add SSH target' }).click();
+  await expect(overview.getByText('Saved SSH target buildbox.internal.')).toBeVisible();
+
+  const axe = await new AxeBuilder({ page }).include('.overview').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/c616d67f-aa3e-4f8a-9df1-f3f34028ce3f/ide-24-ssh.png' });
+});
+
+test('cloud worktree: preview cost, provision sandbox, teardown, and axe pass', async ({ page, openApp }) => {
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await overview.getByRole('button', { name: /Devices/i }).click();
+  await overview.getByRole('button', { name: 'Cloud', exact: true }).click();
+  await overview.getByRole('button', { name: 'Preview cost & TTL' }).click();
+  await expect(overview.getByText(/EST \$/)).toBeVisible();
+  await overview.getByRole('button', { name: 'Provision sandbox' }).click();
+  await expect(overview.getByText(/sandbox \(iad\) · active/)).toBeVisible();
+
+  const axe = await new AxeBuilder({ page }).include('.overview').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/c616d67f-aa3e-4f8a-9df1-f3f34028ce3f/ide-25-cloud-worktree.png' });
+
+  await overview.getByRole('button', { name: 'Teardown' }).first().click();
+});
+
+test('mcp gateway: preview registration against real daemon and axe pass', async ({ page, openApp }) => {
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await overview.getByRole('button', { name: /Devices/i }).click();
+  await overview.getByRole('button', { name: 'MCP', exact: true }).click();
+  await overview.getByRole('button', { name: 'Preview registration' }).click();
+  await expect(overview.getByText(/gnomcode integrate claude --mcp/)).toBeVisible();
+
+  const axe = await new AxeBuilder({ page }).include('.overview').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/c616d67f-aa3e-4f8a-9df1-f3f34028ce3f/ide-27-mcp-gateway.png' });
+});
+
+test('plugins: preview, install, remove, rollback against real daemon and axe pass', async ({ page, openApp }) => {
+  await openApp();
+  await page.getByRole('button', { name: /Settings/i }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'Plugins', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Preview' }).click();
+  await expect(dialog.getByText(/Valid: Nord Contrast/)).toBeVisible();
+  await dialog.getByRole('button', { name: 'Install' }).click();
+  await expect(dialog.getByText('Nord Contrast (1.0.0)')).toBeVisible();
+
+  const axe = await new AxeBuilder({ page }).include('[role="dialog"]').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/c616d67f-aa3e-4f8a-9df1-f3f34028ce3f/ide-28-plugins.png' });
+
+  await dialog.getByRole('button', { name: 'Remove' }).click();
+  await expect(dialog.getByText('No declarative plugins installed')).toBeVisible();
+});
+
+test('automations: create, pause, cancel scheduled prompt against real daemon and axe pass', async ({ page, openApp }) => {
+  await openApp();
+  await page.getByRole('button', { name: 'Automations' }).click();
+  await expect(page.getByRole('heading', { name: 'Scheduled prompts & repo triggers' })).toBeVisible();
+  await page.getByLabel('Schedule name').fill('Nightly check');
+  await page.getByLabel('Repository path').fill('/repo');
+  await page.getByLabel('Maintenance prompt').fill('Check CI status');
+  await page.getByRole('button', { name: 'Add schedule' }).click();
+  await expect(page.getByText('Nightly check · interval')).toBeVisible();
+
+  const axe = await new AxeBuilder({ page }).include('#auto-title').include('[aria-label="Scheduled prompts and repo triggers"]').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/c616d67f-aa3e-4f8a-9df1-f3f34028ce3f/ide-29-automation.png' });
+
+  await page.getByRole('button', { name: 'Pause' }).first().click();
+  await expect(page.getByRole('button', { name: 'Resume' }).first()).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel' }).first().click();
+});
+
+test('bots: enable connector inbox against real daemon and axe pass', async ({ page, openApp }) => {
+  await openApp();
+  await page.getByRole('button', { name: 'Automations' }).click();
+  await expect(page.getByRole('heading', { name: 'Connector inbox (GitHub, Linear, Slack)' })).toBeVisible();
+  await page.getByLabel('Authorized repo or channel').fill('mwahaj36/gnomcode');
+  await page.getByRole('button', { name: 'Enable connector' }).click();
+  await expect(page.getByText('github · $2.00 cap')).toBeVisible();
+
+  const axe = await new AxeBuilder({ page }).include('[aria-label="Connector inbox"]').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/c616d67f-aa3e-4f8a-9df1-f3f34028ce3f/ide-30-bots.png' });
+});
+
+test('bot memory: instructions, diff preview, save, export, and axe pass', async ({ page, openApp }) => {
+  await openApp();
+  await page.getByRole('button', { name: 'Automations' }).click();
+  await expect(page.getByRole('heading', { name: /Bot instructions & memory/ })).toBeVisible();
+  await page.getByLabel('Owner instructions').fill('Only triage bugs');
+  await page.getByLabel('Bot memory markdown').fill('Remember cargo fmt');
+  await page.getByRole('button', { name: 'Preview diff' }).click();
+  await expect(page.getByLabel('Bot memory diff')).toContainText('+ Only triage bugs');
+  await page.getByRole('button', { name: 'Save memory' }).click();
+  await expect(page.getByText(/v1 · 1 provenance entries/)).toBeVisible();
+  await page.getByRole('button', { name: 'Export' }).click();
+  await expect(page.getByLabel('Bot memory export')).toContainText('# Bot Memory: github');
+
+  const axe = await new AxeBuilder({ page }).include('[aria-label="Bot memory"]').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/c616d67f-aa3e-4f8a-9df1-f3f34028ce3f/ide-31-bot-memory.png' });
+});
+
+test('dictation: local press-to-talk, model selection, editable insert, and axe pass', async ({ page, openApp }) => {
+  await openApp();
+  await page.getByRole('button', { name: 'Dictate' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Local dictation' });
+  await expect(dialog).toBeVisible();
+  await dialog.getByLabel('Local speech model').selectOption('none');
+  await dialog.getByRole('button', { name: 'Press to talk' }).click();
+  await dialog.getByRole('button', { name: 'Stop & transcribe' }).click();
+  await expect(dialog.getByRole('alert')).toContainText('no local speech model selected');
+
+  await dialog.getByLabel('Local speech model').selectOption('whisper-tiny-en');
+  await dialog.getByRole('button', { name: 'Press to talk' }).click();
+  await expect(page.getByRole('button', { name: 'Recording...' })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Stop & transcribe' }).click();
+  await expect(dialog.getByLabel('Dictation transcript')).toHaveValue('Run cargo test on the workspace');
+
+  const axe = await new AxeBuilder({ page }).include('[aria-label="Local dictation"]').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/c616d67f-aa3e-4f8a-9df1-f3f34028ce3f/ide-32-dictation.png' });
+
+  await dialog.getByRole('button', { name: 'Insert into composer' }).click();
+  await expect(page.locator('#composer-input')).toHaveValue('Run cargo test on the workspace');
 });

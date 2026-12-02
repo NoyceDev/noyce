@@ -317,6 +317,152 @@ impl Database {
         ])?;
         Ok(())
     }
+
+    /// Lists all saved provider account profiles.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if querying or decoding fails.
+    pub fn list_provider_profiles(&self) -> Result<Vec<gnomcode_core::ProviderProfile>, Error> {
+        let raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM desktop_preferences WHERE key = 'provider_profiles'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match raw {
+            Some(json) => Ok(serde_json::from_str(&json)?),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// Looks up a single provider account profile by ID.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if querying fails.
+    pub fn get_provider_profile(
+        &self,
+        id: &str,
+    ) -> Result<Option<gnomcode_core::ProviderProfile>, Error> {
+        Ok(self
+            .list_provider_profiles()?
+            .into_iter()
+            .find(|p| p.id == id))
+    }
+
+    /// Creates or updates a provider account profile.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if saving fails.
+    pub fn save_provider_profile(
+        &self,
+        profile: gnomcode_core::ProviderProfile,
+    ) -> Result<gnomcode_core::ProviderProfile, Error> {
+        let mut profiles = self.list_provider_profiles()?;
+        if let Some(existing) = profiles.iter_mut().find(|p| p.id == profile.id) {
+            *existing = profile.clone();
+        } else {
+            profiles.push(profile.clone());
+        }
+        let encoded = serde_json::to_string(&profiles)?;
+        self.conn.execute(
+            "INSERT INTO desktop_preferences(key, value) VALUES ('provider_profiles', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [encoded],
+        )?;
+        Ok(profile)
+    }
+
+    /// Deletes a provider account profile by ID. Returns `true` if a profile was removed.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if updating fails.
+    pub fn delete_provider_profile(&self, id: &str) -> Result<bool, Error> {
+        let mut profiles = self.list_provider_profiles()?;
+        let before = profiles.len();
+        profiles.retain(|p| p.id != id);
+        if profiles.len() == before {
+            return Ok(false);
+        }
+        let encoded = serde_json::to_string(&profiles)?;
+        self.conn.execute(
+            "INSERT INTO desktop_preferences(key, value) VALUES ('provider_profiles', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [encoded],
+        )?;
+        Ok(true)
+    }
+
+    /// Binds a conversation to a provider profile ID so resume preserves identity.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if persistence fails.
+    pub fn save_conversation_profile(&self, id: &str, profile_id: &str) -> Result<(), Error> {
+        let root = self.conversation_id(id)?;
+        let key = format!("conversation_profile:{root}");
+        self.conn.execute(
+            "INSERT INTO desktop_preferences(key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [key, profile_id.to_owned()],
+        )?;
+        Ok(())
+    }
+
+    /// Returns the provider profile ID bound to a conversation, if any.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if querying fails.
+    pub fn conversation_profile(&self, id: &str) -> Result<Option<String>, Error> {
+        let root = self.conversation_id(id)?;
+        let key = format!("conversation_profile:{root}");
+        self.conn
+            .query_row(
+                "SELECT value FROM desktop_preferences WHERE key = ?1",
+                [key],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(Error::from)
+    }
+
+    /// Reads a preference value by key.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if querying fails.
+    pub fn conn_query_pref(&self, key: &str) -> Result<Option<String>, Error> {
+        self.conn
+            .query_row(
+                "SELECT value FROM desktop_preferences WHERE key = ?1",
+                [key],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(Error::from)
+    }
+
+    /// Writes a preference value by key.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if persistence fails.
+    pub fn conn_execute_pref(&self, key: &str, value: &str) -> Result<(), Error> {
+        self.conn.execute(
+            "INSERT INTO desktop_preferences(key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [key, value],
+        )?;
+        Ok(())
+    }
+
+    /// Deletes a preference value by key.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if deletion fails.
+    pub fn conn_delete_pref(&self, key: &str) -> Result<(), Error> {
+        self.conn
+            .execute("DELETE FROM desktop_preferences WHERE key = ?1", [key])?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

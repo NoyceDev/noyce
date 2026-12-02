@@ -17,6 +17,9 @@ pub struct ModelChoice {
     pub model: String,
     /// Native display label.
     pub display_name: String,
+    /// Effort supported by the model, when reported by the CLI.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<crate::api::ReasoningEffort>,
     /// Native catalog source, not a pricing registry or entitlement guarantee.
     pub availability_source: String,
 }
@@ -89,6 +92,7 @@ fn choices(agent: &str, source: &str, models: &Value) -> Vec<ModelChoice> {
                     .chars()
                     .take(256)
                     .collect(),
+                reasoning_effort: None,
                 availability_source: source.into(),
             })
         })
@@ -224,6 +228,7 @@ async fn discover_provider(agent: &str, name: &str) -> ProviderCatalog {
                         agent: model.agent,
                         model: model.model,
                         display_name: model.display_name,
+                        reasoning_effort: model.reasoning_effort,
                         availability_source: model.availability_source,
                     })
                     .collect();
@@ -270,6 +275,7 @@ async fn discover_provider(agent: &str, name: &str) -> ProviderCatalog {
                 agent: agent.into(),
                 model: "@default".into(),
                 display_name: "Use CLI default".into(),
+                reasoning_effort: None,
                 availability_source: "native_cli_default".into(),
             },
         );

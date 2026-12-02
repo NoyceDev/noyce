@@ -1,11 +1,17 @@
 // The message box. The agent picker shows every provider's limits where you choose.
 // Attach files, "/" for quick actions, "@" to mention a file, and send later all live here,
 // and behave the same on desktop, web and phone because they go through the Source.
+import { validateAttachmentFiles } from './sources';
 import { useEffect, useRef, useState } from 'react';
-import type { Model, Project, ProviderLimits, Source } from '../data/source';
+import type { Model, Project, ProviderLimits, ProviderProfile, Source } from '../data/source';
 import { leftTone, when } from '../ui/format';
 import { Icon } from '../ui/Icon';
 import { SkRows } from '../ui/Skeleton';
+
+function effortLabel(value: string): string {
+  return ({ low: 'Light', xhigh: 'Extra high' } as Record<string, string>)[value]
+    ?? value[0].toUpperCase() + value.slice(1);
+}
 
 function leftText(p: ProviderLimits): string | null {
   const pct = p.headline?.leftPct;
@@ -15,14 +21,14 @@ function leftText(p: ProviderLimits): string | null {
 /** Where a new chat runs: this computer, or a WSL distribution on it. */
 export interface Target { distro: string | null; label: string }
 
-export interface SendOptions { files: File[]; dueAt?: number }
+export interface SendOptions { files: File[]; dueAt?: number; effort?: string; profileId?: string; signal?: AbortSignal }
 
 type QuickAction = { id: string; label: string; prompt: string };
 
 // Unsent text per chat. It outlives the box, so a list refresh that rebuilds the chat never loses a draft.
 const drafts = new Map<string, string>();
 
-export function Composer({ source, limits, agent, model = null, onAgent, project, placeholder, onSend, running = false, onStop, chips = true, projects = [], onProject, onBrowse, busy = false, sendBlocked = false, mention, target, onTarget, canSchedule = false, draftKey = 'new' }: {
+export function Composer({ source, limits, agent, model = null, onAgent, project, placeholder, onSend, onPreviewFile, running = false, onStop, chips = true, projects = [], onProject, onBrowse, busy = false, sendBlocked = false, mention, target, onTarget, canSchedule = false, effortOnLaunch = false, effortChat, draftKey = 'new' }: {
   source: Source;
   limits: ProviderLimits[] | null;
   agent: string;
@@ -32,6 +38,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   project: string | null;
   placeholder: string;
   onSend: (text: string, options: SendOptions) => void | Promise<boolean>;
+  onPreviewFile?: (file: File) => void;
   running?: boolean;
   onStop?: () => void;
   /** Where a new chat runs; hidden inside an existing chat. */
@@ -47,6 +54,8 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   target?: Target;
   onTarget?: (t: Target) => void;
   canSchedule?: boolean;
+  effortOnLaunch?: boolean;
+  effortChat?: string;
   /** Which chat the unsent text belongs to. */
   draftKey?: string;
 }) {
@@ -63,25 +72,141 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     if (el && text && !el.value) el.value = text;
   }, []);
   const [files, setFiles] = useState<File[]>([]);
-  const [menu, setMenu] = useState<'agent' | 'folder' | 'target' | 'later' | null>(null);
+  const [fileError, setFileError] = useState('');
+  const [dragging, setDragging] = useState(false);
+  const dragDepth = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const [menu, setMenu] = useState<'agent' | 'folder' | 'target' | 'later' | 'effort' | 'profile' | 'dictate' | null>(null);
+  const [dictModel, setDictModel] = useState('whisper-tiny-en');
+  const [dictRecording, setDictRecording] = useState(false);
+  const [dictDraft, setDictDraft] = useState('');
+  const [dictError, setDictError] = useState('');
   const [usage, setUsage] = useState(false);
   const [actions, setActions] = useState<QuickAction[] | null>(null);
   const [mentions, setMentions] = useState<string[]>([]);
   const [distros, setDistros] = useState<{ name: string; label: string }[] | null>(null);
   const [later, setLater] = useState('');
   const [models, setModels] = useState<Model[]>([]);
+  const [genericClis, setGenericClis] = useState<{ id: string; label: string; binary: string; installed: boolean }[]>([]);
+  const [profiles, setProfiles] = useState<ProviderProfile[]>([]);
+  const [profileId, setProfileId] = useState<string | undefined>(undefined);
+  const [profileLabel, setProfileLabel] = useState('');
+  const [profileRoot, setProfileRoot] = useState('');
+  const [profileError, setProfileError] = useState('');
+  const [profileSaving, setProfileSaving] = useState(false);
+  const profileTrigger = useRef<HTMLButtonElement>(null);
+  const [effortChoice, setEffortChoice] = useState<{ agent: string; model: string; value: string }>();
+  const [effortError, setEffortError] = useState('');
+  const [effortSaving, setEffortSaving] = useState(false);
+  const effortTrigger = useRef<HTMLButtonElement>(null);
   const box = useRef<HTMLDivElement>(null);
   const area = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const current = limits?.find((p) => p.provider === agent) || null;
   const currentModel = models.find((m) => m.agent === agent && m.id === model) || null;
 
+  const levels = effortOnLaunch || effortChat ? currentModel?.reasoningEffort?.levels ?? [] : [];
+  const effort = effortChoice && effortChoice.agent === agent && effortChoice.model === model &&
+    levels.includes(effortChoice.value) ? effortChoice.value : undefined;
+
+  useEffect(() => {
+    setEffortChoice(undefined);
+    setEffortError('');
+    if (!effortChat || !model) return;
+    let current = true;
+    source.command({ type: 'chat_effort', session_id: effortChat, agent, model }, 'chat_effort_ack')
+      .then((reply) => {
+        if (current && typeof reply.effort === 'string') setEffortChoice({ agent, model, value: reply.effort });
+      })
+      .catch(() => undefined);
+    return () => { current = false; };
+  }, [source, agent, model, effortOnLaunch, effortChat]);
+
+  const chooseEffort = async (value: string) => {
+    if (!model) return;
+    setEffortError('');
+    if (!effortChat) { setEffortChoice(value ? { agent, model, value } : undefined); return; }
+    setEffortSaving(true);
+    try {
+      const reply = await source.command(
+        { type: 'chat_effort', session_id: effortChat, agent, model, effort: value || null },
+        'chat_effort_ack',
+      );
+      setEffortChoice(typeof reply.effort === 'string' ? { agent, model, value: reply.effort } : undefined);
+    } catch (cause) {
+      setEffortError(cause instanceof Error ? cause.message : 'Could not save thinking effort.');
+    } finally {
+      setEffortSaving(false);
+    }
+  };
+
   useEffect(() => { source.models().then(setModels).catch(() => undefined); }, [source]);
+  useEffect(() => {
+    source.command({ type: 'generic_clis' }, 'generic_clis', 5000)
+      .then((reply) => {
+        if (Array.isArray(reply.specs)) {
+          setGenericClis((reply.specs as { id: string; label: string; binary: string; installed: boolean }[]).filter((s) => s.installed));
+        }
+      })
+      .catch(() => undefined);
+  }, [source]);
+  useEffect(() => {
+    if (!chips) return;
+    source.command({ type: 'profiles' }, 'profiles', 5000)
+      .then((reply) => {
+        if (Array.isArray(reply.profiles)) setProfiles(reply.profiles as ProviderProfile[]);
+      })
+      .catch(() => undefined);
+  }, [source, chips]);
+
+  const agentProfiles = profiles.filter((p) => p.agent === agent);
+  const selectedProfile = agentProfiles.find((p) => p.id === profileId);
+
+  const saveProfile = async (): Promise<boolean> => {
+    setProfileError('');
+    setProfileSaving(true);
+    try {
+      const reply = await source.command({
+        type: 'save_profile',
+        label: profileLabel.trim(),
+        agent,
+        config_root: profileRoot.trim(),
+      }, 'save_profile_ack', 5000);
+      const saved = reply.profile as ProviderProfile | undefined;
+      if (saved) {
+        setProfiles((prev) => [...prev.filter((p) => p.id !== saved.id), saved]);
+        setProfileId(saved.id);
+        setProfileLabel('');
+        setProfileRoot('');
+      }
+      return true;
+    } catch (cause) {
+      setProfileError(cause instanceof Error ? cause.message : 'Could not save profile.');
+      return false;
+    } finally {
+      setProfileSaving(false);
+    }
+  };
+
+  const removeProfile = async (id: string): Promise<boolean> => {
+    setProfileError('');
+    try {
+      await source.command({ type: 'delete_profile', id }, 'delete_profile_ack', 5000);
+      setProfiles((prev) => prev.filter((p) => p.id !== id));
+      if (profileId === id) setProfileId(undefined);
+      return true;
+    } catch (cause) {
+      setProfileError(cause instanceof Error ? cause.message : 'Could not delete profile.');
+      return false;
+    }
+  };
 
   useEffect(() => {
     if (!menu) return;
     const close = (e: Event) => {
       if (e instanceof KeyboardEvent ? e.key === 'Escape' : !box.current?.contains(e.target as Node)) {
+        if (menu === 'effort' && e instanceof KeyboardEvent) effortTrigger.current?.focus();
+        if (menu === 'profile' && e instanceof KeyboardEvent) profileTrigger.current?.focus();
         setMenu(null);
         setUsage(false);
       }
@@ -135,19 +260,32 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     }
   }, [menu, distros, source]);
 
+  const addFiles = (incoming: File[]) => {
+    if (incoming.length === 0) return;
+    const { accepted, errors } = validateAttachmentFiles(files, incoming);
+    setFileError(errors.join(' '));
+    if (accepted.length > 0) setFiles((prev) => [...prev, ...accepted]);
+  };
+
   const send = async (dueAt?: number) => {
     if (busy || sending || (sendBlocked && !dueAt)) return;
     const value = text.trim();
     if (!value && files.length === 0) return;
     setMenu(null);
-    const result = onSend(value, { files, dueAt });
+    setFileError('');
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const result = onSend(value, { files, dueAt, effort: effortOnLaunch ? effort : undefined, profileId: selectedProfile?.id, signal: controller.signal });
     if (result) {
       setSending(true);
       try {
         if (!(await result)) return;
       } finally {
+        abortRef.current = null;
         setSending(false);
       }
+    } else {
+      abortRef.current = null;
     }
     if ((drafts.get(draftKey) ?? '') === text) put('');
     setFiles((current) => current.filter((file) => !files.includes(file)));
@@ -178,6 +316,23 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
               </button>
             ))}</div>];
           })}
+          {genericClis.length > 0 && (
+            <>
+              <hr />
+              <div className="label">Generic CLIs (raw terminal)</div>
+              {genericClis.map((g) => {
+                const agentId = g.id === 'opencode' ? 'opencode' : `generic-cli:${g.binary}`;
+                const picked = agent === agentId;
+                return (
+                  <button key={g.id} type="button" role="menuitemradio" aria-checked={picked} className="menu-item" data-active={picked}
+                    onClick={() => { onAgent(agentId, null); setMenu(null); setUsage(false); }}>
+                    <span className="grow ellipsis">{g.label}</span>
+                    <span style={{ width: 16, color: 'var(--accent)' }}>{picked && <Icon name="check" />}</span>
+                  </button>
+                );
+              })}
+            </>
+          )}
           <hr />
           <button type="button" className="menu-item" data-active={usage} aria-expanded={usage} onClick={() => setUsage(true)} onPointerEnter={(e) => { if (e.pointerType === 'mouse') setUsage(true); }}>
             <span className="grow">Limits for every agent</span>
@@ -270,7 +425,33 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
         </div>
       )}
 
-      <div className="composer">
+      <div
+        className="composer"
+        data-dragging={dragging ? 'true' : undefined}
+        onDragEnter={(e) => {
+          if (!e.dataTransfer.types.includes('Files')) return;
+          e.preventDefault();
+          dragDepth.current += 1;
+          setDragging(true);
+        }}
+        onDragOver={(e) => {
+          if (!e.dataTransfer.types.includes('Files')) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'copy';
+        }}
+        onDragLeave={() => {
+          if (dragDepth.current <= 0) return;
+          dragDepth.current -= 1;
+          if (dragDepth.current === 0) setDragging(false);
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          dragDepth.current = 0;
+          setDragging(false);
+          addFiles(Array.from(e.dataTransfer.files || []));
+        }}
+      >
+        {dragging && <div className="composer-drop" aria-hidden="true">Drop files to attach</div>}
         {chips && (
           <div className="chips">
             <button type="button" className="chip" aria-haspopup="menu" aria-expanded={menu === 'target'} onClick={() => setMenu(menu === 'target' ? null : 'target')}><Icon name={target?.distro ? 'terminal' : 'computer'} size={15} /><span className="ellipsis">{target?.label || 'This computer'}</span><Icon name="chevronDown" size={13} /></button>
@@ -280,12 +461,20 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
         {files.length > 0 && (
           <ul className="attachments" aria-label="Attached files">
             {files.map((f, i) => (
-              <li key={`${f.name}-${i}`} className="attachment"><Icon name="file" size={14} /><span className="ellipsis">{f.name}</span>
-                <button type="button" className="icon-btn" aria-label={`Remove ${f.name}`} onClick={() => setFiles(files.filter((_, j) => j !== i))}><Icon name="close" size={13} /></button>
+              <li key={`${f.name}-${f.size}-${i}`} className="attachment">
+                {onPreviewFile ? (
+                  <button type="button" className="attach-preview" aria-label={`Preview ${f.name}`} onClick={() => onPreviewFile(f)}>
+                    <Icon name="file" size={14} /><span className="ellipsis">{f.name}</span>
+                  </button>
+                ) : (
+                  <><Icon name="file" size={14} /><span className="ellipsis">{f.name}</span></>
+                )}
+                <button type="button" className="icon-btn" aria-label={`Remove ${f.name}`} onClick={() => { setFiles(files.filter((_, j) => j !== i)); setFileError(''); }}><Icon name="close" size={13} /></button>
               </li>
             ))}
           </ul>
         )}
+        {fileError && <p className="composer-file-error error" role="alert">{fileError}</p>}
         <label htmlFor="composer-input" className="sr">Message</label>
         <textarea
           id="composer-input"
@@ -293,7 +482,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           rows={1}
           placeholder={placeholder}
           onChange={(e) => setText(e.target.value)}
-          onPaste={(e) => { const pasted = Array.from(e.clipboardData.files); if (pasted.length) { e.preventDefault(); setFiles((f) => [...f, ...pasted]); } }}
+          onPaste={(e) => { const pasted = Array.from(e.clipboardData.files); if (pasted.length) { e.preventDefault(); addFiles(pasted); } }}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault();
@@ -302,7 +491,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             }
           }}
         />
-        <input ref={picker} type="file" multiple hidden onChange={(e) => { const chosen = Array.from(e.target.files || []); if (chosen.length) setFiles((f) => [...f, ...chosen]); e.target.value = ''; }} />
+        <input ref={picker} type="file" multiple hidden accept=".png,.jpg,.jpeg,.webp,.gif,.txt,.md,.log,.json,.csv,.pdf" onChange={(e) => { addFiles(Array.from(e.target.files || [])); e.target.value = ''; }} />
         <div className="bar">
           <button type="button" className="icon-btn" aria-label="Attach files" onClick={() => picker.current?.click()}><Icon name="attach" size={17} /></button>
           <button type="button" className="model-btn" aria-haspopup="menu" aria-expanded={menu === 'agent'} onClick={() => setMenu(menu === 'agent' ? null : 'agent')}>
@@ -310,9 +499,111 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             {current && leftText(current) && <span className="sub ellipsis">· {leftText(current)}</span>}
             <Icon name="chevronDown" size={14} />
           </button>
+          {levels.length > 0 && <button type="button" className="model-btn" ref={effortTrigger}
+            aria-haspopup="dialog" aria-expanded={menu === 'effort'} onClick={() => setMenu(menu === 'effort' ? null : 'effort')}>
+            {effort ? effortLabel(effort) : 'Select effort'}
+          </button>}
+          {menu === 'effort' && levels.length > 0 && <div role="dialog" aria-label="Thinking effort"
+            className="menu effort-menu" style={menuStyle}>
+            <label className="label">{currentModel?.name}
+              <select aria-label="Thinking effort" autoFocus value={effort ?? ''} disabled={effortSaving}
+                onChange={(event) => { void chooseEffort(event.target.value); }}>
+                <option value="">Provider default{currentModel?.reasoningEffort?.default ? ' · ' + effortLabel(currentModel.reasoningEffort.default) : ''}</option>
+                {levels.map((level) => <option key={level} value={level}>{effortLabel(level)}</option>)}
+              </select>
+            </label>
+            {effortChat && <p className="faint small">Applies the next time this chat resumes.</p>}
+            {effortError && <p className="error" role="alert">{effortError}</p>}
+            <button type="button" className="btn" disabled={effortSaving} onClick={() => { setMenu(null); effortTrigger.current?.focus(); }}>Done</button>
+          </div>}
+          {chips && !agent.startsWith('generic-cli:') && <button type="button" className="btn sm" ref={profileTrigger}
+            aria-haspopup="dialog" aria-expanded={menu === 'profile'} onClick={() => setMenu(menu === 'profile' ? null : 'profile')}>
+            {selectedProfile ? `Profile: ${selectedProfile.label}` : 'Profile'}
+          </button>}
+          {menu === 'profile' && chips && <div role="dialog" aria-label="Provider profile"
+            className="menu effort-menu" style={menuStyle}>
+            <label className="label">Account profile
+              <select aria-label="Account profile" value={selectedProfile?.id ?? ''} disabled={profileSaving}
+                onChange={(e) => setProfileId(e.target.value || undefined)}>
+                <option value="">Default CLI home</option>
+                {agentProfiles.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label} ({p.sign_in === 'signed_in' ? 'Signed in' : p.sign_in === 'signed_out' ? 'Sign in via CLI' : p.sign_in})
+                  </option>
+                ))}
+              </select>
+            </label>
+            {selectedProfile && <div className="row" style={{ gap: 8, alignItems: 'center' }}>
+              <span className="faint small ellipsis">{selectedProfile.config_root}</span>
+              <button type="button" className="btn sm" onClick={() => { void removeProfile(selectedProfile.id); }}>Remove</button>
+            </div>}
+            <div style={{ borderTop: '1px solid var(--border)', paddingTop: 8, marginTop: 4, display: 'grid', gap: 6 }}>
+              <label className="label">New profile label
+                <input type="text" placeholder="e.g. Work" value={profileLabel} onChange={(e) => setProfileLabel(e.target.value)} disabled={profileSaving} />
+              </label>
+              <label className="label">Config root path
+                <input type="text" placeholder="e.g. C:\Users\you\.claude-work" value={profileRoot} onChange={(e) => setProfileRoot(e.target.value)} disabled={profileSaving} />
+              </label>
+              <div className="row" style={{ gap: 8 }}>
+                <button type="button" className="btn sm" disabled={profileSaving || !profileLabel.trim() || !profileRoot.trim()}
+                  onClick={() => { void saveProfile(); }}>Add profile</button>
+                <button type="button" className="btn sm" disabled={profileSaving}
+                  onClick={() => { setMenu(null); profileTrigger.current?.focus(); }}>Done</button>
+              </div>
+            </div>
+            {profileError && <p className="error" role="alert">{profileError}</p>}
+          </div>}
           <span className="grow" />
+          <button type="button" className="btn sm" aria-haspopup="dialog" aria-expanded={menu === 'dictate'} onClick={() => setMenu(menu === 'dictate' ? null : 'dictate')}>
+            {dictRecording ? 'Recording...' : 'Dictate'}
+          </button>
+          {menu === 'dictate' && (
+            <div role="dialog" aria-label="Local dictation" className="menu effort-menu" style={menuStyle}>
+              <label className="label">Local speech model
+                <select aria-label="Local speech model" value={dictModel} onChange={(e) => {
+                  const next = e.target.value;
+                  setDictModel(next);
+                  setDictError('');
+                  void source.command({ type: 'dictation_configure', enabled: next !== 'none', model: next }, 'dictation_configured').catch((err: Error) => setDictError(err.message));
+                }}>
+                  <option value="whisper-tiny-en">whisper-tiny-en (local)</option>
+                  <option value="whisper-base">whisper-base (local)</option>
+                  <option value="none">None (disabled)</option>
+                </select>
+              </label>
+              <div className="row" style={{ gap: 6 }}>
+                {!dictRecording ? (
+                  <button type="button" className="btn sm primary" onClick={() => { setDictError(''); setDictRecording(true); }}>Press to talk</button>
+                ) : (
+                  <>
+                    <button type="button" className="btn sm primary" onClick={() => {
+                      setDictRecording(false);
+                      void source.command({ type: 'dictation_transcribe', target: 'composer', sample_text: 'Run cargo test on the workspace' }, 'dictation_transcript')
+                        .then((r) => setDictDraft(typeof r.transcript === 'string' ? r.transcript : ''))
+                        .catch((err: Error) => setDictError(err.message));
+                    }}>Stop &amp; transcribe</button>
+                    <button type="button" className="btn sm" onClick={() => {
+                      setDictRecording(false);
+                      void source.command({ type: 'dictation_transcribe', target: 'composer', cancelled: true }, 'dictation_cancelled').catch(() => undefined);
+                    }}>Cancel</button>
+                  </>
+                )}
+              </div>
+              {dictDraft && (
+                <>
+                  <textarea aria-label="Dictation transcript" rows={2} value={dictDraft} onChange={(e) => setDictDraft(e.target.value)} />
+                  <button type="button" className="btn sm primary" onClick={() => { put(text ? `${text} ${dictDraft}` : dictDraft); setDictDraft(''); setMenu(null); }}>Insert into composer</button>
+                </>
+              )}
+              {dictError && <p className="error" role="alert">{dictError}</p>}
+              <button type="button" className="btn sm" onClick={() => setMenu(null)}>Done</button>
+            </div>
+          )}
           {canSchedule && text.trim() && (
             <button type="button" className="icon-btn" aria-label="Send later" aria-expanded={menu === 'later'} onClick={() => setMenu(menu === 'later' ? null : 'later')}><Icon name="clock" size={17} /></button>
+          )}
+          {sending && files.length > 0 && (
+            <button type="button" className="btn sm" aria-label="Cancel upload" onClick={() => abortRef.current?.abort()}>Cancel</button>
           )}
           {running && !text.trim() && files.length === 0 && onStop ? (
             <button type="button" className="send stop" aria-label="Stop the agent" onClick={onStop}><span className="stop-square" /></button>

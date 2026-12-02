@@ -43,6 +43,9 @@ pub enum Error {
     /// Model argument is invalid or unsafe.
     #[error("invalid or unsafe model argument: {0}")]
     InvalidModel(String),
+    /// Generic CLI executable or argument is unsafe.
+    #[error("unsafe CLI argument: {0}")]
+    UnsafeFlag(String),
     /// I/O error.
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
@@ -83,6 +86,15 @@ pub fn launch_command(
         "claude" | "claude-code" => "claude".to_owned(),
         "codex" => "codex".to_owned(),
         "antigravity" | "agy" => "agy".to_owned(),
+        "opencode" => "opencode".to_owned(),
+        other if other.starts_with("generic-cli:") => {
+            let bin = other.trim_start_matches("generic-cli:");
+            let argv = validate_generic_argv(bin, &[])?;
+            return Ok(LaunchCommand {
+                executable: argv.into_iter().next().unwrap_or_else(|| bin.to_owned()),
+                arguments: Vec::new(),
+            });
+        }
         "terminal" | "shell" => {
             return Ok({
                 let (executable, arguments) = gnomcode_platform::executables::terminal_shell();
@@ -105,6 +117,41 @@ pub fn launch_command(
         executable,
         arguments,
     })
+}
+
+fn launch_with_effort(
+    agent: &str,
+    repo: &Path,
+    model: Option<&str>,
+    resume_id: Option<&str>,
+    effort: Option<&str>,
+) -> Result<LaunchCommand, Error> {
+    let mut launch = match resume_id {
+        Some(id) => resume_command(agent, repo, id)?,
+        None => launch_command(agent, repo, model)?,
+    };
+    if let Some(effort) = effort {
+        validate_effort(agent, effort)?;
+        launch
+            .arguments
+            .extend(["-c".into(), format!("model_reasoning_effort=\"{effort}\"")]);
+    }
+    Ok(launch)
+}
+
+fn validate_effort(agent: &str, effort: &str) -> Result<(), Error> {
+    if agent == "codex"
+        && matches!(
+            effort,
+            "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra"
+        )
+    {
+        Ok(())
+    } else {
+        Err(Error::Process(
+            "This agent does not support that thinking effort.".into(),
+        ))
+    }
 }
 
 /// Information about an independently running PTY session.
@@ -463,6 +510,7 @@ struct HostState {
     resize: Arc<dyn Fn(u16, u16) + Send + Sync>,
     protocol: bool,
     turn: Option<TurnControl>,
+    recent_input_ids: Arc<Mutex<std::collections::VecDeque<String>>>,
 }
 
 pub(crate) struct PtyInput {
@@ -484,7 +532,7 @@ pub async fn run_pty_host(
     model: Option<&str>,
     override_command: Option<(&str, &[&str])>,
 ) -> Result<(), Error> {
-    run_pty_host_resuming(session_id, agent, repo, model, override_command, None).await
+    run_pty_host_resuming(session_id, agent, repo, model, override_command, None, None).await
 }
 
 /// Runs a host with an optional official native resume command.
@@ -498,6 +546,35 @@ pub async fn run_pty_host_resuming(
     model: Option<&str>,
     override_command: Option<(&str, &[&str])>,
     resume_id: Option<&str>,
+    effort: Option<&str>,
+) -> Result<(), Error> {
+    run_pty_host_with_env(
+        session_id,
+        agent,
+        repo,
+        model,
+        override_command,
+        resume_id,
+        effort,
+        &[],
+    )
+    .await
+}
+
+/// Runs a host with optional native resume and explicit child environment overrides.
+///
+/// # Errors
+/// Returns an error if validation, process creation or host startup fails.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_pty_host_with_env(
+    session_id: &str,
+    agent: &str,
+    repo: &Path,
+    model: Option<&str>,
+    override_command: Option<(&str, &[&str])>,
+    resume_id: Option<&str>,
+    effort: Option<&str>,
+    env_overrides: &[(String, String)],
 ) -> Result<(), Error> {
     if !valid_session_id(session_id) {
         return Err(Error::SessionNotFound(session_id.to_owned()));
@@ -518,12 +595,9 @@ pub async fn run_pty_host_resuming(
         let (cmd, args) = if let Some((c, a)) = override_command {
             (c.to_owned(), a.iter().map(|s| (*s).to_owned()).collect())
         } else {
-            let launch = match resume_id {
-                Some(id) => resume_command(agent, repo, id)?,
-                None => launch_command(agent, repo, model)?,
-            };
+            let launch = launch_with_effort(agent, repo, model, resume_id, effort)?;
             if let Some((distro, cwd)) = wsl::target(repo) {
-                let wrapped = wsl::wrap(&distro, &cwd, &launch)?;
+                let wrapped = wsl::wrap_with_env(&distro, &cwd, &launch, env_overrides)?;
                 (wrapped.executable, wrapped.arguments)
             } else {
                 let (executable, mut arguments) =
@@ -538,6 +612,9 @@ pub async fn run_pty_host_resuming(
         // `wsl.exe --cd` sets the Linux folder; a UNC working directory is not valid here.
         if wsl::target(repo).is_none() {
             command.current_dir(repo);
+            for (key, value) in env_overrides {
+                command.env(key, value);
+            }
         }
         if matches!(agent, "claude" | "claude-code") {
             for key in gnomcode_platform::executables::CLAUDE_PARENT_ENV_VARS {
@@ -559,10 +636,7 @@ pub async fn run_pty_host_resuming(
         let (cmd, args) = if let Some((c, a)) = override_command {
             (c.to_owned(), a.iter().map(|s| (*s).to_owned()).collect())
         } else {
-            let launch = match resume_id {
-                Some(id) => resume_command(agent, repo, id)?,
-                None => launch_command(agent, repo, model)?,
-            };
+            let launch = launch_with_effort(agent, repo, model, resume_id, effort)?;
             (launch.executable, launch.arguments)
         };
 
@@ -578,6 +652,9 @@ pub async fn run_pty_host_resuming(
         let mut command = portable_pty::CommandBuilder::new(cmd);
         command.args(&args);
         command.cwd(repo);
+        for (key, value) in env_overrides {
+            command.env(key, value);
+        }
         if matches!(agent, "claude" | "claude-code") {
             for key in gnomcode_platform::executables::CLAUDE_PARENT_ENV_VARS {
                 command.env_remove(key);
@@ -768,6 +845,7 @@ pub(crate) async fn serve_host(parts: HostParts<'_>) -> Result<(), Error> {
         resize,
         protocol,
         turn,
+        recent_input_ids: Arc::new(Mutex::new(std::collections::VecDeque::new())),
     });
 
     let app = Router::new()
@@ -1164,6 +1242,21 @@ async fn host_input_handler(
     if body.is_empty() {
         return StatusCode::BAD_REQUEST;
     }
+    if let Some(request_id) = headers
+        .get("x-gnomcode-request-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|id| !id.is_empty() && id.len() <= 128)
+        && let Ok(mut seen) = state.recent_input_ids.lock()
+    {
+        if seen.iter().any(|existing| existing == request_id) {
+            return StatusCode::OK;
+        }
+        if seen.len() >= 128 {
+            seen.pop_front();
+        }
+        seen.push_back(request_id.to_owned());
+    }
 
     if !state.protocol
         && matches!(
@@ -1552,7 +1645,34 @@ pub async fn launch_session(
     repo: &Path,
     model: Option<&str>,
 ) -> Result<SessionRecord, Error> {
-    launch_session_with_resume(session_id, agent, repo, model, None).await
+    launch_session_with_resume_and_env(session_id, agent, repo, model, None, None, &[]).await
+}
+
+/// Launches a session with the selected native thinking effort.
+pub async fn launch_session_with_effort(
+    session_id: &str,
+    agent: &str,
+    repo: &Path,
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> Result<SessionRecord, Error> {
+    launch_session_with_resume_and_env(session_id, agent, repo, model, None, effort, &[]).await
+}
+
+/// Launches a session with native thinking effort and explicit environment overrides.
+///
+/// # Errors
+/// Returns [`Error`] if validation fails or spawning times out.
+pub async fn launch_session_with_env(
+    session_id: &str,
+    agent: &str,
+    repo: &Path,
+    model: Option<&str>,
+    effort: Option<&str>,
+    env_overrides: &[(String, String)],
+) -> Result<SessionRecord, Error> {
+    launch_session_with_resume_and_env(session_id, agent, repo, model, None, effort, env_overrides)
+        .await
 }
 
 /// Reopens an exact saved native session in an independent hosted terminal.
@@ -1565,23 +1685,61 @@ pub async fn resume_session(
     repo: &Path,
     native_id: &str,
 ) -> Result<SessionRecord, Error> {
-    launch_session_with_resume(session_id, agent, repo, None, Some(native_id)).await
+    resume_session_with_effort(session_id, agent, repo, native_id, None).await
 }
 
-async fn launch_session_with_resume(
+/// Reopens an exact native session with an explicitly selected effort.
+///
+/// # Errors
+/// Returns an error if the effort is unsupported or the host cannot start.
+pub async fn resume_session_with_effort(
+    session_id: &str,
+    agent: &str,
+    repo: &Path,
+    native_id: &str,
+    effort: Option<&str>,
+) -> Result<SessionRecord, Error> {
+    launch_session_with_resume_and_env(session_id, agent, repo, None, Some(native_id), effort, &[])
+        .await
+}
+
+/// Reopens an exact native session with effort and explicit environment overrides.
+///
+/// # Errors
+/// Returns an error if the effort is unsupported or the host cannot start.
+pub async fn resume_session_with_env(
+    session_id: &str,
+    agent: &str,
+    repo: &Path,
+    native_id: &str,
+    effort: Option<&str>,
+    env_overrides: &[(String, String)],
+) -> Result<SessionRecord, Error> {
+    launch_session_with_resume_and_env(
+        session_id,
+        agent,
+        repo,
+        None,
+        Some(native_id),
+        effort,
+        env_overrides,
+    )
+    .await
+}
+
+async fn launch_session_with_resume_and_env(
     session_id: &str,
     agent: &str,
     repo: &Path,
     model: Option<&str>,
     resume_id: Option<&str>,
+    effort: Option<&str>,
+    env_overrides: &[(String, String)],
 ) -> Result<SessionRecord, Error> {
     if !valid_session_id(session_id) {
         return Err(Error::SessionNotFound(session_id.to_owned()));
     }
-    let _ = launch_command(agent, repo, model)?;
-    if let Some(id) = resume_id {
-        let _ = resume_command(agent, repo, id)?;
-    }
+    let _ = launch_with_effort(agent, repo, model, resume_id, effort)?;
     let exe = std::env::current_exe().map_err(Error::Io)?;
 
     let mut args = vec![
@@ -1597,10 +1755,20 @@ async fn launch_session_with_resume(
         args.extend(["--resume-session".to_owned(), id.to_owned()]);
     }
 
+    if let Some(effort) = effort {
+        args.extend(["--effort".into(), effort.into()]);
+    }
+    for (key, value) in env_overrides {
+        args.extend(["--env".into(), format!("{key}={value}")]);
+    }
+
     #[cfg(windows)]
     {
         let mut cmd = std::process::Command::new(exe);
         cmd.args(&args);
+        for (key, value) in env_overrides {
+            cmd.env(key, value);
+        }
         cmd.stdin(std::process::Stdio::null());
         cmd.stdout(std::process::Stdio::null());
         cmd.stderr(std::process::Stdio::null());
@@ -1611,6 +1779,9 @@ async fn launch_session_with_resume(
     {
         let mut cmd = std::process::Command::new(exe);
         cmd.args(&args);
+        for (key, value) in env_overrides {
+            cmd.env(key, value);
+        }
         cmd.stdin(std::process::Stdio::null());
         cmd.stdout(std::process::Stdio::null());
         cmd.stderr(std::process::Stdio::null());
@@ -1888,13 +2059,30 @@ pub async fn terminal_output(
 /// # Errors
 /// Returns [`Error`] if the host cannot acknowledge the input.
 pub async fn send_input(record: &SessionRecord, input: &[u8]) -> Result<(), Error> {
-    let response = reqwest::Client::builder()
+    send_input_with_id(record, input, None).await
+}
+
+/// Queues terminal input with an optional idempotency `request_id` to prevent double input.
+///
+/// # Errors
+/// Returns [`Error`] if the host cannot acknowledge the input.
+pub async fn send_input_with_id(
+    record: &SessionRecord,
+    input: &[u8],
+    request_id: Option<&str>,
+) -> Result<(), Error> {
+    let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(3))
         .build()
-        .map_err(|error| Error::Process(error.to_string()))?
+        .map_err(|error| Error::Process(error.to_string()))?;
+    let mut req = client
         .post(format!("http://127.0.0.1:{}/input", record.port))
         .bearer_auth(&record.token)
-        .body(input.to_vec())
+        .body(input.to_vec());
+    if let Some(id) = request_id.filter(|id| !id.is_empty()) {
+        req = req.header("x-gnomcode-request-id", id);
+    }
+    let response = req
         .send()
         .await
         .map_err(|error| Error::Process(error.to_string()))?;
@@ -1953,6 +2141,7 @@ mod tests {
             stopping: Arc::new(AtomicBool::new(false)),
             resize: Arc::new(|_, _| {}),
             turn: None,
+            recent_input_ids: Arc::new(Mutex::new(std::collections::VecDeque::new())),
         });
         let mut headers = HeaderMap::new();
         headers.insert("host", "127.0.0.1:41738".parse().expect("host"));
@@ -2036,6 +2225,7 @@ mod tests {
                 stopping: Arc::new(AtomicBool::new(false)),
                 resize: Arc::new(|_, _| {}),
                 turn,
+                recent_input_ids: Arc::new(Mutex::new(std::collections::VecDeque::new())),
             })
         };
         let mut headers = HeaderMap::new();
@@ -2075,6 +2265,7 @@ mod tests {
             stopping: Arc::new(AtomicBool::new(false)),
             resize: Arc::new(|_, _| {}),
             turn: None,
+            recent_input_ids: Arc::new(Mutex::new(std::collections::VecDeque::new())),
         });
         let mut headers = HeaderMap::new();
         headers.insert("host", "127.0.0.1:41738".parse().expect("host"));
@@ -2141,6 +2332,7 @@ mod tests {
             stopping: Arc::new(AtomicBool::new(false)),
             resize: Arc::new(|_, _| {}),
             turn: None,
+            recent_input_ids: Arc::new(Mutex::new(std::collections::VecDeque::new())),
         });
         let mut headers = HeaderMap::new();
         headers.insert("host", "127.0.0.1:41738".parse().expect("host"));
@@ -2351,6 +2543,7 @@ mod tests {
                 stopping: Arc::new(AtomicBool::new(false)),
                 resize: Arc::new(|_, _| {}),
                 turn: None,
+                recent_input_ids: Arc::new(Mutex::new(std::collections::VecDeque::new())),
             });
             let mut headers = HeaderMap::new();
             headers.insert("host", "127.0.0.1:41738".parse().expect("host"));
@@ -2387,6 +2580,7 @@ mod tests {
             stopping: Arc::new(AtomicBool::new(false)),
             resize: Arc::new(|_, _| {}),
             turn: None,
+            recent_input_ids: Arc::new(Mutex::new(std::collections::VecDeque::new())),
         });
         let mut headers = HeaderMap::new();
         headers.insert("host", "127.0.0.1:41738".parse().expect("host"));
@@ -2467,6 +2661,7 @@ mod tests {
             stopping: Arc::new(AtomicBool::new(false)),
             resize: Arc::new(|_, _| {}),
             turn: None,
+            recent_input_ids: Arc::new(Mutex::new(std::collections::VecDeque::new())),
         });
         state
             .scrollback
@@ -2924,6 +3119,7 @@ mod tests {
             stopping: Arc::new(AtomicBool::new(false)),
             resize: Arc::new(|_, _| {}),
             turn: None,
+            recent_input_ids: Arc::new(Mutex::new(std::collections::VecDeque::new())),
         });
         let mut headers = HeaderMap::new();
         headers.insert("host", "127.0.0.1:41738".parse().expect("host"));
@@ -3038,5 +3234,227 @@ mod tests {
             &ready_rows,
             sb.limit_message.is_some()
         ));
+    }
+}
+
+#[cfg(test)]
+mod launch_effort_tests {
+    use super::*;
+
+    #[test]
+    fn codex_effort_uses_a_bounded_native_argument() {
+        let repo = tempfile::tempdir().unwrap();
+        let launch =
+            launch_with_effort("codex", repo.path(), Some("gpt-6.2-sol"), None, Some("low"))
+                .unwrap();
+        assert_eq!(
+            launch.arguments,
+            [
+                "--model",
+                "gpt-6.2-sol",
+                "-c",
+                "model_reasoning_effort=\"low\""
+            ]
+        );
+        for bad in ["other", "low\"\nsandbox_mode=\"danger-full-access"] {
+            assert!(launch_with_effort("codex", repo.path(), None, None, Some(bad)).is_err());
+        }
+        assert!(launch_with_effort("antigravity", repo.path(), None, None, Some("low")).is_err());
+    }
+
+    #[tokio::test]
+    async fn duplicate_terminal_input_request_id_is_deduplicated() {
+        let (output_tx, _) = broadcast::channel(8);
+        let (input_tx, input_rx) = std::sync::mpsc::channel();
+        let state = Arc::new(HostState {
+            agent: "terminal".into(),
+            token: "tok".into(),
+            session_id: "dedup-test".into(),
+            child_pid: 0,
+            scrollback: Arc::new(Mutex::new(Scrollback::new(64))),
+            output_tx,
+            input_tx,
+            stopping: Arc::new(AtomicBool::new(false)),
+            resize: Arc::new(|_, _| {}),
+            protocol: false,
+            turn: None,
+            recent_input_ids: Arc::new(Mutex::new(std::collections::VecDeque::new())),
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener");
+        let port = listener.local_addr().expect("addr").port();
+        let app = Router::new()
+            .route("/input", post(host_input_handler))
+            .with_state(state);
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.expect("server") });
+        let record = SessionRecord {
+            session_id: "dedup-test".into(),
+            agent: "terminal".into(),
+            repo_path: ".".into(),
+            model: None,
+            host_pid: 0,
+            child_pid: 0,
+            port,
+            token: "tok".into(),
+            started_at: String::new(),
+            native_id: None,
+        };
+        let r1 = record.clone();
+        let first =
+            tokio::spawn(async move { send_input_with_id(&r1, b"ls\n", Some("req-1")).await });
+        let (msg, rx) = tokio::task::spawn_blocking(move || {
+            let m = input_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("first");
+            (m, input_rx)
+        })
+        .await
+        .expect("recv");
+        assert_eq!(msg.bytes, b"ls\n");
+        let _ = msg.written.expect("ack").send(true);
+        first.await.expect("join").expect("ok");
+
+        // Second send with same request_id succeeds without queuing duplicate bytes.
+        send_input_with_id(&record, b"ls\n", Some("req-1"))
+            .await
+            .expect("dedup ok");
+        assert!(rx.try_recv().is_err());
+        server.abort();
+    }
+}
+
+/// Capability summary for an installed generic argv-based CLI tool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GenericCliSpec {
+    /// Stable tool identifier.
+    pub id: String,
+    /// Human-readable display name.
+    pub name: String,
+    /// Executable name resolved on `PATH`.
+    pub binary: String,
+    /// Whether the binary is currently installed on `PATH`.
+    pub installed: bool,
+    /// Generic CLIs always support raw PTY terminal streaming.
+    pub raw_terminal: bool,
+    /// Generic CLIs do not invent structured token/quota usage.
+    pub structured_usage: bool,
+    /// Generic CLIs do not advertise native structured resume unless backed by an adapter.
+    pub resume: bool,
+}
+
+fn binary_on_path(binary: &str) -> bool {
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&path_var).any(|dir| {
+        let found = dir.join(binary).is_file();
+        #[cfg(windows)]
+        let found = found
+            || ["exe", "cmd", "bat"]
+                .iter()
+                .any(|ext| dir.join(format!("{binary}.{ext}")).is_file());
+        found
+    })
+}
+
+/// Validates a generic CLI binary and argv list, rejecting shell metacharacters, path traversal,
+/// permission-escalation flags, and missing binaries.
+///
+/// # Errors
+/// Returns [`Error`] if the binary or arguments are unsafe or the binary is not on `PATH`.
+pub fn validate_generic_argv(program: &str, args: &[&str]) -> Result<Vec<String>, Error> {
+    let bin = program.trim();
+    if bin.is_empty()
+        || bin.contains(['/', '\\', '|', '&', ';', '$', '`', '>', '<', '\n', '\r'])
+        || bin.contains("..")
+    {
+        return Err(Error::UnsafeFlag(format!(
+            "Unsafe CLI executable name: {program}"
+        )));
+    }
+    let mut validated = Vec::with_capacity(args.len() + 1);
+    validated.push(bin.to_owned());
+    for arg in args {
+        if arg.contains(['|', '&', ';', '$', '`', '\n', '\r', '\0']) {
+            return Err(Error::UnsafeFlag(format!(
+                "Shell metacharacters are not allowed in generic CLI arguments: {arg}"
+            )));
+        }
+        let lower = arg.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "--dangerously-skip-permissions" | "--yolo" | "--allow-all" | "--approve-all"
+        ) {
+            return Err(Error::UnsafeFlag(format!(
+                "Permission escalation flag is not allowed: {arg}"
+            )));
+        }
+        validated.push((*arg).to_owned());
+    }
+    if !binary_on_path(bin) {
+        return Err(Error::Process(format!(
+            "CLI binary \"{bin}\" is not installed or not on PATH."
+        )));
+    }
+    Ok(validated)
+}
+
+/// Discovers installed generic CLI tools and their honest PTY-only capabilities.
+#[must_use]
+pub fn discover_generic_clis() -> Vec<GenericCliSpec> {
+    [
+        ("opencode", "OpenCode", "opencode"),
+        ("aider", "Aider", "aider"),
+        ("goose", "Goose", "goose"),
+        ("cline", "Cline", "cline"),
+        ("gemini", "Gemini CLI", "gemini"),
+    ]
+    .into_iter()
+    .map(|(id, name, binary)| GenericCliSpec {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        binary: binary.to_owned(),
+        installed: binary_on_path(binary),
+        raw_terminal: true,
+        structured_usage: false,
+        resume: false,
+    })
+    .collect()
+}
+
+#[cfg(test)]
+mod generic_cli_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_missing_binaries_and_malicious_argv() {
+        assert!(matches!(
+            validate_generic_argv("../evil", &[]),
+            Err(Error::UnsafeFlag(_))
+        ));
+        assert!(matches!(
+            validate_generic_argv("opencode", &["--yolo"]),
+            Err(Error::UnsafeFlag(_))
+        ));
+        assert!(matches!(
+            validate_generic_argv("opencode", &["foo;rm -rf /"]),
+            Err(Error::UnsafeFlag(_))
+        ));
+        assert!(matches!(
+            validate_generic_argv("definitely-missing-cli-xyz-123", &["--help"]),
+            Err(Error::Process(_))
+        ));
+    }
+
+    #[test]
+    fn discover_generic_clis_reports_honest_capabilities() {
+        let list = discover_generic_clis();
+        assert!(list.iter().any(|c| c.id == "opencode"));
+        for item in list {
+            assert!(item.raw_terminal);
+            assert!(!item.structured_usage);
+            assert!(!item.resume);
+        }
     }
 }

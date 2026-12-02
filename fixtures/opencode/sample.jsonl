@@ -1,0 +1,4 @@
+{"type":"session","id":"opencode-sess-01","cwd":"/home/user/project","timestamp":"2026-12-01T10:00:00Z","model":"anthropic/claude-sonnet-4"}
+{"type":"user","id":"msg-1","timestamp":"2026-12-01T10:00:01Z","content":"Summarize the repository layout"}
+{"type":"assistant","id":"msg-2","timestamp":"2026-12-01T10:00:05Z","model":"anthropic/claude-sonnet-4","content":"The repository contains crates/core, crates/adapters, and web/.","tokens":{"input":1200,"output":340,"cache_read":500}}
+{"type":"assistant","id":"msg-3","timestamp":"2026-12-01T10:00:08Z","content":"Done without token metadata."}

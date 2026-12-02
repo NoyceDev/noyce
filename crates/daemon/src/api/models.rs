@@ -2,6 +2,43 @@
 
 use super::*;
 
+/// Provider-reported effort choices. Values are kept in native order.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReasoningEffort {
+    /// Native effort values accepted by the model.
+    pub levels: Vec<String>,
+    /// Native default when supplied and present in the advertised choices.
+    pub default: Option<String>,
+}
+
+fn codex_reasoning_effort(entry: &serde_json::Value) -> Option<ReasoningEffort> {
+    let mut seen = std::collections::HashSet::new();
+    let levels: Vec<String> = entry
+        .get("supported_reasoning_levels")?
+        .as_array()?
+        .iter()
+        .filter_map(|row| row.get("effort")?.as_str())
+        .filter(|level| {
+            !level.is_empty()
+                && level.len() <= 32
+                && level
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+                && seen.insert(*level)
+        })
+        .map(str::to_owned)
+        .collect();
+    if levels.is_empty() {
+        return None;
+    }
+    let default = entry
+        .get("default_reasoning_level")
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| levels.iter().any(|level| level == value))
+        .map(str::to_owned);
+    Some(ReasoningEffort { levels, default })
+}
+
 /// A model reported by an installed CLI catalog, with optional pricing metadata.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelCatalogItem {
@@ -11,6 +48,9 @@ pub struct ModelCatalogItem {
     pub model: String,
     /// Human-readable display name.
     pub display_name: String,
+    /// Effort options explicitly advertised by the installed CLI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<ReasoningEffort>,
     /// Provider name.
     pub provider: String,
     /// Context window size in tokens.
@@ -116,6 +156,7 @@ pub(super) fn codex_models_from_cache(
                     .filter(|name| !name.trim().is_empty())
                     .unwrap_or(model)
                     .into(),
+                reasoning_effort: codex_reasoning_effort(entry),
                 provider: "openai".into(),
                 context_window: entry
                     .get("context_window")
@@ -163,6 +204,25 @@ pub fn available_models() -> Vec<ModelCatalogItem> {
         return Vec::new();
     }
     codex_models_from_cache(&bytes, chrono::Utc::now())
+}
+
+pub(crate) async fn allows_effort(agent: &str, model: Option<&str>, effort: &str) -> bool {
+    let Some(model) = model else {
+        return false;
+    };
+    let (agent, model, effort) = (agent.to_owned(), model.to_owned(), effort.to_owned());
+    tokio::task::spawn_blocking(move || {
+        available_models().iter().any(|entry| {
+            entry.agent == agent
+                && entry.model == model
+                && entry
+                    .reasoning_effort
+                    .as_ref()
+                    .is_some_and(|choices| choices.levels.contains(&effort))
+        })
+    })
+    .await
+    .unwrap_or(false)
 }
 
 pub(super) async fn models_handler(
@@ -383,5 +443,28 @@ mod tests {
             .expect("request");
         let res_bad = app.oneshot(req_bad).await.expect("res");
         assert_eq!(res_bad.status(), StatusCode::BAD_REQUEST);
+    }
+}
+
+#[cfg(test)]
+mod reasoning_catalog_tests {
+    #[test]
+    fn catalog_preserves_only_supported_native_effort_values() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-11-30T10:00:00Z")
+            .unwrap()
+            .to_utc();
+        let bytes = br#"{"fetched_at":"2026-11-30T10:00:00Z","models":[
+            {"slug":"gpt-6.2-sol","visibility":"list","default_reasoning_level":"low",
+             "supported_reasoning_levels":[{"effort":"low"},{"effort":"high"},{"effort":"low"},{"effort":"bad value"}]},
+            {"slug":"other","visibility":"list","default_reasoning_level":"high"}
+        ]}"#;
+        let models = super::codex_models_from_cache(bytes, now);
+        let model = serde_json::to_value(&models[0]).unwrap();
+        assert_eq!(
+            model["reasoning_effort"]["levels"],
+            serde_json::json!(["low", "high"])
+        );
+        assert_eq!(model["reasoning_effort"]["default"], "low");
+        assert!(serde_json::to_value(&models[1]).unwrap()["reasoning_effort"].is_null());
     }
 }

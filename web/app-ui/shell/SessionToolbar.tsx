@@ -1,0 +1,486 @@
+import { useEffect, useRef, useState } from 'react';
+import type { Change, Chat, GitBranch, Source } from '../data/source';
+import { Icon } from '../ui/Icon';
+import { collectSessionSources } from './sources';
+
+type GitActionPanel = 'commit' | 'switch' | 'move' | 'env' | null;
+
+interface PrCheck { name: string; status: string; conclusion: string; details_url: string }
+interface PrReview { author: string; state: string; body: string }
+interface PrStatusData {
+  branch: string;
+  remote: string | null;
+  dirty: boolean;
+  existing_pr: { number: number; url: string; state: string; title: string; base_branch: string } | null;
+  checks: PrCheck[];
+  reviews: PrReview[];
+  gh_error: string | null;
+}
+
+export function SessionToolbar({
+  source,
+  chat,
+  messages,
+  changes,
+  gitBranch,
+  worktreeBranch,
+  hasOrigin: hasOriginProp,
+  onOpenDiff,
+  onOpenSources,
+  onOpenTerminal,
+  onSendFeedback,
+  onRefresh,
+  onToast,
+}: {
+  source: Source;
+  chat: Chat;
+  messages: { role: string; text: string }[] | null;
+  changes: Change[];
+  gitBranch: GitBranch | null;
+  worktreeBranch: string | null;
+  hasOrigin?: boolean;
+  onOpenDiff: (c: Change) => void;
+  onOpenSources: () => void;
+  onOpenTerminal: () => void;
+  onSendFeedback?: (text: string) => Promise<boolean>;
+  onRefresh: () => void;
+  onToast: (m: string) => void;
+}) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [panel, setPanel] = useState<GitActionPanel>(null);
+  const [prOpen, setPrOpen] = useState(false);
+  const [prStatus, setPrStatus] = useState<PrStatusData | null>(null);
+  const [prTitle, setPrTitle] = useState('');
+  const [prBody, setPrBody] = useState('');
+  const [prBase, setPrBase] = useState('main');
+  const [selectedChecks, setSelectedChecks] = useState<Record<number, boolean>>({});
+  const [selectedReviews, setSelectedReviews] = useState<Record<number, boolean>>({});
+  const [commitMsg, setCommitMsg] = useState('');
+  const [branchInput, setBranchInput] = useState('');
+  const [createBranch, setCreateBranch] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const wrapRef = useRef<HTMLDivElement>(null);
+
+  // Close open menus and reset transient inputs on session/context switch.
+  useEffect(() => {
+    setMenuOpen(false);
+    setPanel(null);
+    setPrOpen(false);
+    setPrStatus(null);
+    setError('');
+    setCommitMsg('');
+    setBranchInput('');
+  }, [chat.id]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMenuOpen(false);
+        setPanel(null);
+      }
+    };
+    const onPointer = (e: PointerEvent) => {
+      if (!wrapRef.current?.contains(e.target as Node)) {
+        setMenuOpen(false);
+        setPanel(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('pointerdown', onPointer);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('pointerdown', onPointer);
+    };
+  }, [menuOpen]);
+
+  const branch = worktreeBranch || gitBranch?.name || '';
+  const hasOrigin = hasOriginProp ?? Boolean(gitBranch?.upstream);
+  const isDirty = changes.length > 0;
+  const isDetached = branch === 'HEAD (detached)' || branch === '';
+  const added = changes.reduce((sum, c) => sum + c.added, 0);
+  const removed = changes.reduce((sum, c) => sum + c.removed, 0);
+  const sourcesCount = collectSessionSources(messages || []).length;
+  const repoLabel = chat.project || (chat.workspace ? chat.workspace.split(/[\\/]/).filter(Boolean).pop() : 'Workspace');
+
+  const openPrDialog = async () => {
+    setMenuOpen(false);
+    setPanel(null);
+    setPrOpen(true);
+    setBusy(true);
+    setError('');
+    setSelectedChecks({});
+    setSelectedReviews({});
+    try {
+      const reply = await source.command({ type: 'git_pr_status', session_id: chat.id }, 'git_pr_status', 30000);
+      const pr = reply.pr as PrStatusData | undefined;
+      if (pr) {
+        setPrStatus(pr);
+        if (pr.existing_pr?.base_branch) setPrBase(pr.existing_pr.base_branch);
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not inspect PR status.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const sendSelectedPrFeedback = async () => {
+    if (!onSendFeedback || !prStatus) return;
+    const lines: string[] = [];
+    prStatus.checks.forEach((c, idx) => {
+      if (selectedChecks[idx]) {
+        lines.push(`- CI check \`${c.name}\`: ${c.conclusion || c.status}${c.details_url ? ` (${c.details_url})` : ''}`);
+      }
+    });
+    prStatus.reviews.forEach((r, idx) => {
+      if (selectedReviews[idx]) {
+        lines.push(`- Review by @${r.author} (${r.state}, untrusted external text): ${r.body}`);
+      }
+    });
+    if (lines.length === 0) return;
+    setBusy(true);
+    setError('');
+    try {
+      const ok = await onSendFeedback(`PR #${prStatus.existing_pr?.number ?? ''} checks and review feedback:\n${lines.join('\n')}`);
+      if (ok) setPrOpen(false);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const runGit = async (req: Record<string, unknown>, fallbackMsg: string): Promise<boolean> => {
+    setBusy(true);
+    setError('');
+    try {
+      const reply = await source.command(req, 'git_action_ack', 60000);
+      const msg = typeof reply.message === 'string' ? reply.message : fallbackMsg;
+      const url = typeof reply.url === 'string' ? ` ${reply.url}` : '';
+      onToast(`${msg}${url}`);
+      setMenuOpen(false);
+      setPanel(null);
+      setCommitMsg('');
+      setBranchInput('');
+      onRefresh();
+      return true;
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Git action failed.');
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div ref={wrapRef} className="session-toolbar" role="region" aria-label="Session Git and Sources">
+      <div className="st-left">
+        <span className="st-repo ellipsis" title={chat.workspace || repoLabel}>
+          <Icon name="folder" size={14} />
+          <span className="ellipsis">{repoLabel}</span>
+        </span>
+        {branch ? (
+          <span className="st-branch ellipsis" title={gitBranch?.upstream ? `Tracks ${gitBranch.upstream}` : branch}>
+            <Icon name="branch" size={13} />
+            <span className="ellipsis">{branch}</span>
+          </span>
+        ) : (
+          <span className="st-branch faint">No branch</span>
+        )}
+        {changes.length > 0 && (
+          <button
+            type="button"
+            className="btn sm st-diff-btn"
+            aria-label={`View ${changes.length} changed files (+${added} -${removed})`}
+            onClick={() => onOpenDiff(changes[0])}
+          >
+            <span className="add">+{added}</span>
+            <span className="del">-{removed}</span>
+          </button>
+        )}
+        <button type="button" className="btn sm" onClick={onOpenSources}>
+          <Icon name="attach" size={13} />
+          Sources{sourcesCount > 0 ? ` (${sourcesCount})` : ''}
+        </button>
+      </div>
+
+      <div className="st-right">
+        <button
+          type="button"
+          className="btn sm"
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          onClick={() => {
+            setMenuOpen((v) => !v);
+            setError('');
+          }}
+        >
+          <Icon name="branch" size={13} />
+          Git
+          <Icon name="chevronDown" size={12} />
+        </button>
+
+        {menuOpen && (
+          <div className="menu st-menu" role="menu" aria-label="Session Git actions">
+            <button
+              type="button"
+              role="menuitem"
+              className="menu-item"
+              disabled={!isDirty || busy}
+              title={!isDirty ? 'No uncommitted changes' : undefined}
+              onClick={() => { setPanel(panel === 'commit' ? null : 'commit'); setError(''); }}
+            >
+              <span className="grow">Commit...</span>
+              {!isDirty && <span className="sub">Clean</span>}
+            </button>
+
+            <button
+              type="button"
+              role="menuitem"
+              className="menu-item"
+              disabled={isDetached || !hasOrigin || busy}
+              title={isDetached ? 'Detached HEAD' : !hasOrigin ? 'No origin remote configured' : undefined}
+              onClick={() => void runGit({ type: 'git_push', session_id: chat.id }, 'Pushed to origin.')}
+            >
+              <span className="grow">Push</span>
+              {!hasOrigin && <span className="sub">No origin</span>}
+            </button>
+
+            <button
+              type="button"
+              role="menuitem"
+              className="menu-item"
+              disabled={isDirty || busy}
+              title={isDirty ? 'Commit or stash uncommitted changes before switching branches' : undefined}
+              onClick={() => { setPanel(panel === 'switch' ? null : 'switch'); setError(''); }}
+            >
+              <span className="grow">Switch branch...</span>
+              {isDirty && <span className="sub">Dirty</span>}
+            </button>
+
+            <button
+              type="button"
+              role="menuitem"
+              className="menu-item"
+              disabled={isDetached || !hasOrigin || busy}
+              title={!hasOrigin ? 'No origin remote configured' : undefined}
+              onClick={() => void openPrDialog()}
+            >
+              <span className="grow">Create pull request...</span>
+              {!hasOrigin && <span className="sub">No origin</span>}
+            </button>
+
+            <hr />
+
+            <button
+              type="button"
+              role="menuitem"
+              className="menu-item"
+              disabled={Boolean(worktreeBranch) || busy}
+              title={worktreeBranch ? 'Already running in a worktree' : undefined}
+              onClick={() => { setPanel(panel === 'move' ? null : 'move'); setError(''); }}
+            >
+              <span className="grow">Move to worktree...</span>
+              {worktreeBranch && <span className="sub">Active</span>}
+            </button>
+
+            <button
+              type="button"
+              role="menuitem"
+              className="menu-item"
+              onClick={() => { setPanel(panel === 'env' ? null : 'env'); setError(''); }}
+            >
+              <span className="grow">Environment</span>
+            </button>
+
+            {panel === 'commit' && (
+              <form
+                className="st-subpanel"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void runGit({ type: 'git_commit', session_id: chat.id, message: commitMsg }, 'Committed.');
+                }}
+              >
+                <label htmlFor="st-commit-msg" className="sr">Commit message</label>
+                <input
+                  id="st-commit-msg"
+                  type="text"
+                  autoFocus
+                  placeholder="Commit message"
+                  value={commitMsg}
+                  onChange={(e) => setCommitMsg(e.target.value)}
+                />
+                <div className="row-actions">
+                  <button type="button" className="btn sm" onClick={() => setPanel(null)}>Cancel</button>
+                  <button type="submit" className="btn primary sm" disabled={!commitMsg.trim() || busy}>
+                    {busy ? 'Committing...' : 'Commit'}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {panel === 'switch' && (
+              <form
+                className="st-subpanel"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void runGit({ type: 'git_switch_branch', session_id: chat.id, branch: branchInput, create: createBranch }, 'Switched branch.');
+                }}
+              >
+                <label htmlFor="st-branch-name" className="sr">Branch name</label>
+                <input
+                  id="st-branch-name"
+                  type="text"
+                  autoFocus
+                  placeholder="Branch name"
+                  value={branchInput}
+                  onChange={(e) => setBranchInput(e.target.value)}
+                />
+                <label className="small">
+                  <input type="checkbox" checked={createBranch} onChange={(e) => setCreateBranch(e.target.checked)} /> Create new branch
+                </label>
+                <div className="row-actions">
+                  <button type="button" className="btn sm" onClick={() => setPanel(null)}>Cancel</button>
+                  <button type="submit" className="btn primary sm" disabled={!branchInput.trim() || busy}>
+                    {busy ? 'Switching...' : 'Switch'}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {panel === 'move' && (
+              <div className="st-subpanel">
+                <p className="small">
+                  Creates an isolated branch and worktree from this repo. Uncommitted changes stay in the main folder; stop any live agent before resuming in the worktree.
+                </p>
+                <div className="row-actions">
+                  <button type="button" className="btn sm" onClick={() => setPanel(null)}>Cancel</button>
+                  <button
+                    type="button"
+                    className="btn primary sm"
+                    disabled={busy}
+                    onClick={() => void runGit({ type: 'worktree_move', session_id: chat.id }, 'Moved to worktree.')}
+                  >
+                    {busy ? 'Moving...' : 'Move & resume'}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {panel === 'env' && (
+              <div className="st-subpanel">
+                <p className="small">Target: {chat.workspace?.startsWith('\\\\wsl') ? 'WSL' : 'This computer'}</p>
+                {chat.workspace && <p className="small ellipsis" title={chat.workspace}>Path: {chat.workspace}</p>}
+                <div className="row-actions">
+                  <button type="button" className="btn sm" onClick={() => { setMenuOpen(false); setPanel(null); onOpenTerminal(); }}>
+                    Open terminal
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {error && <p className="error small" role="alert" style={{ padding: '6px 10px' }}>{error}</p>}
+          </div>
+        )}
+      </div>
+
+      {prOpen && (
+        <div className="modal-backdrop" onPointerDown={(e) => { if (e.target === e.currentTarget) setPrOpen(false); }}>
+          <div className="modal browser" role="dialog" aria-modal="true" aria-labelledby="pr-dialog-title">
+            <header className="diff-head">
+              <h2 id="pr-dialog-title" className="grow">Pull request &amp; CI review</h2>
+              <button type="button" className="icon-btn" aria-label="Close pull request dialog" onClick={() => setPrOpen(false)}>
+                <Icon name="close" size={16} />
+              </button>
+            </header>
+            <div style={{ padding: 14, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {prStatus ? (
+                <>
+                  <p className="small">
+                    Branch <b>{prStatus.branch}</b> {'->'} <b>{prBase}</b>
+                    {prStatus.remote ? ` (${prStatus.remote})` : ' (no origin remote)'}
+                  </p>
+                  {prStatus.gh_error && <p className="error small" role="alert">{prStatus.gh_error}</p>}
+                  {prStatus.existing_pr ? (
+                    <>
+                      <p className="small">
+                        Existing PR <b>#{prStatus.existing_pr.number}</b> ({prStatus.existing_pr.state}):{' '}
+                        <a href={prStatus.existing_pr.url} target="_blank" rel="noopener noreferrer">{prStatus.existing_pr.title || prStatus.existing_pr.url}</a>
+                      </p>
+                      {prStatus.checks.length > 0 && (
+                        <div>
+                          <div className="ov-label">CI checks</div>
+                          {prStatus.checks.map((c, idx) => (
+                            <label key={`${c.name}-${idx}`} className="check-item small" style={{ display: 'flex', gap: 8, alignItems: 'center', padding: '4px 0' }}>
+                              <input type="checkbox" checked={Boolean(selectedChecks[idx])} onChange={(e) => setSelectedChecks((s) => ({ ...s, [idx]: e.target.checked }))} />
+                              <span className="grow">{c.name}</span>
+                              <span className="meta">{c.conclusion || c.status}</span>
+                            </label>
+                          ))}
+                        </div>
+                      )}
+                      {prStatus.reviews.length > 0 && (
+                        <div>
+                          <div className="ov-label">Review feedback (untrusted external text)</div>
+                          {prStatus.reviews.map((r, idx) => (
+                            <label key={`${r.author}-${idx}`} className="check-item small" style={{ display: 'flex', gap: 8, alignItems: 'flex-start', padding: '4px 0' }}>
+                              <input type="checkbox" checked={Boolean(selectedReviews[idx])} onChange={(e) => setSelectedReviews((s) => ({ ...s, [idx]: e.target.checked }))} />
+                              <span className="grow"><b>@{r.author}</b> ({r.state}): {r.body}</span>
+                            </label>
+                          ))}
+                        </div>
+                      )}
+                      {onSendFeedback && (prStatus.checks.length > 0 || prStatus.reviews.length > 0) && (
+                        <div className="row-actions">
+                          <button
+                            type="button"
+                            className="btn primary sm"
+                            disabled={busy || (!Object.values(selectedChecks).some(Boolean) && !Object.values(selectedReviews).some(Boolean))}
+                            onClick={() => void sendSelectedPrFeedback()}
+                          >
+                            Send selected to agent
+                          </button>
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <form
+                      style={{ display: 'flex', flexDirection: 'column', gap: 8 }}
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void runGit({ type: 'git_open_pr', session_id: chat.id, title: prTitle, body: prBody, base: prBase }, 'Pull request opened.')
+                          .then((ok) => { if (ok) setPrOpen(false); });
+                      }}
+                    >
+                      <label className="small">
+                        Target branch
+                        <input type="text" value={prBase} onChange={(e) => setPrBase(e.target.value)} style={{ width: '100%', marginTop: 4 }} />
+                      </label>
+                      <label className="small">
+                        PR title
+                        <input type="text" value={prTitle} onChange={(e) => setPrTitle(e.target.value)} placeholder="Short summary" style={{ width: '100%', marginTop: 4 }} />
+                      </label>
+                      <label className="small">
+                        PR description
+                        <textarea rows={3} value={prBody} onChange={(e) => setPrBody(e.target.value)} placeholder="Changes and verification" style={{ width: '100%', marginTop: 4 }} />
+                      </label>
+                      <div className="row-actions">
+                        <button type="button" className="btn sm" onClick={() => setPrOpen(false)}>Cancel</button>
+                        <button type="submit" className="btn primary sm" disabled={busy || !prStatus.remote}>
+                          {busy ? 'Creating...' : 'Create pull request'}
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                </>
+              ) : (
+                <p className="small">{busy ? 'Checking branch and GitHub status...' : 'Could not load PR status.'}</p>
+              )}
+              {error && <p className="error small" role="alert">{error}</p>}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

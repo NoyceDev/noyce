@@ -7,6 +7,7 @@
 
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
+mod ctl;
 mod evals;
 mod integrate;
 
@@ -103,6 +104,9 @@ enum Commands {
         /// Do not install the approval hooks (phone and console approve/deny).
         #[arg(long)]
         no_approvals: bool,
+        /// Also register or remove the `gnomcode mcp-server` entry in `mcpServers`.
+        #[arg(long)]
+        mcp: bool,
     },
     /// Run repeatable quality evaluations (reports only).
     Evals {
@@ -178,6 +182,48 @@ enum Commands {
         #[arg(long)]
         set: Option<String>,
     },
+    /// Scriptable git worktree control against the running daemon.
+    Worktree {
+        #[command(subcommand)]
+        action: ctl::WorktreeAction,
+        #[command(flatten)]
+        opts: ctl::CtlGlobalOpts,
+    },
+    /// Scriptable session control against the running daemon.
+    Session {
+        #[command(subcommand)]
+        action: ctl::SessionAction,
+        #[command(flatten)]
+        opts: ctl::CtlGlobalOpts,
+    },
+    /// Scriptable worker orchestration control against the running daemon.
+    Worker {
+        #[command(subcommand)]
+        action: ctl::WorkerAction,
+        #[command(flatten)]
+        opts: ctl::CtlGlobalOpts,
+    },
+    /// Scriptable automation schedule control against the running daemon.
+    Schedule {
+        #[command(subcommand)]
+        action: ctl::ScheduleAction,
+        #[command(flatten)]
+        opts: ctl::CtlGlobalOpts,
+    },
+    /// Scriptable target, profile, and task queries against the running daemon.
+    Target {
+        #[command(subcommand)]
+        action: ctl::TargetAction,
+        #[command(flatten)]
+        opts: ctl::CtlGlobalOpts,
+    },
+    /// Manage headless remote host identity, explicit enrollment, and revocation.
+    Host {
+        #[command(subcommand)]
+        action: HostAction,
+    },
+    /// Run the narrowly scoped MCP stdio server (session status, quota, pending handoff proposals).
+    McpServer,
     /// Internal session host process.
     #[command(hide = true)]
     PtyHost {
@@ -187,6 +233,10 @@ enum Commands {
         model: Option<String>,
         #[arg(long)]
         resume_session: Option<String>,
+        #[arg(long)]
+        effort: Option<String>,
+        #[arg(long = "env")]
+        env: Vec<String>,
     },
 }
 
@@ -229,7 +279,8 @@ async fn main() -> Result<()> {
             agent,
             remove,
             no_approvals,
-        } => cmd_integrate(&agent, remove, !no_approvals),
+            mcp,
+        } => cmd_integrate(&agent, remove, !no_approvals, mcp),
         Commands::Evals { action } => evals::run(action),
         Commands::Hook => cmd_hook(),
         Commands::Limits {
@@ -249,12 +300,37 @@ async fn main() -> Result<()> {
         Commands::Switch { session_id, model } => cmd_switch(&session_id, &model, &db_path).await,
         Commands::Resume { session_id, prompt } => cmd_resume(&session_id, prompt, &db_path).await,
         Commands::Policy { set } => cmd_policy(set, &db_path).await,
+        Commands::Worktree { action, opts } => {
+            exit_ctl(ctl::run_ctl(ctl::CtlCommand::Worktree(action), opts).await)
+        }
+        Commands::Session { action, opts } => {
+            exit_ctl(ctl::run_ctl(ctl::CtlCommand::Session(action), opts).await)
+        }
+        Commands::Worker { action, opts } => {
+            exit_ctl(ctl::run_ctl(ctl::CtlCommand::Worker(action), opts).await)
+        }
+        Commands::Schedule { action, opts } => {
+            exit_ctl(ctl::run_ctl(ctl::CtlCommand::Schedule(action), opts).await)
+        }
+        Commands::Target { action, opts } => {
+            exit_ctl(ctl::run_ctl(ctl::CtlCommand::Target(action), opts).await)
+        }
+        Commands::Host { action } => cmd_host(action).await,
+        Commands::McpServer => {
+            let db = gnomcode_store::Database::open(&db_path)?;
+            let shared = tokio::sync::Mutex::new(db);
+            gnomcode_daemon::mcp_server::run_stdio(&shared)
+                .await
+                .map_err(Into::into)
+        }
         Commands::PtyHost {
             session_id,
             agent,
             repo,
             model,
             resume_session,
+            effort,
+            env,
         } => {
             cmd_pty_host(
                 &session_id,
@@ -262,9 +338,19 @@ async fn main() -> Result<()> {
                 &repo,
                 model.as_deref(),
                 resume_session.as_deref(),
+                effort.as_deref(),
+                &env,
             )
             .await
         }
+    }
+}
+
+fn exit_ctl(code: i32) -> Result<()> {
+    if code == ctl::EXIT_OK {
+        Ok(())
+    } else {
+        std::process::exit(code);
     }
 }
 
@@ -625,7 +711,7 @@ fn is_gnomcode_status_line(settings: &serde_json::Value) -> bool {
         .is_some_and(|command| command.contains("gnomcode") && command.ends_with(" statusline"))
 }
 
-fn cmd_integrate(agent: &str, remove: bool, approvals: bool) -> Result<()> {
+fn cmd_integrate(agent: &str, remove: bool, approvals: bool, mcp: bool) -> Result<()> {
     anyhow::ensure!(agent == "claude", "only Claude Code hooks are supported");
     let config_dir = std::env::var("CLAUDE_CONFIG_DIR")
         .ok()
@@ -654,6 +740,9 @@ fn cmd_integrate(agent: &str, remove: bool, approvals: bool) -> Result<()> {
             .into_owned(),
     };
     integrate::apply_hooks(&mut settings, &exe, remove, approvals)?;
+    if mcp {
+        integrate::apply_mcp_server(&mut settings, &exe, remove)?;
+    }
     let status_line = if remove {
         if is_gnomcode_status_line(&settings) {
             settings
@@ -1465,7 +1554,16 @@ async fn cmd_pty_host(
     repo: &Path,
     model: Option<&str>,
     resume_session: Option<&str>,
+    effort: Option<&str>,
+    env: &[String],
 ) -> Result<()> {
+    let env_pairs: Vec<(String, String)> = env
+        .iter()
+        .filter_map(|entry| {
+            let (k, v) = entry.split_once('=')?;
+            (!k.is_empty()).then(|| (k.to_owned(), v.to_owned()))
+        })
+        .collect();
     // Opt-in protocol mode (ADR 0057) applies to new launches only; the terminal stays the default.
     if resume_session.is_none() && gnomcode_pty::protocol_host::protocol_approvals_enabled(agent) {
         let daemon: gnomcode_pty::protocol_host::DaemonEndpoint = std::sync::Arc::new(|| {
@@ -1473,12 +1571,151 @@ async fn cmd_pty_host(
                 .map(|endpoint| (endpoint.port, endpoint.token))
         });
         return gnomcode_pty::protocol_host::run_protocol_host(
-            session_id, agent, repo, model, daemon,
+            session_id, agent, repo, model, effort, daemon,
         )
         .await
         .map_err(|e| anyhow::anyhow!("Protocol session host failed: {e}"));
     }
-    gnomcode_pty::run_pty_host_resuming(session_id, agent, repo, model, None, resume_session)
-        .await
-        .map_err(|e| anyhow::anyhow!("Session host failed: {e}"))
+    gnomcode_pty::run_pty_host_with_env(
+        session_id,
+        agent,
+        repo,
+        model,
+        None,
+        resume_session,
+        effort,
+        &env_pairs,
+    )
+    .await
+    .map_err(|e| anyhow::anyhow!("Session host failed: {e}"))
+}
+
+#[derive(Subcommand, Debug)]
+enum HostAction {
+    /// Show host identity, version, capabilities, and paired devices.
+    Status,
+    /// Explicitly enroll this headless host for account-paired Remote access.
+    Enroll {
+        /// Required explicit confirmation to enable remote access on this host.
+        #[arg(long)]
+        confirm: bool,
+    },
+    /// Revoke a specific paired device or disable remote access on this host.
+    Revoke {
+        /// Optional 32-char hex device ID to remove; omit to revoke all and disable remote access.
+        #[arg(long)]
+        device: Option<String>,
+    },
+}
+
+async fn cmd_host(action: HostAction) -> Result<()> {
+    let endpoint = gnomcode_daemon::approvals::client::Endpoint::from_daemon_info().context(
+        "Gnomcode daemon is not running (daemon.json not found). Start with `gnomcode daemon`.",
+    )?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()?;
+    let base = format!("http://127.0.0.1:{}", endpoint.port);
+    match action {
+        HostAction::Status => {
+            let devices: serde_json::Value = client
+                .get(format!("{base}/api/v1/remote/devices"))
+                .bearer_auth(&endpoint.token)
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            let caps: serde_json::Value = client
+                .post(format!("{base}/api/v1/command"))
+                .bearer_auth(&endpoint.token)
+                .json(&serde_json::json!({"type": "host_capabilities"}))
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "loopback_port": endpoint.port,
+                    "capabilities": caps,
+                    "devices": devices,
+                }))?
+            );
+        }
+        HostAction::Enroll { confirm } => {
+            if !confirm {
+                anyhow::bail!(
+                    "Refusing implicit enrollment. Pass `--confirm` to enable remote access on this host."
+                );
+            }
+            let res: serde_json::Value = client
+                .post(format!("{base}/api/v1/remote/devices"))
+                .bearer_auth(&endpoint.token)
+                .json(&serde_json::json!({"type": "enable_account_access", "remote_access_confirmed": true}))
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            println!("{}", serde_json::to_string_pretty(&res)?);
+        }
+        HostAction::Revoke { device } => {
+            if let Some(device_id) = device {
+                let res: serde_json::Value = client
+                    .post(format!("{base}/api/v1/remote/devices"))
+                    .bearer_auth(&endpoint.token)
+                    .json(&serde_json::json!({"type": "remove_device", "device_id": device_id}))
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json()
+                    .await?;
+                println!("{}", serde_json::to_string_pretty(&res)?);
+            } else {
+                let revoked: serde_json::Value = client
+                    .post(format!("{base}/api/v1/remote/revoke"))
+                    .bearer_auth(&endpoint.token)
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json()
+                    .await?;
+                println!("{}", serde_json::to_string_pretty(&revoked)?);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod host_cli_tests {
+    use super::*;
+
+    #[test]
+    fn host_subcommand_parses_status_enroll_and_revoke() {
+        let enroll =
+            Cli::try_parse_from(["gnomcode", "host", "enroll", "--confirm"]).expect("parse");
+        assert!(matches!(
+            enroll.command,
+            Some(Commands::Host {
+                action: HostAction::Enroll { confirm: true }
+            })
+        ));
+        let revoke = Cli::try_parse_from([
+            "gnomcode",
+            "host",
+            "revoke",
+            "--device",
+            "0123456789abcdef0123456789abcdef",
+        ])
+        .expect("parse");
+        assert!(matches!(
+            revoke.command,
+            Some(Commands::Host {
+                action: HostAction::Revoke { device: Some(_) }
+            })
+        ));
+    }
 }

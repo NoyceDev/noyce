@@ -1,12 +1,13 @@
 // The app frame shared by desktop, web and phone. Navigation lives in the URL hash so
 // Back/Forward and reloads keep your place.
 import { getNotificationPermission, requestNotificationPermission, triggerServerPushTest } from '../../lib/notifications';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { type CSSProperties, useCallback, useEffect, useRef, useState } from 'react';
 import type { Approval, Chat as ChatItem, Project, ProviderLimits, Source, Today } from '../data/source';
 import { money, compact } from '../ui/format';
 import { Icon, Mark } from '../ui/Icon';
 import { SkChat } from '../ui/Skeleton';
-import { Search } from './Search';
+import { Search, type WorkspaceBridge } from './Search';
+import { shortcutAction, type PaletteMode } from './quick-open';
 import { useRefreshOnReturn } from '../ui/live';
 import { applyAccent, readAccent, syncNativeBars } from '../../lib/theme';
 import { Resizer, useStoredWidth } from '../ui/Resizer';
@@ -17,6 +18,8 @@ import { Compare } from '../screens/Compare';
 import { Insights } from '../screens/Insights';
 import { Automations } from '../screens/Automations';
 import { Sidebar } from './Sidebar';
+import { ChatActions } from '../ui/ChatActions';
+import { useWorkspaceLayout } from '../ui/WorkspaceLayout';
 
 type Route = { view: 'home' | 'chat' | 'insights' | 'automations' | 'compare'; chatId: string | null };
 
@@ -58,13 +61,13 @@ function ApprovalBar({ source, chats, activeChat, onOpen }: { source: Source; ch
     return () => { live = false; window.clearInterval(timer); };
   }, [source]);
   // The chat you are looking at already shows its own approvals.
-  const shown = pending.filter((a) => a.chatId !== activeChat).slice(0, 3);
+  const shown = pending.filter((a) => a.chatId !== activeChat && !chats?.some((chat) => chat.id === activeChat && chat.hostedId === a.chatId)).slice(0, 3);
   if (!shown.length) return null;
   const decide = (a: Approval, allow: boolean) => source.decide(a.id, allow, false).then(() => setPending((p) => p.filter((x) => x.id !== a.id))).catch(() => undefined);
   return (
     <section className="approval-bar" aria-label="Waiting for you">
       {shown.map((a) => {
-        const chat = chats?.find((c) => c.id === a.chatId);
+        const chat = chats?.find((c) => c.id === a.chatId || c.hostedId === a.chatId);
         return (
           <div key={a.id} className="approval-row" role="group" aria-label={`Approval for ${chat?.title || 'a chat'}`}>
             <div className="grow">
@@ -130,11 +133,21 @@ const LINK_TEXT: Record<string, string> = {
  */
 export function App({ source, embedded = false }: { source: Source; embedded?: boolean }) {
   const [link, setLink] = useState(source.connection?.state ?? 'ready');
+  const [hostSnap, setHostSnap] = useState(() => ({
+    name: source.connection?.desktopName || '',
+    id: source.connection?.desktopId || '',
+    hosts: source.connection?.hosts || [],
+    caps: source.connection?.capabilities || null,
+  }));
   useEffect(() => {
-    const off = source.connection?.onChange(() => setLink(source.connection!.state));
-    // The link may have settled (for example on "signed out") before this subscribed.
-    if (source.connection) setLink(source.connection.state);
-    return off;
+    const c = source.connection;
+    if (!c) return;
+    const sync = () => {
+      setLink(c.state);
+      setHostSnap({ name: c.desktopName, id: c.desktopId || '', hosts: c.hosts || [], caps: c.capabilities || null });
+    };
+    sync();
+    return c.onChange(sync);
   }, [source]);
   const [route, setRoute] = useState<Route>(() => (embedded ? { view: 'home', chatId: null } : readRoute()));
   const go = (view: string, id?: string) => {
@@ -150,10 +163,29 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
   const [sidebarWidth, setSidebarWidth] = useStoredWidth('gnomcode-app-sidebar', 300, 220, 460);
   // On a phone the sidebar and overview are full-screen sheets, closed until asked for.
   const phone = () => typeof matchMedia === 'function' && matchMedia('(max-width: 760px)').matches;
-  const [sidebarOpen, setSidebarOpen] = useState(() => !phone());
+  const [sidebarOpen, setSidebarOpen] = useState(() => {
+    if (phone()) return false;
+    try { return localStorage.getItem('gnomcode-app-sidebar-open') !== 'closed'; } catch { return true; }
+  });
+  useEffect(() => {
+    if (phone()) return;
+    try { localStorage.setItem('gnomcode-app-sidebar-open', sidebarOpen ? 'open' : 'closed'); } catch { /* storage unavailable */ }
+  }, [sidebarOpen]);
+  const sidebarToggleRef = useRef<HTMLButtonElement>(null);
+  const sidebarShellRef = useRef<HTMLDivElement>(null);
+  const toggleSidebar = () => {
+    setSidebarOpen((open) => {
+      const next = !open;
+      if (!next && sidebarShellRef.current?.querySelector('.sidebar-tree-wrap')?.contains(document.activeElement)) {
+        window.requestAnimationFrame(() => sidebarToggleRef.current?.focus());
+      }
+      return next;
+    });
+  };
   const [settingsOpen, setSettingsOpen] = useState(false);
   const closeSettings = useCallback(() => setSettingsOpen(false), []);
-  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchMode, setSearchMode] = useState<PaletteMode | null>(null);
+  const workspaceBridgeRef = useRef<WorkspaceBridge | null>(null);
   // A chosen accent is derived for the current light, dark or high-contrast theme.
   useEffect(() => { applyAccent(readAccent()); }, []);
   // The phone's status and navigation bars take the colors at the top and bottom of what is on screen.
@@ -165,9 +197,15 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
     return () => document.removeEventListener('scroll', onScroll, true);
   }, []);
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setSearchOpen(true); } };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    const onKey = (e: KeyboardEvent) => {
+      const next = shortcutAction(e);
+      if (next) {
+        e.preventDefault();
+        setSearchMode(next);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, []);
   const [projects, setProjects] = useState<Project[]>([]);
   const [startIn, setStartIn] = useState<Project | null>(null);
@@ -208,6 +246,21 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
     source.today().then(setToday).catch(() => undefined);
     source.projects().then(setProjects).catch(() => undefined);
   }, [source, link]);
+  useEffect(() => {
+    const sw = typeof navigator !== 'undefined' ? navigator.serviceWorker : undefined;
+    if (!sw) return;
+    const onMsg = (event: MessageEvent<{ type?: string; url?: string }>) => {
+      if (event.data?.type !== 'gnomcode:open-notification' || typeof event.data.url !== 'string') return;
+      const hashIdx = event.data.url.indexOf('#');
+      if (hashIdx >= 0 && !embedded) {
+        window.location.hash = event.data.url.slice(hashIdx);
+        setRoute(readRoute());
+      }
+      refresh();
+    };
+    sw.addEventListener('message', onMsg);
+    return () => sw.removeEventListener('message', onMsg);
+  }, [embedded, refresh]);
 
   // A chat just started has no history yet and is listed as a placeholder; refresh quickly for a while so
   // the real chat replaces it as soon as the agent writes its first lines.
@@ -242,6 +295,7 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
   seenList.current = chats;
   const kept = shown.current && shown.current.route === route.chatId && shown.current.misses < 2 ? shown.current.chat : null;
   const current = found || kept;
+  const workspaceLayout = useWorkspaceLayout(current?.workspace || current?.id || '');
 
   if (link === 'signed-out') {
     return (
@@ -254,23 +308,75 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
     );
   }
 
+  const chatChanged = async (id: string, action: string) => {
+    if ((action === 'delete' || action === 'archive') && current?.id === id) go('home');
+    await refresh();
+  };
   return (
     <div className="app">
       <header className="titlebar">
         <Mark />
-        <button type="button" className="icon-btn" style={{ marginLeft: 12 }} aria-label={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'} aria-pressed={sidebarOpen} onClick={() => setSidebarOpen((v) => !v)}><Icon name="sidebar" size={18} /></button>
+        <button type="button" ref={sidebarToggleRef} className="icon-btn" style={{ marginLeft: 12 }} aria-label={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'} aria-expanded={sidebarOpen} aria-controls="app-sidebar-shell" aria-pressed={sidebarOpen} onClick={toggleSidebar}><Icon name="sidebar" size={18} /></button>
         <button type="button" className="icon-btn" aria-label="Back" onClick={() => (embedded ? go('home') : window.history.back())}><Icon name="back" size={18} /></button>
         {!embedded && <button type="button" className="icon-btn" aria-label="Forward" onClick={() => window.history.forward()}><Icon name="forward" size={18} /></button>}
-        <button type="button" className="icon-btn" aria-label="Search" aria-keyshortcuts="Control+K" title="Search (Ctrl+K)" onClick={() => setSearchOpen(true)}><Icon name="search" size={18} /></button>
+        <button type="button" className="icon-btn" aria-label="Search" aria-keyshortcuts="Control+K Control+P" title="Quick open (Ctrl+P / Ctrl+K)" onClick={() => setSearchMode('search')}><Icon name="search" size={18} /></button>
         {current && <div className="crumb"><span>{current.project}</span><span aria-hidden="true">/</span><b>{current.title}</b></div>}
+        {current && route.view === 'chat' && <ChatActions key={current.id} chat={current} source={source} onChanged={chatChanged} />}
         <span className="spacer" />
+        {source.connection && (
+          <div className="host-pill" data-testid="active-host-pill" data-state={link}>
+            <span className={`host-dot ${link === 'ready' ? 'online' : 'offline'}`} aria-hidden="true" />
+            {hostSnap.hosts.length > 1 && source.connection.selectHost ? (
+              <select
+                className="host-select"
+                aria-label="Active host"
+                value={hostSnap.id}
+                onChange={(e) => { source.connection?.selectHost?.(e.target.value); refresh(); }}
+              >
+                {hostSnap.hosts.map((h) => (
+                  <option key={h.id} value={h.id} disabled={!h.remoteEnabled}>
+                    {h.name}{h.online ? '' : ' (offline)'}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <button type="button" className="host-btn" onClick={() => setSettingsOpen(true)} title={hostSnap.caps ? `${hostSnap.caps.platform} (${hostSnap.caps.arch})` : undefined}>
+                {hostSnap.name || 'No host'}
+              </button>
+            )}
+          </div>
+        )}
         {today && <span className="today">Today {money(today.costUsd, today.basis)} · {compact(today.tokens)} tokens</span>}
+        <span id="titlebar-workspace-actions" className="titlebar-workspace-actions" />
         {route.view === 'chat' && current && (
-          <button type="button" className="icon-btn" aria-label={panelOpen ? 'Hide overview' : 'Show overview'} aria-pressed={panelOpen} onClick={() => setPanelOpen((v) => !v)}><Icon name="panel" size={18} /></button>
+          <button type="button" className="icon-btn" aria-label={panelOpen ? 'Hide overview' : 'Show overview'} aria-pressed={panelOpen} onClick={() => setPanelOpen((v) => !v)}><Icon name={`overview-${workspaceLayout.edge}`} size={18} /></button>
         )}
       </header>
 
-      {searchOpen && <Search chats={(chats || []).flatMap((c) => [c, ...c.subagents])} onOpen={(id) => go('chat', id)} onClose={() => setSearchOpen(false)} />}
+      {searchMode && (
+        <Search
+          mode={searchMode}
+          chats={(chats || []).filter((c) => !c.archived).flatMap((c) => [c, ...c.subagents])}
+          projects={projects}
+          workspace={route.view === 'chat' ? workspaceBridgeRef.current : null}
+          commands={[
+            { id: 'nav-home', title: 'New chat', detail: 'Navigation', action: () => go('home') },
+            { id: 'nav-insights', title: 'Insights', detail: 'Navigation', action: () => go('insights') },
+            { id: 'nav-automations', title: 'Automations', detail: 'Navigation', action: () => go('automations') },
+            { id: 'nav-settings', title: 'Settings', detail: 'Navigation', action: () => setSettingsOpen(true) },
+            { id: 'nav-sidebar', title: sidebarOpen ? 'Hide sidebar' : 'Show sidebar', detail: 'Navigation', action: toggleSidebar },
+            ...(current ? [{
+              id: 'nav-overview',
+              title: panelOpen ? 'Hide overview' : 'Show overview',
+              detail: 'Layout',
+              action: () => setPanelOpen((open) => !open),
+            }] : []),
+          ]}
+          onOpen={(id) => go('chat', id)}
+          onOpenProject={(p) => { setStartIn(p); go('home'); }}
+          onClose={() => setSearchMode(null)}
+        />
+      )}
       {link === 'ready' && source.connection && <NotifyPrompt />}
       {link === 'ready' && <ApprovalBar source={source} chats={chats} activeChat={route.chatId} onOpen={(id) => go('chat', id)} />}
       {link !== 'ready' && LINK_TEXT[link] && (
@@ -279,20 +385,19 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
           {source.connection?.reconnect && <button type="button" className="btn" onClick={() => source.connection!.reconnect!()}>Reconnect</button>}
         </div>
       )}
-      <div className="body">
-        {sidebarOpen && (
-          <>
-            <Sidebar chats={chats} projects={projects} searchContent={searchContent} width={sidebarWidth}
-              onNewChatIn={(p) => { setStartIn(p); go('home'); }}
-              onArchive={(p, archived) => source.archiveProject(p.id, archived).then(refresh).then(() => setToast(archived ? `${p.name} archived. Its usage still counts in Insights.` : `${p.name} restored.`)).catch((e: Error) => setToast(e.message))}
-              onDeleteChats={(list) => Promise.all(list.map((c) => source.deleteChat(c.id))).then(refresh).then(() => setToast(`${list.length} ${list.length === 1 ? 'chat' : 'chats'} deleted. Usage totals are unchanged.`)).catch((e: Error) => setToast(e.message))} view={route.view} chatId={route.chatId} onNavigate={(v) => go(v)} onOpenChat={(id) => go('chat', id)} onSettings={() => setSettingsOpen(true)} />
-            <Resizer width={sidebarWidth} onChange={setSidebarWidth} side="left" label="Resize sidebar" />
-          </>
-        )}
+      <div className="body" data-sidebar-open={sidebarOpen}>
+        <div id="app-sidebar-shell" ref={sidebarShellRef} className="sidebar-shell" data-collapsed={!sidebarOpen}
+          style={{ '--sidebar-width': sidebarWidth + 'px' } as CSSProperties}>
+          <Sidebar source={source} onChanged={chatChanged} chats={chats} projects={projects} searchContent={searchContent} width={sidebarWidth}
+            onNewChatIn={(p) => { setStartIn(p); go('home'); }}
+            onArchive={(p, archived) => source.archiveProject(p.id, archived).then(refresh).then(() => setToast(archived ? `${p.name} archived. Its usage still counts in Insights.` : `${p.name} restored.`)).catch((e: Error) => setToast(e.message))}
+            onDeleteChats={(list) => Promise.all(list.map((c) => source.deleteChat(c.id))).then(refresh).then(() => setToast(`${list.length} ${list.length === 1 ? 'chat' : 'chats'} deleted. Usage totals are unchanged.`)).catch((e: Error) => setToast(e.message))} view={route.view} chatId={route.chatId} onNavigate={(v) => go(v)} onOpenChat={(id) => go('chat', id)} onSettings={() => setSettingsOpen(true)} />
+        </div>
+        {sidebarOpen && <Resizer width={sidebarWidth} onChange={setSidebarWidth} side="left" label="Resize sidebar" />}
         {route.view === 'home' && (
-          <Home key={startIn?.folder || 'home'} startIn={startIn} source={source} name={name} chats={chats} limits={limits} agent={agent} onAgent={setAgent} onOpenChat={(id) => go('chat', id)} onLaunched={(id) => { refresh(); setLaunchedAt(Date.now()); go('chat', id); }} onCompare={(a, b) => { refresh(); setLaunchedAt(Date.now()); go('compare', `${a},${b}`); }} />
+          <Home key={startIn?.folder || 'home'} startIn={startIn} source={source} name={name} chats={chats?.filter((chat) => !chat.archived) ?? null} limits={limits} agent={agent} onAgent={setAgent} onOpenChat={(id) => go('chat', id)} onLaunched={(id) => { refresh(); setLaunchedAt(Date.now()); go('chat', id); }} onCompare={(a, b) => { refresh(); setLaunchedAt(Date.now()); go('compare', `${a},${b}`); }} />
         )}
-        {route.view === 'chat' && current && <Chat key={route.chatId || current.id} source={source} chat={current} limits={limits} onOpenChat={(id) => go('chat', id)} panelOpen={panelOpen} onChanged={refresh} />}
+        {route.view === 'chat' && current && <Chat key={route.chatId || current.id} source={source} chat={current} limits={limits} onOpenChat={(id) => go('chat', id)} panelOpen={panelOpen} onOpenPanel={() => setPanelOpen(true)} layout={workspaceLayout} onChanged={refresh} workspaceBridgeRef={workspaceBridgeRef} />}
         {route.view === 'chat' && !current && (
           <main className="panel empty" style={{ flex: 1 }}>{chats === null ? <div style={{ width: 'min(720px, 100%)', margin: '0 auto', alignSelf: 'flex-start', padding: 28 }}><SkChat /></div> : 'This chat is not on this computer.'}</main>
         )}

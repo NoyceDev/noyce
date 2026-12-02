@@ -15,6 +15,7 @@ use thiserror::Error;
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_BRANCH_CHARS: usize = 120;
+static CREATE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// A refusal or failure, worded for the person using the app.
 #[derive(Debug, Error)]
@@ -29,6 +30,8 @@ pub(crate) enum WorktreeError {
     InvalidBranch(String),
     #[error("The branch \"{0}\" already exists. Pick another branch name.")]
     BranchExists(String),
+    #[error("A worktree for \"{0}\" already exists.")]
+    AlreadyExists(String),
     #[error("git is not installed or not on PATH.")]
     GitMissing,
     #[error("git: {0}")]
@@ -66,7 +69,8 @@ impl WorktreeError {
             | Self::BaseNotCheckedOut { .. }
             | Self::DirtyRepo { .. }
             | Self::Conflicts(_)
-            | Self::BranchExists(_) => StatusCode::CONFLICT,
+            | Self::BranchExists(_)
+            | Self::AlreadyExists(_) => StatusCode::CONFLICT,
             Self::NotGit
             | Self::NoCommits
             | Self::DetachedHead
@@ -96,6 +100,25 @@ pub(crate) struct WorktreeRecord {
     /// Commit the worktree was cut from; the review diff is taken against it.
     pub(crate) base_commit: String,
     pub(crate) created_at: String,
+    #[serde(default)]
+    pub(crate) owner_kind: Option<String>,
+    #[serde(default)]
+    pub(crate) archived: bool,
+}
+
+/// Live status of a managed worktree, including outside-app changes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct WorktreeStatus {
+    pub(crate) session_id: String,
+    pub(crate) exists: bool,
+    pub(crate) branch: String,
+    pub(crate) expected_branch: String,
+    pub(crate) base_branch: String,
+    pub(crate) base_commit: String,
+    pub(crate) dirty: bool,
+    pub(crate) ahead: u64,
+    pub(crate) archived: bool,
+    pub(crate) branch_changed: bool,
 }
 
 /// Where managed worktrees and their records live.
@@ -174,13 +197,13 @@ pub(crate) fn diff_base(root: &Path, workspace: &Path) -> Option<String> {
         .filter(|sha| !sha.is_empty() && sha.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
-struct Output {
-    ok: bool,
-    stdout: String,
-    stderr: String,
+pub(crate) struct Output {
+    pub(crate) ok: bool,
+    pub(crate) stdout: String,
+    pub(crate) stderr: String,
 }
 
-async fn run(program: &str, dir: &Path, args: &[&str]) -> Result<Output, WorktreeError> {
+pub(crate) async fn run(program: &str, dir: &Path, args: &[&str]) -> Result<Output, WorktreeError> {
     let mut command = tokio::process::Command::new(program);
     command
         .args(args)
@@ -249,6 +272,10 @@ pub(crate) async fn create(
 ) -> Result<WorktreeRecord, WorktreeError> {
     if !valid_session_id(session_id) {
         return Err(WorktreeError::Io("invalid session id".into()));
+    }
+    let _create_guard = CREATE_LOCK.lock().await;
+    if load_record(root, session_id).is_some() {
+        return Err(WorktreeError::AlreadyExists(session_id.to_owned()));
     }
     let top = git(repo_path, &["rev-parse", "--show-toplevel"])
         .await
@@ -329,6 +356,8 @@ pub(crate) async fn create(
         base_branch,
         base_commit,
         created_at: chrono::Utc::now().to_rfc3339(),
+        owner_kind: Some("session".to_owned()),
+        archived: false,
     };
     if let Err(error) = save_record(root, &record) {
         let _ = remove_worktree(root, &record, true).await;
@@ -503,6 +532,458 @@ pub(crate) async fn discard(root: &Path, record: &WorktreeRecord) -> Result<(), 
     remove_worktree(root, record, true).await
 }
 
+/// Inspects a worktree on disk to detect dirty state, ahead commits, or outside-app changes.
+pub(crate) async fn inspect(record: &WorktreeRecord) -> WorktreeStatus {
+    let path = Path::new(&record.path);
+    if !path.is_dir() {
+        return WorktreeStatus {
+            session_id: record.session_id.clone(),
+            exists: false,
+            branch: record.branch.clone(),
+            expected_branch: record.branch.clone(),
+            base_branch: record.base_branch.clone(),
+            base_commit: record.base_commit.clone(),
+            dirty: false,
+            ahead: 0,
+            archived: record.archived,
+            branch_changed: false,
+        };
+    }
+    let current_branch = git(path, &["symbolic-ref", "--short", "-q", "HEAD"])
+        .await
+        .unwrap_or_else(|_| "HEAD (detached)".to_owned());
+    let dirty = git(path, &["status", "--porcelain"])
+        .await
+        .map(|out| !out.is_empty())
+        .unwrap_or(false);
+    let ahead = git(
+        path,
+        &[
+            "rev-list",
+            "--count",
+            &format!("{}..HEAD", record.base_commit),
+        ],
+    )
+    .await
+    .ok()
+    .and_then(|s| s.parse().ok())
+    .unwrap_or(0);
+    let branch_changed = current_branch != record.branch;
+    WorktreeStatus {
+        session_id: record.session_id.clone(),
+        exists: true,
+        branch: current_branch,
+        expected_branch: record.branch.clone(),
+        base_branch: record.base_branch.clone(),
+        base_commit: record.base_commit.clone(),
+        dirty,
+        ahead,
+        archived: record.archived,
+        branch_changed,
+    }
+}
+
+/// Marks a worktree as archived while preserving its branch and checkout on disk.
+pub(crate) fn archive(
+    root: &Path,
+    record: &WorktreeRecord,
+) -> Result<WorktreeRecord, WorktreeError> {
+    let mut updated = record.clone();
+    updated.archived = true;
+    save_record(root, &updated)?;
+    Ok(updated)
+}
+
+/// Reconciles outside-app worktree deletion or branch changes without touching unrelated checkouts.
+pub(crate) async fn recover(
+    root: &Path,
+    record: &WorktreeRecord,
+) -> Result<Option<WorktreeRecord>, WorktreeError> {
+    let path = Path::new(&record.path);
+    if !path.is_dir() {
+        let _ = run("git", Path::new(&record.repo), &["worktree", "prune"]).await;
+        remove_record(root, &record.session_id);
+        return Ok(None);
+    }
+    let status = inspect(record).await;
+    if status.branch_changed && status.branch != "HEAD (detached)" {
+        let mut updated = record.clone();
+        updated.branch = status.branch;
+        save_record(root, &updated)?;
+        return Ok(Some(updated));
+    }
+    Ok(Some(record.clone()))
+}
+
+/// Stages all workspace changes and creates a commit with `message`.
+pub(crate) async fn git_commit(workspace: &Path, message: &str) -> Result<String, WorktreeError> {
+    let trimmed = message.trim();
+    if trimmed.is_empty() {
+        return Err(WorktreeError::Git("Commit message cannot be empty.".into()));
+    }
+    let top = git(workspace, &["rev-parse", "--show-toplevel"])
+        .await
+        .map_err(|e| match e {
+            WorktreeError::GitMissing => e,
+            _ => WorktreeError::NotGit,
+        })?;
+    let top = PathBuf::from(top);
+    if git(&top, &["status", "--porcelain"]).await?.is_empty() {
+        return Err(WorktreeError::Git("No changes to commit.".into()));
+    }
+    git(&top, &["add", "-A"]).await?;
+    git(&top, &["commit", "-q", "-m", trimmed]).await?;
+    git(&top, &["rev-parse", "--short", "HEAD"]).await
+}
+
+/// Pushes the active branch to `origin` without `--force`.
+pub(crate) async fn git_push(workspace: &Path) -> Result<String, WorktreeError> {
+    let top = git(workspace, &["rev-parse", "--show-toplevel"])
+        .await
+        .map_err(|e| match e {
+            WorktreeError::GitMissing => e,
+            _ => WorktreeError::NotGit,
+        })?;
+    let top = PathBuf::from(top);
+    if !git_succeeds(&top, &["remote", "get-url", "origin"]).await? {
+        return Err(WorktreeError::NoRemote);
+    }
+    let branch = git(&top, &["symbolic-ref", "--short", "-q", "HEAD"])
+        .await
+        .map_err(|_| WorktreeError::DetachedHead)?;
+    git(&top, &["push", "-u", "origin", &branch]).await?;
+    Ok(branch)
+}
+
+/// Switches to `branch` (or creates it when `create` is true), refusing dirty checkouts.
+pub(crate) async fn git_switch_branch(
+    workspace: &Path,
+    branch: &str,
+    create_new: bool,
+) -> Result<String, WorktreeError> {
+    let name = branch.trim();
+    if name.is_empty()
+        || name.chars().count() > MAX_BRANCH_CHARS
+        || name.starts_with('-')
+        || !git_succeeds(workspace, &["check-ref-format", "--branch", name]).await?
+    {
+        return Err(WorktreeError::InvalidBranch(
+            name.chars().take(60).collect(),
+        ));
+    }
+    let top = git(workspace, &["rev-parse", "--show-toplevel"])
+        .await
+        .map_err(|e| match e {
+            WorktreeError::GitMissing => e,
+            _ => WorktreeError::NotGit,
+        })?;
+    let top = PathBuf::from(top);
+    if !git(&top, &["status", "--porcelain"]).await?.is_empty() {
+        return Err(WorktreeError::DirtyRepo {
+            repo: top.to_string_lossy().into_owned(),
+        });
+    }
+    if create_new {
+        git(&top, &["checkout", "-b", name]).await?;
+    } else {
+        git(&top, &["checkout", name]).await?;
+    }
+    Ok(name.to_owned())
+}
+
+/// Structured summary of an existing GitHub pull request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct PrSummary {
+    pub(crate) number: u64,
+    pub(crate) url: String,
+    pub(crate) state: String,
+    pub(crate) title: String,
+    pub(crate) base_branch: String,
+}
+
+/// Structured CI check entry from `gh pr view`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct PrCheckItem {
+    pub(crate) name: String,
+    pub(crate) status: String,
+    pub(crate) conclusion: String,
+    pub(crate) details_url: String,
+}
+
+/// Structured PR review entry (untrusted text, bounded).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct PrReviewItem {
+    pub(crate) author: String,
+    pub(crate) state: String,
+    pub(crate) body: String,
+}
+
+/// Pre-flight PR, remote, target, CI check, and review status for a checkout.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct PrStatus {
+    pub(crate) branch: String,
+    pub(crate) remote: Option<String>,
+    pub(crate) dirty: bool,
+    pub(crate) existing_pr: Option<PrSummary>,
+    pub(crate) checks: Vec<PrCheckItem>,
+    pub(crate) reviews: Vec<PrReviewItem>,
+    pub(crate) gh_error: Option<String>,
+}
+
+fn parse_pr_view(raw: &str) -> Option<(PrSummary, Vec<PrCheckItem>, Vec<PrReviewItem>)> {
+    let val: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let number = val.get("number").and_then(serde_json::Value::as_u64)?;
+    let url = val
+        .get("url")
+        .and_then(serde_json::Value::as_str)?
+        .to_owned();
+    let state = val
+        .get("state")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("OPEN")
+        .to_owned();
+    let title = val
+        .get("title")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .chars()
+        .take(200)
+        .collect();
+    let base_branch = val
+        .get("baseRefName")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("main")
+        .to_owned();
+    let checks = val
+        .get("statusCheckRollup")
+        .and_then(serde_json::Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .take(40)
+                .filter_map(|item| {
+                    let name = item
+                        .get("name")
+                        .or_else(|| item.get("context"))
+                        .and_then(serde_json::Value::as_str)?
+                        .chars()
+                        .take(120)
+                        .collect();
+                    let status = item
+                        .get("status")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    let conclusion = item
+                        .get("conclusion")
+                        .or_else(|| item.get("state"))
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    let details_url = item
+                        .get("detailsUrl")
+                        .or_else(|| item.get("targetUrl"))
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    Some(PrCheckItem {
+                        name,
+                        status,
+                        conclusion,
+                        details_url,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let reviews = val
+        .get("reviews")
+        .and_then(serde_json::Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .take(30)
+                .filter_map(|item| {
+                    let author = item
+                        .get("author")
+                        .and_then(|a| a.get("login"))
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("reviewer")
+                        .to_owned();
+                    let state = item
+                        .get("state")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    let body: String = item
+                        .get("body")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("")
+                        .chars()
+                        .take(600)
+                        .collect();
+                    if body.is_empty() && state != "CHANGES_REQUESTED" {
+                        return None;
+                    }
+                    Some(PrReviewItem {
+                        author,
+                        state,
+                        body,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some((
+        PrSummary {
+            number,
+            url,
+            state,
+            title,
+            base_branch,
+        },
+        checks,
+        reviews,
+    ))
+}
+
+/// Inspects active branch, origin remote, existing PR, CI checks, and reviews.
+pub(crate) async fn git_pr_status(workspace: &Path, gh: &str) -> Result<PrStatus, WorktreeError> {
+    let top = git(workspace, &["rev-parse", "--show-toplevel"])
+        .await
+        .map_err(|e| match e {
+            WorktreeError::GitMissing => e,
+            _ => WorktreeError::NotGit,
+        })?;
+    let top = PathBuf::from(top);
+    let branch = git(&top, &["symbolic-ref", "--short", "-q", "HEAD"])
+        .await
+        .map_err(|_| WorktreeError::DetachedHead)?;
+    let remote = git(&top, &["remote", "get-url", "origin"]).await.ok();
+    let dirty = !git(&top, &["status", "--porcelain"]).await?.is_empty();
+
+    let mut existing_pr = None;
+    let mut checks = Vec::new();
+    let mut reviews = Vec::new();
+    let mut gh_error = None;
+
+    if remote.is_some() {
+        match run(
+            gh,
+            &top,
+            &[
+                "pr",
+                "view",
+                &branch,
+                "--json",
+                "number,url,state,title,baseRefName,statusCheckRollup,reviews",
+            ],
+        )
+        .await
+        {
+            Ok(out) if out.ok => {
+                if let Some((summary, c, r)) = parse_pr_view(&out.stdout) {
+                    existing_pr = Some(summary);
+                    checks = c;
+                    reviews = r;
+                }
+            }
+            Ok(out) => {
+                let text = if out.stderr.is_empty() {
+                    out.stdout
+                } else {
+                    out.stderr
+                };
+                if text.contains("not logged")
+                    || text.contains("auth login")
+                    || text.contains("HTTP 401")
+                    || text.contains("Bad credentials")
+                {
+                    gh_error = Some(WorktreeError::GhUnavailable.to_string());
+                }
+            }
+            Err(WorktreeError::GitMissing) => {
+                gh_error = Some(WorktreeError::GhUnavailable.to_string());
+            }
+            Err(err) => {
+                gh_error = Some(err.to_string());
+            }
+        }
+    }
+
+    Ok(PrStatus {
+        branch,
+        remote,
+        dirty,
+        existing_pr,
+        checks,
+        reviews,
+        gh_error,
+    })
+}
+
+/// Pushes branch and creates a PR with user-reviewed draft fields, avoiding duplicate PRs.
+pub(crate) async fn git_open_pr_with_draft(
+    workspace: &Path,
+    gh: &str,
+    title: Option<&str>,
+    body: Option<&str>,
+    base: Option<&str>,
+) -> Result<String, WorktreeError> {
+    let status = git_pr_status(workspace, gh).await?;
+    if let Some(existing) = status.existing_pr
+        && existing.state == "OPEN"
+    {
+        return Ok(existing.url);
+    }
+    let top = PathBuf::from(git(workspace, &["rev-parse", "--show-toplevel"]).await?);
+    let branch = git_push(&top).await?;
+    let mut args = vec!["pr", "create", "--head", &branch];
+    let title_trimmed = title.map(str::trim).filter(|s| !s.is_empty());
+    let body_trimmed = body.map(str::trim).filter(|s| !s.is_empty());
+    let base_trimmed = base.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(t) = title_trimmed {
+        args.extend(["--title", t]);
+        args.extend(["--body", body_trimmed.unwrap_or("")]);
+    } else {
+        args.push("--fill");
+    }
+    if let Some(b) = base_trimmed {
+        args.extend(["--base", b]);
+    }
+    match run(gh, &top, &args).await {
+        Ok(out) if out.ok => Ok(first_url(&out.stdout)
+            .or_else(|| first_url(&out.stderr))
+            .unwrap_or_else(|| out.stdout.clone())),
+        Ok(out) => {
+            let text = if out.stderr.is_empty() {
+                out.stdout
+            } else {
+                out.stderr
+            };
+            if text.contains("not logged")
+                || text.contains("auth login")
+                || text.contains("HTTP 401")
+            {
+                Err(WorktreeError::PullRequest(format!(
+                    "Pushed {branch} to origin, but PR creation failed: GitHub CLI is not signed in."
+                )))
+            } else if let Some(url) = first_url(&text) {
+                Ok(url)
+            } else {
+                Err(WorktreeError::PullRequest(format!(
+                    "Pushed {branch} to origin, but PR creation failed: {}",
+                    last_line(&text)
+                )))
+            }
+        }
+        Err(WorktreeError::GitMissing) => Err(WorktreeError::PullRequest(format!(
+            "Pushed {branch} to origin, but PR creation failed: GitHub CLI (gh) is not installed."
+        ))),
+        Err(error) => Err(WorktreeError::PullRequest(format!(
+            "Pushed {branch} to origin, but PR creation failed: {error}"
+        ))),
+    }
+}
+
 fn first_url(text: &str) -> Option<String> {
     text.split_whitespace()
         .find(|word| word.starts_with("https://"))
@@ -609,6 +1090,8 @@ mod tests {
             base_branch: "main".into(),
             base_commit: "0".repeat(40),
             created_at: String::new(),
+            owner_kind: None,
+            archived: false,
         };
         assert!(discard(root.path(), &record).await.is_err());
         assert!(victim.path().join("keep.txt").exists());
@@ -938,5 +1421,248 @@ mod tests {
         assert!(load_record(root.path(), "").is_none());
         assert!(!valid_session_id(".hidden"));
         assert!(valid_session_id("claude-123"));
+    }
+
+    #[tokio::test]
+    async fn competing_creates_serialize_and_reject_duplicate() {
+        let repo = repo();
+        let root = tempfile::tempdir().expect("root");
+        let (first, second) = tokio::join!(
+            create(root.path(), repo.path(), "race-1", Some("feat/race")),
+            create(root.path(), repo.path(), "race-1", Some("feat/race")),
+        );
+        assert!(
+            first.is_ok() ^ second.is_ok(),
+            "exactly one create must win"
+        );
+        let err = first.err().or_else(|| second.err()).expect("loser error");
+        assert!(matches!(
+            err,
+            WorktreeError::AlreadyExists(_) | WorktreeError::BranchExists(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn linked_checkout_and_unrelated_worktrees_are_preserved() {
+        let main_repo = repo();
+        let linked = tempfile::tempdir().expect("linked");
+        let linked_path = linked.path().join("linked-wt");
+        sh(
+            main_repo.path(),
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "feat/linked",
+                &linked_path.to_string_lossy(),
+            ],
+        );
+        let unrelated = tempfile::tempdir().expect("unrelated");
+        let unrelated_path = unrelated.path().join("keep-me");
+        sh(
+            main_repo.path(),
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "feat/unrelated",
+                &unrelated_path.to_string_lossy(),
+            ],
+        );
+        let root = tempfile::tempdir().expect("root");
+        let record = create(root.path(), &linked_path, "linked-1", None)
+            .await
+            .expect("create from linked checkout");
+        assert_eq!(record.base_branch, "feat/linked");
+        discard(root.path(), &record).await.expect("discard");
+        assert!(linked_path.is_dir());
+        assert!(unrelated_path.is_dir());
+    }
+
+    #[tokio::test]
+    async fn inspect_archive_and_recover_handle_outside_app_changes() {
+        let repo = repo();
+        let root = tempfile::tempdir().expect("root");
+        let record = create(root.path(), repo.path(), "rec-1", None)
+            .await
+            .expect("create");
+        std::fs::write(Path::new(&record.path).join("dirty.txt"), "wip").expect("write");
+        let status = inspect(&record).await;
+        assert!(status.exists && status.dirty && !status.branch_changed);
+
+        let archived = archive(root.path(), &record).expect("archive");
+        assert!(archived.archived);
+        assert!(Path::new(&record.path).is_dir());
+
+        sh(
+            Path::new(&record.path),
+            &["checkout", "-b", "outside/branch"],
+        );
+        let changed = inspect(&archived).await;
+        assert!(changed.branch_changed);
+        assert_eq!(changed.branch, "outside/branch");
+
+        let reconciled = recover(root.path(), &archived)
+            .await
+            .expect("recover")
+            .expect("still present");
+        assert_eq!(reconciled.branch, "outside/branch");
+
+        std::fs::remove_dir_all(&reconciled.path).expect("delete outside app");
+        assert!(!inspect(&reconciled).await.exists);
+        assert!(
+            recover(root.path(), &reconciled)
+                .await
+                .expect("prune")
+                .is_none()
+        );
+        assert!(load_record(root.path(), "rec-1").is_none());
+    }
+
+    #[tokio::test]
+    async fn git_commit_and_switch_branch_enforce_clean_checkout() {
+        let repo = repo();
+        assert!(git_commit(repo.path(), "empty").await.is_err());
+
+        std::fs::write(repo.path().join("src/lib.rs"), "fn b() {}\n").expect("dirty");
+        assert!(matches!(
+            git_switch_branch(repo.path(), "feat/next", true).await,
+            Err(WorktreeError::DirtyRepo { .. })
+        ));
+
+        let sha = git_commit(repo.path(), "update lib").await.expect("commit");
+        assert!(!sha.is_empty());
+        let branch = git_switch_branch(repo.path(), "feat/next", true)
+            .await
+            .expect("switch");
+        assert_eq!(branch, "feat/next");
+    }
+
+    #[tokio::test]
+    async fn git_push_requires_origin_and_refuses_detached_head() {
+        let repo = repo();
+        assert!(matches!(
+            git_push(repo.path()).await,
+            Err(WorktreeError::NoRemote)
+        ));
+
+        let remote = tempfile::tempdir().expect("remote");
+        sh(remote.path(), &["init", "-q", "--bare"]);
+        sh(
+            repo.path(),
+            &["remote", "add", "origin", &remote.path().to_string_lossy()],
+        );
+        sh(repo.path(), &["checkout", "--detach", "HEAD"]);
+        assert!(matches!(
+            git_push(repo.path()).await,
+            Err(WorktreeError::DetachedHead)
+        ));
+    }
+
+    #[tokio::test]
+    async fn git_pr_status_parses_existing_pr_failed_ci_and_revoked_auth() {
+        let repo = repo();
+        let remote = tempfile::tempdir().expect("remote");
+        sh(remote.path(), &["init", "-q", "--bare"]);
+        sh(
+            repo.path(),
+            &["remote", "add", "origin", &remote.path().to_string_lossy()],
+        );
+        let tools = tempfile::tempdir().expect("tools");
+        let gh_ok = if cfg!(windows) {
+            let p = tools.path().join("gh-pr.cmd");
+            std::fs::write(
+                &p,
+                "@echo off\r\nif \"%1\"==\"pr\" if \"%2\"==\"view\" (\r\n  echo {\"number\":42,\"url\":\"https://github.com/o/r/pull/42\",\"state\":\"OPEN\",\"title\":\"Demo\",\"baseRefName\":\"main\",\"statusCheckRollup\":[{\"name\":\"ci\",\"status\":\"COMPLETED\",\"conclusion\":\"FAILURE\",\"detailsUrl\":\"https://ci/1\"}],\"reviews\":[{\"author\":{\"login\":\"alice\"},\"state\":\"CHANGES_REQUESTED\",\"body\":\"Fix lint\"}]}\r\n  exit /b 0\r\n)\r\nexit /b 1\r\n",
+            ).expect("cmd");
+            p.to_string_lossy().into_owned()
+        } else {
+            let p = tools.path().join("gh-pr.sh");
+            std::fs::write(
+                &p,
+                "#!/bin/sh\nif [ \"$1\" = \"pr\" ] && [ \"$2\" = \"view\" ]; then\n  echo '{\"number\":42,\"url\":\"https://github.com/o/r/pull/42\",\"state\":\"OPEN\",\"title\":\"Demo\",\"baseRefName\":\"main\",\"statusCheckRollup\":[{\"name\":\"ci\",\"status\":\"COMPLETED\",\"conclusion\":\"FAILURE\",\"detailsUrl\":\"https://ci/1\"}],\"reviews\":[{\"author\":{\"login\":\"alice\"},\"state\":\"CHANGES_REQUESTED\",\"body\":\"Fix lint\"}]}'\n  exit 0\nfi\nexit 1\n",
+            ).expect("sh");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let mut perms = std::fs::metadata(&p).expect("meta").permissions();
+                perms.set_mode(0o755);
+                std::fs::set_permissions(&p, perms).expect("chmod");
+            }
+            p.to_string_lossy().into_owned()
+        };
+
+        let status = git_pr_status(repo.path(), &gh_ok).await.expect("status");
+        assert_eq!(status.existing_pr.as_ref().map(|p| p.number), Some(42));
+        assert_eq!(status.checks.len(), 1);
+        assert_eq!(status.checks[0].conclusion, "FAILURE");
+        assert_eq!(status.reviews.len(), 1);
+        assert_eq!(status.reviews[0].author, "alice");
+
+        let gh_revoked = if cfg!(windows) {
+            let p = tools.path().join("gh-revoked.cmd");
+            std::fs::write(&p, "@echo off\r\necho To get started with GitHub CLI, please run: gh auth login 1>&2\r\nexit /b 4\r\n").expect("cmd");
+            p.to_string_lossy().into_owned()
+        } else {
+            let p = tools.path().join("gh-revoked.sh");
+            std::fs::write(&p, "#!/bin/sh\necho 'To get started with GitHub CLI, please run: gh auth login' >&2\nexit 4\n").expect("sh");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let mut perms = std::fs::metadata(&p).expect("meta").permissions();
+                perms.set_mode(0o755);
+                std::fs::set_permissions(&p, perms).expect("chmod");
+            }
+            p.to_string_lossy().into_owned()
+        };
+        let revoked = git_pr_status(repo.path(), &gh_revoked)
+            .await
+            .expect("revoked auth status");
+        assert!(
+            revoked
+                .gh_error
+                .as_deref()
+                .is_some_and(|e| e.contains("gh auth login"))
+        );
+    }
+
+    #[tokio::test]
+    async fn git_open_pr_with_draft_preserves_push_receipt_on_pr_failure() {
+        let repo = repo();
+        let remote = tempfile::tempdir().expect("remote");
+        sh(remote.path(), &["init", "-q", "--bare"]);
+        sh(
+            repo.path(),
+            &["remote", "add", "origin", &remote.path().to_string_lossy()],
+        );
+        let tools = tempfile::tempdir().expect("tools");
+        let gh_fail = if cfg!(windows) {
+            let p = tools.path().join("gh-fail.cmd");
+            std::fs::write(
+                &p,
+                "@echo off\r\nif \"%1\"==\"pr\" if \"%2\"==\"view\" exit /b 1\r\necho permission denied 1>&2\r\nexit /b 1\r\n",
+            ).expect("cmd");
+            p.to_string_lossy().into_owned()
+        } else {
+            let p = tools.path().join("gh-fail.sh");
+            std::fs::write(
+                &p,
+                "#!/bin/sh\nif [ \"$1\" = \"pr\" ] && [ \"$2\" = \"view\" ]; then exit 1; fi\necho \"permission denied\" >&2\nexit 1\n",
+            ).expect("sh");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let mut perms = std::fs::metadata(&p).expect("meta").permissions();
+                perms.set_mode(0o755);
+                std::fs::set_permissions(&p, perms).expect("chmod");
+            }
+            p.to_string_lossy().into_owned()
+        };
+
+        let err = git_open_pr_with_draft(repo.path(), &gh_fail, Some("Title"), Some("Body"), None)
+            .await
+            .expect_err("pr create fails");
+        assert!(err.to_string().contains("Pushed"));
+        assert!(err.to_string().contains("PR creation failed"));
     }
 }

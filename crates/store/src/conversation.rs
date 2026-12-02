@@ -11,6 +11,98 @@ pub struct ConversationLaunch {
 }
 
 impl Database {
+    /// Reads a saved effort for the same conversation, agent and model.
+    ///
+    /// # Errors
+    /// Returns an error if the database cannot be read.
+    pub fn chat_effort(&self, id: &str, agent: &str, model: &str) -> Result<Option<String>, Error> {
+        let root = self.conversation_id(id)?;
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT effort FROM conversation_effort WHERE id=?1 AND agent=?2 AND model=?3",
+                params![root, agent, model],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Stores an explicit native effort for the next resume of this model.
+    ///
+    /// # Errors
+    /// Returns an error if the database cannot be updated.
+    pub fn save_chat_effort(
+        &self,
+        id: &str,
+        agent: &str,
+        model: &str,
+        effort: &str,
+    ) -> Result<(), Error> {
+        let root = self.conversation_id(id)?;
+        self.conn.execute(
+            "INSERT INTO conversation_effort(id,agent,model,effort) VALUES (?1,?2,?3,?4)
+             ON CONFLICT(id) DO UPDATE SET agent=excluded.agent, model=excluded.model, effort=excluded.effort",
+            params![root, agent, model, effort],
+        )?;
+        Ok(())
+    }
+
+    /// Clears a saved explicit effort so the provider default applies on resume.
+    ///
+    /// # Errors
+    /// Returns an error if the database cannot be updated.
+    pub fn clear_chat_effort(&self, id: &str) -> Result<(), Error> {
+        let root = self.conversation_id(id)?;
+        self.conn
+            .execute("DELETE FROM conversation_effort WHERE id=?1", [root])?;
+        Ok(())
+    }
+
+    /// Gets user-owned chat metadata for the canonical conversation.
+    ///
+    /// # Errors
+    /// Returns an error if the database cannot be read.
+    pub fn chat_presentation(&self, id: &str) -> Result<(Option<String>, bool), Error> {
+        let root = self.conversation_id(id)?;
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT title, archived FROM conversation_presentation WHERE id = ?1",
+                [root],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .unwrap_or_default())
+    }
+
+    /// Stores a chat title override without changing vendor history.
+    ///
+    /// # Errors
+    /// Returns an error if the database cannot be updated.
+    pub fn rename_chat(&self, id: &str, title: &str) -> Result<(), Error> {
+        let root = self.conversation_id(id)?;
+        self.conn.execute(
+            "INSERT INTO conversation_presentation(id,title) VALUES (?1,?2)
+             ON CONFLICT(id) DO UPDATE SET title=excluded.title",
+            params![root, title],
+        )?;
+        Ok(())
+    }
+
+    /// Hides a chat in the default view while keeping its history.
+    ///
+    /// # Errors
+    /// Returns an error if the database cannot be updated.
+    pub fn archive_chat(&self, id: &str, archived: bool) -> Result<(), Error> {
+        let root = self.conversation_id(id)?;
+        self.conn.execute(
+            "INSERT INTO conversation_presentation(id,archived) VALUES (?1,?2)
+             ON CONFLICT(id) DO UPDATE SET archived=excluded.archived",
+            params![root, archived],
+        )?;
+        Ok(())
+    }
+
     /// Lists saved conversation identities for disconnected history discovery.
     ///
     /// # Errors
@@ -33,6 +125,14 @@ impl Database {
         let root = self.conversation_id(id)?;
         let tx = self.conn.unchecked_transaction()?;
         let now = chrono::Utc::now().timestamp();
+        tx.execute(
+            "DELETE FROM conversation_effort WHERE id IN (?1,?2)",
+            params![id, root],
+        )?;
+        tx.execute(
+            "DELETE FROM conversation_presentation WHERE id IN (?1,?2)",
+            params![id, root],
+        )?;
         tx.execute(
             "INSERT OR IGNORE INTO hidden_conversation(id,hidden_at) VALUES (?1,?3),(?2,?3)",
             params![id, root, now],
@@ -859,5 +959,63 @@ mod tests {
         assert!(events[1].content.contains("Subagent report"));
         assert_eq!(events[2].role, ChatRole::User);
         assert_eq!(events[2].content, "Real user question");
+    }
+}
+
+#[cfg(test)]
+mod presentation_tests {
+    use crate::Database;
+
+    #[test]
+    fn saved_effort_only_matches_the_same_agent_and_model() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("chat.sqlite");
+        let db = Database::open(&path).unwrap();
+        db.save_chat_effort("codex:test", "codex", "sol", "low")
+            .unwrap();
+        drop(db);
+        let db = Database::open(&path).unwrap();
+        assert_eq!(
+            db.chat_effort("codex:test", "codex", "sol")
+                .unwrap()
+                .as_deref(),
+            Some("low")
+        );
+        assert!(
+            db.chat_effort("codex:test", "codex", "other")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            db.chat_effort("codex:test", "claude-code", "sol")
+                .unwrap()
+                .is_none()
+        );
+        db.hide_conversation("codex:test").unwrap();
+        assert!(
+            db.chat_effort("codex:test", "codex", "sol")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn chat_presentation_persists_and_archive_preserves_title() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("chat.sqlite");
+        let db = Database::open(&path).unwrap();
+        db.rename_chat("codex:test", "Review").unwrap();
+        db.archive_chat("codex:test", true).unwrap();
+        drop(db);
+        let db = Database::open(&path).unwrap();
+        assert_eq!(
+            db.chat_presentation("codex:test").unwrap(),
+            (Some("Review".into()), true)
+        );
+        db.archive_chat("codex:test", false).unwrap();
+        assert_eq!(
+            db.chat_presentation("codex:test").unwrap(),
+            (Some("Review".into()), false)
+        );
     }
 }

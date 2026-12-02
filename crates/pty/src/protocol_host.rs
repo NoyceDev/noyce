@@ -211,10 +211,14 @@ pub async fn run_protocol_host(
     agent: &str,
     repo: &Path,
     model: Option<&str>,
+    effort: Option<&str>,
     daemon: DaemonEndpoint,
 ) -> Result<(), Error> {
     if !valid_session_id(session_id) {
         return Err(Error::SessionNotFound(session_id.to_owned()));
+    }
+    if let Some(effort) = effort {
+        crate::validate_effort(agent, effort)?;
     }
     let kind = kind_for(agent)?;
     let launch = launch_command(agent, repo, model)?;
@@ -292,6 +296,7 @@ pub async fn run_protocol_host(
         }
     });
     let ctx = Context {
+        effort: effort.map(str::to_owned),
         kind,
         session_id: session_id.to_owned(),
         agent: if kind == Kind::Codex {
@@ -352,6 +357,7 @@ struct Context {
     agent: &'static str,
     cwd: String,
     model: Option<String>,
+    effort: Option<String>,
     daemon: DaemonEndpoint,
 }
 
@@ -437,6 +443,7 @@ where
         next_id: 1,
     };
     let mut model = ctx.model.clone();
+    let mut effort = ctx.effort.clone();
     let remote_id = match ctx.kind {
         Kind::Codex => {
             codex_app_server::send_initialize(&mut wire.out, 1).await?;
@@ -547,6 +554,7 @@ where
                 let next = next.trim();
                 if safe_model(next) {
                     model = Some(next.to_owned());
+                    effort = None;
                     if ctx.kind == Kind::Acp {
                         let _ = wire
                             .request(
@@ -570,6 +578,7 @@ where
                     if let Some(model) = &model {
                         params["model"] = json!(model);
                     }
+                    if let Some(effort) = &effort { params["effort"] = json!(effort); }
                     wire.request("turn/start", params).await?
                 }
                 Kind::Acp => {
@@ -725,6 +734,7 @@ async fn answer_server_request<W: AsyncWrite + Unpin>(
         };
         term.emit(match outcome {
             ApprovalOutcome::Allow => "[ALLOW] approved once\r\n",
+            ApprovalOutcome::AllowForSession => "[ALLOW] approved for this provider session\r\n",
             ApprovalOutcome::Deny => "[DENY] denied\r\n",
             ApprovalOutcome::NoDecision => "[CANCEL] no decision; request cancelled\r\n",
         });
@@ -879,6 +889,7 @@ mod tests {
             },
             cwd: "C:/work".to_owned(),
             model: None,
+            effort: (kind == Kind::Codex).then(|| "low".to_owned()),
             daemon,
         }
     }
@@ -924,6 +935,9 @@ mod tests {
         .await;
         let turn = read(&mut from_host).await;
         assert!(["turn/start", "session/prompt"].contains(&turn["method"].as_str().unwrap_or("")));
+        if kind == Kind::Codex {
+            assert_eq!(turn["params"]["effort"], "low");
+        }
         write(
             &mut to_host,
             json!({"jsonrpc":"2.0","id":turn["id"],"result":{}}),

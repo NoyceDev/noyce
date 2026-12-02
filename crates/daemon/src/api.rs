@@ -37,7 +37,7 @@ mod models;
 mod pricing;
 mod projects;
 pub(crate) mod providers;
-mod quota;
+pub(crate) mod quota;
 mod remote;
 mod report;
 mod sessions;
@@ -127,6 +127,15 @@ pub fn build_router(state: AppState) -> Router {
                 )
             }),
         )
+        .route(
+            "/vendor/monaco-editor-worker.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../../../web/public/vendor/monaco-editor-worker.js"),
+                )
+            }),
+        )
         .route("/api/v1/limits/{provider}", post(limits_toggle_handler))
         .route("/app", get(app_ui::page_handler))
         .route("/app/app.js", get(app_ui::script_handler))
@@ -150,6 +159,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/wsl/distros", get(wsl_distros_handler))
         .route("/api/v1/wsl/integrate", post(wsl_integrate_handler))
         .route(
+            "/api/v1/sessions/{id}/worktree",
+            get(crate::worktree_api::status_handler),
+        )
+        .route(
             "/api/v1/sessions/{id}/worktree/merge",
             post(crate::worktree_api::merge_handler),
         )
@@ -160,6 +173,14 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/sessions/{id}/worktree/open-pr",
             post(crate::worktree_api::open_pr_handler),
+        )
+        .route(
+            "/api/v1/sessions/{id}/worktree/archive",
+            post(crate::worktree_api::archive_handler),
+        )
+        .route(
+            "/api/v1/sessions/{id}/worktree/recover",
+            post(crate::worktree_api::recover_handler),
         )
         .route("/api/v1/sessions/{id}/stop", post(stop_session_handler))
         .route(
@@ -480,6 +501,8 @@ mod tests {
             .to_str()
             .expect("header");
         assert!(csp.contains("script-src 'self'"));
+        assert!(csp.contains("worker-src 'self'"));
+        assert!(csp.contains("font-src 'self' data:"));
         assert!(
             !csp.split(';')
                 .find(|directive| directive.trim().starts_with("script-src"))

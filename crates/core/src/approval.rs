@@ -100,6 +100,8 @@ pub enum State {
     Pending,
     /// Allowed once.
     Allowed,
+    /// Explicit approval for this exact provider-native scope.
+    AllowedForProviderSession,
     /// Denied.
     Denied,
     /// No decision arrived in time; the agent's own prompt takes over.
@@ -131,6 +133,9 @@ pub struct Approval {
     pub tool: String,
     /// Redacted, bounded description of the call.
     pub summary: String,
+    /// Exact display scope for a provider-native decision, when available.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_session_scope: Option<String>,
     /// Unix seconds when the request arrived.
     pub created_at: u64,
     /// Unix seconds when it stops waiting.
@@ -154,6 +159,8 @@ pub struct NewApproval<'a> {
     pub tool: &'a str,
     /// Summary; redacted again on entry.
     pub summary: &'a str,
+    /// Exact display scope already checked by the provider adapter.
+    pub native_session_scope: Option<&'a str>,
 }
 
 /// Why a request could not be created.
@@ -230,6 +237,16 @@ impl ApprovalBook {
             tool: bounded(new.tool, 80),
             // Re-redacted here so no caller can store an unredacted summary.
             summary: redact_summary("", new.summary),
+            native_session_scope: new
+                .native_session_scope
+                .filter(|scope| {
+                    new.agent == "codex"
+                        && new.tool == "Bash"
+                        && !scope.is_empty()
+                        && redact_summary("", scope) == *scope
+                        && crate::redact::redact_chat_content(scope) == *scope
+                })
+                .map(str::to_owned),
             created_at: now,
             expires_at: now + hold_secs,
             state: State::Pending,
@@ -332,11 +349,41 @@ impl ApprovalBook {
                 Ok(Applied::Recorded)
             }
             state if state == target => Ok(Applied::Repeated),
-            State::Allowed | State::Denied => Err(DecideError::Conflict),
+            State::Allowed | State::AllowedForProviderSession | State::Denied => {
+                Err(DecideError::Conflict)
+            }
             State::Expired | State::Cancelled => match decision {
                 Decision::Deny => Ok(Applied::Repeated),
                 Decision::Allow => Err(DecideError::Gone),
             },
+        }
+    }
+
+    /// Selects an explicitly advertised, exact provider session choice for this request.
+    ///
+    /// # Errors
+    /// Returns a conflict for unsupported scopes, expiry or different prior decisions.
+    pub fn decide_provider_session(
+        &mut self,
+        id: &str,
+        by: Decider,
+        now: u64,
+    ) -> Result<Applied, DecideError> {
+        self.sweep(now);
+        let item = self
+            .items
+            .iter_mut()
+            .find(|item| item.id == id)
+            .ok_or(DecideError::NotFound)?;
+        match item.state {
+            State::Pending if item.native_session_scope.is_some() => {
+                item.state = State::AllowedForProviderSession;
+                item.decided_by = Some(by);
+                Ok(Applied::Recorded)
+            }
+            State::AllowedForProviderSession => Ok(Applied::Repeated),
+            State::Expired | State::Cancelled => Err(DecideError::Gone),
+            _ => Err(DecideError::Conflict),
         }
     }
 
@@ -473,6 +520,7 @@ mod tests {
             session_id: "s1",
             tool: "Bash",
             summary,
+            native_session_scope: None,
         }
     }
 

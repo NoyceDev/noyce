@@ -6,6 +6,7 @@ mod activity;
 pub mod antigravity;
 pub mod claude;
 pub mod codex;
+pub mod opencode;
 pub mod titles;
 
 use gnomcode_core::{ActivityEvent, AgentId, Project, QuotaSnapshot, Session, UsageRecord};

@@ -662,7 +662,7 @@ async fn run_connection(
                 };
                 let request_type = value.get("type").cloned().unwrap_or(Value::Null);
                 if request_type.as_str()==Some("interrupt") {room.activity().await;}
-                if matches!(request_type.as_str(),Some("terminal_screen"|"terminal_input"|"activity"|"prompt"|"launch"|"switch"|"workspaces"|"schedule"|"cancel_schedule"|"send_now"|"resume_on_reset"|"approval"|"repo_files"|"repo_file"|"save_repo_file"|"workspace_terminal"|"close_workspace_terminal"|"changes"|"artifacts"|"upload_attachment"|"quick_actions"|"continue_here"|"worktree_merge"|"worktree_discard"|"worktree_open_pr"|"approvals"|"trust_folder")) {room.activity().await;}
+                if matches!(request_type.as_str(),Some("terminal_screen"|"terminal_input"|"activity"|"prompt"|"launch"|"switch"|"workspaces"|"schedule"|"cancel_schedule"|"send_now"|"resume_on_reset"|"approval"|"repo_files"|"repo_file"|"save_repo_file"|"workspace_terminal"|"close_workspace_terminal"|"changes"|"artifacts"|"upload_attachment"|"quick_actions"|"continue_here"|"worktree_status"|"worktree_merge"|"worktree_discard"|"worktree_open_pr"|"worktree_archive"|"worktree_recover"|"git_pr_status"|"git_commit"|"git_push"|"git_switch_branch"|"git_open_pr"|"worktree_move"|"approvals"|"trust_folder"|"profiles"|"save_profile"|"delete_profile"|"tasks"|"task_preview"|"task_start_worktree"|"orchestration_list"|"orchestration_create"|"orchestration_run"|"orchestration_cancel"|"orchestration_worker_update"|"remote_design_start"|"remote_design_status"|"remote_design_frame"|"remote_design_input"|"remote_design_revoke"|"playwright_status"|"playwright_configure"|"playwright_run"|"playwright_cancel"|"android_devices"|"android_action"|"ios_simulators"|"ios_action"|"desktop_qa_windows"|"desktop_qa_authorize"|"desktop_qa_action"|"desktop_qa_stop"|"host_capabilities"|"ssh_targets"|"ssh_target_save"|"ssh_target_delete"|"ssh_tunnel_open"|"ssh_tunnel_close"|"ssh_probe"|"cloud_env_list"|"cloud_env_preview"|"cloud_env_provision"|"cloud_env_reconcile"|"cloud_env_teardown"|"mcp_preview_registration"|"mcp_gateway_list"|"mcp_gateway_request"|"mcp_gateway_authorize"|"mcp_gateway_execute"|"plugin_list"|"plugin_preview"|"plugin_install"|"plugin_toggle"|"plugin_remove"|"plugin_rollback"|"automation_jobs_list"|"automation_job_create"|"automation_job_pause"|"automation_job_cancel"|"automation_job_trigger"|"bot_connectors_list"|"bot_connector_save"|"bot_ingest_event"|"bot_task_action"|"bot_memory_get"|"bot_memory_save"|"bot_memory_clear"|"bot_memory_export"|"bot_memory_delete"|"dictation_status"|"dictation_configure"|"dictation_transcribe")) {room.activity().await;}
                 if request_type.as_str()==Some("activity") {continue;}
                 let mut response = if matches!(request_type.as_str(),Some("devices")) {
                     if let Some(controller)=room.controller.upgrade() { controller.command(value).await } else {json!({"type":"error","message":"Update your desktop to manage devices."})}
@@ -826,7 +826,8 @@ async fn remote_terminal(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
         else {
             return json!({"type":"error","message":"Terminal input must be 1-4096 bytes."});
         };
-        return match gnomcode_pty::send_input(&host, input.as_bytes()).await {
+        let request_id = request.get("request_id").and_then(Value::as_str);
+        return match gnomcode_pty::send_input_with_id(&host, input.as_bytes(), request_id).await {
             Ok(()) => {
                 json!({"type":"terminal_input_ack","session_id":id,"request_id":request["request_id"]})
             }
@@ -855,6 +856,10 @@ async fn remote_terminal(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
 pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value {
     match request.get("type").and_then(Value::as_str) {
         Some("terminal_screen" | "terminal_input") => remote_terminal(db, &request).await,
+        Some("generic_clis") => json!({
+            "type": "generic_clis",
+            "clis": gnomcode_pty::discover_generic_clis(),
+        }),
         Some("chat_image") => crate::chat_images::remote_command(db, &request).await,
         Some("agent_activity") => agent_activity(db, &request).await,
         Some("switch_target") => {
@@ -869,6 +874,132 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
         }
         Some("notification_settings") => {
             crate::automation::notification_preferences(db, &request).await
+        }
+        Some("chat_effort") => {
+            let _control = crate::CONVERSATION_CONTROL.lock().await;
+            let (Some(id), Some(agent), Some(model)) = (
+                request["session_id"].as_str(),
+                request["agent"].as_str(),
+                request["model"].as_str(),
+            ) else {
+                return json!({"type":"error","message":"Choose a conversation and model."});
+            };
+            let effort = request.get("effort");
+            if let Some(value) = effort.filter(|value| !value.is_null()) {
+                let Some(value) = value.as_str() else {
+                    return json!({"type":"error","message":"Choose a supported thinking effort."});
+                };
+                if !crate::api::allows_effort(agent, Some(model), value).await {
+                    return json!({"type":"error","message":"This model does not support that thinking effort."});
+                }
+            }
+            let db = db.lock().await;
+            let Some(launch) = db.conversation_launch(id).ok().flatten() else {
+                return json!({"type":"error","message":"Continue this chat in Gnomcode first."});
+            };
+            let observed = db
+                .conversation_target(id)
+                .ok()
+                .flatten()
+                .and_then(|(_, native, _)| native)
+                .and_then(|native| db.get_session_model(&native));
+            if launch.agent != agent
+                || observed.as_deref().or(launch.model.as_deref()) != Some(model)
+                || db
+                    .hidden_conversations()
+                    .map_or(true, |hidden| hidden.contains(id))
+            {
+                return json!({"type":"error","message":"This chat or model changed. Reload and try again."});
+            }
+            let result = match effort {
+                Some(value) => match value.as_str() {
+                    Some(value) => db.save_chat_effort(id, agent, model, value),
+                    None => db.clear_chat_effort(id),
+                },
+                None => Ok(()),
+            }
+            .and_then(|()| db.chat_effort(id, agent, model));
+            match result {
+                Ok(value) => json!({"type":"chat_effort_ack","session_id":id,"effort":value}),
+                Err(_) => {
+                    json!({"type":"error","message":"Could not save thinking effort. Try again."})
+                }
+            }
+        }
+        Some("chat_presentation") => {
+            let _control = crate::CONVERSATION_CONTROL.lock().await;
+            let db = db.lock().await;
+            let Some(id) = request["session_id"]
+                .as_str()
+                .filter(|id| !id.is_empty() && id.len() <= 128)
+            else {
+                return json!({"type":"error","message":"Invalid conversation."});
+            };
+            let known = db.session_exists(id).unwrap_or(false)
+                || db.conversation_launch(id).ok().flatten().is_some();
+            if !known
+                || db
+                    .hidden_conversations()
+                    .map_or(true, |hidden| hidden.contains(id))
+            {
+                return json!({"type":"error","message":"Conversation was not found."});
+            }
+            let result = match request["action"].as_str() {
+                Some("rename") => {
+                    let title = request["title"].as_str().unwrap_or_default().trim();
+                    if title.is_empty()
+                        || title.chars().count() > 120
+                        || title.chars().any(char::is_control)
+                    {
+                        return json!({"type":"error","message":"Enter a chat title of 1 to 120 characters on one line."});
+                    }
+                    db.rename_chat(id, &gnomcode_core::redact::redact_chat_content(title))
+                }
+                Some("archive") => db.archive_chat(id, true),
+                Some("restore") => db.archive_chat(id, false),
+                Some("delete") => {
+                    let hosted = match gnomcode_pty::try_list_active_sessions() {
+                        Ok(hosted) => hosted,
+                        Err(gnomcode_pty::Error::Io(error))
+                            if error.kind() == std::io::ErrorKind::NotFound =>
+                        {
+                            Vec::new()
+                        }
+                        Err(_) => {
+                            return json!({"type":"error","message":"Could not verify running chats. Try again."});
+                        }
+                    };
+                    let sessions = match db.list_active_sessions(usize::MAX) {
+                        Ok(sessions) => sessions,
+                        Err(_) => {
+                            return json!({"type":"error","message":"Could not verify running chats. Try again."});
+                        }
+                    };
+                    match conversation_host(&db, id, &sessions, &hosted) {
+                        Ok(None) => {}
+                        Ok(Some(_)) => {
+                            return json!({"type":"error","message":"Stop this chat before deleting it."});
+                        }
+                        Err(_) => {
+                            return json!({"type":"error","message":"Could not verify this chat. Try again."});
+                        }
+                    }
+                    match active_conversation_id(&db, id, &sessions, &hosted) {
+                        Ok(native) => db
+                            .delete_session_chat_with_host(&native, id)
+                            .and_then(|_| db.hide_conversation(id))
+                            .and_then(|()| db.hide_conversation(&native)),
+                        Err(error) => Err(error),
+                    }
+                }
+                _ => return json!({"type":"error","message":"Unsupported chat action."}),
+            };
+            match result {
+                Ok(()) => json!({"type":"chat_presentation_ack","session_id":id}),
+                Err(_) => {
+                    json!({"type":"error","message":"Could not update this chat. Try again."})
+                }
+            }
         }
         Some("models") => {
             json!({"type":"models","providers":crate::model_catalog::discover().await})
@@ -981,8 +1112,9 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
             };
             if !matches!(
                 agent,
-                "claude" | "claude-code" | "codex" | "antigravity" | "agy"
-            ) {
+                "claude" | "claude-code" | "codex" | "antigravity" | "agy" | "opencode"
+            ) && !agent.starts_with("generic-cli:")
+            {
                 return json!({"type":"error","message":"Remote launch supports agent CLIs only"});
             }
             let Some(repo_path) = request.get("repo_path").and_then(Value::as_str) else {
@@ -997,6 +1129,20 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
                 }
                 Err(crate::wsl_launch::Refusal::Missing(message)) => {
                     return json!({"type":"error","message":message});
+                }
+            };
+            let effort = request.get("effort").and_then(Value::as_str);
+            if let Some(effort) = effort
+                && !crate::api::allows_effort(agent, model, effort).await
+            {
+                return json!({"type":"error","message":"This model does not support that thinking effort."});
+            }
+            let profile_id = request.get("profile_id").and_then(Value::as_str);
+            let (bound_profile_id, env_overrides) = {
+                let guard = db.lock().await;
+                match crate::profiles::resolve_profile_env(&guard, agent, repo, profile_id) {
+                    Ok(resolved) => resolved,
+                    Err(message) => return json!({"type":"error","message":message}),
                 }
             };
             let session_id = format!(
@@ -1021,22 +1167,46 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
             let cwd = isolated
                 .as_ref()
                 .map_or_else(|| repo.to_path_buf(), |record| record.cwd.clone().into());
-            match gnomcode_pty::launch_session(&session_id, agent, &cwd, model).await {
+            match gnomcode_pty::launch_session_with_env(
+                &session_id,
+                agent,
+                &cwd,
+                model,
+                effort,
+                &env_overrides,
+            )
+            .await
+            {
                 Ok(record) => {
-                    if db
-                        .lock()
-                        .await
+                    let db = db.lock().await;
+                    let saved = db
                         .save_conversation_launch(
                             &record.session_id,
                             &record.agent,
                             &record.repo_path,
                             record.model.as_deref(),
                         )
-                        .is_err()
-                    {
+                        .and_then(|()| {
+                            if let (Some(model), Some(effort)) = (model, effort) {
+                                db.save_chat_effort(
+                                    &record.session_id,
+                                    &record.agent,
+                                    model,
+                                    effort,
+                                )?;
+                            }
+                            if let Some(pid) = bound_profile_id.as_deref() {
+                                db.save_conversation_profile(&record.session_id, pid)?;
+                            }
+                            Ok(())
+                        });
+                    if saved.is_err() {
                         return json!({"type":"error","message":"Agent started but its conversation could not be saved. Check your laptop before retrying."});
                     }
                     let mut ack = json!({"type":"launch_ack","session_id":record.session_id,"agent":record.agent});
+                    if let Some(pid) = bound_profile_id {
+                        ack["profile_id"] = json!(pid);
+                    }
                     crate::wsl_launch::annotate(&mut ack, repo, starting);
                     if let (Some(isolated), Some(fields)) = (&isolated, ack.as_object_mut())
                         && let Value::Object(extra) = crate::worktree_api::fields(isolated)
@@ -1115,10 +1285,44 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
             "schedule" | "schedules" | "cancel_schedule" | "update_schedule" | "send_now"
             | "notices" | "routing" | "resume_on_reset",
         ) => crate::automation::command(db, request.clone()).await,
-        Some("approvals" | "approval") => crate::approvals::remote_command(&request),
-        Some("repo_files" | "repo_file" | "save_repo_file" | "open_in_editor") => {
-            crate::workspace_files::remote_command(db, &request).await
+        Some("end_approval_session") => {
+            let _control = crate::CONVERSATION_CONTROL.lock().await;
+            let Some(id) = request["session_id"]
+                .as_str()
+                .filter(|id| !id.is_empty() && id.len() <= 128)
+            else {
+                return json!({"type":"error","message":"Choose a managed chat."});
+            };
+            let Ok(hosted) = gnomcode_pty::try_list_active_sessions() else {
+                return json!({"type":"error","message":"Could not verify the agent session. Try again."});
+            };
+            let record = {
+                let db = db.lock().await;
+                let Ok(sessions) = db.list_active_sessions(usize::MAX) else {
+                    return json!({"type":"error","message":"Could not verify the agent session. Try again."});
+                };
+                match conversation_host(&db, id, &sessions, &hosted) {
+                    Ok(Some(record)) => record,
+                    _ => {
+                        return json!({"type":"error","message":"No running agent session was found."});
+                    }
+                }
+            };
+            if gnomcode_pty::stop_session(&record.session_id)
+                .await
+                .is_err()
+                || gnomcode_pty::is_pid_alive(record.child_pid)
+            {
+                return json!({"type":"error","message":"Agent exit could not be confirmed. Check the native terminal."});
+            }
+            crate::approvals::global().revoke(&record.session_id);
+            json!({"type":"end_approval_session_ack","session_id":id})
         }
+        Some("approvals" | "approval") => crate::approvals::remote_command(&request),
+        Some(
+            "repo_files" | "repo_file" | "save_repo_file" | "open_in_editor" | "lsp_diagnostics"
+            | "lsp_cancel",
+        ) => crate::workspace_files::remote_command(db, &request).await,
         Some("changes") => crate::session_changes::remote_command(db, &request).await,
         Some("artifacts") => crate::session_artifacts::remote_command(db, &request).await,
         Some("upload_attachment") => crate::attachments::remote_command(db, &request).await,
@@ -1169,8 +1373,97 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
             }
         }
         Some("continue_here") => crate::continue_here::remote_command(db, &request).await,
-        Some("worktree_merge" | "worktree_discard" | "worktree_open_pr" | "session_changes") => {
-            crate::worktree_api::remote_command(db, &request).await
+        Some(
+            "worktree_status" | "worktree_merge" | "worktree_discard" | "worktree_open_pr"
+            | "worktree_archive" | "worktree_recover" | "git_pr_status" | "git_commit" | "git_push"
+            | "git_switch_branch" | "git_open_pr" | "worktree_move" | "session_changes",
+        ) => crate::worktree_api::remote_command(db, &request).await,
+        Some("profiles" | "save_profile" | "delete_profile") => {
+            crate::profiles::remote_command(db, &request).await
+        }
+        Some("tasks" | "task_preview" | "task_start_worktree") => {
+            crate::tasks::remote_command(db, &request).await
+        }
+        Some(
+            "orchestration_list"
+            | "orchestration_create"
+            | "orchestration_run"
+            | "orchestration_cancel"
+            | "orchestration_worker_update",
+        ) => crate::orchestration::remote_command(db, &request).await,
+        Some(
+            "remote_design_start"
+            | "remote_design_status"
+            | "remote_design_frame"
+            | "remote_design_input"
+            | "remote_design_revoke",
+        ) => crate::remote_design::remote_command(&request).await,
+        Some(
+            "playwright_status" | "playwright_configure" | "playwright_run" | "playwright_cancel",
+        ) => crate::playwright_preset::remote_command(db, &request).await,
+        Some("android_devices" | "android_action") => {
+            crate::android::remote_command(&request).await
+        }
+        Some("ios_simulators" | "ios_action") => crate::ios_sim::remote_command(&request).await,
+        Some(
+            "desktop_qa_windows" | "desktop_qa_authorize" | "desktop_qa_action" | "desktop_qa_stop",
+        ) => crate::desktop_control::remote_command(&request).await,
+        Some("host_capabilities") => json!({
+            "type": "host_capabilities",
+            "version": env!("CARGO_PKG_VERSION"),
+            "platform": std::env::consts::OS,
+            "arch": std::env::consts::ARCH,
+            "loopback_only": true,
+            "headless_ready": true,
+            "features": {
+                "files": true,
+                "diffs": true,
+                "approvals": true,
+                "terminal": true,
+                "worktrees": true,
+                "desktop_qa": true,
+                "ios_simulators": cfg!(target_os = "macos"),
+                "android_adb": true,
+            }
+        }),
+        Some(
+            "ssh_targets" | "ssh_target_save" | "ssh_target_delete" | "ssh_tunnel_open"
+            | "ssh_tunnel_close" | "ssh_probe",
+        ) => crate::ssh::remote_command(db, &request).await,
+        Some(
+            "cloud_env_list"
+            | "cloud_env_preview"
+            | "cloud_env_provision"
+            | "cloud_env_reconcile"
+            | "cloud_env_teardown",
+        ) => crate::cloud_worktree::remote_command(db, &request).await,
+        Some(
+            "mcp_preview_registration"
+            | "mcp_gateway_list"
+            | "mcp_gateway_request"
+            | "mcp_gateway_authorize"
+            | "mcp_gateway_execute",
+        ) => crate::mcp_gateway::remote_command(&request).await,
+        Some(
+            "plugin_list" | "plugin_preview" | "plugin_install" | "plugin_toggle" | "plugin_remove"
+            | "plugin_rollback",
+        ) => crate::plugins::remote_command(db, &request).await,
+        Some(
+            "automation_jobs_list"
+            | "automation_job_create"
+            | "automation_job_pause"
+            | "automation_job_cancel"
+            | "automation_job_trigger",
+        ) => crate::repo_triggers::remote_command(db, &request).await,
+        Some(
+            "bot_connectors_list" | "bot_connector_save" | "bot_ingest_event" | "bot_task_action",
+        ) => crate::bots::remote_command(db, &request).await,
+        Some(
+            "bot_memory_get" | "bot_memory_save" | "bot_memory_clear" | "bot_memory_export"
+            | "bot_memory_delete",
+        ) => crate::bot_memory::remote_command(db, &request).await,
+        Some("dictation_status" | "dictation_configure" | "dictation_transcribe") => {
+            crate::dictation::remote_command(db, &request).await
         }
         Some("resume_session") => {
             let Some(id) = request
@@ -1182,6 +1475,11 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
             };
             match crate::resume_conversation(db, id).await {
                 Ok(_) => json!({"type":"resume_session_ack","session_id":id}),
+                Err(
+                    error @ (crate::HandoffError::UnsupportedTarget
+                    | crate::HandoffError::ImportedSession
+                    | crate::HandoffError::Launch(_)),
+                ) => json!({"type":"error","message":error.to_string()}),
                 Err(_) => {
                     json!({"type":"error","message":"Could not resume this conversation. Check the agent on your laptop and try again."})
                 }
@@ -1848,6 +2146,7 @@ pub(crate) fn conversation_sessions(
             fields.extend(extra);
         }
         row["hosted"] = json!(host.is_some());
+        row["hosted_id"] = json!(host.map(|record| record.session_id.as_str()));
         // Started or continued in Gnomcode, so it can take messages; others are watched only.
         row["managed"] = json!(managed);
         if let Some(session) = observed {
@@ -1946,6 +2245,8 @@ pub(crate) fn conversation_sessions(
                 row["project_name"] = json!(name);
             }
         }
+        let (_, archived) = db.chat_presentation(&root)?;
+        row["archived"] = json!(archived);
         if let Some(title) = crate::conversation_title(db, &root) {
             row["title"] = json!(title);
         }
@@ -1985,6 +2286,12 @@ pub(crate) fn conversation_sessions(
             && observed.and_then(|session| session.model.as_deref()) != Some(model.as_str())
         {
             row["requested_model"] = json!(model);
+        }
+        if let Ok(Some(pid)) = db.conversation_profile(&root) {
+            row["profile_id"] = json!(pid);
+            if let Ok(Some(profile)) = db.get_provider_profile(&pid) {
+                row["profile_label"] = json!(profile.label);
+            }
         }
         if !visible
             .iter()
@@ -2165,6 +2472,19 @@ mod tests {
         for expected in ["claude-code", "codex", "antigravity"] {
             assert!(names.contains(&expected), "missing {expected} in {names:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn host_capabilities_reports_platform_and_feature_flags() {
+        let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
+        let reply = dispatch(&db, json!({"type": "host_capabilities"})).await;
+        assert_eq!(reply["type"], "host_capabilities");
+        assert_eq!(reply["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(reply["loopback_only"], true);
+        assert_eq!(reply["headless_ready"], true);
+        assert_eq!(reply["platform"], std::env::consts::OS);
+        assert_eq!(reply["features"]["files"], true);
+        assert_eq!(reply["features"]["approvals"], true);
     }
 
     #[test]
@@ -2757,6 +3077,76 @@ mod tests {
             serde_json::from_str(chunk["data"].as_str().expect("data")).expect("sessions");
         assert_eq!(sessions["type"], "sessions");
         assert_eq!(sessions["sessions"], json!([]));
+        let registry = crate::approvals::global();
+        let scoped = registry
+            .create_scoped(
+                "codex",
+                "fixture-host",
+                "Bash",
+                "git status",
+                90,
+                Some("git status in C:/fixture"),
+            )
+            .expect("scope fixture");
+        let unrelated = registry
+            .create("codex", "fixture-host", "Bash", "git diff", 90)
+            .expect("unrelated fixture");
+        for (request, expected_type) in [
+            (json!({"type":"approvals"}), "approvals"),
+            (
+                json!({"type":"approval","id":scoped.id,"decision":"approve","scope":"provider_session"}),
+                "approval_ack",
+            ),
+            (
+                json!({"type":"approval","id":unrelated.id,"decision":"approve","scope":"provider_session"}),
+                "error",
+            ),
+        ] {
+            let frame = phone_channel
+                .seal(&serde_json::to_vec(&request).expect("approval request"))
+                .expect("seal");
+            phone_socket
+                .send(Message::Binary(
+                    serde_json::to_vec(&frame).expect("frame").into(),
+                ))
+                .await
+                .expect("send");
+            let bytes = phone_socket
+                .next()
+                .await
+                .expect("approval reply")
+                .expect("frame")
+                .into_data();
+            let reply: EncryptedRemoteFrame = serde_json::from_slice(&bytes).expect("frame");
+            let chunk: Value =
+                serde_json::from_slice(&phone_channel.open(&reply).expect("decrypt"))
+                    .expect("chunk");
+            let reply: Value = serde_json::from_str(chunk["data"].as_str().expect("data"))
+                .expect("approval reply");
+            assert_eq!(reply["type"], expected_type);
+            if expected_type == "approvals" {
+                assert!(
+                    reply["items"]
+                        .as_array()
+                        .expect("items")
+                        .iter()
+                        .any(|item| item["id"] == scoped.id
+                            && item["native_session_scope"] == "git status in C:/fixture")
+                );
+            }
+        }
+        assert_eq!(
+            registry.wait(&scoped.id).await,
+            crate::approvals::Outcome::AllowForProviderSession
+        );
+        assert!(
+            registry
+                .pending()
+                .iter()
+                .any(|item| item.id == unrelated.id)
+        );
+        registry.cancel(&unrelated.id);
+
         let folder = tempfile::tempdir().expect("workspace browser root");
         std::fs::create_dir(folder.path().join("sample-workspace")).expect("workspace");
         std::fs::write(folder.path().join("private.txt"), "must not be returned").expect("file");

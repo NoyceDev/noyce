@@ -66,12 +66,17 @@ pub struct LaunchSessionRequest {
     pub repo_path: String,
     /// Optional model identifier.
     pub model: Option<String>,
+    /// The model's advertised native thinking effort.
+    pub effort: Option<String>,
     /// Run the agent in its own git worktree on a new branch (ADR 0051).
     #[serde(default)]
     pub worktree: bool,
     /// Optional branch name for the worktree; defaults to `gnomcode/<session id>`.
     #[serde(default)]
     pub worktree_branch: Option<String>,
+    /// Optional provider account profile identifier.
+    #[serde(default)]
+    pub profile_id: Option<String>,
 }
 
 pub(super) async fn launch_session_handler(
@@ -80,6 +85,15 @@ pub(super) async fn launch_session_handler(
     Json(payload): Json<LaunchSessionRequest>,
 ) -> Result<axum::response::Response, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
+    if let Some(effort) = &payload.effort
+        && !crate::api::allows_effort(&payload.agent, payload.model.as_deref(), effort).await
+    {
+        return Ok((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"message":"This model does not support that thinking effort."})),
+        )
+            .into_response());
+    }
     let session_id = format!(
         "{}-{}",
         payload.agent,
@@ -129,21 +143,56 @@ pub(super) async fn launch_session_handler(
     let cwd = isolated
         .as_ref()
         .map_or_else(|| repo.to_path_buf(), |record| record.cwd.clone().into());
-    match gnomcode_pty::launch_session(&session_id, &payload.agent, &cwd, payload.model.as_deref())
-        .await
+    let (bound_profile_id, env_overrides) = {
+        let guard = state.db.lock().await;
+        match crate::profiles::resolve_profile_env(
+            &guard,
+            &payload.agent,
+            &cwd,
+            payload.profile_id.as_deref(),
+        ) {
+            Ok(resolved) => resolved,
+            Err(message) => {
+                if let Some(isolated) = &isolated {
+                    crate::worktree_api::abort_launch(isolated).await;
+                }
+                return Ok((
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    Json(json!({"ok": false, "message": message})),
+                )
+                    .into_response());
+            }
+        }
+    };
+    match gnomcode_pty::launch_session_with_env(
+        &session_id,
+        &payload.agent,
+        &cwd,
+        payload.model.as_deref(),
+        payload.effort.as_deref(),
+        &env_overrides,
+    )
+    .await
     {
         Ok(record) => {
-            state
-                .db
-                .lock()
-                .await
-                .save_conversation_launch(
-                    &record.session_id,
-                    &record.agent,
-                    &record.repo_path,
-                    record.model.as_deref(),
-                )
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            let db = state.db.lock().await;
+            db.save_conversation_launch(
+                &record.session_id,
+                &record.agent,
+                &record.repo_path,
+                record.model.as_deref(),
+            )
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            if let (Some(model), Some(effort)) =
+                (payload.model.as_deref(), payload.effort.as_deref())
+            {
+                db.save_chat_effort(&record.session_id, &record.agent, model, effort)
+                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            }
+            if let Some(pid) = bound_profile_id.as_deref() {
+                db.save_conversation_profile(&record.session_id, pid)
+                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            }
             let mut body =
                 serde_json::to_value(&record).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
             if let (Some(isolated), Some(fields)) = (&isolated, body.as_object_mut())
@@ -372,11 +421,29 @@ pub(super) async fn delete_conversation_handler(
     // A running agent is stopped first; "not found" only means nothing was hosted.
     let _ = stop_session_handler(headers.clone(), Path(id.clone()), State(state.clone())).await;
     let _control = crate::CONVERSATION_CONTROL.lock().await;
-    let db = state.db.lock().await;
-    let sessions = db.list_active_sessions(usize::MAX).unwrap_or_default();
     let hosted = gnomcode_pty::list_active_sessions();
-    let native = crate::remote::active_conversation_id(&db, &id, &sessions, &hosted)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let native = {
+        let db = state.db.lock().await;
+        let sessions = db.list_active_sessions(usize::MAX).unwrap_or_default();
+        crate::remote::active_conversation_id(&db, &id, &sessions, &hosted)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    };
+    let shell_prefixes = [
+        format!("workspace-terminal-{id}"),
+        format!("workspace-terminal-{native}"),
+    ];
+    for record in &hosted {
+        if shell_prefixes.iter().any(|prefix| {
+            record.session_id == *prefix
+                || record
+                    .session_id
+                    .strip_prefix(prefix)
+                    .is_some_and(|rest| rest.starts_with('-'))
+        }) {
+            let _ = gnomcode_pty::stop_session(&record.session_id).await;
+        }
+    }
+    let db = state.db.lock().await;
     db.hide_conversation(&id)
         .and_then(|()| db.hide_conversation(&native))
         .and_then(|()| db.delete_session_chat_with_host(&native, &id))
@@ -479,6 +546,7 @@ pub(super) async fn list_hosted_sessions_handler(
                 "session_id": root,
                 "agent": r.agent,
                 "title": title,
+                "archived": db.chat_presentation(&root).is_ok_and(|(_, archived)| archived),
                 "repo_path": r.repo_path,
                 "model": pending.or(observed).or(r.model.as_ref()),
                 "model_observed": pending.is_none() && observed.is_some(),
@@ -898,6 +966,10 @@ pub(super) async fn list_sessions_handler(
             );
             let mut row = serde_json::to_value(&s).unwrap_or_default();
             row["managed"] = serde_json::json!(managed);
+            row["archived"] = serde_json::json!(
+                db.chat_presentation(&s.id)
+                    .is_ok_and(|(_, archived)| archived)
+            );
             row
         })
         .collect();
