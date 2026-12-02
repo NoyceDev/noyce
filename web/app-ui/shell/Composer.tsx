@@ -1,6 +1,7 @@
 // The message box. The agent picker shows every provider's limits where you choose.
 // Attach files, "/" for quick actions, "@" to mention a file, and send later all live here,
 // and behave the same on desktop, web and phone because they go through the Source.
+import { Select, SelectOption } from '../ui/Select';
 import { validateAttachmentFiles } from './sources';
 import { useEffect, useRef, useState } from 'react';
 import { limitsForOrigin, noLimitsText, originName, originOfDistro } from '../data/limits-origin';
@@ -527,7 +528,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             }
           }}
         />
-        <input ref={picker} type="file" multiple hidden accept=".png,.jpg,.jpeg,.webp,.gif,.txt,.md,.log,.json,.csv,.pdf" onChange={(e) => { addFiles(Array.from(e.target.files || [])); e.target.value = ''; }} />
+        <input className="control-file" ref={picker} type="file" multiple hidden accept=".png,.jpg,.jpeg,.webp,.gif,.txt,.md,.log,.json,.csv,.pdf" onChange={(e) => { addFiles(Array.from(e.target.files || [])); e.target.value = ''; }} />
         <div className="bar">
           <button type="button" className="icon-btn" aria-label="Attach files" onClick={() => picker.current?.click()}><Icon name="attach" size={17} /></button>
           <button type="button" className="model-btn" aria-haspopup="menu" aria-expanded={menu === 'agent'} onClick={() => setMenu(menu === 'agent' ? null : 'agent')}>
@@ -542,11 +543,11 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           {menu === 'effort' && levels.length > 0 && <div role="dialog" aria-label="Thinking effort"
             className="menu effort-menu" style={menuStyle}>
             <label className="label">{currentModel?.name}
-              <select aria-label="Thinking effort" autoFocus value={effort ?? ''} disabled={effortSaving}
-                onChange={(event) => { void chooseEffort(event.target.value); }}>
-                <option value="">Provider default{currentModel?.reasoningEffort?.default ? ' · ' + effortLabel(currentModel.reasoningEffort.default) : ''}</option>
-                {levels.map((level) => <option key={level} value={level}>{effortLabel(level)}</option>)}
-              </select>
+              <Select aria-label="Thinking effort" autoFocus value={effort ?? ''} disabled={effortSaving}
+                onValueChange={(nextValue) => { void chooseEffort(nextValue); }}>
+                <SelectOption value="">Provider default{currentModel?.reasoningEffort?.default ? ' · ' + effortLabel(currentModel.reasoningEffort.default) : ''}</SelectOption>
+                {levels.map((level) => <SelectOption key={level} value={level}>{effortLabel(level)}</SelectOption>)}
+              </Select>
             </label>
             {effortChat && <p className="faint small">Applies the next time this chat resumes.</p>}
             {effortError && <p className="error" role="alert">{effortError}</p>}
@@ -559,15 +560,15 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           {menu === 'profile' && chips && <div role="dialog" aria-label="Provider profile"
             className="menu effort-menu" style={menuStyle}>
             <label className="label">Account profile
-              <select aria-label="Account profile" value={selectedProfile?.id ?? ''} disabled={profileSaving}
-                onChange={(e) => setProfileId(e.target.value || undefined)}>
-                <option value="">Default CLI home</option>
+              <Select aria-label="Account profile" value={selectedProfile?.id ?? ''} disabled={profileSaving}
+                onValueChange={(nextValue) => setProfileId(nextValue || undefined)}>
+                <SelectOption value="">Default CLI home</SelectOption>
                 {agentProfiles.map((p) => (
-                  <option key={p.id} value={p.id}>
+                  <SelectOption key={p.id} value={p.id}>
                     {p.label} ({p.sign_in === 'signed_in' ? 'Signed in' : p.sign_in === 'signed_out' ? 'Sign in via CLI' : p.sign_in})
-                  </option>
+                  </SelectOption>
                 ))}
-              </select>
+              </Select>
             </label>
             {selectedProfile && <div className="row" style={{ gap: 8, alignItems: 'center' }}>
               <span className="faint small ellipsis">{selectedProfile.config_root}</span>
@@ -596,16 +597,16 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           {menu === 'dictate' && (
             <div role="dialog" aria-label="Local dictation" className="menu effort-menu" style={menuStyle}>
               <label className="label">Local speech model
-                <select aria-label="Local speech model" value={dictModel} onChange={(e) => {
-                  const next = e.target.value;
+                <Select aria-label="Local speech model" value={dictModel} onValueChange={(nextValue) => {
+                  const next = nextValue;
                   setDictModel(next);
                   setDictError('');
                   void source.command({ type: 'dictation_configure', enabled: next !== 'none', model: next }, 'dictation_configured').catch((err: Error) => setDictError(err.message));
                 }}>
-                  <option value="whisper-tiny-en">whisper-tiny-en (local)</option>
-                  <option value="whisper-base">whisper-base (local)</option>
-                  <option value="none">None (disabled)</option>
-                </select>
+                  <SelectOption value="whisper-tiny-en">whisper-tiny-en (local)</SelectOption>
+                  <SelectOption value="whisper-base">whisper-base (local)</SelectOption>
+                  <SelectOption value="none">None (disabled)</SelectOption>
+                </Select>
               </label>
               <div className="row" style={{ gap: 'var(--s2)' }}>
                 {!dictRecording ? (

@@ -1,3 +1,4 @@
+import { Select, SelectOption } from '../ui/Select';
 import { useCallback, useEffect, useState } from 'react';
 import type { Chat, Source } from '../data/source';
 import { Icon } from '../ui/Icon';
@@ -129,15 +130,15 @@ export function OrchestrationSection({ source, chat, onOpenChat, onToast }: {
             <input type="text" aria-label="Plan title" placeholder="Plan title..." value={title} onChange={(e) => setTitle(e.target.value)} disabled={creating} />
             <input type="text" aria-label="Worker prompt" placeholder="Worker prompt..." value={workerPrompt} onChange={(e) => setWorkerPrompt(e.target.value)} disabled={creating} />
             <div className="row" style={{ gap: 'var(--s2)', flexWrap: 'wrap' }}>
-              <select aria-label="Worker agent" value={workerAgent} onChange={(e) => setWorkerAgent(e.target.value as 'claude-code' | 'codex')} disabled={creating}>
-                <option value="claude-code">Claude Code</option>
-                <option value="codex">Codex</option>
-              </select>
-              <select aria-label="Max concurrency" value={concurrency} onChange={(e) => setConcurrency(Number(e.target.value))} disabled={creating}>
-                <option value={1}>1 concurrent</option>
-                <option value={2}>2 concurrent</option>
-                <option value={4}>4 concurrent</option>
-              </select>
+              <Select aria-label="Worker agent" value={workerAgent} onValueChange={(nextValue) => setWorkerAgent(nextValue as 'claude-code' | 'codex')} disabled={creating}>
+                <SelectOption value="claude-code">Claude Code</SelectOption>
+                <SelectOption value="codex">Codex</SelectOption>
+              </Select>
+              <Select aria-label="Max concurrency" value={concurrency} onValueChange={(nextValue) => setConcurrency(Number(nextValue))} disabled={creating}>
+                <SelectOption value={1}>1 concurrent</SelectOption>
+                <SelectOption value={2}>2 concurrent</SelectOption>
+                <SelectOption value={4}>4 concurrent</SelectOption>
+              </Select>
               <button type="button" className="btn sm" disabled={creating || !title.trim() || !workerPrompt.trim()} onClick={() => { void createPlan(); }}>
                 Draft plan
               </button>

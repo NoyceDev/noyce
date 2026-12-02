@@ -36,7 +36,7 @@ test('controls share row heights and vertical form widths', async ({ page, openA
   await page.getByRole('button', { name: 'Recurring tasks', exact: true }).click();
   await page.getByRole('button', { name: 'New task', exact: true }).click();
   const widths = await Promise.all([
-    page.getByLabel('Task agent'), page.getByLabel('Schedule name'), page.getByLabel('Trigger type'),
+    page.getByRole('combobox', { name: 'Task agent' }), page.getByLabel('Schedule name'), page.getByRole('combobox', { name: 'Trigger type' }),
     page.getByLabel('Maintenance prompt'), page.getByRole('button', { name: 'Save recurring task', exact: true }),
   ].map(async (item) => (await item.boundingBox())!.width));
   expect(Math.max(...widths) - Math.min(...widths)).toBeLessThanOrEqual(1);
@@ -272,7 +272,10 @@ test('branch label opens a searchable picker and same-branch PR creation stays d
   const toggle = page.getByRole('button', { name: /^(Show|Hide) overview$/ });
   if ((await toggle.getAttribute('aria-pressed')) !== 'true') await toggle.click();
   await page.getByRole('button', { name: 'Switch branch, current main' }).click();
-  await page.getByLabel('Find or create a branch').fill('checkout');
+  const picker = page.getByRole('dialog', { name: 'Branches' });
+  await expect(picker).toBeVisible();
+  await expect(page.getByRole('menu', { name: 'Session Git actions' })).toBeHidden();
+  await picker.getByLabel('Find or create a branch').fill('checkout');
   await expect(page.getByRole('button', { name: 'feature/checkout', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'origin/review', exact: true })).toBeHidden();
   await page.keyboard.press('Escape');
@@ -294,6 +297,62 @@ test('branch label opens a searchable picker and same-branch PR creation stays d
   expect(box.x + box.width).toBeLessThanOrEqual(390);
 });
 
+test('dirty branch picker confirms recovery actions and creates a branch on a 390px phone', async ({ page, openApp }) => {
+  const actions: Record<string, unknown>[] = [];
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type === 'session_changes') return route.fulfill({ json: { type: 'session_changes', diff: '', git_branch: { name: 'main', ahead: 0, behind: 0 } } });
+    if (body.type === 'git_branches') return route.fulfill({ json: { type: 'git_branches', branches: ['main', 'review'], dirty: true } });
+    if (['git_switch_branch', 'git_commit', 'worktree_move'].includes(body.type)) {
+      actions.push(body);
+      if (body.stash) return route.fulfill({ json: { type: 'error', message: 'Review is checked out elsewhere. Your changes are saved in the stash.' } });
+      return route.fulfill({ json: { type: 'git_action_ack', ok: true, message: 'Switched branch.' } });
+    }
+    return route.continue();
+  });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const toggle = page.getByRole('button', { name: /^(Show|Hide) overview$/ });
+  if ((await toggle.getAttribute('aria-pressed')) !== 'true') await toggle.click();
+  const trigger = page.getByRole('button', { name: 'Switch branch, current main' });
+  await trigger.click();
+  const picker = page.getByRole('dialog', { name: 'Branches' });
+  const search = picker.getByLabel('Find or create a branch');
+  await expect(search).toBeFocused();
+  await search.fill('review');
+  await expect(picker.getByRole('button', { name: 'review', exact: true })).toBeVisible();
+  await search.press('ArrowDown');
+  await search.press('Enter');
+  await picker.getByRole('button', { name: /Commit first/ }).click();
+  await expect(picker.getByLabel('Commit message')).toBeVisible();
+  await expect(picker.getByRole('button', { name: 'Commit and switch' })).toBeDisabled();
+  await picker.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await picker.getByRole('button', { name: /Move the work to a new worktree/ }).click();
+  await expect(picker.getByRole('button', { name: 'Move changes', exact: true })).toBeVisible();
+  await picker.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await picker.getByRole('button', { name: /Stash and switch/ }).click();
+  expect(actions).toHaveLength(0);
+  await picker.getByRole('button', { name: 'Stash and switch', exact: true }).click();
+  await expect(picker.getByRole('alert')).toContainText('Your changes are saved in the stash');
+  expect(actions[0]).toMatchObject({ type: 'git_switch_branch', branch: 'review', stash: true });
+  await page.keyboard.press('Escape');
+  await expect(picker).toBeHidden();
+  await expect(trigger).toBeFocused();
+
+  await trigger.click();
+  await page.setViewportSize({ width: 390, height: 800 });
+  await expect(picker.getByRole('heading', { name: 'Branches' })).toBeVisible();
+  const box = (await picker.boundingBox())!;
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(390);
+  expect(box.y + box.height).toBeCloseTo(800, 0);
+  await search.fill('draft-work');
+  await expect(picker.getByText('Your uncommitted changes will carry over to the new branch.')).toBeVisible();
+  await search.press('Enter');
+  await expect(picker).toBeHidden();
+  expect(actions[1]).toMatchObject({ type: 'git_switch_branch', branch: 'draft-work', create: true });
+});
+
 test('chat pane docks by drag and keyboard and preserves its position after reload', async ({ page, openApp }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await openApp();
@@ -306,9 +365,12 @@ test('chat pane docks by drag and keyboard and preserves its position after relo
   await page.reload();
   await expect.poll(async () => (await chat.boundingBox())!.y > (await overview.boundingBox())!.y).toBe(true);
   await page.getByLabel('Move workspace pane', { exact: true }).click();
-  await page.getByRole('combobox', { name: 'Pane', exact: true }).selectOption('chat');
-  await page.getByRole('combobox', { name: 'Target', exact: true }).selectOption('overview');
-  await page.getByRole('combobox', { name: 'Placement', exact: true }).selectOption('right');
+  await page.getByRole('combobox', { name: 'Pane', exact: true }).click();
+  await page.getByRole('option', { name: 'Chat', exact: true }).click();
+  await page.getByRole('combobox', { name: 'Target', exact: true }).click();
+  await page.getByRole('option', { name: 'Overview', exact: true }).click();
+  await page.getByRole('combobox', { name: 'Placement', exact: true }).click();
+  await page.getByRole('option', { name: 'Right of', exact: true }).click();
   await page.getByRole('button', { name: 'Move pane', exact: true }).click();
   await expect.poll(async () => (await chat.boundingBox())!.x > (await overview.boundingBox())!.x).toBe(true);
 });
@@ -390,7 +452,7 @@ test('two files remain visible and independently editable', async ({ page, openA
     await expect(editor.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
   }
   await page.getByRole('button', { name: 'Switch branch, current main' }).click();
-  await expect(page.getByText(/Unsaved editor edits in .*save or discard the edits, then switch branches\./)).toBeVisible();
+  await expect(page.getByText(/Git cannot carry unsaved editor changes in .*Save or discard those edits before changing branches\./)).toBeVisible();
   await expect(page.getByRole('button', { name: 'feature', exact: true })).toBeDisabled();
   await page.keyboard.press('Escape');
   await page.locator('[data-pane="file:a.ts"] .pane-drag-handle').dragTo(page.locator('[data-pane="file:b.ts"]'));
