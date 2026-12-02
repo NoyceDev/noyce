@@ -1,14 +1,19 @@
-import { useRef, useState } from 'react';
+import { type ReactNode, useRef, useState } from 'react';
 import type { Chat, Source } from '../data/source';
 import { Confirm } from './Confirm';
 import { Icon } from './Icon';
 
 type Action = 'rename' | 'archive' | 'restore' | 'delete';
 
-export function ChatActions({ chat, source, onChanged }: {
+export function ChatActions({ chat, source, onChanged, phoneItems }: {
   chat: Chat;
   source: Source;
   onChanged: (id: string, action: Action) => Promise<unknown>;
+  /**
+   * Controls the phone header has no room for. They show only in the phone sheet, above the chat
+   * actions; `close` shuts the sheet first so the next thing (a dialog, a sheet) takes focus.
+   */
+  phoneItems?: (close: () => void) => ReactNode;
 }) {
   const menu = useRef<HTMLDetailsElement>(null);
   const trigger = useRef<HTMLElement>(null);
@@ -47,7 +52,11 @@ export function ChatActions({ chat, source, onChanged }: {
       onClick={() => { setError(''); setRenaming(false); }}>
       <Icon name="more" size={16} />
     </summary>
+    {/* On a phone the menu is a sheet: a dimmed backdrop closes it, a titled head names it. */}
+    <div className="menu-backdrop sheet-only" aria-hidden="true" onPointerDown={close} />
     <div className="menu folder-popup" aria-label="Chat actions">
+      <div className="label menu-head sheet-only"><span className="grow">Chat actions</span><button type="button" className="menu-close" aria-label="Close menu" onClick={close}><Icon name="close" size={16} /></button></div>
+      {!renaming && phoneItems && <div className="sheet-only">{phoneItems(close)}<hr /></div>}
       {renaming ? <form onSubmit={(event) => { event.preventDefault(); void apply('rename'); }}>
         <label>Chat title <input className="filter-search" autoFocus maxLength={120} value={title}
           onChange={(event) => setTitle(event.target.value)} /></label>
