@@ -2047,6 +2047,7 @@ pub(crate) fn nest_subagents(rows: &mut [Value]) {
         children.entry(parent.to_owned()).or_default().push(json!({
             "id": row["id"], "title": row["title"], "model": row["model"], "state": row["state"],
             "ongoing": ongoing, "started_at": row["started_at"], "last_event_at": row["last_event_at"],
+            "parent_session_id": parent, "agent": row["agent"], "live": row["live"],
         }));
     }
     for row in rows.iter_mut() {
@@ -2061,6 +2062,8 @@ pub(crate) fn nest_subagents(rows: &mut [Value]) {
                 .then_with(|| a["id"].as_str().cmp(&b["id"].as_str()))
         });
         for (index, child) in nested.iter_mut().enumerate() {
+            child["project_name"] = row["project_name"].clone();
+            child["repo_path"] = row["repo_path"].clone();
             child["name"] = json!(gnomcode_core::subagent::subagent_name(
                 child["title"].as_str(),
                 index + 1
@@ -4143,7 +4146,7 @@ mod tests {
     #[test]
     fn subagents_get_real_names_and_a_working_parent_and_hide_when_unchecked() {
         let mut rows = vec![
-            json!({"id":"p","state":"idle","title":"Parent","parent_session_id":null,"started_at":"2026-11-13T04:00:00Z","last_event_at":"2026-11-13T05:00:00Z"}),
+            json!({"id":"p","state":"idle","title":"Parent","project_name":"Workspace","parent_session_id":null,"started_at":"2026-11-13T04:00:00Z","last_event_at":"2026-11-13T05:00:00Z"}),
             json!({"id":"a","state":"tool","title":"Wire watcher into daemon","parent_session_id":"p","started_at":"2026-11-13T04:10:00Z","last_event_at":"2026-11-13T05:10:00Z"}),
             json!({"id":"b","state":"thinking","title":"Subagent","parent_session_id":"p","started_at":"2026-11-13T04:05:00Z","last_event_at":"2026-11-13T05:05:00Z"}),
             json!({"id":"c","state":"idle","title":null,"parent_session_id":"p","started_at":"2026-11-13T04:20:00Z","last_event_at":"2026-11-13T05:01:00Z"}),
@@ -4153,6 +4156,8 @@ mod tests {
         nest_subagents(&mut rows);
         assert_eq!(rows[0]["state"], "thinking");
         assert_eq!(rows[0]["state_label"], "Working · 2 subagents running");
+        assert_eq!(rows[0]["subagents"][0]["parent_session_id"], "p");
+        assert_eq!(rows[0]["subagents"][0]["project_name"], "Workspace");
         let names: Vec<_> = rows[0]["subagents"]
             .as_array()
             .expect("nested")
