@@ -35,6 +35,7 @@ pub mod onboarding;
 mod orchestration;
 mod playwright_preset;
 mod plugins;
+pub mod pr_loop;
 pub mod pro;
 mod profiles;
 mod quick_actions;
