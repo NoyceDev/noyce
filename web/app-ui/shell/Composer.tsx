@@ -554,7 +554,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             {profileError && <p className="error" role="alert">{profileError}</p>}
           </div>}
           <span className="grow" />
-          <button type="button" className="btn sm" aria-label="Local dictation" aria-haspopup="dialog" aria-expanded={menu === 'dictate'} onClick={() => setMenu(menu === 'dictate' ? null : 'dictate')}>
+          <button type="button" className="btn sm" aria-haspopup="dialog" aria-expanded={menu === 'dictate'} onClick={() => setMenu(menu === 'dictate' ? null : 'dictate')}>
             {dictRecording ? 'Recording...' : 'Dictate'}
           </button>
           {menu === 'dictate' && (

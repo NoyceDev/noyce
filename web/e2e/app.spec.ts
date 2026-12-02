@@ -2437,7 +2437,7 @@ test('bot memory: instructions, diff preview, save, export, and axe pass', async
 
 test('dictation: local press-to-talk, model selection, editable insert, and axe pass', async ({ page, openApp }) => {
   await openApp();
-  await page.getByRole('button', { name: 'Local dictation' }).click();
+  await page.getByRole('button', { name: 'Dictate' }).click();
   const dialog = page.getByRole('dialog', { name: 'Local dictation' });
   await expect(dialog).toBeVisible();
   await dialog.getByLabel('Local speech model').selectOption('none');
@@ -2447,7 +2447,7 @@ test('dictation: local press-to-talk, model selection, editable insert, and axe 
 
   await dialog.getByLabel('Local speech model').selectOption('whisper-tiny-en');
   await dialog.getByRole('button', { name: 'Press to talk' }).click();
-  await expect(page.getByRole('button', { name: 'Local dictation' })).toContainText('Recording...');
+  await expect(page.getByRole('button', { name: 'Recording...' })).toBeVisible();
   await dialog.getByRole('button', { name: 'Stop & transcribe' }).click();
   await expect(dialog.getByLabel('Dictation transcript')).toHaveValue('Run cargo test on the workspace');
 
