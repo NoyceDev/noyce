@@ -15,6 +15,9 @@ pub const SLACK_SECRET_KEY: &str = "slack_credential";
 /// Default Slack Web API base URL.
 pub const DEFAULT_SLACK_API_BASE: &str = "https://slack.com/api";
 
+/// Most `conversations.list` pages fetched for the channel picker.
+const MAX_CHANNEL_PAGES: usize = 5;
+
 /// Default dedupe window for identical `(project, agent, event)` bursts.
 pub const DEFAULT_DEDUPE_WINDOW: Duration = Duration::from_secs(60);
 
@@ -52,8 +55,6 @@ pub enum SlackEventKind {
     AgentErrored,
     /// Agent opened a pull request.
     PrOpened,
-    /// Agent merged a pull request.
-    PrMerged,
     /// User-initiated test notification.
     TestMessage,
 }
@@ -66,7 +67,7 @@ impl SlackEventKind {
             Self::AgentFinished => settings.events.agent_finished,
             Self::AgentNeedsInput => settings.events.agent_needs_input,
             Self::AgentErrored => settings.events.agent_errored,
-            Self::PrOpened | Self::PrMerged => settings.events.pr_activity,
+            Self::PrOpened => settings.events.pr_activity,
             Self::TestMessage => true,
         }
     }
@@ -77,7 +78,6 @@ impl SlackEventKind {
             Self::AgentNeedsInput => "needs input or approval",
             Self::AgentErrored => "errored",
             Self::PrOpened => "opened a PR",
-            Self::PrMerged => "merged a PR",
             Self::TestMessage => "test notification",
         }
     }
@@ -146,6 +146,11 @@ pub enum SlackError {
         "Invalid Slack webhook URL. It must start with `https://hooks.slack.com/services/`. Create an Incoming Webhook in your Slack app settings and paste the full URL."
     )]
     InvalidWebhookUrl,
+    /// Saved credential belongs to the other connection method.
+    #[error(
+        "The saved Slack credential does not match the chosen connection method. Paste the matching bot token or webhook URL and press Save, or switch back to the method you saved."
+    )]
+    ModeMismatch,
     /// No target channel configured for bot token mode.
     #[error(
         "No Slack channel selected. Pick a default channel in Settings > Slack before sending notifications."
@@ -180,6 +185,7 @@ impl SlackError {
             Self::NotInChannel { .. } => "not_in_channel",
             Self::RateLimited { .. } => "rate_limited",
             Self::InvalidWebhookUrl => "invalid_webhook_url",
+            Self::ModeMismatch => "mode_mismatch",
             Self::MissingChannel => "missing_channel",
             Self::Network { .. } => "network_error",
             Self::ApiError { .. } => "slack_api_error",
@@ -202,14 +208,14 @@ pub enum SlackSkipReason {
 /// summary text and caps length so messages stay short and scannable.
 #[must_use]
 pub fn format_event_message(event: &SlackEvent) -> String {
-    let project = sanitize_field(&event.project_name, 60);
-    let agent = sanitize_field(&event.agent_name, 40);
+    let project = escape_mrkdwn(&sanitize_field(&event.project_name, 60));
+    let agent = escape_mrkdwn(&sanitize_field(&event.agent_name, 40));
     let mut parts = vec![format!(
         "[Gnomcode] {project} - {agent} {}",
         event.kind.label()
     )];
     if let Some(summary) = event.summary.as_deref() {
-        let clean = sanitize_field(summary, 140);
+        let clean = escape_mrkdwn(&sanitize_field(summary, 140));
         if !clean.is_empty() {
             parts.push(clean);
         }
@@ -217,10 +223,19 @@ pub fn format_event_message(event: &SlackEvent) -> String {
     if let Some(link) = event.link_url.as_deref() {
         let trimmed = link.trim();
         if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
-            parts.push(trimmed.to_owned());
+            let safe = trimmed.replace(['<', '>', '|', ' '], "");
+            parts.push(format!("<{safe}|Open link>"));
         }
     }
     parts.join(" | ")
+}
+
+/// Escapes the characters Slack treats as markup so a name such as `<!channel>`
+/// cannot ping a channel.
+fn escape_mrkdwn(raw: &str) -> String {
+    raw.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 fn sanitize_field(raw: &str, max_chars: usize) -> String {
@@ -319,6 +334,32 @@ impl SlackRateLimiter {
         Ok(())
     }
 
+    /// Atomically checks and reserves an event so concurrent dispatches of the
+    /// same event cannot both pass. Also prunes entries older than the window.
+    ///
+    /// # Errors
+    /// Returns [`SlackSkipReason`] when throttled by cooldown or deduplication.
+    pub fn reserve(
+        &mut self,
+        project: &str,
+        agent: &str,
+        kind: SlackEventKind,
+        now: Instant,
+    ) -> Result<(), SlackSkipReason> {
+        let window = self.dedupe_window;
+        self.last_sent
+            .retain(|_, prev| now.saturating_duration_since(*prev) < window);
+        self.check(project, agent, kind, now)?;
+        self.record_sent(project, agent, kind, now);
+        Ok(())
+    }
+
+    /// Rolls back a reservation after a failed delivery so a retry is not suppressed.
+    pub fn release(&mut self, project: &str, agent: &str, kind: SlackEventKind) {
+        self.last_sent
+            .remove(&(project.to_owned(), agent.to_owned(), kind));
+    }
+
     /// Records a successfully sent event.
     pub fn record_sent(&mut self, project: &str, agent: &str, kind: SlackEventKind, now: Instant) {
         if kind != SlackEventKind::TestMessage {
@@ -378,8 +419,9 @@ impl SlackClient {
                 if !is_valid_webhook_url(secret, self.allow_loopback_webhook) {
                     return Err(SlackError::InvalidWebhookUrl);
                 }
+                // A webhook cannot be checked without posting, so only the format is verified.
                 Ok(SlackConnectionInfo {
-                    workspace_name: Some("Incoming Webhook".to_owned()),
+                    workspace_name: None,
                     bot_user: None,
                 })
             }
@@ -394,14 +436,9 @@ impl SlackClient {
                     .bearer_auth(secret)
                     .send()
                     .await
-                    .map_err(|err| SlackError::Network {
-                        detail: err.to_string(),
-                    })?;
+                    .map_err(network_error)?;
                 check_rate_limit(&resp)?;
-                let body: SlackAuthTestResponse =
-                    resp.json().await.map_err(|err| SlackError::Network {
-                        detail: err.to_string(),
-                    })?;
+                let body: SlackAuthTestResponse = resp.json().await.map_err(network_error)?;
                 if !body.ok {
                     return Err(map_slack_error(
                         body.error.as_deref().unwrap_or("unknown_error"),
@@ -426,41 +463,52 @@ impl SlackClient {
         if !token.starts_with("xoxb-") {
             return Err(SlackError::InvalidToken);
         }
-        let url = format!(
-            "{}/conversations.list?types=public_channel,private_channel&exclude_archived=true&limit=200",
-            self.api_base
-        );
-        let resp = self
-            .http
-            .get(&url)
-            .bearer_auth(token)
-            .send()
-            .await
-            .map_err(|err| SlackError::Network {
-                detail: err.to_string(),
-            })?;
-        check_rate_limit(&resp)?;
-        let body: SlackChannelsResponse = resp.json().await.map_err(|err| SlackError::Network {
-            detail: err.to_string(),
-        })?;
-        if !body.ok {
-            return Err(map_slack_error(
-                body.error.as_deref().unwrap_or("unknown_error"),
-                body.needed.as_deref(),
-                None,
-            ));
+        let mut channels: Vec<SlackChannel> = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..MAX_CHANNEL_PAGES {
+            let mut url = format!(
+                "{}/conversations.list?types=public_channel,private_channel&exclude_archived=true&limit=200",
+                self.api_base
+            );
+            if let Some(next) = cursor.as_deref() {
+                url.push_str("&cursor=");
+                url.push_str(&next.replace('=', "%3D"));
+            }
+            let resp = self
+                .http
+                .get(&url)
+                .bearer_auth(token)
+                .send()
+                .await
+                .map_err(network_error)?;
+            check_rate_limit(&resp)?;
+            let body: SlackChannelsResponse = resp.json().await.map_err(network_error)?;
+            if !body.ok {
+                return Err(map_slack_error(
+                    body.error.as_deref().unwrap_or("unknown_error"),
+                    body.needed.as_deref(),
+                    None,
+                ));
+            }
+            channels.extend(
+                body.channels
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|c| SlackChannel {
+                        id: c.id,
+                        name: c.name,
+                        is_private: c.is_private.unwrap_or(false),
+                        is_member: c.is_member.unwrap_or(false),
+                    }),
+            );
+            cursor = body
+                .response_metadata
+                .and_then(|m| m.next_cursor)
+                .filter(|c| !c.is_empty());
+            if cursor.is_none() {
+                break;
+            }
         }
-        let mut channels: Vec<SlackChannel> = body
-            .channels
-            .unwrap_or_default()
-            .into_iter()
-            .map(|c| SlackChannel {
-                id: c.id,
-                name: c.name,
-                is_private: c.is_private.unwrap_or(false),
-                is_member: c.is_member.unwrap_or(false),
-            })
-            .collect();
         channels.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(channels)
     }
@@ -488,9 +536,7 @@ impl SlackClient {
                     .json(&serde_json::json!({ "text": text }))
                     .send()
                     .await
-                    .map_err(|err| SlackError::Network {
-                        detail: err.to_string(),
-                    })?;
+                    .map_err(network_error)?;
                 check_rate_limit(&resp)?;
                 if !resp.status().is_success() {
                     let body = resp.text().await.unwrap_or_default();
@@ -513,14 +559,9 @@ impl SlackClient {
                     }))
                     .send()
                     .await
-                    .map_err(|err| SlackError::Network {
-                        detail: err.to_string(),
-                    })?;
+                    .map_err(network_error)?;
                 check_rate_limit(&resp)?;
-                let body: SlackPostResponse =
-                    resp.json().await.map_err(|err| SlackError::Network {
-                        detail: err.to_string(),
-                    })?;
+                let body: SlackPostResponse = resp.json().await.map_err(network_error)?;
                 if !body.ok {
                     let display = format!("#{}", target.name);
                     return Err(map_slack_error(
@@ -576,33 +617,70 @@ impl SlackNotifier {
         }
         let now = Instant::now();
         {
-            let limiter = self.limiter.lock().await;
+            let mut limiter = self.limiter.lock().await;
             if limiter
-                .check(&event.project_name, &event.agent_name, event.kind, now)
+                .reserve(&event.project_name, &event.agent_name, event.kind, now)
                 .is_err()
             {
                 return Ok(false);
             }
         }
-        let channel = resolve_channel(settings, event.project_key.as_deref());
+        let channel = resolve_channel(settings, event.project_key.as_deref())
+            .filter(|_| {
+                event
+                    .project_key
+                    .as_deref()
+                    .is_some_and(|k| settings.project_channels.contains_key(k))
+            })
+            .or_else(|| resolve_channel(settings, Some(event.project_name.as_str())));
         let text = format_event_message(event);
         match self
             .client
             .post_message(settings.mode, secret, channel, &text)
             .await
         {
-            Ok(()) => {
+            Ok(()) => Ok(true),
+            Err(err) => {
                 let mut limiter = self.limiter.lock().await;
-                limiter.record_sent(&event.project_name, &event.agent_name, event.kind, now);
-                Ok(true)
+                limiter.release(&event.project_name, &event.agent_name, event.kind);
+                if let SlackError::RateLimited { retry_after_secs } = &err {
+                    limiter.record_rate_limit(*retry_after_secs, now);
+                }
+                Err(err)
             }
-            Err(SlackError::RateLimited { retry_after_secs }) => {
-                let mut limiter = self.limiter.lock().await;
-                limiter.record_rate_limit(retry_after_secs, now);
-                Err(SlackError::RateLimited { retry_after_secs })
-            }
-            Err(err) => Err(err),
         }
+    }
+}
+
+/// Splits a repository path into a display name (the folder name) and the
+/// project key used for per-project channel overrides (the full path).
+#[must_use]
+pub fn project_from_repo(repo: &str) -> (String, Option<String>) {
+    let trimmed = repo.trim().trim_end_matches(['/', '\\']);
+    let name = trimmed
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|n| !n.is_empty())
+        .unwrap_or("Gnomcode");
+    (
+        name.to_owned(),
+        (!trimmed.is_empty()).then(|| trimmed.to_owned()),
+    )
+}
+
+/// Looks up the project (name, key) and agent for a session or conversation id.
+/// Falls back to a generic name when Gnomcode did not launch the session.
+pub(crate) async fn session_project(
+    db: &Mutex<gnomcode_store::Database>,
+    id: &str,
+) -> (String, Option<String>, Option<String>) {
+    let launch = db.lock().await.conversation_launch(id).ok().flatten();
+    match launch {
+        Some(launch) => {
+            let (name, key) = project_from_repo(&launch.repo);
+            (name, key, Some(launch.agent))
+        }
+        None => ("Gnomcode".to_owned(), None, None),
     }
 }
 
@@ -636,6 +714,24 @@ pub(crate) fn dispatch(db: std::sync::Arc<Mutex<gnomcode_store::Database>>, even
     });
 }
 
+/// Maps a transport error to a fixed description. The reqwest error text embeds
+/// the request URL, which for incoming webhooks is the secret, so it is never shown.
+fn network_error(err: reqwest::Error) -> SlackError {
+    let detail = if err.is_timeout() {
+        "the request timed out"
+    } else if err.is_connect() {
+        "the connection failed"
+    } else {
+        "the request failed"
+    };
+    SlackError::Network {
+        detail: detail.to_owned(),
+    }
+}
+
+/// Longest cooldown honoured from a `Retry-After` header.
+const MAX_RETRY_AFTER_SECS: u64 = 15 * 60;
+
 fn check_rate_limit(resp: &reqwest::Response) -> Result<(), SlackError> {
     if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
         let retry_after_secs = resp
@@ -643,7 +739,8 @@ fn check_rate_limit(resp: &reqwest::Response) -> Result<(), SlackError> {
             .get("retry-after")
             .and_then(|v| v.to_str().ok())
             .and_then(|s| s.trim().parse::<u64>().ok())
-            .unwrap_or(30);
+            .unwrap_or(30)
+            .min(MAX_RETRY_AFTER_SECS);
         return Err(SlackError::RateLimited { retry_after_secs });
     }
     Ok(())
@@ -683,8 +780,14 @@ struct SlackAuthTestResponse {
 struct SlackChannelsResponse {
     ok: bool,
     channels: Option<Vec<SlackChannelWire>>,
+    response_metadata: Option<SlackResponseMetadata>,
     error: Option<String>,
     needed: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SlackResponseMetadata {
+    next_cursor: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -919,7 +1022,100 @@ mod tests {
         });
         assert_eq!(
             msg,
-            "[Gnomcode] gnomcode - Claude Code opened a PR | PR #520 ready for review | https://github.com/org/repo/pull/520"
+            "[Gnomcode] gnomcode - Claude Code opened a PR | PR #520 ready for review | <https://github.com/org/repo/pull/520|Open link>"
         );
+    }
+
+    #[tokio::test]
+    async fn network_errors_never_leak_the_webhook_url() {
+        let client = SlackClient::new("http://127.0.0.1:1".to_owned(), true);
+        let secret = "http://127.0.0.1:1/services/T000/B000/topsecretvalue";
+        let err = client
+            .post_message(SlackMode::Webhook, secret, None, "hi")
+            .await
+            .expect_err("nothing listens on port 1");
+        let text = err.to_string();
+        assert!(matches!(err, SlackError::Network { .. }));
+        assert!(!text.contains("topsecretvalue"), "leaked: {text}");
+        assert!(!text.contains("127.0.0.1"), "leaked: {text}");
+    }
+
+    #[tokio::test]
+    async fn channel_list_follows_cursor_pages() {
+        let app = Router::new().route(
+            "/conversations.list",
+            get(
+                |axum::extract::RawQuery(q): axum::extract::RawQuery| async move {
+                    if q.unwrap_or_default().contains("cursor=page2") {
+                        Json(serde_json::json!({"ok": true, "channels": [
+                        {"id": "C2", "name": "zeta"}], "response_metadata": {"next_cursor": ""}}))
+                    } else {
+                        Json(serde_json::json!({"ok": true, "channels": [
+                        {"id": "C1", "name": "alpha"}],
+                        "response_metadata": {"next_cursor": "page2"}}))
+                    }
+                },
+            ),
+        );
+        let base = start_mock_slack(app).await;
+        let channels = SlackClient::new(base, true)
+            .list_channels("xoxb-token")
+            .await
+            .expect("list");
+        let names: Vec<_> = channels.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["alpha", "zeta"]);
+    }
+
+    #[test]
+    fn reservation_blocks_concurrent_duplicates_and_rolls_back() {
+        let mut limiter = SlackRateLimiter::new(Duration::from_secs(60));
+        let now = Instant::now();
+        let kind = SlackEventKind::AgentFinished;
+        assert!(limiter.reserve("p", "a", kind, now).is_ok());
+        assert_eq!(
+            limiter.reserve("p", "a", kind, now),
+            Err(SlackSkipReason::Deduplicated)
+        );
+        // Another project is not suppressed by the first one.
+        assert!(limiter.reserve("q", "a", kind, now).is_ok());
+        limiter.release("p", "a", kind);
+        assert!(limiter.reserve("p", "a", kind, now).is_ok());
+        // Entries past the window are pruned.
+        let later = now + Duration::from_secs(61);
+        assert!(limiter.reserve("r", "a", kind, later).is_ok());
+        assert_eq!(limiter.last_sent.len(), 1);
+    }
+
+    #[test]
+    fn markup_in_names_is_escaped_and_projects_are_named() {
+        let msg = format_event_message(&SlackEvent {
+            kind: SlackEventKind::AgentFinished,
+            project_name: "<!channel> & co".to_owned(),
+            project_key: None,
+            agent_name: "Codex".to_owned(),
+            summary: None,
+            link_url: None,
+        });
+        assert!(!msg.contains("<!channel>"));
+        assert!(msg.contains("&lt;!channel&gt; &amp; co"));
+        assert_eq!(
+            project_from_repo("C:\\work\\my-app\\"),
+            ("my-app".to_owned(), Some("C:\\work\\my-app".to_owned()))
+        );
+        assert_eq!(
+            project_from_repo("/home/u/proj"),
+            ("proj".to_owned(), Some("/home/u/proj".to_owned()))
+        );
+    }
+
+    #[test]
+    fn overrides_match_by_project_path_or_folder_name() {
+        let mut settings = SlackSettings::default();
+        let default = SlackChannelRef { id: "C0".into(), name: "all".into() };
+        let team = SlackChannelRef { id: "C1".into(), name: "team".into() };
+        settings.default_channel = Some(default.clone());
+        settings.project_channels.insert("app".into(), team.clone());
+        assert_eq!(resolve_channel(&settings, Some("app")), Some(&team));
+        assert_eq!(resolve_channel(&settings, Some("/other")), Some(&default));
     }
 }

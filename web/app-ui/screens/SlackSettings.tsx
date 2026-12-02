@@ -1,6 +1,6 @@
 // Settings > Slack: connect with a Slack bot token (xoxb) or incoming webhook URL,
 // pick a default channel and per-project overrides, and toggle metadata-only events.
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { DesktopApi } from '../data/source';
 import { Icon } from '../ui/Icon';
 import { PasswordInput } from '../ui/PasswordInput';
@@ -18,6 +18,8 @@ import {
   type SlackSettingsState,
 } from '../ui/slack-helpers';
 
+type NoticeArea = 'connection' | 'channels' | 'notifications';
+
 function ChannelPicker({
   channels,
   selected,
@@ -33,35 +35,73 @@ function ChannelPicker({
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const [active, setActive] = useState(0);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const listId = useId();
+
+  const close = (refocus: boolean) => {
+    setOpen(false);
+    setQuery('');
+    setActive(0);
+    if (refocus) triggerRef.current?.focus();
+  };
 
   useEffect(() => {
     if (!open) return;
     const onDown = (e: PointerEvent) => {
       if (!wrapRef.current?.contains(e.target as Node)) setOpen(false);
     };
+    // Capture phase so Escape closes only the list, not the Settings dialog behind it.
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key !== 'Escape') return;
+      e.stopPropagation();
+      close(true);
     };
     window.addEventListener('pointerdown', onDown);
-    window.addEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
     return () => {
       window.removeEventListener('pointerdown', onDown);
-      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keydown', onKey, true);
     };
   }, [open]);
 
   const filtered = useMemo(() => filterSlackChannels(channels, query), [channels, query]);
 
+  const choose = (ch: SlackChannel) => {
+    onSelect({ id: ch.id, name: ch.name });
+    close(true);
+  };
+
+  const onSearchKey = (e: React.KeyboardEvent) => {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setActive((i) => Math.min(i + 1, Math.max(filtered.length - 1, 0)));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setActive((i) => Math.max(i - 1, 0));
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const ch = filtered[active];
+      if (ch) choose(ch);
+    }
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    document.getElementById(`${listId}-${active}`)?.scrollIntoView?.({ block: 'nearest' });
+  }, [open, active, listId]);
+
   return (
     <div className="slack-picker" ref={wrapRef}>
       <button
+        ref={triggerRef}
         type="button"
         className="btn outline slack-picker-btn"
         disabled={disabled}
         aria-haspopup="listbox"
         aria-expanded={open}
-        onClick={() => setOpen((prev) => !prev)}
+        onClick={() => (open ? close(false) : setOpen(true))}
       >
         <span className="slack-picker-label">
           {selected ? `#${selected.name}` : placeholder}
@@ -69,40 +109,49 @@ function ChannelPicker({
         <Icon name="chevronDown" size={14} />
       </button>
       {open && (
-        <div className="menu slack-picker-menu" role="listbox" aria-label="Slack channels">
+        <div className="menu slack-picker-menu">
           <div className="slack-search-wrap">
             <input
               type="text"
               className="slack-search"
               placeholder="Search channels..."
               aria-label="Search Slack channels"
+              role="combobox"
+              aria-expanded="true"
+              aria-controls={`${listId}-list`}
+              aria-activedescendant={filtered[active] ? `${listId}-${active}` : undefined}
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={onSearchKey}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setActive(0);
+              }}
               autoFocus
             />
           </div>
           {filtered.length === 0 ? (
             <div className="foot">No matching channels found.</div>
           ) : (
-            <div className="slack-channel-list">
-              {filtered.map((ch) => (
+            <div className="slack-channel-list" role="listbox" id={`${listId}-list`} aria-label="Slack channels">
+              {filtered.map((ch, i) => (
                 <button
                   key={ch.id}
+                  id={`${listId}-${i}`}
                   type="button"
                   role="option"
+                  tabIndex={-1}
                   aria-selected={selected?.id === ch.id}
-                  data-active={selected?.id === ch.id ? 'true' : undefined}
+                  data-active={selected?.id === ch.id || i === active ? 'true' : undefined}
                   className="menu-item"
-                  onClick={() => {
-                    onSelect({ id: ch.id, name: ch.name });
-                    setOpen(false);
-                    setQuery('');
-                  }}
+                  onMouseEnter={() => setActive(i)}
+                  onClick={() => choose(ch)}
                 >
                   <span className="grow">
                     <strong>#{ch.name}</strong>
                     {ch.is_private && <span className="slack-badge">Private</span>}
-                    {!ch.is_member && <span className="sub"> (run /invite)</span>}
+                    {!ch.is_member && (
+                      <span className="sub slack-invite">Bot not in this channel. Invite it in Slack first with /invite.</span>
+                    )}
                   </span>
                 </button>
               ))}
@@ -121,7 +170,14 @@ export function SlackSettings({ api }: { api: DesktopApi }) {
   const [channelsLoading, setChannelsLoading] = useState(false);
   const [newProjectKey, setNewProjectKey] = useState('');
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [notice, setNoticeState] = useState<{ kind: 'ok' | 'err'; text: string; area: NoticeArea } | null>(null);
+  const [draftMode, setDraftMode] = useState<SlackMode>('bot_token');
+  const [confirmDisconnect, setConfirmDisconnect] = useState(false);
+  const setNotice = useCallback(
+    (n: { kind: 'ok' | 'err'; text: string; area?: NoticeArea } | null) =>
+      setNoticeState(n ? { ...n, area: n.area ?? 'connection' } : null),
+    [],
+  );
 
   const loadSettings = useCallback(async () => {
     try {
@@ -139,7 +195,7 @@ export function SlackSettings({ api }: { api: DesktopApi }) {
         text: err instanceof Error ? err.message : 'Could not load Slack settings from the desktop daemon.',
       });
     }
-  }, [api]);
+  }, [api, setNotice]);
 
   const loadChannels = useCallback(async () => {
     setChannelsLoading(true);
@@ -150,15 +206,20 @@ export function SlackSettings({ api }: { api: DesktopApi }) {
       setNotice({
         kind: 'err',
         text: err instanceof Error ? err.message : 'Could not load Slack channels.',
+        area: 'channels',
       });
     } finally {
       setChannelsLoading(false);
     }
-  }, [api]);
+  }, [api, setNotice]);
 
   useEffect(() => {
     void loadSettings();
   }, [loadSettings]);
+
+  useEffect(() => {
+    if (settings) setDraftMode(settings.mode);
+  }, [settings?.mode]);
 
   useEffect(() => {
     if (settings?.has_secret && settings.mode === 'bot_token') {
@@ -168,7 +229,7 @@ export function SlackSettings({ api }: { api: DesktopApi }) {
 
   if (!settings) return <SkRows n={4} />;
 
-  const persist = async (next: SlackSettingsState, newSecret?: string) => {
+  const persist = async (next: SlackSettingsState, newSecret?: string, area: NoticeArea = 'notifications') => {
     setBusy(true);
     setNotice(null);
     try {
@@ -185,7 +246,7 @@ export function SlackSettings({ api }: { api: DesktopApi }) {
       if (newSecret?.trim()) {
         setSecretInput('');
       }
-      setNotice({ kind: 'ok', text: 'Slack settings saved.' });
+      setNotice({ kind: 'ok', text: 'Slack settings saved.', area });
       if (saved.has_secret && saved.mode === 'bot_token') {
         void loadChannels();
       }
@@ -193,14 +254,19 @@ export function SlackSettings({ api }: { api: DesktopApi }) {
       setNotice({
         kind: 'err',
         text: err instanceof Error ? err.message : 'Could not save Slack settings.',
+        area,
       });
     } finally {
       setBusy(false);
     }
   };
 
+  const modeChanged = draftMode !== settings.mode;
+  // A stored credential only counts for the method it was saved under.
+  const storedFits = settings.has_secret && !modeChanged;
+
   const handleTestConnection = async () => {
-    const validationErr = validateSlackCredentialInput(settings.mode, secretInput, settings.has_secret);
+    const validationErr = validateSlackCredentialInput(draftMode, secretInput, storedFits);
     if (validationErr) {
       setNotice({ kind: 'err', text: validationErr });
       return;
@@ -211,7 +277,7 @@ export function SlackSettings({ api }: { api: DesktopApi }) {
       const res = await api.post<{ ok: boolean; workspace_name?: string | null; bot_user?: string | null; message?: string }>(
         'settings/slack/test-connection',
         {
-          mode: settings.mode,
+          mode: draftMode,
           secret: secretInput.trim() || undefined,
         },
       );
@@ -224,9 +290,11 @@ export function SlackSettings({ api }: { api: DesktopApi }) {
         setSettings(next);
         setNotice({
           kind: 'ok',
-          text: res.workspace_name
-            ? `Connection verified for ${res.workspace_name}.`
-            : 'Slack connection verified.',
+          text: draftMode === 'webhook'
+            ? 'The URL format looks valid. Use Send test message to confirm Slack actually receives posts.'
+            : res.workspace_name
+              ? `Connection verified for ${res.workspace_name}.`
+              : 'Slack connection verified.',
         });
       } else {
         setNotice({ kind: 'err', text: res.message ?? 'Slack connection test failed.' });
@@ -242,15 +310,16 @@ export function SlackSettings({ api }: { api: DesktopApi }) {
   };
 
   const handleSaveConnection = async () => {
-    const validationErr = validateSlackCredentialInput(settings.mode, secretInput, settings.has_secret);
+    const validationErr = validateSlackCredentialInput(draftMode, secretInput, storedFits);
     if (validationErr) {
       setNotice({ kind: 'err', text: validationErr });
       return;
     }
-    await persist({ ...settings, enabled: true }, secretInput);
+    await persist({ ...settings, mode: draftMode, enabled: true }, secretInput, 'connection');
   };
 
   const handleDisconnect = async () => {
+    setConfirmDisconnect(false);
     setBusy(true);
     setNotice(null);
     try {
@@ -277,19 +346,29 @@ export function SlackSettings({ api }: { api: DesktopApi }) {
         channel: settings.default_channel ?? undefined,
       });
       if (res.ok) {
-        setNotice({ kind: 'ok', text: 'Test message sent to Slack.' });
+        setNotice({ kind: 'ok', text: 'Test message sent to Slack.', area: 'notifications' });
       } else {
-        setNotice({ kind: 'err', text: res.message ?? 'Could not send test message.' });
+        setNotice({ kind: 'err', text: res.message ?? 'Could not send test message.', area: 'notifications' });
       }
     } catch (err) {
       setNotice({
         kind: 'err',
         text: err instanceof Error ? err.message : 'Could not send test message.',
+        area: 'notifications',
       });
     } finally {
       setBusy(false);
     }
   };
+
+  const renderNotice = (area: NoticeArea) =>
+    notice && notice.area === area ? (
+      <div className={`slack-notice ${notice.kind}`} role={notice.kind === 'err' ? 'alert' : 'status'}>
+        {notice.text}
+      </div>
+    ) : null;
+
+  const eventsOff = !settings.has_secret || busy || !settings.enabled;
 
   const projectOverrides = Object.entries(settings.project_channels);
 
@@ -313,24 +392,24 @@ export function SlackSettings({ api }: { api: DesktopApi }) {
           <Row title="Connection method" desc="Bot token lets you pick channels; incoming webhook posts to one fixed channel.">
             <Segmented<SlackMode>
               label="Slack connection method"
-              value={settings.mode}
+              value={draftMode}
               options={[
                 ['bot_token', 'Bot token (xoxb)'],
                 ['webhook', 'Incoming webhook'],
               ]}
-              onChange={(mode) => setSettings({ ...settings, mode })}
+              onChange={(mode) => setDraftMode(mode)}
             />
           </Row>
           <div className="set-form">
             <label htmlFor="slack-secret-input">
-              {settings.mode === 'bot_token' ? 'Bot User OAuth Token' : 'Incoming Webhook URL'}
+              {draftMode === 'bot_token' ? 'Bot User OAuth Token' : 'Incoming Webhook URL'}
             </label>
             <PasswordInput
               id="slack-secret-input"
               placeholder={
-                settings.has_secret
+                storedFits
                   ? 'Stored in OS keychain (enter a new value to replace)'
-                  : settings.mode === 'bot_token'
+                  : draftMode === 'bot_token'
                     ? 'xoxb-...'
                     : 'https://hooks.slack.com/services/...'
               }
@@ -338,6 +417,13 @@ export function SlackSettings({ api }: { api: DesktopApi }) {
               onChange={(e) => setSecretInput(e.target.value)}
               autoComplete="off"
             />
+            {modeChanged && (
+              <p className="set-desc slack-hint" role="status">
+                {settings.has_secret
+                  ? `The saved credential is for ${settings.mode === 'bot_token' ? 'a bot token' : 'an incoming webhook'}. Paste a ${draftMode === 'bot_token' ? 'bot token' : 'webhook URL'} and press Save to switch. Nothing changes until you save.`
+                  : 'Nothing changes until you press Save.'}
+              </p>
+            )}
             <div className="slack-actions">
               <button type="button" className="btn outline" disabled={busy} onClick={() => void handleTestConnection()}>
                 Test connection
@@ -345,21 +431,31 @@ export function SlackSettings({ api }: { api: DesktopApi }) {
               <button type="button" className="btn primary" disabled={busy} onClick={() => void handleSaveConnection()}>
                 Save
               </button>
-              {settings.has_secret && (
-                <button type="button" className="btn danger" disabled={busy} onClick={() => void handleDisconnect()}>
+              {settings.has_secret && !confirmDisconnect && (
+                <button type="button" className="btn danger" disabled={busy} onClick={() => setConfirmDisconnect(true)}>
                   Disconnect
                 </button>
               )}
             </div>
+            {confirmDisconnect && (
+              <div className="slack-confirm" role="alertdialog" aria-label="Confirm disconnect">
+                <p className="set-desc">
+                  Remove the stored Slack credential and clear these settings? Notifications stop immediately, and you will need to paste a token or webhook URL again to reconnect.
+                </p>
+                <div className="slack-actions">
+                  <button type="button" className="btn danger" disabled={busy} onClick={() => void handleDisconnect()}>
+                    Yes, disconnect
+                  </button>
+                  <button type="button" className="btn outline" onClick={() => setConfirmDisconnect(false)}>
+                    Keep connected
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
+        {renderNotice('connection')}
       </section>
-
-      {notice && (
-        <div className={`slack-notice ${notice.kind}`} role={notice.kind === 'err' ? 'alert' : 'status'}>
-          {notice.text}
-        </div>
-      )}
 
       {settings.mode === 'bot_token' && (
         <section className="set-group">
@@ -437,7 +533,7 @@ export function SlackSettings({ api }: { api: DesktopApi }) {
                 <input
                   id="slack-project-override"
                   type="text"
-                  placeholder="Project name or path (e.g. gnomcode)"
+                  placeholder="Project name or full folder path (e.g. gnomcode)"
                   value={newProjectKey}
                   onChange={(e) => setNewProjectKey(e.target.value)}
                   disabled={!settings.has_secret || busy}
@@ -460,6 +556,7 @@ export function SlackSettings({ api }: { api: DesktopApi }) {
               </div>
             </div>
           </div>
+          {renderNotice('channels')}
         </section>
       )}
 
@@ -477,11 +574,18 @@ export function SlackSettings({ api }: { api: DesktopApi }) {
               onChange={(enabled) => void persist({ ...settings, enabled })}
             />
           </Row>
+          {!settings.enabled && (
+            <p className="set-desc slack-hint">
+              {settings.has_secret
+                ? 'Turn on Enable Slack notifications to choose which events are sent.'
+                : 'Connect Slack above to choose which events are sent.'}
+            </p>
+          )}
           <Row title="Agent finished" desc="Notify when an agent completes a turn or task.">
             <Switch
               label="Notify when agent finishes"
               on={settings.events.agent_finished}
-              disabled={!settings.has_secret || busy}
+              disabled={eventsOff}
               onChange={(agent_finished) =>
                 void persist({ ...settings, events: { ...settings.events, agent_finished } })
               }
@@ -491,7 +595,7 @@ export function SlackSettings({ api }: { api: DesktopApi }) {
             <Switch
               label="Notify when agent needs input or approval"
               on={settings.events.agent_needs_input}
-              disabled={!settings.has_secret || busy}
+              disabled={eventsOff}
               onChange={(agent_needs_input) =>
                 void persist({ ...settings, events: { ...settings.events, agent_needs_input } })
               }
@@ -501,17 +605,17 @@ export function SlackSettings({ api }: { api: DesktopApi }) {
             <Switch
               label="Notify when agent errors"
               on={settings.events.agent_errored}
-              disabled={!settings.has_secret || busy}
+              disabled={eventsOff}
               onChange={(agent_errored) =>
                 void persist({ ...settings, events: { ...settings.events, agent_errored } })
               }
             />
           </Row>
-          <Row title="PR opened or merged by an agent" desc="Notify when an agent opens or merges a pull request.">
+          <Row title="PR opened by an agent" desc="Notify when an agent opens a pull request.">
             <Switch
-              label="Notify on agent PR opened or merged"
+              label="Notify on agent PR opened"
               on={settings.events.pr_activity}
-              disabled={!settings.has_secret || busy}
+              disabled={eventsOff}
               onChange={(pr_activity) =>
                 void persist({ ...settings, events: { ...settings.events, pr_activity } })
               }
@@ -528,6 +632,7 @@ export function SlackSettings({ api }: { api: DesktopApi }) {
             </button>
           </Row>
         </div>
+        {renderNotice('notifications')}
       </section>
     </>
   );

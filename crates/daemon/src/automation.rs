@@ -418,6 +418,21 @@ pub(crate) async fn notify_approval_waiting_hook(
     }
 }
 
+/// Maps a notification decision to a Slack event kind. `NeedsAttention` is only
+/// raised when a session enters the error state, so it is reported as "errored".
+fn slack_kind(
+    event: gnomcode_core::notifications::NotificationEventKind,
+) -> Option<crate::slack::SlackEventKind> {
+    use crate::slack::SlackEventKind as K;
+    use gnomcode_core::notifications::NotificationEventKind as N;
+    match event {
+        N::ApprovalWaiting => Some(K::AgentNeedsInput),
+        N::TurnFinished | N::SessionStopped => Some(K::AgentFinished),
+        N::NeedsAttention => Some(K::AgentErrored),
+        _ => None,
+    }
+}
+
 async fn record_batch_notice(
     db: &Arc<Mutex<Database>>,
     batch: gnomcode_core::notifications::NotificationBatch,
@@ -433,21 +448,18 @@ async fn record_batch_notice(
         session_title: batch.push_session_title,
     };
     for decision in &batch.decisions {
-        use crate::slack::SlackEventKind as K;
-        use gnomcode_core::notifications::NotificationEventKind as N;
-        let kind = match decision.payload.event {
-            N::ApprovalWaiting => K::AgentNeedsInput,
-            N::TurnFinished | N::SessionStopped => K::AgentFinished,
-            N::NeedsAttention => K::AgentErrored,
-            _ => continue,
+        let Some(kind) = slack_kind(decision.payload.event) else {
+            continue;
         };
+        let (project_name, project_key, _) =
+            crate::slack::session_project(db, &decision.conversation_id).await;
         // Metadata only: the session title can echo prompt text, so it is never sent.
         crate::slack::dispatch(
             db.clone(),
             crate::slack::SlackEvent {
                 kind,
-                project_name: "Gnomcode session".to_owned(),
-                project_key: None,
+                project_name,
+                project_key,
                 agent_name: decision.payload.agent.clone(),
                 summary: None,
                 link_url: None,
@@ -1272,6 +1284,28 @@ async fn route_limited(db: &Arc<Mutex<Database>>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn slack_events_map_from_decisions_without_title_text() {
+        use crate::slack::SlackEventKind as K;
+        use gnomcode_core::notifications::NotificationEventKind as N;
+        assert_eq!(slack_kind(N::ApprovalWaiting), Some(K::AgentNeedsInput));
+        assert_eq!(slack_kind(N::TurnFinished), Some(K::AgentFinished));
+        assert_eq!(slack_kind(N::SessionStopped), Some(K::AgentFinished));
+        assert_eq!(slack_kind(N::NeedsAttention), Some(K::AgentErrored));
+        assert_eq!(slack_kind(N::LimitLow), None);
+        assert_eq!(slack_kind(N::BudgetExceeded), None);
+        // The Slack event type has no field that could carry a session title.
+        let event = crate::slack::SlackEvent {
+            kind: K::AgentFinished,
+            project_name: "app".to_owned(),
+            project_key: None,
+            agent_name: "Codex".to_owned(),
+            summary: None,
+            link_url: None,
+        };
+        assert!(!crate::slack::format_event_message(&event).contains('|'));
+    }
+
     #[test]
     fn auto_resume_cooldown_survives_on_disk_and_expires() {
         let dir = tempfile::tempdir().expect("temp");

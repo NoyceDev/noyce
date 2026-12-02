@@ -1423,6 +1423,11 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
 .slack-notice { padding: 12px 16px; border-radius: var(--r-md); border: 1px solid var(--line-strong); font-size: 13.5px; line-height: 1.45; }
 .slack-notice.ok { background: color-mix(in srgb, var(--accent) 10%, var(--raised)); border-color: color-mix(in srgb, var(--accent) 40%, var(--line-strong)); color: var(--text); }
 .slack-notice.err { background: color-mix(in srgb, var(--danger) 10%, var(--raised)); border-color: color-mix(in srgb, var(--danger) 45%, var(--line-strong)); color: var(--text); }
+.slack-hint { margin: 0; padding: 0 var(--s4) var(--s3); }
+.slack-confirm { margin-top: var(--s3); padding: var(--s3); border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--line-strong)); border-radius: var(--r-md); background: color-mix(in srgb, var(--danger) 8%, var(--raised)); }
+.slack-confirm p { margin: 0 0 var(--s2); }
+.slack-invite { display: block; margin-top: 2px; }
+.slack-picker-menu .menu-item[data-active="true"] { background: var(--hover, color-mix(in srgb, var(--accent) 10%, transparent)); }
 .slack-picker { position: relative; }
 .slack-picker-btn { min-width: 180px; justify-content: space-between; max-width: 100%; }
 .slack-picker-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

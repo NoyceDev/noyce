@@ -3,7 +3,7 @@
 use super::*;
 use crate::slack::{
     SLACK_SECRET_KEY, SlackClient, SlackError, SlackEvent, SlackEventKind, format_event_message,
-    resolve_channel,
+    is_valid_webhook_url, resolve_channel,
 };
 use gnomcode_store::{SlackChannelRef, SlackMode, SlackSettings};
 
@@ -35,27 +35,89 @@ pub(super) struct SlackTestMessageRequest {
     channel: Option<SlackChannelRef>,
 }
 
-async fn load_stored_secret() -> Result<Option<String>, StatusCode> {
-    tokio::task::spawn_blocking(|| gnomcode_platform::secrets::load_secret(SLACK_SECRET_KEY))
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+type ApiError = (StatusCode, Json<serde_json::Value>);
+
+fn api_error(status: StatusCode, message: &str) -> ApiError {
+    (
+        status,
+        Json(serde_json::json!({ "ok": false, "code": "slack_internal", "message": message })),
+    )
 }
 
-async fn save_stored_secret(value: String) -> Result<(), StatusCode> {
+fn authorize(headers: &HeaderMap, state: &AppState) -> Result<(), ApiError> {
+    validate_auth(headers, &state.bearer_token).map_err(|status| {
+        api_error(
+            status,
+            "Gnomcode could not verify this request, so Slack settings were not changed. Reload the app and try again.",
+        )
+    })
+}
+
+fn secret_store_error(action: &str) -> ApiError {
+    api_error(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        &format!(
+            "Gnomcode could not {action} in your system secret store (Keychain, Credential Manager or Secret Service). Make sure it is available and unlocked, then try again."
+        ),
+    )
+}
+
+fn settings_store_error(action: &str) -> ApiError {
+    api_error(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        &format!(
+            "Gnomcode could not {action} its settings database. Check that the disk has free space and the Gnomcode data folder is writable, then try again."
+        ),
+    )
+}
+
+async fn load_stored_secret() -> Result<Option<String>, ApiError> {
+    tokio::task::spawn_blocking(|| gnomcode_platform::secrets::load_secret(SLACK_SECRET_KEY))
+        .await
+        .map_err(|_| secret_store_error("read the saved Slack credential"))?
+        .map_err(|_| secret_store_error("read the saved Slack credential"))
+}
+
+async fn save_stored_secret(value: String) -> Result<(), ApiError> {
     tokio::task::spawn_blocking(move || {
         gnomcode_platform::secrets::save_secret(SLACK_SECRET_KEY, &value)
     })
     .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+    .map_err(|_| secret_store_error("save the Slack credential"))?
+    .map_err(|_| secret_store_error("save the Slack credential"))
 }
 
-async fn delete_stored_secret() -> Result<(), StatusCode> {
+async fn delete_stored_secret() -> Result<(), ApiError> {
     tokio::task::spawn_blocking(|| gnomcode_platform::secrets::delete_secret(SLACK_SECRET_KEY))
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+        .map_err(|_| secret_store_error("remove the Slack credential"))?
+        .map_err(|_| secret_store_error("remove the Slack credential"))
+}
+
+/// Checks the secret against the chosen connection method before anything is stored.
+fn check_save(
+    mode: SlackMode,
+    new_secret: Option<&str>,
+    stored: Option<&str>,
+) -> Result<(), SlackError> {
+    let fits = |secret: &str| match mode {
+        SlackMode::BotToken => secret.starts_with("xoxb-"),
+        SlackMode::Webhook => is_valid_webhook_url(secret, false),
+    };
+    if let Some(secret) = new_secret {
+        return if fits(secret) {
+            Ok(())
+        } else {
+            Err(match mode {
+                SlackMode::BotToken => SlackError::InvalidToken,
+                SlackMode::Webhook => SlackError::InvalidWebhookUrl,
+            })
+        };
+    }
+    match stored {
+        Some(secret) if !fits(secret) => Err(SlackError::ModeMismatch),
+        _ => Ok(()),
+    }
 }
 
 fn slack_error_response(err: &SlackError) -> (StatusCode, Json<serde_json::Value>) {
@@ -66,6 +128,7 @@ fn slack_error_response(err: &SlackError) -> (StatusCode, Json<serde_json::Value
         | SlackError::ChannelNotFound { .. }
         | SlackError::NotInChannel { .. }
         | SlackError::InvalidWebhookUrl
+        | SlackError::ModeMismatch
         | SlackError::MissingChannel => StatusCode::BAD_REQUEST,
         SlackError::Network { .. } | SlackError::ApiError { .. } => StatusCode::BAD_GATEWAY,
     };
@@ -82,12 +145,12 @@ fn slack_error_response(err: &SlackError) -> (StatusCode, Json<serde_json::Value
 pub(super) async fn slack_settings_get_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
-) -> Result<impl IntoResponse, StatusCode> {
-    validate_auth(&headers, &state.bearer_token)?;
+) -> Result<impl IntoResponse, ApiError> {
+    authorize(&headers, &state)?;
     let settings = {
         let db = state.db.lock().await;
         db.get_slack_settings()
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .map_err(|_| settings_store_error("read"))?
     };
     let has_secret = load_stored_secret().await?.is_some();
     Ok(Json(SlackSettingsResponse {
@@ -100,20 +163,29 @@ pub(super) async fn slack_settings_post_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
     Json(req): Json<SlackSaveRequest>,
-) -> Result<impl IntoResponse, StatusCode> {
-    validate_auth(&headers, &state.bearer_token)?;
-    if let Some(secret) = req
+) -> Result<impl IntoResponse, ApiError> {
+    authorize(&headers, &state)?;
+    let new_secret = req
         .secret
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-    {
-        save_stored_secret(secret.to_owned()).await?;
+        .map(str::to_owned);
+    let stored = if new_secret.is_none() {
+        load_stored_secret().await?
+    } else {
+        None
+    };
+    if let Err(err) = check_save(req.settings.mode, new_secret.as_deref(), stored.as_deref()) {
+        return Err(slack_error_response(&err));
     }
     {
         let db = state.db.lock().await;
         db.save_slack_settings(&req.settings)
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            .map_err(|_| settings_store_error("save"))?;
+    }
+    if let Some(secret) = new_secret {
+        save_stored_secret(secret).await?;
     }
     let has_secret = load_stored_secret().await?.is_some();
     Ok(Json(SlackSettingsResponse {
@@ -125,13 +197,13 @@ pub(super) async fn slack_settings_post_handler(
 pub(super) async fn slack_settings_delete_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
-) -> Result<impl IntoResponse, StatusCode> {
-    validate_auth(&headers, &state.bearer_token)?;
+) -> Result<impl IntoResponse, ApiError> {
+    authorize(&headers, &state)?;
     delete_stored_secret().await?;
     {
         let db = state.db.lock().await;
         db.clear_slack_settings()
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            .map_err(|_| settings_store_error("clear"))?;
     }
     Ok(Json(SlackSettingsResponse {
         settings: SlackSettings::default(),
@@ -143,8 +215,8 @@ pub(super) async fn slack_test_connection_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
     Json(req): Json<SlackTestConnectionRequest>,
-) -> Result<axum::response::Response, StatusCode> {
-    validate_auth(&headers, &state.bearer_token)?;
+) -> Result<axum::response::Response, ApiError> {
+    authorize(&headers, &state)?;
     let secret = match req
         .secret
         .as_deref()
@@ -178,8 +250,8 @@ pub(super) async fn slack_test_connection_handler(
 pub(super) async fn slack_channels_get_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
-) -> Result<axum::response::Response, StatusCode> {
-    validate_auth(&headers, &state.bearer_token)?;
+) -> Result<axum::response::Response, ApiError> {
+    authorize(&headers, &state)?;
     let Some(secret) = load_stored_secret().await? else {
         return Ok(slack_error_response(&SlackError::InvalidToken).into_response());
     };
@@ -194,12 +266,12 @@ pub(super) async fn slack_test_message_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
     Json(req): Json<SlackTestMessageRequest>,
-) -> Result<axum::response::Response, StatusCode> {
-    validate_auth(&headers, &state.bearer_token)?;
+) -> Result<axum::response::Response, ApiError> {
+    authorize(&headers, &state)?;
     let settings = {
         let db = state.db.lock().await;
         db.get_slack_settings()
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .map_err(|_| settings_store_error("read"))?
     };
     let Some(secret) = load_stored_secret().await? else {
         let err = match settings.mode {
@@ -227,5 +299,42 @@ pub(super) async fn slack_test_message_handler(
     {
         Ok(()) => Ok(Json(serde_json::json!({ "ok": true })).into_response()),
         Err(err) => Ok(slack_error_response(&err).into_response()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HOOK: &str = "https://hooks.slack.com/services/T1/B2/abc";
+
+    #[test]
+    fn save_rejects_secrets_that_do_not_fit_the_mode() {
+        assert_eq!(
+            check_save(SlackMode::BotToken, Some(HOOK), None),
+            Err(SlackError::InvalidToken)
+        );
+        assert_eq!(
+            check_save(SlackMode::Webhook, Some("xoxb-1"), None),
+            Err(SlackError::InvalidWebhookUrl)
+        );
+        assert_eq!(check_save(SlackMode::Webhook, Some(HOOK), None), Ok(()));
+        assert_eq!(
+            check_save(SlackMode::BotToken, Some("xoxb-1"), None),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn switching_mode_without_a_new_secret_is_rejected() {
+        assert_eq!(
+            check_save(SlackMode::Webhook, None, Some("xoxb-1")),
+            Err(SlackError::ModeMismatch)
+        );
+        assert_eq!(
+            check_save(SlackMode::BotToken, None, Some("xoxb-1")),
+            Ok(())
+        );
+        assert_eq!(check_save(SlackMode::Webhook, None, None), Ok(()));
     }
 }

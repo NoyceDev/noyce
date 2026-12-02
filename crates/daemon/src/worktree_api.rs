@@ -46,6 +46,8 @@ pub(crate) struct Outcome {
     pub(crate) message: String,
     pub(crate) url: Option<String>,
     pub(crate) merged_commit: Option<String>,
+    /// Original repository, set when a pull request was opened (for notifications).
+    pub(crate) repo: Option<String>,
 }
 
 impl Outcome {
@@ -149,6 +151,7 @@ pub(crate) async fn perform(
             Outcome {
                 message: "Pull request ready:".to_owned(),
                 url: Some(url),
+                repo: Some(record.repo.clone()),
                 ..Outcome::default()
             }
         }
@@ -191,7 +194,13 @@ async fn http_action(
         )
         .await
         {
-            Ok(outcome) => Json(outcome.body()).into_response(),
+            Ok(outcome) => {
+                if matches!(action, Action::OpenPr) {
+                    notify_pr_opened(&state.db, &id, outcome.repo.as_deref(), outcome.url.clone())
+                        .await;
+                }
+                Json(outcome.body()).into_response()
+            }
             Err(error) => (
                 error.status(),
                 Json(json!({"ok":false,"message":error.to_string()})),
@@ -328,7 +337,7 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
     match perform(db, &wt::managed_root(), id, action, "gh", wt::in_use).await {
         Ok(outcome) => {
             if matches!(action, Action::OpenPr) {
-                notify_pr_opened(db, outcome.url.clone());
+                notify_pr_opened(db, id, outcome.repo.as_deref(), outcome.url.clone()).await;
             }
             let mut reply = outcome.body();
             reply["type"] = json!("worktree_action_ack");
@@ -340,14 +349,24 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
     }
 }
 
-fn notify_pr_opened(db: &Arc<Mutex<Database>>, url: Option<String>) {
+/// Sends a metadata-only Slack event naming the real project and agent.
+async fn notify_pr_opened(
+    db: &Arc<Mutex<Database>>,
+    id: &str,
+    repo: Option<&str>,
+    url: Option<String>,
+) {
+    let (mut project_name, mut project_key, agent) = crate::slack::session_project(db, id).await;
+    if let Some(repo) = repo {
+        (project_name, project_key) = crate::slack::project_from_repo(repo);
+    }
     crate::slack::dispatch(
         db.clone(),
         crate::slack::SlackEvent {
             kind: crate::slack::SlackEventKind::PrOpened,
-            project_name: "Gnomcode session".to_owned(),
-            project_key: None,
-            agent_name: "Agent".to_owned(),
+            project_name,
+            project_key,
+            agent_name: agent.unwrap_or_else(|| "Agent".to_owned()),
             summary: None,
             link_url: url,
         },
@@ -412,12 +431,19 @@ async fn git_remote_command(
             let title = request.get("title").and_then(Value::as_str);
             let body = request.get("body").and_then(Value::as_str);
             let base = request.get("base").and_then(Value::as_str);
-            wt::git_open_pr_with_draft(&workspace, "gh", title, body, base)
-                .await
-                .map(|url| {
-                    notify_pr_opened(db, Some(url.clone()));
-                    ("Pull request ready:".to_owned(), Some(url))
-                })
+            match wt::git_open_pr_with_draft(&workspace, "gh", title, body, base).await {
+                Ok(url) => {
+                    notify_pr_opened(
+                        db,
+                        id,
+                        Some(&workspace.to_string_lossy()),
+                        Some(url.clone()),
+                    )
+                    .await;
+                    Ok(("Pull request ready:".to_owned(), Some(url)))
+                }
+                Err(error) => Err(error),
+            }
         }
         "worktree_move" => {
             let branch = request.get("branch").and_then(Value::as_str);
