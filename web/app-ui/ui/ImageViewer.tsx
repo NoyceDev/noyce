@@ -11,6 +11,7 @@ const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v
 export function ImageViewer({ src, alt }: { src: string; alt: string }) {
   const stage = useRef<HTMLDivElement>(null);
   const [natural, setNatural] = useState<{ w: number; h: number } | null>(null);
+  const [failed, setFailed] = useState(false);
   const [box, setBox] = useState({ w: 0, h: 0 });
   // `chosen` is the zoom you picked (1 = actual size); null means "fit", which follows the pane's size.
   // `offset` is the pan in screen pixels.
@@ -26,7 +27,7 @@ export function ImageViewer({ src, alt }: { src: string; alt: string }) {
     setOffset(nextOffset);
   }, []);
 
-  useEffect(() => { apply(null, { x: 0, y: 0 }); setNatural(null); }, [src, apply]);
+  useEffect(() => { apply(null, { x: 0, y: 0 }); setNatural(null); setFailed(false); }, [src, apply]);
   useEffect(() => {
     const el = stage.current;
     if (!el) return;
@@ -125,11 +126,13 @@ export function ImageViewer({ src, alt }: { src: string; alt: string }) {
         onDoubleClick={onDoubleClick}
         onKeyDown={onKeyDown}
       >
+        {!natural && <p className="ov-empty" role="status" style={{ position: 'relative', zIndex: 1 }}>{failed ? 'Could not load image.' : 'Loading image...'}</p>}
         <img
           src={src}
           alt={alt}
           draggable={false}
           onLoad={(e) => setNatural({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
+          onError={() => setFailed(true)}
           style={{ width: natural?.w, height: natural?.h, transform: `translate(-50%, -50%) translate(${offset.x}px, ${offset.y}px) scale(${scale})`, visibility: natural ? 'visible' : 'hidden' }}
         />
       </div>
