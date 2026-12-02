@@ -398,10 +398,7 @@ pub(crate) fn build_activity_feed(
             {
                 return false;
             }
-            if query.needs_attention && !item.needs_attention {
-                return false;
-            }
-            true
+            !(query.needs_attention && !item.needs_attention)
         })
         .collect();
 
