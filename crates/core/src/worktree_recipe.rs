@@ -62,21 +62,19 @@ impl WorktreeRecipe {
 #[must_use]
 pub fn consent_hash(recipe: &WorktreeRecipe) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(b"gnomcode-worktree-recipe-v1\n");
-    hasher.update(b"copy:\n");
-    for path in &recipe.copy {
-        hasher.update(path.as_bytes());
-        hasher.update(b"\n");
-    }
-    hasher.update(b"setup:\n");
-    for cmd in &recipe.setup {
-        hasher.update(cmd.as_bytes());
-        hasher.update(b"\n");
-    }
-    hasher.update(b"tabs:\n");
-    for tab in &recipe.tabs {
-        hasher.update(tab.as_bytes());
-        hasher.update(b"\n");
+    // Length-prefixed fields so a command containing a newline can never hash like two commands.
+    hasher.update(b"gnomcode-worktree-recipe-v2\n");
+    for (label, items) in [
+        ("copy", &recipe.copy),
+        ("setup", &recipe.setup),
+        ("tabs", &recipe.tabs),
+    ] {
+        hasher.update(label.as_bytes());
+        hasher.update((items.len() as u64).to_le_bytes());
+        for item in items {
+            hasher.update((item.len() as u64).to_le_bytes());
+            hasher.update(item.as_bytes());
+        }
     }
     let digest = hasher.finalize();
     let mut hex = String::with_capacity(digest.len() * 2);
@@ -469,6 +467,21 @@ tabs:\r\n\
         let r3 = parse_yaml("copy:\n  - .env\nsetup:\n  - npm install\ntabs:\n  - terminal\n")
             .expect("valid");
         assert_ne!(consent_hash(&r1), consent_hash(&r3));
+    }
+
+    #[test]
+    fn consent_hash_distinguishes_newline_in_command_from_two_commands() {
+        let one = WorktreeRecipe {
+            copy: vec![],
+            setup: vec!["a\nb".to_owned()],
+            tabs: vec![],
+        };
+        let two = WorktreeRecipe {
+            copy: vec![],
+            setup: vec!["a".to_owned(), "b".to_owned()],
+            tabs: vec![],
+        };
+        assert_ne!(consent_hash(&one), consent_hash(&two));
     }
 
     #[test]

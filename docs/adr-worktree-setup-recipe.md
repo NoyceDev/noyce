@@ -46,3 +46,14 @@ At the same time, repository-supplied setup commands are untrusted input from th
 - Worktrees become ready to work in with one click (or automatically after a repo is trusted).
 - Untrusted repo scripts can never execute without explicit review of the exact commands and files, and any modification to the recipe invalidates prior consent.
 - All parsing, path validation, and hashing logic stays pure in `crates/core` with fast unit tests, while filesystem and command execution stay isolated in `crates/daemon`.
+
+## Execution, recovery, and safety decisions (review follow-up)
+
+- **Non-blocking.** Consent and retry requests return immediately with phase `running`; setup continues in the daemon and the UI polls the persisted state. Consent and retry are rejected (state returned unchanged) while a run is active, so a desktop and a phone cannot double-run. Only a session in `awaiting_consent` accepts a decision.
+- **Agent start policy.** The agent launches without waiting for setup. This keeps launch fast and avoids a hung session when a command stalls. The chat shows a banner while setup runs ("The agent may start before this finishes") and a failure banner with what/why/recovery otherwise.
+- **Resume.** Retry keeps steps that already completed (same recipe hash) and resumes at the failed step, so a copied `.env` is never an obstacle to rerunning `npm ci`. "Retry and overwrite" replaces existing files for the remaining copy steps.
+- **Interrupted runs.** A persisted `running` state with no live task (app closed) is reported as `failed` with a Retry hint.
+- **Retry consent.** Commands rerun without a prompt only when the user already decided on the identical recipe and it ran (failed or completed). A skipped recipe asks again.
+- **Destination safety.** Copy refuses any symlink between the worktree root and the destination (the worktree is repo content), and creates new files with `create_new`.
+- **Status is read-only.** Setup is initialized only when the worktree is created; opening an older worktree never runs a recipe. State is written atomically (temp file then rename).
+- **Hash.** The consent hash length-prefixes every field (a newline inside a command cannot collide with two commands). It covers exact text, so even a whitespace-only edit asks for consent again.

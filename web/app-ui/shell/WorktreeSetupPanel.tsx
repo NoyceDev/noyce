@@ -41,11 +41,14 @@ const STEP_BADGE: Record<SetupStep['status'], string> = {
 export function WorktreeSetupPanel({
   source,
   sessionId,
+  enabled = true,
   onApplyTabs,
   onToast,
 }: {
   source: Source;
   sessionId: string;
+  /** Only sessions that own a worktree have a setup recipe; skip the status call otherwise. */
+  enabled?: boolean;
   onApplyTabs?: (tabs: string[]) => void;
   onToast?: (message: string) => void;
 }) {
@@ -53,10 +56,15 @@ export function WorktreeSetupPanel({
   const [busy, setBusy] = useState(false);
   const [dismissed, setDismissed] = useState(false);
   const [actionError, setActionError] = useState('');
+  const [deferred, setDeferred] = useState(false);
   const appliedTabsRef = useRef<string | null>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
 
   const fetchStatus = useCallback(async () => {
+    if (!enabled) {
+      setSetup(null);
+      return;
+    }
     try {
       const res = await source.command(
         { type: 'worktree_setup_status', session_id: sessionId },
@@ -69,11 +77,12 @@ export function WorktreeSetupPanel({
       // Sessions without a worktree return NotFound; stay silent.
       setSetup(null);
     }
-  }, [source, sessionId]);
+  }, [source, sessionId, enabled]);
 
   useEffect(() => {
     setSetup(null);
     setDismissed(false);
+    setDeferred(false);
     setActionError('');
     appliedTabsRef.current = null;
     void fetchStatus();
@@ -96,10 +105,43 @@ export function WorktreeSetupPanel({
     onApplyTabs(setup.tabs);
   }, [setup, sessionId, onApplyTabs]);
 
+  const consentOpen = setup?.phase === 'awaiting_consent' && !deferred;
   useEffect(() => {
-    if (setup?.phase !== 'awaiting_consent') return;
+    if (!consentOpen) return;
+    const opener = document.activeElement as HTMLElement | null;
     dialogRef.current?.querySelector<HTMLButtonElement>('button')?.focus();
-  }, [setup?.phase]);
+    const onKey = (event: KeyboardEvent) => {
+      const dialog = dialogRef.current;
+      if (!dialog) return;
+      if (event.key === 'Escape') {
+        // Escape never decides for the user: it only hides the dialog until they choose to review.
+        event.preventDefault();
+        setDeferred(true);
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const items = Array.from(dialog.querySelectorAll<HTMLElement>('button:not([disabled])'));
+      if (!items.length) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      const active = document.activeElement;
+      if (!dialog.contains(active)) {
+        event.preventDefault();
+        first.focus();
+      } else if (event.shiftKey && active === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && active === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      if (opener && document.contains(opener)) opener.focus();
+    };
+  }, [consentOpen]);
 
   const sendConsent = async (decision: 'allow_once' | 'always' | 'skip') => {
     setBusy(true);
@@ -108,7 +150,7 @@ export function WorktreeSetupPanel({
       const res = await source.command(
         { type: 'worktree_setup_consent', session_id: sessionId, decision },
         'worktree_setup_status',
-        120000,
+        15000,
       );
       const next = (res.setup as WorktreeSetupState | null | undefined) ?? null;
       setSetup(next);
@@ -118,10 +160,12 @@ export function WorktreeSetupPanel({
         onToast?.('Worktree setup finished.');
       }
     } catch (e) {
+      // The choice may still have been applied; re-read so the UI shows the real state.
+      void fetchStatus();
       setActionError(
         e instanceof Error
-          ? `${e.message} Try again or skip setup.`
-          : 'Could not send your setup choice. Try again or skip setup.',
+          ? `${e.message} Your choice may not have reached Gnomcode. Check the status below, then try again or skip setup.`
+          : 'Could not send your setup choice. Check the status below, then try again or skip setup.',
       );
     } finally {
       setBusy(false);
@@ -135,7 +179,7 @@ export function WorktreeSetupPanel({
       const res = await source.command(
         { type: 'worktree_setup_retry', session_id: sessionId, overwrite },
         'worktree_setup_status',
-        120000,
+        15000,
       );
       const next = (res.setup as WorktreeSetupState | null | undefined) ?? null;
       setSetup(next);
@@ -156,7 +200,7 @@ export function WorktreeSetupPanel({
   if (!setup || dismissed) return null;
 
   const consentDialog =
-    setup.phase === 'awaiting_consent'
+    consentOpen
       ? createPortal(
           <div className="modal-backdrop" role="presentation">
             <div
@@ -229,6 +273,14 @@ export function WorktreeSetupPanel({
                   type="button"
                   className="btn ghost"
                   disabled={busy}
+                  onClick={() => setDeferred(true)}
+                >
+                  Decide later
+                </button>
+                <button
+                  type="button"
+                  className="btn ghost"
+                  disabled={busy}
                   onClick={() => void sendConsent('skip')}
                 >
                   Skip
@@ -256,7 +308,8 @@ export function WorktreeSetupPanel({
         )
       : null;
 
-  const showBanner = setup.phase === 'running' || setup.phase === 'failed';
+  const waitingDeferred = setup.phase === 'awaiting_consent' && deferred;
+  const showBanner = setup.phase === 'running' || setup.phase === 'failed' || waitingDeferred;
 
   return (
     <>
@@ -265,14 +318,22 @@ export function WorktreeSetupPanel({
         <section
           className={`wt-setup-banner${setup.phase === 'failed' ? ' is-failed' : ''}`}
           role={setup.phase === 'failed' ? 'alert' : 'status'}
-          aria-live="polite"
           data-testid="worktree-setup-banner"
         >
           <div className="wt-setup-banner-head">
             <span className="wt-setup-banner-title">
-              {setup.phase === 'running' ? 'Setting up worktree...' : setup.failure?.what || 'Worktree setup failed'}
+              {setup.phase === 'running'
+                ? 'Setting up worktree. The agent may start before this finishes.'
+                : waitingDeferred
+                  ? 'Worktree setup is waiting for your decision. Nothing has run.'
+                  : setup.failure?.what || 'Worktree setup failed'}
             </span>
             <div className="wt-setup-banner-actions">
+              {waitingDeferred && (
+                <button type="button" className="btn sm primary" onClick={() => setDeferred(false)}>
+                  Review recipe
+                </button>
+              )}
               {setup.phase === 'failed' && (
                 <>
                   <button

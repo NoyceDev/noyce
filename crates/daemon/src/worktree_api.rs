@@ -300,8 +300,7 @@ pub(crate) async fn setup_status_handler(
     let root = wt::managed_root();
     Ok(match find(&state.db, &root, &id).await {
         Ok(record) => {
-            let setup = recipe::load_state(&root, &record.session_id)
-                .or_else(|| recipe::initialize_for_worktree(&root, &record));
+            let setup = recipe::load_state(&root, &record.session_id);
             Json(json!({"ok": true, "setup": setup})).into_response()
         }
         Err(error) => (
@@ -323,7 +322,7 @@ pub(crate) async fn setup_consent_handler(
     let root = wt::managed_root();
     Ok(match find(&state.db, &root, &id).await {
         Ok(record) => {
-            let setup = recipe::apply_consent(&root, &record, body.decision, body.overwrite).await;
+            let setup = recipe::apply_consent(&root, &record, body.decision, body.overwrite);
             Json(json!({"ok": true, "setup": setup})).into_response()
         }
         Err(error) => (
@@ -346,7 +345,7 @@ pub(crate) async fn setup_retry_handler(
     let overwrite = body.is_some_and(|Json(b)| b.overwrite);
     Ok(match find(&state.db, &root, &id).await {
         Ok(record) => {
-            let setup = recipe::retry_setup(&root, &record, overwrite).await;
+            let setup = recipe::retry_setup(&root, &record, overwrite);
             Json(json!({"ok": true, "setup": setup})).into_response()
         }
         Err(error) => (
@@ -399,8 +398,7 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
         let root = wt::managed_root();
         return match find(db, &root, id).await {
             Ok(record) => {
-                let setup = recipe::load_state(&root, &record.session_id)
-                    .or_else(|| recipe::initialize_for_worktree(&root, &record));
+                let setup = recipe::load_state(&root, &record.session_id);
                 json!({"type": "worktree_setup_status", "session_id": id, "setup": setup})
             }
             Err(error) => json!({"type": "error", "message": error.to_string()}),
@@ -422,7 +420,7 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             .unwrap_or(false);
         return match find(db, &root, id).await {
             Ok(record) => {
-                let setup = recipe::apply_consent(&root, &record, decision, overwrite).await;
+                let setup = recipe::apply_consent(&root, &record, decision, overwrite);
                 json!({"type": "worktree_setup_status", "session_id": id, "setup": setup})
             }
             Err(error) => json!({"type": "error", "message": error.to_string()}),
@@ -436,7 +434,7 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             .unwrap_or(false);
         return match find(db, &root, id).await {
             Ok(record) => {
-                let setup = recipe::retry_setup(&root, &record, overwrite).await;
+                let setup = recipe::retry_setup(&root, &record, overwrite);
                 json!({"type": "worktree_setup_status", "session_id": id, "setup": setup})
             }
             Err(error) => json!({"type": "error", "message": error.to_string()}),

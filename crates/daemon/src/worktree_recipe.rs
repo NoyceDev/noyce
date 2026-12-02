@@ -6,8 +6,9 @@ use gnomcode_core::worktree_recipe::{
     validate_relative_path,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(300);
@@ -100,21 +101,76 @@ fn canonical_repo_key(repo: &Path) -> String {
         .into_owned()
 }
 
+fn active_set() -> &'static Mutex<HashSet<String>> {
+    static ACTIVE: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    ACTIVE.get_or_init(Mutex::default)
+}
+
+fn active_key(root: &Path, session_id: &str) -> String {
+    format!("{}::{session_id}", root.display())
+}
+
+/// Marks a session as having a live setup task; released on drop.
+pub(crate) struct ActiveGuard(String);
+
+impl Drop for ActiveGuard {
+    fn drop(&mut self) {
+        active_set()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.0);
+    }
+}
+
+/// Claims the session for a setup run; `None` when one is already running.
+fn try_begin(root: &Path, session_id: &str) -> Option<ActiveGuard> {
+    let key = active_key(root, session_id);
+    let inserted = active_set()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(key.clone());
+    inserted.then_some(ActiveGuard(key))
+}
+
+fn is_active(root: &Path, session_id: &str) -> bool {
+    active_set()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains(&active_key(root, session_id))
+}
+
 /// Loads persisted setup state for a worktree session, if any.
+///
+/// A state saved as `Running` with no live task (the app closed mid-setup) is reported as
+/// `Failed` with recovery guidance, so the banner never spins forever.
 pub(crate) fn load_state(root: &Path, session_id: &str) -> Option<WorktreeSetupState> {
-    if session_id.is_empty() || session_id.len() > 128 || session_id.contains(['/', '\\', '.']) {
-        // Allow dots in session ids except leading dot or '..'
-        if session_id.is_empty()
-            || session_id.len() > 128
-            || session_id.starts_with('.')
-            || session_id.contains("..")
-            || session_id.contains(['/', '\\'])
-        {
-            return None;
-        }
+    if session_id.is_empty()
+        || session_id.len() > 128
+        || session_id.starts_with('.')
+        || session_id.contains("..")
+        || session_id.contains(['/', '\\'])
+    {
+        return None;
     }
     let bytes = std::fs::read(setup_state_path(root, session_id)).ok()?;
-    serde_json::from_slice(&bytes).ok()
+    let mut state: WorktreeSetupState = serde_json::from_slice(&bytes).ok()?;
+    if state.phase == SetupPhase::Running && !is_active(root, session_id) {
+        for step in &mut state.steps {
+            if step.status == StepStatus::Running {
+                step.status = StepStatus::Failed;
+            }
+        }
+        state.phase = SetupPhase::Failed;
+        state.failure = Some(SetupFailure {
+            what: "Worktree setup was interrupted".to_owned(),
+            why: "Gnomcode closed or restarted while setup was running.".to_owned(),
+            recovery: "Select Retry. Steps that already finished are kept and setup resumes at the step that was interrupted.".to_owned(),
+            needs_overwrite: false,
+        });
+        state.updated_at = now_rfc3339();
+        let _ = save_state(root, &state);
+    }
+    Some(state)
 }
 
 /// Persists setup state for a worktree session.
@@ -134,12 +190,16 @@ pub(crate) fn save_state(root: &Path, state: &WorktreeSetupState) -> Result<(), 
         recovery: "Retry setup.".to_owned(),
         needs_overwrite: false,
     })?;
-    std::fs::write(&path, bytes).map_err(|e| SetupFailure {
-        what: "Could not write worktree setup state".to_owned(),
-        why: e.to_string(),
-        recovery: "Check disk space and permissions, then retry.".to_owned(),
-        needs_overwrite: false,
-    })
+    // Write-then-rename so a concurrent reader never sees a half-written file.
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, bytes)
+        .and_then(|()| std::fs::rename(&tmp, &path))
+        .map_err(|e| SetupFailure {
+            what: "Could not write worktree setup state".to_owned(),
+            why: e.to_string(),
+            recovery: "Check disk space and permissions, then retry.".to_owned(),
+            needs_overwrite: false,
+        })
 }
 
 /// Returns `true` if the user previously selected "Always for this repo" for this exact recipe hash.
@@ -323,27 +383,81 @@ pub(crate) fn copy_entry(
 
     let dst = wt_canon.join(&normalized);
     if src_canon.is_dir() {
-        copy_dir_recursive(&repo_canon, &src_canon, &dst, &normalized, allow_overwrite)
+        copy_dir_recursive(
+            &repo_canon,
+            &wt_canon,
+            &src_canon,
+            &dst,
+            &normalized,
+            allow_overwrite,
+        )
     } else {
-        copy_single_file(&src_canon, &dst, &normalized, allow_overwrite)
+        copy_single_file(&wt_canon, &src_canon, &dst, &normalized, allow_overwrite)
+    }
+}
+
+/// Refuses to write through a symlink anywhere between the worktree root and `dst`.
+///
+/// The worktree is checked-out repository content, so a committed symlink such as
+/// `config -> ~/.ssh` could otherwise redirect a copy outside the worktree.
+fn refuse_symlink_dest(wt_canon: &Path, dst: &Path, rel: &str) -> Result<(), SetupFailure> {
+    let tail = dst.strip_prefix(wt_canon).map_err(|_| SetupFailure {
+        what: format!("Refused to copy {rel}"),
+        why: "The destination is outside the worktree.".to_owned(),
+        recovery: "Use a relative path inside the repository in your recipe, then retry."
+            .to_owned(),
+        needs_overwrite: false,
+    })?;
+    let mut cur = wt_canon.to_path_buf();
+    for component in tail.components() {
+        cur.push(component);
+        match std::fs::symlink_metadata(&cur) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(SetupFailure {
+                    what: format!("Refused to copy {rel}"),
+                    why: "The destination in this worktree is a symbolic link, so writing would leave the worktree."
+                        .to_owned(),
+                    recovery: "Remove the symlink from the repository or the worktree, or drop this path from the recipe, then select Retry."
+                        .to_owned(),
+                    needs_overwrite: false,
+                });
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(e) => {
+                return Err(SetupFailure {
+                    what: format!("Could not inspect destination for {rel}"),
+                    why: e.to_string(),
+                    recovery: "Check folder permissions in the worktree and retry.".to_owned(),
+                    needs_overwrite: false,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn exists_error(display_rel: &str) -> SetupFailure {
+    SetupFailure {
+        what: format!("Skipped overwriting {display_rel}"),
+        why: format!("{display_rel} already exists in this worktree."),
+        recovery:
+            "Select Retry and overwrite to replace existing files, or keep the file already in the worktree."
+                .to_owned(),
+        needs_overwrite: true,
     }
 }
 
 fn copy_single_file(
+    wt_canon: &Path,
     src_canon: &Path,
     dst: &Path,
     display_rel: &str,
     allow_overwrite: bool,
 ) -> Result<(), SetupFailure> {
-    if dst.exists() && !allow_overwrite {
-        return Err(SetupFailure {
-            what: format!("Skipped overwriting {display_rel}"),
-            why: format!("{display_rel} already exists in this worktree."),
-            recovery:
-                "Select Retry and overwrite to replace existing files, or keep the file already in the worktree."
-                    .to_owned(),
-            needs_overwrite: true,
-        });
+    refuse_symlink_dest(wt_canon, dst, display_rel)?;
+    if !allow_overwrite && std::fs::symlink_metadata(dst).is_ok() {
+        return Err(exists_error(display_rel));
     }
     if let Some(parent) = dst.parent() {
         std::fs::create_dir_all(parent).map_err(|e| SetupFailure {
@@ -352,23 +466,47 @@ fn copy_single_file(
             recovery: "Check folder permissions in the worktree and retry.".to_owned(),
             needs_overwrite: false,
         })?;
+        refuse_symlink_dest(wt_canon, dst, display_rel)?;
     }
-    std::fs::copy(src_canon, dst).map_err(|e| SetupFailure {
+    let copy_failed = |e: std::io::Error| SetupFailure {
         what: format!("Could not copy {display_rel}"),
         why: e.to_string(),
         recovery: "Check file permissions and disk space, then retry.".to_owned(),
         needs_overwrite: false,
-    })?;
+    };
+    if allow_overwrite {
+        std::fs::copy(src_canon, dst).map_err(copy_failed)?;
+    } else {
+        // create_new never follows a symlink and fails if anything appeared since the check.
+        let mut out = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(dst)
+        {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err(exists_error(display_rel));
+            }
+            Err(e) => return Err(copy_failed(e)),
+        };
+        let mut input = std::fs::File::open(src_canon).map_err(copy_failed)?;
+        std::io::copy(&mut input, &mut out).map_err(copy_failed)?;
+        if let Ok(meta) = std::fs::metadata(src_canon) {
+            let _ = std::fs::set_permissions(dst, meta.permissions());
+        }
+    }
     Ok(())
 }
 
 fn copy_dir_recursive(
     repo_canon: &Path,
+    wt_canon: &Path,
     src_dir: &Path,
     dst_dir: &Path,
     display_rel: &str,
     allow_overwrite: bool,
 ) -> Result<(), SetupFailure> {
+    refuse_symlink_dest(wt_canon, dst_dir, display_rel)?;
     std::fs::create_dir_all(dst_dir).map_err(|e| SetupFailure {
         what: format!("Could not create directory {display_rel}"),
         why: e.to_string(),
@@ -410,13 +548,20 @@ fn copy_dir_recursive(
         if child_canon.is_dir() {
             copy_dir_recursive(
                 repo_canon,
+                wt_canon,
                 &child_canon,
                 &child_dst,
                 &child_rel,
                 allow_overwrite,
             )?;
         } else {
-            copy_single_file(&child_canon, &child_dst, &child_rel, allow_overwrite)?;
+            copy_single_file(
+                wt_canon,
+                &child_canon,
+                &child_dst,
+                &child_rel,
+                allow_overwrite,
+            )?;
         }
     }
     Ok(())
@@ -502,11 +647,12 @@ async fn run_setup_command(worktree_root: &Path, cmd: &str) -> Result<(), SetupF
     })
 }
 
-/// Runs all copy and setup steps synchronously/sequentially and updates persisted state.
-pub(crate) async fn execute_setup(
+/// Runs the copy and setup steps in order, skipping completed ones, and persists progress.
+async fn execute_setup(
     root: &Path,
     mut state: WorktreeSetupState,
     allow_overwrite: bool,
+    _guard: ActiveGuard,
 ) -> WorktreeSetupState {
     state.phase = SetupPhase::Running;
     state.failure = None;
@@ -518,6 +664,10 @@ pub(crate) async fn execute_setup(
 
     let copy_count = state.copy.len();
     for idx in 0..state.steps.len() {
+        // A retry resumes: steps that already finished are not repeated.
+        if state.steps[idx].status == StepStatus::Completed {
+            continue;
+        }
         state.steps[idx].status = StepStatus::Running;
         state.steps[idx].detail = None;
         state.updated_at = now_rfc3339();
@@ -611,28 +761,56 @@ pub(crate) fn initialize_for_worktree(
         failure: None,
         updated_at: now_rfc3339(),
     };
-    let _ = save_state(root, &state);
 
-    if phase == SetupPhase::Running {
-        let root_owned = root.to_path_buf();
-        let state_clone = state.clone();
-        tokio::spawn(async move {
-            let _ = execute_setup(&root_owned, state_clone, false).await;
-        });
+    if phase == SetupPhase::Running
+        && let Some(guard) = try_begin(root, &record.session_id)
+    {
+        return Some(spawn_setup(root, state, false, guard));
     }
-
+    let _ = save_state(root, &state);
     Some(state)
 }
 
+/// Marks the state `Running`, persists it, and runs setup in the background.
+///
+/// Returns immediately so callers (and the UI) never block on long commands; progress is
+/// read by polling the persisted state.
+fn spawn_setup(
+    root: &Path,
+    mut state: WorktreeSetupState,
+    allow_overwrite: bool,
+    guard: ActiveGuard,
+) -> WorktreeSetupState {
+    state.phase = SetupPhase::Running;
+    state.failure = None;
+    for step in &mut state.steps {
+        if step.status != StepStatus::Completed {
+            step.status = StepStatus::Pending;
+            step.detail = None;
+        }
+    }
+    state.updated_at = now_rfc3339();
+    let _ = save_state(root, &state);
+    let root_owned = root.to_path_buf();
+    let run_state = state.clone();
+    tokio::spawn(async move {
+        let _ = execute_setup(&root_owned, run_state, allow_overwrite, guard).await;
+    });
+    state
+}
+
 /// Applies a user's consent decision (`allow_once`, `always`, `skip`) for a worktree session.
-pub(crate) async fn apply_consent(
+///
+/// Only a session that is waiting for consent accepts a decision, so a second click or a
+/// second device cannot start a concurrent run. Execution continues in the background.
+pub(crate) fn apply_consent(
     root: &Path,
     record: &WorktreeRecord,
     decision: ConsentDecision,
     allow_overwrite: bool,
 ) -> WorktreeSetupState {
-    let mut state = load_state(root, &record.session_id).unwrap_or_else(|| {
-        initialize_for_worktree(root, record).unwrap_or(WorktreeSetupState {
+    let Some(mut state) = load_state(root, &record.session_id) else {
+        return WorktreeSetupState {
             session_id: record.session_id.clone(),
             repo: record.repo.clone(),
             worktree_path: record.path.clone(),
@@ -644,8 +822,11 @@ pub(crate) async fn apply_consent(
             steps: Vec::new(),
             failure: None,
             updated_at: now_rfc3339(),
-        })
-    });
+        };
+    };
+    if state.phase != SetupPhase::AwaitingConsent {
+        return state;
+    }
 
     match decision {
         ConsentDecision::Skip => {
@@ -660,7 +841,7 @@ pub(crate) async fn apply_consent(
             let _ = save_state(root, &state);
             state
         }
-        ConsentDecision::AllowOnce => execute_setup(root, state, allow_overwrite).await,
+        ConsentDecision::AllowOnce => start_consented(root, state, allow_overwrite),
         ConsentDecision::Always => {
             if !state.recipe_hash.is_empty()
                 && let Err(failure) =
@@ -672,13 +853,24 @@ pub(crate) async fn apply_consent(
                 let _ = save_state(root, &state);
                 return state;
             }
-            execute_setup(root, state, allow_overwrite).await
+            start_consented(root, state, allow_overwrite)
         }
     }
 }
 
+fn start_consented(
+    root: &Path,
+    state: WorktreeSetupState,
+    allow_overwrite: bool,
+) -> WorktreeSetupState {
+    match try_begin(root, &state.session_id) {
+        Some(guard) => spawn_setup(root, state, allow_overwrite, guard),
+        None => state,
+    }
+}
+
 /// Retries setup for a worktree, re-reading the recipe from the main checkout.
-pub(crate) async fn retry_setup(
+pub(crate) fn retry_setup(
     root: &Path,
     record: &WorktreeRecord,
     allow_overwrite: bool,
@@ -724,9 +916,17 @@ pub(crate) async fn retry_setup(
 
     let hash = consent_hash(&recipe);
     let previous = load_state(root, &record.session_id);
-    let same_hash = previous
-        .as_ref()
-        .is_some_and(|prev| prev.recipe_hash == hash && prev.phase != SetupPhase::AwaitingConsent);
+    if let Some(prev) = &previous
+        && prev.phase == SetupPhase::Running
+    {
+        // Already running (this device or another): never start a second run.
+        return prev.clone();
+    }
+    // Commands run without a fresh prompt only when the user already decided on this exact
+    // recipe and it ran (Failed/Completed). A skipped or never-answered recipe asks again.
+    let same_hash = previous.as_ref().is_some_and(|prev| {
+        prev.recipe_hash == hash && matches!(prev.phase, SetupPhase::Failed | SetupPhase::Completed)
+    });
 
     if recipe.requires_consent() && !same_hash && !is_consented(root, repo_root, &hash) {
         let state = WorktreeSetupState {
@@ -746,20 +946,31 @@ pub(crate) async fn retry_setup(
         return state;
     }
 
+    let mut steps = build_steps(&recipe);
+    if same_hash && let Some(prev) = &previous {
+        for (step, old) in steps.iter_mut().zip(&prev.steps) {
+            if old.status == StepStatus::Completed {
+                step.status = StepStatus::Completed;
+            }
+        }
+    }
     let state = WorktreeSetupState {
         session_id: record.session_id.clone(),
         repo: record.repo.clone(),
         worktree_path: record.path.clone(),
         recipe_hash: hash,
         phase: SetupPhase::Running,
-        steps: build_steps(&recipe),
+        steps,
         copy: recipe.copy,
         setup: recipe.setup,
         tabs: recipe.tabs,
         failure: None,
         updated_at: now_rfc3339(),
     };
-    execute_setup(root, state, allow_overwrite).await
+    match try_begin(root, &record.session_id) {
+        Some(guard) => spawn_setup(root, state, allow_overwrite, guard),
+        None => state,
+    }
 }
 
 #[cfg(test)]
@@ -847,7 +1058,9 @@ mod tests {
         assert_eq!(initial.phase, SetupPhase::AwaitingConsent);
         assert!(!wt.join(".env").exists());
 
-        let after_always = apply_consent(&root, &record, ConsentDecision::Always, false).await;
+        let started = apply_consent(&root, &record, ConsentDecision::Always, false);
+        assert_eq!(started.phase, SetupPhase::Running);
+        let after_always = wait_done(&root, &record.session_id).await;
         assert_eq!(after_always.phase, SetupPhase::Completed);
         assert!(wt.join(".env").exists());
         assert!(is_consented(&root, &repo, &initial.recipe_hash));
@@ -862,5 +1075,141 @@ mod tests {
         let new_hash = consent_hash(&updated);
         assert_ne!(new_hash, initial.recipe_hash);
         assert!(!is_consented(&root, &repo, &new_hash));
+    }
+
+    async fn wait_done(root: &Path, id: &str) -> WorktreeSetupState {
+        for _ in 0..200 {
+            if let Some(state) = load_state(root, id)
+                && state.phase != SetupPhase::Running
+            {
+                return state;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("setup did not finish in time");
+    }
+
+    #[cfg(windows)]
+    const NEEDS_OK_FILE: &str = "type ok.txt";
+    #[cfg(not(windows))]
+    const NEEDS_OK_FILE: &str = "cat ok.txt";
+
+    fn recipe_fixture(setup_cmd: &str) -> (TempDir, PathBuf, PathBuf, PathBuf, WorktreeRecord) {
+        let dir = TempDir::new().expect("tempdir");
+        let root = dir.path().join("managed");
+        let repo = dir.path().join("repo");
+        let wt = dir.path().join("wt");
+        std::fs::create_dir_all(repo.join(".gnomcode")).expect("gnomcode dir");
+        std::fs::create_dir_all(&wt).expect("wt");
+        std::fs::write(repo.join(".env"), "FOO=1\n").expect("env");
+        std::fs::write(
+            repo.join(".gnomcode").join("worktree.yaml"),
+            format!("copy:\n  - .env\nsetup:\n  - {setup_cmd}\n"),
+        )
+        .expect("recipe");
+        let record = sample_record(&repo, &wt);
+        (dir, root, repo, wt, record)
+    }
+
+    #[tokio::test]
+    async fn retry_resumes_at_failed_step_without_recopying() {
+        let (_dir, root, _repo, wt, record) = recipe_fixture(NEEDS_OK_FILE);
+        initialize_for_worktree(&root, &record).expect("recipe");
+        apply_consent(&root, &record, ConsentDecision::AllowOnce, false);
+        let failed = wait_done(&root, &record.session_id).await;
+        assert_eq!(failed.phase, SetupPhase::Failed);
+        assert_eq!(failed.steps[0].status, StepStatus::Completed);
+
+        std::fs::write(wt.join(".env"), "FOO=edited\n").expect("edit");
+        std::fs::write(wt.join("ok.txt"), "ok").expect("marker");
+        retry_setup(&root, &record, false);
+        let done = wait_done(&root, &record.session_id).await;
+        assert_eq!(done.phase, SetupPhase::Completed, "{:?}", done.failure);
+        assert_eq!(
+            std::fs::read_to_string(wt.join(".env")).expect("env"),
+            "FOO=edited\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn skipped_recipe_asks_again_on_retry() {
+        let (_dir, root, _repo, wt, record) = recipe_fixture("echo hi");
+        initialize_for_worktree(&root, &record).expect("recipe");
+        apply_consent(&root, &record, ConsentDecision::Skip, false);
+        let retried = retry_setup(&root, &record, false);
+        assert_eq!(retried.phase, SetupPhase::AwaitingConsent);
+        assert!(!wt.join(".env").exists());
+    }
+
+    #[tokio::test]
+    async fn second_consent_does_not_start_a_second_run() {
+        let (_dir, root, _repo, _wt, record) = recipe_fixture("echo hi");
+        initialize_for_worktree(&root, &record).expect("recipe");
+        let first = apply_consent(&root, &record, ConsentDecision::AllowOnce, false);
+        assert_eq!(first.phase, SetupPhase::Running);
+        let second = apply_consent(&root, &record, ConsentDecision::AllowOnce, false);
+        assert_ne!(second.phase, SetupPhase::AwaitingConsent);
+        let done = wait_done(&root, &record.session_id).await;
+        assert_eq!(done.phase, SetupPhase::Completed);
+    }
+
+    #[test]
+    fn stale_running_state_is_reported_failed_with_recovery() {
+        let (_dir, root, repo, wt, record) = recipe_fixture("echo hi");
+        let state = WorktreeSetupState {
+            session_id: record.session_id.clone(),
+            repo: repo.to_string_lossy().into_owned(),
+            worktree_path: wt.to_string_lossy().into_owned(),
+            recipe_hash: "h".to_owned(),
+            phase: SetupPhase::Running,
+            copy: vec![],
+            setup: vec!["echo hi".to_owned()],
+            tabs: vec![],
+            steps: vec![SetupStep {
+                kind: "setup".to_owned(),
+                label: "echo hi".to_owned(),
+                status: StepStatus::Running,
+                detail: None,
+            }],
+            failure: None,
+            updated_at: now_rfc3339(),
+        };
+        save_state(&root, &state).expect("save");
+        let loaded = load_state(&root, &record.session_id).expect("state");
+        assert_eq!(loaded.phase, SetupPhase::Failed);
+        assert!(loaded.failure.expect("failure").recovery.contains("Retry"));
+    }
+
+    fn try_symlink(target: &Path, link: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(target, link).is_ok()
+        }
+        #[cfg(windows)]
+        {
+            std::os::windows::fs::symlink_dir(target, link).is_ok()
+        }
+    }
+
+    #[test]
+    fn copy_never_writes_through_a_symlinked_destination() {
+        let dir = TempDir::new().expect("tempdir");
+        let repo = dir.path().join("repo");
+        let wt = dir.path().join("wt");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(repo.join("config")).expect("repo");
+        std::fs::create_dir_all(&wt).expect("wt");
+        std::fs::create_dir_all(&outside).expect("outside");
+        std::fs::write(repo.join("config").join("a.txt"), "data").expect("src");
+        if !try_symlink(&outside, &wt.join("config")) {
+            return; // symlinks unavailable (unprivileged Windows)
+        }
+        for overwrite in [false, true] {
+            let err = copy_entry(&repo, &wt, "config", overwrite).expect_err("must refuse");
+            assert!(err.why.contains("symbolic link"), "{err:?}");
+            let err = copy_entry(&repo, &wt, "config/a.txt", overwrite).expect_err("must refuse");
+            assert!(err.why.contains("symbolic link"), "{err:?}");
+        }
+        assert!(!outside.join("a.txt").exists());
     }
 }
