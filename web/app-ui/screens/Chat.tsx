@@ -15,6 +15,7 @@ import { Resizer, useStoredWidth } from '../ui/Resizer';
 import { WorkspaceToolControls, WorkspaceToolTabs } from '../ui/WorkspaceToolTabs';
 import { type ToolName, type WorkspacePane } from '../ui/workspace-layout';
 import { BrowserPane } from '../ui/BrowserPane';
+import { PreviewPorts } from '../ui/PreviewPorts';
 import { DiffView } from '../ui/DiffView';
 import { DockTargets, MovePaneControl, OverviewDivider, OverviewLayout, paneLabels, PaneDragHandle, SplitDividers, startPaneDrag, usePaneDrop, useSplitPanes, type useWorkspaceLayout } from '../ui/WorkspaceLayout';
 import { Composer } from '../shell/Composer';
@@ -719,6 +720,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
             window.setTimeout(() => document.querySelector('[data-pane="overview"]')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 0);
           }}
           onOpenTerminal={() => openTerminal('workspace')}
+          previewPorts={<PreviewPorts key={chat.id} source={source} sessionId={chat.hostedId || chat.id} onOpenPane={openBrowser} />}
           onSendFeedback={watchOnly ? undefined : (feedback) => act(() => source.send(chat.id, feedback).then(() => load()))}
           onRefresh={() => setChangesTick((t) => t + 1)}
           onToast={setToast}

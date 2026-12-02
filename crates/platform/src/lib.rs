@@ -4,6 +4,7 @@
 pub mod editor;
 pub mod executables;
 pub mod keepawake;
+pub mod listening_ports;
 pub mod workspaces;
 pub mod wsl;
 
