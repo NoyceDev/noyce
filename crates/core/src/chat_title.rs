@@ -316,8 +316,11 @@ mod tests {
             assert_eq!(clean_title(Some(text)).as_deref(), Some(text));
         }
         assert_eq!(
-            title("Compare these
-see <ide_selection> docs").as_deref(),
+            title(
+                "Compare these
+see <ide_selection> docs"
+            )
+            .as_deref(),
             Some("Compare these")
         );
     }
