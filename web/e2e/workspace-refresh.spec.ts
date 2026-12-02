@@ -36,7 +36,7 @@ test('controls share row heights and vertical form widths', async ({ page, openA
   await page.getByRole('button', { name: 'Recurring tasks', exact: true }).click();
   await page.getByRole('button', { name: 'New task', exact: true }).click();
   const widths = await Promise.all([
-    page.getByLabel('Task agent'), page.getByLabel('Schedule name'), page.getByLabel('Trigger type'),
+    page.getByRole('combobox', { name: 'Task agent' }), page.getByLabel('Schedule name'), page.getByRole('combobox', { name: 'Trigger type' }),
     page.getByLabel('Maintenance prompt'), page.getByRole('button', { name: 'Save recurring task', exact: true }),
   ].map(async (item) => (await item.boundingBox())!.width));
   expect(Math.max(...widths) - Math.min(...widths)).toBeLessThanOrEqual(1);
@@ -306,9 +306,12 @@ test('chat pane docks by drag and keyboard and preserves its position after relo
   await page.reload();
   await expect.poll(async () => (await chat.boundingBox())!.y > (await overview.boundingBox())!.y).toBe(true);
   await page.getByLabel('Move workspace pane', { exact: true }).click();
-  await page.getByRole('combobox', { name: 'Pane', exact: true }).selectOption('chat');
-  await page.getByRole('combobox', { name: 'Target', exact: true }).selectOption('overview');
-  await page.getByRole('combobox', { name: 'Placement', exact: true }).selectOption('right');
+  await page.getByRole('combobox', { name: 'Pane', exact: true }).click();
+  await page.getByRole('option', { name: 'Chat', exact: true }).click();
+  await page.getByRole('combobox', { name: 'Target', exact: true }).click();
+  await page.getByRole('option', { name: 'Overview', exact: true }).click();
+  await page.getByRole('combobox', { name: 'Placement', exact: true }).click();
+  await page.getByRole('option', { name: 'Right of', exact: true }).click();
   await page.getByRole('button', { name: 'Move pane', exact: true }).click();
   await expect.poll(async () => (await chat.boundingBox())!.x > (await overview.boundingBox())!.x).toBe(true);
 });

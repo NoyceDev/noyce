@@ -257,7 +257,7 @@ function XTermView({ source, terminalId }: { source: Source; terminalId: string 
       {/* Shown on touch screens. A press must not take focus, or the phone keyboard closes. */}
       <div className="term-keys" role="toolbar" aria-label="Terminal keys">
         {TERM_KEYS.map((k) => (
-          <button key={k.key} type="button" aria-label={k.name} onPointerDown={(e) => e.preventDefault()} onClick={() => sendKey.current(k.key)}>{k.label}</button>
+          <button key={k.key} type="button" className="term-key" aria-label={k.name} onPointerDown={(e) => e.preventDefault()} onClick={() => sendKey.current(k.key)}>{k.label}</button>
         ))}
       </div>
     </>
@@ -309,7 +309,7 @@ export function TerminalPane({ source, chat, workspace = false, terminalId, labe
         <div className="term-tabs" role="tablist" aria-label="Terminals">
           {shells.map((id, n) => (
             <div key={id} className="term-tab" data-active={id === active || undefined}>
-              <button type="button" role="tab" aria-selected={id === active} onClick={() => setActive(id)}><Icon name="terminal" size={13} />Shell {n + 1}</button>
+              <button type="button" className="term-tab-label" role="tab" aria-selected={id === active} onClick={() => setActive(id)}><Icon name="terminal" size={13} />Shell {n + 1}</button>
               <button type="button" className="term-tab-x" aria-label={`Close shell ${n + 1}`} title="Close and end this shell" onClick={() => close(id)}><Icon name="close" size={12} /></button>
             </div>
           ))}

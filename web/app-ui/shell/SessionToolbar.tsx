@@ -403,7 +403,7 @@ export function SessionToolbar({
                   onChange={(e) => setBranchInput(e.target.value)}
                 />
                 <label className="small">
-                  <input type="checkbox" checked={createBranch} onChange={(e) => setCreateBranch(e.target.checked)} /> Create new branch
+                  <input className="control-check" type="checkbox" checked={createBranch} onChange={(e) => setCreateBranch(e.target.checked)} /> Create new branch
                 </label>
                 <div className="row-actions">
                   <button type="button" className="btn sm" onClick={() => setPanel(null)}>Cancel</button>
@@ -478,7 +478,7 @@ export function SessionToolbar({
                           <div className="ov-label">CI checks</div>
                           {prStatus.checks.map((c, idx) => (
                             <label key={`${c.name}-${idx}`} className="check-item small" style={{ display: 'flex', gap: 8, alignItems: 'center', padding: '4px 0' }}>
-                              <input type="checkbox" checked={Boolean(selectedChecks[idx])} onChange={(e) => setSelectedChecks((s) => ({ ...s, [idx]: e.target.checked }))} />
+                              <input className="control-check" type="checkbox" checked={Boolean(selectedChecks[idx])} onChange={(e) => setSelectedChecks((s) => ({ ...s, [idx]: e.target.checked }))} />
                               <span className="grow">{c.name}</span>
                               <span className="meta">{c.conclusion || c.status}</span>
                             </label>
@@ -490,7 +490,7 @@ export function SessionToolbar({
                           <div className="ov-label">Review feedback (untrusted external text)</div>
                           {prStatus.reviews.map((r, idx) => (
                             <label key={`${r.author}-${idx}`} className="check-item small" style={{ display: 'flex', gap: 8, alignItems: 'flex-start', padding: '4px 0' }}>
-                              <input type="checkbox" checked={Boolean(selectedReviews[idx])} onChange={(e) => setSelectedReviews((s) => ({ ...s, [idx]: e.target.checked }))} />
+                              <input className="control-check" type="checkbox" checked={Boolean(selectedReviews[idx])} onChange={(e) => setSelectedReviews((s) => ({ ...s, [idx]: e.target.checked }))} />
                               <span className="grow"><b>@{r.author}</b> ({r.state}): {r.body}</span>
                             </label>
                           ))}
