@@ -387,6 +387,7 @@ function Agents({ api }: { api: DesktopApi }) {
           ))}
         </Group>
       ))}
+      <WslDistros api={api} />
       <Group title="Trusted projects">
         {(approvals.value?.projects || []).length === 0 && <Row title="No trusted projects" desc="Agents ask once the first time they work in a folder." />}
         {(approvals.value?.projects || []).map((path) => (
@@ -397,6 +398,46 @@ function Agents({ api }: { api: DesktopApi }) {
       </Group>
       {status.error && <p className="error">{status.error}</p>}
     </>
+  );
+}
+
+type WslDistro = { name: string; label: string; running: boolean; claude_hook: 'integrated' | 'missing' | 'unknown' };
+
+/** Each WSL distro is set up on its own: its Claude Code gets the hook and a status line tagged with it. */
+function WslDistros({ api }: { api: DesktopApi }) {
+  const list = useSetting<{ distros: WslDistro[] }>(api, 'wsl/distros');
+  const [busy, setBusy] = useState('');
+  const [notes, setNotes] = useState<Record<string, { ok: boolean; text: string }>>({});
+  const distros = list.value?.distros || [];
+  if (list.value && distros.length === 0 && !list.error) return null;
+  const setUp = async (name: string) => {
+    setBusy(name);
+    try {
+      const r = await api.post<{ ok: boolean; message: string }>('wsl/integrate', { distro: name });
+      setNotes((n) => ({ ...n, [name]: { ok: r.ok, text: r.message } }));
+      list.reload();
+    } catch (e) {
+      setNotes((n) => ({ ...n, [name]: { ok: false, text: `Could not set up ${name}: ${reason(e, 'the desktop did not answer')}. Try again.` } }));
+    } finally {
+      setBusy('');
+    }
+  };
+  return (
+    <Group title="WSL">
+      {list.value === null && !list.error && <SkSettings rows={1} />}
+      {distros.map((d) => (
+        <Row
+          key={d.name}
+          title={d.label}
+          desc={notes[d.name]?.text || (!d.running ? 'Not running. Start it (open a terminal in it), then set it up here.' : d.claude_hook === 'integrated' ? 'Claude Code limits and approvals from this distro are shown separately.' : d.claude_hook === 'missing' ? 'Claude Code here is not set up, so its limits and approvals do not reach Gnomcode.' : 'No Claude Code settings found yet. Run Claude once in this distro, then set it up.')}
+        >
+          {d.running && d.claude_hook !== 'integrated'
+            ? <button type="button" className="btn outline" disabled={busy !== ''} onClick={() => void setUp(d.name)}>{busy === d.name ? 'Setting up...' : 'Set up'}</button>
+            : <span className={`status ${d.claude_hook === 'integrated' ? 'ok' : ''}`}>{d.claude_hook === 'integrated' ? 'Set up' : d.running ? 'Waiting' : 'Stopped'}</span>}
+        </Row>
+      ))}
+      {list.error && <p className="error">{list.error} <button type="button" className="btn outline" onClick={list.reload}>Retry</button></p>}
+    </Group>
   );
 }
 

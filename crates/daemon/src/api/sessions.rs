@@ -291,12 +291,14 @@ pub(super) async fn wsl_integrate_handler(
             return Err(format!("{distro} is not running or has no Claude settings yet. Start Claude there once, then retry."));
         }
         let mut done = 0;
-        for (dir, _) in states.into_iter().filter(|(_, hooked)| !hooked) {
+        // Re-running is safe and upgrades older hooks to tag readings with this distro.
+        for (dir, _) in states {
             let mut command = std::process::Command::new(&exe);
             command
                 .args(["integrate", "claude"])
                 .env("CLAUDE_CONFIG_DIR", &dir)
                 .env("GNOMCODE_HOOK_EXE", &interop)
+                .env("GNOMCODE_STATUS_ORIGIN", format!("wsl:{distro}"))
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null());
@@ -310,7 +312,7 @@ pub(super) async fn wsl_integrate_handler(
             }
             done += 1;
         }
-        Ok(format!("Claude hook installed in {distro} ({done} profile(s))."))
+        Ok(format!("Set up in {distro} ({done} profile(s)). Its Claude limits appear on their own card after Claude Code there next updates its status line."))
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;

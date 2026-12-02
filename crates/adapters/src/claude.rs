@@ -638,6 +638,13 @@ pub fn parse_status_limits(bytes: &[u8]) -> Vec<QuotaSnapshot> {
     let Ok(value) = serde_json::from_slice::<Value>(bytes) else {
         return Vec::new();
     };
+    // A status line integrated in a WSL distro tags its readings; anything else is the host.
+    let origin = value
+        .get("origin")
+        .and_then(Value::as_str)
+        .filter(|o| gnomcode_core::wsl::valid_origin(o))
+        .unwrap_or_default()
+        .to_owned();
     let Some(observed_at) = value
         .get("observed_at")
         .and_then(Value::as_str)
@@ -666,7 +673,7 @@ pub fn parse_status_limits(bytes: &[u8]) -> Vec<QuotaSnapshot> {
             plan: None,
             basis: TrustLevel::Exact,
             observed_at,
-            origin: String::new(),
+            origin: origin.clone(),
         })
     })
     .collect()

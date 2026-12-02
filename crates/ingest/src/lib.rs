@@ -296,15 +296,35 @@ pub fn ingest_all(db: &mut Database) -> Result<u64, Error> {
     let discovered = scan_log_files(&roots);
     let repair_chat_format = db.chat_format_needs_repair()?;
     let total = ingest_files(db, &roots, &discovered, repair_chat_format)?;
-    ingest_claude_status_limits(
-        db,
-        &gnomcode_platform::gnomcode_home().join(CLAUDE_LIMITS_FILE),
-    )?;
+    // The host's readings plus one file per WSL distro whose Claude Code was integrated.
+    let home = gnomcode_platform::gnomcode_home();
+    let mut files = vec![home.join(CLAUDE_LIMITS_FILE)];
+    if let Ok(entries) = fs::read_dir(&home) {
+        files.extend(entries.flatten().map(|e| e.path()).filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("claude-limits-") && n.ends_with(".json"))
+        }));
+    }
+    for file in files {
+        ingest_claude_status_limits(db, &file)?;
+    }
     Ok(total)
 }
 
 /// Written by `gnomcode statusline` from Claude Code's status line input.
 pub const CLAUDE_LIMITS_FILE: &str = "claude-limits.json";
+
+pub use gnomcode_core::wsl::valid_origin as valid_limits_origin;
+
+/// The limits file for `origin`: the host keeps `claude-limits.json`, a distro its own file.
+#[must_use]
+pub fn claude_limits_file(origin: &str) -> String {
+    match origin.strip_prefix("wsl:") {
+        Some(distro) if valid_limits_origin(origin) => format!("claude-limits-wsl-{distro}.json"),
+        _ => CLAUDE_LIMITS_FILE.to_owned(),
+    }
+}
 
 fn ingest_claude_status_limits(db: &mut Database, path: &Path) -> Result<(), Error> {
     let Ok(bytes) = fs::read(path) else {
@@ -599,6 +619,47 @@ mod project_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wsl_status_limits_keep_their_origin_and_never_replace_the_hosts() {
+        let dir = tempfile::tempdir().expect("temp");
+        let limits = |origin: &str, used: f64| {
+            serde_json::json!({
+                "observed_at": chrono::Utc::now().to_rfc3339(),
+                "origin": origin,
+                "rate_limits": {"five_hour": {"used_percentage": used, "resets_at": chrono::Utc::now().timestamp() + 3600}},
+            })
+            .to_string()
+        };
+        let host = dir.path().join(super::claude_limits_file(""));
+        let wsl = dir
+            .path()
+            .join(super::claude_limits_file("wsl:Ubuntu-22.04"));
+        assert_ne!(host, wsl);
+        std::fs::write(&host, limits("", 10.0)).expect("host");
+        std::fs::write(&wsl, limits("wsl:Ubuntu-22.04", 80.0)).expect("wsl");
+        let mut db = gnomcode_store::Database::open_in_memory().expect("db");
+        super::ingest_claude_status_limits(&mut db, &host).expect("host ingest");
+        super::ingest_claude_status_limits(&mut db, &wsl).expect("wsl ingest");
+        let mut origins: Vec<_> = db
+            .get_latest_quota_snapshots()
+            .expect("quota")
+            .into_iter()
+            .filter(|q| q.provider == "claude-code")
+            .map(|q| q.origin)
+            .collect();
+        origins.sort();
+        origins.dedup();
+        assert_eq!(origins, ["", "wsl:Ubuntu-22.04"]);
+        assert!(
+            !super::valid_limits_origin("wsl:../x"),
+            "a distro name cannot leave the folder"
+        );
+        assert_eq!(
+            super::claude_limits_file("wsl:../x"),
+            super::CLAUDE_LIMITS_FILE
+        );
+    }
+
     #[test]
     fn legacy_markdown_repairs_from_native_source_without_rewinding_checkpoint() {
         const CHILD: &str = "GNOMCODE_TEST_CHAT_REPAIR";
