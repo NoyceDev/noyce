@@ -623,7 +623,7 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
   .insights-grid { grid-template-columns: minmax(0, 1fr); }
   /* Usage first, limits beneath it, and the period control stays in view so its effect is always the next thing on screen. */
   .limits-col { position: static; }
-  .insights-page .page-head { position: sticky; top: 0; z-index: 3; background: var(--canvas); padding-block: var(--s2); margin-block: calc(var(--s2) * -1); }
+  .insights-page .page-head { position: sticky; top: 0; z-index: 3; background: var(--bg); padding-block: var(--s2); margin-block: calc(var(--s2) * -1); }
   .insights-page .page-head .segmented { max-width: 100%; }
   .insights-page .page-head .segmented button { min-width: 0; padding-inline: clamp(5px, 2.4vw, 14px); white-space: nowrap; }
 }

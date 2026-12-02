@@ -95,7 +95,7 @@ export class RemoteLink {
       if (this.state === 'signed-out' || this.state === 'no-desktop' || this.state === 'approving') return;
       const away = this.hiddenAt ? Date.now() - this.hiddenAt : 0;
       this.hiddenAt = 0;
-      if (this.state !== 'ready' || away > RECONNECT_AFTER_AWAY_MS) void this.connect();
+      if (this.state !== 'ready' || !this.socket || this.socket.readyState !== WebSocket.OPEN) void this.connect();
     };
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'hidden') this.hiddenAt = Date.now();
