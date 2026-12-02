@@ -1,4 +1,11 @@
-//! Bounded, allowlisted attachment uploads staged inside a session's workspace.
+//! Bounded, allowlisted chat attachments, kept in Gnomcode's own data folder
+//! (`<GNOMCODE_HOME>/attachments/<chat>/`), never inside a project (ADR 0041, amended).
+//!
+//! The prompt names each file by its absolute path; Claude Code and Antigravity get the chat's
+//! folder through `--add-dir` when Gnomcode launches them (`gnomcode_pty::attachment_access_args`).
+//! Folders go when their chat is deleted and files are pruned 30 days after they were added.
+//! Attachments older builds left in `<project>/.gnomcode/attachments/` are only listed; the owner
+//! moves or deletes them from Settings.
 
 use crate::api::{AppState, validate_auth};
 use crate::workspace_files::resolve_session_workspace;
@@ -7,10 +14,12 @@ use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use gnomcode_store::Database;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::path::Path;
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 use tokio::sync::Mutex;
 
 const MAX_FILE_BYTES: usize = 15 * 1024 * 1024;
@@ -18,6 +27,14 @@ const MAX_SESSION_BYTES: u64 = 200 * 1024 * 1024;
 const ALLOWED_EXTENSIONS: &[&str] = &[
     "png", "jpg", "jpeg", "webp", "gif", "txt", "md", "log", "json", "csv", "pdf",
 ];
+/// Attachments are removed this long after they were added.
+pub(crate) const MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// How often the automation loop prunes old attachments.
+const PRUNE_EVERY: Duration = Duration::from_secs(60 * 60);
+/// Where attachments moved out of project folders are kept, one folder per project.
+const MOVED_FOLDER: &str = "from-project-folders";
+/// Attachments older builds wrote inside a project.
+const LEGACY_DIR: [&str; 2] = [".gnomcode", "attachments"];
 
 /// Request body for local HTTP attachment upload.
 #[derive(Debug, Deserialize)]
@@ -59,7 +76,9 @@ impl UploadError {
                 "Unsupported attachment type (allowed: png, jpg, jpeg, webp, gif, txt, md, log, json, csv, pdf)"
             }
             Self::TooLarge(msg) => msg,
-            Self::Io => "Could not save attachment",
+            Self::Io => {
+                "Could not save the attachment in Gnomcode's data folder. Check that the disk has free space, then attach the file again"
+            }
         }
     }
 }
@@ -173,12 +192,48 @@ fn random_prefix() -> Result<String, UploadError> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// A saved attachment: its clean name, the path the agent reads, and its size.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Staged {
+    name: String,
+    path: String,
+    size: u64,
+}
+
+/// The attachment folder for `chat_id`: the Gnomcode host running the chat when there is one,
+/// because that host launched the agent with access to exactly that folder.
+fn folder_key(db: &Database, chat_id: &str) -> String {
+    let hosted = gnomcode_pty::list_active_sessions();
+    if hosted.iter().any(|record| record.session_id == chat_id) {
+        return chat_id.to_owned();
+    }
+    let sessions = db.list_active_sessions(usize::MAX).unwrap_or_default();
+    crate::remote::conversation_host(db, chat_id, &sessions, &hosted)
+        .ok()
+        .flatten()
+        .map_or_else(|| chat_id.to_owned(), |record| record.session_id.clone())
+}
+
+/// The spelling of `path` the agent working in `workspace` can open: `/mnt/<drive>/...` for an
+/// agent inside WSL, the native path otherwise.
+fn agent_path(path: &Path, workspace: &Path) -> String {
+    if gnomcode_pty::wsl::target(workspace).is_some()
+        && let Some(linux) = gnomcode_platform::wsl::windows_to_wsl_path(&path.to_string_lossy())
+    {
+        return linux;
+    }
+    path.display().to_string()
+}
+
+/// Saves one upload into `root/<folder>/`, never inside the project.
 fn stage_attachment(
+    root: &Path,
+    folder: &str,
     workspace: &Path,
     filename: &str,
     declared_size: Option<u64>,
     data_base64: &str,
-) -> Result<(String, String, u64), UploadError> {
+) -> Result<Staged, UploadError> {
     let clean_name = sanitize_filename(filename)?;
     let bytes = decode_base64(data_base64)?;
     let actual_size = bytes.len() as u64;
@@ -188,15 +243,13 @@ fn stage_attachment(
         return Err(UploadError::BadRequest("Attachment size mismatch"));
     }
 
-    let canonical_root = workspace
-        .canonicalize()
-        .map_err(|_| UploadError::BadRequest("Workspace folder is unavailable"))?;
-    let attach_dir = canonical_root.join(".gnomcode").join("attachments");
-    std::fs::create_dir_all(&attach_dir).map_err(|_| UploadError::Io)?;
-    let canonical_dir = attach_dir.canonicalize().map_err(|_| UploadError::Io)?;
-    if !canonical_dir.starts_with(&canonical_root) {
+    let dir = gnomcode_platform::session_attachments_dir_in(root, folder);
+    std::fs::create_dir_all(&dir).map_err(|_| UploadError::Io)?;
+    let canonical_root = root.canonicalize().map_err(|_| UploadError::Io)?;
+    let canonical_dir = dir.canonicalize().map_err(|_| UploadError::Io)?;
+    if !canonical_dir.starts_with(&canonical_root) || canonical_dir == canonical_root {
         return Err(UploadError::BadRequest(
-            "Attachment directory escapes workspace",
+            "Attachment folder escapes Gnomcode's data folder",
         ));
     }
 
@@ -208,18 +261,49 @@ fn stage_attachment(
     }
 
     let stored_name = format!("{}-{clean_name}", random_prefix()?);
-    let target = canonical_dir.join(&stored_name);
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(&target)
+        .open(canonical_dir.join(&stored_name))
         .map_err(|_| UploadError::Io)?;
     std::io::Write::write_all(&mut file, &bytes).map_err(|_| UploadError::Io)?;
-    let rel_path = format!(".gnomcode/attachments/{stored_name}");
-    Ok((clean_name, rel_path, actual_size))
+    Ok(Staged {
+        name: clean_name,
+        path: agent_path(&dir.join(&stored_name), workspace),
+        size: actual_size,
+    })
 }
 
-/// Stages an uploaded attachment inside a session's workspace.
+/// Saves an upload for `session_id`; the reply's `workspace_path` is the path the agent reads.
+async fn upload(
+    db: &Arc<Mutex<Database>>,
+    root: PathBuf,
+    session_id: &str,
+    filename: String,
+    declared_size: Option<u64>,
+    data_base64: String,
+) -> Result<Staged, String> {
+    let (workspace, folder) = {
+        let db = db.lock().await;
+        let workspace = resolve_session_workspace(&db, session_id).map_err(str::to_owned)?;
+        (workspace, folder_key(&db, session_id))
+    };
+    tokio::task::spawn_blocking(move || {
+        stage_attachment(
+            &root,
+            &folder,
+            &workspace,
+            &filename,
+            declared_size,
+            &data_base64,
+        )
+    })
+    .await
+    .map_err(|_| UploadError::Io.message().to_owned())?
+    .map_err(|err| err.message().to_owned())
+}
+
+/// Stages an uploaded attachment in Gnomcode's data folder for a session.
 pub(crate) async fn post_handler(
     headers: HeaderMap,
     AxumPath(session_id): AxumPath<String>,
@@ -227,12 +311,17 @@ pub(crate) async fn post_handler(
     Json(payload): Json<UploadAttachmentRequest>,
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
-    let workspace = {
+    let (workspace, folder) = {
         let db = state.db.lock().await;
-        resolve_session_workspace(&db, &session_id).map_err(|_| StatusCode::NOT_FOUND)?
+        let workspace =
+            resolve_session_workspace(&db, &session_id).map_err(|_| StatusCode::NOT_FOUND)?;
+        (workspace, folder_key(&db, &session_id))
     };
-    let (clean_name, rel_path, size) = tokio::task::spawn_blocking(move || {
+    let root = gnomcode_platform::attachments_root();
+    let staged = tokio::task::spawn_blocking(move || {
         stage_attachment(
+            &root,
+            &folder,
             &workspace,
             &payload.filename,
             payload.size,
@@ -245,15 +334,19 @@ pub(crate) async fn post_handler(
 
     Ok(Json(json!({
         "session_id": session_id,
-        "filename": clean_name,
+        "filename": staged.name,
         "mime_type": payload.mime_type,
-        "size": size,
-        "workspace_path": rel_path,
+        "size": staged.size,
+        "workspace_path": staged.path,
     })))
 }
 
 /// Handles E2EE Remote `upload_attachment` requests.
 pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
+    remote_command_in(db, gnomcode_platform::attachments_root(), request).await
+}
+
+async fn remote_command_in(db: &Arc<Mutex<Database>>, root: PathBuf, request: &Value) -> Value {
     let Some(session_id) = request.get("session_id").and_then(Value::as_str) else {
         return json!({"type": "error", "message": "Missing session"});
     };
@@ -274,43 +367,438 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
         .unwrap_or("application/octet-stream")
         .to_owned();
     let declared_size = request.get("size").and_then(Value::as_u64);
-
-    let workspace = {
-        let db = db.lock().await;
-        match resolve_session_workspace(&db, session_id) {
-            Ok(path) => path,
-            Err(message) => {
-                return json!({"type": "error", "message": message, "request_id": request_id});
-            }
-        }
-    };
-    let filename_owned = filename.to_owned();
-    let data_owned = data_base64.to_owned();
-    match tokio::task::spawn_blocking(move || {
-        stage_attachment(&workspace, &filename_owned, declared_size, &data_owned)
-    })
+    match upload(
+        db,
+        root,
+        session_id,
+        filename.to_owned(),
+        declared_size,
+        data_base64.to_owned(),
+    )
     .await
     {
-        Ok(Ok((clean_name, rel_path, size))) => json!({
+        Ok(staged) => json!({
             "type": "attachment_ack",
             "session_id": session_id,
             "request_id": request_id,
-            "filename": clean_name,
+            "filename": staged.name,
             "mime_type": mime_type,
-            "size": size,
-            "workspace_path": rel_path,
+            "size": staged.size,
+            "workspace_path": staged.path,
         }),
-        Ok(Err(err)) => json!({
+        Err(message) => json!({
             "type": "error",
-            "message": err.message(),
-            "request_id": request_id,
-        }),
-        Err(_) => json!({
-            "type": "error",
-            "message": "Could not save attachment",
+            "message": message,
             "request_id": request_id,
         }),
     }
+}
+
+/// True for a real folder (not a link or junction) at `path`.
+fn real_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_dir())
+}
+
+/// Removes the attachment folders of a deleted chat (each ID it went by). Returns how many
+/// folders were removed. Only plain folders directly inside `root` are touched.
+pub(crate) fn remove_chat_attachments(root: &Path, ids: &[&str]) -> usize {
+    let Ok(canonical_root) = root.canonicalize() else {
+        return 0;
+    };
+    let mut removed = 0;
+    for id in ids {
+        if id.trim().is_empty() {
+            continue;
+        }
+        let dir = gnomcode_platform::session_attachments_dir_in(root, id);
+        if !real_dir(&dir)
+            || dir
+                .canonicalize()
+                .map_or(true, |dir| dir.parent() != Some(canonical_root.as_path()))
+        {
+            continue;
+        }
+        if std::fs::remove_dir_all(&dir).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// [`remove_chat_attachments`] in Gnomcode's data folder, off the async runtime.
+pub(crate) async fn remove_chat_attachments_everywhere(ids: Vec<String>) {
+    let _ = tokio::task::spawn_blocking(move || {
+        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        remove_chat_attachments(&gnomcode_platform::attachments_root(), &ids)
+    })
+    .await;
+}
+
+/// Deletes attachment files last changed before `now - max_age` anywhere under `root`, then
+/// any folder left empty (never `root`). Links are never followed. Returns files removed.
+pub(crate) fn prune_attachments(root: &Path, max_age: Duration, now: SystemTime) -> usize {
+    fn walk(dir: &Path, cutoff: SystemTime, depth: usize) -> usize {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return 0;
+        };
+        let mut removed = 0;
+        for entry in entries.flatten() {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+            if kind.is_dir() {
+                if depth < 4 {
+                    removed += walk(&path, cutoff, depth + 1);
+                    let _ = std::fs::remove_dir(&path); // only succeeds when empty
+                }
+            } else if kind.is_file()
+                && entry
+                    .metadata()
+                    .and_then(|meta| meta.modified())
+                    .is_ok_and(|modified| modified < cutoff)
+                && std::fs::remove_file(&path).is_ok()
+            {
+                removed += 1;
+            }
+        }
+        removed
+    }
+    if !real_dir(root) {
+        return 0;
+    }
+    let Some(cutoff) = now.checked_sub(max_age) else {
+        return 0;
+    };
+    walk(root, cutoff, 0)
+}
+
+/// Prunes old attachments at most once an hour; called from the automation loop.
+pub(crate) async fn prune_if_due() {
+    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    {
+        let Ok(mut last) = LAST.lock() else { return };
+        if last.is_some_and(|at| at.elapsed() < PRUNE_EVERY) {
+            return;
+        }
+        *last = Some(std::time::Instant::now());
+    }
+    let _ = tokio::task::spawn_blocking(|| {
+        prune_attachments(
+            &gnomcode_platform::attachments_root(),
+            MAX_AGE,
+            SystemTime::now(),
+        )
+    })
+    .await;
+}
+
+/// Reads `raw` back as a native path: on Windows a WSL agent's `/mnt/c/...` is `C:\...`.
+fn from_agent_path(raw: &str) -> PathBuf {
+    #[cfg(windows)]
+    if let Some(rest) = raw.strip_prefix("/mnt/")
+        && rest.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        && rest.as_bytes().get(1) == Some(&b'/')
+    {
+        return PathBuf::from(format!(
+            "{}:\\{}",
+            rest[..1].to_ascii_uppercase(),
+            rest[2..].replace('/', "\\")
+        ));
+    }
+    PathBuf::from(raw)
+}
+
+/// The attachment file a chat message names, for preview: an absolute path inside `root`, or an
+/// older `.gnomcode/attachments/<name>` reference whose file was moved out of `workspace`.
+/// `None` when `raw` is not an attachment reference or the file is not inside `root`.
+pub(crate) fn resolve_reference(root: &Path, workspace: &Path, raw: &str) -> Option<PathBuf> {
+    let candidate = if let Some(name) = raw.strip_prefix(".gnomcode/attachments/") {
+        if workspace
+            .join(".gnomcode")
+            .join("attachments")
+            .join(name)
+            .exists()
+            || name.contains(['/', '\\'])
+        {
+            return None;
+        }
+        moved_dir(root, workspace).join(name)
+    } else {
+        let path = from_agent_path(raw);
+        if !path.is_absolute() {
+            return None;
+        }
+        path
+    };
+    let canonical_root = root.canonicalize().ok()?;
+    let file = candidate.canonicalize().ok()?;
+    (file.starts_with(&canonical_root) && file.is_file()).then_some(file)
+}
+
+/// Where attachments moved out of `workspace` are kept: `root/from-project-folders/<name>-<hash>`.
+fn moved_dir(root: &Path, workspace: &Path) -> PathBuf {
+    let text = workspace.to_string_lossy();
+    let digest = Sha256::digest(text.as_bytes());
+    let hash: String = digest.iter().take(6).map(|b| format!("{b:02x}")).collect();
+    let name = workspace
+        .file_name()
+        .map(|n| gnomcode_platform::attachment_folder_name(&n.to_string_lossy()))
+        .unwrap_or_else(|| "project".to_owned());
+    root.join(MOVED_FOLDER).join(format!("{name}-{hash}"))
+}
+
+/// A project folder that still holds attachments from older Gnomcode builds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct LegacyFolder {
+    /// The project folder.
+    pub path: String,
+    /// Total bytes of the files in its `.gnomcode/attachments` folder.
+    pub bytes: u64,
+    /// Number of files there.
+    pub files: u64,
+}
+
+/// `<workspace>/.gnomcode/attachments` when it is a real folder inside the workspace.
+fn legacy_dir(workspace: &Path) -> Option<PathBuf> {
+    let gnomcode = workspace.join(LEGACY_DIR[0]);
+    let dir = gnomcode.join(LEGACY_DIR[1]);
+    if !real_dir(&gnomcode) || !real_dir(&dir) {
+        return None;
+    }
+    let canonical_workspace = workspace.canonicalize().ok()?;
+    dir.canonicalize()
+        .ok()
+        .filter(|canonical| canonical.starts_with(&canonical_workspace))
+        .map(|_| dir)
+}
+
+/// Plain files directly in `dir` (links and folders are left alone).
+fn plain_files(dir: &Path) -> Vec<(PathBuf, u64)> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .map(|entry| {
+            let len = entry.metadata().map_or(0, |meta| meta.len());
+            (entry.path(), len)
+        })
+        .collect()
+}
+
+/// Project folders among `candidates` that still contain `.gnomcode/attachments`, once each.
+pub(crate) fn list_legacy(candidates: &[String]) -> Vec<LegacyFolder> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for candidate in candidates {
+        let path = Path::new(candidate);
+        if candidate.trim().is_empty() || !path.is_absolute() {
+            continue;
+        }
+        let Some(dir) = legacy_dir(path) else {
+            continue;
+        };
+        if !seen.insert(path.canonicalize().unwrap_or_else(|_| path.to_path_buf())) {
+            continue;
+        }
+        let files = plain_files(&dir);
+        out.push(LegacyFolder {
+            path: candidate.clone(),
+            bytes: files.iter().map(|(_, len)| len).sum(),
+            files: files.len() as u64,
+        });
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
+}
+
+/// What a move or delete did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct LegacyOutcome {
+    /// Files moved or deleted.
+    pub done: u64,
+    /// Files that could not be moved or deleted.
+    pub failed: u64,
+    /// Links or folders inside that were left alone.
+    pub skipped: u64,
+}
+
+/// Removes `<workspace>/.gnomcode/attachments` and then `.gnomcode` when each is empty.
+fn remove_if_empty(workspace: &Path) {
+    let gnomcode = workspace.join(LEGACY_DIR[0]);
+    let _ = std::fs::remove_dir(gnomcode.join(LEGACY_DIR[1]));
+    let _ = std::fs::remove_dir(gnomcode);
+}
+
+fn legacy_counts(dir: &Path) -> (Vec<(PathBuf, u64)>, u64) {
+    let files = plain_files(dir);
+    let all = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .count() as u64;
+    let skipped = all.saturating_sub(files.len() as u64);
+    (files, skipped)
+}
+
+/// Moves the plain files of `<workspace>/.gnomcode/attachments` into Gnomcode's data folder.
+/// Moved files count from now for the 30-day prune.
+pub(crate) fn move_legacy(root: &Path, workspace: &Path) -> Result<LegacyOutcome, String> {
+    let dir = legacy_dir(workspace).ok_or_else(no_legacy_message)?;
+    let dest = moved_dir(root, workspace);
+    std::fs::create_dir_all(&dest).map_err(|err| {
+        format!(
+            "Could not create {} ({err}). Check that the disk has free space and that Gnomcode's data folder is writable, then try again.",
+            dest.display()
+        )
+    })?;
+    let (files, skipped) = legacy_counts(&dir);
+    let mut outcome = LegacyOutcome {
+        done: 0,
+        failed: 0,
+        skipped,
+    };
+    for (file, _) in files {
+        let Some(name) = file.file_name() else {
+            outcome.failed += 1;
+            continue;
+        };
+        let mut target = dest.join(name);
+        let mut n = 1;
+        while target.exists() {
+            target = dest.join(format!("{n}-{}", name.to_string_lossy()));
+            n += 1;
+        }
+        let moved = std::fs::rename(&file, &target).is_ok()
+            || (std::fs::copy(&file, &target).is_ok() && std::fs::remove_file(&file).is_ok());
+        if moved {
+            let _ = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&target)
+                .and_then(|handle| handle.set_modified(SystemTime::now()));
+            outcome.done += 1;
+        } else {
+            outcome.failed += 1;
+        }
+    }
+    remove_if_empty(workspace);
+    Ok(outcome)
+}
+
+/// Deletes the plain files of `<workspace>/.gnomcode/attachments`.
+pub(crate) fn delete_legacy(workspace: &Path) -> Result<LegacyOutcome, String> {
+    let dir = legacy_dir(workspace).ok_or_else(no_legacy_message)?;
+    let (files, skipped) = legacy_counts(&dir);
+    let mut outcome = LegacyOutcome {
+        done: 0,
+        failed: 0,
+        skipped,
+    };
+    for (file, _) in files {
+        if std::fs::remove_file(&file).is_ok() {
+            outcome.done += 1;
+        } else {
+            outcome.failed += 1;
+        }
+    }
+    remove_if_empty(workspace);
+    Ok(outcome)
+}
+
+fn no_legacy_message() -> String {
+    "This project no longer has a .gnomcode/attachments folder, so there was nothing to change. Refresh the list.".to_owned()
+}
+
+/// Body of the move and delete requests.
+#[derive(Debug, Deserialize)]
+pub(crate) struct LegacyRequest {
+    /// A project folder from the listing.
+    pub path: String,
+}
+
+async fn known_folders(state: &AppState) -> Vec<String> {
+    let db = state.db.lock().await;
+    db.known_workspace_folders().unwrap_or_default()
+}
+
+/// `GET /api/v1/attachments/project-folders`: project folders still holding old attachments.
+pub(crate) async fn legacy_list_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> Result<impl IntoResponse, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    let candidates = known_folders(&state).await;
+    let folders = tokio::task::spawn_blocking(move || list_legacy(&candidates))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(json!({
+        "folders": folders,
+        "data_folder": gnomcode_platform::attachments_root().display().to_string(),
+    })))
+}
+
+/// Runs a move or delete on a folder from the listing, never on any other path.
+async fn legacy_action(
+    state: &AppState,
+    path: String,
+    action: fn(&Path) -> Result<LegacyOutcome, String>,
+) -> (StatusCode, Json<Value>) {
+    let candidates = known_folders(state).await;
+    if !candidates.contains(&path) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(
+                json!({"ok": false, "message": "That folder is not one of your Gnomcode projects, so nothing was changed. Refresh the list and try again."}),
+            ),
+        );
+    }
+    match tokio::task::spawn_blocking(move || action(Path::new(&path))).await {
+        Ok(Ok(outcome)) if outcome.failed > 0 => (
+            StatusCode::CONFLICT,
+            Json(json!({"ok": false, "outcome": outcome, "message": format!(
+                "{} of {} files could not be changed. Another app may have them open. Close it, then try again.",
+                outcome.failed, outcome.failed + outcome.done
+            )})),
+        ),
+        Ok(Ok(outcome)) => (
+            StatusCode::OK,
+            Json(json!({"ok": true, "outcome": outcome})),
+        ),
+        Ok(Err(message)) => (
+            StatusCode::CONFLICT,
+            Json(json!({"ok": false, "message": message})),
+        ),
+        Err(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(
+                json!({"ok": false, "message": "Gnomcode stopped while changing the files. Refresh the list to see what is left, then try again."}),
+            ),
+        ),
+    }
+}
+
+/// `POST /api/v1/attachments/project-folders/move`.
+pub(crate) async fn legacy_move_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Json(body): Json<LegacyRequest>,
+) -> Result<impl IntoResponse, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    Ok(legacy_action(&state, body.path, |workspace| {
+        move_legacy(&gnomcode_platform::attachments_root(), workspace)
+    })
+    .await)
+}
+
+/// `POST /api/v1/attachments/project-folders/delete`.
+pub(crate) async fn legacy_delete_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Json(body): Json<LegacyRequest>,
+) -> Result<impl IntoResponse, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    Ok(legacy_action(&state, body.path, delete_legacy).await)
 }
 
 #[cfg(test)]
@@ -352,20 +840,18 @@ mod tests {
     #[tokio::test]
     async fn remote_accepts_full_fifteen_mib_and_rejects_one_byte_more() {
         let repo = tempfile::tempdir().expect("repo");
+        let home = tempfile::tempdir().expect("home");
         let db = seeded_db_with_session("codex:large-attachment", repo.path());
         let request = json!({"type":"upload_attachment","session_id":"codex:large-attachment","request_id":"large","filename":"large.txt","mime_type":"text/plain","size":MAX_FILE_BYTES,"data_base64":"A".repeat(MAX_FILE_BYTES / 3 * 4)});
-        let ack = remote_command(&db, &request).await;
+        let ack = remote_command_in(&db, home.path().to_path_buf(), &request).await;
         assert_eq!(ack["type"], "attachment_ack");
-        let file = repo
-            .path()
-            .join(ack["workspace_path"].as_str().expect("path"));
-        let bytes = std::fs::read(file).expect("saved bytes");
+        let bytes = std::fs::read(ack["workspace_path"].as_str().expect("path")).expect("saved");
         assert_eq!(bytes.len(), MAX_FILE_BYTES);
         assert!(bytes.iter().all(|byte| *byte == 0));
         let mut oversized = request;
         oversized["size"] = json!(MAX_FILE_BYTES + 1);
         oversized["data_base64"] = json!(format!("{}AA==", "A".repeat(MAX_FILE_BYTES / 3 * 4)));
-        let rejected = remote_command(&db, &oversized).await;
+        let rejected = remote_command_in(&db, home.path().to_path_buf(), &oversized).await;
         assert_eq!(rejected["type"], "error");
         assert!(
             rejected["message"]
@@ -376,12 +862,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn remote_upload_attachment_saves_sanitized_file_and_enforces_limits() {
+    async fn uploads_go_to_the_data_folder_never_the_project() {
         let repo = tempfile::tempdir().expect("repo");
+        let home = tempfile::tempdir().expect("home");
         let db = seeded_db_with_session("codex:attach-test", repo.path());
 
-        let ack = remote_command(
+        let ack = remote_command_in(
             &db,
+            home.path().to_path_buf(),
             &json!({
                 "type": "upload_attachment",
                 "session_id": "codex:attach-test",
@@ -396,15 +884,28 @@ mod tests {
         assert_eq!(ack["type"], "attachment_ack");
         assert_eq!(ack["request_id"], "req-1");
         assert_eq!(ack["filename"], "note.txt");
-        let rel = ack["workspace_path"].as_str().expect("workspace_path");
-        assert!(rel.starts_with(".gnomcode/attachments/"));
+        let saved = PathBuf::from(ack["workspace_path"].as_str().expect("workspace_path"));
+        assert!(saved.is_absolute(), "the agent gets a path it can open");
         assert_eq!(
-            std::fs::read_to_string(repo.path().join(rel)).expect("saved"),
-            "hello"
+            saved.parent(),
+            Some(home.path().join("codex_attach-test").as_path())
+        );
+        assert!(
+            saved
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .ends_with("-note.txt")
+        );
+        assert_eq!(std::fs::read_to_string(&saved).expect("saved"), "hello");
+        assert!(
+            !repo.path().join(".gnomcode").exists(),
+            "nothing is written inside the project"
         );
 
-        let rejected_ext = remote_command(
+        let rejected_ext = remote_command_in(
             &db,
+            home.path().to_path_buf(),
             &json!({
                 "type": "upload_attachment",
                 "session_id": "codex:attach-test",
@@ -418,5 +919,170 @@ mod tests {
         .await;
         assert_eq!(rejected_ext["type"], "error");
         assert_eq!(rejected_ext["request_id"], "req-2");
+    }
+
+    #[test]
+    fn a_wsl_agent_gets_the_mnt_spelling() {
+        let wsl = Path::new(r"\\wsl.localhost\Ubuntu\home\me\proj");
+        assert_eq!(
+            agent_path(
+                Path::new(r"C:\Users\me\.gnomcode\attachments\h\a-x.png"),
+                wsl
+            ),
+            "/mnt/c/Users/me/.gnomcode/attachments/h/a-x.png"
+        );
+        let native = Path::new("/home/me/proj");
+        assert_eq!(
+            agent_path(Path::new("/data/a-x.png"), native),
+            "/data/a-x.png"
+        );
+    }
+
+    #[test]
+    fn deleting_a_chat_removes_only_its_folders() {
+        let home = tempfile::tempdir().expect("home");
+        for id in ["host-1", "claude-code_abc", "other"] {
+            std::fs::create_dir_all(home.path().join(id)).unwrap();
+            std::fs::write(home.path().join(id).join("f.txt"), "x").unwrap();
+        }
+        let removed = remove_chat_attachments(
+            home.path(),
+            &["host-1", "claude-code:abc", "", "missing", "..", "."],
+        );
+        assert_eq!(removed, 2);
+        assert!(!home.path().join("host-1").exists());
+        assert!(!home.path().join("claude-code_abc").exists());
+        assert!(home.path().join("other").join("f.txt").exists());
+        assert!(home.path().exists());
+    }
+
+    #[test]
+    fn prune_removes_files_older_than_thirty_days_and_empty_folders() {
+        let home = tempfile::tempdir().expect("home");
+        let old_dir = home.path().join("old-chat");
+        let mixed = home.path().join("mixed-chat");
+        std::fs::create_dir_all(&old_dir).unwrap();
+        std::fs::create_dir_all(&mixed).unwrap();
+        std::fs::write(old_dir.join("a.txt"), "a").unwrap();
+        std::fs::write(mixed.join("b.txt"), "b").unwrap();
+        std::fs::write(mixed.join("c.txt"), "c").unwrap();
+        let now = SystemTime::now();
+        let aged = now - MAX_AGE - Duration::from_secs(60);
+        for file in [old_dir.join("a.txt"), mixed.join("b.txt")] {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(file)
+                .unwrap()
+                .set_modified(aged)
+                .unwrap();
+        }
+        assert_eq!(prune_attachments(home.path(), MAX_AGE, now), 2);
+        assert!(!old_dir.exists(), "an emptied chat folder goes too");
+        assert!(!mixed.join("b.txt").exists());
+        assert!(mixed.join("c.txt").exists(), "recent files stay");
+        assert!(home.path().exists(), "the root itself stays");
+        assert_eq!(
+            prune_attachments(&home.path().join("missing"), MAX_AGE, now),
+            0
+        );
+    }
+
+    #[test]
+    fn previews_resolve_only_inside_the_attachment_root() {
+        let home = tempfile::tempdir().expect("home");
+        let repo = tempfile::tempdir().expect("repo");
+        let outside = tempfile::tempdir().expect("outside");
+        std::fs::create_dir_all(home.path().join("chat")).unwrap();
+        let file = home.path().join("chat").join("a-x.txt");
+        std::fs::write(&file, "x").unwrap();
+        std::fs::write(outside.path().join("secret.txt"), "s").unwrap();
+        let found = resolve_reference(home.path(), repo.path(), &file.display().to_string());
+        assert_eq!(found, Some(file.canonicalize().unwrap()));
+        let escape = home.path().join("chat").join("..").join("..");
+        for raw in [
+            outside.path().join("secret.txt").display().to_string(),
+            escape.display().to_string(),
+            "src/main.rs".to_owned(),
+            "/".to_owned(),
+        ] {
+            assert_eq!(
+                resolve_reference(home.path(), repo.path(), &raw),
+                None,
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_folders_are_listed_with_size_and_never_touched_by_listing() {
+        let a = tempfile::tempdir().expect("a");
+        let b = tempfile::tempdir().expect("b");
+        let legacy = a.path().join(".gnomcode").join("attachments");
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(legacy.join("p-photo.png"), [0u8; 10]).unwrap();
+        std::fs::write(legacy.join("q-notes.md"), "12345").unwrap();
+        let a_path = a.path().display().to_string();
+        let listed = list_legacy(&[
+            a_path.clone(),
+            a_path.clone(),
+            b.path().display().to_string(),
+            "relative/folder".to_owned(),
+            String::new(),
+        ]);
+        assert_eq!(
+            listed,
+            vec![LegacyFolder {
+                path: a_path,
+                bytes: 15,
+                files: 2
+            }]
+        );
+        assert!(legacy.join("p-photo.png").exists());
+    }
+
+    #[test]
+    fn moving_legacy_attachments_empties_the_project_and_keeps_old_links_working() {
+        let home = tempfile::tempdir().expect("home");
+        let repo = tempfile::tempdir().expect("repo");
+        let legacy = repo.path().join(".gnomcode").join("attachments");
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(legacy.join("p-photo.png"), "img").unwrap();
+        let outcome = move_legacy(home.path(), repo.path()).expect("moved");
+        assert_eq!(
+            outcome,
+            LegacyOutcome {
+                done: 1,
+                failed: 0,
+                skipped: 0
+            }
+        );
+        assert!(!repo.path().join(".gnomcode").exists());
+        let moved = resolve_reference(
+            home.path(),
+            repo.path(),
+            ".gnomcode/attachments/p-photo.png",
+        )
+        .expect("old message link opens the moved file");
+        assert_eq!(std::fs::read_to_string(&moved).unwrap(), "img");
+        // Counted from the move, so the 30-day prune does not take it straight away.
+        assert_eq!(
+            prune_attachments(home.path(), MAX_AGE, SystemTime::now()),
+            0
+        );
+        assert!(move_legacy(home.path(), repo.path()).is_err());
+    }
+
+    #[test]
+    fn deleting_legacy_attachments_keeps_other_gnomcode_files() {
+        let repo = tempfile::tempdir().expect("repo");
+        let gnomcode = repo.path().join(".gnomcode");
+        std::fs::create_dir_all(gnomcode.join("attachments")).unwrap();
+        std::fs::write(gnomcode.join("attachments").join("a.txt"), "a").unwrap();
+        std::fs::write(gnomcode.join("HANDOFF.md"), "h").unwrap();
+        let outcome = delete_legacy(repo.path()).expect("deleted");
+        assert_eq!(outcome.done, 1);
+        assert!(!gnomcode.join("attachments").exists());
+        assert!(gnomcode.join("HANDOFF.md").exists());
+        assert!(delete_legacy(repo.path()).is_err());
     }
 }

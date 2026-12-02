@@ -72,6 +72,22 @@ pub(crate) fn antigravity_workspace(root: &std::path::Path, conv_id: &str) -> Op
 }
 
 impl Database {
+    /// Every folder a chat ran in or a project lives in, once each: project roots, the folder
+    /// each session recorded, and folders chats were launched in. Empty values are skipped.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the query fails.
+    pub fn known_workspace_folders(&self) -> Result<Vec<String>, Error> {
+        let mut statement = self.conn.prepare(
+            "SELECT repo_root FROM project WHERE TRIM(repo_root) <> ''
+             UNION SELECT cwd FROM session WHERE cwd IS NOT NULL AND TRIM(cwd) <> ''
+             UNION SELECT repo FROM conversation_member WHERE repo IS NOT NULL AND TRIM(repo) <> ''
+             ORDER BY 1",
+        )?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        rows.collect::<Result<_, _>>().map_err(Error::from)
+    }
+
     /// Every stored project, so derived identity can be recomputed.
     ///
     /// # Errors
@@ -416,6 +432,25 @@ mod tests {
 
     use super::*;
     use gnomcode_core::Project;
+
+    #[test]
+    fn known_workspace_folders_cover_projects_sessions_and_launches_once() {
+        let db = crate::Database::open_in_memory().expect("db");
+        db.conn
+            .execute_batch(
+                "INSERT INTO project(id,canonical_key,repo_root,name) VALUES ('p','k','/w/a','a');
+                 INSERT INTO project(id,canonical_key,repo_root,name) VALUES ('q','q','  ','q');",
+            )
+            .expect("projects");
+        db.save_conversation_launch("host-1", "claude", "/w/b", None)
+            .expect("launch");
+        db.save_conversation_launch("host-2", "claude", "/w/a", None)
+            .expect("launch");
+        assert_eq!(
+            db.known_workspace_folders().expect("folders"),
+            ["/w/a", "/w/b"]
+        );
+    }
 
     #[test]
     fn antigravity_workspace_lookup_includes_cli_and_preserves_ide() {

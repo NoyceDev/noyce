@@ -21,6 +21,7 @@ mod desktop_control;
 mod dictation;
 pub mod doctor;
 pub mod features;
+mod git_exclude;
 pub mod handoff_eval;
 mod interrupt;
 mod ios_sim;

@@ -463,11 +463,16 @@ pub(super) async fn delete_conversation_handler(
             let _ = gnomcode_pty::stop_session(&record.session_id).await;
         }
     }
-    let db = state.db.lock().await;
-    db.hide_conversation(&id)
-        .and_then(|()| db.hide_conversation(&native))
-        .and_then(|()| db.delete_session_chat_with_host(&native, &id))
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let mut attachment_ids = {
+        let db = state.db.lock().await;
+        db.hide_conversation(&id)
+            .and_then(|()| db.hide_conversation(&native))
+            .and_then(|()| db.delete_session_chat_with_host(&native, &id))
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        db.conversation_member_ids(&id).unwrap_or_default()
+    };
+    attachment_ids.extend([id.clone(), native]);
+    crate::attachments::remove_chat_attachments_everywhere(attachment_ids).await;
     Ok(Json(json!({ "ok": true, "session_id": id })))
 }
 

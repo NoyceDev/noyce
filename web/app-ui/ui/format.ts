@@ -39,6 +39,17 @@ export function compact(n: number): string {
 }
 
 /** "$12.40", or "~$12.40" when the cost is an estimate (trust stays visible, quietly). */
+/** A byte count for people: "820 bytes", "1.4 MB", "2.1 GB" (1000-based, like file managers). */
+export function bytes(n: number): string {
+  if (!Number.isFinite(n) || n < 0) return 'unknown size';
+  if (n < 1000) return `${Math.round(n)} ${Math.round(n) === 1 ? 'byte' : 'bytes'}`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let value = n / 1000;
+  let unit = 0;
+  while (value >= 1000 && unit < units.length - 1) { value /= 1000; unit += 1; }
+  return `${value >= 100 ? Math.round(value) : value.toFixed(1)} ${units[unit]}`;
+}
+
 export function money(usd: number, basis: Trust): string {
   const text = usd.toLocaleString('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2 });
   return basis === 'exact' ? text : `~${text}`;

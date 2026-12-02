@@ -524,7 +524,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
       },
       openFile: async (path) => {
         const r = await source.command({ type: 'repo_file', session_id: chat.id, path }, 'repo_file');
-        openPreview({ ...toPreview(r), inRepo: true });
+        openPreview({ ...toPreview(r), inRepo: r.attachment !== true });
       },
       activatePane: (pane) => {
         if (pane === 'file' || pane === 'diff' || pane === 'terminal') setActiveTool(pane);

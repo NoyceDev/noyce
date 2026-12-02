@@ -82,7 +82,7 @@ export function collectSessionSources(messages: { role: string; text: string }[]
       const path = line.replace(/^- /, '').trim();
       if (!path || seen.has(path)) continue;
       seen.add(path);
-      const name = path.split('/').pop() || path;
+      const name = path.split(/[\\/]/).pop() || path;
       items.push({ path, name, kind: attachmentPreviewKind(name).kind });
     }
   }
