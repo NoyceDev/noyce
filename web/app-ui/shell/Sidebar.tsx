@@ -128,8 +128,8 @@ export function Sidebar({ chats, projects, searchContent, width, view, chatId, o
             <div className="label">Sort projects</div>
             <div className="filter-pills">{([['recent', 'Most recent'], ['name', 'Name']] as const).map(([v, l]) => <button key={v} type="button" className="pill-btn" aria-pressed={sort === v} onClick={() => setSort(v)}>{l}</button>)}</div>
             <hr />
-            <label className="menu-item check-item"><input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} /><span className="grow">Show archived projects</span></label>
-            <label className="menu-item check-item"><input type="checkbox" checked={showTemp} onChange={(e) => setShowTemp(e.target.checked)} /><span className="grow">Show scratch, temp and agent folders</span></label>
+            <label className="menu-item check-item"><input className="control-check" type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} /><span className="grow">Show archived projects</span></label>
+            <label className="menu-item check-item"><input className="control-check" type="checkbox" checked={showTemp} onChange={(e) => setShowTemp(e.target.checked)} /><span className="grow">Show scratch, temp and agent folders</span></label>
             {filtering && <button type="button" className="menu-item" onClick={() => { setAgentFilter('all'); setStateFilter('all'); setQuery(''); }}><span className="grow">Clear filters</span></button>}
           </div>
         )}

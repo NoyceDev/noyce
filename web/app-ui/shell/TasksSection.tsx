@@ -1,3 +1,4 @@
+import { Select, SelectOption } from '../ui/Select';
 import { useCallback, useEffect, useState } from 'react';
 import type { Chat, Source } from '../data/source';
 import { Icon } from '../ui/Icon';
@@ -157,12 +158,12 @@ export function TasksSection({ source, chat, onToast }: {
               onClick={() => { setProvider('github'); setPage(0); setSelected(null); }}>GitHub</button>
             <button type="button" className="btn sm" aria-pressed={provider === 'linear'}
               onClick={() => { setProvider('linear'); setPage(0); setSelected(null); }}>Linear</button>
-            <select aria-label="Task state filter" value={stateFilter}
-              onChange={(e) => { setStateFilter(e.target.value as 'open' | 'closed' | 'all'); setPage(0); }}>
-              <option value="open">Open</option>
-              <option value="closed">Closed</option>
-              <option value="all">All</option>
-            </select>
+            <Select aria-label="Task state filter" value={stateFilter}
+              onValueChange={(nextValue) => { setStateFilter(nextValue as 'open' | 'closed' | 'all'); setPage(0); }}>
+              <SelectOption value="open">Open</SelectOption>
+              <SelectOption value="closed">Closed</SelectOption>
+              <SelectOption value="all">All</SelectOption>
+            </Select>
             <button type="button" className="btn sm" disabled={loading} onClick={loadTasks}>Refresh</button>
           </div>
           <input type="search" aria-label="Search tasks" placeholder="Filter tasks..."
