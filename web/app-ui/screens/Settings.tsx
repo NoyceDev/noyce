@@ -13,6 +13,7 @@ import { disableDeviceNotifications, getNotificationPermission, requestNotificat
 import { bytes, reason } from '../ui/format';
 import { notifyDesktopAccountChanged, onDesktopAccountChanged } from '../ui/account-status';
 import { Confirm } from '../ui/Confirm';
+import { GenericCliSettings } from './GenericCliSettings';
 
 const SECTIONS = ['General', 'Agents', 'Quick actions', 'Notifications', 'Devices and phone', 'Account', 'Appearance', 'Plugins', 'Security', 'Advanced', 'Diagnostics', 'About'] as const;
 export type SettingsSection = (typeof SECTIONS)[number];
@@ -78,7 +79,7 @@ function useSetting<T>(api: DesktopApi | null, path: string) {
   return { value, setValue, error, loadReason, save, reload: load };
 }
 
-export function Settings({ source, onClose, initial }: { source: Source; onClose: () => void; initial?: Section }) {
+export function Settings({ source, onClose, initial, onLaunched }: { source: Source; onClose: () => void; initial?: Section; onLaunched?: (id: string) => void }) {
   const sections = source.kind === 'account' ? ACCOUNT_SECTIONS : SECTIONS.filter((s) => s !== 'Security');
   const first = initial && sections.includes(initial) ? initial : sections[0];
   // On a phone the list is its own screen; a section opens from it with Back.
@@ -125,7 +126,7 @@ export function Settings({ source, onClose, initial }: { source: Source; onClose
           ) : (
             <>
               {section === 'General' && api && <General api={api} />}
-              {section === 'Agents' && api && <Agents api={api} />}
+              {section === 'Agents' && api && <><Agents api={api} />{source.kind === 'local' && onLaunched && <GenericCliSettings api={api} source={source} onLaunched={onLaunched} />}</>}
               {section === 'Devices and phone' && api && <Devices api={api} onOpenAccount={() => setSection('Account')} />}
               {section === 'Account' && api && <Account api={api} />}
               {section === 'Appearance' && <Appearance />}

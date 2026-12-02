@@ -843,19 +843,19 @@ async fn remote_terminal(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
     };
     // A chat's workspace shell is addressed by its own id; agent terminals by the chat.
     let host = host.or_else(|| {
-        id.starts_with("workspace-terminal-")
-            .then(|| {
-                hosted
-                    .iter()
-                    .find(|h| h.session_id == id && h.agent == "terminal")
-                    .cloned()
+        hosted
+            .iter()
+            .find(|h| {
+                h.session_id == id
+                    && (h.agent == "generic-cli"
+                        || (h.agent == "terminal" && id.starts_with("workspace-terminal-")))
             })
-            .flatten()
+            .cloned()
     });
     let Some(host) = host.filter(|host| {
         matches!(
             host.agent.as_str(),
-            "claude-code" | "claude" | "codex" | "antigravity" | "agy" | "terminal"
+            "claude-code" | "claude" | "codex" | "antigravity" | "agy" | "terminal" | "generic-cli"
         )
     }) else {
         return json!({"type":"error","message":"The terminal is available while the agent runs in Gnomcode. Use Continue in Gnomcode to start it here."});
@@ -2723,6 +2723,7 @@ mod tests {
     fn agent_exit_reports_the_latest_host_and_hides_it_while_a_host_runs() {
         let db = Database::open_in_memory().expect("db");
         let stopped = gnomcode_pty::ExitInfo {
+            exit_code: None,
             reason: gnomcode_pty::ExitReason::Stopped,
             at: "2026-12-02T10:00:00Z".into(),
             resumed: false,
@@ -2754,6 +2755,7 @@ mod tests {
             "a host Gnomcode did not restart runs the chat"
         );
         let resumed = gnomcode_pty::ExitInfo {
+            exit_code: None,
             resumed: true,
             ..stopped
         };

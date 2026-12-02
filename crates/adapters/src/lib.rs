@@ -6,6 +6,7 @@ mod activity;
 pub mod antigravity;
 pub mod claude;
 pub mod codex;
+pub mod generic_cli;
 pub mod opencode;
 pub mod titles;
 

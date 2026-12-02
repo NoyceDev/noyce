@@ -500,6 +500,51 @@ pub fn terminal_shell() -> (String, Vec<String>) {
     }
 }
 
+/// Resolves a native terminal executable on PATH or by an absolute path.
+///
+/// Windows script shims require their native interpreter to be selected explicitly.
+#[must_use]
+pub fn resolve_terminal_executable(name: &str) -> Option<std::path::PathBuf> {
+    let path = Path::new(name);
+    if path.is_absolute() {
+        return terminal_executable(path).then(|| path.to_path_buf());
+    }
+    if !matches!(
+        path.components().next(),
+        Some(std::path::Component::Normal(_))
+    ) || path.components().count() != 1
+    {
+        return None;
+    }
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .filter(|dir| dir.is_absolute())
+        .find_map(|dir| {
+            let candidate = dir.join(path);
+            #[cfg(windows)]
+            let candidate = if candidate.extension().is_none() {
+                candidate.with_extension("exe")
+            } else {
+                candidate
+            };
+            terminal_executable(&candidate).then_some(candidate)
+        })
+}
+
+fn terminal_executable(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        path.extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("com"))
+            && path.is_file()
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        path.metadata()
+            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

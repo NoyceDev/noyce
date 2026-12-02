@@ -1675,3 +1675,12 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
     align-items: center;
   }
 }
+.cli-profile-form { min-width: 0; }
+.cli-profile-form :is(input, textarea, select) { width: 100%; min-width: 0; }
+.cli-profile-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.cli-profile-options > summary { width: fit-content; margin-bottom: 8px; }
+.cli-profile-options :is(label, input, textarea) { display: block; margin-block: 6px; }
+.cli-preview { display: block; overflow-wrap: anywhere; white-space: pre-wrap; font-family: var(--mono); }
+
+.cli-profile-form textarea { resize: vertical; padding: var(--s2) var(--s3); border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--raised); color: var(--text); font: inherit; }
+.cli-profile-actions .btn[aria-pressed="true"] { background: var(--selected); }
