@@ -53,7 +53,7 @@ export function isAllowedBrowserNavigation(input: unknown): input is string {
 /** Strictly isolated WebPreferences: zero preload, zero Node access, sandboxed. */
 export function isolatedBrowserWebPreferences(workspaceKey: string): Electron.WebPreferences {
   return {
-    partition: workspacePartition(workspaceKey),
+    partition: workspacePartition(),
     contextIsolation: true,
     nodeIntegration: false,
     sandbox: true,
@@ -212,7 +212,7 @@ export class EmbeddedBrowserController {
     }
     this.view.setBounds(bounds);
     const loaded = await this.load(url);
-    return { url: loaded, partition: workspacePartition(workspaceKey) };
+    return { url: loaded, partition: workspacePartition() };
   }
 
   async navigate(url: string): Promise<string> {
