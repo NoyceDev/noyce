@@ -44,6 +44,7 @@ mod remote;
 mod report;
 mod sessions;
 mod settings;
+mod slack;
 mod sync;
 mod update;
 use account::*;
@@ -63,6 +64,7 @@ use remote::*;
 pub use report::*;
 pub use sessions::*;
 use settings::*;
+use slack::*;
 use sync::*;
 use update::*;
 
@@ -255,6 +257,24 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/settings/hibernation",
             get(crate::hibernation::settings_get_handler)
                 .post(crate::hibernation::settings_post_handler),
+        )
+        .route(
+            "/api/v1/settings/slack",
+            get(slack_settings_get_handler)
+                .post(slack_settings_post_handler)
+                .delete(slack_settings_delete_handler),
+        )
+        .route(
+            "/api/v1/settings/slack/test-connection",
+            post(slack_test_connection_handler),
+        )
+        .route(
+            "/api/v1/settings/slack/channels",
+            get(slack_channels_get_handler),
+        )
+        .route(
+            "/api/v1/settings/slack/test-message",
+            post(slack_test_message_handler),
         )
         .route(
             "/api/v1/settings/bitbucket",

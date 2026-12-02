@@ -14,7 +14,10 @@ async function get<T>(path: string, timeoutMs = 15000): Promise<T> {
     headers: token() ? { Authorization: `Bearer ${token()}` } : {},
     signal: AbortSignal.timeout(timeoutMs),
   });
-  if (!response.ok) throw new Error(`Request failed (${response.status})`);
+  if (!response.ok) {
+    const detail = await response.json().catch(() => null) as { message?: unknown } | null;
+    throw new Error(typeof detail?.message === 'string' ? detail.message : `Request failed (${response.status})`);
+  }
   return (await response.json()) as T;
 }
 
