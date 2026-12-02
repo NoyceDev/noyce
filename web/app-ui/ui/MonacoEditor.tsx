@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import editorCss from '../../node_modules/monaco-editor/min/vs/editor/editor.main.css';
 
 type MonacoApi = typeof import('monaco-editor/editor/editor.api');
@@ -37,6 +37,7 @@ export function MonacoEditor({ value, language, path, readOnly, diagnostics = []
 }) {
   const host = useRef<HTMLDivElement | null>(null);
   const editor = useRef<import('monaco-editor/editor/editor.api').editor.IStandaloneCodeEditor | null>(null);
+  const lastEmitted = useRef<string | null>(null);
   const change = useRef(onChange);
   const save = useRef(onSave);
   change.current = onChange;
@@ -59,7 +60,12 @@ export function MonacoEditor({ value, language, path, readOnly, diagnostics = []
       theme: (document.documentElement.dataset.theme === 'light' || (!document.documentElement.dataset.theme && window.matchMedia?.('(prefers-color-scheme: light)').matches)) ? 'vs' : 'vs-dark',
     });
     editor.current = instance;
-    const content = instance.onDidChangeModelContent(() => change.current(instance.getValue()));
+    lastEmitted.current = null;
+    const content = instance.onDidChangeModelContent(() => {
+      const next = instance.getValue();
+      lastEmitted.current = next;
+      change.current(next);
+    });
     instance.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => save.current());
     const theme = new MutationObserver(() => monaco.editor.setTheme(document.documentElement.dataset.theme === 'light' ? 'vs' : 'vs-dark'));
     theme.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
@@ -72,9 +78,10 @@ export function MonacoEditor({ value, language, path, readOnly, diagnostics = []
     };
   }, [language, path]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const instance = editor.current;
-    if (instance && instance.getValue() !== value) instance.setValue(value);
+    if (!instance || value === lastEmitted.current) return;
+    if (instance.getValue() !== value) instance.setValue(value);
   }, [value]);
   useEffect(() => { editor.current?.updateOptions({ readOnly }); }, [readOnly]);
   useEffect(() => {

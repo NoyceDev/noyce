@@ -359,16 +359,39 @@ async fn fetch_github_tasks(
         } else {
             out.stderr
         };
+        let environment = gnomcode_core::wsl::distro_of(&workspace.to_string_lossy())
+            .map(|distro| format!(" inside WSL {distro}"))
+            .unwrap_or_default();
+        if msg.contains("dubious ownership") {
+            return Err((
+                false,
+                format!(
+                    "Git does not trust this project's ownership{environment}. Check the folder owner in that environment, then retry."
+                ),
+            ));
+        }
+        if !environment.is_empty() && (msg.contains("No such file") || msg.contains("not found")) {
+            return Err((
+                false,
+                format!(
+                    "GitHub CLI is unavailable{environment}. Install gh and sign in there, then retry."
+                ),
+            ));
+        }
         if is_auth_revoked(&msg) {
             return Err((
                 true,
-                "GitHub access was revoked or expired. Run 'gh auth login' to reconnect."
-                    .to_owned(),
+                format!(
+                    "GitHub access is unavailable{environment}. Run gh auth login there, then retry."
+                ),
             ));
         }
         return Err((
             false,
-            format!("Could not load GitHub issues: {}", msg.trim()),
+            format!(
+                "Could not load GitHub issues{environment}: {}",
+                msg.trim().chars().take(160).collect::<String>()
+            ),
         ));
     }
     parse_github_issues_json(&out.stdout).map_err(|e| (false, e))

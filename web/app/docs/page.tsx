@@ -96,7 +96,7 @@ export default function DocsPage() {
               <div className="bg-card border border-border rounded-lg p-5">
                 <div className="font-bold text-foreground text-sm mb-2">Workspace IDE</div>
                 <p className="text-muted leading-relaxed mb-3">
-                  3x3 bento workspace grid, Monaco editor with diagnostics, Quick Open, isolated Git worktrees, inline/split diff review with line comments, Git/PR toolbar, terminal continuity, generic CLI discovery, and provider profiles.
+                  9x9 bento workspace grid, Monaco editor with diagnostics, Quick Open, isolated Git worktrees, inline/split diff review with line comments, Git/PR toolbar, terminal continuity, generic CLI discovery, and provider profiles.
                 </p>
                 <Link href="/docs/workspace-ide" className="text-accent underline">Read Workspace IDE guide</Link>
               </div>

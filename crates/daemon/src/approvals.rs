@@ -60,6 +60,9 @@ pub fn global() -> &'static Approvals {
 }
 
 impl Approvals {
+    pub(crate) fn state(&self, id: &str) -> Option<ApprovalState> {
+        self.book().state(id, now())
+    }
     fn book(&self) -> std::sync::MutexGuard<'_, ApprovalBook> {
         self.book.lock().unwrap_or_else(PoisonError::into_inner)
     }

@@ -5,17 +5,10 @@ use chrono::{DateTime, Duration, Utc};
 use gnomcode_store::Database;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashSet;
-use std::sync::{Mutex, OnceLock, PoisonError};
 use tokio::sync::Mutex as AsyncMutex;
 
 const PREF_KEY: &str = "automation_jobs";
 const MAX_CATCHUP_RUNS: u32 = 3;
-
-fn seen_event_keys() -> &'static Mutex<HashSet<String>> {
-    static SEEN: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-    SEEN.get_or_init(|| Mutex::new(HashSet::new()))
-}
 
 /// Trigger kind for a scheduled prompt or repo maintenance job.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,6 +36,12 @@ pub(crate) struct AutomationJob {
     pub next_run_at: String,
     pub last_run_at: Option<String>,
     pub last_run_key: Option<String>,
+    #[serde(default = "default_agent")]
+    pub agent: String,
+}
+
+fn default_agent() -> String {
+    "codex".into()
 }
 
 fn new_id() -> String {
@@ -51,12 +50,14 @@ fn new_id() -> String {
     format!("auto-{}", crate::remote_trust::hex(&bytes))
 }
 
-fn load_jobs(db: &Database) -> Vec<AutomationJob> {
+fn load_jobs(db: &Database) -> Result<Vec<AutomationJob>, String> {
     db.conn_query_pref(PREF_KEY)
-        .ok()
-        .flatten()
-        .and_then(|raw| serde_json::from_str::<Vec<AutomationJob>>(&raw).ok())
-        .unwrap_or_default()
+        .map_err(|e| e.to_string())?
+        .map(|raw| {
+            serde_json::from_str(&raw)
+                .map_err(|e| format!("Saved automations could not be read: {e}"))
+        })
+        .unwrap_or_else(|| Ok(Vec::new()))
 }
 
 fn save_jobs(db: &Database, jobs: &[AutomationJob]) -> Result<(), String> {
@@ -75,7 +76,8 @@ pub(crate) fn compute_catchup_and_next(
     if now < next_due {
         return (0, next_due);
     }
-    let step = Duration::minutes(interval_minutes.max(5) as i64);
+    let interval_minutes = interval_minutes.clamp(5, 10080);
+    let step = Duration::minutes(interval_minutes as i64);
     let mut missed = 0_u32;
     let mut cursor = next_due;
     while cursor <= now {
@@ -112,7 +114,10 @@ pub(crate) async fn remote_command_with(
     match request.get("type").and_then(Value::as_str) {
         Some("automation_jobs_list") => {
             let guard = db.lock().await;
-            let jobs = load_jobs(&guard);
+            let jobs = match load_jobs(&guard) {
+                Ok(jobs) => jobs,
+                Err(message) => return json!({"type":"error", "message":message}),
+            };
             json!({"type": "automation_jobs_list", "jobs": jobs})
         }
         Some("automation_job_create") => {
@@ -171,9 +176,20 @@ pub(crate) async fn remote_command_with(
                 next_run_at,
                 last_run_at: None,
                 last_run_key: None,
+                agent: request
+                    .get("agent")
+                    .and_then(Value::as_str)
+                    .unwrap_or("codex")
+                    .to_owned(),
             };
+            if !matches!(job.agent.as_str(), "codex" | "claude-code" | "antigravity") {
+                return json!({"type":"error", "message":"Unsupported automation agent."});
+            }
             let guard = db.lock().await;
-            let mut jobs = load_jobs(&guard);
+            let mut jobs = match load_jobs(&guard) {
+                Ok(jobs) => jobs,
+                Err(message) => return json!({"type":"error", "message":message}),
+            };
             jobs.push(job.clone());
             if let Err(err) = save_jobs(&guard, &jobs) {
                 return json!({"type": "error", "message": err});
@@ -189,7 +205,10 @@ pub(crate) async fn remote_command_with(
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
             let guard = db.lock().await;
-            let mut jobs = load_jobs(&guard);
+            let mut jobs = match load_jobs(&guard) {
+                Ok(jobs) => jobs,
+                Err(message) => return json!({"type":"error", "message":message}),
+            };
             let Some(slot) = jobs.iter_mut().find(|j| j.id == id) else {
                 return json!({"type": "error", "message": "Automation job not found."});
             };
@@ -207,7 +226,10 @@ pub(crate) async fn remote_command_with(
                 return json!({"type": "error", "message": "Missing automation job id."});
             };
             let guard = db.lock().await;
-            let mut jobs = load_jobs(&guard);
+            let mut jobs = match load_jobs(&guard) {
+                Ok(jobs) => jobs,
+                Err(message) => return json!({"type":"error", "message":message}),
+            };
             let Some(slot) = jobs.iter_mut().find(|j| j.id == id) else {
                 return json!({"type": "error", "message": "Automation job not found."});
             };
@@ -217,6 +239,10 @@ pub(crate) async fn remote_command_with(
                 return json!({"type": "error", "message": err});
             }
             json!({"type": "automation_job_cancelled", "id": id, "jobs": jobs})
+        }
+        Some("automation_job_run") => {
+            let trigger = json!({"type":"automation_job_trigger", "id":request["id"], "event_key":new_id(), "event_summary":"Requested by owner"});
+            Box::pin(remote_command_with(db, approvals, &trigger)).await
         }
         Some("automation_job_trigger") => {
             let Some(id) = request.get("id").and_then(Value::as_str) else {
@@ -236,22 +262,52 @@ pub(crate) async fn remote_command_with(
                     .unwrap_or("Scheduled trigger"),
             );
             let guard = db.lock().await;
-            let mut jobs = load_jobs(&guard);
+            let mut jobs = match load_jobs(&guard) {
+                Ok(jobs) => jobs,
+                Err(message) => return json!({"type":"error", "message":message}),
+            };
             let Some(slot) = jobs.iter_mut().find(|j| j.id == id) else {
                 return json!({"type": "error", "message": "Automation job not found."});
             };
             if slot.cancelled || slot.paused {
                 return json!({"type": "automation_job_skipped", "id": id, "reason": "paused_or_cancelled"});
             }
-            let dedup = format!("{id}:{event_key}");
-            {
-                let mut seen = seen_event_keys()
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                if !seen.insert(dedup) {
-                    return json!({"type": "automation_job_skipped", "id": id, "reason": "duplicate_event"});
+            if let Ok(runs) = crate::automation_runs::load(&guard) {
+                if runs
+                    .iter()
+                    .any(|run| run.request.source_id == id && run.request.event_key == event_key)
+                {
+                    if event_key.strip_prefix("interval:") == Some(slot.next_run_at.as_str()) {
+                        let due = DateTime::parse_from_rfc3339(&slot.next_run_at)
+                            .map(|at| at.with_timezone(&Utc))
+                            .unwrap_or_else(|_| Utc::now());
+                        slot.next_run_at = compute_catchup_and_next(
+                            due,
+                            Utc::now(),
+                            slot.interval_minutes,
+                            slot.missed_catchup_cap,
+                        )
+                        .1
+                        .to_rfc3339();
+                        if let Err(message) = save_jobs(&guard, &jobs) {
+                            return json!({"type":"error", "message":message});
+                        }
+                    }
+                    return json!({"type":"automation_job_skipped", "id":id, "reason":"duplicate_event"});
+                }
+                if runs.iter().any(|run| {
+                    run.request.source_id == id
+                        && !matches!(
+                            run.status,
+                            crate::automation_runs::RunStatus::Completed
+                                | crate::automation_runs::RunStatus::Failed
+                                | crate::automation_runs::RunStatus::Stopped
+                        )
+                }) {
+                    return json!({"type":"automation_job_skipped", "id":id, "reason":"run_in_progress"});
                 }
             }
+            let task = slot.clone();
             let now = Utc::now();
             let due = DateTime::parse_from_rfc3339(&slot.next_run_at)
                 .map(|dt| dt.with_timezone(&Utc))
@@ -262,9 +318,6 @@ pub(crate) async fn remote_command_with(
             slot.last_run_key = Some(event_key.to_owned());
             slot.next_run_at = next.to_rfc3339();
             let job_name = slot.name.clone();
-            if let Err(err) = save_jobs(&guard, &jobs) {
-                return json!({"type": "error", "message": err});
-            }
             let approval = approvals
                 .create(
                     "automation",
@@ -274,7 +327,28 @@ pub(crate) async fn remote_command_with(
                     gnomcode_core::approval::HOLD_SECS,
                 )
                 .ok();
+            let run = match crate::automation_runs::enqueue(
+                &guard,
+                crate::automation_runs::RunRequest {
+                    source: "job".into(),
+                    source_id: id.into(),
+                    event_key: event_key.into(),
+                    name: task.name,
+                    repo: task.repo,
+                    agent: task.agent,
+                    prompt: task.prompt,
+                    budget_usd: None,
+                },
+                approval.as_ref().map(|item| item.id.clone()),
+            ) {
+                Ok(run) => run,
+                Err(message) => return json!({"type":"error", "message":message}),
+            };
+            if let Err(message) = save_jobs(&guard, &jobs) {
+                return json!({"type":"error", "message":message});
+            }
             json!({
+                "run": run,
                 "type": "automation_job_triggered",
                 "id": id,
                 "catchup_runs": runs.max(1),
@@ -287,9 +361,58 @@ pub(crate) async fn remote_command_with(
     }
 }
 
+/// Stages due intervals once; an active run prevents overlap and catch-up storms.
+pub(crate) async fn tick(db: &std::sync::Arc<AsyncMutex<Database>>) -> Result<(), String> {
+    let jobs = {
+        let guard = db.lock().await;
+        load_jobs(&guard)?
+    };
+    for job in jobs
+        .into_iter()
+        .filter(|job| !job.paused && !job.cancelled && job.trigger_kind == TriggerKind::Interval)
+    {
+        if DateTime::parse_from_rfc3339(&job.next_run_at).is_ok_and(|due| due <= Utc::now()) {
+            let reply = remote_command(db, &json!({"type":"automation_job_trigger", "id":job.id, "event_key":format!("interval:{}",job.next_run_at), "event_summary":"Scheduled interval"})).await;
+            if reply["type"] == "error" {
+                return Err(reply["message"]
+                    .as_str()
+                    .unwrap_or("Could not stage scheduled run")
+                    .into());
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn run_enabled(db: &Database, source_id: &str) -> bool {
+    load_jobs(db).is_ok_and(|jobs| {
+        jobs.iter()
+            .any(|job| job.id == source_id && !job.paused && !job.cancelled)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn damaged_job_definitions_are_reported_without_overwriting_them() {
+        let db = AsyncMutex::new(Database::open_in_memory().expect("db"));
+        db.lock()
+            .await
+            .conn_execute_pref(PREF_KEY, "broken")
+            .expect("fixture");
+        let result = remote_command(&db, &json!({"type":"automation_job_create", "name":"Task", "repo":"fixture", "prompt":"Run checks"})).await;
+        assert_eq!(result["type"], "error");
+        assert_eq!(
+            db.lock()
+                .await
+                .conn_query_pref(PREF_KEY)
+                .expect("read")
+                .as_deref(),
+            Some("broken")
+        );
+    }
 
     #[test]
     fn catchup_caps_missed_runs_across_restart_and_dst() {

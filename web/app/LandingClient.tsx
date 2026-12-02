@@ -17,7 +17,7 @@ const agents = [
   { name: "Antigravity", provider: "antigravity" },
 ] as const;
 const features = [
-  ["Parallel Worktrees & Bento IDE", "Dock Overview, Files, Changes, Terminal, and Preview in a 3x3 bento grid. Edit in Monaco with local diagnostics, jump via Quick Open, and review inline or side-by-side diffs with line comments."],
+  ["Parallel Worktrees & Bento IDE", "Dock Overview, Files, Changes, Terminal, and Preview in a 9x9 bento grid. Edit in Monaco with local diagnostics, jump via Quick Open, and review inline or side-by-side diffs with line comments."],
   ["Seamless Limit Handoffs", "When Claude Code, Codex, or Antigravity hits a limit, hand off to another agent with a compact briefing of the goal and changed files while preserving original history."],
   ["Tasks & DAG Orchestration", "Pull GitHub and Linear tasks with worktree previews, fan out parallel DAG worker plans with quota stops and provenance, and automate workflows with gnomcode ctl."],
   ["Multi-Surface QA & Design Mode", "Inspect live UI in embedded Browser or host-owned Remote Design Mode, run Playwright presets, drive Android ADB and macOS iOS Simulator, and run window-scoped Desktop QA."],

@@ -2,6 +2,144 @@
 
 use std::path::Path;
 
+/// Builds a shell-free command line for the distro that owns a WSL repository.
+///
+/// # Errors
+/// Rejects unsafe distro names and paths crossing into another distro.
+pub fn wsl_workspace_argv(
+    program: &str,
+    dir: &Path,
+    args: &[&str],
+) -> std::io::Result<Option<(String, Vec<String>)>> {
+    let Some((distro, linux)) = gnomcode_core::wsl::unc_to_linux(&dir.to_string_lossy()) else {
+        return Ok(None);
+    };
+    if distro.starts_with('-')
+        || !distro
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Invalid WSL distribution name",
+        ));
+    }
+    let mut argv = vec![
+        "-d".into(),
+        distro.clone(),
+        "--cd".into(),
+        linux,
+        "--exec".into(),
+        "env".into(),
+        "LC_ALL=C".into(),
+        "GIT_TERMINAL_PROMPT=0".into(),
+        "GIT_MERGE_AUTOEDIT=no".into(),
+    ];
+    if program == "git" && args.first() == Some(&"--no-pager") {
+        argv.extend([
+            "GIT_OPTIONAL_LOCKS=0".into(),
+            "GIT_LITERAL_PATHSPECS=1".into(),
+        ]);
+    }
+    argv.push(program.into());
+    for arg in args {
+        let translated = if program == "git" && args.contains(&"worktree") {
+            if let Some((target, path)) = gnomcode_core::wsl::unc_to_linux(arg) {
+                if !target.eq_ignore_ascii_case(&distro) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "A worktree must stay in its repository's WSL distribution",
+                    ));
+                }
+                path
+            } else if arg.as_bytes().get(1) == Some(&b':')
+                && matches!(arg.as_bytes().get(2), Some(b'/' | b'\\'))
+            {
+                crate::wsl::windows_to_wsl_path(arg).unwrap_or_else(|| (*arg).into())
+            } else {
+                (*arg).into()
+            }
+        } else {
+            (*arg).into()
+        };
+        argv.push(translated);
+    }
+    Ok(Some(("wsl.exe".into(), argv)))
+}
+
+/// Uses Linux tools for WSL checkouts and native tools for native checkouts.
+/// Does not start a stopped distro while inspecting a repository.
+///
+/// # Errors
+/// Reports invalid targets and stopped or unavailable WSL distributions.
+pub fn workspace_command(
+    program: &str,
+    dir: &Path,
+    args: &[&str],
+) -> std::io::Result<std::process::Command> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        if let Some((executable, argv)) = wsl_workspace_argv(program, dir, args)? {
+            let distro = gnomcode_core::wsl::distro_of(&dir.to_string_lossy())
+                .unwrap_or_default()
+                .to_owned();
+            if !crate::wsl::running_distros()
+                .iter()
+                .any(|running| running.eq_ignore_ascii_case(&distro))
+            {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::NotConnected,
+                    format!(
+                        "WSL distribution {distro} is stopped or unavailable. Start it, then retry."
+                    ),
+                ));
+            }
+            let mut command = std::process::Command::new(executable);
+            command.args(argv).creation_flags(0x0800_0000);
+            return Ok(command);
+        }
+    }
+    let mut command = std::process::Command::new(program);
+    command.args(args).current_dir(dir);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        command.creation_flags(0x0800_0000);
+    }
+    Ok(command)
+}
+
+/// Spells a command output or managed checkout path in its repository's environment.
+#[must_use]
+pub fn path_in_workspace(workspace: &Path, path: &str) -> std::path::PathBuf {
+    if let Some(distro) = gnomcode_core::wsl::distro_of(&workspace.to_string_lossy()) {
+        let linux = crate::wsl::windows_to_wsl_path(path).unwrap_or_else(|| path.to_owned());
+        if let Some(unc) = gnomcode_core::wsl::linux_to_unc(distro, &linux) {
+            return unc.into();
+        }
+    }
+    path.into()
+}
+
+/// Resolves the Windows spelling of a WSL-mounted Windows path for ownership checks.
+#[must_use]
+pub fn physical_workspace_path(path: &Path) -> std::path::PathBuf {
+    if let Some((_, linux)) = gnomcode_core::wsl::unc_to_linux(&path.to_string_lossy())
+        && let Some(rest) = linux.strip_prefix("/mnt/")
+        && rest.as_bytes().get(1) == Some(&b'/')
+        && rest.as_bytes()[0].is_ascii_alphabetic()
+    {
+        return format!(
+            "{}:\\{}",
+            rest[..1].to_ascii_uppercase(),
+            rest[2..].replace('/', "\\")
+        )
+        .into();
+    }
+    path.into()
+}
+
 /// Resolves an installed official CLI executable path and leading arguments, if available.
 #[must_use]
 pub fn resolve_agent_executable(name: &str) -> Option<(String, Vec<String>)> {
@@ -364,6 +502,42 @@ pub fn terminal_shell() -> (String, Vec<String>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wsl_repository_commands_use_the_owning_distro_and_keep_arguments_separate() {
+        let repo = Path::new(r"\\wsl.localhost\Ubuntu-22.04\home\dev\project space");
+        let (program, args) =
+            wsl_workspace_argv("gh", repo, &["issue", "list", "--search", "a; echo unsafe"])
+                .expect("valid target")
+                .expect("WSL");
+        assert_eq!(program, "wsl.exe");
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--cd", "/home/dev/project space"])
+        );
+        assert_eq!(args.last().map(String::as_str), Some("a; echo unsafe"));
+        assert!(
+            !args
+                .iter()
+                .any(|arg| arg == "sh" || arg.contains("safe.directory"))
+        );
+    }
+
+    #[test]
+    fn native_commands_stay_native_and_cross_distro_worktree_paths_are_rejected() {
+        assert!(
+            wsl_workspace_argv("git", Path::new("native-project"), &["status"])
+                .expect("native")
+                .is_none()
+        );
+        assert!(
+            wsl_workspace_argv(
+                "git",
+                Path::new(r"\\wsl$\Ubuntu\repo"),
+                &["worktree", "add", r"\\wsl$\Debian\other"]
+            )
+            .is_err()
+        );
+    }
     #[test]
     fn background_metadata_commands_remove_only_proven_parent_context() {
         let command = super::background_agent_command("claude");

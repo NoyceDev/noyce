@@ -35,12 +35,15 @@ const desktop: DesktopApi = Object.freeze({
   getLoginItem: (): Promise<boolean> => ipcRenderer.invoke('desktop:get-login-item'),
   setLoginItem: (enabled: boolean): Promise<boolean> => ipcRenderer.invoke('desktop:set-login-item', enabled),
   browser: Object.freeze({
-    open: (opts: { workspaceKey: string; url: string; bounds: { x: number; y: number; width: number; height: number } }) => ipcRenderer.invoke('desktop:browser-open', opts),
-    navigate: (url: string) => ipcRenderer.invoke('desktop:browser-navigate', url),
-    setBounds: (bounds: { x: number; y: number; width: number; height: number }) => ipcRenderer.invoke('desktop:browser-bounds', bounds),
-    setDesignMode: (enabled: boolean) => ipcRenderer.invoke('desktop:browser-design-mode', enabled),
-    inspectLast: (includeScreenshot: boolean) => ipcRenderer.invoke('desktop:browser-inspect', includeScreenshot),
-    close: () => ipcRenderer.invoke('desktop:browser-close'),
+    open: (opts: { paneId?: string; workspaceKey: string; url: string; bounds: { x: number; y: number; width: number; height: number } }) => ipcRenderer.invoke('desktop:browser-open', opts),
+    navigate: (url: string, paneId?: string) => ipcRenderer.invoke('desktop:browser-navigate', url, paneId),
+    setBounds: (bounds: { x: number; y: number; width: number; height: number }, paneId?: string) => ipcRenderer.invoke('desktop:browser-bounds', bounds, paneId),
+    setDesignMode: (enabled: boolean, paneId?: string) => ipcRenderer.invoke('desktop:browser-design-mode', enabled, paneId),
+    inspectLast: (includeScreenshot: boolean, paneId?: string) => ipcRenderer.invoke('desktop:browser-inspect', includeScreenshot, paneId),
+    close: (paneId?: string) => ipcRenderer.invoke('desktop:browser-close', paneId),
+    setVisible: (visible: boolean, paneId?: string) => ipcRenderer.invoke('desktop:browser-visible', visible, paneId),
+    state: (paneId?: string) => ipcRenderer.invoke('desktop:browser-state', paneId),
+    history: (action: 'back' | 'forward' | 'reload', paneId?: string) => ipcRenderer.invoke('desktop:browser-history', action, paneId),
   }),
 });
 contextBridge.exposeInMainWorld('gnomcodeDesktop', desktop);

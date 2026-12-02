@@ -11,7 +11,54 @@ import {
   computeGridLayout,
   resizeGridColumn,
   resizeGridRow,
+  ensurePanes,
 } from '../app-ui/ui/workspace-layout.ts';
+
+test('independent terminal and editor instances survive persistence and moves', () => {
+  const instances = ['terminal:shell-one', 'terminal:shell-two', 'terminal:agent-two', 'file:src/a.ts', 'file:src/b.ts'];
+  let layout = ensurePanes(defaultLayout, instances);
+  for (const pane of instances) layout = movePane(layout, pane, 'chat', 'right');
+  const restored = readLayout(JSON.stringify(layout));
+  for (const pane of instances) assert.equal(restored.grid.cells.filter((cell) => cell.tabs.includes(pane)).length, 1);
+  const visible = computeGridLayout(restored.grid, new Set(['chat', ...instances]), 9);
+  assert.equal(visible.cells.length, 6);
+});
+
+test('nine rows remain independently addressable without silently tabbing', () => {
+  let layout = defaultLayout;
+  for (const pane of ['overview', 'file', 'diff', 'terminal']) layout = movePane(layout, pane, 'chat', 'tab');
+  layout = ensurePanes(layout, Array.from({ length: 8 }, (_, i) => `terminal:shell-${i}`));
+  let target = 'chat';
+  for (let i = 0; i < 8; i++) {
+    const pane = `terminal:shell-${i}`;
+    layout = movePane(layout, pane, target, 'bottom');
+    target = pane;
+  }
+  const visible = computeGridLayout(readLayout(JSON.stringify(layout)).grid, new Set(['chat', ...Array.from({ length: 8 }, (_, i) => `terminal:shell-${i}`)]), 9);
+  assert.equal(visible.cells.length, 9);
+  assert.equal(new Set(visible.cells.map((cell) => cell.y)).size, 9);
+});
+
+test('repeated instance moves keep visible rectangles within bounds and disjoint', () => {
+  const panes = ['chat', 'overview', 'terminal', 'file:a', 'file:b', 'terminal:one', 'terminal:two'];
+  let layout = ensurePanes(defaultLayout, panes);
+  let seed = 17;
+  const next = (max) => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed % max; };
+  const placements = ['left', 'right', 'top', 'bottom', 'tab', 'swap'];
+  for (let step = 0; step < 300; step++) {
+    layout = movePane(layout, panes[next(panes.length)], panes[next(panes.length)], placements[next(placements.length)]);
+    const { cells } = computeGridLayout(layout.grid, new Set(panes), 9);
+    for (const cell of cells) {
+      assert.ok(cell.x >= 0 && cell.y >= 0 && cell.x + cell.w <= 100.001 && cell.y + cell.h <= 100.001);
+      for (const other of cells) {
+        if (cell === other) continue;
+        const overlap = Math.min(cell.x + cell.w, other.x + other.w) - Math.max(cell.x, other.x) > 0.001
+          && Math.min(cell.y + cell.h, other.y + other.h) - Math.max(cell.y, other.y) > 0.001;
+        assert.equal(overlap, false, `overlap at move ${step}`);
+      }
+    }
+  }
+});
 
 test('old, malformed and duplicate-pane layouts recover to the default', () => {
   for (const value of ['', '{}', '{"version":0}', '{"version":1,"tree":{"axis":"column","first":"chat","second":"chat","ratio":0.5}}']) {

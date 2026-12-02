@@ -174,7 +174,8 @@ pub(crate) fn record_index(root: &Path) -> HashMap<String, WorktreeRecord> {
 }
 
 fn same_or_inside(path: &Path, parent: &Path) -> bool {
-    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let path = gnomcode_platform::executables::physical_workspace_path(path);
+    let path = path.canonicalize().unwrap_or(path);
     let parent = parent
         .canonicalize()
         .unwrap_or_else(|_| parent.to_path_buf());
@@ -204,10 +205,10 @@ pub(crate) struct Output {
 }
 
 pub(crate) async fn run(program: &str, dir: &Path, args: &[&str]) -> Result<Output, WorktreeError> {
-    let mut command = tokio::process::Command::new(program);
+    let native = gnomcode_platform::executables::workspace_command(program, dir, args)
+        .map_err(|error| WorktreeError::Io(error.to_string()))?;
+    let mut command = tokio::process::Command::from(native);
     command
-        .args(args)
-        .current_dir(dir)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_MERGE_AUTOEDIT", "no")
         .env("LC_ALL", "C")
@@ -249,6 +250,13 @@ fn last_line(text: &str) -> String {
 async fn git(dir: &Path, args: &[&str]) -> Result<String, WorktreeError> {
     let out = run("git", dir, args).await?;
     if out.ok {
+        if args == ["rev-parse", "--show-toplevel"] {
+            return Ok(
+                gnomcode_platform::executables::path_in_workspace(dir, &out.stdout)
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+        }
         Ok(out.stdout)
     } else {
         Err(WorktreeError::Git(last_line(&if out.stderr.is_empty() {
@@ -321,6 +329,8 @@ pub(crate) async fn create(
         .file_name()
         .map_or_else(|| "repo".into(), |name| name.to_string_lossy().into_owned());
     let checkout = root.join("checkouts").join(session_id).join(name);
+    let checkout =
+        gnomcode_platform::executables::path_in_workspace(repo_path, &checkout.to_string_lossy());
     std::fs::create_dir_all(checkout.parent().unwrap_or(root))
         .map_err(|error| WorktreeError::Io(error.to_string()))?;
     git(
@@ -377,7 +387,7 @@ async fn remove_worktree(
     let path = Path::new(&record.path);
     // Only ever delete inside the managed checkouts folder, even if a record file is edited.
     let managed = root.join("checkouts");
-    if !path.starts_with(&managed)
+    if !gnomcode_platform::executables::physical_workspace_path(path).starts_with(&managed)
         || path
             .components()
             .any(|part| matches!(part, std::path::Component::ParentDir))
@@ -656,6 +666,25 @@ pub(crate) async fn git_push(workspace: &Path) -> Result<String, WorktreeError> 
 }
 
 /// Switches to `branch` (or creates it when `create` is true), refusing dirty checkouts.
+pub(crate) async fn git_branches(workspace: &Path) -> Result<Vec<String>, WorktreeError> {
+    let refs = git(
+        workspace,
+        &[
+            "for-each-ref",
+            "--format=%(refname:short)",
+            "refs/heads",
+            "refs/remotes",
+        ],
+    )
+    .await?;
+    Ok(refs
+        .lines()
+        .filter(|name| !name.ends_with("/HEAD"))
+        .map(str::to_owned)
+        .collect())
+}
+
+/// Switches branch (or creates a new one), refusing dirty checkouts.
 pub(crate) async fn git_switch_branch(
     workspace: &Path,
     branch: &str,
@@ -678,17 +707,49 @@ pub(crate) async fn git_switch_branch(
             _ => WorktreeError::NotGit,
         })?;
     let top = PathBuf::from(top);
+    if gnomcode_pty::try_list_active_sessions()
+        .map_err(|error| WorktreeError::Io(error.to_string()))?
+        .iter()
+        .any(|record| {
+            crate::agent_for_model("@default", Some(&record.agent)).is_some()
+                && same_or_inside(Path::new(&record.repo_path), &top)
+        })
+    {
+        return Err(WorktreeError::InUse);
+    }
     if !git(&top, &["status", "--porcelain"]).await?.is_empty() {
         return Err(WorktreeError::DirtyRepo {
             repo: top.to_string_lossy().into_owned(),
         });
     }
     if create_new {
-        git(&top, &["checkout", "-b", name]).await?;
+        git(&top, &["switch", "-c", name]).await?;
+    } else if !git_succeeds(
+        &top,
+        &[
+            "show-ref",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{name}"),
+        ],
+    )
+    .await?
+        && git_succeeds(
+            &top,
+            &[
+                "show-ref",
+                "--verify",
+                "--quiet",
+                &format!("refs/remotes/{name}"),
+            ],
+        )
+        .await?
+    {
+        git(&top, &["switch", "--track", name]).await?;
     } else {
-        git(&top, &["checkout", name]).await?;
+        git(&top, &["switch", name]).await?;
     }
-    Ok(name.to_owned())
+    git(&top, &["branch", "--show-current"]).await
 }
 
 /// Structured summary of an existing GitHub pull request.
@@ -935,6 +996,14 @@ pub(crate) async fn git_open_pr_with_draft(
         return Ok(existing.url);
     }
     let top = PathBuf::from(git(workspace, &["rev-parse", "--show-toplevel"]).await?);
+    if base
+        .map(str::trim)
+        .is_some_and(|base| base == status.branch)
+    {
+        return Err(WorktreeError::PullRequest(
+            "Choose a target branch different from the source branch.".into(),
+        ));
+    }
     let branch = git_push(&top).await?;
     let mut args = vec!["pr", "create", "--head", &branch];
     let title_trimmed = title.map(str::trim).filter(|s| !s.is_empty());
@@ -1517,6 +1586,37 @@ mod tests {
                 .is_none()
         );
         assert!(load_record(root.path(), "rec-1").is_none());
+    }
+
+    #[tokio::test]
+    async fn branch_picker_lists_local_and_remote_refs_without_switching() {
+        let repo = repo();
+        sh(repo.path(), &["branch", "feature/picker"]);
+        let before = sh(repo.path(), &["branch", "--show-current"]);
+        let branches = git_branches(repo.path()).await.expect("list branches");
+        assert!(branches.iter().any(|name| name == "feature/picker"));
+        assert_eq!(sh(repo.path(), &["branch", "--show-current"]), before);
+    }
+
+    #[tokio::test]
+    async fn remote_branch_selection_creates_a_tracking_branch_instead_of_detaching_head() {
+        let repo = repo();
+        sh(
+            repo.path(),
+            &["remote", "add", "origin", &repo.path().to_string_lossy()],
+        );
+        sh(
+            repo.path(),
+            &["update-ref", "refs/remotes/origin/remote-work", "HEAD"],
+        );
+        let branch = git_switch_branch(repo.path(), "origin/remote-work", false)
+            .await
+            .expect("switch");
+        assert_eq!(branch, "remote-work");
+        assert_eq!(
+            sh(repo.path(), &["symbolic-ref", "HEAD"]),
+            "refs/heads/remote-work"
+        );
     }
 
     #[tokio::test]
