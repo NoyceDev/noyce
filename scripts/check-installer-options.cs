@@ -5,6 +5,14 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 public static class CheckInstallerOptions {
+    static void MakeShortcut(string lnkPath, string target) {
+        Type shellType = Type.GetTypeFromProgID("WScript.Shell");
+        object shell = Activator.CreateInstance(shellType);
+        object link = shellType.InvokeMember("CreateShortcut", System.Reflection.BindingFlags.InvokeMethod, null, shell, new object[] { lnkPath });
+        link.GetType().InvokeMember("TargetPath", System.Reflection.BindingFlags.SetProperty, null, link, new object[] { target });
+        link.GetType().InvokeMember("Save", System.Reflection.BindingFlags.InvokeMethod, null, link, null);
+    }
+
     private static void Assert(bool value, string message) { if (!value) throw new Exception(message); }
     [STAThread]
     public static int Main(string[] args) {
@@ -124,20 +132,27 @@ public static class CheckInstallerOptions {
                 string sqDir = Path.Combine(sqLocal, "gnomcode");
                 string sqDesktop = Path.Combine(sqBase, "Desktop");
                 string sqStartMenu = Path.Combine(sqBase, "StartMenu");
-                string sqStartWahaj = Path.Combine(sqStartMenu, "Wahaj");
+                string sqStartVendor = Path.Combine(sqStartMenu, "Vendor Co");
                 string userDataDir = Path.Combine(sqBase, ".gnomcode");
                 Directory.CreateDirectory(Path.Combine(sqDir, "app-1.3.0"));
                 Directory.CreateDirectory(Path.Combine(sqDir, "packages"));
                 Directory.CreateDirectory(sqDesktop);
-                Directory.CreateDirectory(sqStartWahaj);
+                Directory.CreateDirectory(sqStartVendor);
                 Directory.CreateDirectory(userDataDir);
                 try {
                     File.WriteAllText(Path.Combine(sqDir, "Update.exe"), "stub");
                     File.WriteAllText(Path.Combine(sqDir, "gnomcode-desktop.exe"), "stub");
                     File.WriteAllText(Path.Combine(sqDir, "SquirrelSetup.log"), "log");
                     File.WriteAllText(Path.Combine(sqDir, "app-1.3.0", "gnomcode-desktop.exe"), "stub");
-                    File.WriteAllText(Path.Combine(sqDesktop, "Gnomcode.lnk"), "lnk");
-                    File.WriteAllText(Path.Combine(sqStartWahaj, "Gnomcode.lnk"), "lnk");
+                    string otherExe = Path.Combine(sqBase, "other-app.exe");
+                    File.WriteAllText(otherExe, "stub");
+                    MakeShortcut(Path.Combine(sqDesktop, "Gnomcode.lnk"), Path.Combine(sqDir, "Update.exe"));
+                    MakeShortcut(Path.Combine(sqStartVendor, "Gnomcode.lnk"), Path.Combine(sqDir, "Update.exe"));
+                    MakeShortcut(Path.Combine(sqDesktop, "Gnomcode Notes.lnk"), otherExe);
+                    using (RegistryKey otherKey = root.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\gnomcode-other-tool")) {
+                        otherKey.SetValue("DisplayName", "Gnomcode Other Tool");
+                        otherKey.SetValue("UninstallString", "\"" + otherExe + "\" /remove");
+                    }
                     File.WriteAllText(Path.Combine(userDataDir, "state.db"), "keep-user-data");
                     using (RegistryKey sqKey = root.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\gnomcode")) {
                         sqKey.SetValue("DisplayName", "Gnomcode");
@@ -146,15 +161,28 @@ public static class CheckInstallerOptions {
                     }
                     string detected = (string)findSquirrel.Invoke(null, new object[] { root, sqLocal });
                     Assert(string.Equals(detected, sqDir, StringComparison.OrdinalIgnoreCase), "Must detect legacy Squirrel install");
-                    bool removed = (bool)uninstallSquirrel.Invoke(null, new object[] { root, sqLocal, sqDesktop, sqStartMenu });
+                    var leftovers = new System.Collections.Generic.List<string>();
+                    bool removed = (bool)uninstallSquirrel.Invoke(null, new object[] { root, sqLocal, sqDesktop, sqStartMenu, leftovers });
                     Assert(removed, "Must report legacy Squirrel install removed");
                     Assert(!File.Exists(Path.Combine(sqDir, "Update.exe")), "Must remove Squirrel Update.exe");
                     Assert(!Directory.Exists(Path.Combine(sqDir, "app-1.3.0")), "Must remove Squirrel app-* folder");
                     Assert(!File.Exists(Path.Combine(sqDesktop, "Gnomcode.lnk")), "Must remove legacy desktop shortcut");
-                    Assert(!File.Exists(Path.Combine(sqStartWahaj, "Gnomcode.lnk")), "Must remove legacy Start menu shortcut");
-                    Assert(!Directory.Exists(sqStartWahaj), "Must prune empty legacy Start menu folder");
+                    Assert(!File.Exists(Path.Combine(sqStartVendor, "Gnomcode.lnk")), "Must remove legacy Start menu shortcut");
+                    Assert(!Directory.Exists(sqStartVendor), "Must prune empty legacy Start menu folder");
                     Assert(root.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\gnomcode") == null, "Must remove legacy Squirrel uninstall registry entry");
                     Assert(File.ReadAllText(Path.Combine(userDataDir, "state.db")) == "keep-user-data", "Must never touch user data in .gnomcode");
+                    Assert(File.Exists(Path.Combine(sqDesktop, "Gnomcode Notes.lnk")), "Must keep shortcuts that do not point into the Squirrel install");
+                    Assert(root.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\gnomcode-other-tool") != null, "Must keep unrelated Uninstall keys without Update.exe");
+                    Assert(leftovers.Count == 0, "Clean removal must report no leftovers: " + string.Join("; ", leftovers.ToArray()));
+
+                    // Negative case: a locked file must be reported in plain English, not swallowed.
+                    Directory.CreateDirectory(Path.Combine(sqDir, "app-1.3.0"));
+                    File.WriteAllText(Path.Combine(sqDir, "Update.exe"), "stub");
+                    using (FileStream locked = new FileStream(Path.Combine(sqDir, "SquirrelSetup.log"), FileMode.Create, FileAccess.ReadWrite, FileShare.None)) {
+                        var lockedLeftovers = new System.Collections.Generic.List<string>();
+                        uninstallSquirrel.Invoke(null, new object[] { root, sqLocal, sqDesktop, sqStartMenu, lockedLeftovers });
+                        Assert(lockedLeftovers.Count > 0 && lockedLeftovers.Exists(x => x.IndexOf("SquirrelSetup.log", StringComparison.OrdinalIgnoreCase) >= 0), "Locked Squirrel file must be reported as a leftover");
+                    }
                 } finally {
                     Directory.Delete(sqBase, true);
                 }
