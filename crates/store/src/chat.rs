@@ -506,6 +506,63 @@ fn is_activity(event: &ChatEvent) -> bool {
     event.role == ChatRole::Tool || event.status.as_deref() == Some("thinking")
 }
 
+/// A user prompt queued while a session turn is running, persisted for cross-device visibility.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct QueuedMessage {
+    /// Unique message identifier.
+    pub id: String,
+    /// Session that owns this queued prompt.
+    pub session_id: String,
+    /// Prompt text.
+    pub text: String,
+    /// UTC creation timestamp (RFC3339).
+    pub created_at: String,
+}
+
+impl crate::Database {
+    /// Lists queued messages for a session in FIFO order.
+    pub fn list_queued_messages(&self, session_id: &str) -> Result<Vec<QueuedMessage>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, session_id, text, created_at FROM queued_message WHERE session_id = ?1 ORDER BY created_at ASC, rowid ASC",
+        )?;
+        let rows = stmt.query_map([session_id], |row| {
+            Ok(QueuedMessage {
+                id: row.get(0)?,
+                session_id: row.get(1)?,
+                text: row.get(2)?,
+                created_at: row.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Inserts or replaces a queued message for a session.
+    pub fn enqueue_message(&self, msg: &QueuedMessage) -> Result<(), Error> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO queued_message (id, session_id, text, created_at) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![msg.id, msg.session_id, msg.text, msg.created_at],
+        )?;
+        Ok(())
+    }
+
+    /// Updates the text of a queued message.
+    pub fn update_queued_message(&self, id: &str, text: &str) -> Result<bool, Error> {
+        let changed = self.conn.execute(
+            "UPDATE queued_message SET text = ?2 WHERE id = ?1",
+            rusqlite::params![id, text],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Deletes a queued message by id.
+    pub fn delete_queued_message(&self, id: &str) -> Result<bool, Error> {
+        let changed = self
+            .conn
+            .execute("DELETE FROM queued_message WHERE id = ?1", [id])?;
+        Ok(changed > 0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Database, SourceCheckpoint};

@@ -315,6 +315,27 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
       else sessionStorage.removeItem(`gnomcode-pending:${chat.id}`);
     } catch {}
   }, [pending, chat.id]);
+  useEffect(() => {
+    let alive = true;
+    const syncQueue = () => {
+      void source.command({ type: 'chat_queue_list', session_id: chat.id }, 'chat_queue')
+        .then((r) => {
+          if (!alive || !Array.isArray(r.items)) return;
+          const items = (r.items as { id: string; text: string; created_at: string }[]).map((item) => ({
+            id: item.id,
+            role: 'user' as const,
+            text: item.text,
+            tool: null,
+            at: item.created_at,
+          }));
+          setPending(items);
+        })
+        .catch(() => undefined);
+    };
+    syncQueue();
+    const timer = window.setInterval(syncQueue, 3000);
+    return () => { alive = false; window.clearInterval(timer); };
+  }, [source, chat.id]);
   // When you last sent: the chat shows the agent working until its first sign of a reply.
   const [sentAt, setSentAt] = useState<number | null>(null);
   const loaded = useMemo(() => {
@@ -663,15 +684,20 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
                 onOpen={openPreview}
                 queued={b.m.id.startsWith('local-') ? {
                   onSendNow: () => act(async () => {
+                    void source.command({ type: 'chat_queue_delete', id: b.m.id }, 'chat_queue_updated').catch(() => undefined);
                     if (chat.state === 'running') await source.interrupt(chat.id).catch(() => undefined);
                     await source.send(chat.id, b.m.text);
                     load();
                   }),
                   onEdit: () => {
+                    void source.command({ type: 'chat_queue_delete', id: b.m.id }, 'chat_queue_updated').catch(() => undefined);
                     setPending((list) => list.filter((p) => p.id !== b.m.id));
                     window.dispatchEvent(new CustomEvent('gnomcode:edit-draft', { detail: { chatId: chat.id, text: b.m.text } }));
                   },
-                  onDelete: () => setPending((list) => list.filter((p) => p.id !== b.m.id)),
+                  onDelete: () => {
+                    void source.command({ type: 'chat_queue_delete', id: b.m.id }, 'chat_queue_updated').catch(() => undefined);
+                    setPending((list) => list.filter((p) => p.id !== b.m.id));
+                  },
                 } : undefined}
               />
             ) : (
@@ -767,11 +793,13 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
               } else {
                 const local: Message = { id: `local-${Date.now().toString(36)}`, role: 'user', text: message, tool: null, at: new Date().toISOString() };
                 setPending((list) => [...list, local]);
+                void source.command({ type: 'chat_queue_add', id: local.id, session_id: chat.id, text: message }, 'chat_queue_updated').catch(() => undefined);
                 setSentAt(Date.now());
                 atBottom.current = true;
                 try {
                   await source.send(chat.id, message);
                 } catch (e) {
+                  void source.command({ type: 'chat_queue_delete', id: local.id }, 'chat_queue_updated').catch(() => undefined);
                   setPending((list) => list.filter((p) => p.id !== local.id));
                   setSentAt(null);
                   reloadSetup();

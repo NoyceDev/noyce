@@ -1107,7 +1107,7 @@ test('pane resize guides stay centered in their gaps while dragging', async ({ p
   const toggle = page.getByRole('button', { name: 'Show overview' });
   if (await toggle.isVisible()) await toggle.click();
   await page.getByRole('link', { name: 'test.ts' }).click();
-  for (const name of [/^Resize sidebar$/, /^Resize Chat and Overview$/]) {
+  for (const name of ['Resize sidebar', 'Resize Chat and Overview']) {
     const handle = page.getByRole('separator', { name });
     await expect(handle).toBeVisible();
     const box = (await handle.boundingBox())!;

@@ -382,6 +382,7 @@ pub struct Scrollback {
     parser: vt100::Parser,
     limit_message: Option<String>,
     total_bytes: u64,
+    log_path: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for Scrollback {
@@ -403,7 +404,20 @@ impl Scrollback {
             parser: vt100::Parser::new(24, 160, 0),
             limit_message: None,
             total_bytes: 0,
+            log_path: None,
         }
+    }
+
+    /// Creates a scrollback buffer backed by a log file, pre-loading its tail if present.
+    #[must_use]
+    pub fn load_or_new(capacity: usize, log_path: PathBuf) -> Self {
+        let mut sb = Self::new(capacity);
+        if let Ok(bytes) = std::fs::read(&log_path) {
+            let start = bytes.len().saturating_sub(capacity);
+            sb.append(&bytes[start..]);
+        }
+        sb.log_path = Some(log_path);
+        sb
     }
 
     /// Appends output to the buffer and advances the rendered VT100 screen.
@@ -423,6 +437,19 @@ impl Scrollback {
             .saturating_sub(self.capacity);
         self.bytes.drain(..remove);
         self.bytes.extend(&data[data.len() - keep..]);
+        if let Some(path) = &self.log_path {
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+            {
+                use std::io::Write as _;
+                let _ = file.write_all(data);
+            }
+        }
     }
 
     /// Returns retained terminal bytes after a cursor, resetting when that cursor fell out of history.
@@ -585,7 +612,11 @@ pub async fn run_pty_host_with_env(
         bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
     };
 
-    let scrollback = Arc::new(Mutex::new(Scrollback::new(SCROLLBACK_BYTES)));
+    let log_path = session_file_path(session_id).with_extension("pty.log");
+    let scrollback = Arc::new(Mutex::new(Scrollback::load_or_new(
+        SCROLLBACK_BYTES,
+        log_path,
+    )));
     let (output_tx, _) = broadcast::channel(128);
     let (input_tx, input_rx) = std::sync::mpsc::channel::<PtyInput>();
     let stopping = Arc::new(AtomicBool::new(false));
