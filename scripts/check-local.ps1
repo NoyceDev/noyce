@@ -26,7 +26,9 @@ function Step($name, [scriptblock]$body) {
 
 if ($Quick) {
   # Files this branch changes against the integration branch, committed or not.
-  $changed = @(git diff --name-only origin/next...HEAD 2>$null) + @(git status --porcelain 2>$null | ForEach-Object { $_.Substring(3) })
+  # Working tree vs the tip of next: counts this branch's own edits, committed or not, and never
+  # files a not-yet-committed merge of next brought in.
+  $changed = @(git diff --name-only origin/next 2>$null) + @(git ls-files --others --exclude-standard 2>$null)
   $rustChanged = @($changed | Where-Object { $_ -match '\.rs$|Cargo\.(toml|lock)$' }).Count -gt 0
   if (-not $rustChanged) {
     Write-Host '==> Rust: no .rs or Cargo changes, skipping fmt, clippy and tests (CI on next runs them)'
