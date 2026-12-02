@@ -1,5 +1,5 @@
 // LocalSource: reads the desktop daemon's API on this computer (Electron and the local console).
-import { CHAT_PAGE, catalogModels, isHiddenProject, type ProviderModels, type Agent, type Approval, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust } from './source';
+import { CHAT_PAGE, catalogModels, isHiddenProject, projectTotals, type ProviderModels, type Agent, type Approval, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust } from './source';
 
 function token(): string {
   try {
@@ -249,7 +249,7 @@ export class LocalSource implements Source {
         const r = roi.get(p.provider);
         return { name: p.provider, costUsd: p.total_cost_usd, basis, planUsd: r?.monthly_plan_usd ?? r?.plan_usd ?? 0, multiplier: r && r.plan_usd > 0 ? r.multiplier : null };
       }),
-      projects: projects.filter((p) => !isHiddenProject(p.name)).slice(0, 12).map((p) => ({ name: p.name, chats: p.sessions, tokens: p.total_tokens ?? 0, costUsd: p.cost_usd ?? 0 })),
+      projects: projectTotals(projects),
     };
   }
 
