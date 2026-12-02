@@ -173,7 +173,10 @@ public static class CheckInstallerOptions {
                     Assert(File.ReadAllText(Path.Combine(userDataDir, "state.db")) == "keep-user-data", "Must never touch user data in .gnomcode");
                     Assert(File.Exists(Path.Combine(sqDesktop, "Gnomcode Notes.lnk")), "Must keep shortcuts that do not point into the Squirrel install");
                     Assert(root.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\gnomcode-other-tool") != null, "Must keep unrelated Uninstall keys without Update.exe");
-                    Assert(leftovers.Count == 0, "Clean removal must report no leftovers: " + string.Join("; ", leftovers.ToArray()));
+                    // The stub Update.exe cannot execute, which must itself be reported rather than swallowed.
+                    Assert(leftovers.Exists(x => x.IndexOf("old uninstaller", StringComparison.OrdinalIgnoreCase) >= 0), "A failing Update.exe must be reported");
+                    leftovers.RemoveAll(x => x.IndexOf("old uninstaller", StringComparison.OrdinalIgnoreCase) >= 0);
+                    Assert(leftovers.Count == 0, "Clean removal must report no other leftovers: " + string.Join("; ", leftovers.ToArray()));
 
                     // Negative case: a locked file must be reported in plain English, not swallowed.
                     Directory.CreateDirectory(Path.Combine(sqDir, "app-1.3.0"));
