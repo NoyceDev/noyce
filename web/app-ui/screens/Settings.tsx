@@ -14,8 +14,9 @@ import { bytes, reason } from '../ui/format';
 import { notifyDesktopAccountChanged, onDesktopAccountChanged } from '../ui/account-status';
 import { Confirm } from '../ui/Confirm';
 import { GenericCliSettings } from './GenericCliSettings';
+import { SlackSettings } from './SlackSettings';
 
-const SECTIONS = ['General', 'Agents', 'Quick actions', 'Notifications', 'Devices and phone', 'Account', 'Appearance', 'Plugins', 'Security', 'Advanced', 'Diagnostics', 'About'] as const;
+const SECTIONS = ['General', 'Agents', 'Quick actions', 'Notifications', 'Slack', 'Devices and phone', 'Account', 'Appearance', 'Plugins', 'Security', 'Advanced', 'Diagnostics', 'About'] as const;
 export type SettingsSection = (typeof SECTIONS)[number];
 type Section = SettingsSection;
 /** What the website and phone can change; the rest is set on the desktop itself. */
@@ -135,6 +136,7 @@ export function Settings({ source, onClose, initial, onLaunched }: { source: Sou
             <>
               {section === 'General' && api && <General api={api} />}
               {section === 'Agents' && api && <><Agents api={api} />{source.kind === 'local' && onLaunched && <GenericCliSettings api={api} source={source} onLaunched={onLaunched} />}</>}
+              {section === 'Slack' && api && <SlackSettings api={api} />}
               {section === 'Devices and phone' && api && <Devices api={api} onOpenAccount={() => setSection('Account')} />}
               {section === 'Account' && api && <Account api={api} />}
               {section === 'Appearance' && <Appearance />}

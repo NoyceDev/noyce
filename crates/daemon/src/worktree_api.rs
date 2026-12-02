@@ -327,6 +327,9 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
     };
     match perform(db, &wt::managed_root(), id, action, "gh", wt::in_use).await {
         Ok(outcome) => {
+            if matches!(action, Action::OpenPr) {
+                notify_pr_opened(db, outcome.url.clone());
+            }
             let mut reply = outcome.body();
             reply["type"] = json!("worktree_action_ack");
             reply["session_id"] = json!(id);
@@ -335,6 +338,20 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
         }
         Err(error) => json!({"type":"error","message":error.to_string()}),
     }
+}
+
+fn notify_pr_opened(db: &Arc<Mutex<Database>>, url: Option<String>) {
+    crate::slack::dispatch(
+        db.clone(),
+        crate::slack::SlackEvent {
+            kind: crate::slack::SlackEventKind::PrOpened,
+            project_name: "Gnomcode session".to_owned(),
+            project_key: None,
+            agent_name: "Agent".to_owned(),
+            summary: None,
+            link_url: url,
+        },
+    );
 }
 
 async fn git_remote_command(
@@ -397,7 +414,10 @@ async fn git_remote_command(
             let base = request.get("base").and_then(Value::as_str);
             wt::git_open_pr_with_draft(&workspace, "gh", title, body, base)
                 .await
-                .map(|url| ("Pull request ready:".to_owned(), Some(url)))
+                .map(|url| {
+                    notify_pr_opened(db, Some(url.clone()));
+                    ("Pull request ready:".to_owned(), Some(url))
+                })
         }
         "worktree_move" => {
             let branch = request.get("branch").and_then(Value::as_str);

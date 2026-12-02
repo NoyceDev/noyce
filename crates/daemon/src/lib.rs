@@ -46,6 +46,7 @@ mod repo_triggers;
 mod session_artifacts;
 mod session_changes;
 mod session_setup;
+pub mod slack;
 mod ssh;
 pub mod sync;
 mod tasks;

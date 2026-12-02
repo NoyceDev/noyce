@@ -1416,6 +1416,25 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
 @media (max-width: 600px) {
   .add-pane { position: static; }
   .add-pane-menu { position: fixed; left: var(--s3); right: var(--s3); top: auto; width: auto; min-width: 0; max-width: none; margin-top: var(--s2); }
+/* Settings > Slack */
+.slack-status { font-size: var(--t-small); color: var(--muted); padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line-strong); background: var(--raised); }
+.slack-status.connected { color: var(--text); border-color: color-mix(in srgb, var(--accent) 45%, var(--line-strong)); background: color-mix(in srgb, var(--accent) 12%, var(--raised)); }
+.slack-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+.slack-notice { padding: 12px 16px; border-radius: var(--r-md); border: 1px solid var(--line-strong); font-size: 13.5px; line-height: 1.45; }
+.slack-notice.ok { background: color-mix(in srgb, var(--accent) 10%, var(--raised)); border-color: color-mix(in srgb, var(--accent) 40%, var(--line-strong)); color: var(--text); }
+.slack-notice.err { background: color-mix(in srgb, var(--danger) 10%, var(--raised)); border-color: color-mix(in srgb, var(--danger) 45%, var(--line-strong)); color: var(--text); }
+.slack-picker { position: relative; }
+.slack-picker-btn { min-width: 180px; justify-content: space-between; max-width: 100%; }
+.slack-picker-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.slack-picker-menu { right: 0; top: calc(100% + 6px); min-width: 260px; max-width: min(340px, 85vw); }
+.slack-search-wrap { padding: 4px 6px 8px; }
+.slack-search { width: 100%; box-sizing: border-box; height: var(--h-md); padding: 0 var(--s3); border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--canvas); color: var(--text); }
+.slack-channel-list { max-height: 220px; overflow-y: auto; }
+.slack-badge { display: inline-block; margin-left: 6px; padding: 1px 6px; font-size: 11px; border-radius: 999px; border: 1px solid var(--line-strong); color: var(--muted); vertical-align: middle; }
+.slack-project-key { font-family: var(--font-mono); font-size: 13px; overflow-wrap: anywhere; }
+@media (max-width: 720px) {
+  .slack-picker-btn { width: 100%; min-width: 0; }
+  .slack-picker-menu { left: 0; right: 0; min-width: 0; max-width: 100%; }
 }
 
 /* Unified cross-worktree activity feed pane & phone full-screen sheet */

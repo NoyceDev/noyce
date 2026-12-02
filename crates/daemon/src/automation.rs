@@ -432,6 +432,28 @@ async fn record_batch_notice(
         agent: batch.push_agent,
         session_title: batch.push_session_title,
     };
+    for decision in &batch.decisions {
+        use crate::slack::SlackEventKind as K;
+        use gnomcode_core::notifications::NotificationEventKind as N;
+        let kind = match decision.payload.event {
+            N::ApprovalWaiting => K::AgentNeedsInput,
+            N::TurnFinished | N::SessionStopped => K::AgentFinished,
+            N::NeedsAttention => K::AgentErrored,
+            _ => continue,
+        };
+        // Metadata only: the session title can echo prompt text, so it is never sent.
+        crate::slack::dispatch(
+            db.clone(),
+            crate::slack::SlackEvent {
+                kind,
+                project_name: "Gnomcode session".to_owned(),
+                project_key: None,
+                agent_name: decision.payload.agent.clone(),
+                summary: None,
+                link_url: None,
+            },
+        );
+    }
     let dedup_id = batch.push_event_id;
     let message = batch.desktop_message;
     if store(db, move |db| {
