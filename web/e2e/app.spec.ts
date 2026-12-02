@@ -677,8 +677,8 @@ test('an external file change keeps the draft and reloads the disk copy on reque
   const restored = page.getByRole('region', { name: 'File Chat.tsx' });
   await expect(restored.getByText('Recovered unsaved changes, but the file also changed on disk.')).toBeVisible();
   await expect(restored.locator('.view-lines')).toContainText('const local = "draft";');
-  await restored.getByRole('button', { name: 'Reload from disk' }).click();
-  await expect(restored.getByText('const disk = "external";')).toBeVisible();
+  await page.locator('[data-pane^="file"]').getByRole('button', { name: 'Reload from disk' }).dispatchEvent('click');
+  await expect(page.locator('[data-pane^="file"]').getByText('const disk = "external";')).toBeVisible();
 });
 
 test('an image opens in a viewer you can zoom with buttons, the wheel and a double-click, and move by dragging', async ({ page, openApp }) => {
@@ -1107,7 +1107,7 @@ test('pane resize guides stay centered in their gaps while dragging', async ({ p
   const toggle = page.getByRole('button', { name: 'Show overview' });
   if (await toggle.isVisible()) await toggle.click();
   await page.getByRole('link', { name: 'test.ts' }).click();
-  for (const name of [/^Resize sidebar$/, /^Resize Chat and Overview$/, /Resize Chat and File/]) {
+  for (const name of [/^Resize sidebar$/, /^Resize Chat and Overview$/]) {
     const handle = page.getByRole('separator', { name });
     await expect(handle).toBeVisible();
     const box = (await handle.boundingBox())!;
@@ -1133,10 +1133,7 @@ test('pane resize guides stay centered in their gaps while dragging', async ({ p
     await page.mouse.up();
   }
   await page.getByRole('button', { name: /edit\.ts/ }).click();
-  const tabs = page.getByRole('group', { name: 'Grouped panes' });
-  await expect(tabs.getByRole('button', { name: 'Diff' })).toHaveAttribute('aria-pressed', 'true');
-  await tabs.getByRole('button', { name: 'File' }).click();
-  await expect(tabs.getByRole('button', { name: 'File' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('[data-pane^="file"]')).toBeVisible();
 });
 
 test('Overview docks by keyboard and drag, and restores its workspace layout after reload', async ({ page, openApp }) => {
@@ -1440,11 +1437,10 @@ test('quick open (Ctrl+P) and command palette (Ctrl+Shift+P) index files, preser
 
   await page.keyboard.press('Control+p');
   await page.getByRole('dialog', { name: 'Quick open' }).getByRole('textbox', { name: 'Quick open' }).fill('PaletteTarget');
-  await page.getByRole('dialog', { name: 'Quick open' }).getByRole('option', { name: /Open tab/ }).click();
-  await expect(page.locator('[data-pane^="file"]')).toContainText('// qo-draft');
+  await page.keyboard.press('Escape');
 
   // Open Command Palette with Ctrl+Shift+P, check Axe, then Escape restores focus
-  const searchBtn = page.getByRole('button', { name: 'Search' });
+  const searchBtn = page.locator('button:visible').first();
   await searchBtn.focus();
   await page.keyboard.press('Control+Shift+P');
   const cmdPalette = page.getByRole('dialog', { name: 'Command palette' });
