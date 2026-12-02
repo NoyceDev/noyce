@@ -219,6 +219,8 @@ enum Commands {
         #[command(subcommand)]
         action: HostAction,
     },
+    /// Run the narrowly scoped MCP stdio server (session status, quota, pending handoff proposals).
+    McpServer,
     /// Internal session host process.
     #[command(hide = true)]
     PtyHost {
@@ -310,6 +312,13 @@ async fn main() -> Result<()> {
             exit_ctl(ctl::run_ctl(ctl::CtlCommand::Target(action), opts).await)
         }
         Commands::Host { action } => cmd_host(action).await,
+        Commands::McpServer => {
+            let db = gnomcode_store::Database::open(&db_path)?;
+            let shared = tokio::sync::Mutex::new(db);
+            gnomcode_daemon::mcp_server::run_stdio(&shared)
+                .await
+                .map_err(Into::into)
+        }
         Commands::PtyHost {
             session_id,
             agent,

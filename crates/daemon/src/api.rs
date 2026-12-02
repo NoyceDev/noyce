@@ -37,7 +37,7 @@ mod models;
 mod pricing;
 mod projects;
 pub(crate) mod providers;
-mod quota;
+pub(crate) mod quota;
 mod remote;
 mod report;
 mod sessions;
