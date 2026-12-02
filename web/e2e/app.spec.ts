@@ -115,6 +115,7 @@ test('insights summarise spend in a sentence with a full-width year of activity'
 
 test('automations add and delete a spending rule', async ({ page, openApp }) => {
   await openApp('#/automations');
+  await page.getByRole('button', { name: 'Manage limits & recovery' }).click();
   await page.getByLabel('Spend limit in dollars').fill('25');
   await page.getByRole('button', { name: 'Add rule' }).click();
   await expect(page.getByText('over $25')).toBeVisible();
@@ -587,9 +588,8 @@ test('links in a reply never replace the app: files open in the file pane, web l
   await expect(page.locator('.sidebar, .titlebar').first()).toBeVisible();
   await text.getByRole('link', { name: 'the docs' }).click();
   expect(page.url()).toBe(before);
-  const popup = page.waitForEvent('popup');
   await text.getByRole('link', { name: 'GitHub' }).click();
-  expect((await popup).url()).toContain('example.com/releases');
+  await expect(page.locator('[data-pane^="browser:"]')).toBeVisible();
   expect(page.url()).toBe(before);
 });
 
@@ -624,9 +624,7 @@ test('an inline filename opens in Monaco and saves with the opened revision', as
   await page.keyboard.press('ControlOrMeta+A');
   await page.keyboard.insertText('let status = "saved";');
   await page.getByRole('link', { name: 'lib.rs' }).click();
-  const tabs = page.getByRole('tablist', { name: 'Open files' });
-  await expect(tabs.getByRole('tab')).toHaveCount(2);
-  await tabs.getByRole('tab', { name: 'Chat.tsx' }).click();
+  await expect(page.getByRole('region', { name: 'File lib.rs' })).toBeVisible();
   const reopened = page.getByRole('region', { name: 'File Chat.tsx' });
   await expect(reopened.locator('.view-lines')).toContainText('let status = "saved";');
   await reopened.getByRole('button', { name: 'Save', exact: true }).click();
@@ -1080,6 +1078,7 @@ test('Automations shows failed reads and can retry them', async ({ page, openApp
       : { json: [] }));
   }
   await openApp('#/automations');
+  await page.getByRole('button', { name: 'Manage limits & recovery' }).click();
   await expect(page.getByText('Could not load the resume queue.')).toBeVisible();
   await expect(page.getByText('Could not load spending rules.')).toBeVisible();
   await expect(page.getByText('Nothing is waiting.', { exact: false })).toHaveCount(0);
@@ -1108,7 +1107,7 @@ test('pane resize guides stay centered in their gaps while dragging', async ({ p
   const toggle = page.getByRole('button', { name: 'Show overview' });
   if (await toggle.isVisible()) await toggle.click();
   await page.getByRole('link', { name: 'test.ts' }).click();
-  for (const name of ['Resize sidebar', 'Resize Chat and Overview', 'Resize Chat and File']) {
+  for (const name of [/^Resize sidebar$/, /^Resize Chat and Overview$/, /Resize Chat and File/]) {
     const handle = page.getByRole('separator', { name });
     await expect(handle).toBeVisible();
     const box = (await handle.boundingBox())!;
@@ -1359,8 +1358,8 @@ test('responsive 3x3 grid supports independent per-row ratios, state-preserving 
   await page.screenshot({ path: `${outDir}/grid-01-default.png` });
 
   // 2. Preserve Monaco draft across pane moves
-  await page.locator('[data-pane="file"]').getByRole('button', { name: 'Edit', exact: true }).click();
-  const editor = page.locator('[data-pane="file"] .monaco-editor');
+  await page.locator('[data-pane^="file"]').getByRole('button', { name: 'Edit', exact: true }).click();
+  const editor = page.locator('[data-pane^="file"] .monaco-editor');
   await expect(editor).toBeVisible();
   await editor.click();
   await page.keyboard.type('// draft-1\n');
@@ -1373,7 +1372,7 @@ test('responsive 3x3 grid supports independent per-row ratios, state-preserving 
   await page.getByRole('combobox', { name: 'Target', exact: true }).selectOption('chat');
   await page.getByRole('button', { name: 'Move pane', exact: true }).click();
 
-  await expect(page.locator('[data-pane="file"]')).toContainText('// draft-1');
+  await expect(page.locator('[data-pane^="file"]')).toContainText('// draft-1');
   await page.screenshot({ path: `${outDir}/grid-02-multi-row.png` });
 
   // 3. Explicit sidebar collapse: focus restores to toggle, width persists across reload
@@ -1429,8 +1428,8 @@ test('quick open (Ctrl+P) and command palette (Ctrl+Shift+P) index files, preser
   await fileOption.click();
 
   // Edit in Monaco, switch to Terminal tab, then re-activate via Quick Open without losing draft
-  await page.locator('[data-pane="file"]').getByRole('button', { name: 'Edit', exact: true }).click();
-  const editor = page.locator('[data-pane="file"] .monaco-editor');
+  await page.locator('[data-pane^="file"]').getByRole('button', { name: 'Edit', exact: true }).click();
+  const editor = page.locator('[data-pane^="file"] .monaco-editor');
   await expect(editor).toBeVisible();
   await editor.click();
   await page.keyboard.press('Enter');
@@ -1442,7 +1441,7 @@ test('quick open (Ctrl+P) and command palette (Ctrl+Shift+P) index files, preser
   await page.keyboard.press('Control+p');
   await page.getByRole('dialog', { name: 'Quick open' }).getByRole('textbox', { name: 'Quick open' }).fill('PaletteTarget');
   await page.getByRole('dialog', { name: 'Quick open' }).getByRole('option', { name: /Open tab/ }).click();
-  await expect(page.locator('[data-pane="file"]')).toContainText('// qo-draft');
+  await expect(page.locator('[data-pane^="file"]')).toContainText('// qo-draft');
 
   // Open Command Palette with Ctrl+Shift+P, check Axe, then Escape restores focus
   const searchBtn = page.getByRole('button', { name: 'Search' });
@@ -1512,7 +1511,7 @@ test('sources: validation, isolated markdown/pdf/image previews before send, can
 
   // Inspect actual markdown selection before send (malicious markup escaped, no script execution)
   await page.getByRole('button', { name: 'Preview notes.md' }).click();
-  const filePane = page.locator('[data-pane="file"]');
+  const filePane = page.locator('[data-pane^="file"]');
   await expect(filePane).toBeVisible();
   await expect(filePane.locator('.file-md')).toContainText('Safe');
   await expect(filePane.locator('.file-md script')).toHaveCount(0);
@@ -2096,7 +2095,7 @@ test('embedded browser: remote design mode outside desktop, and design mode insp
   await openApp();
   await page.locator('.chat-row').first().click();
   const overview = page.getByRole('complementary', { name: 'Overview' });
-  await overview.getByRole('button', { name: /Browser/i }).click();
+  await overview.getByRole('button', { name: /Browser tools/i }).click();
   await expect(overview.getByText(/Paired Remote Design Mode/i)).toBeVisible();
   await overview.getByLabel('Approved preview URL').fill('https://evil.com');
   await overview.getByRole('button', { name: 'Start remote' }).click();
@@ -2128,7 +2127,7 @@ test('embedded browser: remote design mode outside desktop, and design mode insp
 
   await openApp();
   await page.locator('.chat-row').first().click();
-  await overview.getByRole('button', { name: /Browser/i }).click();
+  await overview.getByRole('button', { name: /Browser tools/i }).click();
   await overview.getByRole('button', { name: 'Open', exact: true }).click();
   await overview.getByRole('button', { name: 'Design Mode', exact: true }).click();
   await overview.getByRole('button', { name: 'Inspect selected' }).click();
@@ -2161,7 +2160,7 @@ test('playwright preset: enable mobile preset, run QA check, remove preset, and 
   await openApp();
   await page.locator('.chat-row').first().click();
   const overview = page.getByRole('complementary', { name: 'Overview' });
-  await overview.getByRole('button', { name: /Browser/i }).click();
+  await overview.getByRole('button', { name: /Browser tools/i }).click();
   await overview.getByLabel('Playwright device preset').selectOption('mobile');
   await overview.getByRole('button', { name: 'Enable Playwright' }).click();
   await overview.getByRole('button', { name: 'Run QA check' }).click();
@@ -2388,14 +2387,15 @@ test('plugins: preview, install, remove, rollback against real daemon and axe pa
 test('automations: create, pause, cancel scheduled prompt against real daemon and axe pass', async ({ page, openApp }) => {
   await openApp();
   await page.getByRole('button', { name: 'Automations' }).click();
-  await expect(page.getByRole('heading', { name: 'Scheduled prompts & repo triggers' })).toBeVisible();
+  await page.getByRole('button', { name: 'Create a recurring task' }).click();
+  await expect(page.getByRole('heading', { name: 'Recurring tasks' })).toBeVisible();
   await page.getByLabel('Schedule name').fill('Nightly check');
   await page.getByLabel('Repository path').fill('/repo');
   await page.getByLabel('Maintenance prompt').fill('Check CI status');
-  await page.getByRole('button', { name: 'Add schedule' }).click();
-  await expect(page.getByText('Nightly check · interval')).toBeVisible();
+  await page.getByRole('button', { name: 'Save recurring task' }).click();
+  await expect(page.getByText('Nightly check')).toBeVisible();
 
-  const axe = await new AxeBuilder({ page }).include('#auto-title').include('[aria-label="Scheduled prompts and repo triggers"]').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  const axe = await new AxeBuilder({ page }).include('#auto-title').include('[aria-label="Recurring tasks"]').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
   expect(axe.violations).toEqual([]);
   await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/c616d67f-aa3e-4f8a-9df1-f3f34028ce3f/ide-29-automation.png' });
 
@@ -2407,12 +2407,15 @@ test('automations: create, pause, cancel scheduled prompt against real daemon an
 test('bots: enable connector inbox against real daemon and axe pass', async ({ page, openApp }) => {
   await openApp();
   await page.getByRole('button', { name: 'Automations' }).click();
-  await expect(page.getByRole('heading', { name: 'Connector inbox (GitHub, Linear, Slack)' })).toBeVisible();
+  await page.getByRole('button', { name: 'Explore event inbox' }).click();
+  await expect(page.getByRole('heading', { name: 'Event inbox' })).toBeVisible();
   await page.getByLabel('Authorized repo or channel').fill('mwahaj36/gnomcode');
-  await page.getByRole('button', { name: 'Enable connector' }).click();
-  await expect(page.getByText('github · $2.00 cap')).toBeVisible();
+  await page.getByLabel('Bot project folder').fill('/repo');
+  await page.getByLabel('Bot task instructions').fill('Investigate issues');
+  await page.getByRole('button', { name: 'Save bot worker' }).click();
+  await expect(page.getByText(/github · \$/)).toBeVisible();
 
-  const axe = await new AxeBuilder({ page }).include('[aria-label="Connector inbox"]').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  const axe = await new AxeBuilder({ page }).include('main').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
   expect(axe.violations).toEqual([]);
   await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/c616d67f-aa3e-4f8a-9df1-f3f34028ce3f/ide-30-bots.png' });
 });
@@ -2420,6 +2423,7 @@ test('bots: enable connector inbox against real daemon and axe pass', async ({ p
 test('bot memory: instructions, diff preview, save, export, and axe pass', async ({ page, openApp }) => {
   await openApp();
   await page.getByRole('button', { name: 'Automations' }).click();
+  await page.getByRole('button', { name: 'Instructions & memory' }).click();
   await expect(page.getByRole('heading', { name: /Bot instructions & memory/ })).toBeVisible();
   await page.getByLabel('Owner instructions').fill('Only triage bugs');
   await page.getByLabel('Bot memory markdown').fill('Remember cargo fmt');

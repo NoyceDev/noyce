@@ -94,6 +94,7 @@ When Wahaj authorizes a product phase, keep working until that phase is complete
 - **Session records (`localdocs/sessions/`, maintainer-local, git-ignored):** Create a separate dated Markdown file in every phase/PR with goals, outcomes, problems encountered, root-cause fixes, decisions and verification. Add it to `localdocs/sessions/README.md`.
 - Keep each change small and focused. When a roadmap item finishes, update its status in `localdocs/SPEC.md` §5.
 - New agent support → the `add-agent-adapter` skill. Releases → the `cut-release` skill.
+- **Deferred launch packaging:** Until Wahaj says otherwise, release builds only produce the **Android APK** and **Windows desktop setup** (skip macOS/Linux/other platform packages to save time), incrementing the `1.x.x` patch version.
 - **Installed engineering skills (`.agents/skills/`):**
   - `ponytail` (`ponytail`, `ponytail-review`, `ponytail-audit`, `ponytail-debt`, `ponytail-gain`): minimalist filter ladder — write the smallest code that works, reuse stdlib/existing crates, avoid speculative abstractions.
   - `test-driven-development`, `systematic-debugging`, `verification-before-completion` (`obra/superpowers`): strict red-green-refactor TDD, root-cause debugging, and evidence-backed completion checks.
