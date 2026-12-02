@@ -424,8 +424,18 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
           <div className="grow">
             <b>This desktop is signed out</b>
             <div className="set-desc">Phone Remote and cloud sync of usage totals are paused until you sign in.</div>
+            <div className="set-desc-short">Phone Remote is paused</div>
           </div>
           <button type="button" className="btn primary" onClick={() => openSettings('Account')}>Sign in</button>
+        </section>
+      )}
+      {source.kind === 'local' && desktopAccount.status === 'error' && (
+        <section className="notice account-banner" role="status" aria-label="Account status">
+          <div className="grow">
+            <b>Could not read your account status</b>
+            <div className="set-desc">The desktop did not answer ({desktopAccount.error}), so Phone Remote may be paused. Retry, or check Settings, Diagnostics.</div>
+          </div>
+          <button type="button" className="btn primary" onClick={refreshDesktopAccount}>Retry</button>
         </section>
       )}
       {link === 'ready' && <ApprovalBar source={source} chats={chats} activeChat={route.chatId} onOpen={(id) => go('chat', id)} />}

@@ -366,10 +366,12 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
 .notice .set-desc { color: inherit; opacity: 0.9; }
 .notice .btn.primary { background: var(--warn); color: var(--on-warn, #1a1200); }
 .account-banner { margin: 0 var(--s3) var(--s2); }
+.account-banner .set-desc-short { display: none; }
 @media (max-width: 720px) {
   .account-banner { flex-wrap: nowrap; padding: var(--s2) var(--s3); gap: var(--s2); }
   .account-banner .grow { flex: 1 1 auto; }
   .account-banner .set-desc { display: none; }
+  .account-banner .set-desc-short { display: block; color: inherit; opacity: 0.9; font-size: var(--t-small); }
   .account-banner .btn { flex: none; }
 }
 .settings .notice { margin-bottom: var(--s4); }

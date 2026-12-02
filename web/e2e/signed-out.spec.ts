@@ -94,3 +94,45 @@ test('signed-out banner fits on a 390px phone screen without horizontal overflow
   expect(box && box.x >= 0 && box.x + box.width <= 390).toBe(true);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
 });
+
+test('a wrong password explains what failed and how to recover', async ({ page, openApp }) => {
+  await page.route('**/api/v1/auth/session', (route) => route.fulfill({ status: 200, contentType: 'application/json', json: { paired: false, email: null } }));
+  await page.route('**/api/v1/auth/signin', (route) => route.fulfill({ status: 401, contentType: 'application/json', json: { message: 'Email or password did not match' } }));
+  await openApp();
+  await page.locator('.account-banner').getByRole('button', { name: 'Sign in' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Email').fill('dev@example.com');
+  await dialog.getByLabel('Password').fill('wrong');
+  await dialog.getByRole('button', { name: 'Sign in' }).click();
+  await expect(dialog.locator('.error')).toContainText('Could not sign in: Email or password did not match');
+  await expect(dialog.locator('.error')).toContainText('reset your password');
+});
+
+test('a failing account status check says so and Retry recovers', async ({ page, openApp }) => {
+  let fail = true;
+  await page.route('**/api/v1/auth/session', (route) => fail
+    ? route.fulfill({ status: 500, contentType: 'application/json', json: { message: 'boom' } })
+    : route.fulfill({ status: 200, contentType: 'application/json', json: { paired: true, email: 'dev@example.com' } }));
+  await openApp();
+  const banner = page.locator('.account-banner');
+  await expect(banner).toContainText('Could not read your account status');
+  fail = false;
+  await banner.getByRole('button', { name: 'Retry' }).click();
+  await expect(page.locator('.account-banner')).toHaveCount(0);
+});
+
+test('signing out while the app is open shows the banner', async ({ page, openApp }) => {
+  let paired = true;
+  await page.route('**/api/v1/auth/session', async (route) => {
+    if (route.request().method() === 'DELETE') { paired = false; await route.fulfill({ status: 200, contentType: 'application/json', json: {} }); return; }
+    await route.fulfill({ status: 200, contentType: 'application/json', json: paired ? { paired: true, email: 'dev@example.com' } : { paired: false, email: null } });
+  });
+  await openApp();
+  await expect(page.locator('.account-banner')).toHaveCount(0);
+  await page.getByRole('navigation', { name: 'Projects and chats' }).getByRole('button', { name: 'Settings' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'Account' }).click();
+  await dialog.getByRole('button', { name: 'Sign out' }).click();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.account-banner')).toContainText('This desktop is signed out');
+});

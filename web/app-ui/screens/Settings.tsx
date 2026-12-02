@@ -673,6 +673,9 @@ function Account({ api }: { api: DesktopApi }) {
           session.save(() => api.post('auth/signin', { email: email.trim(), password, remote_access_confirmed: true }).then(() => {
             setPassword('');
             notifyDesktopAccountChanged();
+          }, (e: unknown) => {
+            const why = e instanceof Error && e.message ? e.message : 'the desktop did not answer';
+            throw new Error(`Could not sign in: ${why}. Check your email and password, or reset your password on the website, then try again.`);
           }));
         }}>
           <label htmlFor="acc-email">Email</label>
