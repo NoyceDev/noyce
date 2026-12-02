@@ -6,7 +6,9 @@ export type ToolLayout = { dock: DockEdge; split: boolean; order: ToolName[] };
 
 export const toolNames = ['file', 'diff', 'terminal'] as const;
 export type ToolName = typeof toolNames[number];
-export type WorkspacePane = Pane | ToolName;
+export type WorkspacePane = Pane | ToolName | `terminal:${string}` | `file:${string}` | `browser:${string}`;
+export const GRID_LIMIT = 9;
+const isPane = (value: unknown): value is WorkspacePane => typeof value === 'string' && (workspacePanes.includes(value as Pane | ToolName) || /^(terminal|file|browser):[^\x00-\x1f]{1,1024}$/.test(value));
 export const workspacePanes = ['chat', 'overview', ...toolNames] as const;
 
 export type SplitTree = { tabs: WorkspacePane[] } | {
@@ -25,8 +27,8 @@ export type GridCell = {
 };
 
 export type GridModel = {
-  rowWeights: [number, number, number];
-  rowColWeights: [number[], number[], number[]];
+  rowWeights: number[];
+  rowColWeights: number[][];
   cells: GridCell[];
 };
 
@@ -138,7 +140,7 @@ function parseSplitTree(value: unknown): SplitTree | undefined {
     if ('tabs' in node) {
       if (!Array.isArray(node.tabs) || !node.tabs.length || node.tabs.length > workspacePanes.length) return;
       for (const pane of node.tabs) {
-        if (!workspacePanes.includes(pane) || panes.has(pane)) return;
+        if (!isPane(pane) || panes.has(pane)) return;
         panes.add(pane);
       }
       return { tabs: node.tabs };
@@ -168,8 +170,8 @@ function splitTreeToGrid(tree: SplitTree): GridModel {
 
   const rowStarts = [...new Set(leaves.map((l) => Math.round(l.y * 1000) / 1000))].sort((a, b) => a - b);
   const rowMap = new Map(rowStarts.map((y, idx) => [y, Math.min(2, idx)]));
-  const rowWeights: [number, number, number] = [0.65, 0.35, 0.3];
-  const rowColWeights: [number[], number[], number[]] = [[], [], []];
+  const rowWeights: number[] = [0.65, 0.35, 0.3];
+  const rowColWeights: number[][] = [[], [], []];
   const cells: GridCell[] = [];
   const buckets: typeof leaves[] = [[], [], []];
   for (const leaf of leaves) {
@@ -195,35 +197,35 @@ function splitTreeToGrid(tree: SplitTree): GridModel {
 function parseGrid(value: unknown): GridModel | undefined {
   if (!value || typeof value !== 'object') return;
   const raw = value as Partial<GridModel>;
-  if (!Array.isArray(raw.rowWeights) || raw.rowWeights.length !== 3 || !raw.rowWeights.every((n) => Number.isFinite(n) && n > 0)) return;
-  if (!Array.isArray(raw.rowColWeights) || raw.rowColWeights.length !== 3) return;
+  if (!Array.isArray(raw.rowWeights) || (raw.rowWeights.length < 3 || raw.rowWeights.length > GRID_LIMIT) || !raw.rowWeights.every((n) => Number.isFinite(n) && n > 0)) return;
+  if (!Array.isArray(raw.rowColWeights) || raw.rowColWeights.length !== raw.rowWeights.length) return;
   if (!Array.isArray(raw.cells) || !raw.cells.length) return;
   const seen = new Set<WorkspacePane>();
   const cells: GridCell[] = [];
   for (const cell of raw.cells) {
     if (!cell || typeof cell !== 'object') return;
-    if (!Number.isInteger(cell.row) || cell.row < 0 || cell.row > 2) return;
-    if (!Number.isInteger(cell.col) || cell.col < 0 || cell.col > 2) return;
-    if (!Number.isInteger(cell.rowSpan) || cell.rowSpan < 1 || cell.row + cell.rowSpan > 3) return;
-    if (!Number.isInteger(cell.colSpan) || cell.colSpan < 1 || cell.col + cell.colSpan > 3) return;
+    if (!Number.isInteger(cell.row) || cell.row < 0 || cell.row >= GRID_LIMIT) return;
+    if (!Number.isInteger(cell.col) || cell.col < 0 || cell.col >= GRID_LIMIT) return;
+    if (!Number.isInteger(cell.rowSpan) || cell.rowSpan < 1 || cell.row + cell.rowSpan > GRID_LIMIT) return;
+    if (!Number.isInteger(cell.colSpan) || cell.colSpan < 1 || cell.col + cell.colSpan > GRID_LIMIT) return;
     if (!Array.isArray(cell.tabs) || !cell.tabs.length) return;
     const tabs: WorkspacePane[] = [];
     for (const pane of cell.tabs) {
-      if (!workspacePanes.includes(pane) || seen.has(pane)) return;
+      if (!isPane(pane) || seen.has(pane)) return;
       seen.add(pane);
       tabs.push(pane);
     }
     cells.push({ row: cell.row, col: cell.col, rowSpan: cell.rowSpan, colSpan: cell.colSpan, tabs });
   }
-  if (seen.size !== workspacePanes.length) return;
-  const rowColWeights: [number[], number[], number[]] = [[], [], []];
-  for (let r = 0; r < 3; r++) {
+  if (!workspacePanes.every((pane) => seen.has(pane))) return;
+  const rowColWeights: number[][] = [[], [], []];
+  for (let r = 0; r < raw.rowWeights.length; r++) {
     const arr = raw.rowColWeights[r];
     if (!Array.isArray(arr) || !arr.every((n) => Number.isFinite(n) && n > 0)) return;
     rowColWeights[r] = [...arr];
   }
   return {
-    rowWeights: [raw.rowWeights[0], raw.rowWeights[1], raw.rowWeights[2]],
+    rowWeights: [...raw.rowWeights],
     rowColWeights,
     cells,
   };
@@ -290,20 +292,20 @@ function normalizeWeights(weights: number[]): number[] {
 function normalizeGrid(grid: GridModel): GridModel {
   const usedRows = [...new Set(grid.cells.map((c) => c.row))].sort((a, b) => a - b);
   const rowRemap = new Map(usedRows.map((r, i) => [r, i]));
-  const rowWeights: [number, number, number] = [0.34, 0.33, 0.33];
+  const rowWeights: number[] = Array.from({ length: Math.max(3, usedRows.length) }, () => 1 / Math.max(3, usedRows.length));
   usedRows.forEach((oldRow, newRow) => { rowWeights[newRow] = grid.rowWeights[oldRow] || 0.33; });
   const cells = grid.cells.map((c) => {
     const row = rowRemap.get(c.row) ?? 0;
-    const maxSpan = 3 - row;
+    const maxSpan = GRID_LIMIT - row;
     return { ...c, row, rowSpan: Math.min(c.rowSpan, maxSpan) };
   });
-  const rowColWeights: [number[], number[], number[]] = [[], [], []];
-  for (let r = 0; r < 3; r++) {
+  const rowColWeights: number[][] = Array.from({ length: rowWeights.length }, () => []);
+  for (let r = 0; r < rowWeights.length; r++) {
     const starting = cells.filter((c) => c.row === r).sort((a, b) => a.col - b.col);
     starting.forEach((c, idx) => { c.col = idx; });
     const inRow = cells.filter((c) => c.row <= r && c.row + c.rowSpan > r).sort((a, b) => a.col - b.col);
     const oldRow = usedRows[r];
-    const prev = oldRow !== undefined ? grid.rowColWeights[oldRow] : [];
+    const prev = oldRow !== undefined ? (grid.rowColWeights[oldRow] ?? []) : [];
     rowColWeights[r] = inRow.length
       ? normalizeWeights(inRow.map((_, i) => prev[i] ?? 1 / inRow.length))
       : [1];
@@ -348,16 +350,23 @@ export type ComputedGrid = {
   rowDividers: RowDivider[];
 };
 
-export function computeGridLayout(grid: GridModel, open: ReadonlySet<WorkspacePane>, maxCols = 3): ComputedGrid {
+export function computeGridLayout(grid: GridModel, open: ReadonlySet<WorkspacePane>, maxCols = GRID_LIMIT): ComputedGrid {
   let visible = grid.cells
     .map((c) => ({ ...c, tabs: c.tabs.filter((t) => open.has(t)) }))
     .filter((c) => c.tabs.length > 0);
   if (!visible.length) return { cells: [], colDividers: [], rowDividers: [] };
 
+  // Closing or moving a neighbor must not leave a spanning pane covering the next row.
+  for (const cell of visible) {
+    const hasNeighbor = (row: number) => visible.some((other) => other !== cell && other.row <= row && other.row + other.rowSpan > row);
+    while (cell.rowSpan > 1 && !hasNeighbor(cell.row)) { cell.row++; cell.rowSpan--; }
+    while (cell.rowSpan > 1 && !hasNeighbor(cell.row + cell.rowSpan - 1)) cell.rowSpan--;
+  }
+
   // Compact columns for narrower desktop viewports without mutating persisted layout.
-  if (maxCols < 3) {
+  if (maxCols < GRID_LIMIT) {
     const compacted: GridCell[] = [];
-    for (let r = 0; r < 3; r++) {
+    for (let r = 0; r < grid.rowWeights.length; r++) {
       const spanningAbove = compacted.filter((c) => c.row < r && c.row + c.rowSpan > r).length;
       const slots = Math.max(1, maxCols - spanningAbove);
       const rowCells = visible.filter((c) => c.row === r).sort((a, b) => a.col - b.col);
@@ -527,11 +536,7 @@ export function resizeGridColumn(grid: GridModel, row: number, dividerIndex: num
   nextWeights[dividerIndex] = clampedLeft;
   nextWeights[dividerIndex + 1] = pairSum - clampedLeft;
 
-  const rowColWeights: [number[], number[], number[]] = [
-    [...grid.rowColWeights[0]],
-    [...grid.rowColWeights[1]],
-    [...grid.rowColWeights[2]],
-  ];
+  const rowColWeights = grid.rowColWeights.map((weights) => [...weights]);
   rowColWeights[row] = nextWeights;
 
   // Keep any multi-row spanning cell's width synchronized across its spanned rows.
@@ -564,7 +569,7 @@ export function resizeGridRow(grid: GridModel, activeRowIndex: number, nextPairR
   const pairSum = weights[activeRowIndex] + weights[activeRowIndex + 1];
   const minSide = Math.min(MIN_RATIO, pairSum * 0.45);
   const clampedTop = Math.max(minSide, Math.min(pairSum - minSide, nextPairRatio * pairSum));
-  const rowWeights: [number, number, number] = [...grid.rowWeights] as [number, number, number];
+  const rowWeights: number[] = [...grid.rowWeights];
   activeRows.forEach((r, idx) => { rowWeights[r] = weights[idx]; });
   rowWeights[r1] = clampedTop;
   rowWeights[r2] = pairSum - clampedTop;
@@ -575,7 +580,7 @@ export function movePane(layout: Layout, pane: WorkspacePane, target: WorkspaceP
   if (pane === target) return layout;
   const grid: GridModel = {
     rowWeights: [...layout.grid.rowWeights],
-    rowColWeights: [[...layout.grid.rowColWeights[0]], [...layout.grid.rowColWeights[1]], [...layout.grid.rowColWeights[2]]],
+    rowColWeights: layout.grid.rowColWeights.map((row) => [...row]),
     cells: layout.grid.cells.map((c) => ({ ...c, tabs: [...c.tabs] })),
   };
 
@@ -610,8 +615,8 @@ export function movePane(layout: Layout, pane: WorkspacePane, target: WorkspaceP
 
   if (placement === 'left' || placement === 'right') {
     const rowCells = grid.cells.filter((c) => c.row === targetCell.row);
-    if (rowCells.length >= 3) {
-      // Max 3 columns per row: group into target cell if row is full.
+    if (rowCells.length >= GRID_LIMIT) {
+      // At the grid limit: group into target cell if row is full.
       targetCell.tabs.push(pane);
       return { ...layout, version: 4, grid: normalizeGrid(grid) };
     }
@@ -625,7 +630,7 @@ export function movePane(layout: Layout, pane: WorkspacePane, target: WorkspaceP
 
   // placement === 'top' || 'bottom'
   const usedRows = [...new Set(grid.cells.map((c) => c.row))];
-  if (usedRows.length >= 3) {
+  if (usedRows.length >= GRID_LIMIT) {
     targetCell.tabs.push(pane);
     return { ...layout, version: 4, grid: normalizeGrid(grid) };
   }
@@ -636,4 +641,32 @@ export function movePane(layout: Layout, pane: WorkspacePane, target: WorkspaceP
   }
   grid.cells.push({ row: insertRow, col: 0, rowSpan: 1, colSpan: 1, tabs: [pane] });
   return { ...layout, version: 4, grid: normalizeGrid(grid) };
+}
+
+/** Register resource instances once; moving a view never creates its resource. */
+export function ensurePanes(layout: Layout, panes: readonly WorkspacePane[]): Layout {
+  const missing = panes.filter((pane) => isPane(pane) && !layout.grid.cells.some((cell) => cell.tabs.includes(pane)));
+  if (!missing.length) return layout;
+  const grid = { ...layout.grid, cells: layout.grid.cells.map((cell) => ({ ...cell, tabs: [...cell.tabs] })) };
+  for (const pane of missing) {
+    const anchor = grid.cells.find((cell) => cell.tabs.includes(pane.startsWith('file:') ? 'file' : 'terminal')) ?? grid.cells[0];
+    anchor.tabs.push(pane);
+  }
+  let next = { ...layout, grid };
+  const opened = new Set(panes.filter((pane) => !missing.includes(pane)));
+  for (const pane of missing) {
+    const terminalGroup = pane.startsWith('terminal:') ? next.grid.cells.find((cell) => cell.tabs.some((tab) => opened.has(tab) && (tab === 'terminal' || tab.startsWith('terminal:')))) : undefined;
+    if (terminalGroup) {
+      next = movePane(next, pane, terminalGroup.tabs.find((tab) => opened.has(tab))!, 'tab');
+      opened.add(pane);
+      continue;
+    }
+    const cells = next.grid.cells.filter((cell) => cell.tabs.some((tab) => opened.has(tab)) && !cell.tabs.includes('chat') && !cell.tabs.includes('overview'));
+    const last = cells.sort((a, b) => a.row - b.row || a.col - b.col).at(-1);
+    const target = last?.tabs.find((tab) => opened.has(tab)) ?? 'chat';
+    const columns = last ? cells.filter((cell) => cell.row === last.row).length : 0;
+    next = movePane(next, pane, target, last && columns < 2 ? 'right' : 'bottom');
+    opened.add(pane);
+  }
+  return next;
 }

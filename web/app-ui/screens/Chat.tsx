@@ -14,6 +14,7 @@ import { SkChat, SkInline } from '../ui/Skeleton';
 import { Resizer, useStoredWidth } from '../ui/Resizer';
 import { WorkspaceToolControls, WorkspaceToolTabs } from '../ui/WorkspaceToolTabs';
 import { type ToolName, type WorkspacePane } from '../ui/workspace-layout';
+import { BrowserPane } from '../ui/BrowserPane';
 import { DiffView } from '../ui/DiffView';
 import { DockTargets, MovePaneControl, OverviewDivider, OverviewLayout, paneLabels, PaneDragHandle, SplitDividers, startPaneDrag, usePaneDrop, useSplitPanes, type useWorkspaceLayout } from '../ui/WorkspaceLayout';
 import { Composer } from '../shell/Composer';
@@ -24,7 +25,7 @@ import { SessionToolbar } from '../shell/SessionToolbar';
 import { TasksSection } from '../shell/TasksSection';
 import type { WorkspaceBridge } from '../shell/Search';
 import { changesFromFiles, changesFromStatus, diffStats } from '../data/local';
-import { Attachments, followLink, onlyWebLinks, splitAttachments, ActionsSection, ArtifactsSection, FilesSection, FileView, mentionFiles, previewLocalFile, QueueSection, SetupNotice, SourcesSection, TerminalPane, toPreview, useSetup, withAttachments, type Preview } from './ChatTools';
+import { Attachments, followLink, onlyWebLinks, openWorkspaceFile, splitAttachments, ActionsSection, ArtifactsSection, FilesSection, FileView, mentionFiles, previewLocalFile, QueueSection, SetupNotice, SourcesSection, TerminalPane, toPreview, useSetup, withAttachments, type Preview } from './ChatTools';
 
 // html: false escapes any HTML in agent output, so rendering it is safe.
 // Code blocks in replies get the same colors as files.
@@ -328,10 +329,15 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
     setWorktreeBranch(wt);
     setHasOrigin(origin);
   }, []);
+  const [dirtyFiles, setDirtyFiles] = useState<string[]>([]);
+  const fileDirty = useCallback((path: string, dirty: boolean) => setDirtyFiles((files) => files.includes(path) === dirty ? files : dirty ? [...files, path] : files.filter((item) => item !== path)), []);
   const [previews, setPreviews] = useState<Preview[]>([]);
   const [activePreviewPath, setActivePreviewPath] = useState<string | null>(null);
   const preview = previews.find((item) => item.path === activePreviewPath) ?? previews.at(-1) ?? null;
   const [terminal, setTerminalKind] = useState<null | 'agent' | 'workspace'>(null);
+  const [browserViews, setBrowserViews] = useState<{ id: string; url: string }[]>([]);
+  const [terminalViews, setTerminalViews] = useState<{ id: string; chat: ChatT; workspace: boolean }[]>([]);
+  const [agentChoices, setAgentChoices] = useState<ChatT[]>([]);
   const [activeTool, setActiveTool] = useState<ToolName>('file');
   const [dragToolDock, setDragToolDock] = useState(false);
   const { dock: toolDock, split: splitTools, order: toolOrder } = layout.tools;
@@ -340,7 +346,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
     setPreviews((items) => items.some((item) => item.path === p.path) ? items.map((item) => item.path === p.path ? p : item) : [...items, p]);
     setActivePreviewPath(p.path);
     setActiveTool('file');
-    splitPanes.select('file');
+    splitPanes.select(`file:${p.path}`);
   };
   const closePreview = (path: string) => {
     const index = previews.findIndex((item) => item.path === path);
@@ -348,7 +354,59 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
     setPreviews(next);
     if (path === activePreviewPath) setActivePreviewPath(next[Math.min(Math.max(index, 0), next.length - 1)]?.path ?? null);
   };
-  const openTerminal = (kind: 'agent' | 'workspace' = 'agent') => { setTerminalKind(kind); setActiveTool('terminal'); splitPanes.select('terminal'); };
+  const openBrowser = (url: string) => {
+    const existing = browserViews.find((view) => view.url === url);
+    const id = existing?.id ?? crypto.randomUUID();
+    if (!existing) setBrowserViews((views) => [...views, { id, url }]);
+    splitPanes.select(`browser:${id}`);
+  };
+  const attachTerminal = (id: string, agentChat: ChatT, workspace: boolean) => {
+    setTerminalViews((views) => views.some((view) => view.id === id) ? views : [...views, { id, chat: agentChat, workspace }]);
+    splitPanes.select(`terminal:${id}`);
+  };
+  const openTerminal = (kind: 'agent' | 'workspace' = 'agent', fresh = false) => {
+    if (kind === 'agent') { setTerminalKind('agent'); const existing = terminalViews[0]; if (existing) layout.move('terminal', `terminal:${existing.id}`, 'tab'); splitPanes.select('terminal'); return; }
+    void source.command({ type: 'workspace_terminal', session_id: chat.hostedId || chat.id, fresh }, 'workspace_terminal', 30000)
+      .then((reply) => { if (typeof reply.terminal_id !== 'string') throw new Error('No terminal was returned.'); attachTerminal(reply.terminal_id, chat, true); })
+      .catch((e: Error) => setError(e.message));
+  };
+  const resourceKey = `gnomcode-workspace-resources:${chat.id}`;
+  const [restoringResources, setRestoringResources] = useState(true);
+  useEffect(() => {
+    let alive = true;
+    const restore = async () => {
+      const stored = JSON.parse(localStorage.getItem(resourceKey) || 'null');
+      if (!stored || stored.version !== 1) return;
+      if (Array.isArray(stored.browsers)) setBrowserViews(stored.browsers.filter((view: { id?: unknown; url?: unknown }) => typeof view?.id === 'string' && /^[a-zA-Z0-9:_-]{1,80}$/.test(view.id) && typeof view.url === 'string' && /^https?:\/\//i.test(view.url)).slice(0, 9));
+      if (stored.agentTerminal === true) setTerminalKind('agent');
+      const paths: string[] = Array.isArray(stored.files) ? stored.files.filter((path: unknown): path is string => typeof path === 'string').slice(0, 64) : [];
+      const files = await Promise.allSettled(paths.map((path) => openWorkspaceFile(source, chat.hostedId || chat.id, path)));
+      if (!alive) return;
+      setPreviews((opened) => [...opened, ...files.flatMap((result) => result.status === 'fulfilled' && !opened.some((item) => item.path === result.value.path) ? [result.value] : [])]);
+      if (files.some((result) => result.status === 'rejected')) setError('Some previously open files could not be restored. Your saved drafts are still available.');
+      if (Array.isArray(stored.terminals) && stored.terminals.length) {
+        const [available, shells] = await Promise.all([source.chats(), source.command({ type: 'workspace_terminals', session_id: chat.hostedId || chat.id }, 'workspace_terminals')]);
+        if (!alive) return;
+        const restored: typeof terminalViews = [];
+        for (const saved of stored.terminals.slice(0, 64)) {
+          if (typeof saved?.id !== 'string') continue;
+          if (saved.workspace === true && Array.isArray(shells.terminals) && shells.terminals.includes(saved.id)) restored.push({ id: saved.id, chat, workspace: true });
+          else if (saved.workspace === false) {
+            const agent = available.flatMap((item) => [item, ...item.subagents]).find((item) => item.id === saved.chatId || item.hostedId === saved.id);
+            if (agent) restored.push({ id: saved.id, chat: agent, workspace: false });
+          }
+        }
+        setTerminalViews((opened) => [...opened, ...restored.filter((view) => !opened.some((item) => item.id === view.id))]);
+      }
+    };
+    void restore().catch(() => { if (alive) setError('Could not restore some workspace panes. Existing processes were not restarted.'); }).finally(() => { if (alive) setRestoringResources(false); });
+    return () => { alive = false; };
+  }, [source, resourceKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (restoringResources) return;
+    try { localStorage.setItem(resourceKey, JSON.stringify({ version: 1, browsers: browserViews, files: previews.filter((item) => item.inRepo).map((item) => item.path), agentTerminal: terminal === 'agent', terminals: terminalViews.map((view) => ({ id: view.id, chatId: view.chat.id, workspace: view.workspace })) })); }
+    catch { /* Resource views remain usable without persistent storage. */ }
+  }, [previews, terminalViews, terminal, browserViews, restoringResources, resourceKey]);
   const [hostSetup, reloadSetup] = useSetup(source, chat);
   const setup = hostSetup?.nativeTerminal && !hostSetup.blocker && chat.state === 'waiting' && approvals.length === 0
     ? { ...hostSetup, blocker: 'setup' as const }
@@ -360,19 +418,22 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
   const toolIsVertical = toolDock === 'left' || toolDock === 'right';
   const panes: WorkspacePane[] = ['chat'];
   if (panelOpen) panes.push('overview');
-  if (preview) panes.push('file');
+  for (const item of previews) panes.push(`file:${item.path}`);
+  for (const view of terminalViews) panes.push(`terminal:${view.id}`);
+  for (const view of browserViews) panes.push(`browser:${view.id}`);
   if (openDiff) panes.push('diff');
   if (terminal) panes.push('terminal');
-  const [maxCols, setMaxCols] = useState(() => (typeof matchMedia === 'function' && matchMedia('(max-width: 1099px)').matches ? 2 : 3));
+  const [maxCols, setMaxCols] = useState(() => (typeof matchMedia === 'function' && matchMedia('(max-width: 1099px)').matches ? 2 : 9));
   useEffect(() => {
     if (typeof matchMedia !== 'function') return;
     const mq = matchMedia('(max-width: 1099px)');
-    const sync = () => setMaxCols(mq.matches ? 2 : 3);
+    const sync = () => setMaxCols(mq.matches ? 2 : 9);
     sync();
     mq.addEventListener('change', sync);
     return () => mq.removeEventListener('change', sync);
   }, []);
   const splitPanes = useSplitPanes(layout, panes, activeTool, maxCols);
+  useEffect(() => { if (matchMedia('(max-width: 760px)').matches) splitPanes.select(panelOpen ? 'overview' : 'chat'); }, [panelOpen]); // eslint-disable-line react-hooks/exhaustive-deps
   const paneDrop = usePaneDrop(panes, (pane, target, placement) => { layout.move(pane, target, placement); splitPanes.select(pane); });
 
   useEffect(() => {
@@ -386,7 +447,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
       activateTab: (path) => {
         setActivePreviewPath(path);
         setActiveTool('file');
-        splitPanes.select('file');
+        splitPanes.select(`file:${path}`);
       },
       openFile: async (path) => {
         const r = await source.command({ type: 'repo_file', session_id: chat.id, path }, 'repo_file');
@@ -513,6 +574,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
   return (
     <div className="chat-workspace" {...paneDrop.events} data-drop-pane={paneDrop.hint?.pane} data-drop-placement={paneDrop.hint?.placement} data-drop-label={paneDrop.hint?.label} data-dock={layout.edge} data-overview={panelOpen}
       data-split-tree={String(!layout.maximized)} data-maximized={panelOpen && layout.maximized} style={{ '--overview-size': layout.ratio * 100 + '%' } as CSSProperties}>
+      <label className="compact-pane-picker">Pane<select aria-label="Active workspace pane" value={splitPanes.activePane} onChange={(event) => splitPanes.select(event.target.value as WorkspacePane)}>{panes.map((pane) => <option key={pane} value={pane}>{paneLabels[pane]}</option>)}</select></label>
       {titlebarSlot ? createPortal(moveControl, titlebarSlot) : moveControl}
       {splitPanes.groups.map(({ tabs, active, position }) => (
         <div key={tabs[0]} className="split-pane-tabs" style={{ left: `calc(${position.left} + 4px)`, top: `calc(${position.top} + 4px)`, width: `calc(${position.width} - 8px)` }} role="group" aria-label="Grouped panes" data-tab-pane={active}>
@@ -522,7 +584,17 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
       ))}
       <div className="chat-workspace-main" data-tool-dock={toolDock}>
       <section className="panel chat" data-pane="chat" style={splitPanes.positions.chat} aria-label="Conversation">
-        <PaneDragHandle pane="chat" />
+        <div className="pane-actions"><PaneDragHandle pane="chat" />
+          <details className="add-pane"><summary className="btn sm" onClick={() => { void source.chats().then(setAgentChoices).catch((e: Error) => setError(e.message)); }}>Add pane</summary>
+            <div className="add-pane-menu" onClick={(event) => { if ((event.target as Element).closest('button')) { const menu = event.currentTarget.closest('details'); if (menu) menu.open = false; } }}><button type="button" className="btn" onClick={() => openTerminal('workspace', true)}>New workspace terminal</button>
+              <button type="button" className="btn" onClick={() => openTerminal('agent')}>Main agent terminal</button>
+              <button type="button" className="btn" onClick={() => openBrowser('http://localhost:3000')}>New browser preview</button>
+              <span className="small faint">Attach another running agent</span>
+              {agentChoices.flatMap((item) => [item, ...item.subagents]).filter((item) => item.id !== chat.id && (item.hostedId || item.managed) && !['ended', 'error'].includes(item.state)).map((item) => <button key={item.id} type="button" className="btn" onClick={() => attachTerminal(item.hostedId || item.id, item, false)}>{item.title || item.project} · {item.agent}</button>)}
+              {!agentChoices.some((item) => item.id !== chat.id && (item.hostedId || item.managed)) && <span className="small faint">Start another agent chat to attach its terminal here.</span>}
+            </div>
+          </details>
+        </div>
         <SessionToolbar
           source={source}
           chat={chat}
@@ -530,6 +602,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
           changes={sessionChanges}
           gitBranch={gitBranchInfo}
           worktreeBranch={worktreeBranch}
+          hasUnsavedFiles={dirtyFiles.length > 0}
           hasOrigin={hasOrigin}
           onOpenDiff={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))}
           onOpenSources={() => {
@@ -547,7 +620,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
           atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
           if (el.scrollTop < 400) loadOlder();
         }}>
-          <div className="chat-column" onClick={(e) => { if ((e.target as HTMLElement).closest?.('.md a')) followLink(e, { source, chat, onOpen: openPreview, onError: setToast }); }}>
+          <div className="chat-column" onClick={(e) => { if ((e.target as HTMLElement).closest?.('.md a')) followLink(e, { source, chat, onOpen: openPreview, onBrowser: openBrowser, onError: setToast }); }}>
             {messages === null && <SkChat />}
             {more && messages !== null && <p className="older-note">Loading earlier messages as you scroll up</p>}
             {messages !== null && view.length === 0 && chat.state !== 'running' && <p className="empty">No messages yet. Say what you want to build.</p>}
@@ -677,12 +750,6 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
           onDragDock={setDragToolDock} />;
         const tools = {
           terminal: terminal && <TerminalPane key={terminal} source={source} chat={chat} workspace={terminal === 'workspace'} onClose={() => setTerminalKind(null)} layoutControl={<><PaneDragHandle pane="terminal" />{visible === 'terminal' ? control : null}</>} />,
-          file: preview && <FileView source={source} chat={chat} preview={preview} width={diffWidth} onClose={() => closePreview(preview.path)} onOpenFile={openPreview}
-            tabs={<div className="term-tabs" role="tablist" aria-label="Open files">{previews.map((item) => <div key={item.path} className="term-tab" data-active={item.path === preview.path || undefined}>
-              <button type="button" role="tab" aria-selected={item.path === preview.path} onClick={() => setActivePreviewPath(item.path)}>{item.name}</button>
-              <button type="button" className="term-tab-x" aria-label={`Close ${item.name}`} onClick={() => closePreview(item.path)}><Icon name="close" size={12} /></button>
-            </div>)}</div>}
-            layoutControl={<><PaneDragHandle pane="file" />{visible === 'file' ? control : null}</>} />,
           diff: openDiff && <DiffView change={openDiff} changes={sessionChanges} onSelectChange={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))} storageKey={`gnomcode-diff-comments:${chat.workspace || chat.id}`} width={diffWidth} onClose={() => setOpenDiff(null)} onSendFeedback={watchOnly ? undefined : (feedback) => act(() => source.send(chat.id, feedback).then(() => load()))} layoutControl={<><PaneDragHandle pane="diff" />{visible === 'diff' ? control : null}</>} />,
         };
         return <>
@@ -694,6 +761,18 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
           </div>
         </>;
       })()}
+      {previews.map((item) => <div key={item.path} className="workspace-tool-panel instance-pane" data-pane={`file:${item.path}`} style={splitPanes.positions[`file:${item.path}`]}>
+        <FileView source={source} chat={chat} preview={item} width={diffWidth} onClose={() => closePreview(item.path)} onOpenFile={openPreview} onOpenUrl={openBrowser} onDirtyChange={(dirty) => fileDirty(item.path, dirty)}
+          layoutControl={<PaneDragHandle pane={`file:${item.path}`} />} />
+      </div>)}
+      {terminalViews.map((view) => <div key={view.id} className="workspace-tool-panel instance-pane" data-pane={`terminal:${view.id}`} style={splitPanes.positions[`terminal:${view.id}`]}>
+        <TerminalPane source={source} chat={view.chat} workspace={view.workspace} terminalId={view.id} label={view.workspace ? `Workspace terminal ${terminalViews.filter((item) => item.workspace).findIndex((item) => item.id === view.id) + 1}` : `Agent terminal · ${view.chat.title || view.chat.project}`} onNew={() => openTerminal('workspace', true)}
+          onClose={() => setTerminalViews((views) => views.filter((item) => item.id !== view.id))}
+          layoutControl={<PaneDragHandle pane={`terminal:${view.id}`} />} />
+      </div>)}
+      {browserViews.map((view) => <div key={view.id} className="workspace-tool-panel instance-pane" data-pane={`browser:${view.id}`} style={splitPanes.positions[`browser:${view.id}`]}>
+        <BrowserPane paneId={view.id} initialUrl={view.url} source={source} chat={chat} onClose={() => setBrowserViews((views) => views.filter((item) => item.id !== view.id))} layoutControl={<PaneDragHandle pane={`browser:${view.id}`} />} />
+      </div>)}
       {dragToolDock && <div className="dock-targets tool-dock-targets" aria-hidden="true">
         {(['left', 'right', 'top', 'bottom'] as const).map((edge) => <div key={edge} data-edge={edge}
           onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; }}
@@ -707,10 +786,10 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
       {panelOpen && (
         <>
           <OverviewDivider layout={layout} />
-          <Overview source={source} chat={chat} messages={messages} refreshKey={changesTick} position={layout.maximized ? undefined : splitPanes.positions.overview} layout={layout} onOpenChat={onOpenChat} openFile={openDiff?.file ?? null} onOpenFile={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))} onChanges={setSessionChanges} onBranchInfo={handleBranchInfo} onPreview={openPreview} onTerminal={openTerminal} terminal={terminal} onToast={setToast} />
+          <Overview source={source} chat={chat} messages={messages} refreshKey={changesTick} position={layout.maximized ? undefined : splitPanes.positions.overview} layout={layout} onOpenChat={onOpenChat} openFile={openDiff?.file ?? null} onOpenFile={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))} onChanges={setSessionChanges} onBranchInfo={handleBranchInfo} onPreview={openPreview} onBrowser={(url) => openBrowser(url || 'http://localhost:3000')} onTerminal={openTerminal} terminal={terminal} onToast={setToast} />
         </>
       )}
-      <SplitDividers layout={layout} colDividers={splitPanes.colDividers} rowDividers={splitPanes.rowDividers} />
+      <SplitDividers highlightEdge={splitPanes.highlightEdge} layout={layout} colDividers={splitPanes.colDividers} rowDividers={splitPanes.rowDividers} />
       <DockTargets layout={layout} />
     </div>
   );
@@ -742,7 +821,7 @@ function SwitchButton({ source, chat, target, name, onDone, onError }: { source:
 
 const GIT_LETTER: Record<string, string> = { modified: 'M', added: 'A', untracked: 'U', deleted: 'D', renamed: 'R', copied: 'C', conflicted: '!' };
 
-function Overview({ source, chat, messages, refreshKey = 0, position, layout, onOpenChat, openFile, onOpenFile, onChanges, onBranchInfo, onPreview, onTerminal, terminal, onToast }: { source: Source; chat: ChatT; messages: Message[] | null; refreshKey?: number; position?: CSSProperties; layout: ReturnType<typeof useWorkspaceLayout>; onOpenChat: (id: string) => void; openFile: string | null; onOpenFile: (c: Change) => void; onChanges?: (c: Change[]) => void; onBranchInfo?: (b: GitBranch | null, wt: string | null, origin?: boolean) => void; onPreview: (p: Preview) => void; onTerminal: (kind: 'agent' | 'workspace') => void; terminal: null | 'agent' | 'workspace'; onToast: (m: string) => void }) {
+function Overview({ source, chat, messages, refreshKey = 0, position, layout, onOpenChat, openFile, onOpenFile, onChanges, onBranchInfo, onPreview, onBrowser, onTerminal, terminal, onToast }: { source: Source; chat: ChatT; messages: Message[] | null; refreshKey?: number; position?: CSSProperties; layout: ReturnType<typeof useWorkspaceLayout>; onOpenChat: (id: string) => void; openFile: string | null; onOpenFile: (c: Change) => void; onChanges?: (c: Change[]) => void; onBranchInfo?: (b: GitBranch | null, wt: string | null, origin?: boolean) => void; onPreview: (p: Preview) => void; onBrowser: (url?: string) => void; onTerminal: (kind: 'agent' | 'workspace') => void; terminal: null | 'agent' | 'workspace'; onToast: (m: string) => void }) {
   const [changes, setChangesState] = useState<Change[] | null>(null);
   const setChanges = useCallback((next: Change[] | null | ((prev: Change[] | null) => Change[] | null)) => {
     setChangesState((prev) => {
@@ -834,7 +913,8 @@ function Overview({ source, chat, messages, refreshKey = 0, position, layout, on
       <ArtifactsSection source={source} chat={chat} onOpen={onPreview} />
       <TasksSection source={source} chat={chat} onToast={onToast} />
       <OrchestrationSection source={source} chat={chat} onOpenChat={onOpenChat} onToast={onToast} />
-      <BrowserSection source={source} chat={chat} onToast={onToast} />
+      <button type="button" className="ov-row" onClick={() => onBrowser()}><Icon name="open" /><span className="grow">Browser preview</span></button>
+      <BrowserSection source={source} chat={chat} onToast={onToast} onOpenPane={onBrowser} />
       <DeviceSection source={source} />
 
       <div className="ov-sep" />

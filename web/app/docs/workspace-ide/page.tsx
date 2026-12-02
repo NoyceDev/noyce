@@ -4,7 +4,7 @@ import { pageMetadata } from "../../../lib/seo";
 export const metadata = pageMetadata(
   "/docs/workspace-ide",
   "Workspace IDE, Editor, Worktrees & Diff Review | Gnomcode",
-  "Use Gnomcode's 3x3 bento workspace grid, Monaco editor, Quick Open, isolated Git worktrees, inline and side-by-side diff review, PR toolbar, terminal continuity, and provider profiles."
+  "Use Gnomcode's 9x9 bento workspace grid, Monaco editor, Quick Open, isolated Git worktrees, inline and side-by-side diff review, PR toolbar, terminal continuity, and provider profiles."
 );
 
 export default function Page() {
@@ -12,11 +12,11 @@ export default function Page() {
     <DocPage
       path="/docs/workspace-ide"
       title="Workspace IDE, Editor, Worktrees & Diff Review"
-      answer="Gnomcode combines multi-agent chat with a full local workspace: a dockable 3x3 bento grid, Monaco code editor with local diagnostics, Quick Open and command palette, isolated Git worktrees, inline and side-by-side diff review with line comments, Git and PR actions, terminal continuity, generic CLI discovery, and per-provider account profiles."
+      answer="Gnomcode combines multi-agent chat with a full local workspace: a dockable 9x9 bento grid, Monaco code editor with local diagnostics, Quick Open and command palette, isolated Git worktrees, inline and side-by-side diff review with line comments, Git and PR actions, terminal continuity, generic CLI discovery, and per-provider account profiles."
     >
       <section>
-        <h2>3x3 Bento Workspace Grid &amp; Docking</h2>
-        <p>Dock Overview, Files, Changes, Terminal, and Preview panes on any edge or split them into a responsive 3x3 grid with independent per-row column ratios and row heights. Collapse the sidebar explicitly and save named workspace presets that persist across reloads.</p>
+        <h2>9x9 Bento Workspace Grid &amp; Docking</h2>
+        <p>Dock independent Overview, file editor, diff, workspace shell, hosted agent terminal, and browser preview panes in a logical grid of up to nine rows and nine columns. Terminal tabs can be dragged out into separate blocks without restarting their processes. Column ratios and row heights resize independently. Collapse the sidebar explicitly and save named workspace presets that persist across reloads.</p>
       </section>
       <section>
         <h2>Monaco Editor, Quick Open &amp; Sources</h2>

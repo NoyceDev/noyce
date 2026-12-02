@@ -384,7 +384,7 @@ export function DeviceSection({ source }: { source: Source }) {
       </button>
       {open && (
         <div style={{ display: 'grid', gap: 8, padding: '6px 4px 10px' }}>
-          <div className="row" style={{ gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+          <div className="row" style={{ gap: 'var(--s2)', alignItems: 'center', flexWrap: 'wrap' }}>
             <button type="button" className="btn sm" aria-pressed={platform === 'android'} onClick={() => { setPlatform('android'); setOutput(''); }}>Android</button>
             <button type="button" className="btn sm" aria-pressed={platform === 'ios'} onClick={() => { setPlatform('ios'); setOutput(''); }}>iOS</button>
             <button type="button" className="btn sm" aria-pressed={platform === 'desktop'} onClick={() => { setPlatform('desktop'); setOutput(''); }}>Desktop</button>
@@ -410,7 +410,7 @@ export function DeviceSection({ source }: { source: Source }) {
                     ))}
                   </select>
                   <input type="text" aria-label="Owned test package" value={pkg} onChange={(e) => setPkg(e.target.value)} placeholder="dev.gnomcode.app" />
-                  <div className="row" style={{ gap: 6 }}>
+                  <div className="row" style={{ gap: 'var(--s2)' }}>
                     <button type="button" className="btn sm" disabled={!serial} onClick={() => { void runAndroid('logs'); }}>Logs</button>
                     <button type="button" className="btn sm" disabled={!serial} onClick={() => { void runAndroid('ui_tree'); }}>UI tree</button>
                   </div>
@@ -432,7 +432,7 @@ export function DeviceSection({ source }: { source: Source }) {
                     ))}
                   </select>
                   <input type="text" aria-label="Owned bundle ID" value={pkg} onChange={(e) => setPkg(e.target.value)} placeholder="dev.gnomcode.app" />
-                  <div className="row" style={{ gap: 6 }}>
+                  <div className="row" style={{ gap: 'var(--s2)' }}>
                     <button type="button" className="btn sm" disabled={!udid} onClick={() => { void runIos('launch'); }}>Launch</button>
                     <button type="button" className="btn sm" disabled={!udid} onClick={() => { void runIos('logs'); }}>Logs</button>
                   </div>
@@ -453,7 +453,7 @@ export function DeviceSection({ source }: { source: Source }) {
                       <option key={w.window_id} value={w.window_id}>{w.title} ({w.process_name})</option>
                     ))}
                   </select>
-                  <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                  <div className="row" style={{ gap: 'var(--s2)', flexWrap: 'wrap' }}>
                     <button type="button" className="btn sm" disabled={!winId} onClick={() => { void authorizeWindow(); }}>Authorize 10m</button>
                     {winAuthorized && (
                       <>
@@ -468,9 +468,9 @@ export function DeviceSection({ source }: { source: Source }) {
           )}
           {platform === 'ssh' && (
             <>
-              <div style={{ display: 'grid', gap: 6 }}>
+              <div style={{ display: 'grid', gap: 'var(--s2)' }}>
                 <input type="text" aria-label="SSH host" value={sshHost} onChange={(e) => setSshHost(e.target.value)} placeholder="devbox.example.com" />
-                <div className="row" style={{ gap: 6 }}>
+                <div className="row" style={{ gap: 'var(--s2)' }}>
                   <input type="text" aria-label="SSH user" value={sshUser} onChange={(e) => setSshUser(e.target.value)} placeholder="user (optional)" style={{ flex: 1 }} />
                   <input type="text" aria-label="Remote workspace path" value={sshCwd} onChange={(e) => setSshCwd(e.target.value)} placeholder="/workspace" style={{ flex: 1 }} />
                 </div>
@@ -483,7 +483,7 @@ export function DeviceSection({ source }: { source: Source }) {
                       <option key={t.id} value={t.id}>{t.user ? `${t.user}@${t.host}` : t.host} ({t.cwd})</option>
                     ))}
                   </select>
-                  <div className="row" style={{ gap: 6 }}>
+                  <div className="row" style={{ gap: 'var(--s2)' }}>
                     <input type="number" aria-label="Local loopback port" value={localPort} onChange={(e) => setLocalPort(e.target.value)} style={{ width: 90 }} />
                     <input type="number" aria-label="Remote port" value={remotePort} onChange={(e) => setRemotePort(e.target.value)} style={{ width: 90 }} />
                     <button type="button" className="btn sm" disabled={!sshTargetId} onClick={() => { void openSshTunnel(); }}>Forward 127.0.0.1</button>
@@ -491,7 +491,7 @@ export function DeviceSection({ source }: { source: Source }) {
                 </>
               )}
               {sshTunnels.map((tun) => (
-                <div key={tun.id} className="row" style={{ gap: 6, alignItems: 'center' }}>
+                <div key={tun.id} className="row" style={{ gap: 'var(--s2)', alignItems: 'center' }}>
                   <span className="grow small">127.0.0.1:{tun.local_port} -&gt; {tun.host}:{tun.remote_port} ({tun.status})</span>
                   <button type="button" className="btn sm" onClick={() => { void closeSshTunnel(tun.id); }}>Close</button>
                 </div>
@@ -500,13 +500,13 @@ export function DeviceSection({ source }: { source: Source }) {
           )}
           {platform === 'cloud' && (
             <>
-              <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+              <div className="row" style={{ gap: 'var(--s2)', flexWrap: 'wrap' }}>
                 <button type="button" className="btn sm" onClick={() => { void previewCloudEnv(); }}>Preview cost &amp; TTL</button>
                 <button type="button" className="btn sm" onClick={() => { void provisionCloudEnv(); }}>Provision sandbox</button>
               </div>
               {cloudPreview && <p className="faint small" style={{ margin: 0 }}>{cloudPreview}</p>}
               {(cloudEnvs || []).filter((e) => e.state !== 'torn_down').map((env) => (
-                <div key={env.id} className="row" style={{ gap: 6, alignItems: 'center' }}>
+                <div key={env.id} className="row" style={{ gap: 'var(--s2)', alignItems: 'center' }}>
                   <span className="grow small">{env.provider} ({env.region}) · {env.state} · {env.cost_basis.toUpperCase()}</span>
                   <button type="button" className="btn sm" onClick={() => { void teardownCloudEnv(env.id); }}>Teardown</button>
                 </div>
@@ -515,7 +515,7 @@ export function DeviceSection({ source }: { source: Source }) {
           )}
           {platform === 'mcp' && (
             <>
-              <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+              <div className="row" style={{ gap: 'var(--s2)', flexWrap: 'wrap' }}>
                 <button type="button" className="btn sm" onClick={() => { void previewMcpRegistration(); }}>Preview registration</button>
               </div>
               {mcpPreview && <p className="faint small" style={{ margin: 0 }}>{mcpPreview}</p>}
@@ -523,7 +523,7 @@ export function DeviceSection({ source }: { source: Source }) {
                 <p className="ov-empty">No pending MCP tool approvals.</p>
               )}
               {(mcpItems || []).map((item) => (
-                <div key={item.id} className="row" style={{ gap: 6, alignItems: 'center' }}>
+                <div key={item.id} className="row" style={{ gap: 'var(--s2)', alignItems: 'center' }}>
                   <span className="grow small">{item.summary} ({item.status})</span>
                   {item.status === 'pending' && (
                     <>

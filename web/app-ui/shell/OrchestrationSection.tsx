@@ -125,10 +125,10 @@ export function OrchestrationSection({ source, chat, onOpenChat, onToast }: {
       {open && (
         <div style={{ display: 'grid', gap: 8, padding: '6px 4px 10px' }}>
           {error && <p className="error" role="alert" style={{ margin: 0 }}>{error}</p>}
-          <div style={{ display: 'grid', gap: 6, border: '1px solid var(--border)', borderRadius: 8, padding: 8 }}>
+          <div style={{ display: 'grid', gap: 'var(--s2)', border: '1px solid var(--border)', borderRadius: 8, padding: 8 }}>
             <input type="text" aria-label="Plan title" placeholder="Plan title..." value={title} onChange={(e) => setTitle(e.target.value)} disabled={creating} />
             <input type="text" aria-label="Worker prompt" placeholder="Worker prompt..." value={workerPrompt} onChange={(e) => setWorkerPrompt(e.target.value)} disabled={creating} />
-            <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+            <div className="row" style={{ gap: 'var(--s2)', flexWrap: 'wrap' }}>
               <select aria-label="Worker agent" value={workerAgent} onChange={(e) => setWorkerAgent(e.target.value as 'claude-code' | 'codex')} disabled={creating}>
                 <option value="claude-code">Claude Code</option>
                 <option value="codex">Codex</option>
@@ -146,15 +146,15 @@ export function OrchestrationSection({ source, chat, onOpenChat, onToast }: {
           {loading && plans === null && <SkRows n={2} />}
           {!loading && plans && plans.length === 0 && <p className="ov-empty">No orchestration plans yet.</p>}
           {plans && plans.map((plan) => (
-            <div key={plan.id} style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 8, display: 'grid', gap: 6 }}>
-              <div className="row" style={{ gap: 6, alignItems: 'center' }}>
+            <div key={plan.id} style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 8, display: 'grid', gap: 'var(--s2)' }}>
+              <div className="row" style={{ gap: 'var(--s2)', alignItems: 'center' }}>
                 <strong className="grow ellipsis">{plan.title}</strong>
                 <span className="meta">{plan.state}</span>
               </div>
               <div style={{ display: 'grid', gap: 4 }}>
                 {plan.workers.map((w) => (
                   <div key={w.id} style={{ fontSize: '0.85em', display: 'grid', gap: 2 }}>
-                    <div className="row" style={{ gap: 6, alignItems: 'center' }}>
+                    <div className="row" style={{ gap: 'var(--s2)', alignItems: 'center' }}>
                       <span className="ellipsis">{w.label} ({w.agent})</span>
                       <span className="meta">{w.status}</span>
                       {w.session_id && (
@@ -167,7 +167,7 @@ export function OrchestrationSection({ source, chat, onOpenChat, onToast }: {
                   </div>
                 ))}
               </div>
-              <div className="row" style={{ gap: 6 }}>
+              <div className="row" style={{ gap: 'var(--s2)' }}>
                 {(plan.state === 'draft' || plan.state === 'paused_quota' || plan.state === 'running') && (
                   <button type="button" className="btn sm" onClick={() => { void runPlan(plan.id); }}>
                     {plan.state === 'draft' ? 'Run' : 'Resume'}

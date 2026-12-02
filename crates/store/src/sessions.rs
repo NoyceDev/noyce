@@ -165,6 +165,18 @@ impl Database {
         }))
     }
 
+    /// Known API-equivalent spending for a session; missing prices remain unknown.
+    /// This is an observed lower bound, suitable for stopping at a threshold, not a billing total.
+    ///
+    /// # Errors
+    /// Returns an error when usage records cannot be read.
+    pub fn observed_session_spend(&self, id: &str) -> Result<Option<f64>, Error> {
+        Ok(self.conn.query_row(
+            "SELECT SUM(cost_usd) FROM usage_record WHERE session_id=?1 AND cost_basis != 'unknown'",
+            [id], |row| row.get(0),
+        )?)
+    }
+
     /// Latest activity kind and tool name, plus the time of the latest user message, for the
     /// chat live state.
     ///
@@ -1203,6 +1215,16 @@ mod tests {
             &checkpoint,
         )
         .expect("store session");
+        assert_eq!(
+            db.observed_session_spend(&session.id)
+                .expect("known spending"),
+            Some(0.01)
+        );
+        assert_eq!(
+            db.observed_session_spend("missing")
+                .expect("unknown spending"),
+            None
+        );
         // Simulate rows written by a removed agent before the 1.0 scope cut.
         db.conn
             .execute("UPDATE session SET agent = 'gemini-cli'", [])

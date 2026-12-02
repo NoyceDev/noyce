@@ -28,17 +28,27 @@ export function Resizer({ width, onChange, side, label, className = '' }: { widt
   const horizontal = side === 'top' || side === 'bottom';
   const sign = side === 'left' || side === 'top' ? 1 : -1;
 
+  const latest = useRef({ onChange, sign, horizontal });
+  latest.current = { onChange, sign, horizontal };
   const move = useCallback((e: PointerEvent) => {
+    const { onChange, sign, horizontal } = latest.current;
     if (start.current) onChange(start.current.w + sign * ((horizontal ? e.clientY : e.clientX) - start.current.position));
-  }, [onChange, sign, horizontal]);
+  }, []);
   const end = useCallback(() => {
     start.current = null;
     setDragging(false);
     document.body.style.cursor = '';
     window.removeEventListener('pointermove', move);
     window.removeEventListener('pointerup', end);
+    window.removeEventListener('pointercancel', end);
   }, [move]);
 
+  useEffect(() => () => {
+    window.removeEventListener('pointermove', move);
+    window.removeEventListener('pointerup', end);
+    window.removeEventListener('pointercancel', end);
+    if (start.current) document.body.style.cursor = '';
+  }, [move, end]);
   return (
     <button
       type="button"
@@ -48,11 +58,14 @@ export function Resizer({ width, onChange, side, label, className = '' }: { widt
       aria-label={label}
       aria-valuenow={Math.round(width)}
       onPointerDown={(e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
         start.current = { position: horizontal ? e.clientY : e.clientX, w: width };
         setDragging(true);
         document.body.style.cursor = horizontal ? 'row-resize' : 'col-resize';
         window.addEventListener('pointermove', move);
         window.addEventListener('pointerup', end);
+        window.addEventListener('pointercancel', end);
       }}
       onKeyDown={(e) => {
         const previous = horizontal ? 'ArrowUp' : 'ArrowLeft';

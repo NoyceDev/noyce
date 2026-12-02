@@ -151,7 +151,7 @@ export function TasksSection({ source, chat, onToast }: {
       </button>
       {open && (
         <div style={{ display: 'grid', gap: 8, padding: '6px 4px 10px' }}>
-          <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+          <div className="row" style={{ gap: 'var(--s2)', flexWrap: 'wrap' }}>
             <button type="button" className="btn sm" aria-pressed={provider === 'github'}
               onClick={() => { setProvider('github'); setPage(0); setSelected(null); }}>GitHub</button>
             <button type="button" className="btn sm" aria-pressed={provider === 'linear'}
@@ -169,7 +169,7 @@ export function TasksSection({ source, chat, onToast }: {
           {staleWarning && <p className="faint small" role="status">{staleWarning}</p>}
           {unavailable && <p className="ov-empty">{unavailable}</p>}
           {error && (
-            <div className="row" style={{ gap: 6, alignItems: 'center' }}>
+            <div className="row" style={{ gap: 'var(--s2)', alignItems: 'center' }}>
               <p className="error" role="alert" style={{ margin: 0 }}>{error}</p>
               <button type="button" className="btn sm" onClick={loadTasks}>Retry</button>
             </div>
@@ -188,15 +188,15 @@ export function TasksSection({ source, chat, onToast }: {
             </button>
           ))}
           {(page > 0 || hasMore) && (
-            <div className="row" style={{ gap: 6, justifyContent: 'space-between' }}>
+            <div className="row" style={{ gap: 'var(--s2)', justifyContent: 'space-between' }}>
               <button type="button" className="btn sm" disabled={page === 0 || loading} onClick={() => setPage((p) => Math.max(0, p - 1))}>Previous</button>
               <span className="faint small">Page {page + 1}</span>
               <button type="button" className="btn sm" disabled={!hasMore || loading} onClick={() => setPage((p) => p + 1)}>Next</button>
             </div>
           )}
           {selected && (
-            <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 8, display: 'grid', gap: 6 }}>
-              <div className="row" style={{ gap: 6, alignItems: 'center' }}>
+            <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 8, display: 'grid', gap: 'var(--s2)' }}>
+              <div className="row" style={{ gap: 'var(--s2)', alignItems: 'center' }}>
                 <strong className="ellipsis">{selected.key} {selected.title}</strong>
                 {isSafeExternalUrl(selected.url, selected.provider) && (
                   <a href={selected.url!} target="_blank" rel="noopener noreferrer" className="meta">Open</a>
@@ -204,7 +204,7 @@ export function TasksSection({ source, chat, onToast }: {
               </div>
               {selected.summary && <p className="faint small" style={{ margin: 0 }}>{selected.summary}</p>}
               {preview && <p className="faint small" style={{ margin: 0 }}>Branch: <code>{preview.branch}</code></p>}
-              <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+              <div className="row" style={{ gap: 'var(--s2)', flexWrap: 'wrap' }}>
                 <button type="button" className="btn sm" disabled={!chat.workspace || startingWorktree} onClick={() => { void startWorktree(); }}>
                   {startingWorktree ? 'Creating...' : 'Create worktree'}
                 </button>

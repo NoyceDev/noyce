@@ -537,7 +537,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
               <span className="faint small ellipsis">{selectedProfile.config_root}</span>
               <button type="button" className="btn sm" onClick={() => { void removeProfile(selectedProfile.id); }}>Remove</button>
             </div>}
-            <div style={{ borderTop: '1px solid var(--border)', paddingTop: 8, marginTop: 4, display: 'grid', gap: 6 }}>
+            <div style={{ borderTop: '1px solid var(--border)', paddingTop: 8, marginTop: 4, display: 'grid', gap: 'var(--s2)' }}>
               <label className="label">New profile label
                 <input type="text" placeholder="e.g. Work" value={profileLabel} onChange={(e) => setProfileLabel(e.target.value)} disabled={profileSaving} />
               </label>
@@ -571,7 +571,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
                   <option value="none">None (disabled)</option>
                 </select>
               </label>
-              <div className="row" style={{ gap: 6 }}>
+              <div className="row" style={{ gap: 'var(--s2)' }}>
                 {!dictRecording ? (
                   <button type="button" className="btn sm primary" onClick={() => { setDictError(''); setDictRecording(true); }}>Press to talk</button>
                 ) : (

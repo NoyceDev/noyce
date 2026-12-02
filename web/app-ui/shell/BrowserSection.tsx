@@ -22,10 +22,11 @@ function getBridge(): DesktopBrowserBridge | null {
   return api?.browser ?? null;
 }
 
-export function BrowserSection({ source, chat, onToast }: {
+export function BrowserSection({ source, chat, onToast, onOpenPane }: {
   source: Source;
   chat: Chat;
   onToast: (message: string) => void;
+  onOpenPane?: (url: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [url, setUrl] = useState('http://localhost:3000');
@@ -193,17 +194,17 @@ export function BrowserSection({ source, chat, onToast }: {
   return (
     <div>
       <button type="button" className="ov-row" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
-        <Icon name="open" /><span className="grow">Browser</span>
+        <Icon name="open" /><span className="grow">Browser tools</span>
         <span className="meta">{activeUrl ? 'open' : 'Design Mode'}</span>
       </button>
       {open && (
         <div style={{ display: 'grid', gap: 8, padding: '6px 4px 10px' }}>
           {!bridge ? (
-            <div style={{ display: 'grid', gap: 6 }}>
+            <div style={{ display: 'grid', gap: 'var(--s2)' }}>
               <p className="faint small" style={{ margin: 0 }}>
                 Paired Remote Design Mode streams host-approved local previews over E2EE. Use composer attachments for manual screenshots.
               </p>
-              <div className="row" style={{ gap: 6 }}>
+              <div className="row" style={{ gap: 'var(--s2)' }}>
                 <input type="url" aria-label="Approved preview URL" value={url} onChange={(e) => setUrl(e.target.value)} disabled={busy} style={{ flex: 1 }} />
                 <button type="button" className="btn sm" disabled={busy || !url.trim()} onClick={() => { void startRemoteDesign(); }}>
                   {remoteSession ? 'Restart' : 'Start remote'}
@@ -223,7 +224,7 @@ export function BrowserSection({ source, chat, onToast }: {
             </div>
           ) : (
             <>
-              <div className="row" style={{ gap: 6 }}>
+              <div className="row" style={{ gap: 'var(--s2)' }}>
                 <input type="url" aria-label="Browser URL" value={url} onChange={(e) => setUrl(e.target.value)} disabled={busy} style={{ flex: 1 }} />
                 <button type="button" className="btn sm" disabled={busy || !url.trim()} onClick={() => { void openOrNavigate(); }}>
                   {activeUrl ? 'Go' : 'Open'}
@@ -231,7 +232,7 @@ export function BrowserSection({ source, chat, onToast }: {
                 {activeUrl && <button type="button" className="btn sm" onClick={() => { void closeBrowser(); }}>Close</button>}
               </div>
               {activeUrl && (
-                <div className="row" style={{ gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                <div className="row" style={{ gap: 'var(--s2)', flexWrap: 'wrap', alignItems: 'center' }}>
                   <button type="button" className="btn sm" aria-pressed={designMode} onClick={() => { void toggleDesign(); }}>
                     {designMode ? 'Design Mode: On' : 'Design Mode'}
                   </button>
@@ -244,13 +245,13 @@ export function BrowserSection({ source, chat, onToast }: {
               )}
               {error && <p className="error" role="alert" style={{ margin: 0 }}>{error}</p>}
               {inspected && (
-                <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 8, display: 'grid', gap: 6 }}>
+                <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 8, display: 'grid', gap: 'var(--s2)' }}>
                   <strong className="ellipsis">{inspected.selector}</strong>
                   <pre style={{ margin: 0, fontSize: '0.8em', overflow: 'auto', maxHeight: 120 }}>{inspected.markup}</pre>
                   {inspected.screenshotDataUrl && (
                     <img src={inspected.screenshotDataUrl} alt={`Cropped capture of ${inspected.selector}`} style={{ maxWidth: '100%', borderRadius: 4 }} />
                   )}
-                  <div className="row" style={{ gap: 6 }}>
+                  <div className="row" style={{ gap: 'var(--s2)' }}>
                     <button type="button" className="btn sm" disabled={chat.managed === false} onClick={() => { void sendInspectedToChat(); }}>
                       Send to chat
                     </button>
@@ -260,8 +261,8 @@ export function BrowserSection({ source, chat, onToast }: {
               )}
             </>
           )}
-          <div style={{ borderTop: '1px solid var(--border)', paddingTop: 8, display: 'grid', gap: 6 }}>
-            <div className="row" style={{ gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+          <div style={{ borderTop: '1px solid var(--border)', paddingTop: 8, display: 'grid', gap: 'var(--s2)' }}>
+            <div className="row" style={{ gap: 'var(--s2)', flexWrap: 'wrap', alignItems: 'center' }}>
               <select aria-label="Playwright device preset" style={{ minHeight: 28 }} value={pwPreset} onChange={(e) => setPwPreset(e.target.value as 'desktop' | 'mobile' | 'tablet')}>
                 <option value="desktop">Desktop (1280x800)</option>
                 <option value="mobile">Mobile (390x844)</option>

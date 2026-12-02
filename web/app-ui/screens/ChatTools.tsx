@@ -241,21 +241,21 @@ function XTermView({ source, terminalId }: { source: Source; terminalId: string 
 }
 
 /** The agent's own terminal, or the chat's workspace shells as tabs (new, switch, close). */
-export function TerminalPane({ source, chat, workspace = false, onClose, layoutControl }: { source: Source; chat: Chat; workspace?: boolean; onClose: () => void; layoutControl?: React.ReactNode }) {
+export function TerminalPane({ source, chat, workspace = false, terminalId, label, onNew, onClose, layoutControl }: { source: Source; chat: Chat; workspace?: boolean; terminalId?: string; label?: string; onNew?: () => void; onClose: () => void; layoutControl?: React.ReactNode }) {
   const chatId = chat.hostedId || chat.id;
-  const [shells, setShells] = useState<string[] | null>(workspace ? null : [chatId]);
-  const [active, setActive] = useState<string | null>(workspace ? null : chatId);
+  const [shells, setShells] = useState<string[] | null>(terminalId ? [terminalId] : workspace ? null : [chatId]);
+  const [active, setActive] = useState<string | null>(terminalId ?? (workspace ? null : chatId));
   const [error, setError] = useState('');
   const open = (fresh: boolean) => source.command({ type: 'workspace_terminal', session_id: chatId, fresh }, 'workspace_terminal', 30000)
     .then((r) => { const id = String(r.terminal_id); setShells((list) => (list?.includes(id) ? list : [...(list || []), id])); setActive(id); setError(''); })
     .catch((e: Error) => setError(e.message));
   useEffect(() => {
-    if (!workspace) return;
+    if (!workspace || terminalId) return;
     source.command({ type: 'workspace_terminals', session_id: chatId }, 'workspace_terminals')
       .then((r) => { const list = (r.terminals as string[]) || []; if (list.length) { setShells(list); setActive(list[0]); } else open(false); })
       .catch(() => open(false));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [source, chatId, workspace]);
+  }, [source, chatId, workspace, terminalId]);
   const close = (id: string) => source.command({ type: 'close_workspace_terminal', session_id: chatId, terminal_id: id }, 'close_workspace_terminal_ack')
     .then(() => {
       const rest = (shells || []).filter((s) => s !== id);
@@ -265,11 +265,11 @@ export function TerminalPane({ source, chat, workspace = false, onClose, layoutC
     })
     .catch((e: Error) => setError(e.message));
   return (
-    <section className="panel term-pane" aria-label={workspace ? 'Workspace terminal' : 'Agent terminal'}>
+    <section className="panel term-pane" aria-label={label ?? (workspace ? 'Workspace terminal' : 'Agent terminal')}>
       <header className="diff-head">
         {layoutControl}
-        <span className="grow ellipsis"><b>{workspace ? 'Workspace terminal' : 'Agent terminal'}</b> <span className="faint">{chat.project}</span></span>
-        {workspace && <button type="button" className="icon-btn" aria-label="New terminal" title="New terminal" onClick={() => open(true)}><Icon name="plus" size={16} /></button>}
+        <span className="grow ellipsis"><b>{label ?? (workspace ? 'Workspace terminal' : 'Agent terminal')}</b> <span className="faint">{chat.project}</span></span>
+        {workspace && <button type="button" className="icon-btn" aria-label="New terminal" title="New terminal" onClick={() => onNew ? onNew() : open(true)}><Icon name="plus" size={16} /></button>}
         <button type="button" className="icon-btn" aria-label="Hide terminal" title="Hide (shells keep running)" onClick={onClose}><Icon name="close" size={16} /></button>
       </header>
       <p className="term-note small">
@@ -279,7 +279,7 @@ export function TerminalPane({ source, chat, workspace = false, onClose, layoutC
             ? 'External session · Raw agent terminal is unavailable here. Use Workspace terminal or Continue in Gnomcode.'
             : 'Agent terminal · Hiding this pane keeps the agent running. Use Stop in chat to end it.'}
       </p>
-      {workspace && shells && shells.length > 0 && (
+      {workspace && !terminalId && shells && shells.length > 0 && (
         <div className="term-tabs" role="tablist" aria-label="Terminals">
           {shells.map((id, n) => (
             <div key={id} className="term-tab" data-active={id === active || undefined}>
@@ -291,7 +291,7 @@ export function TerminalPane({ source, chat, workspace = false, onClose, layoutC
       )}
       {error && <p className="term-note" role="status">{error}</p>}
       {workspace && shells === null && <div style={{ padding: 16 }}><SkRows n={3} icon={false} /></div>}
-      {active && <XTermView key={active} source={source} terminalId={active} />}
+      {active && (workspace || chat.managed || chat.hostedId) && <XTermView key={active} source={source} terminalId={active} />}
     </section>
   );
 }
@@ -337,13 +337,13 @@ export function resolveWorkspacePath(href: string, folder = ''): string | null {
  * What a click on a link inside chat or file text does. The page itself never navigates: a web
  * address opens in a new tab, a path opens in the file pane, and anything else does nothing.
  */
-export function followLink(event: { target: EventTarget | null; preventDefault: () => void }, options: { source: Source; chat: Chat; folder?: string; onOpen: (p: Preview) => void; onError: (message: string) => void }): void {
+export function followLink(event: { target: EventTarget | null; preventDefault: () => void }, options: { source: Source; chat: Chat; folder?: string; onOpen: (p: Preview) => void; onBrowser?: (url: string) => void; onError: (message: string) => void }): void {
   const anchor = (event.target as HTMLElement | null)?.closest?.('a');
   if (!anchor) return;
   event.preventDefault();
   const href = (anchor.getAttribute('href') || '').trim();
   const inlineFile = anchor.hasAttribute('data-inline-file');
-  if (/^https?:\/\//i.test(href)) { window.open(href, '_blank', 'noopener,noreferrer'); return; }
+  if (/^https?:\/\//i.test(href)) { if (options.onBrowser) options.onBrowser(href); else window.open(href, '_blank', 'noopener,noreferrer'); return; }
   if (href === '' || href.startsWith('#') || (!inlineFile && /^[a-z][a-z0-9+.-]*:/i.test(href))) return;
   const path = resolveWorkspacePath(href, options.folder);
   if (!path) { options.onError("That link points outside this chat's folder."); return; }
@@ -362,7 +362,7 @@ const EDITABLE = new Set(['text', 'code', 'markdown', 'json', 'csv']);
 const md = new MarkdownIt({ html: false, linkify: true, highlight: (code, lang) => (isCode(lang, '') ? highlightLines(code, lang).join(String.fromCharCode(10)) : '') });
 onlyWebLinks(md);
 
-export function FileView({ source, chat, preview, width, onClose, onOpenFile, tabs, layoutControl }: { source: Source; chat: Chat; preview: Preview; width: number; onClose: () => void; onOpenFile?: (p: Preview) => void; tabs?: React.ReactNode; layoutControl?: React.ReactNode }) {
+export function FileView({ source, chat, preview, width, onClose, onOpenFile, onOpenUrl, onDirtyChange, tabs, layoutControl }: { source: Source; chat: Chat; preview: Preview; width: number; onClose: () => void; onOpenFile?: (p: Preview) => void; onOpenUrl?: (url: string) => void; onDirtyChange?: (dirty: boolean) => void; tabs?: React.ReactNode; layoutControl?: React.ReactNode }) {
   const [draft, setDraft] = useState<string | null>(null);
   const [saved, setSaved] = useState(preview.content);
   const [revision, setRevision] = useState(preview.revision);
@@ -393,6 +393,7 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, ta
       else localStorage.setItem(draftKey, JSON.stringify({ version: 1, content: draft, revision }));
     } catch { /* editing still works when storage is unavailable */ }
   }, [draft, draftKey, revision]);
+  useEffect(() => { onDirtyChange?.(draft != null && draft !== saved); }, [draft, saved, onDirtyChange]);
   const canEdit = Boolean(preview.inRepo && saved != null && !preview.truncated && EDITABLE.has(preview.kind));
   const save = () => {
     if (draft == null || draft === saved || busy) return;
@@ -463,7 +464,7 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, ta
         : preview.dataUrl && preview.kind === 'image' ? <ImageViewer src={preview.dataUrl} alt={preview.name} />
         : preview.dataUrl && preview.kind === 'pdf' ? <iframe className="file-frame" title={preview.name} src={preview.dataUrl} sandbox="" />
         : preview.kind === 'html' && saved != null ? <iframe className="file-frame" title={preview.name} srcDoc={saved} sandbox="" />
-        : preview.kind === 'markdown' && saved != null && !source_ ? <div className="md file-md" onClick={(e) => followLink(e, { source, chat, folder: preview.path.split('/').slice(0, -1).join('/'), onOpen: (p) => onOpenFile?.(p), onError: setNote })} dangerouslySetInnerHTML={{ __html: md.render(saved) }} />
+        : preview.kind === 'markdown' && saved != null && !source_ ? <div className="md file-md" onClick={(e) => followLink(e, { source, chat, folder: preview.path.split('/').slice(0, -1).join('/'), onOpen: (p) => onOpenFile?.(p), onBrowser: onOpenUrl, onError: setNote })} dangerouslySetInnerHTML={{ __html: md.render(saved) }} />
         : saved != null ? <CodeView text={saved} language={preview.language} path={preview.path} />
         : <p className="ov-empty" style={{ padding: 16 }}>This file cannot be previewed here.</p>}
       {preview.truncated && <p className="term-note">Showing the start of a large file. Open it in your IDE to edit it.</p>}

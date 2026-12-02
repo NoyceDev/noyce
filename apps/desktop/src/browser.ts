@@ -124,6 +124,7 @@ const DESIGN_MODE_ENABLE_SCRIPT = `(() => {
 export class EmbeddedBrowserController {
   private view: WebContentsViewType | null = null;
   private workspaceKey = 'default';
+  private navigation = 0;
 
   constructor(
     private readonly host: BrowserWindow,
@@ -148,19 +149,50 @@ export class EmbeddedBrowserController {
       this.view = view;
     }
     this.view.setBounds(bounds);
-    await this.view.webContents.loadURL(url);
-    return { url: this.view.webContents.getURL() || url, partition: workspacePartition(workspaceKey) };
+    const loaded = await this.load(url);
+    return { url: loaded, partition: workspacePartition(workspaceKey) };
   }
 
   async navigate(url: string): Promise<string> {
     if (!this.view) throw new Error('Embedded browser is not open');
     if (!isAllowedBrowserNavigation(url)) throw new Error('Only http and https URLs are allowed');
-    await this.view.webContents.loadURL(url);
-    return this.view.webContents.getURL() || url;
+    return this.load(url);
+  }
+
+  private async load(url: string): Promise<string> {
+    const navigation = ++this.navigation;
+    const view = this.view;
+    if (!view) throw new Error('Open a browser preview first');
+    try {
+      await view.webContents.loadURL(url);
+      return view.webContents.getURL() || url;
+    } catch (error) {
+      if (navigation !== this.navigation) return this.view?.webContents.getURL() || url;
+      this.close();
+      const refused = String(error).includes('ERR_CONNECTION_REFUSED');
+      throw new Error(refused ? 'Nothing is responding at this address. Start the development server or choose another URL.' : 'Could not load this preview. Check the address and connection, then try again.');
+    }
   }
 
   setBounds(bounds: BrowserBounds): void {
     this.view?.setBounds(bounds);
+  }
+
+  setVisible(visible: boolean): void {
+    this.view?.setVisible(visible);
+  }
+
+  state(): { url: string; loading: boolean; canGoBack: boolean; canGoForward: boolean } {
+    const contents = this.view?.webContents;
+    return { url: contents?.getURL() ?? '', loading: contents?.isLoading() ?? false, canGoBack: contents?.navigationHistory.canGoBack() ?? false, canGoForward: contents?.navigationHistory.canGoForward() ?? false };
+  }
+
+  history(action: 'back' | 'forward' | 'reload'): void {
+    const contents = this.view?.webContents;
+    if (!contents) return;
+    if (action === 'reload') contents.reload();
+    else if (action === 'back' && contents.navigationHistory.canGoBack()) contents.navigationHistory.goBack();
+    else if (action === 'forward' && contents.navigationHistory.canGoForward()) contents.navigationHistory.goForward();
   }
 
   async setDesignMode(enabled: boolean): Promise<boolean> {
@@ -192,6 +224,7 @@ export class EmbeddedBrowserController {
   }
 
   close(): void {
+    this.navigation++;
     if (!this.view) return;
     try { this.host.contentView.removeChildView(this.view); } catch { /* window already closing */ }
     try { this.view.webContents.close(); } catch { /* already closed */ }

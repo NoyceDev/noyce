@@ -6,7 +6,29 @@ const {
   isolatedBrowserWebPreferences,
   sanitizeInspectedElement,
   clampBrowserBounds,
+  EmbeddedBrowserController,
 } = require('../dist/browser.js');
+
+test('independent browser panes retain their views and can hide behind app dialogs', async () => {
+  const views = [];
+  const host = { contentView: { addChildView() {}, removeChildView() {} } };
+  const createView = () => {
+    const view = { visible: true, url: '', closed: false, setBounds() {}, setVisible(value) { this.visible = value; } };
+    view.webContents = { setWindowOpenHandler() {}, on() {}, async loadURL(url) { view.url = url; }, getURL: () => view.url, close: () => { view.closed = true; }, isLoading: () => false, navigationHistory: { canGoBack: () => false, canGoForward: () => false } };
+    views.push(view);
+    return view;
+  };
+  const first = new EmbeddedBrowserController(host, createView);
+  const second = new EmbeddedBrowserController(host, createView);
+  await first.open('repo', 'http://localhost:3000', { x: 0, y: 0, width: 400, height: 400 });
+  await second.open('repo', 'http://localhost:3001', { x: 400, y: 0, width: 400, height: 400 });
+  first.setVisible(false);
+  assert.equal(views[0].visible, false);
+  assert.equal(views[1].visible, true);
+  assert.equal(second.state().url, 'http://localhost:3001');
+  first.close();
+  assert.equal(views[1].closed, false);
+});
 
 test('browser navigation allows http/https and rejects file, script, and embedded credentials', () => {
   assert.equal(isAllowedBrowserNavigation('http://localhost:3000/app'), true);
@@ -15,6 +37,18 @@ test('browser navigation allows http/https and rejects file, script, and embedde
   assert.equal(isAllowedBrowserNavigation('javascript:alert(1)'), false);
   assert.equal(isAllowedBrowserNavigation('data:text/html,<script>alert(1)</script>'), false);
   assert.equal(isAllowedBrowserNavigation('https://user:pass@example.com/'), false);
+});
+
+test('a failed browser load removes its native view instead of covering the app', async () => {
+  let removed = 0;
+  let closed = false;
+  const host = { contentView: { addChildView() {}, removeChildView() { removed++; } } };
+  const controller = new EmbeddedBrowserController(host, () => ({ setBounds() {}, webContents: {
+    setWindowOpenHandler() {}, on() {}, async loadURL() { throw new Error('ERR_CONNECTION_REFUSED'); }, close() { closed = true; },
+  } }));
+  await assert.rejects(controller.open('repo', 'http://localhost:3000', { x: 0, y: 0, width: 400, height: 400 }));
+  assert.equal(removed, 1);
+  assert.equal(closed, true);
 });
 
 test('workspace partitions are isolated per workspace and never expose preload', () => {

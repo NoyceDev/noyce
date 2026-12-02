@@ -149,7 +149,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
         />
         {preview && (
           <div className="modal-backdrop" role="presentation" onClick={() => setPreview(null)}>
-            <div className="modal" role="dialog" aria-modal="true" aria-label={preview.name} style={{ width: 'min(760px, 94vw)', maxHeight: '75vh', display: 'flex', flexDirection: 'column', gap: 10 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal" role="dialog" aria-modal="true" aria-label={preview.name} style={{ width: 'min(760px, 94vw)', maxHeight: '75vh', display: 'flex', flexDirection: 'column', gap: 'var(--s3)' }} onClick={(e) => e.stopPropagation()}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                 <strong className="ellipsis">{preview.name}</strong>
                 <button type="button" className="btn" onClick={() => setPreview(null)}>Close</button>
