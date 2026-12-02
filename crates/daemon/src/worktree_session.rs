@@ -155,9 +155,37 @@ pub(crate) fn load_record(root: &Path, session_id: &str) -> Option<WorktreeRecor
     serde_json::from_slice(&std::fs::read(record_path(root, session_id)).ok()?).ok()
 }
 
-fn remove_record(root: &Path, session_id: &str) {
+async fn remove_record(root: &Path, session_id: &str) -> Result<(), WorktreeError> {
     if valid_session_id(session_id) {
-        let _ = std::fs::remove_file(record_path(root, session_id));
+        let path = record_path(root, session_id);
+        settle_ports(root, session_id, false).await?;
+        if let Err(error) = std::fs::remove_file(path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(WorktreeError::Io(format!(
+                "Could not remove the worktree record: {error}. Check Gnomcode's data folder permissions and use Recover."
+            )));
+        }
+    }
+    Ok(())
+}
+
+async fn settle_ports(root: &Path, lane: &str, allocate: bool) -> Result<(), WorktreeError> {
+    let root = root.to_owned();
+    let lane = lane.to_owned();
+    let result = tokio::task::spawn_blocking(move || {
+        let mut ports = gnomcode_store::WorktreePorts::open(&root)?;
+        if allocate {
+            ports.allocate(&lane).map(|_| ())
+        } else {
+            ports.release(&lane)
+        }
+    })
+    .await;
+    match result {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(error @ gnomcode_store::Error::WorktreePortsExhausted)) => Err(WorktreeError::Io(error.to_string())),
+        _ => Err(WorktreeError::Io("Could not update development ports because the local reservation database is unavailable. Check that Gnomcode can write to its data folder, then retry.".into())),
     }
 }
 
@@ -374,6 +402,10 @@ pub(crate) async fn create(
         let _ = remove_worktree(root, &record, true).await;
         return Err(error);
     }
+    if let Err(error) = settle_ports(root, session_id, true).await {
+        let _ = remove_worktree(root, &record, true).await;
+        return Err(error);
+    }
     Ok(record)
 }
 
@@ -419,8 +451,7 @@ async fn remove_worktree(
     let _ = run("git", repo, &["worktree", "prune"]).await;
     let flag = if delete_branch_hard { "-D" } else { "-d" };
     let _ = run("git", repo, &["branch", flag, &record.branch]).await;
-    remove_record(root, &record.session_id);
-    Ok(())
+    remove_record(root, &record.session_id).await
 }
 
 /// Undoes a launch whose agent never started.
@@ -613,7 +644,7 @@ pub(crate) async fn recover(
     let path = Path::new(&record.path);
     if !path.is_dir() {
         let _ = run("git", Path::new(&record.repo), &["worktree", "prune"]).await;
-        remove_record(root, &record.session_id);
+        remove_record(root, &record.session_id).await?;
         return Ok(None);
     }
     let status = inspect(record).await;
@@ -1513,10 +1544,16 @@ mod tests {
         let record = create(root.path(), repo.path(), "codex-2", None)
             .await
             .expect("create");
+        let mut ports = gnomcode_store::WorktreePorts::open(root.path()).expect("port store");
+        let range = ports.allocate(&record.session_id).expect("worktree range");
         let merged = merge(root.path(), &record).await.expect("merge");
         assert!(merged.commit.is_none());
         assert!(!Path::new(&record.path).exists());
         assert!(sh(repo.path(), &["branch", "--list", &record.branch]).is_empty());
+        assert_eq!(
+            ports.allocate("next-worktree").expect("released range"),
+            range
+        );
     }
 
     #[tokio::test]

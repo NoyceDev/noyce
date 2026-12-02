@@ -309,7 +309,7 @@ test('on a short phone screen the opened file list keeps its height and the over
   const overview = page.getByRole('complementary', { name: 'Overview' });
   await overview.getByRole('button', { name: 'Files' }).click();
   const tree = overview.locator('.ov-tree');
-  await expect(tree.locator('.ov-file, .ov-empty').first()).toBeAttached();
+  await expect(tree.locator('.ov-file, .ov-empty, .load-error').first()).toBeAttached();
   // A scrolling flex child may shrink to nothing when the panel runs out of room.
   const height = await tree.evaluate((el) => el.getBoundingClientRect().height);
   expect(height).toBeGreaterThan(20);
@@ -327,7 +327,7 @@ test('the overview browses files, previews one and lists the queue and actions',
   await overview.getByRole('button', { name: 'Files' }).click();
   // The fixture folders may not exist on this machine: a listing or a plain reason, never a spinner.
   await expect(overview.locator('.ov-tree')).not.toContainText('Loading...');
-  await expect(overview.locator('.ov-tree .ov-file, .ov-tree .ov-empty').first()).toBeVisible();
+  await expect(overview.locator('.ov-tree .ov-file, .ov-tree .ov-empty, .ov-tree .load-error').first()).toBeVisible();
   await expect(overview.getByText('Queued')).toBeVisible();
   await expect(overview.getByText('Actions')).toBeVisible();
   await overview.getByRole('button', { name: 'Agent terminal' }).click();
@@ -1133,6 +1133,7 @@ test('compare starts two agents on one request in separate worktrees and lets yo
 });
 
 test('on a phone, usage comes before limits and the period control stays in view', async ({ page, openApp }) => {
+  await page.route('**/api/v1/auth/session', (route) => route.fulfill({ json: { paired: true, email: 'dev@example.com' } }));
   await page.setViewportSize({ width: 320, height: 800 });
   await openApp('#/insights');
   await expect(page.locator('.summary')).toBeVisible();
@@ -1240,7 +1241,7 @@ test('Overview distinguishes artifact and queue load failures from empty results
   if (await toggle.isVisible()) await toggle.click();
   const overview = page.getByRole('complementary', { name: 'Overview' });
   await expect(overview.getByText(/^Could not load artifacts: /)).toBeVisible();
-  await expect(overview.getByText('Could not load queued messages.')).toBeVisible();
+  await expect(overview.getByText(/Could not load queued messages/)).toBeVisible();
   await expect(overview.getByText('Messages you send while the agent works', { exact: false })).toHaveCount(0);
   unavailable = false;
   await overview.getByRole('button', { name: 'Retry loading artifacts' }).click();
@@ -1292,8 +1293,8 @@ test('Automations shows failed reads and can retry them', async ({ page, openApp
   }
   await openApp('#/automations');
   await page.getByRole('button', { name: 'Manage limits & recovery' }).click();
-  await expect(page.getByText('Could not load the resume queue.')).toBeVisible();
-  await expect(page.getByText('Could not load spending rules.')).toBeVisible();
+  await expect(page.getByText(/Could not load the resume queue/)).toBeVisible();
+  await expect(page.getByText(/Could not load spending rules/)).toBeVisible();
   await expect(page.getByText('Nothing is waiting.', { exact: false })).toHaveCount(0);
   unavailable = false;
   await page.getByRole('button', { name: 'Retry loading automations' }).click();
@@ -1710,9 +1711,9 @@ test('sources: validation, isolated markdown/pdf/image previews before send, can
     if (body.type === 'upload_attachment') {
       uploadedCount += 1;
       await new Promise<void>((resolve) => { uploadGate = resolve; });
-      return route.fulfill({ json: { type: 'attachment_ack', workspace_path: `.gnomcode/attachments/${body.filename}` } });
+      return route.fulfill({ json: { type: 'attachment_ack', workspace_path: `C:\\Users\\me\\.gnomcode\\attachments\\chat\\${body.filename}` } });
     }
-    if (body.type === 'repo_file' && body.path === '.gnomcode/attachments/notes.md') {
+    if (body.type === 'repo_file' && body.path === 'C:\\Users\\me\\.gnomcode\\attachments\\chat\\notes.md') {
       return route.fulfill({ status: 403, json: { error: 'Remote device access was revoked.' } });
     }
     return route.continue();
@@ -1815,10 +1816,15 @@ test('worktrees: isolate toggle on Home and archive/recover actions in Overview 
   expect(axe.violations).toEqual([]);
 });
 
-test('diff review: inline/side-by-side, file nav, line comments, stale anchors after edit, feedback preview & resend', async ({ page, openApp }) => {
+test('diff review: inline/side-by-side, file nav, line comments, stale anchors after edit, phone sheet, edit/delete and send', async ({ page, openApp }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   let edited = false;
-  let sentFeedback = 0;
+  let sentFeedback = '';
+  let drafts: unknown[] = [];
+  await page.route('**/api/v1/sessions/*/prompt', async (route) => {
+    sentFeedback = String(route.request().postDataJSON().text || '');
+    return route.fulfill({ json: { ok: true } });
+  });
 
   await page.route(/\/api\/v1\/sessions\?page=1/, async (route) => {
     const response = await route.fetch();
@@ -1852,8 +1858,12 @@ test('diff review: inline/side-by-side, file nav, line comments, stale anchors a
         },
       });
     }
+    if (body.type === 'review_drafts') {
+      if (body.comments) drafts = body.comments;
+      return route.fulfill({ json: { type: 'review_drafts', comments: drafts } });
+    }
     if (body.type === 'send_message' || body.type === 'prompt') {
-      sentFeedback += 1;
+      sentFeedback = String(body.text || '');
       return route.fulfill({ json: { type: 'prompt_ack', ok: true } });
     }
     return route.continue();
@@ -1875,15 +1885,24 @@ test('diff review: inline/side-by-side, file nav, line comments, stale anchors a
   await diffPane.getByRole('button', { name: 'Inline' }).click();
 
   // Add a line comment on new line 2
+  await diffPane.getByRole('button', { name: 'Comment on new line 2' }).press('c');
+  const editor = page.getByRole('dialog', { name: 'Add review comment' });
+  await expect(editor).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(editor).toBeHidden();
+  await page.setViewportSize({ width: 390, height: 800 });
+  if (!(await diffPane.isVisible())) await overview.getByRole('button', { name: /renamed\.ts/ }).click();
   await diffPane.getByRole('button', { name: 'Comment on new line 2' }).click();
-  await diffPane.getByLabel('Review comment').fill('Use a clearer constant');
-  await diffPane.getByRole('button', { name: 'Save comment' }).click();
+  const sheet = (await editor.boundingBox())!;
+  expect(sheet.x + sheet.width).toBeLessThanOrEqual(390);
+  await editor.getByLabel('Review comment').fill('Use a clearer constant');
+  await editor.getByRole('button', { name: 'Save comment' }).click();
+  await page.setViewportSize({ width: 1280, height: 800 });
   await expect(diffPane.getByText('Use a clearer constant')).toBeVisible();
 
   // Preview feedback and send explicitly
   await diffPane.getByRole('button', { name: 'Preview feedback' }).click();
   await expect(diffPane.getByLabel('Feedback preview')).toContainText('Use a clearer constant');
-  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/7c9dbb16-648e-4576-8ee6-5302e04efb04/ide-06-diff-review.png' });
 
   // Navigate to binary file via Next changed file
   await diffPane.getByRole('button', { name: 'Next changed file' }).click();
@@ -1899,11 +1918,32 @@ test('diff review: inline/side-by-side, file nav, line comments, stale anchors a
 
   const axe = await new AxeBuilder({ page }).include('[data-pane="diff"]').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
   expect(axe.violations).toEqual([]);
-  expect(sentFeedback).toBe(0);
+  await diffPane.getByRole('button', { name: 'Edit', exact: true }).click();
+  const edit = page.getByRole('dialog', { name: 'Edit review comment' });
+  await edit.getByLabel('Review comment').fill('Rename this constant');
+  await edit.getByRole('button', { name: 'Save comment' }).click();
+  await expect(diffPane.getByText('Rename this constant')).toBeVisible();
+  const first = (await diffPane.getByRole('button', { name: 'Comment on new line 2' }).boundingBox())!;
+  const last = (await diffPane.getByRole('button', { name: 'Comment on new line 3' }).boundingBox())!;
+  await page.mouse.move(first.x + first.width / 2, first.y + first.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(last.x + last.width / 2, last.y + last.height / 2, { steps: 4 });
+  await page.mouse.up();
+  await expect(editor).toContainText('new 2–3');
+  await editor.getByLabel('Review comment').fill('Discard me');
+  await editor.getByRole('button', { name: 'Save comment' }).click();
+  await diffPane.getByRole('listitem').filter({ hasText: 'Discard me' }).getByRole('button', { name: 'Delete' }).click();
+  await expect(diffPane.getByText('Discard me')).toBeHidden();
+  await diffPane.getByRole('button', { name: 'Send to agent' }).click();
+  await expect(diffPane.getByRole('list', { name: 'Pending review comments' })).toBeHidden();
+  expect(sentFeedback).toContain('Rename this constant');
+  expect(sentFeedback).toContain('> const y = 3;');
+  expect(drafts).toEqual([]);
 });
 
 test('session toolbar: git menu states, dirty switch guard, failed push, narrow viewport, and WCAG AA', async ({ page, openApp }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
+  let switchRequests = 0;
   await page.route('**/api/v1/command', async (route) => {
     const body = route.request().postDataJSON();
     if (body.type === 'session_changes') {
@@ -1915,6 +1955,13 @@ test('session toolbar: git menu states, dirty switch guard, failed push, narrow 
           git_branch: { name: 'feat/demo', upstream: 'origin/feat/demo', ahead: 1, behind: 0 },
         },
       });
+    }
+    if (body.type === 'git_branches') {
+      return route.fulfill({ json: { type: 'git_branches', branches: ['feat/demo', 'main'], dirty: true } });
+    }
+    if (body.type === 'git_switch_branch') {
+      switchRequests += 1;
+      return route.fulfill({ json: { type: 'git_action_ack', ok: true, message: 'Switched branch.' } });
     }
     if (body.type === 'git_push') {
       return route.fulfill({ json: { type: 'error', message: 'Remote rejected push (non-fast-forward).' } });
@@ -1943,7 +1990,22 @@ test('session toolbar: git menu states, dirty switch guard, failed push, narrow 
   await toolbar.getByRole('button', { name: 'Git' }).click();
   const menu = page.getByRole('menu', { name: 'Session Git actions' });
   await expect(menu).toBeVisible();
-  await expect(menu.getByRole('menuitem', { name: /Switch branch/ })).toBeDisabled();
+  // Switching with uncommitted changes is guarded inside the branch picker: it
+  // asks how to carry the work and never sends a switch until one is chosen.
+  await menu.getByRole('menuitem', { name: /Switch branch/ }).click();
+  const picker = page.getByRole('dialog', { name: 'Branches' });
+  await expect(picker).toBeVisible();
+  const search = picker.getByLabel('Find or create a branch');
+  await search.fill('main');
+  await search.press('ArrowDown');
+  await search.press('Enter');
+  await expect(picker.getByRole('button', { name: /Commit first/ })).toBeVisible();
+  expect(switchRequests).toBe(0);
+  await page.keyboard.press('Escape');
+  await expect(picker).toHaveCount(0);
+  expect(switchRequests).toBe(0);
+  await toolbar.getByRole('button', { name: 'Git', exact: true }).click();
+  await expect(menu).toBeVisible();
   await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/7c9dbb16-648e-4576-8ee6-5302e04efb04/ide-07-session-toolbar.png' });
 
   // Failed push surfaces inline error
@@ -2348,7 +2410,7 @@ test('embedded browser: remote design mode outside desktop, and design mode insp
   await expect(overview.getByText(/Paired Remote Design Mode/i)).toBeVisible();
   await overview.getByLabel('Approved preview URL').fill('https://evil.com');
   await overview.getByRole('button', { name: 'Start remote' }).click();
-  await expect(overview.getByRole('alert')).toContainText('Blocked navigation');
+  await expect(overview.getByRole('alert').filter({ hasText: 'Blocked navigation' })).toBeVisible();
 
   await overview.getByLabel('Approved preview URL').fill('http://localhost:3000');
   await overview.getByRole('button', { name: 'Start remote' }).click();

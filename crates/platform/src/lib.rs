@@ -4,6 +4,7 @@
 pub mod editor;
 pub mod executables;
 pub mod keepawake;
+pub mod listening_ports;
 pub mod workspaces;
 pub mod wsl;
 
@@ -50,6 +51,62 @@ pub fn gnomcode_home() -> PathBuf {
                 home.join(".gnomcode")
             }
         })
+}
+
+/// Folder holding every chat attachment (`~/.gnomcode/attachments`), outside any project.
+#[must_use]
+pub fn attachments_root() -> PathBuf {
+    gnomcode_home().join("attachments")
+}
+
+/// One chat's attachment folder name: the session ID with anything but ASCII letters, digits,
+/// `-` and `_` replaced by `_`, capped at 128 characters. Never empty, `.` or `..`.
+#[must_use]
+pub fn attachment_folder_name(session_id: &str) -> String {
+    let clean: String = session_id
+        .chars()
+        .take(128)
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if clean.is_empty() {
+        "_".to_owned()
+    } else {
+        clean
+    }
+}
+
+/// One chat's attachment folder inside `root` (normally [`attachments_root`]).
+#[must_use]
+pub fn session_attachments_dir_in(root: &Path, session_id: &str) -> PathBuf {
+    root.join(attachment_folder_name(session_id))
+}
+
+#[cfg(test)]
+mod attachment_folder_tests {
+    use super::*;
+
+    #[test]
+    fn folder_names_are_single_safe_components() {
+        assert_eq!(
+            attachment_folder_name("claude-code:abc_1"),
+            "claude-code_abc_1"
+        );
+        assert_eq!(attachment_folder_name("../../etc"), "______etc");
+        assert_eq!(attachment_folder_name(""), "_");
+        assert_eq!(attachment_folder_name(".."), "__");
+        assert_eq!(attachment_folder_name(&"x".repeat(300)).len(), 128);
+        let root = Path::new("root");
+        assert_eq!(
+            session_attachments_dir_in(root, "a/b\\c"),
+            root.join("a_b_c")
+        );
+    }
 }
 
 /// Resolves the default SQLite database path (`~/.gnomcode/state.db`).

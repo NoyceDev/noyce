@@ -1,6 +1,7 @@
 // Home: a greeting, at most two ways to pick up where you left off, and the message box.
 import { Select, SelectOption } from '../ui/Select';
 import { useEffect, useRef, useState } from 'react';
+import { dotState } from '../data/activity';
 import type { Chat, Project, ProviderLimits, Source } from '../data/source';
 import { Mark } from '../ui/Icon';
 import { Composer, type SendOptions, type Target } from '../shell/Composer';
@@ -116,7 +117,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
         <div className="pills">
           {recent && (
             <button type="button" className="pill" onClick={() => onOpenChat(recent.id)}>
-              {recent.state !== 'idle' && <span className={`dot ${recent.state}`} aria-hidden="true" />}
+              {dotState(recent) !== 'none' && <span className={`dot ${dotState(recent)}`} aria-hidden="true" />}
               <span className="t">Continue "{recent.title}"</span>
             </button>
           )}

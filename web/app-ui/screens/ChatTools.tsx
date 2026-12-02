@@ -12,7 +12,7 @@ import { Icon } from '../ui/Icon';
 import { ImageViewer } from '../ui/ImageViewer';
 import { MonacoEditor, type MonacoDiagnostic } from '../ui/MonacoEditor';
 import { saveToDevice } from '../ui/save';
-import { SkRows } from '../ui/Skeleton';
+import { LoadError, LoadingState, SkRows } from '../ui/Skeleton';
 
 const str = (v: unknown, fallback = '') => (typeof v === 'string' ? v : fallback);
 
@@ -316,7 +316,17 @@ export function TerminalPane({ source, chat, workspace = false, terminalId, labe
         </div>
       )}
       {error && <p className="term-note" role="status">{error}</p>}
-      {workspace && shells === null && <div style={{ padding: 16 }}><SkRows n={3} icon={false} /></div>}
+      {workspace && shells === null && (
+        <div style={{ padding: 16 }}>
+          <LoadingState
+            loading
+            what="the terminal"
+            slowHint="Starting a shell can take a moment."
+            compact
+            skeleton={<SkRows n={3} icon={false} />}
+          />
+        </div>
+      )}
       {active && (workspace || chat.managed || chat.hostedId) && <XTermView key={active} source={source} terminalId={active} />}
     </section>
   );
@@ -328,7 +338,7 @@ export function TerminalPane({ source, chat, workspace = false, terminalId, labe
 function CodeView({ text, language, path }: { text: string; language: string; path: string }) {
   const lines = useMemo(() => highlightLines(text, language, path), [text, language, path]);
   return (
-    <div className="code-view" role="region" aria-label={`${path.split('/').pop() || 'File'} contents`} tabIndex={0} style={{ ['--gutter' as string]: `${String(lines.length).length + 1}ch` }}>
+    <div className="code-view" role="region" aria-label={`${path.split(/[\\/]/).pop() || 'File'} contents`} tabIndex={0} style={{ ['--gutter' as string]: `${String(lines.length).length + 1}ch` }}>
       {lines.map((html, i) => <div key={i} className="cl"><span className="ln" aria-hidden="true">{i + 1}</span><code dangerouslySetInnerHTML={{ __html: html || ' ' }} /></div>)}
     </div>
   );
@@ -343,7 +353,7 @@ export function onlyWebLinks(md: MarkdownIt): void {
 
 /** Opens a file in the chat's folder for the file pane; rejects when it is not there. */
 export function openWorkspaceFile(source: Source, chatId: string, path: string, lookupByName = false): Promise<Preview> {
-  return source.command({ type: 'repo_file', session_id: chatId, path, ...(lookupByName ? { lookup_by_name: true } : {}) }, 'repo_file').then((r) => ({ ...toPreview(r), inRepo: true }));
+  return source.command({ type: 'repo_file', session_id: chatId, path, ...(lookupByName ? { lookup_by_name: true } : {}) }, 'repo_file').then((r) => ({ ...toPreview(r), inRepo: r.attachment !== true }));
 }
 
 /** Resolves "./a/../b.md" against a folder ("docs") into a path inside the chat's folder, or null if it escapes. */
@@ -380,7 +390,7 @@ export function followLink(event: { target: EventTarget | null; preventDefault: 
 }
 
 export function toPreview(r: Reply): Preview {
-  return { path: str(r.path), name: str(r.name) || str(r.title) || str(r.path).split('/').pop() || '', kind: str(r.kind), language: str(r.language), content: typeof r.content === 'string' ? r.content : undefined, dataUrl: typeof r.data_url === 'string' ? r.data_url : undefined, revision: typeof r.revision === 'string' ? r.revision : undefined, truncated: Boolean(r.truncated) };
+  return { path: str(r.path), name: str(r.name) || str(r.title) || str(r.path).split(/[\\/]/).pop() || '', kind: str(r.kind), language: str(r.language), content: typeof r.content === 'string' ? r.content : undefined, dataUrl: typeof r.data_url === 'string' ? r.data_url : undefined, revision: typeof r.revision === 'string' ? r.revision : undefined, truncated: Boolean(r.truncated) };
 }
 
 const EDITABLE = new Set(['text', 'code', 'markdown', 'json', 'csv']);
@@ -526,6 +536,7 @@ export function FilesSection({ source, chat, onOpen }: { source: Source; chat: C
   const [path, setPath] = useState('');
   const [entries, setEntries] = useState<Entry[] | null>(null);
   const [error, setError] = useState('');
+  const [retryTick, setRetryTick] = useState(0);
   const [scrollTop, setScrollTop] = useState(0);
   useEffect(() => {
     if (!open) return;
@@ -533,16 +544,22 @@ export function FilesSection({ source, chat, onOpen }: { source: Source; chat: C
     source.command({ type: 'repo_files', session_id: chat.id, path }, 'repo_files')
       .then((r) => setEntries(((r.entries as Entry[]) || []).sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === 'dir' ? -1 : 1))))
       .catch((e: Error) => { setEntries([]); setError(e.message); });
-  }, [open, path, source, chat.id]);
-  const read = (p: string) => source.command({ type: 'repo_file', session_id: chat.id, path: p }, 'repo_file').then((r) => onOpen({ ...toPreview(r), inRepo: true })).catch((e: Error) => setError(e.message));
+  }, [open, path, source, chat.id, retryTick]);
+  const read = (p: string) => source.command({ type: 'repo_file', session_id: chat.id, path: p }, 'repo_file').then((r) => onOpen({ ...toPreview(r), inRepo: r.attachment !== true })).catch((e: Error) => setError(e.message));
   return (
     <>
       <button type="button" className="ov-row" aria-expanded={open} onClick={() => setOpen((v) => !v)}><Icon name="folder" /><span className="grow">Files</span><Icon name={open ? 'chevronDown' : 'chevronRight'} size={14} /></button>
       {open && (
         <div className="ov-tree">
           {path && <button type="button" className="ov-file" onClick={() => setPath(path.split('/').slice(0, -1).join('/'))}><Icon name="back" size={14} /><span className="grow ellipsis">{path}</span></button>}
-          {entries === null && <SkRows n={6} />}
-          {error && <p className="ov-empty">{error}</p>}
+          <LoadingState
+            loading={entries === null}
+            error={error}
+            what="folder contents"
+            onRetry={() => setRetryTick((n) => n + 1)}
+            compact
+            skeleton={<SkRows n={6} />}
+          />
           {entries?.length === 0 && !error && <p className="ov-empty">This folder is empty.</p>}
           {entries && entries.length > 80 ? (
             <div className="ov-tree-window" onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}>
@@ -616,8 +633,7 @@ export function ArtifactsSection({ source, chat, onOpen }: { source: Source; cha
     <>
       <div className="ov-sep" />
       <div className="ov-label">Artifacts</div>
-      {failed && <p className="ov-empty" role="status">Could not load artifacts: {failed}</p>}
-      {failed && <button type="button" className="ov-file" onClick={() => setRetry((n) => n + 1)}>Retry loading artifacts</button>}
+      {failed && <LoadError what="artifacts" reason={failed} recovery="" onRetry={() => setRetry((n) => n + 1)} compact />}
       {visible.length > 0 && <p className="ov-empty">Files linked in agent replies.</p>}
       {(all ? visible : visible.slice(0, 5)).map((a) => (
         <button key={str(a.id) || str(a.path)} type="button" className="ov-file" title={str(a.path)} onClick={() => onOpen(toPreview(a))}>
@@ -685,8 +701,14 @@ export function QueueSection({ source, chat }: { source: Source; chat: Chat }) {
   return (
     <>
       <div className="ov-label">Queued</div>
-      {loadFailed && <p className="ov-empty" role="status">Could not load queued messages.</p>}
-      {loadFailed && <button type="button" className="ov-file" onClick={load}>Retry loading queued messages</button>}
+      <LoadingState
+        loading={items === null}
+        error={loadFailed ? 'the desktop did not answer' : ''}
+        what="queued messages"
+        onRetry={load}
+        compact
+        skeleton={<SkRows n={2} icon={false} />}
+      />
       {!loadFailed && items?.length === 0 && <p className="ov-empty">Messages you send while the agent works, or schedule for later, wait here.</p>}
       {items?.map((q) => {
         const timed = scheduledLater(q);
@@ -800,7 +822,7 @@ export async function previewLocalFile(file: File): Promise<Preview> {
   return { path: file.name, name: file.name, kind, language, content: await file.text(), truncated: false, inRepo: false };
 }
 
-/** Copies files into the chat's folder on the desktop and returns the message to send. */
+/** Saves files in Gnomcode's data folder on the desktop (never in the project) and returns the message to send. */
 export async function withAttachments(source: Source, chatId: string, text: string, files: File[], signal?: AbortSignal): Promise<string> {
   if (files.length === 0) return text;
   const paths: string[] = [];
@@ -847,12 +869,13 @@ export function FolderBrowser({ source, start, onPick, onClose }: { source: Sour
   const [typed, setTyped] = useState('');
   const [listing, setListing] = useState<{ path: string; parent: string | null; roots: string[]; folders: { path: string; name: string }[] } | null>(null);
   const [error, setError] = useState('');
+  const [retryTick, setRetryTick] = useState(0);
   useEffect(() => {
     setError('');
     source.command(path ? { type: 'workspaces', path } : { type: 'workspaces' }, 'workspaces')
       .then((r) => { const l = { path: str(r.path), parent: typeof r.parent === 'string' ? r.parent : null, roots: (r.roots as string[]) || [], folders: ((r.folders as { path: string; name: string }[]) || []).sort((a, b) => Number(a.name.startsWith('.')) - Number(b.name.startsWith('.'))) }; setListing(l); setTyped(l.path); })
       .catch((e: Error) => setError(e.message));
-  }, [path, source]);
+  }, [path, source, retryTick]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
     window.addEventListener('keydown', onKey);
@@ -869,8 +892,14 @@ export function FolderBrowser({ source, start, onPick, onClose }: { source: Sour
         </form>
         <div className="browser-list">
           {listing?.parent && <button type="button" className="ov-file" onClick={() => setPath(listing.parent)}><Icon name="back" size={14} /><span className="grow">Up one folder</span></button>}
-          {!listing && !error && <SkRows n={7} />}
-          {error && <p className="ov-empty" role="alert">{error}</p>}
+          <LoadingState
+            loading={!listing && !error}
+            error={error}
+            what="this folder"
+            onRetry={() => setRetryTick((n) => n + 1)}
+            compact
+            skeleton={<SkRows n={7} />}
+          />
           {listing?.folders.map((f) => <button key={f.path} type="button" className="ov-file" onClick={() => setPath(f.path)}><Icon name="folder" size={14} /><span className="grow ellipsis">{f.name}</span></button>)}
           {listing && listing.folders.length === 0 && <p className="ov-empty">No folders inside.</p>}
           {listing && listing.roots.length > 1 && <div className="ov-label">Drives</div>}
@@ -908,11 +937,11 @@ export function Attachments({ source, chat, files, onOpen }: { source: Source; c
     }
     return () => { alive = false; };
   }, [source, chat.id, files]);
-  const open = (path: string) => { setFailed(''); source.command({ type: 'repo_file', session_id: chat.id, path }, 'repo_file').then((r) => onOpen({ ...toPreview(r), inRepo: true })).catch((e: Error) => setFailed(`Could not open ${path.split('/').pop() || path}: ${reason(e, 'no answer')}. It may have been moved or deleted.`)); };
+  const open = (path: string) => { setFailed(''); source.command({ type: 'repo_file', session_id: chat.id, path }, 'repo_file').then((r) => onOpen({ ...toPreview(r), inRepo: r.attachment !== true })).catch((e: Error) => setFailed(`Could not open ${path.split(/[\\/]/).pop() || path}: ${reason(e, 'no answer')}. It may have been moved or deleted.`)); };
   return (
     <div className="attachments">
       {files.map((path) => {
-        const name = path.split('/').pop() || path;
+        const name = path.split(/[\\/]/).pop() || path;
         return thumbs[path]
           ? <button key={path} type="button" className="attach-thumb" title={name} onClick={() => open(path)}><img src={thumbs[path]} alt={name} /></button>
           : <button key={path} type="button" className="attach-chip" title={path} onClick={() => open(path)}><Icon name={IMAGE.test(path) ? 'file' : 'attach'} size={13} /><span className="ellipsis">{name}</span></button>;

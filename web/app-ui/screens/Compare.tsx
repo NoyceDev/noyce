@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { Change, Chat, Source } from '../data/source';
 import { Confirm } from '../ui/Confirm';
 import { reason } from '../ui/format';
+import { LoadingState, SkRows } from '../ui/Skeleton';
 
 type Side = { chat: Chat | undefined; reply: string; changes: Change[] };
 
@@ -11,17 +12,23 @@ const STATE_TEXT: Record<string, string> = { running: 'Working', waiting: 'Needs
 
 export function Compare({ source, ids, chats, onOpenChat, onChanged, onDone }: { source: Source; ids: [string, string]; chats: Chat[] | null; onOpenChat: (id: string) => void; onChanged: () => void; onDone: () => void }) {
   const [sides, setSides] = useState<[Side, Side] | null>(null);
+  const [loadError, setLoadError] = useState('');
   const [confirm, setConfirm] = useState<number | null>(null);
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
     const read = async (id: string): Promise<Side> => {
-      const [messages, changes] = await Promise.all([source.messages(id).catch(() => []), source.changes(id).catch(() => [])]);
+      const [messages, changes] = await Promise.all([source.messages(id), source.changes(id)]);
       const reply = [...messages].reverse().find((m) => m.role === 'assistant' && !m.thought && m.text.trim())?.text || '';
       return { chat: chats?.find((c) => c.id === id || c.hostedId === id), reply, changes };
     };
-    setSides([await read(ids[0]), await read(ids[1])]);
+    try {
+      setSides([await read(ids[0]), await read(ids[1])]);
+      setLoadError('');
+    } catch (e) {
+      setLoadError(reason(e, 'the desktop did not answer'));
+    }
   }, [source, ids, chats]);
 
   useEffect(() => {
@@ -53,8 +60,17 @@ export function Compare({ source, ids, chats, onOpenChat, onChanged, onDone }: {
         <div className="page-head"><h1 id="compare-title">Compare</h1></div>
         <p className="set-desc">Both agents got the same request and work in separate copies of your project, so neither touches your files until you keep one.</p>
         {note && <p className="error" role="alert">{note}</p>}
+        {sides === null ? (
+          <LoadingState
+            loading={!loadError}
+            error={loadError}
+            what="the comparison"
+            onRetry={() => { setLoadError(''); void load(); }}
+            skeleton={<SkRows n={4} icon={false} />}
+          />
+        ) : (
         <div className="compare-grid">
-          {(sides || [null, null]).map((side, i) => {
+          {sides.map((side, i) => {
             const chat = side?.chat;
             const added = side?.changes.reduce((n, c) => n + c.added, 0) ?? 0;
             const removed = side?.changes.reduce((n, c) => n + c.removed, 0) ?? 0;
@@ -77,6 +93,7 @@ export function Compare({ source, ids, chats, onOpenChat, onChanged, onDone }: {
             );
           })}
         </div>
+        )}
       </div>
       {confirm !== null && (
         <Confirm title="Keep this result?" body="Its changes are merged into your project and the other copy is discarded. This cannot be undone." action="Keep and merge" onConfirm={() => void keep(confirm)} onCancel={() => setConfirm(null)} />

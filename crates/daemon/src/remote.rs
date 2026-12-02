@@ -662,7 +662,7 @@ async fn run_connection(
                 };
                 let request_type = value.get("type").cloned().unwrap_or(Value::Null);
                 if request_type.as_str()==Some("interrupt") {room.activity().await;}
-                if matches!(request_type.as_str(),Some("terminal_screen"|"terminal_input"|"activity"|"prompt"|"launch"|"switch"|"workspaces"|"schedule"|"cancel_schedule"|"send_now"|"resume_on_reset"|"approval"|"repo_files"|"repo_file"|"save_repo_file"|"workspace_terminal"|"close_workspace_terminal"|"changes"|"artifacts"|"upload_attachment"|"quick_actions"|"continue_here"|"worktree_status"|"worktree_merge"|"worktree_discard"|"worktree_open_pr"|"worktree_archive"|"worktree_recover"|"git_pr_status"|"git_commit"|"git_push"|"git_sync"|"git_branches" | "git_switch_branch"|"git_open_pr"|"worktree_move"|"approvals"|"trust_folder"|"profiles"|"save_profile"|"delete_profile"|"tasks"|"task_preview"|"task_start_worktree"|"orchestration_list"|"orchestration_create"|"orchestration_run"|"orchestration_cancel"|"orchestration_worker_update"|"remote_design_start"|"remote_design_status"|"remote_design_frame"|"remote_design_input"|"remote_design_revoke"|"playwright_status"|"playwright_configure"|"playwright_run"|"playwright_cancel"|"android_devices"|"android_action"|"ios_simulators"|"ios_action"|"desktop_qa_windows"|"desktop_qa_authorize"|"desktop_qa_action"|"desktop_qa_stop"|"host_capabilities"|"ssh_targets"|"ssh_target_save"|"ssh_target_delete"|"ssh_tunnel_open"|"ssh_tunnel_close"|"ssh_probe"|"cloud_env_list"|"cloud_env_preview"|"cloud_env_provision"|"cloud_env_reconcile"|"cloud_env_teardown"|"mcp_preview_registration"|"mcp_gateway_list"|"mcp_gateway_request"|"mcp_gateway_authorize"|"mcp_gateway_execute"|"plugin_list"|"plugin_preview"|"plugin_install"|"plugin_toggle"|"plugin_remove"|"plugin_rollback"|"automation_jobs_list"|"automation_job_create"|"automation_job_pause"|"automation_job_cancel"|"automation_job_trigger"|"chat_queue_list"|"chat_queue_add"|"chat_queue_update"|"chat_queue_delete"|"bot_connectors_list"|"bot_connector_save"|"bot_ingest_event"|"bot_task_action"|"bot_memory_get"|"bot_memory_save"|"bot_memory_clear"|"bot_memory_export"|"bot_memory_delete"|"dictation_status"|"dictation_configure"|"dictation_transcribe")) {room.activity().await;}
+                if matches!(request_type.as_str(),Some("terminal_screen"|"terminal_input"|"activity"|"prompt"|"launch"|"switch"|"workspaces"|"schedule"|"cancel_schedule"|"send_now"|"resume_on_reset"|"approval"|"repo_files"|"repo_file"|"save_repo_file"|"workspace_terminal"|"close_workspace_terminal"|"changes"|"artifacts"|"upload_attachment"|"quick_actions"|"continue_here"|"worktree_status"|"worktree_ports"|"worktree_merge"|"worktree_discard"|"worktree_open_pr"|"worktree_archive"|"worktree_recover"|"git_pr_status"|"git_commit"|"git_push"|"git_sync"|"git_branches" | "git_switch_branch"|"git_open_pr"|"worktree_move"|"approvals"|"trust_folder"|"profiles"|"save_profile"|"delete_profile"|"tasks"|"task_preview"|"task_start_worktree"|"orchestration_list"|"orchestration_create"|"orchestration_run"|"orchestration_cancel"|"orchestration_worker_update"|"remote_design_start"|"remote_design_status"|"remote_design_frame"|"remote_design_input"|"remote_design_revoke"|"playwright_status"|"playwright_configure"|"playwright_run"|"playwright_cancel"|"android_devices"|"android_action"|"ios_simulators"|"ios_action"|"desktop_qa_windows"|"desktop_qa_authorize"|"desktop_qa_action"|"desktop_qa_stop"|"host_capabilities"|"ssh_targets"|"ssh_target_save"|"ssh_target_delete"|"ssh_tunnel_open"|"ssh_tunnel_close"|"ssh_probe"|"cloud_env_list"|"cloud_env_preview"|"cloud_env_provision"|"cloud_env_reconcile"|"cloud_env_teardown"|"mcp_preview_registration"|"mcp_gateway_list"|"mcp_gateway_request"|"mcp_gateway_authorize"|"mcp_gateway_execute"|"plugin_list"|"plugin_preview"|"plugin_install"|"plugin_toggle"|"plugin_remove"|"plugin_rollback"|"automation_jobs_list"|"automation_job_create"|"automation_job_pause"|"automation_job_cancel"|"automation_job_trigger"|"chat_queue_list"|"chat_queue_add"|"chat_queue_update"|"chat_queue_delete"|"bot_connectors_list"|"bot_connector_save"|"bot_ingest_event"|"bot_task_action"|"bot_memory_get"|"bot_memory_save"|"bot_memory_clear"|"bot_memory_export"|"bot_memory_delete"|"dictation_status"|"dictation_configure"|"dictation_transcribe")) {room.activity().await;}
                 if request_type.as_str()==Some("activity") {continue;}
                 let mut response = if matches!(request_type.as_str(),Some("devices")) {
                     if let Some(controller)=room.controller.upgrade() { controller.command(value).await } else {json!({"type":"error","message":"Update your desktop to manage devices."})}
@@ -895,6 +895,100 @@ async fn remote_terminal(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
     }
 }
 
+async fn review_drafts(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
+    let failure = |message: &str| json!({"type": "error", "message": message});
+    let Some(session) = request["session_id"]
+        .as_str()
+        .filter(|id| !id.is_empty() && id.len() <= 256)
+    else {
+        return failure("Review comments need a session ID. Reopen the session to try again.");
+    };
+    let db = db.lock().await;
+    if let Some(comments) = request.get("comments") {
+        let expected = &request["expected"];
+        let valid = comments.as_array().is_some_and(|items| {
+            items.len() <= 100
+                && items.iter().all(|item| {
+                    [
+                        "id",
+                        "file",
+                        "side",
+                        "hunkFingerprint",
+                        "baseRevision",
+                        "body",
+                        "createdAt",
+                    ]
+                    .iter()
+                    .all(|key| item[*key].as_str().is_some_and(|value| !value.is_empty()))
+                        && matches!(item["side"].as_str(), Some("old" | "new"))
+                        && item["line"].as_u64().is_some_and(|line| {
+                            line > 0
+                                && item
+                                    .get("endLine")
+                                    .is_none_or(|end| end.as_u64().is_some_and(|end| end >= line))
+                        })
+                        && item.get("quote").is_none_or(Value::is_string)
+                        && item.as_object().is_some_and(|fields| {
+                            fields.keys().all(|key| {
+                                matches!(
+                                    key.as_str(),
+                                    "id" | "file"
+                                        | "side"
+                                        | "hunkFingerprint"
+                                        | "baseRevision"
+                                        | "body"
+                                        | "createdAt"
+                                        | "line"
+                                        | "endLine"
+                                        | "quote"
+                                )
+                            })
+                        })
+                })
+        });
+        if !valid || !expected.is_array() || comments.to_string().len() > 256 * 1024 {
+            return failure(
+                "The review could not be saved because it exceeds the draft limits or has an invalid line. Use fewer or shorter comments, or select the line again.",
+            );
+        }
+        match db.replace_review_drafts(session, expected, comments) {
+            Ok(true) => {}
+            Ok(false) => {
+                return failure(
+                    "Review drafts changed in another view. Reopen the diff to load the latest drafts.",
+                );
+            }
+            Err(_) => {
+                return failure(
+                    "The local store could not save review comments. Check available disk space and retry.",
+                );
+            }
+        }
+    }
+    match db.review_drafts(session) {
+        Ok(comments) => {
+            json!({"type": "review_drafts", "session_id": session, "comments": comments})
+        }
+        Err(_) => {
+            failure("The local store could not read review comments. Reopen the session and retry.")
+        }
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn review_drafts_command_rejects_invalid_drafts() {
+    let db = Arc::new(Mutex::new(Database::open_in_memory().expect("database")));
+    let result = dispatch(
+        &db,
+        json!({"type":"review_drafts","session_id":"one","comments":[{"line":0}],"expected":[]}),
+    )
+    .await;
+    assert_eq!(result["type"], "error");
+    let result = dispatch(&db, json!({"type":"review_drafts","session_id":"one"})).await;
+    assert_eq!(result["comments"], json!([]));
+}
+
 pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value {
     match request.get("type").and_then(Value::as_str) {
         Some("terminal_screen" | "terminal_input") => remote_terminal(db, &request).await,
@@ -1028,10 +1122,19 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
                         }
                     }
                     match active_conversation_id(&db, id, &sessions, &hosted) {
-                        Ok(native) => db
-                            .delete_session_chat_with_host(&native, id)
-                            .and_then(|_| db.hide_conversation(id))
-                            .and_then(|()| db.hide_conversation(&native)),
+                        Ok(native) => {
+                            let ids = crate::attachments::chat_attachment_ids(&db, id, &native);
+                            let deleted = db
+                                .delete_session_chat_with_host(&native, id)
+                                .and_then(|_| db.hide_conversation(id))
+                                .and_then(|()| db.hide_conversation(&native));
+                            if deleted.is_ok() {
+                                tokio::spawn(
+                                    crate::attachments::remove_chat_attachments_everywhere(ids),
+                                );
+                            }
+                            deleted
+                        }
                         Err(error) => Err(error),
                     }
                 }
@@ -1432,7 +1535,7 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
             "worktree_status" | "worktree_merge" | "worktree_discard" | "worktree_open_pr"
             | "worktree_archive" | "worktree_recover" | "git_pr_status" | "git_commit" | "git_push"
             | "git_sync" | "git_branches" | "git_switch_branch" | "git_open_pr" | "worktree_move"
-            | "session_changes",
+            | "session_changes" | "worktree_ports",
         ) => crate::worktree_api::remote_command(db, &request).await,
         Some("profiles" | "save_profile" | "delete_profile") => {
             crate::profiles::remote_command(db, &request).await
@@ -1515,6 +1618,7 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
             | "automation_job_trigger"
             | "automation_job_run",
         ) => crate::repo_triggers::remote_command(db, &request).await,
+        Some("review_drafts") => review_drafts(db, &request).await,
         Some("chat_queue_list") => {
             let Some(session_id) = request.get("session_id").and_then(Value::as_str) else {
                 return json!({ "type": "error", "message": "Missing session_id." });

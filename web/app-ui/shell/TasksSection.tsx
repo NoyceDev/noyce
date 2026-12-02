@@ -2,7 +2,7 @@ import { Select, SelectOption } from '../ui/Select';
 import { useCallback, useEffect, useState } from 'react';
 import type { Chat, Source } from '../data/source';
 import { Icon } from '../ui/Icon';
-import { SkRows } from '../ui/Skeleton';
+import { LoadError, LoadingState, SkRows } from '../ui/Skeleton';
 import { reason } from '../ui/format';
 
 interface TaskItem {
@@ -170,13 +170,17 @@ export function TasksSection({ source, chat, onToast }: {
             value={query} onChange={(e) => { setQuery(e.target.value); setPage(0); }} />
           {staleWarning && <p className="faint small" role="status">{staleWarning}</p>}
           {unavailable && <p className="ov-empty">{unavailable}</p>}
-          {error && (
-            <div className="row" style={{ gap: 'var(--s2)', alignItems: 'center' }}>
-              <p className="error" role="alert" style={{ margin: 0 }}>{error}</p>
-              <button type="button" className="btn sm" onClick={loadTasks}>Retry</button>
-            </div>
+          <LoadingState
+            loading={loading && tasks === null}
+            error={tasks === null ? error : undefined}
+            what="tasks"
+            onRetry={loadTasks}
+            compact
+            skeleton={<SkRows n={3} />}
+          />
+          {error && tasks !== null && (
+            <LoadError what="tasks" reason={error} onRetry={loadTasks} compact />
           )}
-          {loading && tasks === null && <SkRows n={3} />}
           {!loading && !unavailable && !error && tasks && tasks.length === 0 && (
             <p className="ov-empty">No matching tasks.</p>
           )}

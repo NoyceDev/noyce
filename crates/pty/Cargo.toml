@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 gnomcode-core = { workspace = true }
 gnomcode-platform = { workspace = true }
+gnomcode-store = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

@@ -5,9 +5,10 @@ import { type Chat, type Project, isHiddenProject } from '../data/source';
 import { Confirm } from '../ui/Confirm';
 import { ChatActions } from '../ui/ChatActions';
 import type { Source } from '../data/source';
+import { dotState } from '../data/activity';
 import { ago } from '../ui/format';
 import { Icon } from '../ui/Icon';
-import { SkRows } from '../ui/Skeleton';
+import { LoadingState, SkRows } from '../ui/Skeleton';
 import { usePref } from '../ui/prefs';
 
 const PER_PROJECT = 5;
@@ -136,7 +137,7 @@ export function Sidebar({ chats, projects, searchContent, width, view, chatId, o
       </div>
 
       <div className="tree">
-        {chats === null && <SkRows n={9} />}
+        <LoadingState loading={chats === null} what="your chats" compact skeleton={<SkRows n={9} />} />
         {chats !== null && groups.length === 0 && <p className="empty">{filtering ? 'No chats match these filters.' : 'No chats yet. Start one with New chat.'}</p>}
         {groups.slice(0, projectLimit).map((g, i) => {
           const isOpen = open[g.project] ?? (filtering || i < 3);
@@ -167,7 +168,7 @@ export function Sidebar({ chats, projects, searchContent, width, view, chatId, o
               </div>
               {isOpen && list.map((c) => (
                 <div className="chat-row-wrap" key={c.id}><button type="button" className="chat-row" aria-current={chatId === c.id || (chatId && chatId === c.hostedId) ? 'page' : undefined} onClick={() => onOpenChat(c.id)}>
-                  <span className={`dot ${c.state === 'idle' ? 'none' : c.state}`} aria-label={c.state === 'idle' ? undefined : c.state === 'running' ? 'Running' : 'Needs you'} />
+                  <span className={`dot ${dotState(c)}`} aria-label={dotState(c) === 'none' ? undefined : dotState(c) === 'running' ? 'Running' : 'Needs you'} />
                   <span className="title">{c.title}</span>
                   <span className="when">{ago(c.lastAt)}</span>
                   {found.get(c.id) && <span className="hit">{found.get(c.id)}</span>}
