@@ -2026,7 +2026,7 @@ pub(crate) fn conversation_page(mut rows: Vec<Value>, query: &Value) -> Value {
 
 fn remote_sessions(sessions: &[Session], hosted: &[gnomcode_pty::SessionRecord]) -> Vec<Value> {
     let mut visible = sessions.iter().filter(|session| !legacy_tool_session(&session.id)).map(|session| {
-        json!({"id":session.id,"title":session.title,"agent":session.agent,"model":session.model,"state":session.state,"started_at":session.started_at,"last_event_at":session.last_event_at,"parent_session_id":session.parent_session_id,"project_id":session.project_id})
+        json!({"id":session.id,"title":gnomcode_core::chat_title::clean_title(session.title.as_deref()),"agent":session.agent,"model":session.model,"state":session.state,"started_at":session.started_at,"last_event_at":session.last_event_at,"parent_session_id":session.parent_session_id,"project_id":session.project_id})
     }).collect::<Vec<_>>();
     for record in hosted {
         if !matches!(

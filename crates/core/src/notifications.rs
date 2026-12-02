@@ -256,8 +256,8 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
 /// Redacts a session title for notification delivery (`<= 64` chars, single line, no secrets/emojis).
 #[must_use]
 pub fn redact_notification_title(raw: Option<&str>) -> String {
-    let cleaned = raw
-        .map(|value| sanitize_plain_text(value, MAX_TITLE_CHARS))
+    let cleaned = crate::chat_title::clean_title(raw)
+        .map(|value| sanitize_plain_text(&value, MAX_TITLE_CHARS))
         .unwrap_or_default();
     if cleaned.is_empty() {
         "Untitled session".to_owned()
@@ -868,6 +868,26 @@ mod tests {
             state,
             t,
         )
+    }
+
+    #[test]
+    fn notification_titles_never_show_ide_or_pasted_markup() {
+        assert_eq!(
+            redact_notification_title(Some(
+                "<ide_selection>The user selected the lines 1 to 2 from a.ts:\nlet x = 1;\n</ide_selection>\nwhy is x unused?"
+            )),
+            "why is x unused?"
+        );
+        assert_eq!(
+            redact_notification_title(Some(
+                "<pasted_content id=\"p1\">\nTypeError: x is undefined\n</pasted_content>"
+            )),
+            "Pasted text: TypeError: x is undefined"
+        );
+        assert_eq!(
+            redact_notification_title(Some("<system-reminder>only context</system-reminder>")),
+            "Untitled session"
+        );
     }
 
     #[test]
