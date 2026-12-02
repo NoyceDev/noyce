@@ -51,7 +51,7 @@ export function isAllowedBrowserNavigation(input: unknown): input is string {
 }
 
 /** Strictly isolated WebPreferences: zero preload, zero Node access, sandboxed. */
-export function isolatedBrowserWebPreferences(workspaceKey: string): Electron.WebPreferences {
+export function isolatedBrowserWebPreferences(): Electron.WebPreferences {
   return {
     partition: workspacePartition(),
     contextIsolation: true,
@@ -161,7 +161,7 @@ export class EmbeddedBrowserController {
     if (this.view && this.workspaceKey !== workspaceKey) this.close();
     this.workspaceKey = workspaceKey;
     if (!this.view) {
-      const prefs = isolatedBrowserWebPreferences(workspaceKey);
+      const prefs = isolatedBrowserWebPreferences();
       const view = this.createView({ webPreferences: prefs });
       view.setVisible(false);
       // target=_blank and window.open become tabs in this pane; the page never gets its own window.
