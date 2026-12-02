@@ -793,7 +793,6 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
         <WorktreeSetupPanel
           source={source}
           sessionId={chat.id}
-          enabled={Boolean(worktreeBranch)}
           onApplyTabs={(tabs) => {
             for (const raw of tabs) {
               const tab = raw.trim();

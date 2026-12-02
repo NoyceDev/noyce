@@ -1086,7 +1086,9 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        panic!("setup did not finish in time");
+        load_state(root, id)
+            .filter(|state| state.phase != SetupPhase::Running)
+            .expect("setup did not finish in time")
     }
 
     #[cfg(windows)]

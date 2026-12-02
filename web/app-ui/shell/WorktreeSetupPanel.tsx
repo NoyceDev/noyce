@@ -41,14 +41,11 @@ const STEP_BADGE: Record<SetupStep['status'], string> = {
 export function WorktreeSetupPanel({
   source,
   sessionId,
-  enabled = true,
   onApplyTabs,
   onToast,
 }: {
   source: Source;
   sessionId: string;
-  /** Only sessions that own a worktree have a setup recipe; skip the status call otherwise. */
-  enabled?: boolean;
   onApplyTabs?: (tabs: string[]) => void;
   onToast?: (message: string) => void;
 }) {
@@ -61,10 +58,6 @@ export function WorktreeSetupPanel({
   const dialogRef = useRef<HTMLDivElement>(null);
 
   const fetchStatus = useCallback(async () => {
-    if (!enabled) {
-      setSetup(null);
-      return;
-    }
     try {
       const res = await source.command(
         { type: 'worktree_setup_status', session_id: sessionId },
@@ -77,7 +70,7 @@ export function WorktreeSetupPanel({
       // Sessions without a worktree return NotFound; stay silent.
       setSetup(null);
     }
-  }, [source, sessionId, enabled]);
+  }, [source, sessionId]);
 
   useEffect(() => {
     setSetup(null);
