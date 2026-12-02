@@ -400,7 +400,7 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
       {link === 'ready' && <ApprovalBar source={source} chats={chats} activeChat={route.chatId} onOpen={(id) => go('chat', id)} />}
       {link !== 'ready' && LINK_TEXT[link] && (
         <div className="link-bar" role="status">
-          <span className="grow">{LINK_TEXT[link]}{source.connection?.reason && link === 'offline' ? ` ${source.connection.reason}` : ''}{(() => { const at = source.dataAsOf?.(); const rel = at ? ago(at) : ''; return rel ? (rel === 'now' ? ' Last updated just now.' : ` Last updated ${rel} ago.`) : ''; })()}</span>
+          <span className="grow">{link === 'offline' && source.connection?.reason ? `Showing the last numbers it shared. ${source.connection.reason}` : LINK_TEXT[link]}{(() => { const at = source.dataAsOf?.(); const rel = at ? ago(at) : ''; return rel ? (rel === 'now' ? ' Last updated just now.' : ` Last updated ${rel} ago.`) : ''; })()}</span>
           {source.connection?.reconnect && <button type="button" className="btn" onClick={() => source.connection!.reconnect!()}>Reconnect</button>}
         </div>
       )}
