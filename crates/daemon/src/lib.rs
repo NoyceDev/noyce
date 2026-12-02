@@ -20,6 +20,7 @@ pub mod handoff_eval;
 mod interrupt;
 mod ios_sim;
 mod lsp;
+pub mod mcp_server;
 pub mod model_catalog;
 pub mod onboarding;
 mod orchestration;
