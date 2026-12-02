@@ -208,3 +208,12 @@ test('mobile Insights sticky header matches its containing surface', async ({ pa
     expect(colors[0]).toBe(colors[1]);
   }
 });
+
+test('overview pane scrolls vertically when content overflows', async ({ page, openApp }) => {
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const overview = page.locator('.overview');
+  await expect(overview).toBeVisible();
+  const overflowY = await overview.evaluate((el) => getComputedStyle(el).overflowY);
+  expect(overflowY).toBe('auto');
+});
