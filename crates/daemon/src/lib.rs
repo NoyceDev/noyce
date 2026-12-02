@@ -33,6 +33,7 @@ mod quick_actions;
 pub mod remote;
 mod remote_design;
 mod remote_trust;
+mod repo_triggers;
 mod session_artifacts;
 mod session_changes;
 mod session_setup;
