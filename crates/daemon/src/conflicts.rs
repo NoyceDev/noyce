@@ -144,7 +144,7 @@ async fn snapshot(record: &WorktreeRecord) -> Result<Snapshot, Explained> {
                     .into(),
         });
     };
-    let dirty = wt::run("git", dir, &["status", "--porcelain", "-uall"])
+    let dirty = wt::run("git", dir, &["--no-optional-locks", "status", "--porcelain", "-uall"])
         .await
         .map(|o| !o.stdout.is_empty())
         .unwrap_or(false);
@@ -164,6 +164,8 @@ async fn snapshot(record: &WorktreeRecord) -> Result<Snapshot, Explained> {
                 "user.name=Gnomcode",
                 "-c",
                 "user.email=gnomcode@localhost",
+                "-c",
+                "commit.gpgsign=false",
                 "commit-tree",
                 &tree,
                 "-p",
@@ -482,7 +484,7 @@ async fn fingerprint(root: &Path) -> Option<u64> {
     for r in &records {
         let dir = Path::new(&r.path);
         parts.push(rev(dir, "HEAD").await.unwrap_or_default());
-        if let Ok(status) = wt::run("git", dir, &["status", "--porcelain", "-uall"]).await {
+        if let Ok(status) = wt::run("git", dir, &["--no-optional-locks", "status", "--porcelain", "-uall"]).await {
             for line in status.stdout.lines() {
                 let file = line.get(3..).unwrap_or_default();
                 let stamp = std::fs::metadata(dir.join(file))
