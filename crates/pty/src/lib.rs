@@ -3,7 +3,9 @@
 pub mod acp_approvals;
 pub mod codex_app_server;
 pub mod protocol_host;
+mod worktree_ports;
 pub mod wsl;
+pub use worktree_ports::worktree_lane;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, State};
@@ -2103,6 +2105,11 @@ async fn launch_session_with_resume_and_env(
         return Err(Error::SessionNotFound(session_id.to_owned()));
     }
     let _ = launch_with_effort(agent, repo, model, resume_id, effort)?;
+    let workspace = repo.to_owned();
+    let ports = tokio::task::spawn_blocking(move || worktree_ports::environment(&workspace))
+        .await
+        .map_err(|_| Error::Process("Could not assign development ports because the allocation task stopped. Retry the launch.".into()))??;
+    let env_overrides = env_overrides.iter().chain(&ports).collect::<Vec<_>>();
     let exe = std::env::current_exe().map_err(Error::Io)?;
 
     let mut args = vec![
@@ -2121,7 +2128,7 @@ async fn launch_session_with_resume_and_env(
     if let Some(effort) = effort {
         args.extend(["--effort".into(), effort.into()]);
     }
-    for (key, value) in env_overrides {
+    for (key, value) in &env_overrides {
         args.extend(["--env".into(), format!("{key}={value}")]);
     }
 
@@ -2129,7 +2136,7 @@ async fn launch_session_with_resume_and_env(
     {
         let mut cmd = std::process::Command::new(exe);
         cmd.args(&args);
-        for (key, value) in env_overrides {
+        for (key, value) in &env_overrides {
             cmd.env(key, value);
         }
         cmd.stdin(std::process::Stdio::null());
@@ -2142,7 +2149,7 @@ async fn launch_session_with_resume_and_env(
     {
         let mut cmd = std::process::Command::new(exe);
         cmd.args(&args);
-        for (key, value) in env_overrides {
+        for (key, value) in &env_overrides {
             cmd.env(key, value);
         }
         cmd.stdin(std::process::Stdio::null());

@@ -43,7 +43,7 @@ export function BrowserPane({ paneId, initialUrl, source, chat, onClose, layoutC
     const sync = () => {
       if (!alive || !host.current) return;
       const rect = bounds();
-      const overlay = [...document.querySelectorAll('.modal-backdrop, .menu, details[open], .chat-workspace[data-resizing="true"]')].some((element) => element.getClientRects().length && getComputedStyle(element).visibility !== 'hidden');
+      const overlay = [...document.querySelectorAll('.modal-backdrop, dialog[open], .menu, details[open], .chat-workspace[data-resizing="true"]')].some((element) => element.getClientRects().length && getComputedStyle(element).visibility !== 'hidden');
       const visible = !document.hidden && host.current.getClientRects().length > 0 && getComputedStyle(host.current).visibility !== 'hidden' && !overlay;
       const encoded = JSON.stringify(rect);
       if (encoded !== lastBounds) { lastBounds = encoded; void bridge.setBounds(rect, paneId).catch(() => undefined); }
