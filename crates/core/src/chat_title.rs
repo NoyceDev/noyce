@@ -28,7 +28,9 @@ const CONTEXT_TAGS: [&str; 13] = [
 
 /// Derives a one-line title from a user prompt, or `None` when it holds no words of the person's.
 ///
-/// Context blocks are dropped whole. A slash-command record reads as the command typed. Pasted
+/// Wrapper tags count only where they open a line, so a tag named mid-sentence stays as written.
+/// Context blocks are dropped whole. A slash-command record reads as the command typed, and a
+/// `!` shell or `#` memory prompt reads as `! <command>` or `# <note>`. Pasted
 /// text gives way to the person's own words around it; a message that is only a paste reads
 /// `Pasted text: <its first line>`. Whitespace collapses and long titles end at a word.
 #[must_use]
@@ -67,6 +69,7 @@ fn derive(original: &str) -> (Option<String>, bool) {
     let mut paste = None;
     let mut command = None;
     let mut args = None;
+    let mut typed = None;
     let mut rest = text.as_str();
     while let Some(at) = rest.find('<') {
         words.push_str(&rest[..at]);
@@ -80,32 +83,58 @@ fn derive(original: &str) -> (Option<String>, bool) {
             None | Some('>' | '/' | ' ' | '\t' | '\r' | '\n')
         );
         let known = name.starts_with("ide_")
-            || matches!(name, "pasted_content" | "command-name" | "command-args")
+            || matches!(
+                name,
+                "pasted_content"
+                    | "command-name"
+                    | "command-args"
+                    | "bash-input"
+                    | "user-memory-input"
+            )
             || CONTEXT_TAGS.contains(&name);
-        if !known || !bounded {
+        // Wrappers open a line; a tag name inside a sentence is the person's own words.
+        let line_start = words
+            .rsplit('\n')
+            .next()
+            .is_none_or(|line| line.trim().is_empty());
+        if !known || !bounded || !line_start {
             words.push('<');
             rest = after;
             continue;
         }
-        wrapped = true;
         // A block cut off by a bounded history read runs to the end of the text.
         let Some(open_end) = after.find('>') else {
-            rest = "";
-            break;
+            if words.trim().is_empty() {
+                wrapped = true;
+                rest = "";
+                break;
+            }
+            words.push('<');
+            rest = after;
+            continue;
         };
         let inside = &after[open_end + 1..];
         let close = format!("</{name}>");
         let (body, next) = if after[..open_end].ends_with('/') {
             ("", inside)
+        } else if let Some(end) = inside.find(&close) {
+            (&inside[..end], &inside[end + close.len()..])
+        } else if words.trim().is_empty() && !inside.starts_with(' ') {
+            // Only a block that opens the text can be one cut off by a bounded history read;
+            // `<tag> word` with a space reads as prose about the tag.
+            (inside, "")
         } else {
-            inside.find(&close).map_or((inside, ""), |end| {
-                (&inside[..end], &inside[end + close.len()..])
-            })
+            words.push('<');
+            rest = after;
+            continue;
         };
+        wrapped = true;
         match name {
             "pasted_content" if paste.is_none() => paste = first_line(body),
             "command-name" => command = first_line(body),
             "command-args" => args = first_line(body),
+            "bash-input" => typed = first_line(body).map(|line| format!("! {line}")),
+            "user-memory-input" => typed = first_line(body).map(|line| format!("# {line}")),
             _ => {}
         }
         words.push('\n');
@@ -123,6 +152,7 @@ fn derive(original: &str) -> (Option<String>, bool) {
                 args.map_or_else(|| name.clone(), |args| format!("{name} {args}"))
             })
         })
+        .or(typed)
         .or_else(|| paste.map(|line| format!("Pasted text: {line}")));
     (title.map(|title| shorten(&title)), wrapped)
 }
@@ -271,6 +301,36 @@ mod tests {
         assert_eq!(
             title("<spawnt_context>\nhistory\n</spawnt_context>\n\nWhat did I ask?").as_deref(),
             Some("What did I ask?")
+        );
+    }
+
+    #[test]
+    fn tag_names_mentioned_in_a_sentence_are_kept() {
+        for text in [
+            "Why does the <system-reminder> block show up in my output?",
+            "explain <command-name> handling",
+            "<ide_selection> parsing is broken",
+            "Fix the <pasted_content> parser",
+        ] {
+            assert_eq!(title(text).as_deref(), Some(text));
+            assert_eq!(clean_title(Some(text)).as_deref(), Some(text));
+        }
+        assert_eq!(
+            title("Compare these
+see <ide_selection> docs").as_deref(),
+            Some("Compare these")
+        );
+    }
+
+    #[test]
+    fn shell_and_memory_prompts_read_as_typed() {
+        assert_eq!(
+            title("<bash-input>git status</bash-input>").as_deref(),
+            Some("! git status")
+        );
+        assert_eq!(
+            title("<user-memory-input>always use pnpm</user-memory-input>").as_deref(),
+            Some("# always use pnpm")
         );
     }
 
