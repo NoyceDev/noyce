@@ -243,7 +243,7 @@ export function OverviewDivider({ layout }: { layout: LayoutControls }) {
 }
 
 export const paneLabels: Record<WorkspacePane, string> = new Proxy({
-  chat: 'Chat', overview: 'Overview', file: 'File', diff: 'Diff', terminal: 'Terminal',
+  chat: 'Chat', overview: 'Overview', file: 'File', diff: 'Diff', terminal: 'Terminal', git: 'Git',
 } as Record<WorkspacePane, string>, { get: (labels, key: string) => labels[key as WorkspacePane] ?? (key.startsWith('file:') ? key.slice(5).split(/[\\/]/).pop() : (key.startsWith('browser:') ? 'Browser ' : 'Terminal ') + key.slice(key.indexOf(':') + 1, key.indexOf(':') + 9)) });
 
 export function MovePaneControl({ panes, move, canUndo, onUndo }: {

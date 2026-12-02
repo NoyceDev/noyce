@@ -234,6 +234,31 @@ export interface GitBranch {
   behind: number;
 }
 
+export interface GitBranchDetail {
+  name: string;
+  upstream: string | null;
+  ahead: number;
+  behind: number;
+  current: boolean;
+}
+
+export interface GitStashEntry {
+  reference: string;
+  sha: string;
+  message: string;
+  branch: string;
+  created_at: string;
+  gnomcode: boolean;
+}
+
+export interface GitLogEntry {
+  sha: string;
+  full_sha: string;
+  subject: string;
+  author: string;
+  committed_at: string;
+}
+
 export interface Project {
   id: string;
   name: string;
