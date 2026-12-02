@@ -88,19 +88,20 @@ impl ChangesError {
 
 async fn run_git_readonly(repo: &Path, args: &[&str]) -> Result<(String, bool), ChangesError> {
     use tokio::io::AsyncReadExt as _;
-    let mut command = tokio::process::Command::new("git");
+    let mut arguments = vec![
+        "--no-pager",
+        "-c",
+        "safe.directory=*",
+        "-c",
+        "core.quotepath=off",
+        "-c",
+        "core.fsmonitor=false",
+    ];
+    arguments.extend_from_slice(args);
+    let native = gnomcode_platform::executables::workspace_command("git", repo, &arguments)
+        .map_err(|_| ChangesError::Io)?;
+    let mut command = tokio::process::Command::from(native);
     command
-        .args([
-            "--no-pager",
-            "-c",
-            "safe.directory=*",
-            "-c",
-            "core.quotepath=off",
-            "-c",
-            "core.fsmonitor=false",
-        ])
-        .args(args)
-        .current_dir(repo)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_LITERAL_PATHSPECS", "1")

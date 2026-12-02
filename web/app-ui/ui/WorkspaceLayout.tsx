@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type CSSProperties, type DragEvent,
 import { Icon } from './Icon';
 import {
   computeGridLayout,
+  ensurePanes,
   defaultLayout,
   dockOverview,
   readLayout,
@@ -233,9 +234,9 @@ export function OverviewDivider({ layout }: { layout: LayoutControls }) {
     }} />;
 }
 
-export const paneLabels: Record<WorkspacePane, string> = {
+export const paneLabels: Record<WorkspacePane, string> = new Proxy({
   chat: 'Chat', overview: 'Overview', file: 'File', diff: 'Diff', terminal: 'Terminal',
-};
+} as Record<WorkspacePane, string>, { get: (labels, key: string) => labels[key as WorkspacePane] ?? (key.startsWith('file:') ? key.slice(5).split(/[\\/]/).pop() : (key.startsWith('browser:') ? 'Browser ' : 'Terminal ') + key.slice(key.indexOf(':') + 1, key.indexOf(':') + 9)) });
 
 export function MovePaneControl({ panes, move, canUndo, onUndo }: {
   panes: WorkspacePane[];
@@ -279,17 +280,31 @@ export function MovePaneControl({ panes, move, canUndo, onUndo }: {
   </details>;
 }
 
-export function useSplitPanes(layout: LayoutControls, panes: WorkspacePane[], preferred: WorkspacePane, maxCols = 3) {
+export function useSplitPanes(layout: LayoutControls, panes: WorkspacePane[], preferred: WorkspacePane, maxCols = 9) {
   const [selected, setSelected] = useState<WorkspacePane[]>([]);
-  const computed = computeGridLayout(layout.saved.grid, new Set(panes), maxCols);
+  const [resizeHighlight, setResizeHighlight] = useState<{ pane: WorkspacePane; edge: DockEdge }>();
+  const registered = ensurePanes(layout.saved, panes);
+  const paneKey = panes.join('\n');
+  useEffect(() => {
+    if (registered !== layout.saved) layout.apply(registered, false);
+  }, [paneKey, layout.saved]); // eslint-disable-line react-hooks/exhaustive-deps
+  const computed = computeGridLayout(registered.grid, new Set(panes), maxCols);
+  const activePane = selected.find((pane) => panes.includes(pane)) ?? (panes.includes(preferred) ? preferred : 'chat');
   const positions: Partial<Record<WorkspacePane, CSSProperties>> = {};
   const groups: { tabs: WorkspacePane[]; active: WorkspacePane; position: CSSProperties }[] = [];
 
   for (const cell of computed.cells) {
     const active = selected.find((pane) => cell.tabs.includes(pane)) ?? cell.tabs.find((pane) => pane === preferred) ?? cell.tabs[0];
-    const position = { left: cell.x + '%', top: cell.y + '%', width: cell.w + '%', height: cell.h + '%' };
+    const edgeStyle: CSSProperties = cell.x === 0 ? { borderLeftColor: 'var(--workspace-resize-color, var(--line))' } : {};
+    if (resizeHighlight && cell.tabs.includes(resizeHighlight.pane)) {
+      const property = { left: 'borderLeftColor', right: 'borderRightColor', top: 'borderTopColor', bottom: 'borderBottomColor' } as const;
+      edgeStyle[property[resizeHighlight.edge]] = 'var(--accent)';
+    }
+    const position = { left: cell.x + '%', top: cell.y + '%', width: cell.w + '%', height: cell.h + '%', ...edgeStyle };
     for (const pane of cell.tabs) {
       positions[pane] = {
+        ...edgeStyle,
+        '--pane-mobile-display': pane === activePane ? 'flex' : 'none',
         '--pane-left': position.left,
         '--pane-top': cell.tabs.length > 1 ? 'calc(' + cell.y + '% + 40px)' : position.top,
         '--pane-width': position.width,
@@ -303,6 +318,8 @@ export function useSplitPanes(layout: LayoutControls, panes: WorkspacePane[], pr
 
   return {
     positions,
+    activePane,
+    highlightEdge: (pane?: WorkspacePane, edge?: DockEdge) => setResizeHighlight(pane && edge ? { pane, edge } : undefined),
     groups,
     colDividers: computed.colDividers,
     rowDividers: computed.rowDividers,
@@ -381,10 +398,11 @@ export function usePaneDrop(panes: WorkspacePane[], move: LayoutControls['move']
   } };
 }
 
-export function SplitDividers({ layout, colDividers, rowDividers }: {
+export function SplitDividers({ layout, colDividers, rowDividers, highlightEdge }: {
   layout: LayoutControls;
   colDividers: ColDivider[];
   rowDividers: RowDivider[];
+  highlightEdge?: (pane?: WorkspacePane, edge?: DockEdge) => void;
 }) {
   const pointer = useRef<{ start: number; ratio: number; span: number } | undefined>(undefined);
   return <>
@@ -395,6 +413,9 @@ export function SplitDividers({ layout, colDividers, rowDividers }: {
       return <button key={`col-${d.row}-${d.index}-${d.leftPane}-${d.rightPane}`} type="button" role="separator"
         aria-label={'Resize ' + paneLabels[d.leftPane] + ' and ' + paneLabels[d.rightPane]}
         aria-valuemin={15} aria-valuemax={85} aria-valuenow={Math.round(d.ratio * 100)}
+        onPointerEnter={() => highlightEdge?.(d.rightPane, 'left')}
+        onPointerLeave={(event) => { if (!event.currentTarget.hasPointerCapture(event.pointerId)) highlightEdge?.(); }}
+        onFocus={() => highlightEdge?.(d.rightPane, 'left')} onBlur={() => highlightEdge?.()}
         aria-orientation="vertical" className="resizer split-pane-divider"
         style={{ left: d.x + '%', top: d.y + '%', height: d.h + '%' }}
         onPointerDown={(event) => {
@@ -402,6 +423,7 @@ export function SplitDividers({ layout, colDividers, rowDividers }: {
           const bounds = event.currentTarget.parentElement?.getBoundingClientRect();
           if (!bounds?.width) return;
           event.currentTarget.closest('.chat-workspace')?.setAttribute('data-resizing', 'true');
+          highlightEdge?.(d.rightPane, 'left');
           pointer.current = { start: event.clientX, ratio: d.ratio, span: bounds.width * 0.5 };
           event.currentTarget.setPointerCapture(event.pointerId);
         }}
@@ -413,6 +435,7 @@ export function SplitDividers({ layout, colDividers, rowDividers }: {
         }}
         onLostPointerCapture={(event) => {
           pointer.current = undefined;
+          if (!event.currentTarget.matches(':hover, :focus-visible')) highlightEdge?.();
           event.currentTarget.closest('.chat-workspace')?.removeAttribute('data-resizing');
         }}
         onKeyDown={(event) => {
@@ -428,6 +451,9 @@ export function SplitDividers({ layout, colDividers, rowDividers }: {
       return <button key={`row-${d.row}-${d.topPane}-${d.bottomPane}`} type="button" role="separator"
         aria-label={'Resize ' + paneLabels[d.topPane] + ' and ' + paneLabels[d.bottomPane]}
         aria-valuemin={15} aria-valuemax={85} aria-valuenow={Math.round(d.ratio * 100)}
+        onPointerEnter={() => highlightEdge?.(d.bottomPane, 'top')}
+        onPointerLeave={(event) => { if (!event.currentTarget.hasPointerCapture(event.pointerId)) highlightEdge?.(); }}
+        onFocus={() => highlightEdge?.(d.bottomPane, 'top')} onBlur={() => highlightEdge?.()}
         aria-orientation="horizontal" className="resizer split-pane-divider"
         style={{ left: d.x + '%', top: d.y + '%', width: d.w + '%' }}
         onPointerDown={(event) => {
@@ -435,6 +461,7 @@ export function SplitDividers({ layout, colDividers, rowDividers }: {
           const bounds = event.currentTarget.parentElement?.getBoundingClientRect();
           if (!bounds?.height) return;
           event.currentTarget.closest('.chat-workspace')?.setAttribute('data-resizing', 'true');
+          highlightEdge?.(d.bottomPane, 'top');
           pointer.current = { start: event.clientY, ratio: d.ratio, span: bounds.height * 0.5 };
           event.currentTarget.setPointerCapture(event.pointerId);
         }}
@@ -446,6 +473,7 @@ export function SplitDividers({ layout, colDividers, rowDividers }: {
         }}
         onLostPointerCapture={(event) => {
           pointer.current = undefined;
+          if (!event.currentTarget.matches(':hover, :focus-visible')) highlightEdge?.();
           event.currentTarget.closest('.chat-workspace')?.removeAttribute('data-resizing');
         }}
         onKeyDown={(event) => {

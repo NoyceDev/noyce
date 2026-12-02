@@ -25,6 +25,7 @@ export function SessionToolbar({
   gitBranch,
   worktreeBranch,
   hasOrigin: hasOriginProp,
+  hasUnsavedFiles = false,
   onOpenDiff,
   onOpenSources,
   onOpenTerminal,
@@ -39,6 +40,7 @@ export function SessionToolbar({
   gitBranch: GitBranch | null;
   worktreeBranch: string | null;
   hasOrigin?: boolean;
+  hasUnsavedFiles?: boolean;
   onOpenDiff: (c: Change) => void;
   onOpenSources: () => void;
   onOpenTerminal: () => void;
@@ -56,6 +58,8 @@ export function SessionToolbar({
   const [selectedChecks, setSelectedChecks] = useState<Record<number, boolean>>({});
   const [selectedReviews, setSelectedReviews] = useState<Record<number, boolean>>({});
   const [commitMsg, setCommitMsg] = useState('');
+  const [savedDrafts, setSavedDrafts] = useState(false);
+  const [branches, setBranches] = useState<string[] | null>(null);
   const [branchInput, setBranchInput] = useState('');
   const [createBranch, setCreateBranch] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -98,11 +102,20 @@ export function SessionToolbar({
   const branch = worktreeBranch || gitBranch?.name || '';
   const hasOrigin = hasOriginProp ?? Boolean(gitBranch?.upstream);
   const isDirty = changes.length > 0;
+  const switchBlocked = isDirty || hasUnsavedFiles || savedDrafts;
   const isDetached = branch === 'HEAD (detached)' || branch === '';
   const added = changes.reduce((sum, c) => sum + c.added, 0);
   const removed = changes.reduce((sum, c) => sum + c.removed, 0);
   const sourcesCount = collectSessionSources(messages || []).length;
   const repoLabel = chat.project || (chat.workspace ? chat.workspace.split(/[\\/]/).filter(Boolean).pop() : 'Workspace');
+
+  const openBranchPicker = () => {
+    setMenuOpen(true); setPanel('switch'); setError(''); setBranches(null);
+    try { setSavedDrafts(Object.keys(localStorage).some((key) => key.startsWith(`gnomcode-file-draft:${chat.workspace || chat.id}:`))); } catch { setSavedDrafts(false); }
+    void source.command({ type: 'git_branches', session_id: chat.id }, 'git_branches')
+      .then((reply) => setBranches(Array.isArray(reply.branches) ? reply.branches.filter((item): item is string => typeof item === 'string') : []))
+      .catch((cause: Error) => setError(cause.message));
+  };
 
   const openPrDialog = async () => {
     setMenuOpen(false);
@@ -180,10 +193,10 @@ export function SessionToolbar({
           <span className="ellipsis">{repoLabel}</span>
         </span>
         {branch ? (
-          <span className="st-branch ellipsis" title={gitBranch?.upstream ? `Tracks ${gitBranch.upstream}` : branch}>
+          <button type="button" className="btn sm st-branch ellipsis" aria-label={`Switch branch, current ${branch}`} aria-haspopup="menu" aria-expanded={menuOpen && panel === 'switch'} onClick={openBranchPicker} title={gitBranch?.upstream ? `Tracks ${gitBranch.upstream}` : branch}>
             <Icon name="branch" size={13} />
-            <span className="ellipsis">{branch}</span>
-          </span>
+            <span className="ellipsis">{branch}</span><Icon name="chevronDown" size={12} />
+          </button>
         ) : (
           <span className="st-branch faint">No branch</span>
         )}
@@ -250,9 +263,9 @@ export function SessionToolbar({
               type="button"
               role="menuitem"
               className="menu-item"
-              disabled={isDirty || busy}
+              disabled={switchBlocked || busy}
               title={isDirty ? 'Commit or stash uncommitted changes before switching branches' : undefined}
-              onClick={() => { setPanel(panel === 'switch' ? null : 'switch'); setError(''); }}
+              onClick={openBranchPicker}
             >
               <span className="grow">Switch branch...</span>
               {isDirty && <span className="sub">Dirty</span>}
@@ -324,10 +337,14 @@ export function SessionToolbar({
                 className="st-subpanel"
                 onSubmit={(e) => {
                   e.preventDefault();
+                  if (switchBlocked || busy) return;
                   void runGit({ type: 'git_switch_branch', session_id: chat.id, branch: branchInput, create: createBranch }, 'Switched branch.');
                 }}
               >
-                <label htmlFor="st-branch-name" className="sr">Branch name</label>
+                {switchBlocked && <p className="small" role="status">{hasUnsavedFiles || savedDrafts ? 'Save or discard editor drafts before switching branches.' : 'Commit or stash changes before switching branches.'}</p>}
+                <label htmlFor="st-branch-name">Find or create a branch</label>
+                {branches === null && !error && <p className="small" role="status">Loading branches...</p>}
+                {branches && <div className="branch-options" role="group" aria-label="Branches">{branches.filter((name) => name.toLowerCase().includes(branchInput.toLowerCase())).map((name) => <button type="button" className="btn sm" key={name} aria-pressed={name === branch} disabled={switchBlocked || busy || name === branch} onClick={() => { setBranchInput(name); void runGit({ type: 'git_switch_branch', session_id: chat.id, branch: name, create: false }, 'Switched branch.'); }}>{name}{name === branch ? ' · Current' : ''}</button>)}{!branches.some((name) => name.toLowerCase().includes(branchInput.toLowerCase())) && <p className="small faint">No matching branches. Enter a name and choose Create new branch.</p>}</div>}
                 <input
                   id="st-branch-name"
                   type="text"
@@ -341,7 +358,7 @@ export function SessionToolbar({
                 </label>
                 <div className="row-actions">
                   <button type="button" className="btn sm" onClick={() => setPanel(null)}>Cancel</button>
-                  <button type="submit" className="btn primary sm" disabled={!branchInput.trim() || busy}>
+                  <button type="submit" className="btn primary sm" disabled={!branchInput.trim() || busy || switchBlocked}>
                     {busy ? 'Switching...' : 'Switch'}
                   </button>
                 </div>
@@ -393,7 +410,7 @@ export function SessionToolbar({
                 <Icon name="close" size={16} />
               </button>
             </header>
-            <div style={{ padding: 14, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div style={{ padding: 14, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 'var(--s3)' }}>
               {prStatus ? (
                 <>
                   <p className="small">
@@ -448,6 +465,7 @@ export function SessionToolbar({
                       style={{ display: 'flex', flexDirection: 'column', gap: 8 }}
                       onSubmit={(e) => {
                         e.preventDefault();
+                        if (!prBase.trim() || prBase.trim() === prStatus.branch || !prTitle.trim()) return;
                         void runGit({ type: 'git_open_pr', session_id: chat.id, title: prTitle, body: prBody, base: prBase }, 'Pull request opened.')
                           .then((ok) => { if (ok) setPrOpen(false); });
                       }}
@@ -464,9 +482,10 @@ export function SessionToolbar({
                         PR description
                         <textarea rows={3} value={prBody} onChange={(e) => setPrBody(e.target.value)} placeholder="Changes and verification" style={{ width: '100%', marginTop: 4 }} />
                       </label>
+                      {prBase.trim() === prStatus.branch && <p className="error small" role="status">Choose a target branch different from the source branch.</p>}
                       <div className="row-actions">
                         <button type="button" className="btn sm" onClick={() => setPrOpen(false)}>Cancel</button>
-                        <button type="submit" className="btn primary sm" disabled={busy || !prStatus.remote}>
+                        <button type="submit" className="btn primary sm" disabled={busy || !prStatus.remote || !prTitle.trim() || !prBase.trim() || prBase.trim() === prStatus.branch}>
                           {busy ? 'Creating...' : 'Create pull request'}
                         </button>
                       </div>

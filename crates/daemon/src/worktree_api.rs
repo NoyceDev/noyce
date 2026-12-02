@@ -285,6 +285,7 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
     if matches!(
         kind,
         "git_pr_status"
+            | "git_branches"
             | "git_commit"
             | "git_push"
             | "git_switch_branch"
@@ -327,6 +328,12 @@ async fn git_remote_command(
             Err(message) => return json!({"type": "error", "message": message}),
         }
     };
+    if kind == "git_branches" {
+        return match wt::git_branches(&workspace).await {
+            Ok(branches) => json!({"type": "git_branches", "branches": branches}),
+            Err(error) => json!({"type": "error", "message": error.to_string()}),
+        };
+    }
     if kind == "git_pr_status" {
         return match wt::git_pr_status(&workspace, "gh").await {
             Ok(pr) => json!({"type": "git_pr_status", "session_id": id, "pr": pr}),
@@ -418,12 +425,9 @@ async fn session_changes(db: &Arc<Mutex<Database>>, request: &Value, id: &str) -
             crate::workspace_files::resolve_session_workspace(&guard, id).ok()
         };
         if let Some(ws) = workspace {
-            let has_origin = tokio::process::Command::new("git")
-                .args(["remote", "get-url", "origin"])
-                .current_dir(&ws)
-                .output()
+            let has_origin = wt::run("git", &ws, &["remote", "get-url", "origin"])
                 .await
-                .is_ok_and(|out| out.status.success());
+                .is_ok_and(|output| output.ok);
             reply["has_origin"] = json!(has_origin);
         }
     }

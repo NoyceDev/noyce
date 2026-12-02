@@ -10,6 +10,7 @@ pub mod api;
 pub mod approvals;
 mod attachments;
 mod automation;
+mod automation_runs;
 mod bot_memory;
 mod bots;
 mod chat_images;
@@ -1066,15 +1067,19 @@ impl DaemonOrchestrator {
                 tracing::error!("scheduled messages could not be recovered");
                 return;
             }
-            let mut states = automation::shared_observations();
-            let mut ticker = tokio::time::interval(Duration::from_secs(1));
-            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            let mut awake = gnomcode_platform::keepawake::SleepInhibitor::default();
-            loop {
-                ticker.tick().await;
-                automation::tick(&db, &mut states).await;
-                automation::sync_keep_awake(&db, &mut awake).await;
-            }
+            let workers = automation_runs::serve(db.clone());
+            let messages = async {
+                let mut states = automation::shared_observations();
+                let mut ticker = tokio::time::interval(Duration::from_secs(1));
+                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                let mut awake = gnomcode_platform::keepawake::SleepInhibitor::default();
+                loop {
+                    ticker.tick().await;
+                    automation::tick(&db, &mut states).await;
+                    automation::sync_keep_awake(&db, &mut awake).await;
+                }
+            };
+            tokio::join!(workers, messages);
         })
     }
 

@@ -53,7 +53,7 @@ export function SkInsights() {
     <div className="sk-insights" role="status" aria-label="Adding up your usage">
       <div className="sk-lines"><Bar w="88%" h={18} /><Bar w="52%" h={18} /></div>
       <div className="sk-heat">{Array.from({ length: 7 * 26 }, (_, i) => <span key={i} className="sk" />)}</div>
-      <div className="sk-lines" style={{ gap: 14 }}>{Array.from({ length: 4 }, (_, i) => <Bar key={i} w="100%" h={16} />)}</div>
+      <div className="sk-lines" style={{ gap: 'var(--s4)' }}>{Array.from({ length: 4 }, (_, i) => <Bar key={i} w="100%" h={16} />)}</div>
     </div>
   );
 }

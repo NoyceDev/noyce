@@ -257,8 +257,18 @@ async function start(): Promise<void> {
   current.on('close', event => {
     if (!quitting && tray) { event.preventDefault(); current.hide(); }
   });
-  const embeddedBrowser = new EmbeddedBrowserController(current, (opts) => new WebContentsView(opts));
-  current.on('closed', () => { embeddedBrowser.close(); });
+  const browserPanes = new Map<string, EmbeddedBrowserController>();
+  const browserFor = (paneId: unknown = 'default') => {
+    if (typeof paneId !== 'string' || !/^[a-zA-Z0-9:_-]{1,80}$/.test(paneId)) throw new Error('Invalid browser pane');
+    let controller = browserPanes.get(paneId);
+    if (!controller) {
+      if (browserPanes.size >= 81) throw new Error('Close a browser pane before opening another');
+      controller = new EmbeddedBrowserController(current, (opts) => new WebContentsView(opts));
+      browserPanes.set(paneId, controller);
+    }
+    return controller;
+  };
+  current.on('closed', () => { for (const pane of browserPanes.values()) pane.close(); browserPanes.clear(); });
   const assertMainSender = (event: Electron.IpcMainInvokeEvent): void => {
     if (event.sender !== current.webContents || event.senderFrame !== current.webContents.mainFrame || !isDaemonNavigation(event.senderFrame.url, daemonPort)) {
       throw new Error('Invalid IPC sender');
@@ -269,30 +279,42 @@ async function start(): Promise<void> {
     const o = (opts && typeof opts === 'object' ? opts : {}) as Record<string, unknown>;
     const bounds = clampBrowserBounds(o.bounds);
     if (!bounds || typeof o.url !== 'string') throw new Error('Invalid browser open parameters');
-    return embeddedBrowser.open(typeof o.workspaceKey === 'string' ? o.workspaceKey : 'default', o.url, bounds);
+    return browserFor(o.paneId).open(typeof o.workspaceKey === 'string' ? o.workspaceKey : 'default', o.url, bounds);
   });
-  ipcMain.handle('desktop:browser-navigate', async (event, url: unknown) => {
+  ipcMain.handle('desktop:browser-navigate', async (event, url: unknown, paneId?: unknown) => {
     assertMainSender(event);
     if (typeof url !== 'string') throw new Error('Invalid URL');
-    return embeddedBrowser.navigate(url);
+    return browserFor(paneId).navigate(url);
   });
-  ipcMain.handle('desktop:browser-bounds', (event, bounds: unknown) => {
+  ipcMain.handle('desktop:browser-bounds', (event, bounds: unknown, paneId?: unknown) => {
     assertMainSender(event);
     const clamped = clampBrowserBounds(bounds);
-    if (clamped) embeddedBrowser.setBounds(clamped);
+    if (clamped) browserFor(paneId).setBounds(clamped);
   });
-  ipcMain.handle('desktop:browser-design-mode', async (event, enabled: unknown) => {
+  ipcMain.handle('desktop:browser-design-mode', async (event, enabled: unknown, paneId?: unknown) => {
     assertMainSender(event);
     if (typeof enabled !== 'boolean') throw new Error('Invalid design mode flag');
-    return embeddedBrowser.setDesignMode(enabled);
+    return browserFor(paneId).setDesignMode(enabled);
   });
-  ipcMain.handle('desktop:browser-inspect', async (event, includeScreenshot: unknown) => {
+  ipcMain.handle('desktop:browser-inspect', async (event, includeScreenshot: unknown, paneId?: unknown) => {
     assertMainSender(event);
-    return embeddedBrowser.inspectLast(includeScreenshot === true);
+    return browserFor(paneId).inspectLast(includeScreenshot === true);
   });
-  ipcMain.handle('desktop:browser-close', (event) => {
+  ipcMain.handle('desktop:browser-close', (event, paneId: unknown = 'default') => {
     assertMainSender(event);
-    embeddedBrowser.close();
+    if (typeof paneId !== 'string') throw new Error('Invalid browser pane');
+    browserPanes.get(paneId)?.close(); browserPanes.delete(paneId);
+  });
+  ipcMain.handle('desktop:browser-visible', (event, visible: unknown, paneId?: unknown) => {
+    assertMainSender(event);
+    if (typeof visible !== 'boolean') throw new Error('Invalid visibility');
+    browserFor(paneId).setVisible(visible);
+  });
+  ipcMain.handle('desktop:browser-state', (event, paneId?: unknown) => { assertMainSender(event); return browserFor(paneId).state(); });
+  ipcMain.handle('desktop:browser-history', (event, action: unknown, paneId?: unknown) => {
+    assertMainSender(event);
+    if (action !== 'back' && action !== 'forward' && action !== 'reload') throw new Error('Invalid navigation action');
+    browserFor(paneId).history(action);
   });
   ipcMain.handle('desktop:set-appearance', (event, theme: unknown, ...extra: unknown[]) => {
     if (extra.length || !['light','dark'].includes(String(theme)) || typeof theme !== 'string' || event.sender !== current.webContents || event.senderFrame !== current.webContents.mainFrame || !isDaemonNavigation(event.senderFrame.url, daemonPort)) throw new Error('Invalid IPC sender or appearance');
