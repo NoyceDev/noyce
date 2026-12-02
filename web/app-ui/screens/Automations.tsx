@@ -7,6 +7,7 @@ type Rule = { id: string; agent?: string | null; max_spend_usd?: number | null; 
 type AutoJob = { id: string; name: string; repo: string; trigger_kind: string; interval_minutes: number; timezone_offset_minutes: number; paused: boolean; cancelled: boolean; next_run_at: string };
 type BotConnector = { kind: 'github' | 'linear' | 'slack'; enabled: boolean; authorized_targets: string[]; budget_usd: number; token_valid: boolean };
 type BotTask = { id: string; event_id: string; connector: string; target: string; branch: string; untrusted_summary: string; state: string; spent_usd: number; write_approved: boolean };
+type BotMemoryState = { version: number; owner_instructions: string; memory_markdown: string; retention_days: number; provenance: { timestamp: number; actor: string; summary: string }[] };
 
 const AGENTS: [string, string][] = [['', 'Any agent'], ['claude-code', 'Claude Code'], ['codex', 'Codex'], ['antigravity', 'Antigravity']];
 
@@ -26,6 +27,9 @@ function AutomationsBody({ api, source }: { api: DesktopApi; source: Source }) {
   const [botTasks, setBotTasks] = useState<BotTask[]>([]);
   const [botTarget, setBotTarget] = useState('');
   const [botKind, setBotKind] = useState<'github' | 'linear' | 'slack'>('github');
+  const [botMemory, setBotMemory] = useState<BotMemoryState>({ version: 0, owner_instructions: '', memory_markdown: '', retention_days: 30, provenance: [] });
+  const [botDiff, setBotDiff] = useState<string[]>([]);
+  const [botExport, setBotExport] = useState('');
   const [jobName, setJobName] = useState('');
   const [jobRepo, setJobRepo] = useState('');
   const [jobPrompt, setJobPrompt] = useState('');
@@ -46,7 +50,16 @@ function AutomationsBody({ api, source }: { api: DesktopApi; source: Source }) {
       setConnectors(Array.isArray(r.connectors) ? (r.connectors as BotConnector[]) : []);
       setBotTasks(Array.isArray(r.tasks) ? (r.tasks as BotTask[]) : []);
     }).catch(() => undefined);
-  }, [api, source]);
+    source.command({ type: 'bot_memory_get', bot_id: botKind }, 'bot_memory', 5000).then((r) => {
+      setBotMemory({
+        version: typeof r.version === 'number' ? r.version : 0,
+        owner_instructions: typeof r.owner_instructions === 'string' ? r.owner_instructions : '',
+        memory_markdown: typeof r.memory_markdown === 'string' ? r.memory_markdown : '',
+        retention_days: typeof r.retention_days === 'number' ? r.retention_days : 30,
+        provenance: Array.isArray(r.provenance) ? (r.provenance as BotMemoryState['provenance']) : [],
+      });
+    }).catch(() => undefined);
+  }, [api, source, botKind]);
   useEffect(load, [load]);
 
   const run = (fn: () => Promise<unknown>) => {
@@ -191,6 +204,23 @@ function AutomationsBody({ api, source }: { api: DesktopApi; source: Source }) {
               ))}
             </div>
           )}
+        </section>
+        <section aria-label="Bot memory">
+          <h2>Bot instructions &amp; memory ({botKind})</h2>
+          <p className="set-desc">Owner-editable instructions and local Markdown memory. External tasks are kept as data and cannot rewrite instructions. v{botMemory.version} · {botMemory.provenance.length} provenance entries</p>
+          <div className="set-card" style={{ display: 'grid', gap: 8 }}>
+            <textarea aria-label="Owner instructions" rows={2} placeholder="Owner-only bot instructions" value={botMemory.owner_instructions} onChange={(e) => setBotMemory((m) => ({ ...m, owner_instructions: e.target.value }))} />
+            <textarea aria-label="Bot memory markdown" rows={3} placeholder="Local Markdown memory" value={botMemory.memory_markdown} onChange={(e) => setBotMemory((m) => ({ ...m, memory_markdown: e.target.value }))} />
+            <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+              <button type="button" className="btn outline" onClick={() => source.command({ type: 'bot_memory_save', bot_id: botKind, owner_instructions: botMemory.owner_instructions, memory_markdown: botMemory.memory_markdown, diff_only: true }, 'bot_memory_diff', 5000).then((r) => setBotDiff(Array.isArray(r.diff_lines) ? (r.diff_lines as string[]) : [])).catch((e: Error) => setError(e.message))}>Preview diff</button>
+              <button type="button" className="btn primary" onClick={() => run(() => source.command({ type: 'bot_memory_save', bot_id: botKind, owner_instructions: botMemory.owner_instructions, memory_markdown: botMemory.memory_markdown, expected_version: botMemory.version }, 'bot_memory_saved', 5000).then(() => setBotDiff([])))}>Save memory</button>
+              <button type="button" className="btn outline" onClick={() => source.command({ type: 'bot_memory_export', bot_id: botKind }, 'bot_memory_exported', 5000).then((r) => setBotExport(typeof r.markdown === 'string' ? r.markdown : '')).catch((e: Error) => setError(e.message))}>Export</button>
+              <button type="button" className="btn outline" onClick={() => run(() => source.command({ type: 'bot_memory_clear', bot_id: botKind }, 'bot_memory_cleared', 5000).then(() => { setBotDiff([]); setBotExport(''); }))}>Clear</button>
+              <button type="button" className="btn outline danger" onClick={() => run(() => source.command({ type: 'bot_memory_delete', bot_id: botKind }, 'bot_memory_deleted', 5000).then(() => { setBotDiff([]); setBotExport(''); }))}>Delete bot memory</button>
+            </div>
+            {botDiff.length > 0 && <pre aria-label="Bot memory diff" className="set-desc">{botDiff.join('\n')}</pre>}
+            {botExport && <pre aria-label="Bot memory export" className="set-desc">{botExport}</pre>}
+          </div>
         </section>
         {(queueFailed || rulesFailed) && <button type="button" className="btn outline" onClick={load}>Retry loading automations</button>}
         {error && <p className="error" role="alert">{error}</p>}

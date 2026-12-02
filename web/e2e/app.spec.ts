@@ -2416,3 +2416,21 @@ test('bots: enable connector inbox against real daemon and axe pass', async ({ p
   expect(axe.violations).toEqual([]);
   await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/c616d67f-aa3e-4f8a-9df1-f3f34028ce3f/ide-30-bots.png' });
 });
+
+test('bot memory: instructions, diff preview, save, export, and axe pass', async ({ page, openApp }) => {
+  await openApp();
+  await page.getByRole('button', { name: 'Automations' }).click();
+  await expect(page.getByRole('heading', { name: /Bot instructions & memory/ })).toBeVisible();
+  await page.getByLabel('Owner instructions').fill('Only triage bugs');
+  await page.getByLabel('Bot memory markdown').fill('Remember cargo fmt');
+  await page.getByRole('button', { name: 'Preview diff' }).click();
+  await expect(page.getByLabel('Bot memory diff')).toContainText('+ Only triage bugs');
+  await page.getByRole('button', { name: 'Save memory' }).click();
+  await expect(page.getByText(/v1 · 1 provenance entries/)).toBeVisible();
+  await page.getByRole('button', { name: 'Export' }).click();
+  await expect(page.getByLabel('Bot memory export')).toContainText('# Bot Memory: github');
+
+  const axe = await new AxeBuilder({ page }).include('[aria-label="Bot memory"]').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  expect(axe.violations).toEqual([]);
+  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/c616d67f-aa3e-4f8a-9df1-f3f34028ce3f/ide-31-bot-memory.png' });
+});
