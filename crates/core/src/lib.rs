@@ -9,6 +9,7 @@ pub mod chat_title;
 pub mod file_preview;
 pub mod gitchanges;
 pub mod handoff_eval;
+pub mod hibernation;
 pub mod notifications;
 pub mod presence;
 pub mod pricing;

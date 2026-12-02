@@ -120,6 +120,8 @@ export type RawSession = {
   project_name?: string;
   home_group?: string | null;
   archived?: boolean;
+  hibernated?: boolean;
+  freed_memory_bytes?: number | null;
   live?: { state?: string };
   last_event_at?: string;
   total_cost_usd?: number;
@@ -168,6 +170,8 @@ export function chatFromRow(raw: RawSession): Chat {
     parentSessionId: raw.parent_session_id || undefined,
     subagentDescription: raw.title?.trim() === 'Subagent' ? undefined : raw.title?.trim(),
     archived: raw.archived,
+    hibernated: Boolean(raw.hibernated),
+    freedMemoryBytes: raw.freed_memory_bytes ?? null,
     agent: (raw.agent || 'unknown') as Agent,
     model: raw.model || undefined,
     // Older desktops send no project name to the phone; the folder's name is the same thing.

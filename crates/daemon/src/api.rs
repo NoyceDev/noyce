@@ -156,6 +156,10 @@ pub fn build_router(state: AppState) -> Router {
             get(crate::handoff_eval::get_handler),
         )
         .route("/api/v1/sessions", get(list_sessions_handler))
+        .route(
+            "/api/v1/sessions/hibernated",
+            get(crate::hibernation::list_hibernated_handler),
+        )
         .route("/api/v1/conversations", get(list_conversations_handler))
         .route("/api/v1/search/messages", get(search_messages_handler))
         .route("/api/v1/sessions/hosted", get(list_hosted_sessions_handler))
@@ -191,6 +195,14 @@ pub fn build_router(state: AppState) -> Router {
             post(crate::worktree_api::recover_handler),
         )
         .route("/api/v1/sessions/{id}/stop", post(stop_session_handler))
+        .route(
+            "/api/v1/sessions/{id}/hibernate",
+            post(crate::hibernation::hibernate_session_handler),
+        )
+        .route(
+            "/api/v1/sessions/{id}/wake",
+            post(crate::hibernation::wake_session_handler),
+        )
         .route(
             "/api/v1/sessions/{id}",
             axum::routing::delete(delete_conversation_handler),
@@ -238,6 +250,11 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/settings/notifications",
             get(notification_settings_get_handler).post(notification_settings_post_handler),
+        )
+        .route(
+            "/api/v1/settings/hibernation",
+            get(crate::hibernation::settings_get_handler)
+                .post(crate::hibernation::settings_post_handler),
         )
         .route(
             "/api/v1/pricing/custom",

@@ -24,6 +24,7 @@ pub mod doctor;
 pub mod features;
 mod git_exclude;
 pub mod handoff_eval;
+pub mod hibernation;
 mod interrupt;
 mod ios_sim;
 mod lsp;
@@ -1104,6 +1105,19 @@ impl DaemonOrchestrator {
             db_path: db_path.to_path_buf(),
             poll_interval,
             reconcile_lock: Arc::new(Mutex::new(())),
+        })
+    }
+
+    /// Spawns the background idle session hibernation reaper (checks every 60 seconds).
+    pub fn spawn_hibernation_reaper(&self) -> JoinHandle<()> {
+        let db = Arc::clone(&self.db);
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(60));
+            ticker.tick().await;
+            loop {
+                ticker.tick().await;
+                crate::hibernation::reap_idle_sessions_once(&db).await;
+            }
         })
     }
 
