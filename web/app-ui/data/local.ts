@@ -1,5 +1,5 @@
 // LocalSource: reads the desktop daemon's API on this computer (Electron and the local console).
-import { CHAT_PAGE, catalogModels, isHiddenProject, projectTotals, type ProviderModels, type Agent, type Approval, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust } from './source';
+import { CHAT_PAGE, catalogModels, isHiddenProject, projectTotals, type ActivityFeedPage, type ActivityFeedQuery, type ProviderModels, type Agent, type Approval, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust } from './source';
 
 function token(): string {
   try {
@@ -353,6 +353,17 @@ export class LocalSource implements Source {
   async approvals(): Promise<Approval[]> {
     const data = await get<{ items?: { id: string; session_id: string; summary?: string; tool?: string; native_session_scope?: string }[] }>('/api/v1/approvals');
     return (data.items || []).map((i) => ({ id: i.id, chatId: i.session_id, summary: i.summary || i.tool || 'The agent wants to continue', nativeSessionScope: i.native_session_scope }));
+  }
+
+  async activityFeed(query: ActivityFeedQuery = {}): Promise<ActivityFeedPage> {
+    const qs = new URLSearchParams();
+    if (query.agent && query.agent !== 'all') qs.set('agent', query.agent);
+    if (query.worktree && query.worktree !== 'all') qs.set('worktree', query.worktree);
+    if (query.needsAttention) qs.set('needs_attention', 'true');
+    if (query.page) qs.set('page', String(query.page));
+    if (query.limit) qs.set('limit', String(query.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return get<ActivityFeedPage>(`/api/v1/activity/feed${suffix}`);
   }
 
   async decide(id: string, allow: boolean, always: boolean | "provider_session"): Promise<void> {

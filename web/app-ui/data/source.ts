@@ -89,6 +89,46 @@ export interface Approval {
   nativeSessionScope?: string;
 }
 
+export interface ActivityAttention {
+  what: string;
+  why: string;
+  next_step: string;
+}
+
+export interface ActivityItem {
+  id: string;
+  kind: 'started' | 'approval_waiting' | 'input_waiting' | 'finished' | 'failed' | 'pr_opened' | 'tests_passed' | 'tests_failed' | 'files_changed' | string;
+  timestamp: string;
+  agent: Agent;
+  session_id: string;
+  session_title: string;
+  worktree: string;
+  project: string;
+  summary: string;
+  files_changed?: number;
+  target: 'chat' | 'diff' | string;
+  needs_attention: boolean;
+  attention?: ActivityAttention;
+}
+
+export interface ActivityFeedQuery {
+  agent?: string;
+  worktree?: string;
+  needsAttention?: boolean;
+  page?: number;
+  limit?: number;
+}
+
+export interface ActivityFeedPage {
+  items: ActivityItem[];
+  total: number;
+  page: number;
+  limit: number;
+  has_more: boolean;
+  worktrees: string[];
+  agents: string[];
+}
+
 interface ReasoningEffort {
   levels: string[];
   default?: string | null;
@@ -251,6 +291,7 @@ export interface Source {
   changes(chatId: string): Promise<Change[]>;
   queue(chatId: string): Promise<{ id: string; text: string }[]>;
   approvals(): Promise<Approval[]>;
+  activityFeed?(query?: ActivityFeedQuery): Promise<ActivityFeedPage>;
   decide(id: string, allow: boolean, always: boolean | "provider_session"): Promise<void>;
   /** Starts a new chat in a folder; returns its id. */
   launch(agent: Agent, folder: string, model?: string, options?: { worktree?: boolean; effort?: string; profileId?: string }): Promise<string>;

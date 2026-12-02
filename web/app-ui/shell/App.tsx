@@ -22,6 +22,7 @@ import { Insights } from '../screens/Insights';
 import { Automations } from '../screens/Automations';
 import { Sidebar } from './Sidebar';
 import { conflictIndex, entriesOf, type ConflictEntry } from '../ui/conflicts';
+import { ActivityPane } from './ActivityPane';
 import { ChatActions } from '../ui/ChatActions';
 import { hostSwitchRows } from '../data/host-selection';
 import { useWorkspaceLayout } from '../ui/WorkspaceLayout';
@@ -199,6 +200,8 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
   const [name, setName] = useState<string | null>(null);
   const [agent, setAgent] = useState('claude-code');
   const [sidebarWidth, setSidebarWidth] = useStoredWidth('gnomcode-app-sidebar', 300, 220, 460);
+  const [activityWidth, setActivityWidth] = useStoredWidth('gnomcode-app-activity', 340, 260, 520);
+  const [activityOpen, setActivityOpen] = useState(false);
   // On a phone the sidebar and overview are full-screen sheets, closed until asked for.
   const phone = () => typeof matchMedia === 'function' && matchMedia('(max-width: 760px)').matches;
   const [sidebarOpen, setSidebarOpen] = useState(() => {
@@ -425,6 +428,17 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
         )}
         {today && <span className="today">Today {money(today.costUsd, today.basis)} · {compact(today.tokens)} tokens</span>}
         <span id="titlebar-workspace-actions" className="titlebar-workspace-actions" />
+        <button
+          type="button"
+          className="icon-btn"
+          data-testid="activity-toggle"
+          aria-label={activityOpen ? 'Hide activity' : 'Show activity'}
+          title={activityOpen ? 'Hide activity' : 'Show activity'}
+          aria-pressed={activityOpen}
+          onClick={() => setActivityOpen((v) => !v)}
+        >
+          <Icon name="activity" size={18} />
+        </button>
         {route.view === 'chat' && current && (
           <button type="button" className="icon-btn" aria-label={panelOpen ? 'Hide overview' : 'Show overview'} aria-pressed={panelOpen} onClick={() => setPanelOpen((v) => !v)}><Icon name={`overview-${workspaceLayout.edge}`} size={18} /></button>
         )}
@@ -443,6 +457,7 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
             { id: 'nav-automations', title: 'Automations', detail: 'Navigation', action: () => go('automations') },
             { id: 'nav-settings', title: 'Settings', detail: 'Navigation', action: () => setSettingsOpen(true) },
             { id: 'nav-sidebar', title: sidebarOpen ? 'Hide sidebar' : 'Show sidebar', detail: 'Navigation', action: toggleSidebar },
+            { id: 'nav-activity', title: activityOpen ? 'Hide activity' : 'Show activity', detail: 'Layout', action: () => setActivityOpen((open) => !open) },
             ...(current ? [{
               id: 'nav-overview',
               title: panelOpen ? 'Hide overview' : 'Show overview',
@@ -501,6 +516,19 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
         {route.view === 'compare' && route.chatId && route.chatId.split(',').length === 2 && <Compare source={source} ids={route.chatId.split(',') as [string, string]} chats={chats} onOpenChat={(id) => go('chat', id)} onChanged={refresh} onDone={() => go('home')} />}
         {route.view === 'insights' && <Insights source={source} limits={limits} limitsError={limitsError || undefined} onRetryLimits={refresh} />}
         {route.view === 'automations' && <Automations source={source} />}
+        {activityOpen && (
+          <>
+            <Resizer width={activityWidth} onChange={setActivityWidth} side="right" label="Resize activity" />
+            <div className="activity-shell" style={{ '--activity-width': activityWidth + 'px' } as CSSProperties}>
+              <ActivityPane
+                source={source}
+                onOpenChat={(id) => { if (phone()) setActivityOpen(false); go('chat', id); }}
+                onOpenDiff={(id) => { if (phone()) setActivityOpen(false); setPanelOpen(true); go('chat', id); }}
+                onClose={() => setActivityOpen(false)}
+              />
+            </div>
+          </>
+        )}
       </div>
 
       <nav className="tabs" aria-label="Main">
