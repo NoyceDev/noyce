@@ -498,7 +498,13 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
   const load = useCallback(() => {
     // Only the newest request may set the messages: an older, slower answer must not replace a newer one.
     const seq = ++loadSeq.current;
-    source.messages(chat.id).then((m) => { if (seq !== loadSeq.current) return; setLatest(m); if (!pagedOlder.current) setMore(m.length >= CHAT_PAGE); }).catch(() => { if (seq === loadSeq.current) setLatest((m) => m ?? []); });
+    source.messages(chat.id).then((m) => {
+      if (seq !== loadSeq.current) return;
+      const sel = typeof window !== 'undefined' ? window.getSelection() : null;
+      if (sel && !sel.isCollapsed) return;
+      setLatest(m);
+      if (!pagedOlder.current) setMore(m.length >= CHAT_PAGE);
+    }).catch(() => { if (seq === loadSeq.current) setLatest((m) => m ?? []); });
     source.approvals().then((all) => setApprovals(all.filter((a) => a.chatId === chat.id || a.chatId === chat.hostedId))).catch(() => undefined);
   }, [source, chat.id, chat.hostedId]);
 
