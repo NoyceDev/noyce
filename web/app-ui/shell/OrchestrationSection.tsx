@@ -2,7 +2,7 @@ import { Select, SelectOption } from '../ui/Select';
 import { useCallback, useEffect, useState } from 'react';
 import type { Chat, Source } from '../data/source';
 import { Icon } from '../ui/Icon';
-import { SkRows } from '../ui/Skeleton';
+import { LoadError, LoadingState, SkRows } from '../ui/Skeleton';
 
 interface WorkerNode {
   id: string;
@@ -125,7 +125,7 @@ export function OrchestrationSection({ source, chat, onOpenChat, onToast }: {
       </button>
       {open && (
         <div style={{ display: 'grid', gap: 8, padding: '6px 4px 10px' }}>
-          {error && <p className="error" role="alert" style={{ margin: 0 }}>{error}</p>}
+          {error && plans !== null && <LoadError what="orchestration plans" reason={error} onRetry={loadPlans} compact />}
           <div style={{ display: 'grid', gap: 'var(--s2)', border: '1px solid var(--border)', borderRadius: 8, padding: 8 }}>
             <input type="text" aria-label="Plan title" placeholder="Plan title..." value={title} onChange={(e) => setTitle(e.target.value)} disabled={creating} />
             <input type="text" aria-label="Worker prompt" placeholder="Worker prompt..." value={workerPrompt} onChange={(e) => setWorkerPrompt(e.target.value)} disabled={creating} />
@@ -144,7 +144,14 @@ export function OrchestrationSection({ source, chat, onOpenChat, onToast }: {
               </button>
             </div>
           </div>
-          {loading && plans === null && <SkRows n={2} />}
+          <LoadingState
+            loading={loading && plans === null}
+            error={plans === null ? error : undefined}
+            what="orchestration plans"
+            onRetry={loadPlans}
+            compact
+            skeleton={<SkRows n={2} />}
+          />
           {!loading && plans && plans.length === 0 && <p className="ov-empty">No orchestration plans yet.</p>}
           {plans && plans.map((plan) => (
             <div key={plan.id} style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 8, display: 'grid', gap: 'var(--s2)' }}>
