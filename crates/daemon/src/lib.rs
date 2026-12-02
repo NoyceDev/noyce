@@ -39,6 +39,7 @@ mod plugins;
 pub mod pr_loop;
 pub mod pro;
 mod profiles;
+pub mod proof;
 mod quick_actions;
 pub mod remote;
 mod remote_design;
