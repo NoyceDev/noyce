@@ -1,5 +1,6 @@
 // The app frame shared by desktop, web and phone. Navigation lives in the URL hash so
 // Back/Forward and reloads keep your place.
+import { sidebarChatHits } from './message-search';
 import { Select, SelectOption } from '../ui/Select';
 import { getNotificationPermission, requestNotificationPermission, triggerServerPushTest } from '../../lib/notifications';
 import { type CSSProperties, useCallback, useEffect, useRef, useState } from 'react';
@@ -227,6 +228,7 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
     return onDesktopAccountChanged(refreshDesktopAccount);
   }, [source, refreshDesktopAccount]);
   const [searchMode, setSearchMode] = useState<PaletteMode | null>(null);
+  const [focusEventId, setFocusEventId] = useState<string | null>(null);
   const workspaceBridgeRef = useRef<WorkspaceBridge | null>(null);
   // A chosen accent is derived for the current light, dark or high-contrast theme.
   useEffect(() => { applyAccent(readAccent()); }, []);
@@ -278,8 +280,8 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
 
   const searchContent = useCallback(async (query: string) => {
     const reply = await source.command({ type: 'search', query }, 'search', 15000);
-    const hits = (reply.hits as { session_id: string; snippet: string }[]) || [];
-    return hits.map((h) => ({ id: h.session_id, snippet: h.snippet }));
+    const hits = (reply.hits as { chat_id: string; snippet: string }[]) || [];
+    return sidebarChatHits(hits);
   }, [source]);
   const refresh = useCallback(() => {
     if (link === 'signed-out') return;
@@ -419,6 +421,7 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
           chats={(chats || []).filter((c) => !c.archived).flatMap((c) => [c, ...c.subagents])}
           projects={projects}
           workspace={route.view === 'chat' ? workspaceBridgeRef.current : null}
+          onSearchMessages={source.searchMessages ? (q, f) => source.searchMessages!(q, f) : undefined}
           commands={[
             { id: 'nav-home', title: 'New chat', detail: 'Navigation', action: () => go('home') },
             { id: 'nav-insights', title: 'Insights', detail: 'Navigation', action: () => go('insights') },
@@ -432,7 +435,7 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
               action: () => setPanelOpen((open) => !open),
             }] : []),
           ]}
-          onOpen={(id) => go('chat', id)}
+          onOpen={(id, eventId) => { setFocusEventId(eventId ?? null); go('chat', id); }}
           onOpenProject={(p) => { setStartIn(p); go('home'); }}
           onClose={() => setSearchMode(null)}
         />
@@ -470,13 +473,13 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
           <Sidebar source={source} onChanged={chatChanged} chats={chats} projects={projects} searchContent={searchContent} width={sidebarWidth}
             onNewChatIn={(p) => { setStartIn(p); go('home'); }}
             onArchive={(p, archived) => source.archiveProject(p.id, archived).then(refresh).then(() => setToast(archived ? `${p.name} archived. Its usage still counts in Insights.` : `${p.name} restored.`)).catch((e: Error) => setToast(e.message))}
-            onDeleteChats={(list) => Promise.all(list.map((c) => source.deleteChat(c.id))).then(refresh).then(() => setToast(`${list.length} ${list.length === 1 ? 'chat' : 'chats'} deleted. Usage totals are unchanged.`)).catch((e: Error) => setToast(e.message))} view={route.view} chatId={route.chatId} onNavigate={(v) => go(v)} onOpenChat={(id) => go('chat', id)} onSettings={() => setSettingsOpen(true)} />
+            onDeleteChats={(list) => Promise.all(list.map((c) => source.deleteChat(c.id))).then(refresh).then(() => setToast(`${list.length} ${list.length === 1 ? 'chat' : 'chats'} deleted. Usage totals are unchanged.`)).catch((e: Error) => setToast(e.message))} view={route.view} chatId={route.chatId} onNavigate={(v) => go(v)} onOpenChat={(id) => { setFocusEventId(null); go('chat', id); }} onSettings={() => setSettingsOpen(true)} />
         </div>
         {sidebarOpen && <Resizer width={sidebarWidth} onChange={setSidebarWidth} side="left" label="Resize sidebar" />}
         {route.view === 'home' && (
           <Home key={startIn?.folder || 'home'} startIn={startIn} source={source} name={name} chats={chats?.filter((chat) => !chat.archived) ?? null} limits={limits} agent={agent} onAgent={setAgent} onOpenChat={(id) => go('chat', id)} onLaunched={(id) => { refresh(); setLaunchedAt(Date.now()); go('chat', id); }} onCompare={(a, b) => { refresh(); setLaunchedAt(Date.now()); go('compare', `${a},${b}`); }} />
         )}
-        {route.view === 'chat' && current && <Chat key={route.chatId || current.id} source={source} chat={current} limits={limits} onOpenChat={(id) => go('chat', id)} panelOpen={panelOpen} onOpenPanel={() => setPanelOpen(true)} onClosePanel={() => setPanelOpen(false)} layout={workspaceLayout} onChanged={refresh} workspaceBridgeRef={workspaceBridgeRef} />}
+        {route.view === 'chat' && current && <Chat key={route.chatId || current.id} source={source} chat={current} limits={limits} onOpenChat={(id) => go('chat', id)} panelOpen={panelOpen} onOpenPanel={() => setPanelOpen(true)} onClosePanel={() => setPanelOpen(false)} layout={workspaceLayout} onChanged={refresh} workspaceBridgeRef={workspaceBridgeRef} focusEventId={focusEventId} onFocused={() => setFocusEventId(null)} />}
         {route.view === 'chat' && !current && (
           <main className="panel empty" style={{ flex: 1 }}>{chats === null ? <div style={{ width: 'min(720px, 100%)', margin: '0 auto', alignSelf: 'flex-start', padding: 28 }}><LoadingState loading what="the conversation" skeleton={<SkChat />} /></div> : 'This chat is not on this computer.'}</main>
         )}

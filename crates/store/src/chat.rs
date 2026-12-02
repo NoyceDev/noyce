@@ -51,7 +51,341 @@ pub(crate) fn chat_event_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<C
     })
 }
 
+/// Filters and pagination for full-text chat message search.
+#[derive(Debug, Clone, Default)]
+pub struct ChatSearchFilters {
+    /// Optional project id or name filter.
+    pub project: Option<String>,
+    /// Optional agent name filter (e.g., `claude`, `codex`, `antigravity`).
+    pub agent: Option<String>,
+    /// Optional inclusive lower bound on `created_at` (ISO-8601 / RFC 3339).
+    pub from: Option<String>,
+    /// Optional inclusive upper bound on `created_at` (ISO-8601 / RFC 3339).
+    pub to: Option<String>,
+    /// Maximum hits to return (clamped to `1..=100`, default 30).
+    pub limit: usize,
+    /// Zero-based pagination offset.
+    pub offset: usize,
+}
+
+/// A single full-text search hit across chat messages.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ChatSearchHit {
+    /// Matching chat event identifier.
+    pub event_id: String,
+    /// Conversation / session identifier.
+    pub chat_id: String,
+    /// Display title of the chat (empty if untitled).
+    pub title: String,
+    /// Project identifier.
+    pub project_id: String,
+    /// Project display name.
+    pub project: String,
+    /// Agent identifier (`claude`, `codex`, `antigravity`).
+    pub agent: String,
+    /// Message role (`user`, `assistant`, `tool`).
+    pub role: String,
+    /// Event timestamp in RFC 3339 UTC.
+    pub timestamp: String,
+    /// Short redacted snippet with `<mark>...</mark>` around matched terms.
+    pub snippet: String,
+}
+
+/// Paginated full-text search response.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ChatSearchPage {
+    /// Matching message hits for the requested page.
+    pub hits: Vec<ChatSearchHit>,
+    /// Total matching rows across all pages.
+    pub total: usize,
+    /// Whether more hits exist beyond `offset + hits.len()`.
+    pub has_more: bool,
+    /// True while historical rows are still being backfilled into FTS5.
+    pub indexing: bool,
+}
+
+/// Escapes a user-entered search string into a safe FTS5 `MATCH` expression.
+///
+/// Each whitespace-separated token containing at least one alphanumeric
+/// character is quoted and given a prefix wildcard (`"term"*`) so special
+/// FTS5 operators (`"`, `*`, `-`, `:`, `(`, `)`, `AND`, `OR`, `NOT`, `NEAR`)
+/// never trigger syntax errors. Returns `None` if no searchable terms remain.
+#[must_use]
+pub fn escape_fts_query(query: &str) -> Option<String> {
+    let mut terms = Vec::new();
+    for raw in query.split_whitespace() {
+        if !raw.chars().any(char::is_alphanumeric) {
+            continue;
+        }
+        let escaped = raw.replace('"', "\"\"");
+        terms.push(format!("\"{escaped}\"*"));
+    }
+    if terms.is_empty() {
+        None
+    } else {
+        Some(terms.join(" "))
+    }
+}
+
+fn format_fts_snippet(raw: &str) -> String {
+    // Redact the plain text first. If anything was redacted, drop the highlight
+    // markers entirely rather than let them hide a token-shaped secret.
+    let plain: String = raw
+        .chars()
+        .filter(|c| *c != '\x02' && *c != '\x03')
+        .collect();
+    let redacted = gnomcode_core::redact::redact_chat_content(&plain);
+    let source = if redacted == plain {
+        raw
+    } else {
+        redacted.as_str()
+    };
+    let mut out = String::with_capacity(source.len() + 16);
+    for ch in source.chars() {
+        match ch {
+            '\x02' => out.push_str("<mark>"),
+            '\x03' => out.push_str("</mark>"),
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Matches counted past this are reported as the cap, so a broad query never scans all history.
+const SEARCH_COUNT_CAP: usize = 1001;
+
 impl Database {
+    /// Returns `true` once historical `chat_event` rows have been backfilled into FTS5.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the backfill metadata table cannot be queried.
+    pub fn chat_fts_backfill_done(&self) -> Result<bool, Error> {
+        let done: i64 = self
+            .conn
+            .query_row(
+                "SELECT done FROM chat_fts_backfill WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(1);
+        Ok(done != 0)
+    }
+
+    /// Indexes up to `batch_size` pre-existing `chat_event` rows into `chat_event_fts`.
+    ///
+    /// Returns the number of rows indexed in this batch. Returns `0` when backfill is
+    /// complete. Safe to call repeatedly from a background task without blocking startup.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the batch transaction fails.
+    pub fn backfill_chat_fts_batch(&self, batch_size: usize) -> Result<usize, Error> {
+        let batch_size = batch_size.clamp(1, 5000);
+        let state: Option<(i64, i64, i64)> = self
+            .conn
+            .query_row(
+                "SELECT cursor_rowid, target_rowid, done FROM chat_fts_backfill WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let Some((cursor, target, done)) = state else {
+            return Ok(0);
+        };
+        if done != 0 || cursor >= target {
+            if done == 0 {
+                self.conn
+                    .execute("UPDATE chat_fts_backfill SET done = 1 WHERE id = 1", [])?;
+            }
+            return Ok(0);
+        }
+
+        let tx = self.conn.unchecked_transaction()?;
+        let rows: Vec<(i64, String)> = {
+            let mut stmt = tx.prepare(
+                "SELECT rowid, content FROM chat_event \
+                 WHERE rowid > ?1 AND rowid <= ?2 \
+                 ORDER BY rowid ASC LIMIT ?3",
+            )?;
+            let mapped = stmt.query_map(params![cursor, target, batch_size as i64], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?;
+            let mut buf = Vec::new();
+            for item in mapped {
+                buf.push(item?);
+            }
+            buf
+        };
+
+        if rows.is_empty() {
+            tx.execute(
+                "UPDATE chat_fts_backfill SET cursor_rowid = target_rowid, done = 1 WHERE id = 1",
+                [],
+            )?;
+            tx.commit()?;
+            return Ok(0);
+        }
+
+        let mut last_rowid = cursor;
+        let mut inserted = 0usize;
+        {
+            let mut del = tx.prepare("DELETE FROM chat_event_fts WHERE rowid = ?1")?;
+            let mut ins =
+                tx.prepare("INSERT INTO chat_event_fts(rowid, content) VALUES (?1, ?2)")?;
+            for (rowid, content) in &rows {
+                del.execute(params![rowid])?;
+                ins.execute(params![rowid, content])?;
+                last_rowid = *rowid;
+                inserted += 1;
+            }
+        }
+        let is_done = i64::from(last_rowid >= target || rows.len() < batch_size);
+        tx.execute(
+            "UPDATE chat_fts_backfill SET cursor_rowid = ?1, done = ?2 WHERE id = 1",
+            params![last_rowid, is_done],
+        )?;
+        tx.commit()?;
+        Ok(inserted)
+    }
+
+    /// Full-text searches chat messages (user prompts, agent replies, and tool output summaries)
+    /// across all non-deleted chats using the SQLite FTS5 index.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the FTS5 query fails.
+    pub fn search_chat_messages(
+        &self,
+        query: &str,
+        filters: &ChatSearchFilters,
+    ) -> Result<ChatSearchPage, Error> {
+        let indexing = !self.chat_fts_backfill_done()?;
+        let Some(fts_query) = escape_fts_query(query) else {
+            return Ok(ChatSearchPage {
+                hits: Vec::new(),
+                total: 0,
+                has_more: false,
+                indexing,
+            });
+        };
+
+        let limit = if filters.limit == 0 {
+            30
+        } else {
+            filters.limit.clamp(1, 100)
+        };
+        let offset = filters.offset;
+
+        let mut where_clauses = vec![
+            "chat_event_fts MATCH ?1".to_owned(),
+            "ce.role IN ('user', 'assistant', 'tool')".to_owned(),
+            "coalesce(ce.status, '') <> 'thinking'".to_owned(),
+            "NOT EXISTS (SELECT 1 FROM hidden_conversation hc WHERE hc.id = s.id)".to_owned(),
+        ];
+        let mut bind_values: Vec<rusqlite::types::Value> = vec![fts_query.into()];
+
+        if let Some(project) = filters
+            .project
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let idx = bind_values.len() + 1;
+            where_clauses.push(format!("(p.id = ?{idx} OR LOWER(p.name) = LOWER(?{idx}))"));
+            bind_values.push(project.to_owned().into());
+        }
+        if let Some(agent) = filters
+            .agent
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let idx = bind_values.len() + 1;
+            where_clauses.push(format!("LOWER(s.agent) = LOWER(?{idx})"));
+            bind_values.push(agent.to_owned().into());
+        }
+        if let Some(from) = filters
+            .from
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let idx = bind_values.len() + 1;
+            where_clauses.push(format!("ce.created_at >= ?{idx}"));
+            bind_values.push(from.to_owned().into());
+        }
+        if let Some(to) = filters
+            .to
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let idx = bind_values.len() + 1;
+            where_clauses.push(format!("ce.created_at <= ?{idx}"));
+            bind_values.push(to.to_owned().into());
+        }
+
+        let where_sql = where_clauses.join(" AND ");
+        let from_join = "FROM chat_event_fts \
+            JOIN chat_event ce ON ce.rowid = chat_event_fts.rowid \
+            JOIN session s ON s.id = ce.session_id \
+            JOIN project p ON p.id = s.project_id \
+            LEFT JOIN conversation_presentation cp ON cp.id = s.id";
+
+        let count_sql = format!(
+            "SELECT COUNT(*) FROM (SELECT 1 {from_join} WHERE {where_sql} LIMIT {SEARCH_COUNT_CAP})"
+        );
+        let total: i64 = self.conn.query_row(
+            &count_sql,
+            rusqlite::params_from_iter(bind_values.iter()),
+            |row| row.get(0),
+        )?;
+        let total = usize::try_from(total).unwrap_or(0);
+
+        let limit_idx = bind_values.len() + 1;
+        let offset_idx = bind_values.len() + 2;
+        let select_sql = format!(
+            "SELECT ce.event_id, ce.session_id, COALESCE(cp.title, s.title, ''), \
+                    p.id, p.name, s.agent, ce.role, ce.created_at, \
+                    snippet(chat_event_fts, 0, char(2), char(3), '...', 24) \
+             {from_join} \
+             WHERE {where_sql} \
+             ORDER BY ce.created_at DESC, ce.rowid DESC \
+             LIMIT ?{limit_idx} OFFSET ?{offset_idx}"
+        );
+        bind_values.push((limit as i64).into());
+        bind_values.push((offset as i64).into());
+
+        let mut stmt = self.conn.prepare(&select_sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(bind_values.iter()), |row| {
+            let raw_snippet: String = row.get(8)?;
+            Ok(ChatSearchHit {
+                event_id: row.get(0)?,
+                chat_id: row.get(1)?,
+                title: row.get(2)?,
+                project_id: row.get(3)?,
+                project: row.get(4)?,
+                agent: row.get(5)?,
+                role: row.get(6)?,
+                timestamp: row.get(7)?,
+                snippet: format_fts_snippet(&raw_snippet),
+            })
+        })?;
+        let mut hits = Vec::new();
+        for row in rows {
+            hits.push(row?);
+        }
+        let has_more = offset.saturating_add(hits.len()) < total;
+        Ok(ChatSearchPage {
+            hits,
+            total,
+            has_more,
+            indexing,
+        })
+    }
+
     /// Where a chat event sits in its agent's log: the event's session id and byte offset.
     ///
     /// # Errors
@@ -1045,5 +1379,220 @@ mod tests {
             .get_session_chat("chat-sess-1", None)
             .expect("fetch empty");
         assert!(after.is_empty());
+    }
+
+    #[test]
+    fn fts_search_indexes_updates_deletes_and_filters() {
+        use crate::ChatSearchFilters;
+        let db = Database::open_in_memory().expect("in-memory db");
+        db.conn
+            .execute_batch(
+                "INSERT INTO project(id,canonical_key,repo_root,name) VALUES
+                    ('p1','k1','/repo/alpha','Alpha'),
+                    ('p2','k2','/repo/beta','Beta');
+                 INSERT INTO session(id,agent,surface,project_id,title,state,started_at,last_event_at) VALUES
+                    ('s1','claude','cli','p1','Auth refactor','idle','2026-11-01T10:00:00Z','2026-11-01T10:05:00Z'),
+                    ('s2','codex','cli','p2','Build pipeline','idle','2026-11-05T12:00:00Z','2026-11-05T12:10:00Z'),
+                    ('s3','antigravity','cli','p1','Deleted chat','idle','2026-11-06T12:00:00Z','2026-11-06T12:10:00Z');",
+            )
+            .expect("seed");
+
+        db.conn
+            .execute_batch(
+                "INSERT INTO chat_event(event_id,session_id,turn_index,role,content,status,created_at) VALUES
+                    ('e1','s1',1,'user','Fix OAuth callback timeout in auth middleware',NULL,'2026-11-01T10:01:00Z'),
+                    ('e2','s1',2,'assistant','Updated OAuth middleware to refresh tokens cleanly',NULL,'2026-11-01T10:02:00Z'),
+                    ('e3','s1',3,'assistant','Internal OAuth thinking note','thinking','2026-11-01T10:03:00Z'),
+                    ('e4','s2',1,'tool','cargo test oauth_integration passed in 1.2s','success','2026-11-05T12:05:00Z'),
+                    ('e5','s3',1,'user','OAuth secret in deleted chat',NULL,'2026-11-06T12:05:00Z');",
+            )
+            .expect("seed events");
+
+        // Hide s3 to simulate a deleted conversation.
+        db.conn
+            .execute(
+                "INSERT INTO hidden_conversation(id, hidden_at) VALUES ('s3', 1700000000)",
+                [],
+            )
+            .expect("hide s3");
+
+        // Basic search: excludes thinking and hidden_conversation, includes user, assistant, tool.
+        let page = db
+            .search_chat_messages("oauth", &ChatSearchFilters::default())
+            .expect("search");
+        assert_eq!(page.total, 3);
+        assert_eq!(page.hits.len(), 3);
+        assert!(!page.has_more);
+        assert!(!page.indexing);
+        assert_eq!(page.hits[0].event_id, "e4");
+        assert_eq!(page.hits[0].agent, "codex");
+        assert_eq!(page.hits[0].project, "Beta");
+        assert!(page.hits[0].snippet.contains("<mark>"));
+        assert!(page.hits.iter().all(|h| h.chat_id != "s3"));
+        assert!(page.hits.iter().all(|h| h.event_id != "e3"));
+
+        // Filter by project, agent, and date range.
+        let filtered = db
+            .search_chat_messages(
+                "oauth",
+                &ChatSearchFilters {
+                    project: Some("Alpha".to_owned()),
+                    agent: Some("claude".to_owned()),
+                    from: Some("2026-11-01T10:01:30Z".to_owned()),
+                    to: Some("2026-11-01T10:05:00Z".to_owned()),
+                    limit: 10,
+                    offset: 0,
+                },
+            )
+            .expect("filtered");
+        assert_eq!(filtered.total, 1);
+        assert_eq!(filtered.hits[0].event_id, "e2");
+
+        // Pagination.
+        let page1 = db
+            .search_chat_messages(
+                "oauth",
+                &ChatSearchFilters {
+                    limit: 2,
+                    offset: 0,
+                    ..Default::default()
+                },
+            )
+            .expect("page1");
+        assert_eq!(page1.hits.len(), 2);
+        assert!(page1.has_more);
+        let page2 = db
+            .search_chat_messages(
+                "oauth",
+                &ChatSearchFilters {
+                    limit: 2,
+                    offset: 2,
+                    ..Default::default()
+                },
+            )
+            .expect("page2");
+        assert_eq!(page2.hits.len(), 1);
+        assert!(!page2.has_more);
+
+        // Update trigger keeps FTS in sync.
+        db.conn
+            .execute(
+                "UPDATE chat_event SET content = 'Completely rewritten database migration' WHERE event_id = 'e1'",
+                [],
+            )
+            .expect("update e1");
+        let after_update = db
+            .search_chat_messages("oauth", &ChatSearchFilters::default())
+            .expect("after update");
+        assert_eq!(after_update.total, 2);
+        let new_term = db
+            .search_chat_messages("migration", &ChatSearchFilters::default())
+            .expect("new term");
+        assert_eq!(new_term.total, 1);
+        assert_eq!(new_term.hits[0].event_id, "e1");
+
+        // Delete trigger removes from FTS.
+        db.delete_session_chat("s2").expect("delete s2");
+        let after_delete = db
+            .search_chat_messages("oauth", &ChatSearchFilters::default())
+            .expect("after delete");
+        assert_eq!(after_delete.total, 1);
+        assert_eq!(after_delete.hits[0].event_id, "e2");
+    }
+
+    #[test]
+    fn fts_query_escaping_handles_special_characters() {
+        use crate::ChatSearchFilters;
+        let db = Database::open_in_memory().expect("in-memory db");
+        db.conn
+            .execute_batch(
+                "INSERT INTO project(id,canonical_key,repo_root,name) VALUES ('p1','k1','/repo','Repo');
+                 INSERT INTO session(id,agent,surface,project_id,title,state,started_at,last_event_at) VALUES
+                    ('s1','claude','cli','p1','Special chars','idle','2026-11-01T10:00:00Z','2026-11-01T10:05:00Z');
+                 INSERT INTO chat_event(event_id,session_id,turn_index,role,content,created_at) VALUES
+                    ('e1','s1',1,'user','Error: \"foo-bar\" (baz) OR NOT NEAR/5 <script>alert(1)</script>','2026-11-01T10:01:00Z');",
+            )
+            .expect("seed");
+
+        for weird in [
+            "\"foo-bar\"",
+            "foo-bar",
+            "(baz)",
+            "OR NOT NEAR",
+            "foo:bar*",
+            "---",
+            "\"\"\"",
+            "   ",
+            "<script>",
+        ] {
+            let res = db
+                .search_chat_messages(weird, &ChatSearchFilters::default())
+                .expect("special-character query should not fail");
+            if weird == "foo-bar" || weird == "\"foo-bar\"" {
+                assert_eq!(res.total, 1, "expected hit for {weird:?}");
+            }
+            if weird == "<script>" {
+                assert_eq!(res.total, 1);
+                assert!(
+                    !res.hits[0].snippet.contains("<script>"),
+                    "snippet must escape raw HTML"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fts_backfill_indexes_existing_rows_in_batches() {
+        use crate::ChatSearchFilters;
+        let db = Database::open_in_memory().expect("in-memory db");
+        db.conn
+            .execute_batch(
+                "INSERT INTO project(id,canonical_key,repo_root,name) VALUES ('p1','k1','/repo','Repo');
+                 INSERT INTO session(id,agent,surface,project_id,title,state,started_at,last_event_at) VALUES
+                    ('s1','claude','cli','p1','Backfill','idle','2026-11-01T10:00:00Z','2026-11-01T10:05:00Z');
+                 INSERT INTO chat_event(event_id,session_id,turn_index,role,content,created_at) VALUES
+                    ('e1','s1',1,'user','backfill needle one','2026-11-01T10:01:00Z'),
+                    ('e2','s1',2,'user','backfill needle two','2026-11-01T10:02:00Z'),
+                    ('e3','s1',3,'user','backfill needle three','2026-11-01T10:03:00Z');
+                 -- Simulate pre-migration state: empty FTS table and pending backfill cursor.
+                 DELETE FROM chat_event_fts;
+                 UPDATE chat_fts_backfill SET cursor_rowid = 0, target_rowid = (SELECT MAX(rowid) FROM chat_event), done = 0 WHERE id = 1;",
+            )
+            .expect("setup pre-backfill");
+
+        assert!(!db.chat_fts_backfill_done().expect("not done"));
+        let before = db
+            .search_chat_messages("needle", &ChatSearchFilters::default())
+            .expect("before");
+        assert_eq!(before.total, 0);
+        assert!(before.indexing);
+
+        let b1 = db.backfill_chat_fts_batch(2).expect("batch 1");
+        assert_eq!(b1, 2);
+        assert!(!db.chat_fts_backfill_done().expect("still pending"));
+
+        let b2 = db.backfill_chat_fts_batch(2).expect("batch 2");
+        assert_eq!(b2, 1);
+        assert!(db.chat_fts_backfill_done().expect("done"));
+
+        let b3 = db.backfill_chat_fts_batch(2).expect("batch 3");
+        assert_eq!(b3, 0);
+
+        let after = db
+            .search_chat_messages("needle", &ChatSearchFilters::default())
+            .expect("after");
+        assert_eq!(after.total, 3);
+        assert!(!after.indexing);
+    }
+
+    #[test]
+    fn snippet_highlights_but_never_leaks_secret_shaped_matches() {
+        let key = "sk-ant-api03-1234567890abcdefghijklmnopqrstuvwxyz";
+        let out = super::format_fts_snippet(&format!("use \x02{key}\x03 now"));
+        assert!(!out.contains("sk-ant"), "secret leaked: {out}");
+        assert_eq!(
+            super::format_fts_snippet("a \x02retry\x03 <b>"),
+            "a <mark>retry</mark> &lt;b&gt;"
+        );
     }
 }

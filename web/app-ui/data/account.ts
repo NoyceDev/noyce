@@ -240,4 +240,27 @@ export class AccountSource implements Source {
       projects,
     };
   }
+
+  async searchMessages(query: string, filters: import('./source').MessageSearchFilters = {}): Promise<import('./source').MessageSearchPage> {
+    const reply = await this.command(
+      {
+        type: 'search',
+        query,
+        ...(filters.project ? { project: filters.project } : {}),
+        ...(filters.agent ? { agent: filters.agent } : {}),
+        ...(filters.from ? { from: filters.from } : {}),
+        ...(filters.to ? { to: filters.to } : {}),
+        ...(filters.limit != null ? { limit: filters.limit } : {}),
+        ...(filters.offset != null ? { offset: filters.offset } : {}),
+      },
+      'search',
+    );
+    return {
+      query: typeof reply.query === 'string' ? reply.query : query,
+      hits: Array.isArray(reply.hits) ? (reply.hits as import('./source').MessageSearchHit[]) : [],
+      total: typeof reply.total === 'number' ? reply.total : 0,
+      has_more: Boolean(reply.has_more),
+      indexing: Boolean(reply.indexing),
+    };
+  }
 }

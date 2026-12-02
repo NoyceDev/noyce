@@ -1155,6 +1155,26 @@ impl DaemonOrchestrator {
 
     /// Starts laptop-owned scheduling independently of slow ingestion passes.
     pub fn spawn_automation(&self) -> JoinHandle<()> {
+        let backfill_db = self.db.clone();
+        tokio::spawn(async move {
+            loop {
+                let guard = backfill_db.clone().lock_owned().await;
+                let step =
+                    tokio::task::spawn_blocking(move || guard.backfill_chat_fts_batch(500)).await;
+                match step {
+                    Ok(Ok(0)) => break,
+                    Ok(Ok(_)) => tokio::time::sleep(Duration::from_millis(25)).await,
+                    Ok(Err(err)) => {
+                        tracing::warn!(error = %err, "chat FTS backfill failed, retrying in 30s");
+                        tokio::time::sleep(Duration::from_secs(30)).await;
+                    }
+                    Err(_) => {
+                        tracing::warn!("chat FTS backfill task stopped, retrying in 30s");
+                        tokio::time::sleep(Duration::from_secs(30)).await;
+                    }
+                }
+            }
+        });
         let db = self.db.clone();
         tokio::spawn(async move {
             let guard = db.clone().lock_owned().await;

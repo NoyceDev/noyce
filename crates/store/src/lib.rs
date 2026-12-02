@@ -22,7 +22,7 @@ mod automation;
 mod conversation;
 
 mod chat;
-pub use chat::QueuedMessage;
+pub use chat::{ChatSearchFilters, ChatSearchHit, ChatSearchPage, QueuedMessage, escape_fts_query};
 mod ingest;
 mod pricing;
 mod projects;
