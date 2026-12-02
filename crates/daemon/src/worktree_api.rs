@@ -5,6 +5,7 @@
 //! `worktree_open_pr` (reply `worktree_action_ack`) and `session_changes`.
 
 use crate::api::{AppState, validate_auth};
+use crate::worktree_recipe::{self as recipe, ConsentDecision};
 use crate::worktree_session::{self as wt, WorktreeError, WorktreeRecord};
 use axum::Json;
 use axum::extract::{Path as AxumPath, State};
@@ -274,6 +275,88 @@ pub(crate) async fn status_handler(
     })
 }
 
+/// Request body for `POST /api/v1/sessions/{id}/worktree/setup/consent`.
+#[derive(Debug, serde::Deserialize)]
+pub(crate) struct SetupConsentBody {
+    decision: ConsentDecision,
+    #[serde(default)]
+    overwrite: bool,
+}
+
+/// Request body for `POST /api/v1/sessions/{id}/worktree/setup/retry`.
+#[derive(Debug, Default, serde::Deserialize)]
+pub(crate) struct SetupRetryBody {
+    #[serde(default)]
+    overwrite: bool,
+}
+
+/// `GET /api/v1/sessions/{id}/worktree/setup`.
+pub(crate) async fn setup_status_handler(
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    State(state): State<AppState>,
+) -> Result<Response, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    let root = wt::managed_root();
+    Ok(match find(&state.db, &root, &id).await {
+        Ok(record) => {
+            let setup = recipe::load_state(&root, &record.session_id)
+                .or_else(|| recipe::initialize_for_worktree(&root, &record));
+            Json(json!({"ok": true, "setup": setup})).into_response()
+        }
+        Err(error) => (
+            error.status(),
+            Json(json!({"ok": false, "message": error.to_string()})),
+        )
+            .into_response(),
+    })
+}
+
+/// `POST /api/v1/sessions/{id}/worktree/setup/consent`.
+pub(crate) async fn setup_consent_handler(
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    State(state): State<AppState>,
+    Json(body): Json<SetupConsentBody>,
+) -> Result<Response, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    let root = wt::managed_root();
+    Ok(match find(&state.db, &root, &id).await {
+        Ok(record) => {
+            let setup = recipe::apply_consent(&root, &record, body.decision, body.overwrite).await;
+            Json(json!({"ok": true, "setup": setup})).into_response()
+        }
+        Err(error) => (
+            error.status(),
+            Json(json!({"ok": false, "message": error.to_string()})),
+        )
+            .into_response(),
+    })
+}
+
+/// `POST /api/v1/sessions/{id}/worktree/setup/retry`.
+pub(crate) async fn setup_retry_handler(
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    State(state): State<AppState>,
+    body: Option<Json<SetupRetryBody>>,
+) -> Result<Response, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    let root = wt::managed_root();
+    let overwrite = body.is_some_and(|Json(b)| b.overwrite);
+    Ok(match find(&state.db, &root, &id).await {
+        Ok(record) => {
+            let setup = recipe::retry_setup(&root, &record, overwrite).await;
+            Json(json!({"ok": true, "setup": setup})).into_response()
+        }
+        Err(error) => (
+            error.status(),
+            Json(json!({"ok": false, "message": error.to_string()})),
+        )
+            .into_response(),
+    })
+}
+
 /// E2EE Remote worktree requests and the `session_changes` alias.
 pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
     let kind = request
@@ -308,6 +391,53 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
         return match find(db, &wt::managed_root(), id).await {
             Ok(record) => {
                 json!({"type": "worktree_status", "session_id": id, "worktree": wt::inspect(&record).await})
+            }
+            Err(error) => json!({"type": "error", "message": error.to_string()}),
+        };
+    }
+    if kind == "worktree_setup_status" {
+        let root = wt::managed_root();
+        return match find(db, &root, id).await {
+            Ok(record) => {
+                let setup = recipe::load_state(&root, &record.session_id)
+                    .or_else(|| recipe::initialize_for_worktree(&root, &record));
+                json!({"type": "worktree_setup_status", "session_id": id, "setup": setup})
+            }
+            Err(error) => json!({"type": "error", "message": error.to_string()}),
+        };
+    }
+    if kind == "worktree_setup_consent" {
+        let root = wt::managed_root();
+        let decision = match request.get("decision").and_then(Value::as_str) {
+            Some("allow_once") => ConsentDecision::AllowOnce,
+            Some("always") => ConsentDecision::Always,
+            Some("skip") => ConsentDecision::Skip,
+            _ => {
+                return json!({"type": "error", "message": "Choose allow_once, always, or skip."});
+            }
+        };
+        let overwrite = request
+            .get("overwrite")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        return match find(db, &root, id).await {
+            Ok(record) => {
+                let setup = recipe::apply_consent(&root, &record, decision, overwrite).await;
+                json!({"type": "worktree_setup_status", "session_id": id, "setup": setup})
+            }
+            Err(error) => json!({"type": "error", "message": error.to_string()}),
+        };
+    }
+    if kind == "worktree_setup_retry" {
+        let root = wt::managed_root();
+        let overwrite = request
+            .get("overwrite")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        return match find(db, &root, id).await {
+            Ok(record) => {
+                let setup = recipe::retry_setup(&root, &record, overwrite).await;
+                json!({"type": "worktree_setup_status", "session_id": id, "setup": setup})
             }
             Err(error) => json!({"type": "error", "message": error.to_string()}),
         };
@@ -542,9 +672,10 @@ pub(crate) async fn prepare_launch(
     if !wanted {
         return Ok(None);
     }
-    wt::create(&wt::managed_root(), repo, session_id, branch)
-        .await
-        .map(Some)
+    let root = wt::managed_root();
+    let record = wt::create(&root, repo, session_id, branch).await?;
+    let _ = recipe::initialize_for_worktree(&root, &record);
+    Ok(Some(record))
 }
 
 /// Removes a worktree whose agent failed to start.

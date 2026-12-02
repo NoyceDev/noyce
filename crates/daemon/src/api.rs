@@ -196,6 +196,18 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/sessions/{id}/worktree/recover",
             post(crate::worktree_api::recover_handler),
         )
+        .route(
+            "/api/v1/sessions/{id}/worktree/setup",
+            get(crate::worktree_api::setup_status_handler),
+        )
+        .route(
+            "/api/v1/sessions/{id}/worktree/setup/consent",
+            post(crate::worktree_api::setup_consent_handler),
+        )
+        .route(
+            "/api/v1/sessions/{id}/worktree/setup/retry",
+            post(crate::worktree_api::setup_retry_handler),
+        )
         .route("/api/v1/sessions/{id}/stop", post(stop_session_handler))
         .route(
             "/api/v1/sessions/{id}/hibernate",
