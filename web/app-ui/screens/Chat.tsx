@@ -4,6 +4,7 @@ import { highlightLines, isCode } from '../ui/highlight';
 import MarkdownIt from 'markdown-it';
 import { type CSSProperties, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { limitsForOrigin, originOfWorkspace } from '../data/limits-origin';
 import { CHAT_PAGE, type Approval, type Change, type GitBranch, type Chat as ChatT, type Message, type Model, type ProviderLimits, type Source } from '../data/source';
 import { ago, stamp, when, reason } from '../ui/format';
 import { Icon } from '../ui/Icon';
@@ -641,7 +642,8 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
   // A chat that cannot be sent to stays that way when a network wobble reloads its row without the flag.
   const watchOnly = (chat.managed ?? KNOWN_MANAGED.get(chat.id)) === false;
   useEffect(() => { if (chat.managed !== undefined) KNOWN_MANAGED.set(chat.id, chat.managed); }, [chat.id, chat.managed]);
-  const agentLimits = (() => { const own = (limits || []).filter((p) => p.provider === chat.agent); const m = /^[\\/]{2}wsl(?:\.localhost|\$)[\\/]([^\\/]+)/i.exec(chat.workspace || ''); const origin = m ? `wsl:${m[1]}` : ''; return (own.length > 1 && own.find((p) => p.origins?.includes(origin))) || own[0] || null; })();
+  const chatOrigin = originOfWorkspace(chat.workspace);
+  const agentLimits = limitsForOrigin(limits, chat.agent, chatOrigin);
   const runsOut = agentLimits?.headline?.runsOutAt ? Date.parse(agentLimits.headline.runsOutAt) : NaN;
   const soon = Number.isFinite(runsOut) && runsOut - Date.now() < 30 * 60000 && runsOut > Date.now();
   // Rust picks the suggestion from the user's fallback order.
@@ -650,7 +652,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
     if (!soon) return;
     source.suggestion(chat.agent).then(setSuggested).catch(() => setSuggested(null));
   }, [soon, source, chat.agent]);
-  const next = soon && suggested ? (limits || []).find((p) => p.provider === suggested) : undefined;
+  const next = soon && suggested ? limitsForOrigin(limits, suggested, chatOrigin) ?? undefined : undefined;
 
   /** Loads the diff of one file whose changes were listed without it, then opens it. */
   const openPendingChange = (c: Change) => {
@@ -828,6 +830,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
             draftKey={chat.hostedId || chat.id}
             canSchedule
             limits={limits}
+            origin={chatOrigin}
             agent={chat.agent}
             model={chat.model ?? null}
             effortChat={chat.managed ? chat.id : undefined}

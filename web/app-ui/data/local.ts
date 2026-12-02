@@ -204,7 +204,8 @@ export function limitsFromViews(rows: RawProvider[]): ProviderLimits[] {
       windows,
       headline: p.headline_window == null ? null : windows[p.headline_window] ?? null,
       note: windows.length ? null : p.enable_hint ? 'Limits are off' : 'No reading yet',
-      ...(p.account ? { account: p.account, origins: p.origins ?? [] } : {}),
+      ...(p.account ? { account: p.account } : {}),
+      ...(p.origins?.length ? { origins: p.origins } : {}),
     };
   });
 }
