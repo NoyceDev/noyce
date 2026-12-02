@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import type { Change, Source } from '../data/source';
+import type { Change, ProofSummary, Source } from '../data/source';
 import {
   buildSideBySideRows,
   formatReviewFeedback,
@@ -10,6 +10,7 @@ import {
   type DiffSide,
 } from './diff-review';
 import { Icon } from './Icon';
+import { formatProofSummary, ProofSection } from './ProofSection';
 
 interface DraftAnchor {
   side: DiffSide;
@@ -53,6 +54,8 @@ export function DiffView({
   const editor = useRef<HTMLDialogElement>(null);
   const drag = useRef<DraftAnchor | null>(null);
   const rangeOpened = useRef(false);
+  const [proofSummary, setProofSummary] = useState<ProofSummary | null>(null);
+  const [showProof, setShowProof] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -67,6 +70,22 @@ export function DiffView({
   }, [source, sessionId]);
 
   useEffect(() => { if (draftAnchor) editor.current?.showModal(); }, [draftAnchor]);
+
+  useEffect(() => {
+    if (!source?.proofList || !sessionId) return;
+    let cancelled = false;
+    source
+      .proofList(sessionId)
+      .then((res) => {
+        if (!cancelled) setProofSummary(res.summary);
+      })
+      .catch(() => {
+        // Non-fatal: proof section surfaces detailed errors when opened
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [source, sessionId]);
 
   const updateComments = async (next: DiffComment[]) => {
     setSaving(true);
@@ -211,8 +230,29 @@ export function DiffView({
         </div>
         <span className="add">+{change.added}</span>
         <span className="del">-{change.removed}</span>
+        {source?.proofList && sessionId && (
+          <button
+            type="button"
+            className={`btn sm proof-diff-trigger${proofSummary && proofSummary.needs_work > 0 ? ' is-warn' : ''}`}
+            aria-expanded={showProof}
+            onClick={() => setShowProof((v) => !v)}
+          >
+            Proof: {formatProofSummary(proofSummary)}
+          </button>
+        )}
         <button type="button" className="icon-btn" aria-label="Close diff" onClick={onClose}><Icon name="close" size={16} /></button>
       </header>
+
+      {showProof && source && sessionId && (
+        <div className="proof-sheet-wrap" role="region" aria-label="Diff proof attachments">
+          <ProofSection
+            source={source}
+            sessionId={sessionId}
+            onSummaryChange={setProofSummary}
+            onClose={() => setShowProof(false)}
+          />
+        </div>
+      )}
 
       {comments.length > 0 && (
         <div className="diff-feedback-bar">

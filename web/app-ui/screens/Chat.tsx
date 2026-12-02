@@ -21,6 +21,7 @@ import { BrowserPane } from '../ui/BrowserPane';
 import { PreviewPorts } from '../ui/PreviewPorts';
 import { DiffView } from '../ui/DiffView';
 import { ConflictsSection } from '../shell/ConflictsSection';
+import { ProofSection } from '../ui/ProofSection';
 import { DockTargets, MovePaneControl, OverviewDivider, OverviewLayout, paneLabels, PaneDragHandle, SplitDividers, startPaneDrag, usePaneDrop, useSplitPanes, type useWorkspaceLayout } from '../ui/WorkspaceLayout';
 import { Composer } from '../shell/Composer';
 import { BrowserSection } from '../shell/BrowserSection';
@@ -1155,6 +1156,7 @@ function Overview({ source, chat, messages, refreshKey = 0, position, layout, on
       <FilesSection source={source} chat={chat} onOpen={onPreview} />
       <SourcesSection source={source} chat={chat} messages={messages} onOpen={onPreview} />
       <ArtifactsSection source={source} chat={chat} onOpen={onPreview} />
+      <ProofSection source={source} sessionId={chat.id} compact />
       <TasksSection source={source} chat={chat} onToast={onToast} />
       <PrLoopSection source={source} chat={chat} onSendToAgent={onSendToAgent} onToast={onToast} />
       <OrchestrationSection source={source} chat={chat} onOpenChat={onOpenChat} onToast={onToast} />

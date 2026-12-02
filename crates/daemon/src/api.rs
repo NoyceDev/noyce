@@ -398,6 +398,24 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/sessions/{id}/artifacts",
             get(crate::session_artifacts::get_handler),
         )
+        .route(
+            "/api/v1/sessions/{id}/proof",
+            get(crate::proof::list_handler)
+                .post(crate::proof::add_handler)
+                .layer(axum::extract::DefaultBodyLimit::max(22 * 1024 * 1024)),
+        )
+        .route(
+            "/api/v1/sessions/{id}/proof/{proof_id}/content",
+            get(crate::proof::content_handler),
+        )
+        .route(
+            "/api/v1/sessions/{id}/proof/{proof_id}/review",
+            axum::routing::patch(crate::proof::review_handler),
+        )
+        .route(
+            "/api/v1/sessions/{id}/proof/{proof_id}",
+            axum::routing::delete(crate::proof::delete_handler),
+        )
         .route("/api/v1/sessions/{id}/switch", post(switch_session_handler))
         .route("/api/v1/sessions/{id}/resume", post(resume_session_handler))
         .route(

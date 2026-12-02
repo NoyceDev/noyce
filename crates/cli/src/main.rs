@@ -228,6 +228,11 @@ enum Commands {
     },
     /// Run the narrowly scoped MCP stdio server (session status, quota, pending handoff proposals).
     McpServer,
+    /// Attach, list, or review proof evidence (screenshots, test output, logs, traces).
+    Proof {
+        #[command(subcommand)]
+        action: ProofCommands,
+    },
     /// Internal session host process.
     #[command(hide = true)]
     PtyHost {
@@ -327,6 +332,7 @@ async fn main() -> Result<()> {
                 .await
                 .map_err(Into::into)
         }
+        Commands::Proof { action } => cmd_proof(&db_path, action),
         Commands::PtyHost {
             session_id,
             agent,
@@ -1750,5 +1756,208 @@ mod host_cli_tests {
                 action: HostAction::Revoke { device: Some(_) }
             })
         ));
+    }
+
+    #[test]
+    fn cli_parses_proof_add_command() {
+        let parsed = Cli::try_parse_from([
+            "gnomcode",
+            "proof",
+            "add",
+            "shot.png",
+            "--kind",
+            "screenshot",
+            "--note",
+            "Desktop layout verified",
+        ])
+        .expect("parse proof add");
+        assert!(matches!(
+            parsed.command,
+            Some(Commands::Proof {
+                action: ProofCommands::Add {
+                    file,
+                    kind,
+                    note: Some(_),
+                    ..
+                }
+            }) if file == Path::new("shot.png") && kind == "screenshot"
+        ));
+    }
+}
+
+#[derive(Subcommand, Debug)]
+enum ProofCommands {
+    /// Attach a file (screenshot, test output, log, or trace) as proof for a session.
+    Add {
+        /// Path to the evidence file to copy into ~/.gnomcode/proof/<session>/.
+        file: PathBuf,
+        /// Evidence kind: screenshot, test, log, or trace.
+        #[arg(long, default_value = "log")]
+        kind: String,
+        /// Owning session ID (defaults to GNOMCODE_SESSION_ID or most recent active session).
+        #[arg(long)]
+        session: Option<String>,
+        /// Optional short label for the proof item.
+        #[arg(long)]
+        title: Option<String>,
+        /// Optional context or review note.
+        #[arg(long)]
+        note: Option<String>,
+        /// Print machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+    },
+    /// List proof attachments and review summary for a session.
+    List {
+        /// Owning session ID (defaults to GNOMCODE_SESSION_ID or most recent active session).
+        #[arg(long)]
+        session: Option<String>,
+        /// Print machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Update the review state (unreviewed, looks_good, needs_work) of a proof item.
+    Review {
+        /// Proof attachment ID.
+        id: String,
+        /// Review state: unreviewed, looks_good, or needs_work.
+        #[arg(long)]
+        state: String,
+        /// Optional review note.
+        #[arg(long)]
+        note: Option<String>,
+        /// Print machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+fn resolve_cli_proof_session(db: &Database, explicit: Option<&str>) -> Result<String> {
+    if let Some(s) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        return Ok(s.to_string());
+    }
+    if let Ok(env_id) = std::env::var("GNOMCODE_SESSION_ID") {
+        let trimmed = env_id.trim();
+        if !trimmed.is_empty() {
+            return Ok(trimmed.to_string());
+        }
+    }
+    if let Some(latest) = db.list_active_sessions(1)?.into_iter().next() {
+        return Ok(latest.id);
+    }
+    anyhow::bail!(
+        "Could not determine which session to attach proof to because no --session flag was passed, GNOMCODE_SESSION_ID is unset, and no active sessions exist. Pass --session <id> and retry."
+    )
+}
+
+fn cmd_proof(db_path: &Path, action: ProofCommands) -> Result<()> {
+    let db = Database::open(db_path)?;
+    match action {
+        ProofCommands::Add {
+            file,
+            kind,
+            session,
+            title,
+            note,
+            json,
+        } => {
+            let Some(parsed_kind) = gnomcode_store::ProofKind::parse_str(&kind) else {
+                anyhow::bail!(
+                    "Could not attach proof because '{kind}' is not a supported kind. Choose screenshot, test, log, or trace."
+                );
+            };
+            let session_id = resolve_cli_proof_session(&db, session.as_deref())?;
+            let root = gnomcode_daemon::proof::proof_root_dir()?;
+            let item = gnomcode_daemon::proof::attach_proof_from_file(
+                &db,
+                &root,
+                &session_id,
+                &file,
+                parsed_kind,
+                title.as_deref(),
+                note.as_deref(),
+                gnomcode_store::ProofSource::Agent,
+            )?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&item)?);
+            } else {
+                println!(
+                    "Attached {} proof {} ({}) to session {}",
+                    item.kind.as_str(),
+                    item.id,
+                    item.title,
+                    item.session_id
+                );
+            }
+            Ok(())
+        }
+        ProofCommands::List { session, json } => {
+            let session_id = resolve_cli_proof_session(&db, session.as_deref())?;
+            let items = db.list_proof(&session_id)?;
+            let summary = db.proof_summary(&session_id)?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "session_id": session_id,
+                        "summary": summary,
+                        "items": items,
+                    }))?
+                );
+            } else {
+                println!(
+                    "Proof for {} ({} total, {} looks good, {} needs work, {} unreviewed)",
+                    session_id,
+                    summary.total,
+                    summary.looks_good,
+                    summary.needs_work,
+                    summary.unreviewed
+                );
+                for item in items {
+                    let note_suffix = item
+                        .review_note
+                        .as_deref()
+                        .map(|n| format!(" - {n}"))
+                        .unwrap_or_default();
+                    println!(
+                        "  {} [{}] [{}] {}{}",
+                        item.id,
+                        item.kind.as_str(),
+                        item.review_state.as_str(),
+                        item.title,
+                        note_suffix
+                    );
+                }
+            }
+            Ok(())
+        }
+        ProofCommands::Review {
+            id,
+            state,
+            note,
+            json,
+        } => {
+            let Some(parsed_state) = gnomcode_store::ProofReviewState::parse_str(&state) else {
+                anyhow::bail!(
+                    "Could not update review state because '{state}' is not valid. Choose unreviewed, looks_good, or needs_work."
+                );
+            };
+            let Some(item) = db.update_proof_review(&id, parsed_state, note.as_deref())? else {
+                anyhow::bail!(
+                    "Could not update review state because proof item '{id}' was not found. Run `gnomcode proof list` to check the ID."
+                );
+            };
+            if json {
+                println!("{}", serde_json::to_string_pretty(&item)?);
+            } else {
+                println!(
+                    "Updated {} to {} ({})",
+                    item.id,
+                    item.review_state.as_str(),
+                    item.title
+                );
+            }
+            Ok(())
+        }
     }
 }
