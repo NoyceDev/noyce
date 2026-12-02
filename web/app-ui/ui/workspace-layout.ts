@@ -329,6 +329,7 @@ export type ColDivider = {
   leftPane: WorkspacePane;
   rightPane: WorkspacePane;
   ratio: number;
+  span: number;
   x: number;
   y: number;
   h: number;
@@ -339,6 +340,7 @@ export type RowDivider = {
   topPane: WorkspacePane;
   bottomPane: WorkspacePane;
   ratio: number;
+  span: number;
   x: number;
   y: number;
   w: number;
@@ -485,6 +487,7 @@ export function computeGridLayout(grid: GridModel, open: ReadonlySet<WorkspacePa
         leftPane: left.cell.tabs[0],
         rightPane: right.cell.tabs[0],
         ratio: left.w / (left.w + right.w),
+        span: left.w + right.w,
         x: right.x,
         y: divY,
         h: divH,
@@ -515,6 +518,7 @@ export function computeGridLayout(grid: GridModel, open: ReadonlySet<WorkspacePa
         topPane: topCells[0].tabs[0],
         bottomPane: botCells[0].tabs[0],
         ratio: topBounds.h / (topBounds.h + botBounds.h),
+        span: topBounds.h + botBounds.h,
         x: leftX,
         y: botBounds.y,
         w: rightX - leftX,

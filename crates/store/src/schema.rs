@@ -348,6 +348,27 @@ impl Database {
                 COMMIT;"#,
             )?;
         }
+        let v17_exists: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=17)",
+            [],
+            |row| row.get(0),
+        )?;
+        if !v17_exists {
+            // Quota readings are per signed-in account; `origin` separates host from WSL distros.
+            let has_origin: bool = self.conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('quota_snapshot') WHERE name='origin')",
+                [],
+                |row| row.get(0),
+            )?;
+            let alter = if has_origin {
+                ""
+            } else {
+                "ALTER TABLE quota_snapshot ADD COLUMN origin TEXT NOT NULL DEFAULT '';"
+            };
+            self.conn.execute_batch(&format!(
+                "BEGIN; {alter} INSERT INTO schema_migrations(version,applied_at) VALUES (17,datetime('now')); COMMIT;"
+            ))?;
+        }
         self.conn.execute_batch("CREATE TABLE IF NOT EXISTS desktop_preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL);")?;
         // Projects the user archived (hidden from lists; their usage still counts).
         self.conn.execute_batch("CREATE TABLE IF NOT EXISTS archived_project (project_id TEXT PRIMARY KEY, archived_at TEXT NOT NULL);")?;

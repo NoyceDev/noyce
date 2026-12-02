@@ -14,7 +14,7 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt as _;
 use std::path::{Path, PathBuf};
@@ -297,7 +297,146 @@ pub fn remove_session_record(session_id: &str) {
         return;
     }
     let path = session_file_path(session_id);
+    remove_session_files(&path);
+}
+
+fn remove_session_files(path: &Path) {
     let _ = fs::remove_file(path);
+    let _ = fs::remove_file(path.with_extension("pty.log"));
+}
+
+/// Why a hosted agent ended, so the chat can say what happened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExitReason {
+    /// Stop was requested through Gnomcode.
+    Stopped,
+    /// The agent exited within [`INTERRUPT_WINDOW`] of a Ctrl+C or Interrupt.
+    Interrupted,
+    /// The agent exited on its own (for example `/exit`, or a crash; the exit code is unknown).
+    Exited,
+    /// The host process itself disappeared (app or daemon restart, crash) while the agent ran.
+    HostLost,
+}
+
+/// How long after a Ctrl+C an agent exit counts as caused by it.
+pub const INTERRUPT_WINDOW: Duration = Duration::from_secs(15);
+
+/// Why and when a hosted agent ended; `resumed` is set once Gnomcode restarted it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExitInfo {
+    /// Why the agent ended.
+    pub reason: ExitReason,
+    /// When the end was recorded (RFC 3339, UTC).
+    pub at: String,
+    /// Whether Gnomcode restarted the agent automatically afterwards.
+    #[serde(default)]
+    pub resumed: bool,
+    /// Why an automatic restart failed, when it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_error: Option<String>,
+}
+
+fn exit_file_path(session_id: &str) -> PathBuf {
+    sessions_dir().join(format!("{session_id}.exit"))
+}
+
+/// Records why a hosted session ended (owner-only file; no content, only the reason).
+pub fn write_exit_info(session_id: &str, info: &ExitInfo) {
+    if !valid_session_id(session_id) {
+        return;
+    }
+    if let Ok(bytes) = serde_json::to_vec(info) {
+        let _ = gnomcode_platform::write_private_file(&exit_file_path(session_id), &bytes);
+    }
+}
+
+/// Reads why a hosted session ended, if it has ended and the reason was recorded.
+#[must_use]
+pub fn read_exit_info(session_id: &str) -> Option<ExitInfo> {
+    if !valid_session_id(session_id) {
+        return None;
+    }
+    serde_json::from_slice(&fs::read(exit_file_path(session_id)).ok()?).ok()
+}
+
+/// Classifies an agent exit from what the host saw: stop request first, then a recent Ctrl+C.
+#[must_use]
+pub fn classify_exit(stop_requested: bool, since_ctrl_c: Option<Duration>) -> ExitReason {
+    if stop_requested {
+        ExitReason::Stopped
+    } else if since_ctrl_c.is_some_and(|age| age <= INTERRUPT_WINDOW) {
+        ExitReason::Interrupted
+    } else {
+        ExitReason::Exited
+    }
+}
+
+fn exit_now(reason: ExitReason) -> ExitInfo {
+    ExitInfo {
+        reason,
+        at: chrono::Utc::now().to_rfc3339(),
+        resumed: false,
+        resume_error: None,
+    }
+}
+
+/// Removes records left by hosts that died without cleaning up, records each as
+/// [`ExitReason::HostLost`], and returns them. Records that cannot be read are left alone.
+#[must_use]
+pub fn take_lost_sessions() -> Vec<SessionRecord> {
+    take_lost_in(&sessions_dir())
+}
+
+fn take_lost_in(dir: &Path) -> Vec<SessionRecord> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut lost = Vec::new();
+    for path in entries.flatten().map(|entry| entry.path()) {
+        if path.extension().is_none_or(|ext| ext != "json") {
+            continue;
+        }
+        let Some(record) = fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<SessionRecord>(&text).ok())
+        else {
+            continue;
+        };
+        if !valid_session_id(&record.session_id) || is_pid_alive(record.host_pid) {
+            continue;
+        }
+        if let Ok(bytes) = serde_json::to_vec(&exit_now(ExitReason::HostLost)) {
+            let _ = gnomcode_platform::write_private_file(
+                &dir.join(format!("{}.exit", record.session_id)),
+                &bytes,
+            );
+        }
+        remove_session_files(&path);
+        lost.push(record);
+    }
+    lost
+}
+
+fn prune_orphaned_history(path: &Path) {
+    let Some(id) = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_suffix(".pty.log"))
+    else {
+        return;
+    };
+    // Leave a newly starting host time to publish its session record.
+    if valid_session_id(id)
+        && !path.with_file_name(format!("{id}.json")).exists()
+        && fs::metadata(path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|time| time.elapsed().ok())
+            .is_some_and(|age| age > Duration::from_secs(60))
+    {
+        let _ = fs::remove_file(path);
+    }
 }
 
 /// Returns all active session records whose host processes are currently running.
@@ -310,6 +449,7 @@ pub fn list_active_sessions() -> Vec<SessionRecord> {
     let mut sessions = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
+        prune_orphaned_history(&path);
         if path.extension().is_some_and(|ext| ext == "json")
             && let Ok(content) = fs::read_to_string(&path)
             && let Ok(record) = serde_json::from_str::<SessionRecord>(&content)
@@ -317,7 +457,7 @@ pub fn list_active_sessions() -> Vec<SessionRecord> {
             if is_pid_alive(record.host_pid) {
                 sessions.push(record);
             } else {
-                let _ = fs::remove_file(&path);
+                remove_session_files(&path);
             }
         }
     }
@@ -382,7 +522,9 @@ pub struct Scrollback {
     parser: vt100::Parser,
     limit_message: Option<String>,
     total_bytes: u64,
-    log_path: Option<PathBuf>,
+    live_start: u64,
+    log_file: Option<fs::File>,
+    log_bytes: usize,
 }
 
 impl std::fmt::Debug for Scrollback {
@@ -404,7 +546,9 @@ impl Scrollback {
             parser: vt100::Parser::new(24, 160, 0),
             limit_message: None,
             total_bytes: 0,
-            log_path: None,
+            live_start: 0,
+            log_file: None,
+            log_bytes: 0,
         }
     }
 
@@ -412,16 +556,33 @@ impl Scrollback {
     #[must_use]
     pub fn load_or_new(capacity: usize, log_path: PathBuf) -> Self {
         let mut sb = Self::new(capacity);
-        if let Ok(bytes) = std::fs::read(&log_path) {
-            let start = bytes.len().saturating_sub(capacity);
-            sb.append(&bytes[start..]);
+        let mut tail = Vec::new();
+        if let Ok(mut file) = fs::File::open(&log_path)
+            && let Ok(length) = file.metadata().map(|m| m.len())
+            && file
+                .seek(SeekFrom::Start(length.saturating_sub(capacity as u64)))
+                .is_ok()
+        {
+            let _ = file.take(capacity as u64).read_to_end(&mut tail);
         }
-        sb.log_path = Some(log_path);
+        // Old output is for display only; it must not seed live startup/limit detection.
+        sb.parser.process(&tail);
+        sb.total_bytes = tail.len() as u64;
+        sb.live_start = sb.total_bytes;
+        sb.bytes.extend(tail.iter().copied());
+        if gnomcode_platform::write_private_file(&log_path, &tail).is_ok() {
+            sb.log_file = fs::OpenOptions::new().append(true).open(&log_path).ok();
+            sb.log_bytes = tail.len();
+        }
         sb
     }
 
     /// Appends output to the buffer and advances the rendered VT100 screen.
     pub fn append(&mut self, data: &[u8]) {
+        if self.total_bytes == self.live_start && self.live_start > 0 {
+            let (rows, cols) = self.parser.screen().size();
+            self.parser = vt100::Parser::new(rows, cols, 0);
+        }
         self.total_bytes = self.total_bytes.saturating_add(data.len() as u64);
         if let Some(message) =
             gnomcode_core::quota::terminal_limit_message(&String::from_utf8_lossy(data))
@@ -437,17 +598,21 @@ impl Scrollback {
             .saturating_sub(self.capacity);
         self.bytes.drain(..remove);
         self.bytes.extend(&data[data.len() - keep..]);
-        if let Some(path) = &self.log_path {
-            if let Some(parent) = path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            if let Ok(mut file) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)
-            {
-                use std::io::Write as _;
-                let _ = file.write_all(data);
+        if let Some(file) = &mut self.log_file {
+            let result =
+                if self.log_bytes.saturating_add(data.len()) > self.capacity.saturating_mul(2) {
+                    let retained = self.bytes.make_contiguous();
+                    self.log_bytes = retained.len();
+                    file.set_len(0).and_then(|()| file.write_all(retained))
+                } else {
+                    self.log_bytes += data.len();
+                    file.write_all(data)
+                };
+            if result.is_err() {
+                tracing::warn!(
+                    "Terminal history persistence failed; live output remains available"
+                );
+                self.log_file = None;
             }
         }
     }
@@ -485,6 +650,15 @@ impl Scrollback {
     #[must_use]
     pub fn bytes(&self) -> Vec<u8> {
         self.bytes.iter().copied().collect()
+    }
+
+    fn live_bytes(&self) -> Vec<u8> {
+        let oldest = self.total_bytes.saturating_sub(self.bytes.len() as u64);
+        self.bytes
+            .iter()
+            .skip(self.live_start.saturating_sub(oldest) as usize)
+            .copied()
+            .collect()
     }
 
     /// Returns the rendered rows from the live VT100 screen at its current dimensions.
@@ -538,6 +712,22 @@ struct HostState {
     protocol: bool,
     turn: Option<TurnControl>,
     recent_input_ids: Arc<Mutex<std::collections::VecDeque<String>>>,
+    /// When the last Ctrl+C or Interrupt reached the agent, to explain a following exit.
+    last_ctrl_c: Arc<Mutex<Option<std::time::Instant>>>,
+}
+
+impl HostState {
+    fn note_input(&self, bytes: &[u8]) {
+        if bytes.contains(&0x03) {
+            self.note_ctrl_c();
+        }
+    }
+
+    fn note_ctrl_c(&self) {
+        if let Ok(mut at) = self.last_ctrl_c.lock() {
+            *at = Some(std::time::Instant::now());
+        }
+    }
 }
 
 pub(crate) struct PtyInput {
@@ -864,6 +1054,7 @@ pub(crate) async fn serve_host(parts: HostParts<'_>) -> Result<(), Error> {
     };
     save_session_record(&record)?;
 
+    let last_ctrl_c = Arc::new(Mutex::new(None));
     let state = Arc::new(HostState {
         agent: agent.to_owned(),
         token,
@@ -877,6 +1068,7 @@ pub(crate) async fn serve_host(parts: HostParts<'_>) -> Result<(), Error> {
         protocol,
         turn,
         recent_input_ids: Arc::new(Mutex::new(std::collections::VecDeque::new())),
+        last_ctrl_c: Arc::clone(&last_ctrl_c),
     });
 
     let app = Router::new()
@@ -909,7 +1101,15 @@ pub(crate) async fn serve_host(parts: HostParts<'_>) -> Result<(), Error> {
         } => {}
     }
 
-    stopping.store(true, Ordering::Relaxed);
+    let stop_requested = stopping.swap(true, Ordering::Relaxed);
+    let since_ctrl_c = last_ctrl_c
+        .lock()
+        .ok()
+        .and_then(|at| at.map(|at| at.elapsed()));
+    write_exit_info(
+        &session_id_clean,
+        &exit_now(classify_exit(stop_requested, since_ctrl_c)),
+    );
     remove_session_record(&session_id_clean);
     Ok(())
 }
@@ -1297,9 +1497,10 @@ async fn host_input_handler(
         && (body.starts_with(b"\x1b[200~") || body.starts_with(b"/model "))
         && state.scrollback.lock().map_or(true, |output| {
             let rows = output.screen_rows();
-            startup_needs_setup_from_rows(&state.agent, &rows, output.len())
+            output.total_bytes == output.live_start
+                || startup_needs_setup_from_rows(&state.agent, &rows, output.len())
                 || limit_blocks_prompt(&state.agent, &rows, output.limit_message.is_some())
-                || (state.agent == "codex" && !codex_prompt_ready_with(&output.bytes(), &rows))
+                || (state.agent == "codex" && !codex_prompt_ready_with(&output.live_bytes(), &rows))
         })
     {
         return StatusCode::CONFLICT;
@@ -1307,6 +1508,7 @@ async fn host_input_handler(
     if let Ok(mut output) = state.scrollback.lock() {
         output.limit_message = None;
     }
+    state.note_input(&body);
     let (written, acknowledged) = tokio::sync::oneshot::channel();
     if state
         .input_tx
@@ -1438,6 +1640,7 @@ async fn send_enter_with_ack(state: &HostState) -> StatusCode {
 }
 
 async fn send_keys_with_ack(state: &HostState, keys: &[u8]) -> StatusCode {
+    state.note_input(keys);
     let (written, acknowledged) = tokio::sync::oneshot::channel();
     if state
         .input_tx
@@ -1561,7 +1764,10 @@ async fn host_interrupt_handler(
         return StatusCode::CONFLICT;
     }
     match turn.cancel.send(()) {
-        Ok(()) => StatusCode::OK,
+        Ok(()) => {
+            state.note_ctrl_c();
+            StatusCode::OK
+        }
         Err(_) => StatusCode::GONE,
     }
 }
@@ -1635,6 +1841,7 @@ async fn host_stream_handler(
                 msg = socket.recv() => {
                     match msg {
                         Some(Ok(Message::Binary(b))) => {
+                            state.note_input(&b);
                             let _ = input_tx.send(PtyInput {bytes: b.to_vec(), written: None});
                         }
                         Some(Ok(Message::Text(t))) => {
@@ -1648,6 +1855,7 @@ async fn host_stream_handler(
                                     }
                                     continue;
                                 }
+                            state.note_input(t.as_bytes());
                             let _ = input_tx.send(PtyInput {bytes: t.as_bytes().to_vec(), written: None});
                         }
                         Some(Ok(Message::Close(_))) | None => break,
@@ -2131,6 +2339,119 @@ mod tests {
     use super::*;
 
     #[test]
+    fn persisted_scrollback_is_bounded_and_restores_only_its_tail() {
+        let dir = tempfile::tempdir().expect("temp");
+        let path = dir.path().join("terminal.pty.log");
+        let mut output = Scrollback::load_or_new(16, path.clone());
+        for _ in 0..20 {
+            output.append(b"0123456789abcdef");
+        }
+        assert!(fs::metadata(&path).expect("log").len() <= 32);
+        drop(output);
+        let restored = Scrollback::load_or_new(16, path);
+        assert_eq!(restored.bytes(), b"0123456789abcdef");
+        assert!(restored.live_bytes().is_empty());
+    }
+
+    #[test]
+    fn session_cleanup_removes_raw_history_without_removing_other_files() {
+        let dir = tempfile::tempdir().expect("temp");
+        let record = dir.path().join("session.json");
+        let log = record.with_extension("pty.log");
+        let other = dir.path().join("other.json");
+        for path in [&record, &log, &other] {
+            fs::write(path, b"fixture").expect("fixture");
+        }
+        remove_session_files(&record);
+        assert!(!record.exists());
+        assert!(!log.exists());
+        assert!(other.exists());
+    }
+
+    #[test]
+    fn exit_reason_prefers_stop_then_recent_ctrl_c() {
+        assert_eq!(
+            classify_exit(true, Some(Duration::ZERO)),
+            ExitReason::Stopped
+        );
+        assert_eq!(
+            classify_exit(false, Some(Duration::from_secs(2))),
+            ExitReason::Interrupted
+        );
+        assert_eq!(
+            classify_exit(false, Some(Duration::from_secs(60))),
+            ExitReason::Exited
+        );
+        assert_eq!(classify_exit(false, None), ExitReason::Exited);
+    }
+
+    #[test]
+    fn lost_hosts_are_reported_once_and_live_ones_kept() {
+        let dir = tempfile::tempdir().expect("temp");
+        let record = |id: &str, host_pid: u32| SessionRecord {
+            session_id: id.into(),
+            agent: "claude-code".into(),
+            repo_path: String::new(),
+            model: None,
+            host_pid,
+            child_pid: 0,
+            port: 1,
+            token: "t".into(),
+            started_at: String::new(),
+            native_id: None,
+        };
+        for r in [
+            record("gone", 4_000_000_000),
+            record("alive", std::process::id()),
+        ] {
+            fs::write(
+                dir.path().join(format!("{}.json", r.session_id)),
+                serde_json::to_vec(&r).expect("json"),
+            )
+            .expect("write");
+        }
+        fs::write(dir.path().join("gone.pty.log"), b"x").expect("log");
+        let lost = take_lost_in(dir.path());
+        assert_eq!(
+            lost.iter()
+                .map(|r| r.session_id.as_str())
+                .collect::<Vec<_>>(),
+            ["gone"]
+        );
+        assert!(!dir.path().join("gone.json").exists());
+        assert!(!dir.path().join("gone.pty.log").exists());
+        assert!(dir.path().join("alive.json").exists());
+        let info: ExitInfo =
+            serde_json::from_slice(&fs::read(dir.path().join("gone.exit")).expect("exit"))
+                .expect("parse");
+        assert_eq!(info.reason, ExitReason::HostLost);
+        assert!(take_lost_in(dir.path()).is_empty(), "reported once");
+    }
+
+    #[test]
+    fn orphan_cleanup_keeps_live_and_starting_hosts() {
+        let dir = tempfile::tempdir().expect("temp");
+        let path = dir.path().join("session.pty.log");
+        fs::write(&path, b"old output").expect("log");
+        prune_orphaned_history(&path);
+        assert!(path.exists(), "new hosts need time to publish their record");
+        let file = fs::OpenOptions::new().write(true).open(&path).expect("log");
+        file.set_times(
+            fs::FileTimes::new()
+                .set_modified(std::time::SystemTime::now() - Duration::from_secs(120)),
+        )
+        .expect("age");
+        drop(file);
+        let record = path.with_file_name("session.json");
+        fs::write(&record, b"{}").expect("record");
+        prune_orphaned_history(&path);
+        assert!(path.exists());
+        fs::remove_file(record).expect("remove record");
+        prune_orphaned_history(&path);
+        assert!(!path.exists());
+    }
+
+    #[test]
     fn terminal_cursor_keeps_history_and_returns_only_new_bytes() {
         let mut output = Scrollback::new(10);
         output.append(b"history");
@@ -2173,6 +2494,7 @@ mod tests {
             resize: Arc::new(|_, _| {}),
             turn: None,
             recent_input_ids: Arc::new(Mutex::new(std::collections::VecDeque::new())),
+            last_ctrl_c: Arc::new(Mutex::new(None)),
         });
         let mut headers = HeaderMap::new();
         headers.insert("host", "127.0.0.1:41738".parse().expect("host"));
@@ -2257,6 +2579,7 @@ mod tests {
                 resize: Arc::new(|_, _| {}),
                 turn,
                 recent_input_ids: Arc::new(Mutex::new(std::collections::VecDeque::new())),
+                last_ctrl_c: Arc::new(Mutex::new(None)),
             })
         };
         let mut headers = HeaderMap::new();
@@ -2297,6 +2620,7 @@ mod tests {
             resize: Arc::new(|_, _| {}),
             turn: None,
             recent_input_ids: Arc::new(Mutex::new(std::collections::VecDeque::new())),
+            last_ctrl_c: Arc::new(Mutex::new(None)),
         });
         let mut headers = HeaderMap::new();
         headers.insert("host", "127.0.0.1:41738".parse().expect("host"));
@@ -2364,6 +2688,7 @@ mod tests {
             resize: Arc::new(|_, _| {}),
             turn: None,
             recent_input_ids: Arc::new(Mutex::new(std::collections::VecDeque::new())),
+            last_ctrl_c: Arc::new(Mutex::new(None)),
         });
         let mut headers = HeaderMap::new();
         headers.insert("host", "127.0.0.1:41738".parse().expect("host"));
@@ -2575,6 +2900,7 @@ mod tests {
                 resize: Arc::new(|_, _| {}),
                 turn: None,
                 recent_input_ids: Arc::new(Mutex::new(std::collections::VecDeque::new())),
+                last_ctrl_c: Arc::new(Mutex::new(None)),
             });
             let mut headers = HeaderMap::new();
             headers.insert("host", "127.0.0.1:41738".parse().expect("host"));
@@ -2612,6 +2938,7 @@ mod tests {
             resize: Arc::new(|_, _| {}),
             turn: None,
             recent_input_ids: Arc::new(Mutex::new(std::collections::VecDeque::new())),
+            last_ctrl_c: Arc::new(Mutex::new(None)),
         });
         let mut headers = HeaderMap::new();
         headers.insert("host", "127.0.0.1:41738".parse().expect("host"));
@@ -2693,6 +3020,7 @@ mod tests {
             resize: Arc::new(|_, _| {}),
             turn: None,
             recent_input_ids: Arc::new(Mutex::new(std::collections::VecDeque::new())),
+            last_ctrl_c: Arc::new(Mutex::new(None)),
         });
         state
             .scrollback
@@ -3151,6 +3479,7 @@ mod tests {
             resize: Arc::new(|_, _| {}),
             turn: None,
             recent_input_ids: Arc::new(Mutex::new(std::collections::VecDeque::new())),
+            last_ctrl_c: Arc::new(Mutex::new(None)),
         });
         let mut headers = HeaderMap::new();
         headers.insert("host", "127.0.0.1:41738".parse().expect("host"));
@@ -3310,6 +3639,7 @@ mod launch_effort_tests {
             protocol: false,
             turn: None,
             recent_input_ids: Arc::new(Mutex::new(std::collections::VecDeque::new())),
+            last_ctrl_c: Arc::new(Mutex::new(None)),
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await

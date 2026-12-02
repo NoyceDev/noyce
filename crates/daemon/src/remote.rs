@@ -662,7 +662,7 @@ async fn run_connection(
                 };
                 let request_type = value.get("type").cloned().unwrap_or(Value::Null);
                 if request_type.as_str()==Some("interrupt") {room.activity().await;}
-                if matches!(request_type.as_str(),Some("terminal_screen"|"terminal_input"|"activity"|"prompt"|"launch"|"switch"|"workspaces"|"schedule"|"cancel_schedule"|"send_now"|"resume_on_reset"|"approval"|"repo_files"|"repo_file"|"save_repo_file"|"workspace_terminal"|"close_workspace_terminal"|"changes"|"artifacts"|"upload_attachment"|"quick_actions"|"continue_here"|"worktree_status"|"worktree_merge"|"worktree_discard"|"worktree_open_pr"|"worktree_archive"|"worktree_recover"|"git_pr_status"|"git_commit"|"git_push"|"git_branches" | "git_switch_branch"|"git_open_pr"|"worktree_move"|"approvals"|"trust_folder"|"profiles"|"save_profile"|"delete_profile"|"tasks"|"task_preview"|"task_start_worktree"|"orchestration_list"|"orchestration_create"|"orchestration_run"|"orchestration_cancel"|"orchestration_worker_update"|"remote_design_start"|"remote_design_status"|"remote_design_frame"|"remote_design_input"|"remote_design_revoke"|"playwright_status"|"playwright_configure"|"playwright_run"|"playwright_cancel"|"android_devices"|"android_action"|"ios_simulators"|"ios_action"|"desktop_qa_windows"|"desktop_qa_authorize"|"desktop_qa_action"|"desktop_qa_stop"|"host_capabilities"|"ssh_targets"|"ssh_target_save"|"ssh_target_delete"|"ssh_tunnel_open"|"ssh_tunnel_close"|"ssh_probe"|"cloud_env_list"|"cloud_env_preview"|"cloud_env_provision"|"cloud_env_reconcile"|"cloud_env_teardown"|"mcp_preview_registration"|"mcp_gateway_list"|"mcp_gateway_request"|"mcp_gateway_authorize"|"mcp_gateway_execute"|"plugin_list"|"plugin_preview"|"plugin_install"|"plugin_toggle"|"plugin_remove"|"plugin_rollback"|"automation_jobs_list"|"automation_job_create"|"automation_job_pause"|"automation_job_cancel"|"automation_job_trigger"|"chat_queue_list"|"chat_queue_add"|"chat_queue_update"|"chat_queue_delete"|"bot_connectors_list"|"bot_connector_save"|"bot_ingest_event"|"bot_task_action"|"bot_memory_get"|"bot_memory_save"|"bot_memory_clear"|"bot_memory_export"|"bot_memory_delete"|"dictation_status"|"dictation_configure"|"dictation_transcribe")) {room.activity().await;}
+                if matches!(request_type.as_str(),Some("terminal_screen"|"terminal_input"|"activity"|"prompt"|"launch"|"switch"|"workspaces"|"schedule"|"cancel_schedule"|"send_now"|"resume_on_reset"|"approval"|"repo_files"|"repo_file"|"save_repo_file"|"workspace_terminal"|"close_workspace_terminal"|"changes"|"artifacts"|"upload_attachment"|"quick_actions"|"continue_here"|"worktree_status"|"worktree_merge"|"worktree_discard"|"worktree_open_pr"|"worktree_archive"|"worktree_recover"|"git_pr_status"|"git_commit"|"git_push"|"git_sync"|"git_branches" | "git_switch_branch"|"git_open_pr"|"worktree_move"|"approvals"|"trust_folder"|"profiles"|"save_profile"|"delete_profile"|"tasks"|"task_preview"|"task_start_worktree"|"orchestration_list"|"orchestration_create"|"orchestration_run"|"orchestration_cancel"|"orchestration_worker_update"|"remote_design_start"|"remote_design_status"|"remote_design_frame"|"remote_design_input"|"remote_design_revoke"|"playwright_status"|"playwright_configure"|"playwright_run"|"playwright_cancel"|"android_devices"|"android_action"|"ios_simulators"|"ios_action"|"desktop_qa_windows"|"desktop_qa_authorize"|"desktop_qa_action"|"desktop_qa_stop"|"host_capabilities"|"ssh_targets"|"ssh_target_save"|"ssh_target_delete"|"ssh_tunnel_open"|"ssh_tunnel_close"|"ssh_probe"|"cloud_env_list"|"cloud_env_preview"|"cloud_env_provision"|"cloud_env_reconcile"|"cloud_env_teardown"|"mcp_preview_registration"|"mcp_gateway_list"|"mcp_gateway_request"|"mcp_gateway_authorize"|"mcp_gateway_execute"|"plugin_list"|"plugin_preview"|"plugin_install"|"plugin_toggle"|"plugin_remove"|"plugin_rollback"|"automation_jobs_list"|"automation_job_create"|"automation_job_pause"|"automation_job_cancel"|"automation_job_trigger"|"chat_queue_list"|"chat_queue_add"|"chat_queue_update"|"chat_queue_delete"|"bot_connectors_list"|"bot_connector_save"|"bot_ingest_event"|"bot_task_action"|"bot_memory_get"|"bot_memory_save"|"bot_memory_clear"|"bot_memory_export"|"bot_memory_delete"|"dictation_status"|"dictation_configure"|"dictation_transcribe")) {room.activity().await;}
                 if request_type.as_str()==Some("activity") {continue;}
                 let mut response = if matches!(request_type.as_str(),Some("devices")) {
                     if let Some(controller)=room.controller.upgrade() { controller.command(value).await } else {json!({"type":"error","message":"Update your desktop to manage devices."})}
@@ -707,6 +707,30 @@ fn chunk_response(value: &Value) -> Result<Vec<Value>, serde_json::Error> {
         start = end;
     }
     Ok(parts)
+}
+
+/// Why the chat's hosted agent last ended, and whether Gnomcode restarted it; `exit` is null
+/// when none was recorded, or while a host Gnomcode did not restart runs the chat.
+async fn agent_exit(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
+    let id = request["session_id"].as_str().unwrap_or("");
+    let hosted = gnomcode_pty::list_active_sessions();
+    let (running, host) = {
+        let guard = db.lock().await;
+        let sessions = guard.list_active_sessions(usize::MAX).unwrap_or_default();
+        let running = conversation_host(&guard, id, &sessions, &hosted)
+            .ok()
+            .flatten()
+            .is_some();
+        let host = guard
+            .conversation_target(id)
+            .ok()
+            .flatten()
+            .map_or_else(|| id.to_owned(), |(host, _, _)| host);
+        (running, host)
+    };
+    // After an automatic restart the new host runs, and the chat still says what happened.
+    let exit = gnomcode_pty::read_exit_info(&host).filter(|exit| !running || exit.resumed);
+    json!({"type": "agent_exit", "session_id": id, "exit": exit})
 }
 
 /// The newest step shown in a hosted agent's terminal, in plain words, for the working line.
@@ -862,6 +886,7 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
         }),
         Some("chat_image") => crate::chat_images::remote_command(db, &request).await,
         Some("agent_activity") => agent_activity(db, &request).await,
+        Some("agent_exit") => agent_exit(db, &request).await,
         Some("switch_target") => {
             let current = request["current"].as_str().unwrap_or("").to_owned();
             let db = db.lock().await;
@@ -1008,10 +1033,13 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
         // from the local API, which a Remote client cannot reach.
         Some("provider_usage") => {
             let now = chrono::Utc::now();
-            let overviews = {
-                let guard = db.lock().await;
+            let db = db.clone();
+            let overviews = tokio::task::spawn_blocking(move || {
+                let guard = db.blocking_lock();
                 crate::api::providers::provider_usage_overviews(&guard, now)
-            };
+            })
+            .await
+            .unwrap_or_else(|_| Err(gnomcode_store::Error::Migration("usage task failed".into())));
             match overviews {
                 Ok(providers) => json!({"type":"provider_usage","providers":providers}),
                 Err(_) => json!({
@@ -1335,15 +1363,9 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
             let Some(text) = request.get("text").and_then(Value::as_str) else {
                 return json!({"type":"error","message":"Missing prompt"});
             };
-            if text.trim().is_empty()
-                || text.encode_utf16().count() > 4000
-                || text
-                    .chars()
-                    .any(|character| character.is_control() && !matches!(character, '\n' | '\t'))
-                || text.trim_start().starts_with('/')
-            {
+            let Ok(text) = crate::api::validate_prompt_text(text) else {
                 return json!({"type":"error","message":"Invalid prompt"});
-            }
+            };
             let queue_if_busy = request
                 .get("queue_if_busy")
                 .and_then(Value::as_bool)
@@ -1353,7 +1375,16 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
                 .and_then(Value::as_str)
                 .and_then(crate::api::valid_message_id)
                 .map(ToOwned::to_owned);
-            match crate::deliver_conversation_prompt(db, session_id, text).await {
+            if let Some(id) = prompt_id.as_deref()
+                && let Some(status) = crate::claim_prompt_id(session_id, id)
+            {
+                return json!({"type": "prompt_ack", "session_id": session_id, "status": status, "id": id, "deduplicated": true});
+            }
+            let delivered = crate::deliver_conversation_prompt(db, session_id, text).await;
+            if let Some(id) = prompt_id.as_deref() {
+                crate::settle_prompt_id(session_id, id, delivered.is_ok().then_some("sent"));
+            }
+            match delivered {
                 Ok(()) => json!({
                     "type": "prompt_ack",
                     "session_id": session_id,
@@ -1376,7 +1407,7 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
         Some(
             "worktree_status" | "worktree_merge" | "worktree_discard" | "worktree_open_pr"
             | "worktree_archive" | "worktree_recover" | "git_pr_status" | "git_commit" | "git_push"
-            | "git_branches" | "git_switch_branch" | "git_open_pr" | "worktree_move"
+            | "git_sync" | "git_branches" | "git_switch_branch" | "git_open_pr" | "worktree_move"
             | "session_changes",
         ) => crate::worktree_api::remote_command(db, &request).await,
         Some("profiles" | "save_profile" | "delete_profile") => {
@@ -2177,15 +2208,29 @@ pub(crate) fn conversation_sessions(
             })
         });
         let now = chrono::Utc::now();
-        let limits = crate::api::conversation_quota(&quota, agent, now);
+        // Limits follow the account this conversation runs under (host or WSL distro).
+        let scoped_quota = launch.as_ref().map_or_else(
+            || quota.clone(),
+            |launch| {
+                gnomcode_core::quota::prefer_origin(
+                    &quota,
+                    &gnomcode_core::wsl::origin_of(&launch.repo),
+                )
+            },
+        );
+        let limits = crate::api::conversation_quota(&scoped_quota, agent, now);
         let active_model = observed
             .and_then(|s| s.model.as_deref())
             .or_else(|| host.and_then(|h| h.model.as_deref()));
         let provider_slug = crate::agent_for_model("@default", Some(agent)).unwrap_or(agent);
         let model_pool =
             active_model.and_then(|m| db.quota_pool_for_model(provider_slug, m).ok().flatten());
-        let header_limit =
-            crate::api::conversation_headline_quota(&quota, model_pool.as_deref(), agent, now);
+        let header_limit = crate::api::conversation_headline_quota(
+            &scoped_quota,
+            model_pool.as_deref(),
+            agent,
+            now,
+        );
         row["agent"] = json!(agent);
         if let Some(label) = observed
             .and_then(|session| gnomcode_core::surface_label(agent, session.surface.as_str()))
@@ -3854,6 +3899,28 @@ mod tests {
             .await;
             assert_eq!(response["message"], "Invalid prompt");
         }
+    }
+
+    #[tokio::test]
+    async fn remote_prompt_uses_the_desktop_length_and_windows_line_endings() {
+        let db = Arc::new(Mutex::new(Database::open_in_memory().expect("database")));
+        for text in ["a".repeat(5_000), "first\r\nsecond".to_owned()] {
+            let response = dispatch(
+                &db,
+                json!({"type":"prompt","session_id":"missing","text":text}),
+            )
+            .await;
+            assert_ne!(
+                response["message"], "Invalid prompt",
+                "valid text must reach session resolution"
+            );
+        }
+        let response = dispatch(
+            &db,
+            json!({"type":"prompt","session_id":"missing","text":"a".repeat(100_001)}),
+        )
+        .await;
+        assert_eq!(response["message"], "Invalid prompt");
     }
 
     #[tokio::test]

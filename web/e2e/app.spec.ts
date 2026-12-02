@@ -1,5 +1,15 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from './fixtures';
+import type { Page } from '@playwright/test';
+
+async function managedTerminalFixture(page: Page) {
+  await page.route(/\/api\/v1\/sessions\?/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const [index, session] of (body.sessions || []).entries()) { session.managed = true; session.hosted_id = `terminal-fixture-${index}`; }
+    await route.fulfill({ response, json: body });
+  });
+}
 
 // The shared app against a real daemon seeded with anonymized fixtures (sample-project, Claude
 // Code and Codex). Covers every screen, the overview panel, settings that save, old links,
@@ -241,6 +251,40 @@ test('a queued message lists in send order and Send now asks the computer to sen
   await expect.poll(() => sentNow).toMatchObject({ type: 'send_now', id: 'q-2' });
 });
 
+test('a chat says why its agent ended and offers Resume; an automatic restart is reported once', async ({ page, openApp }) => {
+  let exit: Record<string, unknown> | null = { reason: 'interrupted', at: '2026-12-02T10:00:00Z' };
+  let resumed: Record<string, unknown> | null = null;
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON?.() ?? {};
+    if (body.type === 'agent_exit') return route.fulfill({ json: { type: 'agent_exit', session_id: body.session_id, exit } });
+    if (body.type === 'resume_session') { resumed = body; exit = null; return route.fulfill({ json: { type: 'resume_session_ack', session_id: body.session_id } }); }
+    return route.continue();
+  });
+  // Only chats Gnomcode runs have a host that can end; mark the listed ones as such, not working.
+  await page.route('**/api/v1/sessions?page=1*', async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    for (const row of json.sessions || []) { row.managed = true; row.live = { state: 'idle', basis: 'exact', step: '' }; row.home_group = 'recent'; }
+    return route.fulfill({ response, json });
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const notice = page.locator('.notice', { hasText: 'Ctrl+C' });
+  await expect(notice).toContainText('The agent ended after Ctrl+C or Interrupt. Resume to continue where it stopped.');
+  await notice.getByRole('button', { name: 'Resume' }).click();
+  await expect.poll(() => resumed).toMatchObject({ type: 'resume_session' });
+  await expect(notice).toHaveCount(0);
+
+  exit = { reason: 'host_lost', at: '2026-12-02T11:00:00Z', resumed: true };
+  const restarted = page.locator('.notice', { hasText: 'restarted it automatically' });
+  await expect(restarted).toContainText('its Gnomcode host closed', { timeout: 10000 });
+  await restarted.getByRole('button', { name: 'Dismiss' }).click();
+  await expect(restarted).toHaveCount(0);
+  await page.waitForTimeout(5500);
+  await expect(restarted).toHaveCount(0);
+});
+
 test('a permission the agent asks for in its terminal shows in the chat and opens the terminal', async ({ page, openApp }) => {
   await page.route('**/api/v1/command', (route) => {
     const body = route.request().postDataJSON?.() ?? {};
@@ -355,7 +399,8 @@ test('editing a scheduled message can change when it sends; a queued one edits t
   expect(Math.abs(due - (inAnHour + 3600))).toBeLessThan(120);
 });
 
-test.fixme('the agent terminal sets its size only when it opens or you type, and takes the size the agent draws for', async ({ page, openApp }) => {
+test('the agent terminal sets its size only when it opens or you type, and takes the size the agent draws for', async ({ page, openApp }) => {
+  await managedTerminalFixture(page);
   const polls: { cols?: number; rows?: number }[] = [];
   await page.route('**/api/v1/command', (route) => {
     const body = route.request().postDataJSON?.() ?? {};
@@ -393,7 +438,8 @@ test.fixme('the agent terminal sets its size only when it opens or you type, and
 test.describe('on a touch phone', () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
 
-  test.fixme('the terminal offers the keys a phone keyboard lacks, and they reach the agent in order', async ({ page, openApp }) => {
+  test('the terminal offers the keys a phone keyboard lacks, and they reach the agent in order', async ({ page, openApp }) => {
+    await managedTerminalFixture(page);
     const sent: string[] = [];
     await page.route('**/api/v1/command', (route) => {
       const body = route.request().postDataJSON?.() ?? {};
@@ -633,7 +679,7 @@ test('an inline filename opens in Monaco and saves with the opened revision', as
   }));
 });
 
-test.fixme('an external file change keeps the draft and reloads the disk copy on request', async ({ page, openApp }) => {
+test('an external file change keeps the draft and reloads the disk copy on request', async ({ page, openApp }) => {
   let reads = 0;
   await page.route('**/api/v1/sessions/*/chat?*', (route) => route.fulfill({ json: [{
     event_id: 'conflict-file-link', role: 'assistant', created_at: new Date().toISOString(),
@@ -664,21 +710,22 @@ test.fixme('an external file change keeps the draft and reloads the disk copy on
   const file = page.getByRole('region', { name: 'File Chat.tsx' });
   await file.getByRole('button', { name: 'Edit', exact: true }).click();
   const editor = file.locator('.monaco-editor');
-  await editor.click();
+  await file.getByRole('textbox', { name: 'Edit Chat.tsx', exact: true }).focus();
   await page.keyboard.press('ControlOrMeta+A');
   await page.keyboard.insertText('const local = "draft";');
   await file.getByRole('button', { name: 'Save', exact: true }).click();
 
   await expect(editor.locator('.view-lines')).toContainText('const local = "draft";');
-  await expect(file.getByText('File changed on disk. Review the latest version before saving.')).toBeVisible();
+  await expect(file.getByText(/This file changed on disk after you started editing\. Your edits are kept here/)).toBeVisible();
   await page.reload();
   await page.locator('.chat-row').first().click();
   await page.getByRole('link', { name: 'Chat.tsx' }).click();
   const restored = page.getByRole('region', { name: 'File Chat.tsx' });
   await expect(restored.getByText('Recovered unsaved changes, but the file also changed on disk.')).toBeVisible();
   await expect(restored.locator('.view-lines')).toContainText('const local = "draft";');
-  await page.locator('[data-pane^="file"]').getByRole('button', { name: 'Reload from disk' }).dispatchEvent('click');
-  await expect(page.locator('[data-pane^="file"]').getByText('const disk = "external";')).toBeVisible();
+  await restored.getByRole('button', { name: 'Reload from disk' }).click();
+  await page.getByRole('button', { name: 'Discard edits' }).click();
+  await expect(restored).toContainText('const disk = "external";');
 });
 
 test('an image opens in a viewer you can zoom with buttons, the wheel and a double-click, and move by dragging', async ({ page, openApp }) => {
@@ -1026,7 +1073,7 @@ test('Overview distinguishes artifact and queue load failures from empty results
   const toggle = page.getByRole('button', { name: 'Show overview' });
   if (await toggle.isVisible()) await toggle.click();
   const overview = page.getByRole('complementary', { name: 'Overview' });
-  await expect(overview.getByText('Could not load artifacts.')).toBeVisible();
+  await expect(overview.getByText(/^Could not load artifacts: /)).toBeVisible();
   await expect(overview.getByText('Could not load queued messages.')).toBeVisible();
   await expect(overview.getByText('Messages you send while the agent works', { exact: false })).toHaveCount(0);
   unavailable = false;
@@ -1292,7 +1339,7 @@ test('provider session approval shows exact scope and sends an explicit scoped d
   await expect.poll(() => decisions).toEqual([{ decision: 'allow', scope: 'provider_session' }]);
 });
 
-test.fixme('dragging a panel creates a nested split and can move it into another tab group', async ({ page, openApp }) => {
+test('dragging a panel creates a nested split and can move it into another tab group', async ({ page, openApp }) => {
   await openApp();
   await page.locator('.chat-row').first().click();
   const show = page.getByRole('button', { name: 'Show overview' });
@@ -1305,8 +1352,9 @@ test.fixme('dragging a panel creates a nested split and can move it into another
   await handle.dragTo(overview, { targetPosition: { x: bounds.width / 2, y: bounds.height - 12 } });
   const divider = page.getByRole('separator', { name: 'Resize Chat and Terminal' });
   await expect(divider).toHaveAttribute('aria-orientation', 'horizontal');
+  const ratio = Number(await divider.getAttribute('aria-valuenow'));
   await divider.press('ArrowDown');
-  await expect(divider).toHaveAttribute('aria-valuenow', '68');
+  await expect(divider).toHaveAttribute('aria-valuenow', String(ratio + 3));
   const chat = page.getByRole('region', { name: 'Conversation' });
   await handle.dragTo(chat);
   const tabs = page.getByRole('group', { name: 'Grouped panes' });
@@ -1325,10 +1373,11 @@ test.fixme('dragging a panel creates a nested split and can move it into another
   await page.getByRole('combobox', { name: 'Placement', exact: true }).selectOption('top');
   await page.getByRole('button', { name: 'Move pane', exact: true }).press('Enter');
   await expect(move).toBeFocused();
-  await expect(page.getByRole('separator', { name: 'Resize Chat and Overview' })).toHaveAttribute('aria-orientation', 'horizontal');
+  await expect.poll(async () => (await chat.boundingBox())!.y < (await overview.boundingBox())!.y).toBe(true);
 });
 
-test.fixme('responsive 3x3 grid supports independent per-row ratios, state-preserving moves, explicit sidebar collapse and WCAG AA', async ({ page, openApp }) => {
+test('responsive 9x9 grid supports independent per-row ratios, state-preserving moves, explicit sidebar collapse and WCAG AA', async ({ page, openApp }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.route('**/api/v1/sessions/*/chat?*', (route) => route.fulfill({ json: [{
     event_id: 'grid-file-link', role: 'assistant', created_at: new Date().toISOString(),
@@ -1358,13 +1407,13 @@ test.fixme('responsive 3x3 grid supports independent per-row ratios, state-prese
   await page.locator('[data-pane^="file"]').getByRole('button', { name: 'Edit', exact: true }).click();
   const editor = page.locator('[data-pane^="file"] .monaco-editor');
   await expect(editor).toBeVisible();
-  await editor.click();
+  await page.getByRole('textbox', { name: 'Edit Chat.tsx', exact: true }).focus();
   await page.keyboard.type('// draft-1\n');
 
   // Move File right of Chat (Row 0 becomes Chat | File | Overview), and keep Terminal in Row 1
   const move = page.getByLabel('Move workspace pane', { exact: true });
   await move.click();
-  await page.getByRole('combobox', { name: 'Pane', exact: true }).selectOption('file');
+  await page.getByRole('combobox', { name: 'Pane', exact: true }).selectOption('file:src/Chat.tsx');
   await page.getByRole('combobox', { name: 'Placement', exact: true }).selectOption('right');
   await page.getByRole('combobox', { name: 'Target', exact: true }).selectOption('chat');
   await page.getByRole('button', { name: 'Move pane', exact: true }).click();
@@ -1399,7 +1448,7 @@ test.fixme('responsive 3x3 grid supports independent per-row ratios, state-prese
   expect(axe.violations).toEqual([]);
 });
 
-test.fixme('quick open (Ctrl+P) and command palette (Ctrl+Shift+P) index files, preserve drafts across tab switches, and meet WCAG AA', async ({ page, openApp }) => {
+test('quick open (Ctrl+P) and command palette (Ctrl+Shift+P) index files, preserve drafts across tab switches, and meet WCAG AA', async ({ page, openApp }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.route('**/api/v1/command', (route) => {
     const body = route.request().postDataJSON();
@@ -1428,7 +1477,7 @@ test.fixme('quick open (Ctrl+P) and command palette (Ctrl+Shift+P) index files, 
   await page.locator('[data-pane^="file"]').getByRole('button', { name: 'Edit', exact: true }).click();
   const editor = page.locator('[data-pane^="file"] .monaco-editor');
   await expect(editor).toBeVisible();
-  await editor.click();
+  await page.getByRole('textbox', { name: 'Edit PaletteTarget.tsx', exact: true }).focus();
   await page.keyboard.press('Enter');
   await page.keyboard.type('// qo-draft');
 
@@ -1437,10 +1486,11 @@ test.fixme('quick open (Ctrl+P) and command palette (Ctrl+Shift+P) index files, 
 
   await page.keyboard.press('Control+p');
   await page.getByRole('dialog', { name: 'Quick open' }).getByRole('textbox', { name: 'Quick open' }).fill('PaletteTarget');
-  await page.keyboard.press('Escape');
+  await page.getByRole('dialog', { name: 'Quick open' }).getByRole('option', { name: /Open tab/ }).click();
+  await expect(page.getByRole('region', { name: 'File PaletteTarget.tsx', exact: true })).toContainText('// qo-draft');
 
   // Open Command Palette with Ctrl+Shift+P, check Axe, then Escape restores focus
-  const searchBtn = page.locator('button:visible').first();
+  const searchBtn = page.getByRole('button', { name: 'Search', exact: true });
   await searchBtn.focus();
   await page.keyboard.press('Control+Shift+P');
   const cmdPalette = page.getByRole('dialog', { name: 'Command palette' });
@@ -1484,6 +1534,7 @@ test('sources: validation, isolated markdown/pdf/image previews before send, can
   // Keyboard upload via Attach files button + file chooser (unsupported + valid markdown + duplicate)
   const attachBtn = page.getByRole('button', { name: 'Attach files' });
   await attachBtn.focus();
+  await expect(attachBtn).toBeFocused();
   const [chooser1] = await Promise.all([
     page.waitForEvent('filechooser'),
     page.keyboard.press('Enter'),
@@ -1678,6 +1729,9 @@ test('session toolbar: git menu states, dirty switch guard, failed push, narrow 
     if (body.type === 'git_push') {
       return route.fulfill({ json: { type: 'error', message: 'Remote rejected push (non-fast-forward).' } });
     }
+    if (body.type === 'git_sync') {
+      return route.fulfill({ json: { type: 'error', message: 'feat/demo and origin/feat/demo have diverged (1 to push, 3 to pull).' } });
+    }
     return route.continue();
   });
 
@@ -1687,6 +1741,14 @@ test('session toolbar: git menu states, dirty switch guard, failed push, narrow 
   const toolbar = page.getByRole('region', { name: 'Session Git and Sources' });
   await expect(toolbar.getByText('feat/demo')).toBeVisible();
   await expect(toolbar.getByRole('button', { name: /View 1 changed files/ })).toBeVisible();
+
+  // Sync shows pull/push counts and explains a failure without opening the menu.
+  const sync = toolbar.getByRole('button', { name: 'Sync with origin/feat/demo: 0 to pull, 1 to push' });
+  await expect(sync).toContainText('0\u2193 1\u2191');
+  await sync.click();
+  await expect(toolbar.getByRole('alert')).toContainText('have diverged (1 to push, 3 to pull)');
+  await toolbar.getByRole('button', { name: 'Dismiss error' }).click();
+  await expect(toolbar.getByRole('alert')).toHaveCount(0);
 
   await toolbar.getByRole('button', { name: 'Git' }).click();
   const menu = page.getByRole('menu', { name: 'Session Git actions' });
@@ -1791,7 +1853,8 @@ test('git pr: pre-flight target, existing PR CI/review selection, explicit agent
   expect(sentPrompt).toContain('clippy');
 });
 
-test.fixme('terminal continuity: capability note, dropped stream reattach, scrollback restore, and WCAG AA', async ({ page, openApp }) => {
+test('terminal continuity: capability note, dropped stream reattach, scrollback restore, and WCAG AA', async ({ page, openApp }) => {
+  await managedTerminalFixture(page);
   await page.setViewportSize({ width: 1280, height: 800 });
   let failScreen = true;
 
@@ -1824,7 +1887,7 @@ test.fixme('terminal continuity: capability note, dropped stream reattach, scrol
 
   const termPane = page.locator('[data-pane="terminal"]');
   await expect(termPane).toBeVisible();
-  await expect(termPane).toContainText('External session');
+  await expect(termPane).toContainText('Agent terminal');
   await expect(termPane.getByRole('alert')).toContainText('Terminal stream disconnected.');
   await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/7c9dbb16-648e-4576-8ee6-5302e04efb04/ide-09-terminal.png' });
 

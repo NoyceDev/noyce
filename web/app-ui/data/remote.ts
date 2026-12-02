@@ -10,7 +10,7 @@ import { parseHostCapabilities, pickActiveHost, type HostCapabilities, type Pair
 export type LinkState = 'signed-out' | 'finding' | 'no-desktop' | 'approving' | 'connecting' | 'ready' | 'offline';
 
 type Reply = { type: string; session_id?: string; [key: string]: unknown };
-type Waiter = { type: string; match?: (r: Reply) => boolean; resolve: (r: Reply) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> };
+type Waiter = { requestType?: string; type: string; match?: (r: Reply) => boolean; resolve: (r: Reply) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> };
 type Sealed = { seal(value: unknown): Promise<unknown>; open(frame: unknown): Promise<unknown> };
 
 /** How long the page may be hidden before its link is rebuilt on return (a locked phone). */
@@ -89,13 +89,17 @@ export class RemoteLink {
     if (this.started) return;
     this.started = true;
     void this.connect();
+    // Signing out (or in) on another tab or device must move this link too.
+    supabase.auth.onAuthStateChange((event) => {
+      if (event === 'SIGNED_OUT') { this.reason = ''; this.failures = 0; void this.connect(); }
+    });
     // A phone that was locked or lost signal keeps a socket that looks open but is dead, and the
     // relay may still hold it. On coming back, reconnect unless the link was never away.
     const comeBack = () => {
       if (this.state === 'signed-out' || this.state === 'no-desktop' || this.state === 'approving') return;
       const away = this.hiddenAt ? Date.now() - this.hiddenAt : 0;
       this.hiddenAt = 0;
-      if (this.state !== 'ready' || !this.socket || this.socket.readyState !== WebSocket.OPEN) void this.connect();
+      if (away > RECONNECT_AFTER_AWAY_MS || this.state !== 'ready' || !this.socket || this.socket.readyState !== WebSocket.OPEN) void this.connect();
     };
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'hidden') this.hiddenAt = Date.now();
@@ -109,7 +113,7 @@ export class RemoteLink {
   request(value: Record<string, unknown>, type: string, match?: (r: Reply) => boolean, timeoutMs = 15000): Promise<Reply> {
     return new Promise((resolve, reject) => {
       if (this.state !== 'ready') return reject(new Error('Your desktop is not connected.'));
-      const waiter: Waiter = { type, match, resolve, reject, timer: setTimeout(() => {
+      const waiter: Waiter = { requestType: typeof value.type === 'string' ? value.type : undefined, type, match, resolve, reject, timer: setTimeout(() => {
         this.waiters = this.waiters.filter((w) => w !== waiter);
         reject(new Error('Your desktop did not answer. Check that it is awake.'));
       }, timeoutMs) };
@@ -142,7 +146,10 @@ export class RemoteLink {
 
   private deliver(reply: Reply) {
     if (reply.type === 'error') {
-      const waiter = this.waiters.shift();
+      // The desktop names the request an error answers; older desktops do not, so fall back to
+      // the oldest request rather than leave it waiting.
+      const named = typeof reply.request_type === 'string' ? this.waiters.findIndex((w) => w.requestType === reply.request_type) : -1;
+      const waiter = named >= 0 ? this.waiters.splice(named, 1)[0] : typeof reply.request_type === 'string' ? undefined : this.waiters.shift();
       if (waiter) {
         clearTimeout(waiter.timer);
         waiter.reject(new Error(typeof reply.message === 'string' ? reply.message : 'Your desktop refused that.'));
@@ -157,7 +164,7 @@ export class RemoteLink {
   }
 
   /** Picks the newest desktop with account access on and returns its approved offer. */
-  private async findOffer(owner: string): Promise<{ offer: DeviceOffer; name: string } | null> {
+  private async findOffer(owner: string, epoch: number): Promise<{ offer: DeviceOffer; name: string } | 'pending' | null> {
     const hosts = await supabase.from('spawnt_desktops').select('id,name,last_seen_at,remote_enabled').eq('user_id', owner).abortSignal(AbortSignal.timeout(10000));
     if (hosts.error) throw new Error('Directory unavailable');
     const nowMs = Date.now();
@@ -179,6 +186,7 @@ export class RemoteLink {
     this.desktopId = desktop.id;
     this.desktopName = desktop.name || 'Your desktop';
     for (let attempt = 0; attempt < 10; attempt++) {
+      if (epoch !== this.epoch) return null;
       let saved = await within(enrollmentDevice(owner, desktop.id), 10000);
       const requests = await supabase.from('spawnt_device_requests').select('id,state,revoked,offer').eq('user_id', owner).eq('desktop_id', desktop.id).eq('id', saved.offer.request_id!).abortSignal(AbortSignal.timeout(10000));
       if (requests.error) throw new Error('Directory unavailable');
@@ -200,7 +208,7 @@ export class RemoteLink {
       this.set('approving');
       await new Promise((r) => setTimeout(r, 3000));
     }
-    return null;
+    return epoch === this.epoch ? 'pending' : null;
   }
 
   private async connect() {
@@ -219,8 +227,14 @@ export class RemoteLink {
       if (!session) return this.set('signed-out');
       this.set(this.state === 'ready' ? 'connecting' : 'finding');
       // Approval can take a while (the desktop shows a prompt); the directory calls inside time out on their own.
-      const found = await this.findOffer(session.user.id);
+      const found = await this.findOffer(session.user.id, epoch);
       if (epoch !== this.epoch) return;
+      if (found === 'pending') {
+        this.reason = 'Your desktop has not approved this phone yet. Open Gnomcode on it and accept, then it connects on its own.';
+        this.set('offline');
+        this.retry = setTimeout(() => void this.connect(), 5000);
+        return;
+      }
       if (!found) return this.set('no-desktop');
       const link = found.offer;
       if (!/^[a-zA-Z0-9_-]{16,128}$/.test(link.room) || !/^[0-9a-f]{64}$/.test(link.key) || link.protocol_version !== 3) throw new Error('Update your desktop app.');
@@ -233,7 +247,9 @@ export class RemoteLink {
       ws.binaryType = 'arraybuffer';
       this.socket = ws;
       // A socket that opens but never finishes the handshake would sit at "connecting" for good.
-      const handshake = setTimeout(() => { if (ws === this.socket && this.state !== 'ready') ws.close(); }, HANDSHAKE_MS);
+      let unanswered = false;
+      let removed = false;
+      const handshake = setTimeout(() => { if (ws === this.socket && this.state !== 'ready') { unanswered = true; ws.close(); } }, HANDSHAKE_MS);
       let helloTimer: ReturnType<typeof setInterval> | undefined;
       const hello = () => { if (ws.readyState === WebSocket.OPEN) ws.send(new TextEncoder().encode(JSON.stringify({ type: 'hello', public_key: keys.publicHex }))); };
       let opened = false;
@@ -267,6 +283,7 @@ export class RemoteLink {
             void this.refreshCapabilities();
           }
           else if (reply.type === 'resume_rejected') {
+            removed = true;
             await forgetDevice(session.user.id, link.desktop_id);
             ws.close();
           } else this.deliver(reply);
@@ -277,7 +294,12 @@ export class RemoteLink {
         clearTimeout(handshake);
         if (ws !== this.socket || epoch !== this.epoch) return;
         this.waiters.splice(0).forEach((w) => { clearTimeout(w.timer); w.reject(new Error('Connection lost')); });
-        this.reason = event.reason === 'Peer disconnected' ? 'Your desktop went away. It may be asleep or closed.' : navigator.onLine === false ? 'This device is offline.' : !opened ? 'Another device may already be connected to your desktop, or the relay is unreachable.' : 'The connection dropped.';
+        this.reason = removed ? 'This phone was removed from your desktop. It will ask your desktop to approve it again; accept the prompt there.'
+          : event.reason === 'Peer disconnected' ? 'Your desktop went away. It may be asleep or closed.'
+          : navigator.onLine === false ? 'This device is offline.'
+          : unanswered ? 'Your desktop did not answer. Wake it and make sure Gnomcode is open; this retries on its own.'
+          : !opened ? 'Another device may already be connected to your desktop, or the relay is unreachable.'
+          : 'The connection dropped. Reconnecting on its own.';
         this.set('offline');
         // 2s, 4s, 8s ... up to 30s; a link that came up resets this.
         this.retry = setTimeout(() => void this.connect(), Math.min(30000, 2000 * 2 ** Math.min(this.failures++, 4)));

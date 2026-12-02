@@ -36,10 +36,19 @@ pub(crate) struct ProviderOverview {
     /// Why the opt-in live source is not refreshing this provider's readings.
     #[serde(skip_serializing_if = "Option::is_none")]
     source_issue: Option<String>,
-    /// Running WSL distros that also hold this agent's logs (`WSL: Ubuntu`). Limits stay
-    /// one per account: snapshots from both places merge on provider, pool and window.
+    /// Running WSL distros that also hold this agent's logs (`WSL: Ubuntu`). Limits are per
+    /// signed-in account: readings from Windows and a distro merge only when both are signed
+    /// in as the same account; otherwise each account gets its own card.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     wsl_sources: Vec<String>,
+    /// Account label (email, else where it lives). Set only when the provider has more than one
+    /// account, so single-account output is unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    account: Option<String>,
+    /// Quota origins (`""` for this computer, `wsl:<distro>`) this card covers; set with
+    /// `account` so a client can pick the card matching a conversation's origin.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    origins: Vec<String>,
 }
 
 fn wsl_root_has_logs(root: &std::path::Path) -> bool {
@@ -191,13 +200,90 @@ fn claude_statusline_enabled() -> bool {
         .is_some_and(|cmd| cmd.contains("gnomcode") && cmd.ends_with(" statusline"))
 }
 
-/// Builds one overview per provider from already-derived quota views.
+/// Builds overviews from already-derived quota views: one card per provider, or one per signed-in
+/// account when a provider has readings from several accounts.
 pub(super) fn provider_overviews(
+    views: Vec<QuotaPoolView>,
+    costs: std::collections::HashMap<String, ProviderCost>,
+    claude_api: bool,
+    claude_statusline: bool,
+    antigravity_api: bool,
+) -> Vec<ProviderOverview> {
+    provider_overviews_with(
+        views,
+        costs,
+        claude_api,
+        claude_statusline,
+        antigravity_api,
+        &crate::accounts::account_for,
+    )
+}
+
+/// One provider's readings for a single account: its label (set only when the provider has
+/// several accounts), the origins it covers and the windows.
+type AccountGroup = (Option<String>, Vec<String>, Vec<QuotaPoolView>);
+
+/// Splits one provider's windows into per-account groups. A single origin or a
+/// single resolved account yields one group, with duplicate pools from several origins reduced
+/// to the freshest reading. The resolver is only consulted when several origins exist.
+fn account_groups(
+    slug: &str,
+    windows: Vec<QuotaPoolView>,
+    resolve: &dyn Fn(&str, &str) -> crate::accounts::Account,
+) -> Vec<AccountGroup> {
+    let mut origins: Vec<String> = Vec::new();
+    for w in &windows {
+        if !origins.contains(&w.snapshot.origin) {
+            origins.push(w.snapshot.origin.clone());
+        }
+    }
+    if origins.len() <= 1 {
+        return vec![(None, Vec::new(), windows)];
+    }
+    origins.sort();
+    let mut groups: Vec<(String, String, Vec<String>, Vec<QuotaPoolView>)> = Vec::new();
+    for origin in &origins {
+        let account = resolve(slug, origin);
+        let slot = match groups.iter().position(|(key, _, _, _)| *key == account.key) {
+            Some(index) => index,
+            None => {
+                groups.push((account.key, account.label, Vec::new(), Vec::new()));
+                groups.len() - 1
+            }
+        };
+        groups[slot].2.push(origin.clone());
+        groups[slot].3.extend(
+            windows
+                .iter()
+                .filter(|w| w.snapshot.origin == *origin)
+                .cloned(),
+        );
+    }
+    let several = groups.len() > 1;
+    groups
+        .into_iter()
+        .map(|(_, label, origins, mut group)| {
+            // Same account seen from two places: keep the freshest reading per pool and window.
+            group.sort_by_key(|a| std::cmp::Reverse(a.snapshot.observed_at));
+            let mut seen = std::collections::HashSet::new();
+            group.retain(|w| seen.insert((w.snapshot.limit_id.clone(), w.snapshot.window)));
+            if several {
+                (Some(label), origins, group)
+            } else {
+                (None, Vec::new(), group)
+            }
+        })
+        .collect()
+}
+
+/// [`provider_overviews`] with an injectable account resolver `(provider, origin)`.
+pub(super) fn provider_overviews_with(
     views: Vec<QuotaPoolView>,
     mut costs: std::collections::HashMap<String, ProviderCost>,
     claude_api: bool,
     claude_statusline: bool,
     antigravity_api: bool,
+    resolve: &dyn Fn(&str, &str) -> crate::accounts::Account,
 ) -> Vec<ProviderOverview> {
     use gnomcode_core::TrustLevel;
     let mut by_provider: std::collections::BTreeMap<String, Vec<QuotaPoolView>> =
@@ -221,7 +307,16 @@ pub(super) fn provider_overviews(
     order
         .into_iter()
         .filter_map(|slug| {
-            let mut windows = by_provider.remove(&slug)?;
+            let windows = by_provider.remove(&slug)?;
+            Some(
+                account_groups(&slug, windows, resolve)
+                    .into_iter()
+                    .map(|(account, origins, windows)| (slug.clone(), account, origins, windows))
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .flatten()
+        .map(|(slug, account, origins, mut windows)| {
             windows.sort_by(|a, b| {
                 (window_rank(a.snapshot.window), &a.label)
                     .cmp(&(window_rank(b.snapshot.window), &b.label))
@@ -244,7 +339,7 @@ pub(super) fn provider_overviews(
             } else {
                 (provider_display_name(&slug), None, None)
             };
-            Some(ProviderOverview {
+            ProviderOverview {
                 headline_window: headline_window(&windows),
                 plan: windows.iter().find_map(|w| w.snapshot.plan.clone()),
                 state: provider_state(&windows),
@@ -258,7 +353,9 @@ pub(super) fn provider_overviews(
                 source_label: source_label.to_owned(),
                 enable_hint,
                 enable_command,
-            })
+                account,
+                origins,
+            }
         })
         .collect()
 }
@@ -377,13 +474,19 @@ pub(super) async fn providers_overview_handler(
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let views = quota_views_at(quota, chrono::Utc::now());
-    Ok(Json(provider_overviews(
-        views,
-        provider_costs(&today, &last_30_days),
-        crate::vendor_limits::enabled("claude"),
-        claude_statusline_enabled(),
-        crate::vendor_limits::enabled("antigravity"),
-    )))
+    // Account lookup reads files, so keep it off the async worker threads.
+    let overviews = tokio::task::spawn_blocking(move || {
+        provider_overviews(
+            views,
+            provider_costs(&today, &last_30_days),
+            crate::vendor_limits::enabled("claude"),
+            claude_statusline_enabled(),
+            crate::vendor_limits::enabled("antigravity"),
+        )
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(overviews))
 }
 
 #[cfg(test)]
@@ -469,6 +572,82 @@ mod tests {
             list[2].enable_command.as_deref(),
             Some("gnomcode limits enable antigravity")
         );
+    }
+
+    fn origin_pool(origin: &str, used: f64, now: chrono::DateTime<chrono::Utc>) -> QuotaPoolView {
+        use gnomcode_core::{QuotaWindow, TrustLevel};
+        let mut snap = pool(
+            "codex",
+            "codex",
+            QuotaWindow::FiveHour,
+            used,
+            Some(now + chrono::Duration::hours(2)),
+            TrustLevel::Exact,
+            now,
+        );
+        snap.origin = origin.to_owned();
+        quota_views_at(vec![snap], now).remove(0)
+    }
+
+    fn codex_cards(
+        views: Vec<QuotaPoolView>,
+        resolve: &dyn Fn(&str, &str) -> crate::accounts::Account,
+    ) -> Vec<ProviderOverview> {
+        provider_overviews_with(
+            views,
+            std::collections::HashMap::new(),
+            false,
+            false,
+            false,
+            resolve,
+        )
+        .into_iter()
+        .filter(|o| o.provider == "codex")
+        .collect()
+    }
+
+    #[test]
+    fn two_accounts_make_two_labelled_cards() {
+        let now = chrono::Utc::now();
+        let views = vec![
+            origin_pool("", 10.0, now),
+            origin_pool("wsl:Ubuntu", 60.0, now),
+        ];
+        let cards = codex_cards(views, &|_, origin| {
+            crate::accounts::account_from(
+                Some(if origin.is_empty() {
+                    "a@x.com"
+                } else {
+                    "b@x.com"
+                }),
+                origin,
+            )
+        });
+        assert_eq!(cards.len(), 2);
+        assert_eq!(cards[0].account.as_deref(), Some("a@x.com"));
+        assert_eq!(cards[1].account.as_deref(), Some("b@x.com"));
+        assert_eq!(cards[1].origins, ["wsl:Ubuntu"]);
+        assert_eq!(cards[0].windows.len(), 1);
+        assert_eq!(cards[1].windows[0].snapshot.used_pct, 60.0);
+    }
+
+    #[test]
+    fn same_email_on_both_origins_merges_into_one_unlabelled_card() {
+        let now = chrono::Utc::now();
+        let older = now - chrono::Duration::minutes(5);
+        let views = vec![
+            origin_pool("", 10.0, older),
+            origin_pool("wsl:Ubuntu", 60.0, now),
+        ];
+        let cards = codex_cards(views, &|_, origin| {
+            crate::accounts::account_from(Some("Same@x.com"), origin)
+        });
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].account, None);
+        assert_eq!(cards[0].windows.len(), 1);
+        assert_eq!(cards[0].windows[0].snapshot.used_pct, 60.0);
+        let json = serde_json::to_value(&cards[0]).expect("json");
+        assert!(json.get("account").is_none());
     }
 
     #[test]
@@ -823,6 +1002,7 @@ mod tests {
                     observed_at: now,
                     basis: TrustLevel::Exact,
                     plan: None,
+                    origin: String::new(),
                 }],
                 now,
             )

@@ -665,6 +665,75 @@ pub(crate) async fn git_push(workspace: &Path) -> Result<String, WorktreeError> 
     Ok(branch)
 }
 
+/// The toolbar's sync: fetches the upstream, fast-forwards when behind and pushes when ahead.
+/// It never merges or rebases; a branch that has diverged is refused with what to do instead.
+/// Returns a sentence saying what happened.
+pub(crate) async fn git_sync(workspace: &Path) -> Result<String, WorktreeError> {
+    let top = git(workspace, &["rev-parse", "--show-toplevel"])
+        .await
+        .map_err(|e| match e {
+            WorktreeError::GitMissing => e,
+            _ => WorktreeError::NotGit,
+        })?;
+    let top = PathBuf::from(top);
+    let branch = git(&top, &["symbolic-ref", "--short", "-q", "HEAD"])
+        .await
+        .map_err(|_| WorktreeError::DetachedHead)?;
+    let Ok(upstream) = git(
+        &top,
+        &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
+    )
+    .await
+    else {
+        return Err(WorktreeError::Git(format!(
+            "{branch} does not track a remote branch yet. Use Push to publish it first."
+        )));
+    };
+    let remote = upstream.split('/').next().unwrap_or("origin").to_owned();
+    git(&top, &["fetch", "--quiet", &remote])
+        .await
+        .map_err(|e| WorktreeError::Git(format!("Could not fetch from {remote}: {e}")))?;
+    let counts = git(
+        &top,
+        &["rev-list", "--left-right", "--count", "HEAD...@{u}"],
+    )
+    .await?;
+    let mut parts = counts.split_whitespace().map(str::parse::<u64>);
+    let (Some(Ok(ahead)), Some(Ok(behind))) = (parts.next(), parts.next()) else {
+        return Err(WorktreeError::Git(format!(
+            "Could not compare {branch} with {upstream}."
+        )));
+    };
+    if ahead > 0 && behind > 0 {
+        return Err(WorktreeError::Git(format!(
+            "{branch} and {upstream} have diverged ({ahead} to push, {behind} to pull). Merge or rebase it in a terminal; Gnomcode does not choose for you."
+        )));
+    }
+    if behind > 0 {
+        git(&top, &["merge", "--ff-only", "--quiet", "@{u}"])
+            .await
+            .map_err(|e| {
+                WorktreeError::Git(format!(
+                    "Could not pull {behind} commit(s) from {upstream}: {e}. Commit or stash your changes, then sync again."
+                ))
+            })?;
+        return Ok(format!(
+            "Pulled {behind} commit{} from {upstream}.",
+            if behind == 1 { "" } else { "s" }
+        ));
+    }
+    if ahead > 0 {
+        git(&top, &["push", "--quiet"])
+            .await
+            .map_err(|e| WorktreeError::Git(format!("Could not push to {upstream}: {e}")))?;
+        return Ok(format!(
+            "Pushed {ahead} commit{} to {upstream}.",
+            if ahead == 1 { "" } else { "s" }
+        ));
+    }
+    Ok(format!("{branch} is up to date with {upstream}."))
+}
+
 /// Switches to `branch` (or creates it when `create` is true), refusing dirty checkouts.
 pub(crate) async fn git_branches(workspace: &Path) -> Result<Vec<String>, WorktreeError> {
     let refs = git(
@@ -1657,6 +1726,63 @@ mod tests {
             git_push(repo.path()).await,
             Err(WorktreeError::DetachedHead)
         ));
+    }
+
+    #[tokio::test]
+    async fn git_sync_pulls_pushes_and_refuses_divergence_with_reasons() {
+        let repo = repo();
+        let remote = tempfile::tempdir().expect("remote");
+        sh(remote.path(), &["init", "-q", "--bare"]);
+        let url = remote.path().to_string_lossy().into_owned();
+        sh(repo.path(), &["remote", "add", "origin", &url]);
+        let untracked = git_sync(repo.path()).await.expect_err("no upstream");
+        assert!(untracked.to_string().contains("Use Push"), "{untracked}");
+        sh(repo.path(), &["push", "-q", "-u", "origin", "main"]);
+        assert!(
+            git_sync(repo.path())
+                .await
+                .expect("sync")
+                .contains("up to date")
+        );
+
+        let other = tempfile::tempdir().expect("other");
+        sh(other.path(), &["clone", "-q", "-b", "main", &url, "."]);
+        sh(other.path(), &["config", "user.email", "t@example.com"]);
+        sh(other.path(), &["config", "user.name", "Test"]);
+        sh(other.path(), &["config", "commit.gpgsign", "false"]);
+        std::fs::write(other.path().join("b.txt"), "b\n").expect("b");
+        sh(other.path(), &["add", "-A"]);
+        sh(other.path(), &["commit", "-q", "-m", "remote"]);
+        sh(other.path(), &["push", "-q"]);
+        assert_eq!(
+            git_sync(repo.path()).await.expect("pull"),
+            "Pulled 1 commit from origin/main."
+        );
+        assert!(repo.path().join("b.txt").exists());
+
+        std::fs::write(repo.path().join("c.txt"), "c\n").expect("c");
+        sh(repo.path(), &["add", "-A"]);
+        sh(repo.path(), &["commit", "-q", "-m", "local"]);
+        assert_eq!(
+            git_sync(repo.path()).await.expect("push"),
+            "Pushed 1 commit to origin/main."
+        );
+
+        std::fs::write(repo.path().join("d.txt"), "d\n").expect("d");
+        sh(repo.path(), &["add", "-A"]);
+        sh(repo.path(), &["commit", "-q", "-m", "local 2"]);
+        sh(other.path(), &["pull", "-q", "--ff-only"]);
+        std::fs::write(other.path().join("e.txt"), "e\n").expect("e");
+        sh(other.path(), &["add", "-A"]);
+        sh(other.path(), &["commit", "-q", "-m", "remote 2"]);
+        sh(other.path(), &["push", "-q"]);
+        let diverged = git_sync(repo.path()).await.expect_err("diverged");
+        assert!(
+            diverged
+                .to_string()
+                .contains("have diverged (1 to push, 1 to pull)"),
+            "{diverged}"
+        );
     }
 
     #[tokio::test]

@@ -312,6 +312,7 @@ mod tests {
             plan: None,
             basis: TrustLevel::Api,
             observed_at: Utc::now(),
+            origin: String::new(),
         };
         db.commit_batch(
             &[proj],

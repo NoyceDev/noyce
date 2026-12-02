@@ -188,10 +188,15 @@ fn installed_step(inputs: &Inputs<'_>, os: &str) -> Step {
 
 /// Claude account email from `.claude.json` (a non-secret field), if recorded.
 fn claude_account(inputs: &Inputs<'_>) -> Option<String> {
-    let candidates = [
-        inputs.claude_dir.join(".claude.json"),
-        inputs.home.join(".claude.json"),
-    ];
+    claude_account_at(&inputs.claude_dir, &inputs.home)
+}
+
+/// Claude account email recorded under `claude_dir` or `home`, if any. Never reads a credential.
+pub(crate) fn claude_account_at(
+    claude_dir: &std::path::Path,
+    home: &std::path::Path,
+) -> Option<String> {
+    let candidates = [claude_dir.join(".claude.json"), home.join(".claude.json")];
     candidates.iter().find_map(|path| {
         let value: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
         value
@@ -502,7 +507,7 @@ async fn probe_cli(
     Some(status)
 }
 
-fn wsl_home(distro: &str) -> Option<PathBuf> {
+pub(crate) fn wsl_home(distro: &str) -> Option<PathBuf> {
     let share = gnomcode_platform::wsl::distro_share(distro);
     let homes = gnomcode_platform::wsl::distro_homes(&share);
     homes
@@ -691,6 +696,7 @@ mod tests {
             plan: None,
             basis: gnomcode_core::TrustLevel::Exact,
             observed_at: now - chrono::Duration::hours(age_hours),
+            origin: String::new(),
         };
         assert!(!fresh_claude_reading(&[snap(16)], now));
         assert!(fresh_claude_reading(&[snap(1)], now));

@@ -180,8 +180,8 @@ impl Database {
         {
             let mut stmt = tx.prepare_cached(
                 r#"
-                INSERT INTO quota_snapshot (provider, limit_id, window, used_pct, resets_at, plan, basis, observed_at)
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                INSERT INTO quota_snapshot (provider, limit_id, window, used_pct, resets_at, plan, basis, observed_at, origin)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                 "#,
             )?;
             for q in quota {
@@ -200,6 +200,7 @@ impl Database {
                     q.plan,
                     q.basis.as_str(),
                     q.observed_at.to_rfc3339(),
+                    q.origin,
                 ])?;
             }
         }
@@ -355,6 +356,7 @@ mod tests {
             plan: Some("plus".to_owned()),
             basis: TrustLevel::Exact,
             observed_at: Utc::now(),
+            origin: String::new(),
         };
         let cp = SourceCheckpoint {
             file_path: "/path/to/log.jsonl".to_owned(),

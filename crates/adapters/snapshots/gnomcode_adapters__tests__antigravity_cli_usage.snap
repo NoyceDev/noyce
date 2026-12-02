@@ -1,5 +1,6 @@
 ---
 source: /gnomcode/crates/adapters/src/lib.rs
+assertion_line: 105
 expression: rows
 ---
 [
@@ -11,7 +12,8 @@ expression: rows
     "resets_at": "2026-11-15T17:52:22Z",
     "plan": null,
     "basis": "api",
-    "observed_at": "2026-11-13T00:00:00Z"
+    "observed_at": "2026-11-13T00:00:00Z",
+    "origin": ""
   },
   {
     "provider": "antigravity",
@@ -21,7 +23,8 @@ expression: rows
     "resets_at": "2026-11-13T02:35:57Z",
     "plan": null,
     "basis": "api",
-    "observed_at": "2026-11-13T00:00:00Z"
+    "observed_at": "2026-11-13T00:00:00Z",
+    "origin": ""
   },
   {
     "provider": "antigravity",
@@ -31,7 +34,8 @@ expression: rows
     "resets_at": "2026-11-20T00:06:35Z",
     "plan": null,
     "basis": "api",
-    "observed_at": "2026-11-13T00:00:00Z"
+    "observed_at": "2026-11-13T00:00:00Z",
+    "origin": ""
   },
   {
     "provider": "antigravity",
@@ -41,7 +45,8 @@ expression: rows
     "resets_at": "2026-11-13T05:06:35Z",
     "plan": null,
     "basis": "api",
-    "observed_at": "2026-11-13T00:00:00Z"
+    "observed_at": "2026-11-13T00:00:00Z",
+    "origin": ""
   },
   {
     "provider": "antigravity",
@@ -51,6 +56,7 @@ expression: rows
     "resets_at": "2026-11-16T09:21:14Z",
     "plan": null,
     "basis": "api",
-    "observed_at": "2026-11-13T00:00:00Z"
+    "observed_at": "2026-11-13T00:00:00Z",
+    "origin": ""
   }
 ]

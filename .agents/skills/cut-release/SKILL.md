@@ -10,6 +10,8 @@ description: >-
 
 Follow this runbook when cutting any release (`docs/SPEC.md` §6).
 
+> **Deferred launch mode (current default):** Until Wahaj says otherwise, only build the **Windows desktop setup** and **Android APK** (skip macOS/Linux/other platform packages to save time), incrementing the `1.x.x` patch version. Always sign the Android APK with the consistent release keystore (`mobile/android/app/gnomcode-release.jks`, referenced by `mobile/android/gnomcode-release.properties`) so it updates in-place instead of reinstalling. After building, copy the APK to Google Drive, install the updated Windows desktop setup, and deploy `web/` to Vercel.
+
 ## Automated Version Synchronization
 
 Gnomcode maintains synchronized versions across 8 files in the repository. Instead of manual editing, run the automated version bumper:

@@ -291,7 +291,38 @@ mod tests {
             plan: None,
             basis,
             observed_at: now(),
+            origin: String::new(),
         }
+    }
+
+    #[test]
+    fn prefer_origin_keeps_the_matching_account_and_falls_back_per_provider() {
+        let host = snap(
+            QuotaWindow::FiveHour,
+            10.0,
+            Duration::hours(1),
+            TrustLevel::Exact,
+        );
+        let mut wsl = host.clone();
+        wsl.origin = "wsl:Ubuntu".into();
+        wsl.used_pct = 80.0;
+        let mut claude = host.clone();
+        claude.provider = "claude-code".into();
+        let all = [host, wsl, claude];
+        let picked = prefer_origin(&all, "wsl:Ubuntu");
+        assert_eq!(
+            picked.len(),
+            2,
+            "wsl codex plus the host-only claude fallback"
+        );
+        assert!(
+            picked
+                .iter()
+                .any(|s| s.provider == "codex" && s.used_pct == 80.0)
+        );
+        assert!(picked.iter().any(|s| s.provider == "claude-code"));
+        assert_eq!(prefer_origin(&all, "").len(), 2);
+        assert_eq!(prefer_origin(&all, "wsl:Other").len(), 3);
     }
 
     #[test]
@@ -543,4 +574,20 @@ mod terminal_limit_tests {
         assert!(super::terminal_limit_message("Network error").is_none());
         assert!(super::terminal_limit_message("Context window 80% used").is_none());
     }
+}
+/// Narrows `snapshots` to the readings of the account a session runs under. For each provider,
+/// readings whose origin equals `origin` win when any exist; otherwise every reading of that
+/// provider is kept, so a session never ends up with no limits at all.
+#[must_use]
+pub fn prefer_origin(snapshots: &[QuotaSnapshot], origin: &str) -> Vec<QuotaSnapshot> {
+    snapshots
+        .iter()
+        .filter(|s| {
+            s.origin == origin
+                || !snapshots
+                    .iter()
+                    .any(|o| o.provider == s.provider && o.origin == origin)
+        })
+        .cloned()
+        .collect()
 }

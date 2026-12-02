@@ -87,7 +87,7 @@ export function SetupNotice({ source, chat, setup, onDone, onTerminal }: { sourc
 
 /* ---------- Agent terminal ---------- */
 
-type XTerm = { open: (el: HTMLElement) => void; write: (d: Uint8Array | string) => void; reset: () => void; dispose: () => void; onData: (fn: (d: string) => void) => void; cols: number; rows: number; resize: (cols: number, rows: number) => void; loadAddon: (a: unknown) => void; modes?: { applicationCursorKeysMode?: boolean } };
+type XTerm = { open: (el: HTMLElement) => void; write: (d: Uint8Array | string, callback?: () => void) => void; scrollToBottom: () => void; reset: () => void; dispose: () => void; onData: (fn: (d: string) => void) => void; cols: number; rows: number; resize: (cols: number, rows: number) => void; loadAddon: (a: unknown) => void; modes?: { applicationCursorKeysMode?: boolean } };
 
 /** Keys a phone keyboard lacks, with what each sends (arrows depend on the terminal's cursor mode). */
 const TERM_KEYS: { key: string; label: string; name: string }[] = [
@@ -144,6 +144,7 @@ function XTermView({ source, terminalId }: { source: Source; terminalId: string 
   const [error, setError] = useState('');
   // Set once the terminal is up; sends one of TERM_KEYS through the same ordered input as typing.
   const sendKey = useRef<(key: string) => void>(() => undefined);
+  const retryInput = useRef<() => void>(() => undefined);
   const reattach = useRef<() => void>(() => undefined);
   useEffect(() => {
     let alive = true;
@@ -157,11 +158,14 @@ function XTermView({ source, terminalId }: { source: Source; terminalId: string 
     let claim = true;
     // A scrollbar appearing after taking a wider size must not count as this viewer resizing.
     let seen = '';
+    const followLatest = () => { if (alive) term?.scrollToBottom(); };
+    const paneObserver = new MutationObserver(followLatest);
     const observer = new ResizeObserver(([entry]) => {
       const size = `${(entry.target as HTMLElement).offsetWidth}x${(entry.target as HTMLElement).offsetHeight}`;
       if (size === seen) return;
       const first = !seen;
       seen = size;
+      followLatest();
       if (first) return;
       claim = true;
     });
@@ -173,25 +177,44 @@ function XTermView({ source, terminalId }: { source: Source; terminalId: string 
       term = new x.Terminal({ fontSize: 13, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', cursorBlink: true, convertEol: false, theme: { background: colors.backgroundColor, foreground, cursor: foreground } });
       if (x.FitAddon) { fit = new x.FitAddon.FitAddon(); term.loadAddon(fit); }
       term.open(host.current);
+      const pane = host.current.closest('[data-pane]');
+      if (pane) paneObserver.observe(pane, { attributes: true, attributeFilter: ['style'] });
       observer.observe(host.current, { box: 'border-box' });
       // Keys go out strictly in the order they were typed: one request at a time, and whatever was typed
       // while it was on its way goes in the next one. Separate requests in flight together can arrive in
       // any order, which typed "hey" into the agent as "yeh".
       let pending = '';
       let sending = false;
+      // A chunk that failed keeps its id, so sending it again cannot type it twice.
+      let failed: { text: string; id: string } | null = null;
       const flush = () => {
-        if (sending || !pending || !alive) return;
-        const text = pending;
-        pending = '';
+        if (sending || !alive) return;
+        if (!failed && !pending) return;
+        // The computer takes at most 4096 bytes at once: a long paste goes in pieces, in order.
+        let chunk = failed;
+        if (!chunk) {
+          let end = Math.min(pending.length, 1024);
+          if (end < pending.length && /[\uD800-\uDBFF]/.test(pending[end - 1])) end -= 1;
+          chunk = { text: pending.slice(0, end), id: `t-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}` };
+          pending = pending.slice(end);
+        }
+        const sendingChunk = chunk;
+        failed = null;
         sending = true;
-        source.command({ type: 'terminal_input', session_id: id, text, request_id: `t-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}` }, 'terminal_input_ack')
-          .catch((e: Error) => setError(e.message))
-          .finally(() => { sending = false; flush(); });
+        source.command({ type: 'terminal_input', session_id: id, text: sendingChunk.text, request_id: sendingChunk.id }, 'terminal_input_ack')
+          .then(() => { setError(''); sending = false; flush(); })
+          .catch((e: Error) => {
+            sending = false;
+            failed = sendingChunk;
+            const waiting = sendingChunk.text.length + pending.length;
+            setError(`${waiting} typed character${waiting === 1 ? ' was' : 's were'} not sent: ${e.message} They are kept and go out when you type again or press Reattach.`);
+          });
       };
-      term.onData((text) => { pending += text; claim = true; flush(); });
+      retryInput.current = flush;
+      term.onData((text) => { followLatest(); pending += text; claim = true; flush(); });
       sendKey.current = (key) => {
         const seq = keySequence(key, Boolean(term?.modes?.applicationCursorKeysMode));
-        if (seq) { pending += seq; claim = true; flush(); }
+        if (seq) { followLatest(); pending += seq; claim = true; flush(); }
       };
       const poll = () => {
         if (!alive || !term) return;
@@ -203,7 +226,8 @@ function XTermView({ source, terminalId }: { source: Source; terminalId: string 
             // Draw at the size the agent drew for, before writing what it drew.
             if (typeof r.cols === 'number' && typeof r.rows === 'number' && (r.cols !== term.cols || r.rows !== term.rows)) term.resize(r.cols, r.rows);
             if (r.reset) term.reset();
-            if (Array.isArray(r.terminal_data) && r.terminal_data.length) term.write(new Uint8Array(r.terminal_data as number[]));
+            if (Array.isArray(r.terminal_data) && r.terminal_data.length) term.write(new Uint8Array(r.terminal_data as number[]), followLatest);
+            else if ('cols' in sizing) followLatest();
             if (typeof r.cursor === 'number') cursor = r.cursor;
             setError('');
           })
@@ -218,7 +242,7 @@ function XTermView({ source, terminalId }: { source: Source; terminalId: string 
         poll();
       };
     }).catch((e: Error) => setError(e.message));
-    return () => { alive = false; sendKey.current = () => undefined; reattach.current = () => undefined; window.clearTimeout(timer); observer.disconnect(); term?.dispose(); };
+    return () => { alive = false; sendKey.current = () => undefined; reattach.current = () => undefined; retryInput.current = () => undefined; window.clearTimeout(timer); observer.disconnect(); paneObserver.disconnect(); term?.dispose(); };
   }, [source, terminalId]);
 
   return (
@@ -226,7 +250,7 @@ function XTermView({ source, terminalId }: { source: Source; terminalId: string 
       {error && (
         <p className="term-note" role="alert">
           <span className="grow">{error}</span>
-          <button type="button" className="btn sm" onClick={() => reattach.current()}>Reattach</button>
+          <button type="button" className="btn sm" onClick={() => { reattach.current(); retryInput.current(); }}>Reattach</button>
         </p>
       )}
       <div ref={host} className="term-host" />
@@ -256,14 +280,16 @@ export function TerminalPane({ source, chat, workspace = false, terminalId, labe
       .catch(() => open(false));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [source, chatId, workspace, terminalId]);
+  const drop = (id: string) => {
+    const rest = (shells || []).filter((s) => s !== id);
+    setShells(rest);
+    if (active === id) setActive(rest[rest.length - 1] ?? null);
+    if (!rest.length) onClose();
+  };
+  // A terminal that is already gone (the computer restarted) closes as asked instead of sticking.
   const close = (id: string) => source.command({ type: 'close_workspace_terminal', session_id: chatId, terminal_id: id }, 'close_workspace_terminal_ack')
-    .then(() => {
-      const rest = (shells || []).filter((s) => s !== id);
-      setShells(rest);
-      if (active === id) setActive(rest[rest.length - 1] ?? null);
-      if (!rest.length) onClose();
-    })
-    .catch((e: Error) => setError(e.message));
+    .then(() => drop(id))
+    .catch((e: Error) => (/not open/i.test(e.message) ? drop(id) : setError(`Could not close this terminal: ${e.message}`)));
   return (
     <section className="panel term-pane" aria-label={label ?? (workspace ? 'Workspace terminal' : 'Agent terminal')}>
       <header className="diff-head">
@@ -368,6 +394,7 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, on
   const [revision, setRevision] = useState(preview.revision);
   const [note, setNote] = useState('');
   const [conflict, setConflict] = useState(false);
+  const [ask, setAsk] = useState<'discard' | 'reload' | 'overwrite' | null>(null);
   const [busy, setBusy] = useState(false);
   const [checking, setChecking] = useState(false);
   const [diagnostics, setDiagnostics] = useState<MonacoDiagnostic[]>([]);
@@ -381,7 +408,7 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, on
     const stale = content != null && typeof restored?.revision === 'string' && restored.revision !== preview.revision;
     setDraft(content);
     setSaved(preview.content);
-    setRevision(preview.revision);
+    setRevision(content != null && typeof restored?.revision === 'string' ? restored.revision : preview.revision);
     setNote(content == null ? '' : stale ? 'Recovered unsaved changes, but the file also changed on disk.' : 'Recovered unsaved changes.');
     setConflict(stale);
     setDiagnostics([]);
@@ -395,21 +422,31 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, on
   }, [draft, draftKey, revision]);
   useEffect(() => { onDirtyChange?.(draft != null && draft !== saved); }, [draft, saved, onDirtyChange]);
   const canEdit = Boolean(preview.inRepo && saved != null && !preview.truncated && EDITABLE.has(preview.kind));
-  const save = () => {
-    if (draft == null || draft === saved || busy) return;
+  const dirty = draft != null && draft !== saved;
+  // `overwrite` saves without the expected revision: the person chose their version over the disk's.
+  const save = (overwrite = false) => {
+    if (draft == null || (draft === saved && !overwrite) || busy) return;
     setBusy(true);
-    source.command({ type: 'save_repo_file', session_id: chat.id, path: preview.path, content: draft, ...(revision && { expected_revision: revision }) }, 'save_repo_file_ack')
-      .then((reply) => { setSaved(draft); setRevision(str(reply.revision) || revision); setDraft(null); setConflict(false); setNote('Saved.'); })
-      .catch((e: Error) => { setConflict(e.message.startsWith('File changed on disk.')); setNote(e.message); })
+    source.command({ type: 'save_repo_file', session_id: chat.id, path: preview.path, content: draft, ...(revision && !overwrite && { expected_revision: revision }) }, 'save_repo_file_ack')
+      .then((reply) => { setSaved(draft); setRevision(str(reply.revision) || revision); setDraft(null); setConflict(false); setNote(overwrite ? 'Saved your version over the file on disk.' : 'Saved.'); })
+      .catch((e: Error) => {
+        const changed = e.message.startsWith('File changed on disk.');
+        setConflict(changed);
+        setNote(changed ? 'This file changed on disk after you started editing. Your edits are kept here: overwrite the file with them, or reload the disk version (your edits are discarded).' : `Could not save: ${e.message} Your edits are kept here; try again.`);
+      })
       .finally(() => setBusy(false));
   };
+  // The draft is dropped only once the disk version has loaded, so a failed reload loses nothing.
   const reload = () => {
     setBusy(true);
-    try { localStorage.removeItem(draftKey); } catch { /* storage may be unavailable */ }
-    setDraft(null);
     openWorkspaceFile(source, chat.hostedId || chat.id, preview.path, false)
-      .then((next) => onOpenFile?.(next))
-      .catch((e: Error) => setNote(e.message))
+      .then((next) => {
+        try { localStorage.removeItem(draftKey); } catch { /* storage may be unavailable */ }
+        setDraft(null);
+        setConflict(false);
+        onOpenFile?.(next);
+      })
+      .catch((e: Error) => setNote(`Could not reload from disk: ${e.message} Your edits are kept.`))
       .finally(() => setBusy(false));
   };
   const openIde = () => source.command({ type: 'open_in_editor', session_id: chat.id, path: preview.path }, 'open_in_editor_ack')
@@ -444,8 +481,8 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, on
         {draft != null ? (
           <>
             {preview.inRepo && preview.path.endsWith('.rs') && <button type="button" className="btn" onClick={checking ? cancelDiagnostics : checkDiagnostics}>{checking ? 'Cancel diagnostics' : 'Check diagnostics'}</button>}
-            <button type="button" className="btn" onClick={() => setDraft(null)}>Discard</button>
-            <button type="button" className="btn primary" disabled={busy || draft === saved} onClick={save}>{busy ? 'Saving...' : 'Save'}</button>
+            <button type="button" className="btn" onClick={() => (dirty ? setAsk('discard') : setDraft(null))}>Discard</button>
+            <button type="button" className="btn primary" disabled={busy || draft === saved} onClick={() => save()}>{busy ? 'Saving...' : 'Save'}</button>
           </>
         ) : (
           <>
@@ -457,9 +494,19 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, on
         )}
         <button type="button" className="icon-btn" aria-label="Close file" onClick={onClose}><Icon name="close" size={16} /></button>
       </header>
-      {note && <p className="term-note" role="status">{note}{conflict && <button type="button" className="btn" disabled={busy} onClick={reload}>Reload from disk</button>}</p>}
+      {note && <p className="term-note" role="status">{note}{conflict && <>
+        {draft != null && <button type="button" className="btn" disabled={busy} onClick={() => setAsk('overwrite')}>Overwrite with my edits</button>}
+        <button type="button" className="btn" disabled={busy} onClick={() => (dirty ? setAsk('reload') : reload())}>Reload from disk</button>
+      </>}</p>}
+      {ask && <Confirm
+        title={ask === 'overwrite' ? `Overwrite ${preview.name}?` : ask === 'reload' ? 'Reload from disk?' : 'Discard your edits?'}
+        body={ask === 'overwrite' ? 'The version on disk is replaced with your edits. Changes made on disk since you opened the file are lost.' : `Your unsaved edits to ${preview.name} are deleted. This cannot be undone.`}
+        action={ask === 'overwrite' ? 'Overwrite' : 'Discard edits'}
+        onCancel={() => setAsk(null)}
+        onConfirm={() => { const a = ask; setAsk(null); if (a === 'overwrite') save(true); else if (a === 'reload') reload(); else { setDraft(null); setNote(''); } }}
+      />}
       {draft != null ? (
-        <MonacoEditor value={draft} language={preview.language} path={preview.path} readOnly={busy} diagnostics={diagnostics} onChange={(value) => { diagnosticRequest.current = ''; setDiagnostics([]); setDraft(value); }} onSave={save} />
+        <MonacoEditor value={draft} language={preview.language} path={preview.path} readOnly={busy} diagnostics={diagnostics} onChange={(value) => { diagnosticRequest.current = ''; setDiagnostics([]); setDraft(value); }} onSave={() => save()} />
       )
         : preview.dataUrl && preview.kind === 'image' ? <ImageViewer src={preview.dataUrl} alt={preview.name} />
         : preview.dataUrl && preview.kind === 'pdf' ? <iframe className="file-frame" title={preview.name} src={preview.dataUrl} sandbox="" />
@@ -550,7 +597,7 @@ export function SourcesSection({ source, chat, messages, onOpen }: { source: Sou
 export function ArtifactsSection({ source, chat, onOpen }: { source: Source; chat: Chat; onOpen: (p: Preview) => void }) {
   const [items, setItems] = useState<Reply[] | null>(null);
   const [all, setAll] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState('');
   const [retry, setRetry] = useState(0);
   useEffect(() => {
     let current = true;
@@ -558,9 +605,9 @@ export function ArtifactsSection({ source, chat, onOpen }: { source: Source; cha
       .then((r) => {
         if (!current) return;
         setItems(((r.artifacts as Reply[]) || []).filter((item) => item.status === 'referenced'));
-        setFailed(false);
+        setFailed('');
       })
-      .catch(() => { if (current) setFailed(true); });
+      .catch((e: Error) => { if (current) setFailed(e.message || 'Gnomcode did not answer.'); });
     return () => { current = false; };
   }, [source, chat.id, chat.lastAt, retry]);
   if (!failed && !items?.length) return null;
@@ -569,7 +616,7 @@ export function ArtifactsSection({ source, chat, onOpen }: { source: Source; cha
     <>
       <div className="ov-sep" />
       <div className="ov-label">Artifacts</div>
-      {failed && <p className="ov-empty" role="status">Could not load artifacts.</p>}
+      {failed && <p className="ov-empty" role="status">Could not load artifacts: {failed}</p>}
       {failed && <button type="button" className="ov-file" onClick={() => setRetry((n) => n + 1)}>Retry loading artifacts</button>}
       {visible.length > 0 && <p className="ov-empty">Files linked in agent replies.</p>}
       {(all ? visible : visible.slice(0, 5)).map((a) => (
@@ -610,6 +657,11 @@ export function QueueSection({ source, chat }: { source: Source; chat: Chat }) {
       .catch(() => { if (sequence === loadSequence.current) setLoadFailed(true); });
   }, [source, chat.id]);
   useEffect(() => {
+    const refresh = () => { void load(); };
+    window.addEventListener('gnomcode:queue-changed', refresh);
+    return () => window.removeEventListener('gnomcode:queue-changed', refresh);
+  }, [load]);
+  useEffect(() => {
     let active = true;
     let timer: number;
     const poll = () => { void load().finally(() => { if (active) timer = window.setTimeout(poll, 5000); }); };
@@ -618,7 +670,14 @@ export function QueueSection({ source, chat }: { source: Source; chat: Chat }) {
   }, [load, chat.lastAt]);
   const run = (req: Record<string, unknown>, reply: string) => {
     setError('');
-    source.command(req, reply).then(() => { setEditing(null); load(); }).catch((e: Error) => setError(
+    source.command(req, reply).then((r) => {
+      setEditing(null);
+      load();
+      // Send now reorders first, then stops the turn; say so when the stop did not happen.
+      if (req.type === 'send_now' && r.interrupted === false && chat.state === 'running') {
+        setError('Moved to the front, but the agent did not stop. It sends when the current turn ends; use Stop to end the turn now.');
+      }
+    }).catch((e: Error) => setError(
       // A computer on an older Gnomcode does not know Send now yet.
       req.type === 'send_now' && /unsupported/i.test(e.message) ? 'Update Gnomcode on your computer to use Send now.' : e.message,
     ));
@@ -839,6 +898,7 @@ const IMAGE = /\.(png|jpe?g|gif|webp|bmp)$/i;
 /** Files attached to a message: images as thumbnails, others as chips; both open in the file view. */
 export function Attachments({ source, chat, files, onOpen }: { source: Source; chat: Chat; files: string[]; onOpen: (p: Preview) => void }) {
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
+  const [failed, setFailed] = useState('');
   useEffect(() => {
     let alive = true;
     for (const path of files.filter((f) => IMAGE.test(f))) {
@@ -848,7 +908,7 @@ export function Attachments({ source, chat, files, onOpen }: { source: Source; c
     }
     return () => { alive = false; };
   }, [source, chat.id, files]);
-  const open = (path: string) => source.command({ type: 'repo_file', session_id: chat.id, path }, 'repo_file').then((r) => onOpen({ ...toPreview(r), inRepo: true })).catch(() => undefined);
+  const open = (path: string) => { setFailed(''); source.command({ type: 'repo_file', session_id: chat.id, path }, 'repo_file').then((r) => onOpen({ ...toPreview(r), inRepo: true })).catch((e: Error) => setFailed(`Could not open ${path.split('/').pop() || path}: ${e.message || 'no answer'}. It may have been moved or deleted.`)); };
   return (
     <div className="attachments">
       {files.map((path) => {
@@ -857,6 +917,7 @@ export function Attachments({ source, chat, files, onOpen }: { source: Source; c
           ? <button key={path} type="button" className="attach-thumb" title={name} onClick={() => open(path)}><img src={thumbs[path]} alt={name} /></button>
           : <button key={path} type="button" className="attach-chip" title={path} onClick={() => open(path)}><Icon name={IMAGE.test(path) ? 'file' : 'attach'} size={13} /><span className="ellipsis">{name}</span></button>;
       })}
+      {failed && <p className="error small" role="alert">{failed}</p>}
     </div>
   );
 }

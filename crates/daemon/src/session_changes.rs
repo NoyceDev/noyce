@@ -217,20 +217,31 @@ async fn collect_changes(
         let mut numstat_args = Vec::with_capacity(args.len() + 1);
         numstat_args.push("diff");
         numstat_args.push("--numstat");
+        numstat_args.push("-z");
         numstat_args.extend_from_slice(&args[1..]);
         if let Ok((numstat_raw, _)) = run_git_readonly(&canonical, &numstat_args).await {
-            for line in numstat_raw.lines() {
+            let mut fields = numstat_raw.split('\0');
+            while let Some(line) = fields.next() {
                 let mut parts = line.splitn(3, '\t');
                 let (Some(a), Some(d), Some(p)) = (parts.next(), parts.next(), parts.next()) else {
                     continue;
+                };
+                let path = if p.is_empty() {
+                    // NUL numstat represents renames as counts, old path, new path.
+                    let (Some(_old), Some(new)) = (fields.next(), fields.next()) else {
+                        break;
+                    };
+                    new
+                } else {
+                    p
                 };
                 let added = a.parse::<u32>().unwrap_or(0);
                 let removed = d.parse::<u32>().unwrap_or(0);
                 let binary = a == "-" || d == "-";
                 counts.insert(
-                    p.to_string(),
+                    path.to_string(),
                     gnomcode_core::gitchanges::FileCount {
-                        path: p.to_string(),
+                        path: path.to_string(),
                         added,
                         removed,
                         binary,
@@ -519,7 +530,7 @@ mod tests {
             );
         }
         std::fs::write(repo.path().join("large.txt"), "base\n").expect("base");
-        std::fs::write(repo.path().join("small.txt"), "base\n").expect("base");
+        std::fs::write(repo.path().join("small.txt"), "base\n".repeat(10)).expect("base");
         for args in [vec!["add", "."], vec!["commit", "-m", "base"]] {
             assert!(
                 std::process::Command::new("git")
@@ -531,25 +542,45 @@ mod tests {
                     .success()
             );
         }
+        assert!(
+            std::process::Command::new("git")
+                .args(["mv", "small.txt", "café.txt"])
+                .current_dir(repo.path())
+                .status()
+                .expect("rename")
+                .success()
+        );
         std::fs::write(
             repo.path().join("large.txt"),
             "large change\n".repeat(100_000),
         )
         .expect("large change");
-        std::fs::write(repo.path().join("small.txt"), "small change\n").expect("small change");
+        std::fs::write(
+            repo.path().join("café.txt"),
+            format!("small change\n{}", "base\n".repeat(9)),
+        )
+        .expect("small change");
         let db = seeded_db_with_session("codex:large-review", repo.path());
         let response = remote_command(&db, &json!({"session_id": "codex:large-review"})).await;
         assert_eq!(response["type"], "changes", "{response}");
         assert_eq!(response["truncated"], true);
+        let counts = response["files"]
+            .as_array()
+            .expect("files")
+            .iter()
+            .find(|f| f["path"] == "café.txt")
+            .expect("unicode path");
+        assert_eq!(counts["added"], 1);
+        assert_eq!(counts["removed"], 1);
         assert!(
             response["status"]
                 .as_str()
                 .expect("status")
-                .contains("small.txt")
+                .contains("café.txt")
         );
         let response = remote_command(
             &db,
-            &json!({"session_id": "codex:large-review", "path": "small.txt"}),
+            &json!({"session_id": "codex:large-review", "path": "café.txt"}),
         )
         .await;
         assert_eq!(response["truncated"], false);

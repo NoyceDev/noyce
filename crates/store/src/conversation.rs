@@ -451,6 +451,7 @@ impl Database {
             [&root],
         )?;
         let deleted = tx.execute("DELETE FROM chat_event WHERE session_id=?1 OR session_id IN (SELECT native_id FROM conversation_member WHERE conversation_id=?1) OR session_id IN (SELECT host_id FROM conversation_member WHERE conversation_id=?1)", [&root])?;
+        tx.execute("DELETE FROM queued_message WHERE session_id=?1 OR session_id IN (SELECT native_id FROM conversation_member WHERE conversation_id=?1) OR session_id IN (SELECT host_id FROM conversation_member WHERE conversation_id=?1)", [&root])?;
         tx.commit()?;
         Ok(deleted)
     }

@@ -140,6 +140,7 @@ mod tests {
             plan: None,
             basis: gnomcode_core::TrustLevel::Api,
             observed_at: chrono::Utc::now(),
+            origin: String::new(),
         };
         assert_eq!(
             fallback_with(

@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Chat, Project } from '../data/source';
 import type { WorkspacePane } from '../ui/workspace-layout';
 import { Icon } from '../ui/Icon';
+import { paneLabels } from '../ui/WorkspaceLayout';
 import { buildPaletteItems, createFileSearcher, type PaletteMode, type RepoEntry } from './quick-open';
 
 export type SearchCommand = { id?: string; title: string; detail?: string; action: () => void };
@@ -18,9 +19,6 @@ export type WorkspaceBridge = {
   commands: SearchCommand[];
 };
 
-const paneTitle: Record<WorkspacePane, string> = {
-  chat: 'Chat', overview: 'Overview', file: 'File', diff: 'Diff', terminal: 'Terminal',
-};
 
 export function Search({
   mode = 'search',
@@ -96,7 +94,7 @@ export function Search({
     })) ?? [],
     panes: workspace?.panes.map((p) => ({
       id: p,
-      title: paneTitle[p],
+      title: paneLabels[p],
       activate: () => workspace.activatePane(p),
     })) ?? [],
     workspaces: onOpenProject
@@ -113,12 +111,7 @@ export function Search({
       ? files.map((f) => ({
           path: f.path,
           name: f.name,
-          activate: () => {
-            activated.current = true;
-            void workspace.openFile(f.path).catch((err) => {
-              setFileError(err instanceof Error ? err.message : 'Could not open file.');
-            });
-          },
+          activate: () => workspace.openFile(f.path),
         }))
       : [],
     commands: [...commands, ...(workspace?.commands ?? [])].map((c, idx) => ({
@@ -132,10 +125,14 @@ export function Search({
   useEffect(() => setActive(0), [query, mode]);
 
   const open = (result: (typeof results)[number] | undefined) => {
-    if (result) {
-      result.activate();
-      onClose();
-    }
+    if (!result) return;
+    const pending = result.activate();
+    if (!(pending instanceof Promise)) { onClose(); return; }
+    // Stay open on failure so the error and a retry are visible.
+    setFileError('');
+    void pending.then(() => { activated.current = true; onClose(); }, (err) => {
+      setFileError(`Could not open ${result.title}: ${err instanceof Error ? err.message : 'unknown error'}. Check the file still exists, then try again.`);
+    });
   };
 
   const placeholder = isCommandQuery

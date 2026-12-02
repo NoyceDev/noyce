@@ -382,7 +382,7 @@ impl SourceAdapter for ClaudeAdapter {
                 && queued.get("type").and_then(Value::as_str) == Some("queued_command")
                 && queued.get("commandMode").and_then(Value::as_str) == Some("prompt")
                 && queued.pointer("/origin/kind").and_then(Value::as_str) == Some("human")
-                && let Some(text) = queued.get("prompt").and_then(Value::as_str)
+                && let Some(text) = queued.get("prompt").and_then(queued_prompt_text)
                 && !text.trim().is_empty()
             {
                 let event_key = obj
@@ -394,7 +394,7 @@ impl SourceAdapter for ClaudeAdapter {
                     session_id: session_id.clone(),
                     turn_index: i64::try_from(current_offset).unwrap_or(i64::MAX),
                     role: ChatRole::User,
-                    content: redact_chat_content(text),
+                    content: redact_chat_content(&text),
                     tool_name: None,
                     status: None,
                     created_at: ts,
@@ -666,6 +666,7 @@ pub fn parse_status_limits(bytes: &[u8]) -> Vec<QuotaSnapshot> {
             plan: None,
             basis: TrustLevel::Exact,
             observed_at,
+            origin: String::new(),
         })
     })
     .collect()
@@ -699,6 +700,7 @@ pub fn parse_oauth_usage(value: &Value, observed_at: DateTime<Utc>) -> Vec<Quota
             plan: None,
             basis: TrustLevel::Exact,
             observed_at,
+            origin: String::new(),
         })
     })
     .collect()
@@ -807,6 +809,7 @@ fn record_claude_rate_limit(
         plan: None,
         basis: TrustLevel::Exact,
         observed_at: ts,
+        origin: String::new(),
     });
     emit_claude_error(sess, session_id, ts, batch, true, Some(429), None);
     true
@@ -854,6 +857,39 @@ fn emit_claude_error(
     });
 }
 
+/// The words of a message typed mid-turn. Claude Code writes the prompt either as a string or,
+/// in newer versions and whenever an image is attached, as content blocks; images become a
+/// short marker so the message is never dropped.
+fn queued_prompt_text(prompt: &Value) -> Option<String> {
+    if let Some(text) = prompt.as_str() {
+        return Some(text.to_owned());
+    }
+    let blocks = prompt.as_array()?;
+    let images = blocks
+        .iter()
+        .filter(|b| b.get("type").and_then(Value::as_str) == Some("image"))
+        .count();
+    let mut text = blocks
+        .iter()
+        .filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
+        .filter_map(|b| b.get("text").and_then(Value::as_str))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if images > 0 {
+        let marker = if images == 1 {
+            "[1 image]".to_owned()
+        } else {
+            format!("[{images} images]")
+        };
+        text = if text.trim().is_empty() {
+            marker
+        } else {
+            format!("{text}\n{marker}")
+        };
+    }
+    Some(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -875,5 +911,33 @@ mod tests {
             .find(|s| s.id == "claude-code:41d9e154-8329-4c19-be76-f7f0ca88fa01")
             .expect("session");
         assert_eq!(session.state, SessionState::Idle);
+    }
+
+    #[test]
+    fn mid_turn_prompts_in_block_form_reach_the_chat() {
+        let mut adapter = ClaudeAdapter::new();
+        let sid = "41d9e154-8329-4c19-be76-f7f0ca88fa02";
+        let line = |uuid: &str, prompt: &str| {
+            format!(
+                "{{\"type\":\"attachment\",\"attachment\":{{\"type\":\"queued_command\",\"prompt\":{prompt},\"commandMode\":\"prompt\",\"origin\":{{\"kind\":\"human\"}}}},\"uuid\":\"{uuid}\",\"timestamp\":\"2026-12-02T12:31:10.181Z\",\"cwd\":\"C:\\\\repo\",\"sessionId\":\"{sid}\"}}\n"
+            )
+        };
+        let jsonl = [
+            line("a1", "\"plain string\""),
+            line("a2", "[{\"type\":\"text\",\"text\":\"use tokens wisely\"}]"),
+            line("a3", "[{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"data\":\"AA\"}},{\"type\":\"text\",\"text\":\"see this\"}]"),
+        ]
+        .concat();
+        let batch = adapter.parse(&FileCtx::default(), jsonl.as_bytes());
+        let texts: Vec<_> = batch
+            .chat_events
+            .iter()
+            .filter(|e| e.role == ChatRole::User)
+            .map(|e| e.content.as_str())
+            .collect();
+        assert_eq!(
+            texts,
+            ["plain string", "use tokens wisely", "see this\n[1 image]"]
+        );
     }
 }

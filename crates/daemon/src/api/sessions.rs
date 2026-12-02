@@ -580,7 +580,7 @@ pub struct UpdateQueuedPromptRequest {
     pub text: String,
 }
 
-fn validate_prompt_text(raw: &str) -> Result<&str, &'static str> {
+pub(crate) fn validate_prompt_text(raw: &str) -> Result<&str, &'static str> {
     let text = raw.trim();
     if text.is_empty() {
         return Err("Message cannot be empty.");
@@ -591,6 +591,7 @@ fn validate_prompt_text(raw: &str) -> Result<&str, &'static str> {
     if text
         .chars()
         .any(|character| character.is_control() && !matches!(character, '\n' | '\t' | '\r'))
+        || text.split('\r').skip(1).any(|line| !line.starts_with('\n'))
     {
         return Err("Message contains unsupported control characters.");
     }
@@ -684,7 +685,28 @@ pub(super) async fn prompt_session_handler(
             .into_response());
     }
 
-    match crate::deliver_conversation_prompt(&state.db, &id, text).await {
+    let claimed = payload
+        .id
+        .as_deref()
+        .and_then(valid_message_id)
+        .map(str::to_owned);
+    if let Some(msg_id) = claimed.as_deref()
+        && let Some(status) = crate::claim_prompt_id(&id, msg_id)
+    {
+        return Ok(Json(json!({
+            "ok": true,
+            "status": status,
+            "id": msg_id,
+            "session_id": id,
+            "deduplicated": true,
+        }))
+        .into_response());
+    }
+    let delivered = crate::deliver_conversation_prompt(&state.db, &id, text).await;
+    if let Some(msg_id) = claimed.as_deref() {
+        crate::settle_prompt_id(&id, msg_id, delivered.is_ok().then_some("sent"));
+    }
+    match delivered {
         Ok(()) => Ok(Json(json!({
             "ok": true,
             "status": "sent",

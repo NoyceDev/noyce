@@ -10,17 +10,18 @@ impl Database {
     pub fn get_latest_quota_snapshots(&self) -> Result<Vec<QuotaSnapshot>, Error> {
         let mut stmt = self.conn.prepare(
             r#"
-            SELECT q1.provider, q1.limit_id, q1.window, q1.used_pct, q1.resets_at, q1.plan, q1.basis, q1.observed_at
+            SELECT q1.provider, q1.limit_id, q1.window, q1.used_pct, q1.resets_at, q1.plan, q1.basis, q1.observed_at, q1.origin
             FROM quota_snapshot q1
             JOIN (
-                SELECT provider, limit_id, window, MAX(observed_at) AS max_obs
+                SELECT provider, limit_id, window, origin, MAX(observed_at) AS max_obs
                 FROM quota_snapshot
-                GROUP BY provider, limit_id, window
+                GROUP BY provider, limit_id, window, origin
             ) q2 ON q1.provider = q2.provider
                 AND q1.limit_id = q2.limit_id
                 AND q1.window = q2.window
+                AND q1.origin = q2.origin
                 AND q1.observed_at = q2.max_obs
-            ORDER BY q1.provider, q1.limit_id
+            ORDER BY q1.provider, q1.limit_id, q1.origin
             "#,
         )?;
 
@@ -56,6 +57,7 @@ impl Database {
                     _ => TrustLevel::Unknown,
                 },
                 observed_at,
+                origin: row.get(8)?,
             })
         })?;
 
@@ -237,6 +239,7 @@ impl Database {
                     plan: None,
                     basis: TrustLevel::Estimated,
                     observed_at: newest.map_or(rl_dt, |n| rl_dt.min(n)),
+                    origin: String::new(),
                 });
             }
         }
@@ -265,6 +268,7 @@ mod tests {
             plan: None,
             basis: TrustLevel::Api,
             observed_at: now + chrono::Duration::seconds(30),
+            origin: String::new(),
         }
     }
 
@@ -342,6 +346,35 @@ mod tests {
             pool("Gemini Models", FIVE, 20.0, now),
             pool("Gemini Models", WEEK, 30.0, now),
         ]
+    }
+
+    #[test]
+    fn latest_quota_snapshots_keep_one_row_per_origin() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut db = Database::open(&dir.path().join("store.db")).expect("open");
+        let now = Utc::now();
+        let host = pool("premium", FIVE, 10.0, now);
+        let mut wsl = pool("premium", FIVE, 70.0, now);
+        wsl.origin = "wsl:Ubuntu".to_owned();
+        let cp = SourceCheckpoint {
+            file_path: "q.jsonl".to_owned(),
+            last_read_offset: 1,
+            file_size: 1,
+            fingerprint: "fp".to_owned(),
+            last_ingested_at: now,
+        };
+        db.commit_batch(&[], &[], &[], &[], &[host, wsl], &cp)
+            .expect("commit");
+        let rows = db.get_latest_quota_snapshots().expect("latest");
+        assert_eq!(rows.len(), 2);
+        assert!(
+            rows.iter()
+                .any(|r| r.origin.is_empty() && r.used_pct == 10.0)
+        );
+        assert!(
+            rows.iter()
+                .any(|r| r.origin == "wsl:Ubuntu" && r.used_pct == 70.0)
+        );
     }
 
     #[test]

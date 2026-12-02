@@ -59,6 +59,11 @@ supabase/.temp/
 
 # Playwright
 web/test-results/
+
+# Local Android signing material must never enter source control.
+mobile/android/**/*.jks
+mobile/android/**/*.keystore
+mobile/android/**/gnomcode-release.properties
 web/playwright-report/
 
 # Prepared locally; owner-key signing and approval precede publication.

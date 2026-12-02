@@ -11,20 +11,34 @@ const RANGES: [Range, string][] = [['today', 'Today'], ['7d', '7 days'], ['30d',
 const SPANS: [Span, string][] = [['6m', '6 months'], ['1y', 'Year']];
 const RANGE_TEXT: Record<Range, string> = { today: 'Today', '7d': 'In the last 7 days', '30d': 'In the last 30 days', all: 'Since you started' };
 
-function Limits({ limits }: { limits: ProviderLimits[] | null }) {
+/** A reading is stale or not exact: say so in plain text next to the number. */
+function trustChip(w: ProviderLimits['windows'][number]): string | null {
+  if (w.stale) return 'Stale';
+  return w.basis === 'exact' ? null : w.basis === 'estimated' ? 'Estimated' : null;
+}
+
+function Limits({ limits, error, onRetry }: { limits: ProviderLimits[] | null; error?: string; onRetry?: () => void }) {
   return (
     <aside className="limits-col" aria-labelledby="limits-title">
       <h2 id="limits-title">Limits</h2>
-      {!limits && <SkLimits />}
+      {!limits && error && (
+        <div role="alert">
+          <p className="error small">Limits could not load: {error}. Check that the desktop is running, then retry.</p>
+          {onRetry && <button type="button" className="btn outline" onClick={onRetry}>Retry</button>}
+        </div>
+      )}
+      {!limits && !error && <SkLimits />}
       {limits?.map((p) => (
-        <section key={p.provider} className="limit-card" aria-label={p.name}>
-          <div className="limit-head"><b>{p.name}</b>{p.plan && <span className="faint small">{p.plan}</span>}</div>
-          {p.windows.length === 0 && <p className="faint small">{p.note || 'No limits reported yet.'}</p>}
+        <section key={`${p.provider}:${p.account ?? ''}`} className="limit-card" aria-label={p.account ? `${p.name} ${p.account}` : p.name}>
+          <div className="limit-head"><b>{p.name}</b>{p.account && <span className="faint small">{p.account}</span>}{p.plan && <span className="faint small">{p.plan}</span>}</div>
+          {p.windows.length === 0 && <p className="faint small">{p.note === 'No reading yet' ? 'No reading yet. Run the agent once, or turn on its limits source in Settings > Providers.' : p.note || 'No limits reported yet.'}</p>}
           {p.windows.map((w, i) => (
             <div key={i} className="limit-row">
-              <div className="limit-line"><span className="grow">{w.label}</span><span className={`left ${leftTone(w.leftPct)}`}>{w.leftPct == null ? 'Not reported' : `${Math.round(w.leftPct)}% left`}</span></div>
+              <div className="limit-line"><span className="grow">{w.label}</span><span className={`left ${leftTone(w.leftPct)}`}>{w.leftPct == null ? 'Not reported' : `${Math.round(w.leftPct)}% left`}</span>{w.leftPct != null && trustChip(w) && <span className="faint small">{trustChip(w)}</span>}</div>
               {w.leftPct != null && <div className="meter" role="img" aria-label={`${Math.round(w.leftPct)}% left`}><span className={leftTone(w.leftPct)} style={{ width: `${Math.max(0, Math.min(100, w.leftPct))}%` }} /></div>}
-              {(w.runsOutAt || w.resetsAt) && <div className="faint small">{w.runsOutAt ? `Runs out ~${when(w.runsOutAt)}` : `Resets ${when(w.resetsAt!)}`}</div>}
+              {w.leftPct == null && w.resetsAt && new Date(w.resetsAt).getTime() < Date.now()
+                ? <div className="faint small">Reset passed, waiting for a new reading</div>
+                : (w.runsOutAt || w.resetsAt) && <div className="faint small">{[w.resetsAt && `Resets ${when(w.resetsAt)}`, w.runsOutAt && `Runs out ~${when(w.runsOutAt)} (estimate)`].filter(Boolean).join(' · ')}</div>}
             </div>
           ))}
         </section>
@@ -34,12 +48,13 @@ function Limits({ limits }: { limits: ProviderLimits[] | null }) {
   );
 }
 
-export function Insights({ source, limits }: { source: Source; limits: ProviderLimits[] | null }) {
+export function Insights({ source, limits, limitsError, onRetryLimits }: { source: Source; limits: ProviderLimits[] | null; limitsError?: string; onRetryLimits?: () => void }) {
   const [range, setRange] = useState<Range>(() => {
     try { const v = localStorage.getItem('gnomcode-app-range'); return (RANGES.some(([r]) => r === v) ? v : '30d') as Range; } catch { return '30d'; }
   });
   const [data, setData] = useState<Data | null>(null);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState('');
+  const [reload, setReload] = useState(0);
 
   const [span, setSpan] = useState<Span>('6m');
   const shown = useMemo(() => (data ? heatSlice(data.days, span) : []), [data, span]);
@@ -47,11 +62,11 @@ export function Insights({ source, limits }: { source: Source; limits: ProviderL
   useEffect(() => {
     try { localStorage.setItem('gnomcode-app-range', range); } catch { /* storage unavailable */ }
     setData(null);
-    setError(false);
+    setError('');
     let current = true;
-    source.insights(range).then((result) => { if (current) setData(result); }).catch(() => { if (current) setError(true); });
+    source.insights(range).then((result) => { if (current) setData(result); }).catch((e: unknown) => { if (current) setError(e instanceof Error && e.message ? e.message : 'the desktop did not answer'); });
     return () => { current = false; };
-  }, [source, range]);
+  }, [source, range, reload]);
 
   return (
     <main className="panel page" aria-labelledby="insights-title">
@@ -62,7 +77,7 @@ export function Insights({ source, limits }: { source: Source; limits: ProviderL
         </div>
         <div className="insights-grid">
         <div className="insights-main">
-        {error && <p className="error">Insights could not load. They come back when the desktop is reachable.</p>}
+        {error && <div role="alert"><p className="error">Insights could not load: {error}. Check that the desktop is running, then retry.</p><button type="button" className="btn outline" onClick={() => setReload((n) => n + 1)}>Retry</button></div>}
         {!data && !error && <><SkInsights />{range === 'all' && <p className="set-desc" role="status">All time can take a few seconds.</p>}</>}
         {data && (
           <>
@@ -86,6 +101,7 @@ export function Insights({ source, limits }: { source: Source; limits: ProviderL
               <table className="table">
                 <thead><tr><th scope="col">Agent</th><th scope="col">Spend at API prices</th><th scope="col">Your plan</th><th scope="col">Value</th></tr></thead>
                 <tbody>
+                  {data.agents.length === 0 && <tr><td colSpan={4} className="faint">No agent usage in this period.</td></tr>}
                   {data.agents.map((a) => (
                     <tr key={a.name}><td>{a.name}</td><td>{money(a.costUsd, a.basis)}</td><td>{a.planUsd ? `$${Math.round(a.planUsd)}/mo` : 'Not set'}</td><td>{a.multiplier ? `${a.multiplier < 10 ? a.multiplier.toFixed(1) : Math.round(a.multiplier)}x your plan` : '-'}</td></tr>
                   ))}
@@ -108,7 +124,7 @@ export function Insights({ source, limits }: { source: Source; limits: ProviderL
           </>
         )}
         </div>
-        <Limits limits={limits} />
+        <Limits limits={limits} error={limitsError} onRetry={onRetryLimits} />
         </div>
       </div>
     </main>

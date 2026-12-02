@@ -5,6 +5,19 @@ const os = require('node:os');
 const path = require('node:path');
 const { inspectReleaseInputs } = require('../check-inputs.cjs');
 
+test('packaging rejects a staged daemon different from the current release build', () => {
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'gnomcode-stale-daemon-'));
+  try {
+    fs.mkdirSync(path.join(dir,'bin'));
+    for (const file of ['LICENSE','THIRD_PARTY_NOTICES.html','DESKTOP_THIRD_PARTY_NOTICES.html','ELECTRON_LICENSE.txt','CHROMIUM_LICENSES.html',path.join('bin','gnomcode.exe')]) fs.writeFileSync(path.join(dir,file),'old');
+    const built=path.join(dir,'built.exe');
+    fs.writeFileSync(built,'new');
+    assert.ok(inspectReleaseInputs(dir,'1.4.1','1.4.1','win32',built).some(error => /stale/i.test(error)));
+    fs.copyFileSync(built,path.join(dir,'bin','gnomcode.exe'));
+    assert.deepEqual(inspectReleaseInputs(dir,'1.4.1','1.4.1','win32',built),[]);
+  } finally { fs.rmSync(dir,{recursive:true,force:true}); }
+});
+
 test('packaging rejects missing, empty or version-mismatched release inputs', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gnomcode-inputs-'));
   try {

@@ -110,7 +110,7 @@ export function TasksSection({ source, chat, onToast }: {
           context: String(reply.context || ''),
         });
       })
-      .catch(() => undefined);
+      .catch((e: Error) => setError(`Could not load this task: ${e.message || 'no answer'}.`));
   };
 
   const startWorktree = async () => {

@@ -6,6 +6,14 @@ import { register } from 'node:module';
 register('./ts-resolve-hook.mjs', import.meta.url);
 const { chatFromRow, changesFromStatus } = await import(new URL('../app-ui/data/local.ts', import.meta.url));
 
+test('omitted diff counts stay unknown rather than claiming zero lines changed', async () => {
+  const { changesFromFiles } = await import(new URL('../app-ui/data/local.ts', import.meta.url));
+  const file = { path: 'large.txt', state: 'modified', staged: false, unstaged: true, added: 0, removed: 0, binary: false, counted: false };
+  assert.equal(changesFromFiles([file], '', true)[0].countsKnown, false);
+  assert.equal(changesFromStatus(' M large.txt')[0].countsKnown, false);
+  assert.notEqual(changesFromFiles([{ ...file, added: 5, counted: true }], '', true)[0].countsKnown, false);
+});
+
 test('a chat row names its project, falling back to the folder for older desktops', () => {
   const row = { id: 'claude-code:1', agent: 'claude-code', title: 'Fix it', last_event_at: '2026-11-29T10:00:00Z' };
   assert.equal(chatFromRow({ ...row, project_name: 'gnomcode' }).project, 'gnomcode');

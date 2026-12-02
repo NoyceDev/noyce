@@ -52,7 +52,8 @@ function useSetting<T>(api: DesktopApi | null, path: string) {
   const [error, setError] = useState('');
   const load = useCallback(() => {
     if (!api) return;
-    api.get<T>(path).then(setValue).catch(() => setError('Could not load this setting.'));
+    setError('');
+    api.get<T>(path).then(setValue).catch((e: unknown) => setError(`Could not load this setting: ${e instanceof Error && e.message ? e.message : 'the desktop did not answer'}.`));
   }, [api, path]);
   useEffect(load, [load]);
   const save = async (fn: () => Promise<unknown>) => {
@@ -294,9 +295,12 @@ function General({ api }: { api: DesktopApi }) {
   const catalog = useSetting<{ providers?: { agent: string; models?: { model: string; display_name: string }[] }[] }>(api, 'model-catalog');
   const notify = useSetting<Record<string, boolean | number>>(api, 'settings/notifications');
   const [login, setLogin] = useState<boolean | null>(null);
+  const [loginError, setLoginError] = useState('');
   const bridge = (window as { gnomcodeDesktop?: { getLoginItem?: () => Promise<boolean>; setLoginItem?: (on: boolean) => Promise<boolean> } }).gnomcodeDesktop;
-  useEffect(() => { bridge?.getLoginItem?.().then(setLogin).catch(() => undefined); }, [bridge]);
+  const [loginReadError, setLoginReadError] = useState('');
+  useEffect(() => { bridge?.getLoginItem?.().then(setLogin).catch((e: Error) => setLoginReadError(`Could not read the Open at login setting: ${e?.message || 'the system refused'}.`)); }, [bridge]);
   if (routing.value === null && !routing.error) return <SkSettings rows={4} />;
+  if (routing.value === null) return <div><p className="error" role="alert">{routing.error} Check that the desktop is running, then retry.</p><button type="button" className="btn outline" onClick={routing.reload}>Retry</button></div>;
 
   const order = routing.value?.fallback_order?.length ? routing.value.fallback_order : ['claude-code', 'codex', 'antigravity'];
   const saveRouting = (policy: string, next: string[]) => routing.save(() => api.post('routing/policy', { policy, fallback_order: next }));
@@ -339,17 +343,23 @@ function General({ api }: { api: DesktopApi }) {
           </ol>
         </Row>
         <Row title="Warn 30 minutes before" desc="Once per limit window, on desktop and phone.">
-          <Switch label="Warn 30 minutes before a limit runs out" on={Boolean(notify.value?.limit_low)} onChange={(on) => notify.save(() => api.post('settings/notifications', { ...notify.value, limit_low: on }))} />
+          {notify.value ? (
+            <Switch label="Warn 30 minutes before a limit runs out" on={Boolean(notify.value.limit_low)} onChange={(on) => notify.save(() => api.post('settings/notifications', { ...notify.value, limit_low: on }))} />
+          ) : notify.error ? (
+            <button type="button" className="btn outline" onClick={notify.reload}>Retry</button>
+          ) : <span className="faint small">Loading...</span>}
         </Row>
       </Group>
-      {login !== null && (
+      {(login !== null || loginReadError) && (
         <Group title="Desktop">
           <Row title="Open at login" desc="Start Gnomcode when you sign in to this computer.">
-            <Switch label="Open at login" on={login} onChange={(on) => bridge?.setLoginItem?.(on).then(setLogin).catch(() => undefined)} />
+            <Switch label="Open at login" disabled={login === null} on={Boolean(login)} onChange={(on) => { setLoginError(''); bridge?.setLoginItem?.(on).then(setLogin).catch((e: Error) => setLoginError(`Could not change Open at login: ${e.message || 'the system refused'}.`)); }} />
           </Row>
+          {loginReadError && <p className="error small" role="alert">{loginReadError}</p>}
+          {loginError && <p className="error small" role="alert">{loginError}</p>}
         </Group>
       )}
-      {(routing.error || notify.error) && <p className="error">{routing.error || notify.error}</p>}
+      {(routing.error || notify.error) && <p className="error" role="alert">{routing.error || notify.error}</p>}
     </>
   );
 }
@@ -434,16 +444,26 @@ function DevicePush() {
 function Notifications({ source }: { source: Source }) {
   const [value, setValue] = useState<Record<string, boolean | number> | null>(null);
   const [error, setError] = useState('');
-  useEffect(() => {
-    source.command({ type: 'notification_settings' }, 'notification_settings').then((r) => setValue((r.settings as Record<string, boolean | number>) || {})).catch((e: Error) => setError(e.message));
+  const load = useCallback(() => {
+    setError('');
+    source.command({ type: 'notification_settings' }, 'notification_settings').then((r) => setValue((r.settings as Record<string, boolean | number>) || {})).catch((e: Error) => setError(e.message || 'the desktop did not answer'));
   }, [source]);
+  useEffect(load, [load]);
   const set = (patch: Record<string, boolean | number>) => {
+    if (!value) return;
+    const previous = value;
     const next = { ...value, ...patch };
     setValue(next); setError('');
-    source.command({ type: 'notification_settings', settings: next }, 'notification_settings').then((r) => setValue((r.settings as Record<string, boolean | number>) || next)).catch((e: Error) => setError(e.message));
+    source.command({ type: 'notification_settings', settings: next }, 'notification_settings').then((r) => setValue((r.settings as Record<string, boolean | number>) || next)).catch((e: Error) => {
+      setValue(previous);
+      const key = Object.keys(patch)[0];
+      const now = patch[key] ? 'off' : 'on';
+      setError(`Could not save: ${e.message || 'the desktop did not answer'}. Still ${now}.`);
+    });
   };
   const n = { value, error };
   if (!value && !error) return <SkSettings rows={4} />;
+  if (!value) return <div><p className="error" role="alert">Could not load notification settings: {error}. Check that the desktop is running, then retry.</p><button type="button" className="btn outline" onClick={load}>Retry</button></div>;
   return (
     <>
       <Group>
@@ -454,7 +474,7 @@ function Notifications({ source }: { source: Source }) {
           <Switch label="Only chats started in Gnomcode" on={Boolean(n.value?.managed_only)} onChange={(on) => set({ managed_only: on })} />
         </Row>
       </Group>
-      {n.error && <p className="error">{n.error}</p>}
+      {n.error && <p className="error" role="alert">{n.error}</p>}
     </>
   );
 }
@@ -652,20 +672,28 @@ function Appearance() {
   );
 }
 
-type User = { openai_plan_usd: number; claude_plan_usd: number; google_plan_usd: number; [k: string]: unknown };
+type User = { openai_plan_usd: number | null; claude_plan_usd: number | null; google_plan_usd: number | null; [k: string]: unknown };
 
 function Advanced({ api }: { api: DesktopApi }) {
   const user = useSetting<User>(api, 'user');
   const [busy, setBusy] = useState('');
+  const [planError, setPlanError] = useState('');
   const plan = (key: 'claude_plan_usd' | 'openai_plan_usd' | 'google_plan_usd', label: string) => (
     <Row title={label} desc="Monthly price you pay, used for subscription value.">
-      <span className="money-input">$<input aria-label={`${label} monthly price`} type="number" min="0" step="1" value={user.value?.[key] ?? ''} onChange={(e) => user.setValue(user.value ? { ...user.value, [key]: Number(e.target.value) } : user.value)} onBlur={() => user.value && user.save(() => api.post('user', { ...user.value, updated_at: new Date().toISOString() }))} /></span>
+      <span className="money-input">$<input aria-label={`${label} monthly price`} type="number" min="0" step="1" value={user.value?.[key] ?? ''} onChange={(e) => user.setValue(user.value ? { ...user.value, [key]: e.target.value.trim() === '' ? null : Number(e.target.value) } : user.value)} onBlur={() => {
+        const v = user.value?.[key];
+        if (v != null && (!Number.isFinite(v) || v < 0)) { setPlanError(`${label} price must be a number, zero or more. It was not saved; enter a price like 20, or clear the field.`); user.reload(); return; }
+        setPlanError('');
+        if (user.value) user.save(() => api.post('user', { ...user.value, updated_at: new Date().toISOString() }));
+      }} /></span>
     </Row>
   );
   if (user.value === null && !user.error) return <SkSettings rows={3} />;
+  if (user.value === null) return <div><p className="error" role="alert">{user.error} Check that the desktop is running, then retry.</p><button type="button" className="btn outline" onClick={user.reload}>Retry</button></div>;
   return (
     <>
       <Group title="Plans">
+        {(planError || user.error) && <p className="error small" role="alert">{planError || user.error}</p>}
         {plan('claude_plan_usd', 'Claude plan')}
         {plan('openai_plan_usd', 'ChatGPT plan')}
         {plan('google_plan_usd', 'Google AI plan')}

@@ -496,7 +496,9 @@ pub(crate) fn resolve_session_workspace(
                 return if path.is_dir() {
                     Ok(path)
                 } else {
-                    Err("Session workspace folder is unavailable")
+                    Err(
+                        "This chat's project folder is missing or cannot be opened. Restore or reconnect the folder, then retry",
+                    )
                 };
             }
         }
@@ -509,7 +511,9 @@ pub(crate) fn resolve_session_workspace(
             return if path.is_dir() {
                 Ok(path)
             } else {
-                Err("Session workspace folder is unavailable")
+                Err(
+                    "This chat's project folder is missing or cannot be opened. Restore or reconnect the folder, then retry",
+                )
             };
         }
     }

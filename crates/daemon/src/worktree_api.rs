@@ -288,6 +288,7 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             | "git_branches"
             | "git_commit"
             | "git_push"
+            | "git_sync"
             | "git_switch_branch"
             | "git_open_pr"
             | "worktree_move"
@@ -350,6 +351,9 @@ async fn git_remote_command(
         "git_push" => wt::git_push(&workspace)
             .await
             .map(|branch| (format!("Pushed {branch} to origin."), None)),
+        "git_sync" => wt::git_sync(&workspace)
+            .await
+            .map(|message| (message, None)),
         "git_switch_branch" => {
             let branch = request.get("branch").and_then(Value::as_str).unwrap_or("");
             let create = request

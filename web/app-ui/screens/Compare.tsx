@@ -34,9 +34,10 @@ export function Compare({ source, ids, chats, onOpenChat, onChanged, onDone }: {
     setNote('');
     try {
       await source.command({ type: 'worktree_merge', session_id: ids[index] }, 'worktree_action_ack', 90000);
-      await source.command({ type: 'worktree_discard', session_id: ids[1 - index] }, 'worktree_action_ack', 90000).catch(() => undefined);
+      const discarded = await source.command({ type: 'worktree_discard', session_id: ids[1 - index] }, 'worktree_action_ack', 90000)
+        .then(() => true, (e: Error) => { setNote(`Kept the chosen version, but the other worktree could not be removed: ${e.message || 'no answer'}. Open that chat to discard it.`); return false; });
       onChanged();
-      onDone();
+      if (discarded) onDone();
     } catch (e) {
       setNote((e as Error).message || 'That did not work. Open the chat to merge it by hand.');
     } finally {

@@ -1,5 +1,5 @@
 // Home: a greeting, at most two ways to pick up where you left off, and the message box.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Chat, Project, ProviderLimits, Source } from '../data/source';
 import { Mark } from '../ui/Icon';
 import { Composer, type SendOptions, type Target } from '../shell/Composer';
@@ -52,6 +52,10 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
   const waiting = (chats || []).find((c) => c.state === 'waiting');
   const recent = (chats || []).filter((c) => c !== waiting).sort((a, b) => (Date.parse(b.lastAt) || 0) - (Date.parse(a.lastAt) || 0))[0];
 
+  // Chats already started for the message being sent: when the agent started but the message
+  // did not reach it, sending again reuses them instead of starting another agent.
+  const launched = useRef<{ key: string; ids: string[]; sent?: string[] } | null>(null);
+
   const start = async (text: string, { files, effort, profileId }: SendOptions) => {
     if (!folder) {
       setError('Choose a folder for the new chat first.');
@@ -61,18 +65,37 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
     setError('');
     try {
       const where = target.distro ? wslFolder(target.distro, folder.folder) : folder.folder;
-      if (compareWith && compareWith !== agent && onCompare) {
+      const compare = Boolean(compareWith && compareWith !== agent && onCompare);
+      const key = JSON.stringify([where, agent, model, compare ? compareWith : '', worktree]);
+      const reuse = launched.current?.key === key ? launched.current.ids : [];
+      const sent = new Set(launched.current?.key === key ? launched.current.sent || [] : []);
+      const deliver = async (id: string) => {
+        if (sent.has(id)) return;
+        try {
+          await source.send(id, await withAttachments(source, id, text, files));
+          sent.add(id);
+          if (launched.current) launched.current.sent = [...sent];
+        } catch (e) {
+          throw new Error(`The agent started, but your message did not reach it: ${e instanceof Error ? e.message : 'no answer'}. Send again to retry in the same chat.`);
+        }
+      };
+      if (compare && onCompare) {
         // Two agents, one request, each in its own worktree so neither touches your files.
-        const first = await source.launch(agent, where, model ?? undefined, { worktree: true, effort, profileId });
-        const second = await source.launch(compareWith as Chat['agent'], where, undefined, { worktree: true });
-        if (!first || !second) throw new Error('One of the agents did not start. Check that both are installed and signed in, and that the folder is a git project.');
-        await Promise.all([first, second].map(async (id) => source.send(id, await withAttachments(source, id, text, files))));
+        const first = reuse[0] || await source.launch(agent, where, model ?? undefined, { worktree: true, effort, profileId });
+        if (first) launched.current = { key, ids: [first] };
+        const second = reuse[1] || await source.launch(compareWith as Chat['agent'], where, undefined, { worktree: true });
+        if (first && second) launched.current = { key, ids: [first, second] };
+        if (!first || !second) throw new Error(`${first ? 'The second agent' : 'The first agent'} did not start. Check that both are installed and signed in, and that the folder is a git project.`);
+        await Promise.all([first, second].map(deliver));
+        launched.current = null;
         onCompare(first, second);
         return true;
       }
-      const id = await source.launch(agent, where, model ?? undefined, { effort, ...(profileId ? { profileId } : {}), ...(worktree ? { worktree: true } : {}) });
+      const id = reuse[0] || await source.launch(agent, where, model ?? undefined, { effort, ...(profileId ? { profileId } : {}), ...(worktree ? { worktree: true } : {}) });
       if (!id) throw new Error('The agent did not start. Check that it is installed and signed in.');
-      await source.send(id, await withAttachments(source, id, text, files));
+      launched.current = { key, ids: [id] };
+      await deliver(id);
+      launched.current = null;
       onLaunched(id);
       return true;
     } catch (e) {
@@ -91,7 +114,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
         <div className="pills">
           {recent && (
             <button type="button" className="pill" onClick={() => onOpenChat(recent.id)}>
-              <span className={`dot ${recent.state === 'idle' ? 'none' : recent.state}`} aria-hidden="true" />
+              {recent.state !== 'idle' && <span className={`dot ${recent.state}`} aria-hidden="true" />}
               <span className="t">Continue "{recent.title}"</span>
             </button>
           )}
@@ -125,7 +148,11 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
         <Composer
           source={source}
           target={target}
-          onTarget={(t) => { setTarget(t); if (t.distro) setFolder(null); }}
+          onTarget={(t) => {
+            // A folder belongs to where it was picked: another target needs its own.
+            if (t.distro !== target.distro) { setFolder(null); launched.current = null; }
+            setTarget(t);
+          }}
           limits={limits}
           agent={agent}
           model={model}
@@ -135,7 +162,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
           projects={target.distro ? [] : projects}
           onProject={setFolder}
           onBrowse={() => {
-            if (nativePicker && !target.distro) source.chooseFolder().then((path) => path && useFolder(path)).catch(() => undefined);
+            if (nativePicker && !target.distro) source.chooseFolder().then((path) => path && useFolder(path)).catch((e: Error) => setError(`Could not open the folder picker: ${e.message || 'no answer'}. Type the folder instead.`));
             else setBrowsing(true);
           }}
           busy={busy}

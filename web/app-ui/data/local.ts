@@ -18,12 +18,15 @@ async function get<T>(path: string, timeoutMs = 15000): Promise<T> {
   return (await response.json()) as T;
 }
 
-async function send<T>(path: string, method: string, body?: unknown): Promise<T> {
+async function send<T>(path: string, method: string, body?: unknown, timeoutMs = 60000): Promise<T> {
   const headers: Record<string, string> = token() ? { Authorization: `Bearer ${token()}` } : {};
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  const response = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(60000) });
+  const response = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) });
   const text = await response.text();
-  const data = text ? JSON.parse(text) : {};
+  let data: any = {};
+  if (text) {
+    try { data = JSON.parse(text); } catch { throw new Error(`Request failed (${response.status}): the computer sent an unexpected answer.`); }
+  }
   if (!response.ok) throw new Error(typeof data?.message === 'string' ? data.message : `Request failed (${response.status})`);
   return data as T;
 }
@@ -78,6 +81,7 @@ export function changesFromFiles(files: RawFile[], diff: string, truncated: bool
       patch,
       // Its diff was left out (too big, or the whole diff was): it loads when the file is opened.
       pending: !patch && !f.binary && (truncated || f.counted === false) ? true : undefined,
+      countsKnown: !patch && !f.binary && f.counted !== true && (truncated || f.counted === false) ? false : undefined,
       state: legacy,
       git: { state: f.state, staged: f.staged, unstaged: f.unstaged, oldPath: f.old_path || undefined, binary: f.binary },
     };
@@ -92,7 +96,7 @@ export function changesFromStatus(status: string): Change[] {
     if (file.includes(' -> ')) file = file.split(' -> ').pop() || file;
     file = file.replace(/^"|"$/g, '');
     const state = code === '??' || code.startsWith('A') ? 'new' : code.startsWith('D') ? 'deleted' : code.startsWith('R') ? 'renamed' : 'changed';
-    return { file, added: 0, removed: 0, patch: '', pending: true, state } as Change;
+    return { file, added: 0, removed: 0, patch: '', pending: true, countsKnown: false, state } as Change;
   });
 }
 
@@ -144,6 +148,8 @@ export type RawProvider = {
   windows: RawWindow[];
   headline_window: number | null;
   enable_hint: string | null;
+  account?: string;
+  origins?: string[];
 };
 
 function state(raw: RawSession): ChatState {
@@ -198,6 +204,7 @@ export function limitsFromViews(rows: RawProvider[]): ProviderLimits[] {
       windows,
       headline: p.headline_window == null ? null : windows[p.headline_window] ?? null,
       note: windows.length ? null : p.enable_hint ? 'Limits are off' : 'No reading yet',
+      ...(p.account ? { account: p.account, origins: p.origins ?? [] } : {}),
     };
   });
 }
@@ -311,11 +318,16 @@ export class LocalSource implements Source {
   }
 
   async send(chatId: string, text: string): Promise<void> {
-    await send(`/api/v1/sessions/${enc(chatId)}/prompt`, 'POST', { text, queue_if_busy: true });
+    await this.sendWithReceipt(chatId, text);
+  }
+
+  async sendWithReceipt(chatId: string, text: string, id?: string): Promise<Reply> {
+    return send(`/api/v1/sessions/${enc(chatId)}/prompt`, 'POST', { text, queue_if_busy: true, ...(id ? { id } : {}) });
   }
 
   async interrupt(chatId: string): Promise<void> {
-    await send(`/api/v1/sessions/${enc(chatId)}/interrupt`, 'POST', { request_id: `ui-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}` });
+    const reply = await send<{ sent?: boolean }>(`/api/v1/sessions/${enc(chatId)}/interrupt`, 'POST', { request_id: `ui-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}` });
+    if (reply?.sent === false) throw new Error('Nothing was running to stop. The agent had already finished its turn, or its terminal is closed.');
   }
 
   async switchModel(chatId: string, agent: Agent, model: string): Promise<void> {
@@ -374,8 +386,8 @@ export class LocalSource implements Source {
     await send(`/api/v1/sessions/${enc(id)}`, 'DELETE');
   }
 
-  async command(request: Record<string, unknown>, reply: string): Promise<Reply> {
-    const answer = await send<Reply>('/api/v1/command', 'POST', request);
+  async command(request: Record<string, unknown>, reply: string, timeoutMs?: number): Promise<Reply> {
+    const answer = await send<Reply>('/api/v1/command', 'POST', request, timeoutMs);
     if (answer.type === 'error') throw new Error(typeof answer.message === 'string' ? answer.message : 'Your desktop refused that.');
     if (answer.type !== reply) throw new Error('Your desktop answered unexpectedly. Update Gnomcode.');
     return answer;

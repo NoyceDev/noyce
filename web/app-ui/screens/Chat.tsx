@@ -211,8 +211,7 @@ function ClampedBubble({ text }: { text: string }) {
 }
 
 /** Your message, with files attached in Gnomcode shown under it. */
-function UserMessage({ source, chat, m, onOpen, queued }: { source: Source; chat: ChatT; m: Message; onOpen: (p: Preview) => void; queued?: { onSendNow: () => void; onEdit: () => void; onDelete: () => void } }) {
-  const [tapped, setTapped] = useState(false);
+function UserMessage({ source, chat, m, onOpen }: { source: Source; chat: ChatT; m: Message; onOpen: (p: Preview) => void }) {
   const { body, files, images } = useMemo(() => {
     const split = splitAttachments(m.text);
     // "[Image]" lines stand for images pasted into the agent; they load from its own history.
@@ -222,17 +221,10 @@ function UserMessage({ source, chat, m, onOpen, queued }: { source: Source; chat
     return { ...split, body: lines.join('\n'), images };
   }, [m.text]);
   return (
-    <div className={`bubble-wrap${queued ? ' queued' : ''}${tapped ? ' tapped' : ''}`} data-ask={m.id} onClick={queued ? () => setTapped((v) => !v) : undefined}>
+    <div className="bubble-wrap" data-ask={m.id}>
       {images > 0 && <HistoryImages source={source} eventId={m.id} count={images} onOpen={onOpen} />}
       {body.trim() && <ClampedBubble text={body} />}
       {files.length > 0 && <Attachments source={source} chat={chat} files={files} onOpen={onOpen} />}
-      {queued && (
-        <div className="queued-actions" role="toolbar" aria-label="Queued message actions" onClick={(e) => e.stopPropagation()}>
-          <button type="button" className="icon-btn" aria-label="Send now" title="Send now" onClick={queued.onSendNow}><Icon name="send" size={13} /></button>
-          <button type="button" className="icon-btn" aria-label="Edit queued message" title="Edit" onClick={queued.onEdit}><Icon name="edit" size={13} /></button>
-          <button type="button" className="icon-btn" aria-label="Delete queued message" title="Delete" onClick={queued.onDelete}><Icon name="trash" size={13} /></button>
-        </div>
-      )}
     </div>
   );
 }
@@ -253,6 +245,51 @@ function HistoryImages({ source, eventId, count, onOpen, left = false }: { sourc
         ? <button key={i} type="button" className="attach-thumb" aria-label={`Image ${i + 1}`} onClick={() => onOpen({ path: `Image ${i + 1}`, name: `Image ${i + 1}`, kind: 'image', language: '', dataUrl: url, truncated: false })}><img src={url} alt={`Image ${i + 1}`} /></button>
         : url === null ? null
         : <span key={i} className="attach-thumb sk" aria-label="Loading image" />)}
+    </div>
+  );
+}
+
+type AgentExit = { reason: 'stopped' | 'interrupted' | 'exited' | 'host_lost'; at: string; resumed?: boolean; resume_error?: string };
+
+/** Says why the chat's agent ended, in plain words, so a stopped chat never looks broken. */
+export function describeExit(exit: AgentExit): string {
+  const why = {
+    stopped: 'The agent was stopped from Gnomcode.',
+    interrupted: 'The agent ended after Ctrl+C or Interrupt.',
+    exited: 'The agent ended on its own (it may have been closed with /exit or crashed).',
+    host_lost: 'The agent stopped unexpectedly because its Gnomcode host closed (an app or daemon restart, or a crash).',
+  }[exit.reason] ?? 'The agent ended.';
+  if (exit.resumed) return `${why} Gnomcode restarted it automatically.`;
+  if (exit.resume_error) return `${why} ${exit.resume_error}`;
+  return `${why} Resume to continue where it stopped.`;
+}
+
+/** The reason the agent ended, polled while it is not working; null while it runs. */
+function AgentEnded({ source, chat, onResumed, onError }: { source: Source; chat: ChatT; onResumed: () => void; onError: (e: string) => void }) {
+  const [exit, setExit] = useState<AgentExit | null>(null);
+  const [busy, setBusy] = useState(false);
+  const dismissKey = `gnomcode-exit-seen:${chat.id}`;
+  const [seen, setSeen] = useState<string | null>(() => { try { return sessionStorage.getItem(dismissKey); } catch { return null; } });
+  useEffect(() => {
+    let alive = true;
+    const poll = () => source.command({ type: 'agent_exit', session_id: chat.id }, 'agent_exit', 5000)
+      .then((r) => { if (alive) setExit((r.exit as AgentExit | null) ?? null); })
+      .catch(() => undefined);
+    poll();
+    const t = window.setInterval(poll, 5000);
+    return () => { alive = false; window.clearInterval(t); };
+  }, [source, chat.id, chat.state]);
+  if (!exit || exit.at === seen || (chat.state === 'running' && !exit.resumed)) return null;
+  return (
+    <div className="notice" role="status">
+      <span className="grow">{describeExit(exit)}</span>
+      {exit.resumed ? <button type="button" className="btn" onClick={() => { try { sessionStorage.setItem(dismissKey, exit.at); } catch { /* unavailable storage */ } setSeen(exit.at); }}>Dismiss</button> : <button type="button" className="btn" disabled={busy} onClick={() => {
+        setBusy(true);
+        source.command({ type: 'resume_session', session_id: chat.id }, 'resume_session_ack')
+          .then(() => { setExit(null); onResumed(); })
+          .catch((e: Error) => onError(`Could not resume: ${e.message}`))
+          .finally(() => setBusy(false));
+      }}>{busy ? 'Resuming...' : 'Resume'}</button>}
     </div>
   );
 }
@@ -283,19 +320,22 @@ function Working({ source, chat, messages }: { source: Source; chat: ChatT; mess
   );
 }
 
-export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel, layout, onChanged, workspaceBridgeRef }: {
+export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel, onClosePanel, layout, onChanged, workspaceBridgeRef }: {
   source: Source;
   chat: ChatT;
   limits: ProviderLimits[] | null;
   onOpenChat: (id: string) => void;
   panelOpen: boolean;
   onOpenPanel?: () => void;
+  onClosePanel?: () => void;
   layout: ReturnType<typeof useWorkspaceLayout>;
   /** Tells the shell to reload the chat list after an action (e.g. a switch changes the agent). */
   onChanged?: () => void;
   workspaceBridgeRef?: React.MutableRefObject<WorkspaceBridge | null>;
 }) {
   const [latest, setLatest] = useState<Message[] | null>(null);
+  const heldLatest = useRef<Message[] | null>(null);
+  const [loadError, setLoadError] = useState('');
   // Older pages, loaded as the reader scrolls toward the top.
   const [older, setOlder] = useState<Message[]>([]);
   const [more, setMore] = useState(false);
@@ -303,41 +343,19 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
   const pagedOlder = useRef(false);
   const keepFrom = useRef<number | null>(null);
   // What you just sent shows at once, until the agent's own history has it.
-  const [pending, setPending] = useState<Message[]>(() => {
-    try {
-      const raw = sessionStorage.getItem(`gnomcode-pending:${chat.id}`);
-      return raw ? (JSON.parse(raw) as Message[]) : [];
-    } catch { return []; }
-  });
+  const [pending, setPending] = useState<Message[]>([]);
   useEffect(() => {
-    try {
-      if (pending.length) sessionStorage.setItem(`gnomcode-pending:${chat.id}`, JSON.stringify(pending));
-      else sessionStorage.removeItem(`gnomcode-pending:${chat.id}`);
-    } catch {}
-  }, [pending, chat.id]);
-  useEffect(() => {
-    let alive = true;
-    const syncQueue = () => {
-      void source.command({ type: 'chat_queue_list', session_id: chat.id }, 'chat_queue')
-        .then((r) => {
-          if (!alive || !Array.isArray(r.items)) return;
-          const items = (r.items as { id: string; text: string; created_at: string }[]).map((item) => ({
-            id: item.id,
-            role: 'user' as const,
-            text: item.text,
-            tool: null,
-            at: item.created_at,
-          }));
-          setPending(items);
-        })
-        .catch(() => undefined);
-    };
-    syncQueue();
-    const timer = window.setInterval(syncQueue, 3000);
-    return () => { alive = false; window.clearInterval(timer); };
-  }, [source, chat.id]);
+    try { sessionStorage.removeItem(`gnomcode-pending:${chat.id}`); } catch { /* unavailable storage */ }
+  }, [chat.id]);
   // When you last sent: the chat shows the agent working until its first sign of a reply.
   const [sentAt, setSentAt] = useState<number | null>(null);
+  const repliesAtSend = useRef<Set<string>>(new Set());
+  // One delivery id per message until it is confirmed, so resending after a timeout cannot
+  // deliver it twice.
+  const sendId = useRef<{ text: string; id: string } | null>(null);
+  // Approvals being answered: a second click must not send a second decision.
+  const [deciding, setDeciding] = useState<Set<string>>(new Set());
+  const sawRunning = useRef(false);
   const loaded = useMemo(() => {
     if (latest === null) return null;
     const seen = new Set(latest.map((m) => m.id));
@@ -346,12 +364,16 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
   const arrived = useCallback((p: Message) => (loaded || []).some((m) => m.role === 'user' && m.text.trim() === p.text.trim() && Date.parse(m.at) >= Date.parse(p.at) - 120000), [loaded]);
   useEffect(() => { setPending((list) => (list.some(arrived) ? list.filter((p) => !arrived(p)) : list)); }, [arrived]);
   useEffect(() => {
-    if (sentAt === null) return;
-    const replied = (loaded || []).some((m) => m.role !== 'user' && Date.parse(m.at) >= sentAt - 2000);
-    if (replied) { setSentAt(null); return; }
+    if (sentAt === null) { sawRunning.current = false; return; }
+    // A reply is any agent message not present when you sent: compared by id, so a clock
+    // difference between this device and the host cannot keep the chat waiting.
+    const replied = (loaded || []).some((m) => m.role !== 'user' && !repliesAtSend.current.has(m.id));
+    if (chat.state === 'running') sawRunning.current = true;
+    // The turn ran and ended (including a reply typed into the terminal): stop waiting.
+    if (replied || (sawRunning.current && chat.state !== 'running')) { setSentAt(null); return; }
     const timer = window.setTimeout(() => setSentAt(null), Math.max(0, sentAt + 120000 - Date.now()));
     return () => window.clearTimeout(timer);
-  }, [loaded, sentAt]);
+  }, [loaded, sentAt, chat.state]);
   const messages = useMemo(() => (loaded === null ? null : [...loaded, ...pending.filter((p) => !arrived(p))]), [loaded, pending, arrived]);
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [approveScope, setApproveScope] = useState<Approval | null>(null);
@@ -382,12 +404,12 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
   const [activeTool, setActiveTool] = useState<ToolName>('file');
   const [dragToolDock, setDragToolDock] = useState(false);
   const { dock: toolDock, split: splitTools, order: toolOrder } = layout.tools;
-  const setOpenDiff = (c: Change | null) => { setOpenDiffState(c); if (c) { setActiveTool('diff'); splitPanes.select('diff'); } };
+  const setOpenDiff = (c: Change | null) => { setOpenDiffState(c); if (c) { setActiveTool('diff'); activatePane('diff'); } };
   const openPreview = (p: Preview) => {
     setPreviews((items) => items.some((item) => item.path === p.path) ? items.map((item) => item.path === p.path ? p : item) : [...items, p]);
     setActivePreviewPath(p.path);
     setActiveTool('file');
-    splitPanes.select(`file:${p.path}`);
+    activatePane(`file:${p.path}`);
   };
   const closePreview = (path: string) => {
     const index = previews.findIndex((item) => item.path === path);
@@ -399,14 +421,14 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
     const existing = browserViews.find((view) => view.url === url);
     const id = existing?.id ?? crypto.randomUUID();
     if (!existing) setBrowserViews((views) => [...views, { id, url }]);
-    splitPanes.select(`browser:${id}`);
+    activatePane(`browser:${id}`);
   };
   const attachTerminal = (id: string, agentChat: ChatT, workspace: boolean) => {
     setTerminalViews((views) => views.some((view) => view.id === id) ? views : [...views, { id, chat: agentChat, workspace }]);
-    splitPanes.select(`terminal:${id}`);
+    activatePane(`terminal:${id}`);
   };
   const openTerminal = (kind: 'agent' | 'workspace' = 'agent', fresh = false) => {
-    if (kind === 'agent') { setTerminalKind('agent'); const existing = terminalViews[0]; if (existing) layout.move('terminal', `terminal:${existing.id}`, 'tab'); splitPanes.select('terminal'); return; }
+    if (kind === 'agent') { setTerminalKind('agent'); activatePane('terminal'); return; }
     void source.command({ type: 'workspace_terminal', session_id: chat.hostedId || chat.id, fresh }, 'workspace_terminal', 30000)
       .then((reply) => { if (typeof reply.terminal_id !== 'string') throw new Error('No terminal was returned.'); attachTerminal(reply.terminal_id, chat, true); })
       .catch((e: Error) => setError(e.message));
@@ -474,8 +496,18 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
     return () => mq.removeEventListener('change', sync);
   }, []);
   const splitPanes = useSplitPanes(layout, panes, activeTool, maxCols);
-  useEffect(() => { if (matchMedia('(max-width: 760px)').matches) splitPanes.select(panelOpen ? 'overview' : 'chat'); }, [panelOpen]); // eslint-disable-line react-hooks/exhaustive-deps
-  const paneDrop = usePaneDrop(panes, (pane, target, placement) => { layout.move(pane, target, placement); splitPanes.select(pane); });
+  function activatePane(pane: WorkspacePane) {
+    splitPanes.select(pane);
+    if (matchMedia('(max-width: 760px)').matches && pane !== 'overview') onClosePanel?.();
+  }
+  useEffect(() => {
+    const media = matchMedia('(max-width: 760px)');
+    const sync = () => { if (media.matches) { if (panelOpen) splitPanes.select('overview'); else if (splitPanes.activePane === 'overview') splitPanes.select('chat'); } };
+    sync();
+    media.addEventListener('change', sync);
+    return () => media.removeEventListener('change', sync);
+  }, [panelOpen]); // eslint-disable-line react-hooks/exhaustive-deps
+  const paneDrop = usePaneDrop(panes, (pane, target, placement) => { layout.move(pane, target, placement); activatePane(pane); }, splitPanes.groups);
 
   useEffect(() => {
     if (!workspaceBridgeRef) return;
@@ -488,7 +520,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
       activateTab: (path) => {
         setActivePreviewPath(path);
         setActiveTool('file');
-        splitPanes.select(`file:${path}`);
+        activatePane(`file:${path}`);
       },
       openFile: async (path) => {
         const r = await source.command({ type: 'repo_file', session_id: chat.id, path }, 'repo_file');
@@ -496,7 +528,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
       },
       activatePane: (pane) => {
         if (pane === 'file' || pane === 'diff' || pane === 'terminal') setActiveTool(pane);
-        splitPanes.select(pane);
+        activatePane(pane);
       },
       commands: [
         { id: 'layout-reset', title: 'Reset workspace layout', detail: 'Layout', action: () => { layout.setMaximized(false); layout.reset(); } },
@@ -521,21 +553,44 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
     const seq = ++loadSeq.current;
     source.messages(chat.id).then((m) => {
       if (seq !== loadSeq.current) return;
+      setLoadError('');
       const sel = typeof window !== 'undefined' ? window.getSelection() : null;
-      if (sel && !sel.isCollapsed && scroller.current?.contains(sel.anchorNode)) return;
+      // Replacing the messages would clear the text you are selecting: hold them until it ends.
+      if (sel && !sel.isCollapsed && scroller.current?.contains(sel.anchorNode)) { heldLatest.current = m; return; }
+      heldLatest.current = null;
       setLatest(m);
       if (!pagedOlder.current) setMore(m.length >= CHAT_PAGE);
-    }).catch(() => { if (seq === loadSeq.current) setLatest((m) => m ?? []); });
+    }).catch((e: Error) => {
+      if (seq !== loadSeq.current) return;
+      setLoadError(`Could not load this chat: ${e.message || 'no answer'}.`);
+      setLatest((m) => m ?? []);
+    });
     source.approvals().then((all) => setApprovals(all.filter((a) => a.chatId === chat.id || a.chatId === chat.hostedId))).catch(() => undefined);
   }, [source, chat.id, chat.hostedId]);
 
   useRefreshOnReturn(load);
+  // Messages held back while text was selected arrive as soon as the selection ends.
+  useEffect(() => {
+    const release = () => {
+      const held = heldLatest.current;
+      const sel = window.getSelection();
+      if (!held || (sel && !sel.isCollapsed)) return;
+      heldLatest.current = null;
+      setLatest(held);
+      if (!pagedOlder.current) setMore(held.length >= CHAT_PAGE);
+    };
+    document.addEventListener('selectionchange', release);
+    return () => document.removeEventListener('selectionchange', release);
+  }, []);
   // Only a different chat starts from a blank conversation. Its state changing (a turn ending, or
   // the list read again over a wobbly connection) keeps what is on screen and just polls differently.
   useEffect(() => {
     setPending([]);
     setSentAt(null);
     setLatest(null);
+    heldLatest.current = null;
+    setLoadError('');
+    sendId.current = null;
     setOlder([]);
     setMore(false);
     loadingOlder.current = false;
@@ -577,7 +632,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
       keepFrom.current = scroller.current?.scrollHeight ?? null;
       setOlder((o) => [...page, ...o]);
       setMore(page.length >= CHAT_PAGE);
-    }).catch(() => undefined).finally(() => { loadingOlder.current = false; });
+    }).catch((e: Error) => { if (id === chat.id) setError(`Could not load older messages: ${e.message || 'no answer'}. Scroll up again to retry.`); }).finally(() => { loadingOlder.current = false; });
   }, [messages, more, source, chat.id]);
 
   const view = useMemo(() => blocks(messages || []), [messages]);
@@ -586,7 +641,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
   // A chat that cannot be sent to stays that way when a network wobble reloads its row without the flag.
   const watchOnly = (chat.managed ?? KNOWN_MANAGED.get(chat.id)) === false;
   useEffect(() => { if (chat.managed !== undefined) KNOWN_MANAGED.set(chat.id, chat.managed); }, [chat.id, chat.managed]);
-  const agentLimits = limits?.find((p) => p.provider === chat.agent) || null;
+  const agentLimits = (() => { const own = (limits || []).filter((p) => p.provider === chat.agent); const m = /^[\\/]{2}wsl(?:\.localhost|\$)[\\/]([^\\/]+)/i.exec(chat.workspace || ''); const origin = m ? `wsl:${m[1]}` : ''; return (own.length > 1 && own.find((p) => p.origins?.includes(origin))) || own[0] || null; })();
   const runsOut = agentLimits?.headline?.runsOutAt ? Date.parse(agentLimits.headline.runsOutAt) : NaN;
   const soon = Number.isFinite(runsOut) && runsOut - Date.now() < 30 * 60000 && runsOut > Date.now();
   // Rust picks the suggestion from the user's fallback order.
@@ -607,6 +662,12 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
       .catch((e: Error) => setToast(e.message));
   };
 
+  const decide = (id: string, allow: boolean, always: boolean) => {
+    if (deciding.has(id)) return;
+    setDeciding((d) => new Set(d).add(id));
+    act(() => source.decide(id, allow, always)).finally(() => setDeciding((d) => { const next = new Set(d); next.delete(id); return next; }));
+  };
+  const [switching, setSwitching] = useState(false);
   const act = (fn: () => Promise<void>) => {
     setError('');
     return fn().then(() => { load(); onChanged?.(); return true; }).catch((e: Error) => {
@@ -616,17 +677,18 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
   };
 
   const titlebarSlot = typeof document === 'undefined' ? null : document.getElementById('titlebar-workspace-actions');
-  const moveControl = <MovePaneControl panes={panes} move={(pane, target, placement) => { layout.move(pane, target, placement); splitPanes.select(pane); }} canUndo={layout.canUndo} onUndo={layout.undo} />;
+  const moveControl = <MovePaneControl panes={panes} move={(pane, target, placement) => { layout.move(pane, target, placement); activatePane(pane); }} canUndo={layout.canUndo} onUndo={layout.undo} />;
 
   return (
     <div className="chat-workspace" {...paneDrop.events} data-drop-pane={paneDrop.hint?.pane} data-drop-placement={paneDrop.hint?.placement} data-drop-label={paneDrop.hint?.label} data-dock={layout.edge} data-overview={panelOpen}
       data-split-tree={String(!layout.maximized)} data-maximized={panelOpen && layout.maximized} style={{ '--overview-size': layout.ratio * 100 + '%' } as CSSProperties}>
-      <label className="compact-pane-picker">Pane<select aria-label="Active workspace pane" value={splitPanes.activePane} onChange={(event) => splitPanes.select(event.target.value as WorkspacePane)}>{panes.map((pane) => <option key={pane} value={pane}>{paneLabels[pane]}</option>)}</select></label>
+      {splitPanes.activePane !== 'chat' && splitPanes.activePane !== 'overview' && <nav className="mobile-tool-nav" aria-label="Tool navigation"><button type="button" className="btn" onClick={() => activatePane('chat')}><Icon name="back" size={16} />Back to chat</button><span className="grow ellipsis">{paneLabels[splitPanes.activePane]}</span></nav>}
       {titlebarSlot ? createPortal(moveControl, titlebarSlot) : moveControl}
       {splitPanes.groups.map(({ tabs, active, position }) => (
         <div key={tabs[0]} className="split-pane-tabs" style={{ left: `calc(${position.left} + 4px)`, top: `calc(${position.top} + 4px)`, width: `calc(${position.width} - 8px)` }} role="group" aria-label="Grouped panes" data-tab-pane={active}>
           {tabs.map((pane) => <button type="button" key={pane} className="btn" aria-pressed={active === pane} data-tab-pane={pane} draggable onDragStart={(event) => startPaneDrag(event, pane)}
-            onClick={() => splitPanes.select(pane)}>{paneLabels[pane]}</button>)}
+            onClick={() => activatePane(pane)}>{paneLabels[pane]}</button>)}
+          <button type="button" className="icon-btn" aria-label="Open active tab in separate pane" title="Open active tab in separate pane" onClick={() => { layout.move(active, tabs.find((pane) => pane !== active)!, 'right'); activatePane(active); }}><Icon name="overview-right" size={16} /></button>
         </div>
       ))}
       <div className="chat-workspace-main" data-tool-dock={toolDock}>
@@ -669,8 +731,9 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
         }}>
           <div className="chat-column" onClick={(e) => { if ((e.target as HTMLElement).closest?.('.md a')) followLink(e, { source, chat, onOpen: openPreview, onBrowser: openBrowser, onError: setToast }); }}>
             {messages === null && <SkChat />}
-            {more && messages !== null && <p className="older-note">Loading earlier messages as you scroll up</p>}
-            {messages !== null && view.length === 0 && chat.state !== 'running' && <p className="empty">No messages yet. Say what you want to build.</p>}
+            {more && messages !== null && <p className="older-note">Earlier messages load as you scroll up. <button type="button" className="btn sm" onClick={loadOlder}>Load earlier messages</button></p>}
+            {loadError && <p className="notice" role="alert"><span className="grow">{loadError}</span><button type="button" className="btn sm" onClick={load}>Retry</button></p>}
+            {messages !== null && view.length === 0 && !loadError && chat.state !== 'running' && <p className="empty">No messages yet. Say what you want to build.</p>}
             {view.map((b, i) => b.kind === 'tools' ? (
               <ToolGroup key={`t${i}`} source={source} steps={b.steps} images={b.images} onOpen={openPreview} />
             ) : b.kind === 'thought' ? (
@@ -682,23 +745,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
                 chat={chat}
                 m={b.m}
                 onOpen={openPreview}
-                queued={b.m.id.startsWith('local-') ? {
-                  onSendNow: () => act(async () => {
-                    void source.command({ type: 'chat_queue_delete', id: b.m.id }, 'chat_queue_updated').catch(() => undefined);
-                    if (chat.state === 'running') await source.interrupt(chat.id).catch(() => undefined);
-                    await source.send(chat.id, b.m.text);
-                    load();
-                  }),
-                  onEdit: () => {
-                    void source.command({ type: 'chat_queue_delete', id: b.m.id }, 'chat_queue_updated').catch(() => undefined);
-                    setPending((list) => list.filter((p) => p.id !== b.m.id));
-                    window.dispatchEvent(new CustomEvent('gnomcode:edit-draft', { detail: { chatId: chat.id, text: b.m.text } }));
-                  },
-                  onDelete: () => {
-                    void source.command({ type: 'chat_queue_delete', id: b.m.id }, 'chat_queue_updated').catch(() => undefined);
-                    setPending((list) => list.filter((p) => p.id !== b.m.id));
-                  },
-                } : undefined}
+
               />
             ) : (
               <div key={b.m.id} className="reply">
@@ -714,10 +761,10 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
             {approvals.map((a) => (
               <div key={a.id} className="inline-ask" role="group" aria-label="The agent is asking">
                 <span className="grow">{a.summary}</span>
-                <button type="button" className="btn primary" onClick={() => act(() => source.decide(a.id, true, false))}>Allow</button>
-                <button type="button" className="btn" onClick={() => act(() => source.decide(a.id, false, false))}>Deny</button>
+                <button type="button" className="btn primary" disabled={deciding.has(a.id)} onClick={() => decide(a.id, true, false)}>Allow</button>
+                <button type="button" className="btn" disabled={deciding.has(a.id)} onClick={() => decide(a.id, false, false)}>Deny</button>
                 {a.nativeSessionScope ? <button type="button" className="btn" onClick={() => setApproveScope(a)}>Allow this command for the session</button>
-                  : !source.connection && <button type="button" className="btn" onClick={() => act(() => source.decide(a.id, true, true))}>Always in this chat</button>}
+                  : !source.connection && <button type="button" className="btn" disabled={deciding.has(a.id)} onClick={() => decide(a.id, true, true)}>Always in this chat</button>}
               </div>
             ))}
 
@@ -725,6 +772,13 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
               <div className="notice" role="status">
                 <span className="grow">{agentLimits?.name} runs out around {when(agentLimits?.headline?.runsOutAt ?? null)} (est.). {next.name} has {Math.round(next.headline?.leftPct ?? 0)}% left.</span>
                 <SwitchButton source={source} chat={chat} target={next.provider} name={next.name} onDone={() => { load(); onChanged?.(); }} onError={setError} />
+              </div>
+            )}
+            {!watchOnly && <AgentEnded key={chat.id} source={source} chat={chat} onResumed={() => { load(); onChanged?.(); }} onError={setError} />}
+            {agentLimits?.headline?.leftPct === 0 && !watchOnly && (
+              <div className="notice" role="status">
+                <span className="grow">{agentLimits.name} limit reached.</span>
+                <button type="button" className="btn" onClick={() => act(() => source.command({ type: 'resume_on_reset', session_id: chat.id, enabled: true }, 'resume_on_reset_ack').then(() => setToast('Will continue when the limit resets.')))}>Resume when it resets</button>
               </div>
             )}
             {toast && <p className="notice" role="status"><span className="grow">{toast}</span></p>}
@@ -777,7 +831,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
             agent={chat.agent}
             model={chat.model ?? null}
             effortChat={chat.managed ? chat.id : undefined}
-            onAgent={(provider, model) => (provider !== chat.agent || (model && model !== chat.model)) && act(() => (model ? Promise.resolve({ id: model }) : firstModel(source, provider)).then((m) => m ? source.switchModel(chat.id, provider, m.id) : Promise.reject(new Error('No model is available for that agent.'))))}
+            onAgent={(provider, model) => !switching && (provider !== chat.agent || (model && model !== chat.model)) && (setSwitching(true), act(() => (model ? Promise.resolve({ id: model }) : firstModel(source, provider)).then((m) => m ? source.switchModel(chat.id, provider, m.id) : Promise.reject(new Error('No model is available for that agent.')))).finally(() => setSwitching(false)))}
             project={chat.project}
             chips={false}
             placeholder="Reply, @ to mention files, / for quick actions"
@@ -793,13 +847,20 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
               } else {
                 const local: Message = { id: `local-${Date.now().toString(36)}`, role: 'user', text: message, tool: null, at: new Date().toISOString() };
                 setPending((list) => [...list, local]);
-                void source.command({ type: 'chat_queue_add', id: local.id, session_id: chat.id, text: message }, 'chat_queue_updated').catch(() => undefined);
+                repliesAtSend.current = new Set((loaded || []).filter((m) => m.role !== 'user').map((m) => m.id));
                 setSentAt(Date.now());
                 atBottom.current = true;
                 try {
-                  await source.send(chat.id, message);
+                  if (sendId.current?.text !== message) sendId.current = { text: message, id: `ui-${crypto.randomUUID()}` };
+                  const receipt = source.sendWithReceipt ? await source.sendWithReceipt(chat.id, message, sendId.current.id) : (await source.send(chat.id, message), null);
+                  sendId.current = null;
+                  if (receipt?.status === 'queued') {
+                    setPending((list) => list.filter((p) => p.id !== local.id));
+                    setSentAt(null);
+                    setToast('Queued for the next turn.');
+                    window.dispatchEvent(new Event('gnomcode:queue-changed'));
+                  }
                 } catch (e) {
-                  void source.command({ type: 'chat_queue_delete', id: local.id }, 'chat_queue_updated').catch(() => undefined);
                   setPending((list) => list.filter((p) => p.id !== local.id));
                   setSentAt(null);
                   reloadSetup();
@@ -864,7 +925,11 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
       <SplitDividers highlightEdge={splitPanes.highlightEdge} layout={layout} colDividers={splitPanes.colDividers} rowDividers={splitPanes.rowDividers} onClosePane={(pane) => {
         if (pane.startsWith('terminal:')) setTerminalViews((views) => views.filter((item) => `terminal:${item.id}` !== pane));
         else if (pane.startsWith('browser:')) setBrowserViews((views) => views.filter((item) => `browser:${item.id}` !== pane));
-        else if (pane === 'file' || pane === 'diff' || pane.startsWith('file:')) setOpenDiff(null);
+        else if (pane.startsWith('file:')) closePreview(pane.slice(5));
+        else if (pane === 'file' && preview) closePreview(preview.path);
+        else if (pane === 'diff') setOpenDiff(null);
+        else if (pane === 'terminal') setTerminalKind(null);
+        else if (pane === 'overview') onClosePanel?.();
       }} />
       <DockTargets layout={layout} />
     </div>
@@ -898,14 +963,9 @@ function SwitchButton({ source, chat, target, name, onDone, onError }: { source:
 const GIT_LETTER: Record<string, string> = { modified: 'M', added: 'A', untracked: 'U', deleted: 'D', renamed: 'R', copied: 'C', conflicted: '!' };
 
 function Overview({ source, chat, messages, refreshKey = 0, position, layout, onOpenChat, openFile, onOpenFile, onChanges, onBranchInfo, onPreview, onBrowser, onTerminal, terminal, onToast }: { source: Source; chat: ChatT; messages: Message[] | null; refreshKey?: number; position?: CSSProperties; layout: ReturnType<typeof useWorkspaceLayout>; onOpenChat: (id: string) => void; openFile: string | null; onOpenFile: (c: Change) => void; onChanges?: (c: Change[]) => void; onBranchInfo?: (b: GitBranch | null, wt: string | null, origin?: boolean) => void; onPreview: (p: Preview) => void; onBrowser: (url?: string) => void; onTerminal: (kind: 'agent' | 'workspace') => void; terminal: null | 'agent' | 'workspace'; onToast: (m: string) => void }) {
-  const [changes, setChangesState] = useState<Change[] | null>(null);
-  const setChanges = useCallback((next: Change[] | null | ((prev: Change[] | null) => Change[] | null)) => {
-    setChangesState((prev) => {
-      const resolved = typeof next === 'function' ? next(prev) : next;
-      if (resolved) onChanges?.(resolved);
-      return resolved;
-    });
-  }, [onChanges]);
+  const [changes, setChanges] = useState<Change[] | null>(null);
+  const [changesError, setChangesError] = useState('');
+  useEffect(() => { onChanges?.(changes ?? []); }, [changes, onChanges]);
   const [branch, setBranch] = useState<string | null>(null);
   const [showFiles, setShowFiles] = useState(true);
   const [gitBranch, setGitBranch] = useState<GitBranch | null>(null);
@@ -915,6 +975,7 @@ function Overview({ source, chat, messages, refreshKey = 0, position, layout, on
   const loadChanges = useCallback(() => {
     source.command({ type: 'session_changes', session_id: chat.id }, 'session_changes', 30000)
       .then((r) => {
+        setChangesError('');
         // A very large diff comes back empty with only the file list (truncated); list those files
         // and load each one's diff when it is opened.
         const diff = typeof r.diff === 'string' ? r.diff : '';
@@ -932,8 +993,9 @@ function Overview({ source, chat, messages, refreshKey = 0, position, layout, on
         setGitBranch(nextGit);
         onBranchInfo?.(nextGit, nextWt, nextHasOrigin);
       })
-      .catch(() => {
-        void source.changes(chat.id).then(setChanges).catch(() => setChanges((c) => c ?? []));
+      .catch((e: Error) => {
+        setChangesError(e.message || 'Gnomcode did not answer.');
+        void source.changes(chat.id).then((c) => { setChanges(c); if (c.length) setChangesError(''); }).catch(() => setChanges((c) => c ?? []));
         void source.command({ type: 'worktree_status', session_id: chat.id }, 'worktree_status', 10000)
           .then((ws) => {
             const nextWt = typeof ws.branch === 'string' ? ws.branch : null;
@@ -963,7 +1025,7 @@ function Overview({ source, chat, messages, refreshKey = 0, position, layout, on
       <button type="button" className="ov-row" aria-pressed={terminal === 'workspace'} onClick={() => onTerminal('workspace')}><Icon name="terminal" /><span className="grow">Workspace terminal</span></button>
       <button type="button" className="ov-row" aria-expanded={showFiles} onClick={() => setShowFiles((v) => !v)}>
         <Icon name="diff" /><span className="grow">Changes</span>
-        {changes === null ? <span className="meta"><SkInline /></span> : changes.length === 0 ? <span className="meta">None</span> : changes.some((c) => c.pending) ? <span className="meta">{changes.length} {changes.length === 1 ? 'file' : 'files'}</span> : <><span className="add">+{added}</span><span className="del">-{removed}</span></>}
+        {changes === null ? <span className="meta"><SkInline /></span> : changes.length === 0 ? <span className="meta">{changesError ? 'Unavailable' : 'None'}</span> : changes.some((c) => c.pending) ? <span className="meta">{changes.length} {changes.length === 1 ? 'file' : 'files'}</span> : <><span className="add">+{added}</span><span className="del">-{removed}</span></>}
       </button>
       {(gitBranch?.name || branch) && (
         <div className="ov-branch" title={gitBranch?.upstream ? `Tracks ${gitBranch.upstream}` : undefined}>
@@ -972,6 +1034,7 @@ function Overview({ source, chat, messages, refreshKey = 0, position, layout, on
           {gitBranch && gitBranch.behind > 0 && <span className="meta">{gitBranch.behind} to pull</span>}
         </div>
       )}
+      {showFiles && changesError && !changes?.length && <p className="ov-empty" role="status">Could not read changes: {changesError}</p>}
       {showFiles && (changes || []).map((c) => {
         const slash = c.file.lastIndexOf('/');
         const state = c.git?.state || (c.state === 'new' ? 'added' : c.state === 'changed' ? 'modified' : c.state || 'modified');

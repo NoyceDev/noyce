@@ -68,12 +68,13 @@ impl Database {
     }
 
     /// Checks whether chat needs the one-time source repair (marker 1001: also adds the thoughts and
-    /// tool steps that older ingestion did not keep).
+    /// tool steps that older ingestion did not keep; marker 1002: also adds prompts typed while an
+    /// agent worked, which older ingestion dropped).
     ///
     /// # Errors
     /// Returns [`Error`] if the maintenance marker cannot be read.
     pub fn chat_format_needs_repair(&self) -> Result<bool, Error> {
-        Ok(self.conn.query_row("SELECT NOT EXISTS(SELECT 1 FROM schema_migrations WHERE version=1001) AND EXISTS(SELECT 1 FROM session)", [], |row| row.get(0))?)
+        Ok(self.conn.query_row("SELECT NOT EXISTS(SELECT 1 FROM schema_migrations WHERE version=1002) AND EXISTS(SELECT 1 FROM session)", [], |row| row.get(0))?)
     }
 
     /// Repairs existing session metadata from native logs without replaying usage or deleted chats.
@@ -163,6 +164,14 @@ impl Database {
             let mut activity = transaction.prepare(
                 "INSERT OR IGNORE INTO chat_event (event_id, session_id, turn_index, role, content, tool_name, status, created_at)                  SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8                  WHERE EXISTS (SELECT 1 FROM chat_event WHERE session_id=?2 AND role IN ('user','assistant'))                  AND NOT EXISTS (SELECT 1 FROM deleted_chat_event WHERE event_id=?9)",
             )?;
+            // A prompt older ingestion dropped: never into a deleted chat, in place of a deleted
+            // message, or older than the chat's oldest kept message (retention removed those).
+            let mut prompt = transaction.prepare(
+                "INSERT OR IGNORE INTO chat_event (event_id, session_id, turn_index, role, content, tool_name, status, created_at) \
+                 SELECT ?1, ?2, ?3, 'user', ?4, NULL, NULL, ?5 \
+                 WHERE ?5 >= (SELECT MIN(created_at) FROM chat_event WHERE session_id=?2 AND role IN ('user','assistant')) \
+                 AND NOT EXISTS (SELECT 1 FROM deleted_chat_event WHERE event_id=?6)",
+            )?;
             for event in events {
                 let stored: Option<(String, String)> = previous
                     .query_row(params![event.event_id, event.session_id], |row| {
@@ -173,7 +182,16 @@ impl Database {
                     // Thoughts, tool steps and screenshots were not kept before, so history
                     // lacks them. Add them to a chat that still has messages, never to one that
                     // was deleted (no messages left) and never in place of a deleted message.
-                    if is_activity(event) {
+                    if event.role == ChatRole::User {
+                        prompt.execute(params![
+                            event.event_id,
+                            event.session_id,
+                            event.turn_index,
+                            gnomcode_core::redact::redact_chat_content(&event.content),
+                            event.created_at.to_rfc3339(),
+                            event_marker(&event.event_id),
+                        ])?;
+                    } else if is_activity(event) {
                         activity.execute(params![
                             event.event_id,
                             event.session_id,
@@ -219,7 +237,7 @@ impl Database {
     /// # Errors
     /// Returns [`Error`] if the maintenance marker cannot be saved.
     pub fn finish_chat_format_repair(&self) -> Result<(), Error> {
-        self.conn.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES (11,datetime('now')),(13,datetime('now')),(1001,datetime('now'))", [])?;
+        self.conn.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES (11,datetime('now')),(13,datetime('now')),(1001,datetime('now')),(1002,datetime('now'))", [])?;
         Ok(())
     }
 
@@ -443,6 +461,10 @@ impl Database {
             [session_id],
         )?;
         let deleted = tx.execute("DELETE FROM chat_event WHERE session_id=?1", [session_id])?;
+        tx.execute(
+            "DELETE FROM queued_message WHERE session_id=?1",
+            [session_id],
+        )?;
         tx.commit()?;
         Ok(deleted)
     }
@@ -472,6 +494,10 @@ impl Database {
             "DELETE FROM chat_event WHERE session_id IN (?1, ?2) OR event_id=?3",
             params![session_id, host_id, notice],
         )?;
+        tx.execute(
+            "DELETE FROM queued_message WHERE session_id IN (?1, ?2)",
+            params![session_id, host_id],
+        )?;
         tx.commit()?;
         Ok(deleted)
     }
@@ -494,6 +520,10 @@ impl Database {
         )?;
         let deleted = tx.execute(
             "DELETE FROM chat_event WHERE julianday(created_at) < ?1",
+            [cutoff],
+        )?;
+        tx.execute(
+            "DELETE FROM queued_message WHERE julianday(created_at) < ?1",
             [cutoff],
         )?;
         tx.commit()?;
@@ -566,6 +596,28 @@ impl crate::Database {
 #[cfg(test)]
 mod tests {
     use super::{Database, SourceCheckpoint};
+
+    #[test]
+    fn legacy_queued_prompt_copies_follow_deletion_and_retention() {
+        let db = Database::open_in_memory().expect("db");
+        for session in ["plain", "native", "host", "expired"] {
+            db.enqueue_message(&super::QueuedMessage {
+                id: session.into(),
+                session_id: session.into(),
+                text: "private draft".into(),
+                created_at: "2000-01-01T00:00:00Z".into(),
+            })
+            .expect("seed");
+        }
+        db.delete_session_chat("plain").expect("delete");
+        assert!(db.list_queued_messages("plain").expect("list").is_empty());
+        db.delete_session_chat_with_host("native", "host")
+            .expect("delete identities");
+        assert!(db.list_queued_messages("native").expect("list").is_empty());
+        assert!(db.list_queued_messages("host").expect("list").is_empty());
+        db.purge_chat_events_older_than(30).expect("prune");
+        assert!(db.list_queued_messages("expired").expect("list").is_empty());
+    }
     use chrono::Utc;
     use gnomcode_core::{AgentId, Project, Session, SessionState, Surface};
 
@@ -672,6 +724,27 @@ mod tests {
             3,
             "steps and thoughts are added to a live chat"
         );
+        let typed = gnomcode_core::ChatEvent {
+            event_id: "codex:format:typed".into(),
+            role: gnomcode_core::ChatRole::User,
+            content: "also do this".into(),
+            created_at: event.created_at + chrono::Duration::seconds(5),
+            ..event.clone()
+        };
+        let pruned = gnomcode_core::ChatEvent {
+            event_id: "codex:format:pruned".into(),
+            created_at: event.created_at - chrono::Duration::days(400),
+            ..typed.clone()
+        };
+        db.repair_chat_contents(&[typed, pruned])
+            .expect("backfill prompts");
+        let shown = db.get_session_chat("codex:format", None).expect("chat");
+        assert_eq!(
+            shown.len(),
+            4,
+            "a dropped prompt returns; a pruned one does not"
+        );
+        assert!(shown.iter().any(|m| m.content == "also do this"));
         db.delete_session_chat("codex:format").expect("delete");
         db.repair_chat_contents(std::slice::from_ref(&event))
             .expect("do not resurrect");
