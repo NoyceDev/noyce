@@ -1896,6 +1896,8 @@ test('diff review: inline/side-by-side, file nav, line comments, stale anchors a
   await diffPane.getByRole('button', { name: 'Comment on new line 2' }).click();
   const sheet = (await editor.boundingBox())!;
   expect(sheet.x + sheet.width).toBeLessThanOrEqual(390);
+  const bar = (await page.locator('nav.tabs').boundingBox())!;
+  expect(sheet.y + sheet.height).toBeLessThanOrEqual(bar.y + 1);
   await editor.getByLabel('Review comment').fill('Use a clearer constant');
   await editor.getByRole('button', { name: 'Save comment' }).click();
   await page.setViewportSize({ width: 1280, height: 800 });
