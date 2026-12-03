@@ -76,6 +76,9 @@ pub(crate) struct PrApprovals {
     pub(crate) approved_count: u64,
     pub(crate) approvals_required: u64,
     pub(crate) approved_by: Vec<String>,
+    pub(crate) approved_by_me: bool,
+    /// Why the signed-in user cannot approve, when the forge already says so.
+    pub(crate) blocked_reason: Option<String>,
 }
 
 /// Result of inspecting a Bitbucket Cloud Pull Request for a branch.
@@ -139,6 +142,9 @@ pub(crate) enum ForgeError {
         "Bitbucket refused the request (HTTP {status}): {detail}. The pull request may have unmet approvals, failing builds, a branch restriction, or a merge conflict. Open the pull request in Bitbucket, resolve what it lists, then try again."
     )]
     Refused { status: u16, detail: String },
+
+    #[error("{0}")]
+    ApprovalRefused(String),
 
     #[error(
         "Could not save Bitbucket credentials locally. Check file permissions for your Gnomcode home directory and try again."
@@ -717,6 +723,22 @@ pub(crate) async fn bitbucket_pr_status(
         state,
         title,
         base_branch,
+        is_draft: pr.get("draft").and_then(Value::as_bool).unwrap_or(false),
+    };
+
+    // Who is asking, so the pane can show "approved by you" (best-effort).
+    let viewer_uuid = match client
+        .get(format!("{base}/user"))
+        .basic_auth(trimmed_user, Some(trimmed_token))
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => r
+            .json::<Value>()
+            .await
+            .ok()
+            .and_then(|v| v.get("uuid").and_then(Value::as_str).map(str::to_owned)),
+        _ => None,
     };
 
     // Extract approvals from participants when present.
@@ -735,11 +757,25 @@ pub(crate) async fn bitbucket_pr_status(
                 })
                 .collect();
             let approved_count = approved_by.len() as u64;
+            let me_uuid = viewer_uuid.as_deref();
+            let is_me = |p: &Value| {
+                me_uuid.is_some_and(|me| p.pointer("/user/uuid").and_then(Value::as_str) == Some(me))
+            };
+            let approved_by_me = participants
+                .iter()
+                .any(|p| is_me(p) && p.get("approved").and_then(Value::as_bool) == Some(true));
+            let blocked_reason = (me_uuid.is_some()
+                && pr.pointer("/author/uuid").and_then(Value::as_str) == me_uuid)
+                .then(|| {
+                    "You opened this pull request, and Bitbucket does not let authors approve their own work.".to_owned()
+                });
             PrApprovals {
                 approved: approved_count > 0,
                 approved_count,
                 approvals_required: 0,
                 approved_by,
+                approved_by_me,
+                blocked_reason,
             }
         });
 
@@ -969,6 +1005,332 @@ pub(crate) async fn bitbucket_merge_pr(
         commit,
         queued: status == 202,
     })
+}
+
+/// Sets or clears the draft flag of a Bitbucket Cloud pull request.
+pub(crate) async fn bitbucket_set_draft(
+    api_base: &str,
+    project_path: &str,
+    pr_id: u64,
+    username: &str,
+    token: &str,
+    draft: bool,
+) -> Result<(), ForgeError> {
+    let (user, token) = (username.trim(), token.trim());
+    if user.is_empty() || token.is_empty() {
+        return Err(ForgeError::BitbucketMissingCredentials);
+    }
+    let (workspace, repo_slug) = split_bitbucket_repo(project_path)?;
+    let url = format!(
+        "{}/repositories/{}/{}/pullrequests/{pr_id}",
+        api_base.trim_end_matches('/'),
+        encode_uri_component(workspace),
+        encode_uri_component(repo_slug)
+    );
+    let resp = http_client()?
+        .put(&url)
+        .basic_auth(user, Some(token))
+        .json(&json!({ "draft": draft }))
+        .send()
+        .await
+        .map_err(|_| ForgeError::BitbucketUnreachable {
+            host: BITBUCKET_HOST.to_owned(),
+        })?;
+    let status = resp.status().as_u16();
+    if status == 200 {
+        return Ok(());
+    }
+    let body = resp.text().await.unwrap_or_default();
+    Err(map_bitbucket_status_error(
+        status,
+        &body,
+        project_path,
+        "write:pullrequest",
+        "change the draft state",
+    ))
+}
+
+/// Sets or clears the draft state of a GitLab merge request by editing its title prefix.
+pub(crate) async fn gitlab_set_draft(
+    api_base: &str,
+    project_path: &str,
+    iid: u64,
+    token: &str,
+    draft: bool,
+) -> Result<(), ForgeError> {
+    let token = token.trim();
+    if token.is_empty() {
+        return Err(ForgeError::GitlabMissingToken {
+            host: host_from_api_base(api_base),
+        });
+    }
+    let client = gitlab_http_client()?;
+    let url = format!(
+        "{}/projects/{}/merge_requests/{iid}",
+        api_base.trim_end_matches('/'),
+        encode_project_path(project_path)
+    );
+    let unreachable = || ForgeError::GitlabUnreachable {
+        host: host_from_api_base(api_base),
+    };
+    let current = client
+        .get(&url)
+        .header("PRIVATE-TOKEN", token)
+        .send()
+        .await
+        .map_err(|_| unreachable())?;
+    let status = current.status().as_u16();
+    let body = current.text().await.unwrap_or_default();
+    if status != 200 {
+        return Err(map_status_error(status, &body, project_path));
+    }
+    let title = serde_json::from_str::<Value>(&body)
+        .ok()
+        .and_then(|v| v.get("title").and_then(Value::as_str).map(str::to_owned))
+        .unwrap_or_default();
+    let bare = ["Draft:", "[Draft]", "(Draft)"]
+        .iter()
+        .find_map(|p| title.strip_prefix(p))
+        .unwrap_or(&title)
+        .trim_start();
+    let new_title = if draft {
+        format!("Draft: {bare}")
+    } else {
+        bare.to_owned()
+    };
+    let resp = client
+        .put(&url)
+        .header("PRIVATE-TOKEN", token)
+        .json(&json!({ "title": new_title }))
+        .send()
+        .await
+        .map_err(|_| unreachable())?;
+    let status = resp.status().as_u16();
+    if status == 200 {
+        return Ok(());
+    }
+    let body = resp.text().await.unwrap_or_default();
+    Err(map_status_error(status, &body, project_path))
+}
+
+/// Approves (or, with `revoke`, withdraws approval of) an open Bitbucket Cloud pull request.
+pub(crate) async fn bitbucket_approve_pr(
+    api_base: &str,
+    project_path: &str,
+    pr_id: u64,
+    username: &str,
+    token: &str,
+    revoke: bool,
+) -> Result<(), ForgeError> {
+    let trimmed_user = username.trim();
+    let trimmed_token = token.trim();
+    if trimmed_user.is_empty() || trimmed_token.is_empty() {
+        return Err(ForgeError::BitbucketMissingCredentials);
+    }
+    let (workspace, repo_slug) = split_bitbucket_repo(project_path)?;
+    let client = http_client()?;
+    let base = api_base.trim_end_matches('/');
+    let ws = encode_uri_component(workspace);
+    let repo = encode_uri_component(repo_slug);
+    let url = format!("{base}/repositories/{ws}/{repo}/pullrequests/{pr_id}/approve");
+    let request = if revoke {
+        client.delete(&url)
+    } else {
+        client.post(&url)
+    };
+    let resp = request
+        .basic_auth(trimmed_user, Some(trimmed_token))
+        .send()
+        .await
+        .map_err(|_| ForgeError::BitbucketUnreachable {
+            host: BITBUCKET_HOST.to_owned(),
+        })?;
+    let status = resp.status().as_u16();
+    if matches!(status, 200 | 201 | 204) {
+        return Ok(());
+    }
+    let body = resp.text().await.unwrap_or_default();
+    Err(map_bitbucket_approval_error(
+        status,
+        &body,
+        project_path,
+        revoke,
+    ))
+}
+
+fn map_bitbucket_approval_error(
+    status: u16,
+    body: &str,
+    project_path: &str,
+    revoke: bool,
+) -> ForgeError {
+    let lower = body.to_ascii_lowercase();
+    let closed = ["merged", "declined", "superseded", "not open"]
+        .iter()
+        .any(|word| lower.contains(word));
+    match status {
+        400 | 409 if closed => closed_refusal("Bitbucket", "pull request"),
+        400 | 409 if lower.contains("already") => already_refusal("Bitbucket", revoke),
+        400 if !revoke => own_pr_refusal("Bitbucket", "pull request"),
+        401 => ForgeError::BitbucketInvalidCredentials,
+        403 => ForgeError::BitbucketMissingScope {
+            required_scope: "write:pullrequest".to_owned(),
+        },
+        404 => ForgeError::BitbucketNotFound {
+            project: project_path.to_owned(),
+        },
+        429 => ForgeError::BitbucketRateLimited,
+        _ => map_bitbucket_status_error(
+            status,
+            body,
+            project_path,
+            "write:pullrequest",
+            if revoke {
+                "remove your approval"
+            } else {
+                "approve the pull request"
+            },
+        ),
+    }
+}
+
+/// Approves (or, with `revoke`, withdraws approval of) an open GitLab merge request.
+pub(crate) async fn gitlab_approve_mr(
+    api_base: &str,
+    project_path: &str,
+    iid: u64,
+    token: &str,
+    revoke: bool,
+) -> Result<(), ForgeError> {
+    let trimmed_token = token.trim();
+    if trimmed_token.is_empty() {
+        return Err(ForgeError::GitlabMissingToken {
+            host: host_from_api_base(api_base),
+        });
+    }
+    let client = gitlab_http_client()?;
+    let encoded = encode_project_path(project_path);
+    let base = api_base.trim_end_matches('/');
+    let action = if revoke { "unapprove" } else { "approve" };
+    let resp = client
+        .post(format!(
+            "{base}/projects/{encoded}/merge_requests/{iid}/{action}"
+        ))
+        .header("PRIVATE-TOKEN", trimmed_token)
+        .send()
+        .await
+        .map_err(|_| ForgeError::GitlabUnreachable {
+            host: host_from_api_base(base),
+        })?;
+    let status = resp.status().as_u16();
+    if matches!(status, 200 | 201 | 204) {
+        return Ok(());
+    }
+    let body = resp.text().await.unwrap_or_default();
+    Err(map_gitlab_approval_error(
+        status,
+        &body,
+        project_path,
+        revoke,
+    ))
+}
+
+fn map_gitlab_approval_error(
+    status: u16,
+    body: &str,
+    project_path: &str,
+    revoke: bool,
+) -> ForgeError {
+    match status {
+        401 | 403 if !revoke => ForgeError::ApprovalRefused(format!(
+            "GitLab did not accept your approval (HTTP {status}). Either you opened this merge request and project rules stop authors approving it, or your token lacks the api scope. Ask a teammate to approve it, or create a token with the api scope and update it in Settings > GitLab."
+        )),
+        405 => closed_refusal("GitLab", "merge request"),
+        409 => already_refusal("GitLab", revoke),
+        429 => rate_limit_refusal("GitLab"),
+        _ => map_status_error(status, body, project_path),
+    }
+}
+
+/// Maps `gh pr review` failure output to an explained refusal. Never echoes `gh` output.
+pub(crate) fn github_approval_error(output: &str) -> ForgeError {
+    let lower = output.to_ascii_lowercase();
+    let has = |words: &[&str]| words.iter().any(|word| lower.contains(word));
+    if has(&["own pull request", "your own"]) {
+        own_pr_refusal("GitHub", "pull request")
+    } else if has(&["already"]) {
+        already_refusal("GitHub", false)
+    } else if has(&["closed", "merged"]) {
+        closed_refusal("GitHub", "pull request")
+    } else if has(&["rate limit", "http 429", "secondary rate"]) {
+        rate_limit_refusal("GitHub")
+    } else if has(&[
+        "http 403",
+        "resource not accessible",
+        "must have",
+        "permission",
+        "scope",
+    ]) {
+        ForgeError::ApprovalRefused(
+            "GitHub did not accept your approval (HTTP 403). Your GitHub CLI sign-in cannot review this repository: it may lack the repo scope, or you may not have access. Run gh auth refresh -s repo in a terminal, or ask for access to the repository, then try again.".to_owned(),
+        )
+    } else if has(&["http 401", "auth login", "not logged", "bad credentials"]) {
+        ForgeError::ApprovalRefused(
+            "GitHub rejected the GitHub CLI sign-in (HTTP 401). The login is missing or expired. Run gh auth login in a terminal, then try again.".to_owned(),
+        )
+    } else if has(&[
+        "could not resolve",
+        "dial tcp",
+        "error connecting",
+        "timeout",
+        "timed out",
+        "network",
+    ]) {
+        ForgeError::ApprovalRefused(
+            "Could not reach GitHub. Your network connection may be down, or a VPN or firewall is blocking api.github.com. Check your connection and try again.".to_owned(),
+        )
+    } else {
+        ForgeError::ApprovalRefused(
+            "GitHub did not accept the approval. The pull request may have changed or been closed since this panel loaded. Refresh the pull request status, or open it on GitHub to approve there.".to_owned(),
+        )
+    }
+}
+
+/// GitHub cannot withdraw an approval through `gh`, so say so instead of guessing.
+pub(crate) fn github_unapprove_unsupported() -> ForgeError {
+    ForgeError::ApprovalRefused(
+        "GitHub does not let Gnomcode remove an approval. GitHub only supports dismissing a review, which needs repository admin rights. Open the pull request on GitHub and use Dismiss review there.".to_owned(),
+    )
+}
+
+fn own_pr_refusal(forge: &str, noun: &str) -> ForgeError {
+    ForgeError::ApprovalRefused(format!(
+        "{forge} did not accept your approval. You opened this {noun}, and {forge} does not let authors approve their own work. Ask a teammate to approve it."
+    ))
+}
+
+fn already_refusal(forge: &str, revoke: bool) -> ForgeError {
+    ForgeError::ApprovalRefused(if revoke {
+        format!(
+            "{forge} has no approval from you to remove. Refresh the status to see the current approvals."
+        )
+    } else {
+        format!(
+            "{forge} already has your approval, so nothing changed. Refresh the status to see the current approvals."
+        )
+    })
+}
+
+fn closed_refusal(forge: &str, noun: &str) -> ForgeError {
+    ForgeError::ApprovalRefused(format!(
+        "{forge} did not accept the change because this {noun} is no longer open. Approvals only apply to open work. Refresh the status, or reopen it on {forge} if it needs another review."
+    ))
+}
+
+fn rate_limit_refusal(forge: &str) -> ForgeError {
+    ForgeError::ApprovalRefused(format!(
+        "{forge} rate limit reached. Too many requests were sent in a short window. Wait a minute and try again."
+    ))
 }
 
 /// Outcome of a merge request. `queued` means Bitbucket accepted it as a background
@@ -1366,6 +1728,11 @@ pub(crate) async fn gitlab_mr_status(
         state,
         title,
         base_branch,
+        is_draft: mr
+            .get("draft")
+            .or_else(|| mr.get("work_in_progress"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
     };
 
     // Approvals (best-effort; some GitLab editions return 404).
@@ -1402,11 +1769,22 @@ pub(crate) async fn gitlab_mr_status(
                     .get("approved")
                     .and_then(Value::as_bool)
                     .unwrap_or(approved_count >= approvals_required && approved_count > 0);
+                let approved_by_me = v
+                    .get("user_has_approved")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let blocked_reason = (!approved_by_me
+                    && v.get("user_can_approve").and_then(Value::as_bool) == Some(false))
+                .then(|| {
+                    "GitLab says you cannot approve this merge request. You may have opened it, or project rules limit who can approve.".to_owned()
+                });
                 PrApprovals {
                     approved,
                     approved_count,
                     approvals_required,
                     approved_by,
+                    approved_by_me,
+                    blocked_reason,
                 }
             }),
             _ => None,
@@ -1903,6 +2281,231 @@ mod tests {
         let text = err.to_string();
         assert!(text.contains("Needs 1 approval"));
         assert!(text.contains("Open the pull request in Bitbucket"));
+    }
+
+    fn status_route(code: u16, body: Value) -> axum::routing::MethodRouter {
+        axum::routing::any(move || {
+            let body = body.clone();
+            async move {
+                (
+                    StatusCode::from_u16(code).expect("status"),
+                    axum::Json(body),
+                )
+            }
+        })
+    }
+
+    #[tokio::test]
+    async fn bitbucket_approve_and_revoke_succeed_and_every_refusal_is_explained() {
+        let cases: [(u16, Value, &str); 7] = [
+            (
+                400,
+                json!({}),
+                "does not let authors approve their own work",
+            ),
+            (
+                400,
+                json!({"error": {"message": "pull request is already merged"}}),
+                "no longer open",
+            ),
+            (
+                409,
+                json!({"error": {"message": "You have already approved"}}),
+                "already has your approval",
+            ),
+            (401, json!({}), "Bitbucket rejected your credentials"),
+            (403, json!({}), "write:pullrequest"),
+            (404, json!({}), "could not find"),
+            (429, json!({}), "rate limit"),
+        ];
+        let mut app = Router::new()
+            .route(
+                "/ok/repositories/acme/widget/pullrequests/7/approve",
+                status_route(200, json!({"approved": true})),
+            )
+            .route(
+                "/del/repositories/acme/widget/pullrequests/7/approve",
+                status_route(204, json!({})),
+            );
+        for (i, (code, body, _)) in cases.iter().enumerate() {
+            app = app.route(
+                &format!("/e{i}/repositories/acme/widget/pullrequests/7/approve"),
+                status_route(*code, body.clone()),
+            );
+        }
+        let base = spawn_mock(app).await;
+        bitbucket_approve_pr(&format!("{base}/ok"), "acme/widget", 7, "a", "t", false)
+            .await
+            .expect("approve");
+        bitbucket_approve_pr(&format!("{base}/del"), "acme/widget", 7, "a", "t", true)
+            .await
+            .expect("revoke");
+        for (i, (_, _, expect)) in cases.iter().enumerate() {
+            let text = bitbucket_approve_pr(
+                &format!("{base}/e{i}"),
+                "acme/widget",
+                7,
+                "a",
+                "secret-token",
+                false,
+            )
+            .await
+            .expect_err("refused")
+            .to_string();
+            assert!(
+                text.to_lowercase().contains(&expect.to_lowercase()),
+                "{i}: {text}"
+            );
+            assert!(!text.contains("secret-token"));
+        }
+        let unreachable =
+            bitbucket_approve_pr("http://127.0.0.1:9", "acme/widget", 7, "a", "t", false)
+                .await
+                .expect_err("network")
+                .to_string();
+        assert!(
+            unreachable.contains("Could not reach Bitbucket"),
+            "{unreachable}"
+        );
+    }
+
+    #[tokio::test]
+    async fn gitlab_approve_and_unapprove_succeed_and_every_refusal_is_explained() {
+        let cases: [(u16, &str); 7] = [
+            (401, "opened this merge request"),
+            (403, "token lacks the api scope"),
+            (404, "could not find"),
+            (405, "no longer open"),
+            (409, "already has your approval"),
+            (429, "rate limit"),
+            (500, "unexpected error"),
+        ];
+        let mut app = Router::new()
+            .route(
+                "/ok/projects/{project}/merge_requests/3/approve",
+                status_route(201, json!({})),
+            )
+            .route(
+                "/ok/projects/{project}/merge_requests/3/unapprove",
+                status_route(201, json!({})),
+            );
+        for (i, (code, _)) in cases.iter().enumerate() {
+            app = app.route(
+                &format!("/e{i}/projects/{{project}}/merge_requests/3/approve"),
+                status_route(*code, json!({"message": "x"})),
+            );
+        }
+        let base = spawn_mock(app).await;
+        gitlab_approve_mr(&format!("{base}/ok"), "group/app", 3, "glpat-secret", false)
+            .await
+            .expect("approve");
+        gitlab_approve_mr(&format!("{base}/ok"), "group/app", 3, "glpat-secret", true)
+            .await
+            .expect("unapprove");
+        for (i, (_, expect)) in cases.iter().enumerate() {
+            let text = gitlab_approve_mr(
+                &format!("{base}/e{i}"),
+                "group/app",
+                3,
+                "glpat-secret",
+                false,
+            )
+            .await
+            .expect_err("refused")
+            .to_string();
+            assert!(
+                text.to_lowercase().contains(&expect.to_lowercase()),
+                "{i}: {text}"
+            );
+            assert!(!text.contains("glpat-secret"));
+        }
+        let unreachable = gitlab_approve_mr("http://127.0.0.1:9", "group/app", 3, "t", false)
+            .await
+            .expect_err("network")
+            .to_string();
+        assert!(
+            unreachable.contains("Could not reach GitLab"),
+            "{unreachable}"
+        );
+    }
+
+    #[tokio::test]
+    async fn draft_toggle_edits_gitlab_title_and_bitbucket_flag_and_explains_refusals() {
+        let app = Router::new()
+            .route(
+                "/g/projects/{project}/merge_requests/5",
+                axum::routing::get(|| async { axum::Json(json!({"title": "Draft: Add thing"})) })
+                    .put(|axum::Json(b): axum::Json<Value>| async move {
+                        if b["title"] == "Add thing" {
+                            StatusCode::OK
+                        } else {
+                            StatusCode::BAD_REQUEST
+                        }
+                    }),
+            )
+            .route(
+                "/b/repositories/acme/widget/pullrequests/5",
+                axum::routing::put(|axum::Json(b): axum::Json<Value>| async move {
+                    if b["draft"] == false {
+                        StatusCode::OK
+                    } else {
+                        StatusCode::FORBIDDEN
+                    }
+                }),
+            );
+        let base = spawn_mock(app).await;
+        gitlab_set_draft(&format!("{base}/g"), "group/app", 5, "t", false)
+            .await
+            .expect("ready");
+        bitbucket_set_draft(&format!("{base}/b"), "acme/widget", 5, "a", "t", false)
+            .await
+            .expect("ready");
+        let denied = bitbucket_set_draft(&format!("{base}/b"), "acme/widget", 5, "a", "t", true)
+            .await
+            .expect_err("denied")
+            .to_string();
+        assert!(denied.contains("write:pullrequest"), "{denied}");
+    }
+
+    #[test]
+    fn github_approval_failures_are_explained_without_raw_output() {
+        let cases = [
+            (
+                "failed to create review: Can not approve your own pull request (HTTP 422)",
+                "does not let authors approve",
+            ),
+            (
+                "Pull request review: pull request is closed",
+                "no longer open",
+            ),
+            (
+                "HTTP 403: Resource not accessible by personal access token",
+                "gh auth refresh",
+            ),
+            ("HTTP 429: API rate limit exceeded", "rate limit"),
+            (
+                "dial tcp: lookup api.github.com: Could not resolve host",
+                "Could not reach GitHub",
+            ),
+            (
+                "To get started with GitHub CLI, please run: gh auth login",
+                "gh auth login",
+            ),
+            (
+                "weird ghp_secret123 failure",
+                "Refresh the pull request status",
+            ),
+        ];
+        for (raw, expect) in cases {
+            let text = github_approval_error(raw).to_string();
+            assert!(text.contains(expect), "{raw}: {text}");
+            assert!(!text.contains("ghp_secret123"));
+        }
+        assert!(
+            github_unapprove_unsupported()
+                .to_string()
+                .contains("Dismiss review")
+        );
     }
 
     #[tokio::test]

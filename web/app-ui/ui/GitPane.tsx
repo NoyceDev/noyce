@@ -8,17 +8,27 @@ import { PaneDragHandle } from './WorkspaceLayout';
 
 interface PrCheck { name: string; status: string; conclusion: string; details_url: string }
 interface PrReview { author: string; state: string; body: string }
-interface PrApprovals { approved: boolean; approved_count: number; approvals_required: number; approved_by: string[] }
+interface PrApprovals { approved: boolean; approved_count: number; approvals_required: number; approved_by: string[]; approved_by_me?: boolean; blocked_reason?: string | null }
 interface PrStatusData {
   forge?: ForgeKind;
   approvals?: PrApprovals | null;
   branch: string;
   remote: string | null;
   dirty: boolean;
-  existing_pr: { number: number; url: string; state: string; title: string; base_branch: string } | null;
+  existing_pr: { number: number; url: string; state: string; title: string; base_branch: string; is_draft?: boolean } | null;
   checks: PrCheck[];
   reviews: PrReview[];
   gh_error: string | null;
+}
+
+function approvalSummary(a: PrApprovals): string {
+  if (a.approvals_required > 0) return `${a.approved_count} of ${a.approvals_required} required`;
+  return a.approved_count > 0 ? String(a.approved_count) : 'none required';
+}
+
+function approvalState(a: PrApprovals): string {
+  const met = a.approved_count > 0 && a.approved_count >= a.approvals_required;
+  return met ? 'Approved' : a.approvals_required > 0 ? 'Waiting for approvals' : 'No approvals yet';
 }
 
 const dirtyChoices = [
@@ -497,14 +507,15 @@ export function GitPane({
               {pr.existing_pr ? (
                 <>
                   <p className="small">
-                    Existing {fl.shortLabel} <b>{fl.numberPrefix}{pr.existing_pr.number}</b> ({pr.existing_pr.state}):{' '}
+                    Existing {fl.shortLabel} <b>{fl.numberPrefix}{pr.existing_pr.number}</b> ({pr.existing_pr.is_draft && pr.existing_pr.state === 'OPEN' ? 'DRAFT' : pr.existing_pr.state}):{' '}
                     <a href={pr.existing_pr.url} target="_blank" rel="noopener noreferrer">{pr.existing_pr.title || pr.existing_pr.url}</a>
                   </p>
                   {pr.approvals && (
                     <p className="small">
-                      Approvals: <b>{pr.approvals.approved_count}{pr.approvals.approvals_required ? ` / ${pr.approvals.approvals_required}` : ''}</b>{' '}
-                      ({pr.approvals.approved ? 'Approved' : 'Pending'}
+                      Approvals: <b>{approvalSummary(pr.approvals)}</b>{' '}
+                      ({approvalState(pr.approvals)}
                       {pr.approvals.approved_by.length > 0 ? ` by ${pr.approvals.approved_by.map((u) => `@${u}`).join(', ')}` : ''})
+                      {pr.approvals.approved_by_me && <> · <b>Approved by you</b></>}
                     </p>
                   )}
                   {pr.checks.length > 0 && (
@@ -515,6 +526,9 @@ export function GitPane({
                           <input className="control-check" type="checkbox" checked={Boolean(selectedChecks[idx])} onChange={(e) => setSelectedChecks((v) => ({ ...v, [idx]: e.target.checked }))} />
                           <span className="grow">{c.name}</span>
                           <span className="meta">{c.conclusion || c.status}</span>
+                          {c.details_url && /^(FAILURE|ERROR|TIMED_OUT|FAILED)$/i.test(c.conclusion) && (
+                            <a className="git-check-logs" href={c.details_url} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}>Open logs</a>
+                          )}
                         </label>
                       ))}
                     </div>
@@ -539,6 +553,50 @@ export function GitPane({
                         onClick={() => void sendPrFeedback()}
                       >
                         Send selected to agent
+                      </button>
+                    )}
+                    {(() => {
+                      const open = pr.existing_pr.state === 'OPEN';
+                      const mine = Boolean(pr.approvals?.approved_by_me);
+                      const reason = !open
+                        ? `This ${fl.shortLabel} is ${pr.existing_pr.state.toLowerCase()}, so it can no longer be approved.`
+                        : pr.approvals?.blocked_reason ?? '';
+                      const unsupported = mine && pr.forge !== 'gitlab' && pr.forge !== 'bitbucket';
+                      const number = pr.existing_pr.number;
+                      const label = mine ? 'Remove approval' : 'Approve';
+                      return (
+                        <span className="git-approve">
+                          <button
+                            type="button"
+                            className="btn sm git-approve-btn"
+                            disabled={busy || Boolean(reason) || unsupported}
+                            aria-describedby="git-approve-hint"
+                            onClick={() => void runAction(
+                              { type: mine ? 'git_unapprove_pr' : 'git_approve_pr', pr_number: number },
+                              mine ? 'Approval removed.' : 'Approved.',
+                            ).then((ok) => { if (ok) void loadPr(); })}
+                          >
+                            {label}
+                          </button>
+                          {(reason || unsupported || (!mine && pr.forge === 'github')) && (
+                            <span id="git-approve-hint" className="small faint">
+                              {reason || (unsupported ? 'GitHub approvals cannot be removed from Gnomcode. Use Dismiss review on GitHub.' : 'On GitHub an approval cannot be undone from Gnomcode.')}
+                            </span>
+                          )}
+                        </span>
+                      );
+                    })()}
+                    {pr.existing_pr.state === 'OPEN' && (
+                      <button
+                        type="button"
+                        className="btn sm git-approve-btn"
+                        disabled={busy}
+                        onClick={() => void runAction(
+                          { type: 'git_ready_pr', pr_number: pr.existing_pr?.number, draft: !pr.existing_pr?.is_draft },
+                          pr.existing_pr?.is_draft ? 'Marked ready for review.' : 'Moved back to draft.',
+                        ).then((ok) => { if (ok) void loadPr(); })}
+                      >
+                        {pr.existing_pr.is_draft ? 'Mark ready for review' : 'Convert to draft'}
                       </button>
                     )}
                     {pr.existing_pr.state === 'OPEN' && pr.forge !== 'gitlab' && (
