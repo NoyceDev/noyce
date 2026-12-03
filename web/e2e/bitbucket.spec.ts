@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { test, expect } from './fixtures';
+import { checkApproveFlow } from './approve-flow';
 
 test.beforeEach(async ({ page }) => {
   await page.route('**/app/app.js', (route) =>
@@ -187,4 +188,16 @@ test('Bitbucket settings explains a bare server error instead of showing it raw'
   await page.getByRole('button', { name: 'Test connection' }).click();
   await expect(page.getByRole('alert')).toContainText('Bitbucket or Gnomcode');
   await expect(page.getByRole('alert')).toContainText('HTTP 503');
+});
+
+test('bitbucket: Approve explains a refusal, then shows Approved by you', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await checkApproveFlow(page, openApp, 'bitbucket', 'Bitbucket did not accept your approval. Ask a teammate to approve it.');
+});
+
+test('bitbucket: Approve is a 44px target on a 390px phone', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 390, height: 800 });
+  await checkApproveFlow(page, openApp, 'bitbucket', 'Bitbucket did not accept your approval. Ask a teammate to approve it.');
+  const box = await page.getByRole('button', { name: /Approve|Remove approval/ }).first().boundingBox();
+  expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
 });
