@@ -17,7 +17,8 @@ import { GenericCliSettings } from './GenericCliSettings';
 import { WorkersSettings } from './WorkersSettings';
 import { SlackSettings } from './SlackSettings';
 
-import { formatJiraError, isValidJiraProjectKey, isValidJiraSiteUrl, type JiraConfigPublic, type JiraIssue, type JiraProjectTransitions, type JiraTestResult, type JiraTransition } from '../ui/jira';
+import { explainServiceError } from '../ui/service-error';
+import { isValidJiraProjectKey, isValidJiraSiteUrl, type JiraConfigPublic, type JiraIssue, type JiraProjectTransitions, type JiraTestResult, type JiraTransition } from '../ui/jira';
 const SECTIONS = ['General', 'Agents', 'Bitbucket', 'GitLab', 'Jira', 'Quick actions', 'Notifications', 'Slack', 'Devices and phone', 'Account', 'Appearance', 'Plugins', 'Security', 'Advanced', 'Diagnostics', 'About'] as const;
 export type SettingsSection = (typeof SECTIONS)[number];
 type Section = SettingsSection;
@@ -90,7 +91,7 @@ function useSetting<T>(api: DesktopApi | null, path: string) {
   return { value, setValue, error, loadReason, save, reload: load };
 }
 
-export function Settings({ source, onClose, initial, onLaunched }: { source: Source; onClose: () => void; initial?: Section; onLaunched?: (id: string) => void }) {
+export function Settings({ source, onClose, initial, onLaunched, onOpenJira }: { source: Source; onClose: () => void; initial?: Section; onLaunched?: (id: string) => void; onOpenJira?: () => void }) {
   const sections = source.kind === 'account' ? ACCOUNT_SECTIONS : SECTIONS.filter((s) => s !== 'Security');
   const first = initial && sections.includes(initial) ? initial : sections[0];
   // On a phone the list is its own screen; a section opens from it with Back.
@@ -144,7 +145,7 @@ export function Settings({ source, onClose, initial, onLaunched }: { source: Sou
               {section === 'Account' && api && <Account api={api} />}
               {section === 'Appearance' && <Appearance />}
               {section === 'GitLab' && api && <GitLabSettings api={api} />}
-              {section === 'Jira' && api && <JiraSettings api={api} />}
+              {section === 'Jira' && api && <JiraSettings api={api} onOpenIssues={onOpenJira} />}
               {section === 'Advanced' && api && <Advanced api={api} />}
               {section === 'Diagnostics' && api && <Diagnostics api={api} />}
               {section === 'About' && api && <About api={api} />}
@@ -1005,7 +1006,7 @@ function BitbucketSettings({ api }: { api: DesktopApi }) {
       setNotice('Bitbucket credentials saved in owner-private local storage.');
       reload();
     } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Could not save Bitbucket credentials.');
+      setErr(explainServiceError(e, 'Bitbucket', 'Could not save Bitbucket credentials.').text);
     } finally {
       setBusy(false);
     }
@@ -1023,7 +1024,7 @@ function BitbucketSettings({ api }: { api: DesktopApi }) {
       });
       setNotice(res.message || 'Connected to Bitbucket Cloud.');
     } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Could not connect to Bitbucket Cloud.');
+      setErr(explainServiceError(e, 'Bitbucket', 'Could not connect to Bitbucket Cloud.').text);
     } finally {
       setBusy(false);
     }
@@ -1041,7 +1042,7 @@ function BitbucketSettings({ api }: { api: DesktopApi }) {
       setNotice('Bitbucket credentials removed.');
       reload();
     } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Could not remove Bitbucket credentials.');
+      setErr(explainServiceError(e, 'Bitbucket', 'Could not remove Bitbucket credentials.').text);
     } finally {
       setBusy(false);
     }
@@ -1172,7 +1173,7 @@ function GitLabSettings({ api }: { api: DesktopApi }) {
       setNotice('GitLab settings saved on this computer.');
       reload();
     } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Could not save GitLab token.');
+      setErr(explainServiceError(e, 'GitLab', 'Could not save GitLab token.').text);
     } finally {
       setBusy(false);
     }
@@ -1189,7 +1190,7 @@ function GitLabSettings({ api }: { api: DesktopApi }) {
       });
       setNotice(res.message || 'Connected to GitLab.');
     } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Could not connect to GitLab.');
+      setErr(explainServiceError(e, 'GitLab', 'Could not connect to GitLab.').text);
     } finally {
       setBusy(false);
     }
@@ -1206,7 +1207,7 @@ function GitLabSettings({ api }: { api: DesktopApi }) {
       setNotice('GitLab token removed.');
       reload();
     } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Could not remove GitLab token.');
+      setErr(explainServiceError(e, 'GitLab', 'Could not remove GitLab token.').text);
     } finally {
       setBusy(false);
     }
@@ -1291,7 +1292,7 @@ function GitLabSettings({ api }: { api: DesktopApi }) {
   );
 }
 
-function JiraSettings({ api }: { api: DesktopApi }) {
+function JiraSettings({ api, onOpenIssues }: { api: DesktopApi; onOpenIssues?: () => void }) {
   const cfg = useSetting<JiraConfigPublic>(api, 'jira/config');
   const [siteUrl, setSiteUrl] = useState('');
   const [email, setEmail] = useState('');
@@ -1306,6 +1307,13 @@ function JiraSettings({ api }: { api: DesktopApi }) {
   const [busy, setBusy] = useState<'' | 'test' | 'save' | 'disconnect'>('');
   const [notice, setNotice] = useState('');
   const [err, setErr] = useState('');
+  const [retry, setRetry] = useState<(() => void) | null>(null);
+  const showErr = (text: string) => { setErr(text); setRetry(null); };
+  const showFailure = (e: unknown, fallback: string, again: () => void) => {
+    const explained = explainServiceError(e, 'Jira', fallback);
+    setErr(explained.text);
+    setRetry(explained.retryable ? () => again : null);
+  };
 
   useEffect(() => {
     if (!cfg.value) return;
@@ -1317,14 +1325,14 @@ function JiraSettings({ api }: { api: DesktopApi }) {
   if (cfg.value === null && !cfg.error) return <SkSettings rows={4} />;
 
   const saveConfig = async (nextTransitions: Record<string, JiraProjectTransitions> = transitions) => {
-    setErr('');
+    showErr('');
     setNotice('');
     if (!isValidJiraSiteUrl(siteUrl)) {
-      setErr('Enter a valid Jira Cloud site URL starting with https:// (for example, https://your-team.atlassian.net).');
+      showErr('Enter a valid Jira Cloud site URL starting with https:// (for example, https://your-team.atlassian.net).');
       return;
     }
     if (!email.trim()) {
-      setErr('Enter your Atlassian account email before saving.');
+      showErr('Enter your Atlassian account email before saving.');
       return;
     }
     setBusy('save');
@@ -1339,25 +1347,25 @@ function JiraSettings({ api }: { api: DesktopApi }) {
       cfg.setValue(updated);
       setNotice('Jira settings saved.');
     } catch (e) {
-      setErr(formatJiraError(e, 'Could not save Jira settings. Check your site URL and try again.'));
+      showFailure(e, 'Could not save Jira settings. Check your site URL and try again.', () => void saveConfig(nextTransitions));
     } finally {
       setBusy('');
     }
   };
 
   const testConnection = async () => {
-    setErr('');
+    showErr('');
     setNotice('');
     if (!isValidJiraSiteUrl(siteUrl)) {
-      setErr('Enter a valid Jira Cloud site URL starting with https:// before testing.');
+      showErr('Enter a valid Jira Cloud site URL starting with https:// before testing.');
       return;
     }
     if (!email.trim()) {
-      setErr('Enter your Atlassian account email before testing.');
+      showErr('Enter your Atlassian account email before testing.');
       return;
     }
     if (!apiToken.trim() && !cfg.value?.has_token) {
-      setErr('Enter your Atlassian API token before testing.');
+      showErr('Enter your Atlassian API token before testing.');
       return;
     }
     setBusy('test');
@@ -1369,14 +1377,14 @@ function JiraSettings({ api }: { api: DesktopApi }) {
       });
       setNotice(`Connected to Jira as ${res.display_name}${res.email_address ? ` (${res.email_address})` : ''}.`);
     } catch (e) {
-      setErr(formatJiraError(e, 'Could not connect to Jira. Verify your site URL, email, and API token.'));
+      showFailure(e, 'Could not connect to Jira. Verify your site URL, email, and API token.', () => void testConnection());
     } finally {
       setBusy('');
     }
   };
 
   const disconnect = async () => {
-    setErr('');
+    showErr('');
     setNotice('');
     setBusy('disconnect');
     try {
@@ -1388,22 +1396,22 @@ function JiraSettings({ api }: { api: DesktopApi }) {
       cfg.setValue(cleared);
       setNotice('Disconnected from Jira and removed the saved API token.');
     } catch (e) {
-      setErr(formatJiraError(e, 'Could not disconnect Jira. Try again.'));
+      showFailure(e, 'Could not disconnect Jira. Try again.', () => void disconnect());
     } finally {
       setBusy('');
     }
   };
 
   const loadTransitions = async () => {
-    setErr('');
+    showErr('');
     setNotice('');
     const key = projectKey.trim().toUpperCase();
     if (!isValidJiraProjectKey(key)) {
-      setErr('Enter a Jira project key such as ENG: capital letters and digits, starting with a letter.');
+      showErr('Enter a Jira project key such as ENG: capital letters and digits, starting with a letter.');
       return;
     }
     if (!cfg.value?.has_token) {
-      setErr('Connect Jira first: save your site URL, email and API token above, then load the transitions.');
+      showErr('Connect Jira first: save your site URL, email and API token above, then load the transitions.');
       return;
     }
     setLoadingTransitions(true);
@@ -1415,18 +1423,18 @@ function JiraSettings({ api }: { api: DesktopApi }) {
       const found = await api.get<{ issues: JiraIssue[] }>(`jira/issues?${new URLSearchParams({ jql, max_results: '1' })}`);
       const sample = found.issues?.[0];
       if (!sample) {
-        setErr(`Jira has no issues in ${key} to read transitions from. Check the project key, or create one issue in the project and try again.`);
+        showErr(`Jira has no issues in ${key} to read transitions from. Check the project key, or create one issue in the project and try again.`);
         return;
       }
       const res = await api.get<{ transitions: JiraTransition[] }>(`jira/issues/${encodeURIComponent(sample.key)}/transitions`);
       if (!res.transitions?.length) {
-        setErr(`${sample.key} has no available transitions right now. Its workflow may be finished, or your account may not be allowed to move it. Try again after changing ${sample.key} in Jira.`);
+        showErr(`${sample.key} has no available transitions right now. Its workflow may be finished, or your account may not be allowed to move it. Try again after changing ${sample.key} in Jira.`);
         return;
       }
       setAvailable({ project: key, sample: sample.key, status: sample.status, list: res.transitions });
       setNames((prev) => ({ ...prev, ...Object.fromEntries(res.transitions.map((t) => [t.id, t.name])) }));
     } catch (e) {
-      setErr(formatJiraError(e, 'Could not load Jira transitions. Check your connection in Settings > Jira and try again.'));
+      showFailure(e, 'Could not load Jira transitions. Check your connection in Settings > Jira and try again.', () => void loadTransitions());
     } finally {
       setLoadingTransitions(false);
     }
@@ -1439,11 +1447,11 @@ function JiraSettings({ api }: { api: DesktopApi }) {
   const addRule = async () => {
     const key = projectKey.trim().toUpperCase();
     if (!isValidJiraProjectKey(key)) {
-      setErr('Enter a Jira project key such as ENG: capital letters and digits, starting with a letter.');
+      showErr('Enter a Jira project key such as ENG: capital letters and digits, starting with a letter.');
       return;
     }
     if (!onPrOpen && !onPrMerge) {
-      setErr('Pick at least one transition to apply, or leave this project without a rule.');
+      showErr('Pick at least one transition to apply, or leave this project without a rule.');
       return;
     }
     const next: Record<string, JiraProjectTransitions> = {
@@ -1513,6 +1521,9 @@ function JiraSettings({ api }: { api: DesktopApi }) {
             <button type="button" className="btn primary" disabled={busy !== ''} onClick={() => void saveConfig()}>
               {busy === 'save' ? 'Saving...' : 'Save'}
             </button>
+            {connected && onOpenIssues && (
+              <button type="button" className="btn" onClick={onOpenIssues}>Browse issues</button>
+            )}
             {connected && (
               <button type="button" className="btn outline" disabled={busy !== ''} onClick={disconnect}>
                 {busy === 'disconnect' ? 'Disconnecting...' : 'Disconnect'}
@@ -1522,7 +1533,12 @@ function JiraSettings({ api }: { api: DesktopApi }) {
         </Row>
       </Group>
 
-      {(err || cfg.error) && <p className="error" role="alert">{err || cfg.error}</p>}
+      {(err || cfg.error) && (
+        <div className="jira-error-box" role="alert">
+          <p className="error">{err || cfg.error}</p>
+          {err && retry && <button type="button" className="btn outline" disabled={busy !== '' || loadingTransitions} onClick={retry}>Retry</button>}
+        </div>
+      )}
       {notice && <p className="status ok" role="status">{notice}</p>}
 
       <Group title="Automatic transitions per project">
