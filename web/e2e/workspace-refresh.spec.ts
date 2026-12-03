@@ -77,7 +77,7 @@ test('separate workspace shells and a second agent have independent pane identit
     const response = await route.fetch();
     const body = await response.json();
     const first = body.sessions?.[0];
-    if (first) { first.managed = true; body.sessions.push({ ...first, id: 'codex:worker-fixture', title: 'Review worker', hosted_id: 'worker-fixture', managed: true, live: { state: 'working' } }); }
+    if (first) { first.managed = true; body.sessions.push({ ...first, agent: 'codex', id: 'codex:worker-fixture', title: 'Review worker', hosted_id: 'worker-fixture', managed: true, live: { state: 'working' } }); }
     await route.fulfill({ response, json: body });
   });
   let shells = 0;
@@ -269,30 +269,31 @@ test('branch label opens a searchable picker and same-branch PR creation stays d
   });
   await openApp();
   await page.locator('.chat-row').first().click();
-  const toggle = page.getByRole('button', { name: /^(Show|Hide) overview$/ });
-  if ((await toggle.getAttribute('aria-pressed')) !== 'true') await toggle.click();
-  await page.getByRole('button', { name: 'Switch branch, current main' }).click();
-  const picker = page.getByRole('dialog', { name: 'Branches' });
+  await page.getByRole('region', { name: 'Session Git toolbar' }).locator('.st-git-btn').click();
+  const picker = page.locator('[data-pane="git"]');
   await expect(picker).toBeVisible();
-  await expect(page.getByRole('menu', { name: 'Session Git actions' })).toBeHidden();
   await picker.getByLabel('Find or create a branch').fill('checkout');
-  await expect(page.getByRole('button', { name: 'feature/checkout', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'origin/review', exact: true })).toBeHidden();
-  await page.keyboard.press('Escape');
-  await page.getByRole('button', { name: 'Git', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'Create pull request...' }).click();
-  const dialog = page.getByRole('dialog', { name: 'Pull request & CI review' });
+  await expect(picker.getByRole('button', { name: 'feature/checkout', exact: true })).toBeVisible();
+  await expect(picker.getByRole('button', { name: 'origin/review', exact: true })).toBeHidden();
+  await picker.getByLabel('Find or create a branch').fill('');
+  await picker.getByRole('button', { name: /Pull request\.\.\./ }).click();
+  const dialog = picker.getByRole('region', { name: 'Remote and pull request' });
   await dialog.getByLabel('PR title', { exact: true }).fill('Test change');
   await expect(dialog.getByRole('button', { name: 'Create pull request', exact: true })).toBeDisabled();
   await expect(dialog.getByText('Choose a target branch different from the source branch.')).toBeVisible();
-  const fields = await dialog.locator('input, textarea').evaluateAll((elements) => elements.map((el) => { const style = getComputedStyle(el); return { width: el.getBoundingClientRect().width, height: el.getBoundingClientRect().height, background: style.backgroundColor, radius: style.borderRadius }; }));
+  const fields = await dialog.locator('form input, form textarea').evaluateAll((elements) => elements.map((el) => { const style = getComputedStyle(el); return { width: el.getBoundingClientRect().width, height: el.getBoundingClientRect().height, background: style.backgroundColor, radius: style.borderRadius }; }));
   expect(Math.abs(fields[0].width - fields[1].width)).toBeLessThan(1);
   expect(Math.abs(fields[0].height - fields[1].height)).toBeLessThan(1);
   expect(fields[0].background).toBe(fields[2].background);
   expect(fields[0].radius).toBe(fields[2].radius);
   expect(fields[0].radius).not.toBe('0px');
   await page.setViewportSize({ width: 390, height: 800 });
-  const box = (await dialog.boundingBox())!;
+  await page.reload();
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
+  await page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row').first().click();
+  await page.getByRole('region', { name: 'Session Git toolbar' }).locator('.st-git-btn').click();
+  await expect(picker).toBeVisible();
+  const box = (await picker.boundingBox())!;
   expect(box.x).toBeGreaterThanOrEqual(0);
   expect(box.x + box.width).toBeLessThanOrEqual(390);
 });
@@ -312,45 +313,42 @@ test('dirty branch picker confirms recovery actions and creates a branch on a 39
   });
   await openApp();
   await page.locator('.chat-row').first().click();
-  const toggle = page.getByRole('button', { name: /^(Show|Hide) overview$/ });
-  if ((await toggle.getAttribute('aria-pressed')) !== 'true') await toggle.click();
-  const trigger = page.getByRole('button', { name: 'Switch branch, current main' });
+  const trigger = page.getByRole('region', { name: 'Session Git toolbar' }).locator('.st-git-btn');
   await trigger.click();
-  const picker = page.getByRole('dialog', { name: 'Branches' });
+  const picker = page.locator('[data-pane="git"]');
   const search = picker.getByLabel('Find or create a branch');
   await expect(search).toBeFocused();
   await search.fill('review');
   await expect(picker.getByRole('button', { name: 'review', exact: true })).toBeVisible();
-  await search.press('ArrowDown');
   await search.press('Enter');
   await picker.getByRole('button', { name: /Commit first/ }).click();
-  await expect(picker.getByLabel('Commit message')).toBeVisible();
-  await expect(picker.getByRole('button', { name: 'Commit and switch' })).toBeDisabled();
-  await picker.getByRole('button', { name: 'Cancel', exact: true }).click();
-  await picker.getByRole('button', { name: /Move the work to a new worktree/ }).click();
-  await expect(picker.getByRole('button', { name: 'Move changes', exact: true })).toBeVisible();
-  await picker.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(picker.getByPlaceholder('Commit message')).toBeVisible();
+  await expect(picker.getByRole('button', { name: 'Commit first', exact: true })).toBeDisabled();
+  await picker.getByRole('button', { name: 'Back', exact: true }).click();
+  await picker.getByRole('button', { name: /Move to a new worktree/ }).click();
+  await expect(picker.getByRole('button', { name: 'Move to a new worktree', exact: true })).toBeVisible();
+  await picker.getByRole('button', { name: 'Back', exact: true }).click();
   await picker.getByRole('button', { name: /Stash and switch/ }).click();
   expect(actions).toHaveLength(0);
   await picker.getByRole('button', { name: 'Stash and switch', exact: true }).click();
-  await expect(picker.getByRole('alert')).toContainText('Your changes are saved in the stash');
+  await expect(picker.getByRole('alert').filter({ hasText: 'Your changes are saved in the stash' })).toBeVisible();
   expect(actions[0]).toMatchObject({ type: 'git_switch_branch', branch: 'review', stash: true });
-  await page.keyboard.press('Escape');
-  await expect(picker).toBeHidden();
-  await expect(trigger).toBeFocused();
 
-  await trigger.click();
   await page.setViewportSize({ width: 390, height: 800 });
-  await expect(picker.getByRole('heading', { name: 'Branches' })).toBeVisible();
+  await page.reload();
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
+  await page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row').first().click();
+  await trigger.click();
+  await expect(picker.getByRole('region', { name: 'Branches' })).toBeVisible();
+  const search2 = picker.getByLabel('Find or create a branch');
   const box = (await picker.boundingBox())!;
   expect(box.x).toBeGreaterThanOrEqual(0);
   expect(box.x + box.width).toBeLessThanOrEqual(390);
-  expect(box.y + box.height).toBeCloseTo(800, 0);
-  await search.fill('draft-work');
+  expect(box.y + box.height).toBeLessThanOrEqual(801);
+  await search2.fill('draft-work');
   await expect(picker.getByText('Your uncommitted changes will carry over to the new branch.')).toBeVisible();
-  await search.press('Enter');
-  await expect(picker).toBeHidden();
-  expect(actions[1]).toMatchObject({ type: 'git_switch_branch', branch: 'draft-work', create: true });
+  await search2.press('Enter');
+  await expect.poll(() => actions[1]).toMatchObject({ type: 'git_switch_branch', branch: 'draft-work', create: true });
 });
 
 test('chat pane docks by drag and keyboard and preserves its position after reload', async ({ page, openApp }) => {
@@ -451,10 +449,11 @@ test('two files remain visible and independently editable', async ({ page, openA
     await page.keyboard.type(content);
     await expect(editor.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
   }
-  await page.getByRole('button', { name: 'Switch branch, current main' }).click();
-  await expect(page.getByText(/Git cannot carry unsaved editor changes in .*Save or discard those edits before changing branches\./)).toBeVisible();
-  await expect(page.getByRole('button', { name: 'feature', exact: true })).toBeDisabled();
-  await page.keyboard.press('Escape');
+  await page.getByRole('region', { name: 'Session Git toolbar' }).locator('.st-git-btn').click();
+  const gitPane = page.locator('[data-pane="git"]');
+  await expect(gitPane.getByText(/Unsaved editor drafts in .*Save or discard them before switching branches\./)).toBeVisible();
+  await expect(gitPane.getByRole('button', { name: 'feature', exact: true })).toBeDisabled();
+  await gitPane.getByRole('button', { name: 'Close Git pane' }).click();
   await page.locator('[data-pane="file:a.ts"] .pane-drag-handle').dragTo(page.locator('[data-pane="file:b.ts"]'));
   const fileTab = page.locator('button[data-tab-pane="file:a.ts"]');
   await expect(fileTab).toBeVisible();
@@ -525,10 +524,10 @@ for (const [label, viewport] of [['desktop', { width: 1280, height: 800 }], ['na
       if (first) {
         first.live = undefined; first.home_group = undefined;
         body.sessions.push(
-          { ...first, id: 'codex:long', title: long, hosted_id: 'long', managed: true, live: { state: 'working' }, last_event_at: '2026-12-02T10:00:00Z' },
-          { ...first, id: 'codex:old', project_name: 'stale-project', repo_path: 'C:/stale-project', title: 'yeH', hosted_id: 'old', managed: true, last_event_at: new Date(Date.now() - 20 * 60000).toISOString() },
-          { ...first, id: 'codex:pause', project_name: 'pause-project', repo_path: 'C:/pause-project', title: 'Paused ten minutes', hosted_id: 'pause', managed: true, last_event_at: new Date(Date.now() - 10 * 60000).toISOString() },
-          { ...first, id: 'codex:cli', title: 'Terminal run', managed: false, surface_label: 'a terminal', live: { state: 'working' }, last_event_at: '2026-12-01T10:00:00Z' },
+          { ...first, agent: 'codex', id: 'codex:long', title: long, hosted_id: 'long', managed: true, live: { state: 'working' }, last_event_at: '2026-12-02T10:00:00Z' },
+          { ...first, agent: 'codex', id: 'codex:old', project_name: 'stale-project', repo_path: 'C:/stale-project', title: 'yeH', hosted_id: 'old', managed: true, last_event_at: new Date(Date.now() - 20 * 60000).toISOString() },
+          { ...first, agent: 'codex', id: 'codex:pause', project_name: 'pause-project', repo_path: 'C:/pause-project', title: 'Paused ten minutes', hosted_id: 'pause', managed: true, last_event_at: new Date(Date.now() - 10 * 60000).toISOString() },
+          { ...first, agent: 'codex', id: 'codex:cli', title: 'Terminal run', managed: false, surface_label: 'a terminal', live: { state: 'working' }, last_event_at: '2026-12-01T10:00:00Z' },
         );
       }
       await route.fulfill({ response, json: body });

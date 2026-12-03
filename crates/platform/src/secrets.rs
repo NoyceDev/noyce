@@ -2,8 +2,11 @@
 //! macOS Keychain, Linux Secret Service). Secrets are never written in
 //! plaintext and never logged.
 
-use crate::{Error, gnomcode_home, write_private_file};
+use crate::Error;
+#[cfg(target_os = "windows")]
+use crate::{gnomcode_home, write_private_file};
 use std::io;
+#[cfg(target_os = "windows")]
 use std::path::PathBuf;
 
 /// Validates a secret key name to prevent path traversal or shell metacharacters.

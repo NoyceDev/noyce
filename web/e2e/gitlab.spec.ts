@@ -96,6 +96,7 @@ test('GitLab MR dialog renders Merge request wording, approvals, pipelines, and 
           diff: '',
           files: [],
           git_branch: { name: 'feat/gitlab-mr', upstream: 'origin/feat/gitlab-mr', ahead: 1, behind: 0 },
+          has_origin: true,
         },
       });
     }

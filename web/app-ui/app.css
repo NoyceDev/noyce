@@ -1417,6 +1417,7 @@ button.tool-line:hover { color: var(--text-2); }
   .titlebar[data-chat='true'] .crumb b { font-weight: 600; }
   .titlebar .chat-actions > summary { min-width: 44px; min-height: 44px; color: var(--muted); }
   .titlebar .chat-actions > summary svg { width: 20px; height: 20px; stroke-width: 2.6; }
+}
 /* Parent and child navigation sits above the transcript. */
 .chat-lineage { display: flex; align-items: center; gap: var(--s3); padding: var(--s2) var(--s3); border-bottom: 1px solid var(--line); background: var(--panel); overflow-wrap: anywhere; }
 .chat-lineage p { margin: 0; }

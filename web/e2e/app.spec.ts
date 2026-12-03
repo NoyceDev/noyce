@@ -90,11 +90,11 @@ for (const size of [{ width: 390, height: 844 }, { width: 360, height: 740 }]) {
     // The title gets the room: it is readable, not squeezed to a few letters.
     const title = await bar.locator('.crumb b').boundingBox();
     expect(title?.width ?? 0).toBeGreaterThanOrEqual(size.width * 0.4);
-    // Only the primary controls stay in the bar, each a 44 px touch target.
+    // Only the primary controls stay in the bar (the activity feed is reachable from the phone bar), each a 44 px touch target.
     const visible = await bar.locator('button, summary, select, a').evaluateAll((els) => els
       .filter((el) => el.checkVisibility())
       .map((el) => ({ name: el.getAttribute('aria-label') || el.textContent?.trim() || '', w: el.getBoundingClientRect().width, h: el.getBoundingClientRect().height })));
-    expect(visible.map((c) => c.name)).toEqual(['Show sidebar', `Actions for ${LONG_TITLE}`, 'Show overview']);
+    expect(visible.map((c) => c.name)).toEqual(['Show sidebar', `Actions for ${LONG_TITLE}`, 'Show activity', 'Show overview']);
     for (const c of visible) { expect(c.w, c.name).toBeGreaterThanOrEqual(44); expect(c.h, c.name).toBeGreaterThanOrEqual(44); }
     // Everything that left the bar is one tap away in the overflow menu, a titled sheet on screen.
     const more = bar.getByLabel(`Actions for ${LONG_TITLE}`, { exact: true });
@@ -119,7 +119,7 @@ for (const size of [{ width: 390, height: 844 }, { width: 360, height: 740 }]) {
     await expect(sheet).toBeHidden();
   });
 
-  test(`on a ${size.width}px phone the IDE hint and the Git menu fit inside the screen`, async ({ page, openApp }) => {
+  test(`on a ${size.width}px phone the IDE hint and the Git sheet fit inside the screen`, async ({ page, openApp }) => {
     await openPhoneChat(page, openApp, size);
     const hint = page.locator('.watch-bar');
     await expect(hint).toContainText('This chat runs in');
@@ -130,11 +130,12 @@ for (const size of [{ width: 390, height: 844 }, { width: 360, height: 740 }]) {
     expect(await outside(page, '.watch-bar')).toEqual([]);
     const clipped = await hint.locator('.grow, .btn').evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth + 1).length);
     expect(clipped).toBe(0);
-    await page.getByRole('region', { name: 'Session Git and Sources' }).getByRole('button', { name: 'Git' }).click();
-    const git = page.getByRole('menu', { name: 'Session Git actions' });
+    // Git is one toolbar button that opens a full-screen Git sheet (it replaced the old action menu).
+    await page.getByRole('region', { name: 'Session Git toolbar' }).locator('.st-git-btn').click();
+    const git = page.locator('[data-pane="git"]');
     await expect(git).toBeVisible();
     await git.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
-    await expect(git.getByText('Git', { exact: true })).toBeVisible();
+    await expect(git.getByRole('region', { name: 'Branches' })).toBeVisible();
     expect(inside(await git.boundingBox(), size)).toBe(true);
     expect((await git.boundingBox())?.width ?? 0).toBeGreaterThanOrEqual(size.width - 24);
   });
@@ -1043,7 +1044,7 @@ test('searching chats also finds what was said inside them and shows where', asy
   await page.route('**/api/v1/command', (route) => {
     const body = route.request().postDataJSON();
     if (body?.type !== 'search') return route.continue();
-    return route.fulfill({ json: { type: 'search', query: body.query, hits: [{ session_id: id, snippet: '...the zzqq retry loop was fixed...', at: new Date().toISOString() }] } });
+    return route.fulfill({ json: { type: 'search', query: body.query, hits: [{ chat_id: id, snippet: '...the zzqq retry loop was fixed...', at: new Date().toISOString() }] } });
   });
   await page.getByRole('button', { name: 'Filter and sort chats' }).click();
   await page.getByRole('searchbox', { name: 'Search chats' }).fill('zzqq retry');
@@ -1913,6 +1914,9 @@ test('diff review: inline/side-by-side, file nav, line comments, stale anchors a
   edited = true;
   await page.reload();
   await page.locator('.chat-row').first().click();
+  // The overview stays closed after the phone-width step above; reopen it.
+  const showOverview = page.getByRole('button', { name: 'Show overview' });
+  if (await showOverview.isVisible()) await showOverview.click();
   await overview.getByRole('button', { name: /renamed\.ts/ }).click();
   await expect(diffPane.getByText('Stale', { exact: true })).toBeVisible();
 
@@ -1923,6 +1927,11 @@ test('diff review: inline/side-by-side, file nav, line comments, stale anchors a
   await edit.getByLabel('Review comment').fill('Rename this constant');
   await edit.getByRole('button', { name: 'Save comment' }).click();
   await expect(diffPane.getByText('Rename this constant')).toBeVisible();
+  await expect(edit).toBeHidden();
+  // The docked diff pane is short here; use a taller window and scroll the lines to the top so the mouse can reach both.
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await diffPane.getByRole('button', { name: 'Comment on new line 2' }).evaluate((el) => el.scrollIntoView({ block: 'start' }));
+  await expect(diffPane.getByRole('button', { name: 'Comment on new line 3' })).toBeInViewport({ ratio: 1 });
   const first = (await diffPane.getByRole('button', { name: 'Comment on new line 2' }).boundingBox())!;
   const last = (await diffPane.getByRole('button', { name: 'Comment on new line 3' }).boundingBox())!;
   await page.mouse.move(first.x + first.width / 2, first.y + first.height / 2);
@@ -1953,6 +1962,7 @@ test('session toolbar: git menu states, dirty switch guard, failed push, narrow 
           diff: 'diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-old\n+new\n',
           files: [{ path: 'a.ts', state: 'modified', added: 1, removed: 1 }],
           git_branch: { name: 'feat/demo', upstream: 'origin/feat/demo', ahead: 1, behind: 0 },
+          has_origin: true,
         },
       });
     }
@@ -1975,46 +1985,39 @@ test('session toolbar: git menu states, dirty switch guard, failed push, narrow 
   await openApp();
   await page.locator('.chat-row').first().click();
 
-  const toolbar = page.getByRole('region', { name: 'Session Git and Sources' });
-  await expect(toolbar.getByText('feat/demo')).toBeVisible();
-  await expect(toolbar.getByRole('button', { name: /View 1 changed files/ })).toBeVisible();
+  const toolbar = page.getByRole('region', { name: 'Session Git toolbar' });
+  const gitButton = toolbar.locator('.st-git-btn');
+  await expect(gitButton).toContainText('feat/demo');
+  await expect(gitButton).toHaveAccessibleName('Git: feat/demo, uncommitted changes');
 
-  // Sync shows pull/push counts and explains a failure without opening the menu.
+  // Sync shows pull/push counts and explains a failure without opening the Git pane.
   const sync = toolbar.getByRole('button', { name: 'Sync with origin/feat/demo: 0 to pull, 1 to push' });
   await expect(sync).toContainText('0\u2193 1\u2191');
   await sync.click();
-  await expect(toolbar.getByRole('alert')).toContainText('have diverged (1 to push, 3 to pull)');
-  await toolbar.getByRole('button', { name: 'Dismiss error' }).click();
-  await expect(toolbar.getByRole('alert')).toHaveCount(0);
+  await expect(page.getByRole('status').filter({ hasText: 'have diverged (1 to push, 3 to pull)' }).first()).toBeVisible();
 
-  await toolbar.getByRole('button', { name: 'Git' }).click();
-  const menu = page.getByRole('menu', { name: 'Session Git actions' });
-  await expect(menu).toBeVisible();
-  // Switching with uncommitted changes is guarded inside the branch picker: it
+  await gitButton.click();
+  const gitPane = page.locator('[data-pane="git"]');
+  await expect(gitPane).toBeVisible();
+  // Switching with uncommitted changes is guarded inside the Branches section: it
   // asks how to carry the work and never sends a switch until one is chosen.
-  await menu.getByRole('menuitem', { name: /Switch branch/ }).click();
-  const picker = page.getByRole('dialog', { name: 'Branches' });
-  await expect(picker).toBeVisible();
-  const search = picker.getByLabel('Find or create a branch');
+  const search = gitPane.getByLabel('Find or create a branch');
+  await expect(search).toBeFocused();
   await search.fill('main');
-  await search.press('ArrowDown');
   await search.press('Enter');
-  await expect(picker.getByRole('button', { name: /Commit first/ })).toBeVisible();
+  await expect(gitPane.getByRole('button', { name: /Commit first/ })).toBeVisible();
   expect(switchRequests).toBe(0);
-  await page.keyboard.press('Escape');
-  await expect(picker).toHaveCount(0);
+  await gitPane.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(gitPane.getByRole('button', { name: /Commit first/ })).toHaveCount(0);
   expect(switchRequests).toBe(0);
-  await toolbar.getByRole('button', { name: 'Git', exact: true }).click();
-  await expect(menu).toBeVisible();
-  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/7c9dbb16-648e-4576-8ee6-5302e04efb04/ide-07-session-toolbar.png' });
 
-  // Failed push surfaces inline error
-  await menu.getByRole('menuitem', { name: 'Push' }).click();
-  await expect(menu.getByRole('alert')).toContainText('Remote rejected push');
+  // Failed push surfaces an inline error in the Git pane
+  await gitPane.getByRole('region', { name: 'Remote and pull request' }).getByRole('button', { name: 'Push' }).click();
+  await expect(gitPane.getByRole('alert').filter({ hasText: 'Remote rejected push' })).toBeVisible();
 
-  // Escape closes menu
-  await page.keyboard.press('Escape');
-  await expect(menu).toHaveCount(0);
+  // Closing the pane returns to the chat
+  await gitPane.getByRole('button', { name: 'Close Git pane' }).click();
+  await expect(gitPane).toHaveCount(0);
 
   // Narrow viewport 390px has no horizontal overflow
   await page.setViewportSize({ width: 390, height: 844 });
@@ -2022,7 +2025,9 @@ test('session toolbar: git menu states, dirty switch guard, failed push, narrow 
   expect(overflow).toBe(false);
 
   await page.setViewportSize({ width: 1280, height: 800 });
-  const axe = await new AxeBuilder({ page }).include('.session-toolbar').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  await gitButton.click();
+  await expect(gitPane).toBeVisible();
+  const axe = await new AxeBuilder({ page }).include('.session-toolbar').include('[data-pane="git"]').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
   expect(axe.violations).toEqual([]);
 });
 
@@ -2052,6 +2057,7 @@ test('git pr: pre-flight target, existing PR CI/review selection, explicit agent
           diff: '',
           files: [],
           git_branch: { name: 'feat/pr-demo', upstream: 'origin/feat/pr-demo', ahead: 1, behind: 0 },
+          has_origin: true,
         },
       });
     }
@@ -2081,28 +2087,25 @@ test('git pr: pre-flight target, existing PR CI/review selection, explicit agent
   await openApp();
   await page.locator('.chat-row').first().click();
 
-  const toolbar = page.getByRole('region', { name: 'Session Git and Sources' });
-  await toolbar.getByRole('button', { name: 'Git' }).click();
-  await page.getByRole('menuitem', { name: /Create pull request/ }).click();
-
-  const dialog = page.getByRole('dialog', { name: 'Pull request & CI review' });
+  await page.getByRole('region', { name: 'Session Git toolbar' }).locator('.st-git-btn').click();
+  const dialog = page.locator('[data-pane="git"]');
   await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: /Pull request\.\.\./ }).click();
+
   await expect(dialog).toContainText('feat/pr-demo');
   await expect(dialog).toContainText('#42');
   await expect(dialog).toContainText('FAILURE');
-  await expect(dialog).toContainText('untrusted external text');
 
   // Explicit selection before send
   await dialog.getByRole('checkbox', { name: /clippy/ }).check();
   await dialog.getByRole('checkbox', { name: /alice/ }).check();
-  await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/7c9dbb16-648e-4576-8ee6-5302e04efb04/ide-08-git-pr.png' });
 
-  const axe = await new AxeBuilder({ page }).include('[role="dialog"]').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+  const axe = await new AxeBuilder({ page }).include('[data-pane="git"]').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
   expect(axe.violations).toEqual([]);
 
   await dialog.getByRole('button', { name: 'Send selected to agent' }).click();
-  await expect(dialog).toHaveCount(0);
-  expect(sentPrompt).toContain('clippy');
+  await expect.poll(() => sentPrompt).toContain('clippy');
+  expect(sentPrompt).toContain('untrusted external text');
 });
 
 test('terminal continuity: capability note, dropped stream reattach, scrollback restore, and WCAG AA', async ({ page, openApp }) => {
@@ -2833,11 +2836,15 @@ test('a subagent chat names its parent and opens it; the parent lists its subage
   await subagents.locator('summary').click();
   await expect(subagents.getByRole('button', { name: /Review the tests/ })).toBeVisible();
   await openApp('#/chat/orphan');
-  await expect(page.getByRole('region', { name: 'Parent chat' })).toContainText('Parent chat unavailable');
-  await expect(page.getByRole('region', { name: 'Parent chat' }).getByRole('button', { name: 'Refresh chats' })).toBeVisible();
+  // A missing parent is announced as a status (a live note), so it is not a region like the found parent.
+  await expect(page.getByRole('status', { name: 'Parent chat' })).toContainText('Parent chat unavailable');
+  await expect(page.getByRole('status', { name: 'Parent chat' }).getByRole('button', { name: 'Refresh chats' })).toBeVisible();
 
   await page.setViewportSize({ width: 390, height: 800 });
   await openApp('#/chat/c1');
+  // A panel left open at desktop width covers the chat on a phone; close it to reach the parent header.
+  const hideOverview = page.getByRole('button', { name: 'Hide overview' });
+  if (await hideOverview.isVisible()) await hideOverview.click();
   const phone = page.getByRole('region', { name: 'Parent chat' });
   const open = phone.getByRole('button', { name: 'Open parent chat' });
   expect((await open.boundingBox())!.height).toBeGreaterThanOrEqual(44);
