@@ -495,6 +495,9 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             | "git_switch_branch"
             | "git_open_pr"
             | "git_merge_pr"
+            | "git_approve_pr"
+            | "git_ready_pr"
+            | "git_unapprove_pr"
             | "git_stashes"
             | "git_stash_apply"
             | "git_stash_pop"
@@ -707,6 +710,22 @@ async fn git_remote_command(
                 }
                 Err(error) => Err(error),
             }
+        }
+        "git_approve_pr" | "git_unapprove_pr" => {
+            let pr_number = request.get("pr_number").and_then(Value::as_u64);
+            wt::git_approve_pr(&workspace, "gh", pr_number, kind == "git_unapprove_pr")
+                .await
+                .map(|msg| (msg, None))
+        }
+        "git_ready_pr" => {
+            let pr_number = request.get("pr_number").and_then(Value::as_u64);
+            let draft = request
+                .get("draft")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            wt::git_ready_pr(&workspace, "gh", pr_number, draft)
+                .await
+                .map(|msg| (msg, None))
         }
         "git_merge_pr" => {
             let pr_number = request.get("pr_number").and_then(Value::as_u64);

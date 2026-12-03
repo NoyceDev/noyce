@@ -1329,6 +1329,7 @@ pub(crate) struct PrSummary {
     pub(crate) state: String,
     pub(crate) title: String,
     pub(crate) base_branch: String,
+    pub(crate) is_draft: bool,
 }
 
 /// Structured CI check entry from `gh pr view`.
@@ -1360,6 +1361,43 @@ pub(crate) struct PrStatus {
     pub(crate) checks: Vec<PrCheckItem>,
     pub(crate) reviews: Vec<PrReviewItem>,
     pub(crate) gh_error: Option<String>,
+}
+
+/// Approvals derived from the latest review of each reviewer in `gh pr view --json` output.
+fn github_approvals(raw: &str, viewer: Option<&str>) -> Option<crate::forge::PrApprovals> {
+    let val: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let login = |v: &serde_json::Value| v.pointer("/author/login")?.as_str().map(str::to_owned);
+    let mut latest: Vec<(String, bool)> = Vec::new();
+    for review in val.get("reviews")?.as_array()? {
+        let (Some(author), Some(state)) = (
+            login(review),
+            review.get("state").and_then(serde_json::Value::as_str),
+        ) else {
+            continue;
+        };
+        if !matches!(state, "APPROVED" | "CHANGES_REQUESTED" | "DISMISSED") {
+            continue;
+        }
+        latest.retain(|(name, _)| *name != author);
+        latest.push((author, state == "APPROVED"));
+    }
+    let approved_by: Vec<String> = latest
+        .iter()
+        .filter(|(_, ok)| *ok)
+        .map(|(name, _)| name.clone())
+        .collect();
+    let blocked_reason = (viewer.is_some() && viewer == login(&val).as_deref()).then(|| {
+        "You opened this pull request, and GitHub does not let authors approve their own work."
+            .to_owned()
+    });
+    Some(crate::forge::PrApprovals {
+        approved: !approved_by.is_empty(),
+        approved_count: approved_by.len() as u64,
+        approvals_required: 0,
+        approved_by_me: viewer.is_some_and(|me| approved_by.iter().any(|name| name == me)),
+        approved_by,
+        blocked_reason,
+    })
 }
 
 fn parse_pr_view(raw: &str) -> Option<(PrSummary, Vec<PrCheckItem>, Vec<PrReviewItem>)> {
@@ -1471,6 +1509,10 @@ fn parse_pr_view(raw: &str) -> Option<(PrSummary, Vec<PrCheckItem>, Vec<PrReview
             state,
             title,
             base_branch,
+            is_draft: val
+                .get("isDraft")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
         },
         checks,
         reviews,
@@ -1578,13 +1620,20 @@ pub(crate) async fn git_pr_status(workspace: &Path, gh: &str) -> Result<PrStatus
                 "view",
                 &branch,
                 "--json",
-                "number,url,state,title,baseRefName,statusCheckRollup,reviews",
+                "number,url,state,title,baseRefName,statusCheckRollup,reviews,author,isDraft",
             ],
         )
         .await
         {
             Ok(out) if out.ok => {
                 if let Some((summary, c, r)) = parse_pr_view(&out.stdout) {
+                    let viewer = run(gh, &top, &["api", "user", "--jq", ".login"])
+                        .await
+                        .ok()
+                        .filter(|o| o.ok)
+                        .map(|o| o.stdout.trim().to_owned())
+                        .filter(|login| !login.is_empty());
+                    approvals = github_approvals(&out.stdout, viewer.as_deref());
                     existing_pr = Some(summary);
                     checks = c;
                     reviews = r;
@@ -1827,6 +1876,171 @@ pub(crate) async fn git_merge_pr(
             out.stderr
         };
         Err(WorktreeError::PullRequest(last_line(&text)))
+    }
+}
+
+/// Marks the open pull request ready for review, or back to draft when `draft` is set.
+pub(crate) async fn git_ready_pr(
+    workspace: &Path,
+    gh: &str,
+    pr_number: Option<u64>,
+    draft: bool,
+) -> Result<String, WorktreeError> {
+    use crate::forge::{ForgeError, ForgeKind};
+    let status = git_pr_status(workspace, gh).await?;
+    let pr = status
+        .existing_pr
+        .as_ref()
+        .filter(|p| p.state == "OPEN" && pr_number.is_none_or(|n| n == p.number))
+        .ok_or_else(|| {
+            WorktreeError::PullRequest(
+                "No open pull request was found for this branch. Refresh the status, then try again.".into(),
+            )
+        })?;
+    let id = pr.number;
+    let fail = |err: ForgeError| WorktreeError::PullRequest(err.to_string());
+    let remote_url = status.remote.as_deref().unwrap_or("");
+    let done = if draft {
+        "Moved back to draft"
+    } else {
+        "Marked ready for review"
+    };
+    match status.forge {
+        ForgeKind::Bitbucket => {
+            let cfg = crate::forge::load_bitbucket_config()
+                .ok_or_else(|| fail(ForgeError::BitbucketMissingCredentials))?;
+            let detected = crate::forge::detect_forge(remote_url, None);
+            crate::forge::bitbucket_set_draft(
+                &detected.api_base,
+                &detected.project_path,
+                id,
+                &cfg.username,
+                &cfg.token,
+                draft,
+            )
+            .await
+            .map_err(fail)?;
+        }
+        ForgeKind::Gitlab => {
+            let cfg = crate::forge::load_gitlab_config().ok_or_else(|| {
+                fail(ForgeError::GitlabMissingToken {
+                    host: crate::forge::detect_forge(remote_url, None).host,
+                })
+            })?;
+            let detected = crate::forge::detect_forge(remote_url, Some(&cfg.host));
+            crate::forge::gitlab_set_draft(
+                &detected.api_base,
+                &detected.project_path,
+                id,
+                &cfg.token,
+                draft,
+            )
+            .await
+            .map_err(fail)?;
+        }
+        _ => {
+            let top = PathBuf::from(git(workspace, &["rev-parse", "--show-toplevel"]).await?);
+            let arg = id.to_string();
+            let mut args = vec!["pr", "ready", arg.as_str()];
+            if draft {
+                args.push("--undo");
+            }
+            let out = run(gh, &top, &args).await?;
+            if !out.ok {
+                let text = if out.stderr.is_empty() {
+                    out.stdout
+                } else {
+                    out.stderr
+                };
+                return Err(fail(crate::forge::github_approval_error(&text)));
+            }
+        }
+    }
+    Ok(format!("{done}: #{id}."))
+}
+
+/// Approves, or with `revoke` withdraws approval of, the open pull request for the current branch.
+pub(crate) async fn git_approve_pr(
+    workspace: &Path,
+    gh: &str,
+    pr_number: Option<u64>,
+    revoke: bool,
+) -> Result<String, WorktreeError> {
+    use crate::forge::{ForgeError, ForgeKind};
+    let status = git_pr_status(workspace, gh).await?;
+    let pr = status
+        .existing_pr
+        .as_ref()
+        .filter(|p| pr_number.is_none_or(|n| n == p.number))
+        .ok_or_else(|| {
+            WorktreeError::PullRequest(
+                "No open pull request was found for this branch. Create or refresh the pull request, then try again.".into(),
+            )
+        })?;
+    if pr.state != "OPEN" {
+        return Err(WorktreeError::PullRequest(
+            "This pull request is no longer open, and approvals only apply to open work. Refresh the status, or reopen it on your forge if it needs another review.".into(),
+        ));
+    }
+    let id = pr.number;
+    let fail = |err: ForgeError| WorktreeError::PullRequest(err.to_string());
+    let remote_url = status.remote.as_deref().unwrap_or("");
+    let verb = if revoke {
+        "Removed your approval from"
+    } else {
+        "Approved"
+    };
+    match status.forge {
+        ForgeKind::Bitbucket => {
+            let cfg = crate::forge::load_bitbucket_config()
+                .ok_or_else(|| fail(ForgeError::BitbucketMissingCredentials))?;
+            let detected = crate::forge::detect_forge(remote_url, None);
+            crate::forge::bitbucket_approve_pr(
+                &detected.api_base,
+                &detected.project_path,
+                id,
+                &cfg.username,
+                &cfg.token,
+                revoke,
+            )
+            .await
+            .map_err(fail)?;
+            Ok(format!("{verb} Bitbucket pull request #{id}."))
+        }
+        ForgeKind::Gitlab => {
+            let cfg = crate::forge::load_gitlab_config().ok_or_else(|| {
+                fail(ForgeError::GitlabMissingToken {
+                    host: crate::forge::detect_forge(remote_url, None).host,
+                })
+            })?;
+            let detected = crate::forge::detect_forge(remote_url, Some(&cfg.host));
+            crate::forge::gitlab_approve_mr(
+                &detected.api_base,
+                &detected.project_path,
+                id,
+                &cfg.token,
+                revoke,
+            )
+            .await
+            .map_err(fail)?;
+            Ok(format!("{verb} GitLab merge request !{id}."))
+        }
+        _ if revoke => Err(fail(crate::forge::github_unapprove_unsupported())),
+        _ => {
+            let top = PathBuf::from(git(workspace, &["rev-parse", "--show-toplevel"]).await?);
+            let arg = id.to_string();
+            let out = run(gh, &top, &["pr", "review", &arg, "--approve"]).await?;
+            if out.ok {
+                Ok(format!("Approved pull request #{id}."))
+            } else {
+                let text = if out.stderr.is_empty() {
+                    out.stdout
+                } else {
+                    out.stderr
+                };
+                Err(fail(crate::forge::github_approval_error(&text)))
+            }
+        }
     }
 }
 
