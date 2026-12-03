@@ -720,8 +720,7 @@ function Account({ api }: { api: DesktopApi }) {
             setPassword('');
             notifyDesktopAccountChanged();
           }, (e: unknown) => {
-            const why = e instanceof Error && e.message ? e.message : 'the desktop did not answer';
-            throw new Error(`Could not sign in: ${why}. Check your email and password, or reset your password on the website, then try again.`);
+            throw new Error(signInFailure(e));
           }));
         }}>
           <label htmlFor="acc-email">Email</label>
@@ -1590,4 +1589,15 @@ function JiraSettings({ api, onOpenIssues }: { api: DesktopApi; onOpenIssues?: (
       </Group>
     </>
   );
+}
+
+/** Sign-in failure copy: say what happened, why, and the right recovery for the cause (connection, server or credentials). */
+export function signInFailure(cause: unknown): string {
+  const raw = (cause instanceof Error ? cause.message : '').trim().replace(/\.+$/, '');
+  const server = /^Request failed \((5\d\d)\)/.exec(raw);
+  if (server) return `Could not sign in: the sign-in service returned an error (${server[1]}). This is a problem on the server, not with your email or password. Wait a minute, then try again.`;
+  if (!raw || cause instanceof TypeError || /failed to fetch|networkerror|load failed|network request failed|aborted|timed? ?out|did not answer/i.test(raw)) {
+    return 'Could not sign in: Gnomcode could not reach the sign-in service. Your connection may be offline or blocked. Check your internet connection, then try again.';
+  }
+  return `Could not sign in: ${raw}. Check your email and password, or reset your password on the website, then try again.`;
 }

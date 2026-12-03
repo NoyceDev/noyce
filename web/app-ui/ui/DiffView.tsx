@@ -288,7 +288,7 @@ export function DiffView({
         </li>)}
       </ul>}
       {draftAnchor && createPortal(
-        <dialog ref={editor} className="modal flow-sheet" aria-labelledby="review-comment-title" onCancel={(e) => { e.preventDefault(); if (!saving) cancelDraft(); }}>
+        <dialog ref={editor} className="modal flow-sheet review-comment-sheet" aria-labelledby="review-comment-title" onCancel={(e) => { e.preventDefault(); if (!saving) cancelDraft(); }}>
           <header className="modal-head"><h2 id="review-comment-title">{editing ? 'Edit review comment' : 'Add review comment'}</h2></header>
           <form className="st-subpanel diff-comment-form" onSubmit={(e) => { e.preventDefault(); void saveComment(); }}>
             <p className="small">{editing?.file ?? change.file} · {draftAnchor.side} {draftAnchor.line}{draftAnchor.endLine ? '–' + draftAnchor.endLine : ''}</p>
