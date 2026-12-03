@@ -55,7 +55,7 @@ export default function DocPage({
         <header className="sp-docs-header">
           <Link href="/docs">Documentation</Link>
           <h1>{title}</h1>
-          {updated ? <p>Last updated October 29, 2026</p> : <p>Last updated <time dateTime={SITE_UPDATED}>November 30, 2026</time></p>}
+          {updated ? <p>Last updated October 29, 2026</p> : <p>Last updated <time dateTime={SITE_UPDATED}>December 3, 2026</time></p>}
         </header>
         <p className="sp-guide-answer">{answer}</p>
         {children}

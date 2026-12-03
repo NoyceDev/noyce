@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.5.0 - 2026-12-03
+
+Gnomcode becomes a full agent development environment. Everything since 1.4.0:
+
+### Features
+- Workspace: instance-based panes, dockable Overview, saved layout presets, embedded browser pane with persistent profile, history, bookmarks, downloads, find and zoom.
+- Git: dockable Git pane with staging, stash, commit, push and pull request; branch picker; cross-worktree conflict prediction; per-worktree dev ports and preview links.
+- PR loop: checks, review fixes, draft state, stacked PRs, CI watch, and review actions (approve, remove approval, mark ready, convert to draft) for GitHub, GitLab and Bitbucket.
+- Forges and tools: GitLab merge requests and pipelines, Bitbucket Cloud, Jira issue-driven work, Slack notifications for agent events.
+- Agents: lead chat runs outside agents as workers, generic CLI agent adapter, session hibernation, per-repo setup recipes with a consent gate, proof attachments with review state.
+- Line comments on diffs sent to the agent, full-text search across chat messages, unified activity feed across worktrees.
+- Persistent queued messages and terminal scrollback.
+
+### Fixes
+- Phone: Git pane, review and diff sheets above the tab bar, 44px targets, typing order and queueing.
+- Clear what/why/recovery errors for integrations, sign-in, worker start and forge refusals.
+- Claude workers fail fast with a sign-in message instead of hanging.
+- Folder picker race, PR panel on new chats, subfolder change paths, proof screenshots under the console CSP.
+- Console bundle builds identically on every platform.
+
 ## 1.3.7 - 2026-11-30
 
 The phone becomes usable for real work: typing, the queue and the agent terminal.
