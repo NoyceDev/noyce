@@ -138,8 +138,8 @@ export function ImageViewer({ src, alt }: { src: string; alt: string }) {
             {failed ? (
               <LoadError
                 what="this image"
-                reason="the file may be damaged or in an unsupported format"
-                recovery="Try again, or open it in your IDE."
+                reason="the browser could not display it (the file may be damaged, in an unsupported format, or blocked by the page security policy)"
+                recovery="Choose Retry, and if it keeps failing, open the file in your IDE or re-attach it."
                 onRetry={() => { setFailedSrc(''); setRetryKey((n) => n + 1); }}
                 compact
               />
@@ -161,13 +161,13 @@ export function ImageViewer({ src, alt }: { src: string; alt: string }) {
           style={{ width: natural?.w, height: natural?.h, transform: `translate(-50%, -50%) translate(${offset.x}px, ${offset.y}px) scale(${scale})`, visibility: natural ? 'visible' : 'hidden' }}
         />
       </div>
-      <div className="img-tools" role="toolbar" aria-label="Zoom">
+      {!(failed && !natural) && <div className="img-tools" role="toolbar" aria-label="Zoom">
         <button type="button" className="icon-btn" aria-label="Zoom out" title="Zoom out (-)" onClick={() => zoomAt(scaleRef.current / 1.25)}><Icon name="minus" size={16} /></button>
         <span className="img-percent" aria-live="polite">{percent}%</span>
         <button type="button" className="icon-btn" aria-label="Zoom in" title="Zoom in (+)" onClick={() => zoomAt(scaleRef.current * 1.25)}><Icon name="plus" size={16} /></button>
         <button type="button" className="img-chip" aria-label="Fit to pane" title="Fit to pane (0)" onClick={reset}>Fit</button>
         <button type="button" className="img-chip" aria-label="Actual size" title="Actual size (1)" onClick={actualSize}>1:1</button>
-      </div>
+      </div>}
     </div>
   );
 }
