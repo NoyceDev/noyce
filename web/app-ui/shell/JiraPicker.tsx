@@ -59,6 +59,7 @@ export function JiraPicker({
   const search = useCallback(async (opts?: { q?: string; jql?: string; mine?: boolean }) => {
     if (!api) return;
     setLoading(true);
+    setActionError(null);
     setError('');
     setErrorCode('');
     setErrorRetryable(false);
@@ -75,9 +76,10 @@ export function JiraPicker({
     } catch (e) {
       setIssues([]);
       setSelected(null);
-      setError(explainServiceError(e, 'Jira', 'Could not load Jira issues. Check your Jira connection in Settings > Jira.').text);
+      const explained = explainServiceError(e, 'Jira', 'Could not load Jira issues. Check your Jira connection in Settings > Jira.');
+      setError(explained.text);
       setErrorCode(jiraErrorCode(e));
-      setErrorRetryable(explainServiceError(e, 'Jira', '').retryable);
+      setErrorRetryable(explained.retryable);
     } finally {
       setLoading(false);
     }
@@ -286,7 +288,7 @@ export function JiraPicker({
                 type="button"
                 aria-pressed={active}
                 className={`jira-issue-row${active ? ' active' : ''}`}
-                onClick={() => setSelected(issue)}
+                onClick={() => { setSelected(issue); setActionError(null); }}
               >
                 <div className="jira-issue-top">
                   <span className="jira-key">{issue.key}</span>
@@ -313,7 +315,7 @@ export function JiraPicker({
             {!sessionId && (
               <div className="jira-folder-row">
                 <label className="set-desc" htmlFor="jira-folder-select">Project folder</label>
-                <Select id="jira-folder-select" className="grow" aria-label="Project folder" value={folder} disabled={projects.length === 0} onValueChange={setFolder}>
+                <Select id="jira-folder-select" className="grow" aria-label="Project folder" value={folder} disabled={projects.length === 0} onValueChange={(next) => { setFolder(next); setActionError(null); }}>
                   {projects.length === 0
                     ? <SelectOption value="">No projects yet</SelectOption>
                     : projects.map((p) => <SelectOption key={p.id} value={p.folder}>{p.name}</SelectOption>)}

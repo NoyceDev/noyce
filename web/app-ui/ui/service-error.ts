@@ -32,7 +32,7 @@ export function explainServiceError(err: unknown, service: string, fallback: str
   }
   const message = err instanceof Error ? err.message.trim() : typeof err === 'string' ? err.trim() : '';
   const status = statusOf(err, message);
-  if (!status && (err instanceof TypeError || /failed to fetch|networkerror|load failed/i.test(message))) {
+  if (!status && /failed to fetch|networkerror|load failed/i.test(message)) {
     return { text: 'Could not reach the Gnomcode background service. It may have stopped or restarted. Try again, or restart Gnomcode.', retryable: true };
   }
   if (!message) return { text: fallback, retryable: false };

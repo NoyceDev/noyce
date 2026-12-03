@@ -447,6 +447,7 @@ fn map_bitbucket_status_error(
     body: &str,
     project: &str,
     required_scope: &str,
+    action: &str,
 ) -> ForgeError {
     match status {
         401 => ForgeError::BitbucketInvalidCredentials,
@@ -470,7 +471,7 @@ fn map_bitbucket_status_error(
                 .unwrap_or_else(|| match body.lines().next().map(str::trim) {
                     Some(line) if !line.is_empty() => line.to_owned(),
                     _ if matches!(status, 400 | 409) => format!(
-                        "Bitbucket gave no reason. Authors cannot approve their own pull request, and the token needs the {required_scope} scope"
+                        "Bitbucket gave no reason for refusing to {action}. The pull request may need approvals or have conflicts, or the token may lack the {required_scope} scope. Open the pull request on Bitbucket to see what blocks it"
                     ),
                     _ => "request failed".to_owned(),
                 });
@@ -517,6 +518,7 @@ pub(crate) async fn test_bitbucket_connection(
             &body,
             BITBUCKET_HOST,
             "account",
+            "check your account",
         ));
     }
     let val: Value = serde_json::from_str(&body).map_err(|_| ForgeError::Api {
@@ -552,6 +554,7 @@ pub(crate) async fn test_bitbucket_connection(
                 &ws_body,
                 &format!("workspace {trimmed_workspace}"),
                 "repository",
+                "check the workspace",
             ));
         }
     }
@@ -630,6 +633,7 @@ pub(crate) async fn bitbucket_pr_status(
                 &body,
                 project_path,
                 "read:pullrequest",
+                "read the pull request",
             ));
         }
         let parsed: Value = serde_json::from_str(&body).unwrap_or_else(|_| json!({}));
@@ -649,7 +653,10 @@ pub(crate) async fn bitbucket_pr_status(
         .or_else(|| items.first());
 
     // The list endpoint can lag behind a merge, so read the pull request itself, which is current.
-    let fresh = match listed.and_then(|p| p.get("id").and_then(Value::as_u64)) {
+    let open_id = listed
+        .filter(|p| p.get("state").and_then(Value::as_str) == Some("OPEN"))
+        .and_then(|p| p.get("id").and_then(Value::as_u64));
+    let fresh = match open_id {
         Some(id) => {
             let detail_url = format!("{base}/repositories/{ws}/{repo}/pullrequests/{id}");
             match client
@@ -887,6 +894,7 @@ pub(crate) async fn bitbucket_create_pr(
             &body,
             project_path,
             "write:pullrequest",
+            "create the pull request",
         ));
     }
 
@@ -948,6 +956,7 @@ pub(crate) async fn bitbucket_merge_pr(
             &body,
             project_path,
             "write:pullrequest",
+            "merge the pull request",
         ));
     }
 
@@ -1923,13 +1932,29 @@ mod tests {
         assert_eq!(status.existing_pr.expect("pr").state, "MERGED");
     }
 
-    #[tokio::test]
-    async fn bitbucket_empty_refusal_body_still_explains_recovery() {
-        let err = map_bitbucket_status_error(400, "", "acme/widget", "write:pullrequest");
-        let text = err.to_string();
-        assert!(text.contains("no reason"), "{text}");
-        assert!(text.contains("own pull request"), "{text}");
-        assert!(text.contains("write:pullrequest"), "{text}");
+    #[test]
+    fn bitbucket_empty_refusal_body_explains_each_action() {
+        for action in ["merge the pull request", "create the pull request"] {
+            let text =
+                map_bitbucket_status_error(400, "", "acme/widget", "write:pullrequest", action)
+                    .to_string();
+            assert!(text.contains(&format!("refusing to {action}")), "{text}");
+            assert!(text.contains("write:pullrequest"), "{text}");
+            assert!(
+                text.contains("Open the pull request on Bitbucket"),
+                "{text}"
+            );
+            assert!(!text.contains("approve their own"), "{text}");
+        }
+        let read = map_bitbucket_status_error(
+            409,
+            "",
+            "acme/widget",
+            "read:pullrequest",
+            "read the pull request",
+        )
+        .to_string();
+        assert!(read.contains("read:pullrequest"), "{read}");
     }
 
     #[tokio::test]
