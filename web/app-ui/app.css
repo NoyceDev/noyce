@@ -2476,3 +2476,7 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
 }
 .browser-pane .btn:not(:disabled) { cursor: pointer; }
 .browser-menu { background: var(--panel); }
+/* Git pane: dirty-switch options wrap, PR/MR rows and watch toggles get a 44px hit area. */
+.git-list .branch-choice { height: auto; min-height: 44px; flex-direction: column; align-items: flex-start; white-space: normal; text-align: left; padding: var(--s2) var(--s3); min-width: 0; overflow-wrap: anywhere; cursor: pointer; }
+.git-pr-check, .pr-toggle-row { min-height: 44px; cursor: pointer; }
+.pr-toggle-row { display: flex; align-items: center; gap: var(--s2); }
