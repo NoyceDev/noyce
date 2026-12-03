@@ -81,4 +81,7 @@ test('Messages search opens as a full-screen sheet on a 390px phone viewport', a
   expect(box).not.toBeNull();
   expect(box!.width).toBeGreaterThanOrEqual(388);
   expect(box!.height).toBeGreaterThanOrEqual(840);
+  for (const name of ['Claude', 'All agents']) {
+    expect((await page.getByRole('button', { name, exact: true }).boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  }
 });
