@@ -284,6 +284,7 @@ details[open] > .control-disclosure::before { transform: rotate(45deg); }
 .icon-btn[aria-pressed='true'] { background: var(--selected); color: var(--text); }
 .btn { box-sizing: border-box; height: var(--control-height); padding: 0 var(--s3); display: inline-flex; align-items: center; gap: var(--s2); border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text-2); }
 .btn:hover { background: var(--hover); color: var(--text); }
+a.btn { text-decoration: none; cursor: pointer; }
 .btn.primary { background: var(--accent); color: var(--on-accent); font-weight: 500; }
 .btn.primary:hover { background: color-mix(in srgb, var(--accent) 88%, white); }
 .btn.outline { border: 1px solid var(--line-strong); }
@@ -480,6 +481,7 @@ details[open] > .control-disclosure::before { transform: rotate(45deg); }
 .preview-port-list { list-style: none; margin: 0; padding: 0; }
 .preview-port-list li { display: grid; gap: var(--s2); padding: var(--s3) 0; border-top: 1px solid var(--line); }
 .preview-port-list p { margin: 0; }
+.port-note { margin: 0 0 var(--s3); padding: var(--s2) var(--s3); border: 1px solid var(--warn-line); border-radius: var(--r-md); background: var(--warn-bg); color: var(--warn-text); font-size: var(--t-small); overflow-wrap: anywhere; }
 .preview-port-url { overflow-wrap: anywhere; user-select: text; }
 .preview-port-list .row-actions { display: flex; gap: var(--s2); flex-wrap: wrap; }
 @media (max-width: 760px) {
@@ -1611,6 +1613,7 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
 }
 
 .activity-body {
+  min-width: 0;
   flex: 1 1 auto;
   overflow-y: auto;
   padding: var(--s2) var(--s3) var(--s4);
@@ -1629,6 +1632,7 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
 }
 
 .activity-item {
+  min-width: 0;
   border: 1px solid var(--line);
   border-radius: var(--r-md, 10px);
   background: var(--raised);
@@ -1723,6 +1727,8 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
 }
 
 .activity-item-title {
+  display: block;
+  min-width: 0;
   font-size: var(--t-body);
   font-weight: 500;
   color: var(--text);
@@ -2352,7 +2358,7 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
 .wk-explain .faint { color: inherit; opacity: 0.85; }
 .wk-alt { display: flex; flex-wrap: wrap; gap: var(--s2); margin-top: var(--s1); }
 .wk-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
-.wk-switch { display: inline-flex; align-items: center; gap: var(--s2); margin-left: auto; font-size: var(--t-small); }
+.wk-switch { display: inline-flex; align-items: center; gap: var(--s2); font-size: var(--t-small); }
 .wk-card { display: grid; gap: var(--s2); padding: var(--s3); border-radius: var(--r-md); border: 1px solid var(--line); background: var(--raised); min-width: 0; }
 .wk-card[data-state='failed'] { border-color: var(--danger); }
 .wk-card[data-state='stalled'] { border-color: var(--warn-line); }

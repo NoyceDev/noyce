@@ -137,6 +137,29 @@ async fn run_git_readonly(repo: &Path, args: &[&str]) -> Result<(String, bool), 
     .map_err(|_| ChangesError::Timeout)?
 }
 
+/// The repository root containing `workspace`, and the workspace's folder inside it when it is
+/// a subfolder: `git status` lists the whole repository, so a subfolder session would otherwise
+/// show every change in the repo.
+async fn repo_scope(workspace: &Path) -> (std::path::PathBuf, Option<String>) {
+    let Ok((top, _)) = run_git_readonly(workspace, &["rev-parse", "--show-toplevel"]).await else {
+        return (workspace.to_path_buf(), None);
+    };
+    let Ok(top) = Path::new(top.trim_end()).canonicalize() else {
+        return (workspace.to_path_buf(), None);
+    };
+    match workspace.strip_prefix(&top) {
+        Ok(rel) if !rel.as_os_str().is_empty() => {
+            let prefix = rel
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            (top, Some(prefix))
+        }
+        _ => (top, None),
+    }
+}
+
 async fn collect_changes(
     workspace: &Path,
     path: Option<&str>,
@@ -171,23 +194,31 @@ async fn collect_changes(
         }
         None => "HEAD".to_owned(),
     };
+    let (root, prefix) = repo_scope(&canonical).await;
+    let path = match (&prefix, path) {
+        (Some(prefix), Some(path)) => Some(format!("{prefix}/{path}")),
+        (Some(prefix), None) => Some(prefix.clone()),
+        (None, path) => path.map(str::to_owned),
+    };
+    let path = path.as_deref();
+    let whole_scope = prefix.is_some() && path == prefix.as_deref();
     let mut args = vec!["diff", "--no-ext-diff", "--no-textconv", &base];
     if let Some(path) = path {
         args.extend(["--", path]);
     }
-    let (diff, diff_lossy, truncated) = match run_git_readonly(&canonical, &args).await {
+    let (diff, diff_lossy, truncated) = match run_git_readonly(&root, &args).await {
         Ok((diff, lossy)) => (diff, lossy, false),
         // Keep the complete bounded status list so a large review remains navigable.
         Err(ChangesError::TooLarge) => (String::new(), false, true),
         Err(error) => return Err(error),
     };
-    let (status_raw, status_lossy) = run_git_readonly(
-        &canonical,
-        &["status", "--porcelain=v1", "-z", "--branch", "-uall"],
-    )
-    .await?;
-    let (git_branch, mut entries) = gnomcode_core::gitchanges::parse_status(&status_raw);
+    let mut status_args = vec!["status", "--porcelain=v1", "-z", "--branch", "-uall"];
     if let Some(path) = path {
+        status_args.extend(["--", path]);
+    }
+    let (status_raw, status_lossy) = run_git_readonly(&root, &status_args).await?;
+    let (git_branch, mut entries) = gnomcode_core::gitchanges::parse_status(&status_raw);
+    if let Some(path) = path.filter(|_| !whole_scope) {
         entries.retain(|entry| entry.path == path || entry.old_path.as_deref() == Some(path));
     }
     // `git diff` leaves out files git does not track yet; a git client shows them as added.
@@ -196,7 +227,7 @@ async fn collect_changes(
     let mut binary_new = std::collections::HashSet::new();
     if !truncated {
         for entry in entries.iter().filter(|e| e.untracked()).take(MAX_NEW_FILES) {
-            match untracked_diff(&canonical, &entry.path) {
+            match untracked_diff(&root, &entry.path) {
                 Some(patch) if patch.len() <= budget => {
                     budget -= patch.len();
                     diff.push_str(&patch);
@@ -219,7 +250,7 @@ async fn collect_changes(
         numstat_args.push("--numstat");
         numstat_args.push("-z");
         numstat_args.extend_from_slice(&args[1..]);
-        if let Ok((numstat_raw, _)) = run_git_readonly(&canonical, &numstat_args).await {
+        if let Ok((numstat_raw, _)) = run_git_readonly(&root, &numstat_args).await {
             let mut fields = numstat_raw.split('\0');
             while let Some(line) = fields.next() {
                 let mut parts = line.splitn(3, '\t');
@@ -411,6 +442,46 @@ mod tests {
         assert!(status.contains("?? untracked.txt"));
         let diff = response["diff"].as_str().expect("diff");
         assert!(diff.contains("tracked.txt"));
+    }
+
+    #[tokio::test]
+    async fn a_subfolder_workspace_lists_only_its_own_changes() {
+        let repo = tempfile::tempdir().expect("repo");
+        let git = |args: &[&str]| {
+            assert!(
+                std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(repo.path())
+                    .status()
+                    .expect("git")
+                    .success()
+            );
+        };
+        git(&["init", "-b", "main"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "user.name", "Test"]);
+        std::fs::create_dir_all(repo.path().join("pkg")).expect("dir");
+        std::fs::write(repo.path().join("pkg").join("a.rs"), "a\n").expect("write");
+        std::fs::write(repo.path().join("outside.rs"), "a\n").expect("write");
+        git(&["add", "."]);
+        git(&["commit", "-m", "init"]);
+        std::fs::write(repo.path().join("pkg").join("a.rs"), "b\n").expect("edit");
+        std::fs::write(repo.path().join("pkg").join("new.rs"), "n\n").expect("new");
+        std::fs::write(repo.path().join("outside.rs"), "b\n").expect("edit");
+        std::fs::write(repo.path().join("elsewhere.rs"), "n\n").expect("new");
+
+        let changes = collect_changes(&repo.path().join("pkg"), None)
+            .await
+            .expect("changes");
+        let mut paths: Vec<_> = changes
+            .files
+            .iter()
+            .map(|f| f["path"].as_str().expect("path").to_owned())
+            .collect();
+        paths.sort();
+        assert_eq!(paths, ["pkg/a.rs", "pkg/new.rs"]);
+        assert!(changes.diff.contains("+++ b/pkg/new.rs"));
+        assert!(!changes.diff.contains("outside.rs"));
     }
 
     #[tokio::test]

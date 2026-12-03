@@ -99,7 +99,7 @@ export function GenericCliSettings({ api, source, onLaunched }: { api: DesktopAp
         <textarea id="cli-args" rows={3} value={args} onChange={(event) => setArgs(event.target.value)} />
         <div className="set-desc">Arguments preview <code className="cli-preview">{JSON.stringify([profile.command, ...lines(args)])}</code></div>
         <details className="cli-profile-options">
-          <summary className="btn">Launch options</summary>
+          <summary className="btn outline">Launch options</summary>
           <label htmlFor="cli-directory">Working folder (relative to workspace)</label>
           <input id="cli-directory" value={profile.directory} onChange={(event) => setProfile({ ...profile, directory: event.target.value })} />
           <label htmlFor="cli-env">Environment overrides (one NAME=value per line)</label>
@@ -113,8 +113,8 @@ export function GenericCliSettings({ api, source, onLaunched }: { api: DesktopAp
         <label htmlFor="cli-workspace">Workspace folder</label>
         <input id="cli-workspace" value={workspace} placeholder="Full folder path" onChange={(event) => setWorkspace(event.target.value)} />
         <div className="cli-profile-actions">
-          <button className="btn" type="button" onClick={() => void source.chooseFolder().then((folder) => { if (folder) setWorkspace(folder); }).catch(() => setError('The folder picker could not open. Enter the full workspace path.'))}>Browse folders</button>
-          <button className="btn" type="button" aria-pressed={worktree} onClick={() => setWorktree(!worktree)}>{worktree ? 'New worktree selected' : 'Use a new worktree'}</button>
+          <button className="btn outline" type="button" onClick={() => void source.chooseFolder().then((folder) => { if (folder) setWorkspace(folder); }).catch(() => setError('The folder picker could not open. Enter the full workspace path.'))}>Browse folders</button>
+          <button className="btn outline" type="button" aria-pressed={worktree} onClick={() => setWorktree(!worktree)}>{worktree ? 'New worktree selected' : 'Use a new worktree'}</button>
         </div>
         <p className="set-desc">Tokens, cost and limits are not reported.</p>
         {error && <p className="set-desc" role="alert">{error}</p>}

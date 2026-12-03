@@ -92,8 +92,8 @@ function PortSheet({ source, sessionId, close, onOpenPane }: {
             <span>Reserved TCP ports</span>
             <strong className="tabular">{result.range.base}–{result.range.end}</strong>
           </div>
-          {result.notice && <p className="error" role="status">{result.notice}</p>}
-          {busy.length > 0 && <p className="error" role="status">
+          {result.notice && <p className="port-note" role="status">{result.notice}</p>}
+          {busy.length > 0 && <p className="port-note" role="status">
             {busy.length === 1 ? 'Another or unidentified process is listening on port ' : 'Other or unidentified processes are listening on ports '}{busy.join(', ')}. Stop the service using the port or configure your dev server to use a free port in the reserved range.
           </p>}
           {!result.notice && previews.length === 0 && <p className="faint">No listening servers detected in this worktree. Start a dev server that uses PORT, then refresh.</p>}
@@ -101,11 +101,11 @@ function PortSheet({ source, sessionId, close, onOpenPane }: {
           {previews.length > 0 && <ul className="preview-port-list" aria-label="Listening servers">
             {previews.map((item) => <li key={item.url}>
               <span className="preview-port-url">{item.url}</span>
-              {item.outside_range && <p className="error">Port {item.port} is outside this worktree’s range because the server chose a different port. Set its port to a free one in the range and restart it to avoid another lane’s ports.</p>}
+              {item.outside_range && <p className="port-note">Port {item.port} is outside this worktree’s range because the server chose a different port. Set its port to a free one in the range and restart it to avoid another lane’s ports.</p>}
               <div className="row-actions">
-                {embedded && <button type="button" className="btn sm" onClick={() => { close(); onOpenPane(item.url); }}>Open in pane</button>}
-                {local && <a className="btn sm" href={item.url} target="_blank" rel="noopener noreferrer">Open in browser</a>}
-                <button type="button" className="btn sm" onClick={() => { void copyText(item.url, dialog.current ?? undefined).then((ok) => setClipboard(ok ? 'URL copied.' : 'Could not copy the URL because clipboard access is blocked. Select the URL and copy it manually.')); }}>Copy URL</button>
+                {embedded && <button type="button" className="btn sm outline" onClick={() => { close(); onOpenPane(item.url); }}>Open in pane</button>}
+                {local && <a className="btn sm outline" href={item.url} target="_blank" rel="noopener noreferrer">Open in browser</a>}
+                <button type="button" className="btn sm outline" onClick={() => { void copyText(item.url, dialog.current ?? undefined).then((ok) => setClipboard(ok ? 'URL copied.' : 'Could not copy the URL because clipboard access is blocked. Select the URL and copy it manually.')); }}>Copy URL</button>
               </div>
             </li>)}
           </ul>}
