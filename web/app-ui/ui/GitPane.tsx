@@ -74,6 +74,7 @@ export function GitPane({
   const [dropTarget, setDropTarget] = useState<GitStashEntry | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [branchesFailed, setBranchesFailed] = useState(false);
   const [stashError, setStashError] = useState('');
   const [logError, setLogError] = useState('');
   const [pushPending, setPushPending] = useState(false);
@@ -102,6 +103,7 @@ export function GitPane({
 
   const loadAll = useCallback(async () => {
     setError('');
+    setBranchesFailed(false);
     const [bRes, sRes, lRes] = await Promise.allSettled([
       source.command({ type: 'git_branches', session_id: chat.id }, 'git_branches'),
       source.command({ type: 'git_stashes', session_id: chat.id }, 'git_stashes'),
@@ -114,7 +116,8 @@ export function GitPane({
       setBranchDetails(Array.isArray(bRes.value.details) ? (bRes.value.details as GitBranchDetail[]) : []);
     } else {
       setBranches([]);
-      setError(`Could not load branches. ${bRes.reason instanceof Error ? bRes.reason.message : 'Check that the workspace is a Git repository, then refresh.'}`);
+      setError(`Could not load branches. ${bRes.reason instanceof Error ? bRes.reason.message : 'Gnomcode did not answer.'} Your files are unchanged. Check that this workspace is a Git repository and the desktop is online, then press Retry.`);
+      setBranchesFailed(true);
     }
     if (sRes.status === 'fulfilled' && Array.isArray(sRes.value.stashes)) {
       const list = sRes.value.stashes as GitStashEntry[];
@@ -286,7 +289,7 @@ export function GitPane({
       </header>
 
       <div className="git-pane-body">
-        {error && <div className="notice git-pane-error" role="alert"><span className="grow">{error}</span></div>}
+        {error && <div className="notice git-pane-error" role="alert"><span className="grow">{error}</span>{branchesFailed && <button type="button" className="btn sm outline" onClick={() => void loadAll()}>Retry</button>}</div>}
         {draftNames && <p className="error small" role="status">Unsaved editor drafts in {draftNames}. Save or discard them before switching branches.</p>}
 
         {/* 1. Branches (on top, search focused) */}
@@ -467,7 +470,7 @@ export function GitPane({
           <div className="row-actions">
             <button
               type="button"
-              className="btn sm"
+              className="btn sm outline"
               disabled={busy || Boolean(pushBlockedReason)}
               aria-describedby={pushBlockedReason ? 'git-push-hint-2' : undefined}
               onClick={() => void handlePush()}
@@ -476,7 +479,7 @@ export function GitPane({
             </button>
             <button
               type="button"
-              className="btn sm"
+              className="btn sm outline"
               disabled={busy || prLoading || isDetached || !hasOrigin}
               aria-describedby={pushBlockedReason ? 'git-push-hint-2' : undefined}
               onClick={() => void loadPr()}
