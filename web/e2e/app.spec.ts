@@ -1915,10 +1915,13 @@ test('diff review: inline/side-by-side, file nav, line comments, stale anchors a
   await page.setViewportSize({ width: 390, height: 800 });
   if (!(await diffPane.isVisible())) await overview.getByRole('button', { name: /renamed\.ts/ }).click();
   await diffPane.getByRole('button', { name: 'Comment on new line 2' }).click();
-  const sheet = (await editor.boundingBox())!;
-  expect(sheet.x + sheet.width).toBeLessThanOrEqual(390);
-  const bar = (await page.locator('nav.tabs').boundingBox())!;
-  expect(sheet.y + sheet.height).toBeLessThanOrEqual(bar.y + 1);
+  const tabBar = page.locator('nav.tabs');
+  // The sheet slides in; measure once it has settled, in whole pixels (layout can be fractional).
+  await expect.poll(async () => {
+    const sheet = (await editor.boundingBox())!;
+    const bar = (await tabBar.boundingBox())!;
+    return Math.round(sheet.x + sheet.width) <= 390 && Math.round(sheet.y + sheet.height) <= Math.round(bar.y) + 1;
+  }).toBe(true);
   await editor.getByLabel('Review comment').fill('Use a clearer constant');
   await editor.getByRole('button', { name: 'Save comment' }).click();
   await page.setViewportSize({ width: 1280, height: 800 });
