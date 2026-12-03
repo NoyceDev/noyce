@@ -22,6 +22,8 @@ type Props = {
   onToast: (message: string) => void;
 };
 
+const NO_WORKSPACE = 'Could not read the pull request: this chat has no project folder. Why: Gnomcode could not find where the chat runs. Recovery: reopen the chat from its project, or start a new chat in the project folder.';
+
 export function PrLoopSection({ source, chat, onSendToAgent, onToast }: Props) {
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -50,7 +52,8 @@ export function PrLoopSection({ source, chat, onSendToAgent, onToast }: Props) {
   const [creatingPr, setCreatingPr] = useState(false);
 
   const loadStatus = useCallback(async () => {
-    if (!chat.workspace || !source.command || inFlight.current) return;
+    if (!chat.workspace || !source.command) { setError(NO_WORKSPACE); return; }
+    if (inFlight.current) return;
     inFlight.current = true;
     setLoading(true);
     setError(null);
@@ -147,7 +150,7 @@ export function PrLoopSection({ source, chat, onSendToAgent, onToast }: Props) {
   }
 
   async function handleDraftFromDiff() {
-    if (!chat.workspace || !source.command) return;
+    if (!chat.workspace || !source.command) { setError(NO_WORKSPACE); return; }
     setError(null);
     try {
       const res = await source.command(
@@ -171,7 +174,7 @@ export function PrLoopSection({ source, chat, onSendToAgent, onToast }: Props) {
   }
 
   async function handleCreateStackedPr() {
-    if (!chat.workspace || !source.command) return;
+    if (!chat.workspace || !source.command) { setError(NO_WORKSPACE); return; }
     if (!draftTitle.trim()) {
       setError('Could not create PR: title is empty. Why: a PR requires a title. Recovery: click Draft from diff or enter a title.');
       return;

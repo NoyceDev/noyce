@@ -1130,17 +1130,21 @@ function BitbucketSettings({ api }: { api: DesktopApi }) {
           )}
         </div>
       </div>
-      {(loadError || err) && (
-        <div className="set-row">
-          <p className="error small" role="alert">{err || loadError}</p>
-        </div>
-      )}
-      {notice && (
-        <div className="set-row">
-          <p className="small" role="status">{notice}</p>
-        </div>
-      )}
+      <FormResult error={err || loadError} notice={notice} />
     </Group>
+  );
+}
+
+/** The outcome of a form action; scrolled into view so it never hides below the phone tab bar. */
+function FormResult({ error, notice }: { error?: string; notice?: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const text = error || notice;
+  useEffect(() => { if (text) ref.current?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' }); }, [text]);
+  if (!text) return null;
+  return (
+    <div className="set-row" ref={ref} style={{ scrollMarginBottom: 96 }}>
+      {error ? <p className="error small" role="alert">{error}</p> : <p className="small" role="status">{notice}</p>}
+    </div>
   );
 }
 
@@ -1278,16 +1282,7 @@ function GitLabSettings({ api }: { api: DesktopApi }) {
           )}
         </div>
       </div>
-      {(loadError || err) && (
-        <div className="set-row">
-          <p className="error small" role="alert">{err || loadError}</p>
-        </div>
-      )}
-      {notice && (
-        <div className="set-row">
-          <p className="small" role="status">{notice}</p>
-        </div>
-      )}
+      <FormResult error={err || loadError} notice={notice} />
     </Group>
   );
 }

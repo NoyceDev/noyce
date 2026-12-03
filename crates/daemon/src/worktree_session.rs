@@ -797,13 +797,22 @@ fn short_branch(merge: &str) -> &str {
     merge.strip_prefix("refs/heads/").unwrap_or(merge)
 }
 
+/// Short branch name for a full ref. `refname:short` would turn `refs/remotes/origin/HEAD` into a bogus "origin".
+fn short_ref(refname: &str) -> String {
+    refname
+        .strip_prefix("refs/heads/")
+        .or_else(|| refname.strip_prefix("refs/remotes/"))
+        .unwrap_or(refname)
+        .to_owned()
+}
+
 /// Lists cached local and remote branches and reports whether the checkout has changes.
 pub(crate) async fn git_branches(workspace: &Path) -> Result<(Vec<String>, bool), WorktreeError> {
     let refs = git(
         workspace,
         &[
             "for-each-ref",
-            "--format=%(refname:short)",
+            "--format=%(refname)",
             "refs/heads",
             "refs/remotes",
         ],
@@ -812,7 +821,7 @@ pub(crate) async fn git_branches(workspace: &Path) -> Result<(Vec<String>, bool)
     let branches = refs
         .lines()
         .filter(|name| !name.ends_with("/HEAD"))
-        .map(str::to_owned)
+        .map(short_ref)
         .collect();
     let dirty = !git(workspace, &["status", "--porcelain"]).await?.is_empty();
     Ok((branches, dirty))
@@ -836,7 +845,7 @@ pub(crate) async fn git_branch_details(
         workspace,
         &[
             "for-each-ref",
-            "--format=%(HEAD)\x1f%(refname:short)\x1f%(upstream:short)\x1f%(upstream:track)",
+            "--format=%(HEAD)\x1f%(refname)\x1f%(upstream:short)\x1f%(upstream:track)",
             "refs/heads",
             "refs/remotes",
         ],
@@ -854,7 +863,7 @@ pub(crate) async fn git_branch_details(
         }
         let (ahead, behind) = parse_track_counts(track);
         details.push(GitBranchDetail {
-            name: name.to_owned(),
+            name: short_ref(name),
             upstream: (!upstream.is_empty()).then(|| upstream.to_owned()),
             ahead,
             behind,
@@ -2633,6 +2642,32 @@ mod tests {
         assert!(!dirty);
         assert!(branches.iter().any(|name| name == "feature/picker"));
         assert_eq!(sh(repo.path(), &["branch", "--show-current"]), before);
+    }
+
+    #[tokio::test]
+    async fn branch_lists_skip_the_remote_head_alias() {
+        let repo = repo();
+        sh(
+            repo.path(),
+            &["remote", "add", "origin", &repo.path().to_string_lossy()],
+        );
+        sh(
+            repo.path(),
+            &["update-ref", "refs/remotes/origin/feature", "HEAD"],
+        );
+        sh(
+            repo.path(),
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/feature",
+            ],
+        );
+        let (branches, _) = git_branches(repo.path()).await.expect("branches");
+        assert!(branches.contains(&"origin/feature".to_owned()));
+        assert!(!branches.contains(&"origin".to_owned()), "{branches:?}");
+        let details = git_branch_details(repo.path()).await.expect("details");
+        assert!(details.iter().all(|d| d.name != "origin"), "{details:?}");
     }
 
     #[tokio::test]

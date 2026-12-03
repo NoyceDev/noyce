@@ -510,6 +510,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
     source.command({ type: 'session_changes', session_id: chat.id }, 'session_changes', 30000)
       .then((r) => {
         if (!live) return;
+        setSessionChanges(changesFromReply(r));
         handleBranchInfo(
           r.git_branch && typeof r.git_branch === 'object' ? (r.git_branch as GitBranch) : null,
           typeof r.branch === 'string' ? r.branch : null,
@@ -1257,6 +1258,14 @@ function SwitchButton({ source, chat, target, name, onDone, onError }: { source:
 
 const GIT_LETTER: Record<string, string> = { modified: 'M', added: 'A', untracked: 'U', deleted: 'D', renamed: 'R', copied: 'C', conflicted: '!' };
 
+function changesFromReply(r: Record<string, unknown>): Change[] {
+  const diff = typeof r.diff === 'string' ? r.diff : '';
+  if (Array.isArray(r.files)) return changesFromFiles(r.files as Parameters<typeof changesFromFiles>[0], diff, r.truncated === true);
+  // Desktops before 1.3.6 send the diff and status lines only.
+  const parsed = diffStats(diff);
+  return parsed.length === 0 && typeof r.status === 'string' ? changesFromStatus(r.status) : parsed;
+}
+
 function Overview({ source, chat, messages, refreshKey = 0, position, layout, onOpenChat, openFile, onOpenFile, onChanges, onBranchInfo, onPreview, onBrowser, onTerminal, terminal, onSendToAgent, onToast }: { source: Source; chat: ChatT; messages: Message[] | null; refreshKey?: number; position?: CSSProperties; layout: ReturnType<typeof useWorkspaceLayout>; onOpenChat: (id: string) => void; openFile: string | null; onOpenFile: (c: Change) => void; onChanges?: (c: Change[]) => void; onBranchInfo?: (b: GitBranch | null, wt: string | null, origin?: boolean) => void; onPreview: (p: Preview) => void; onBrowser: (url?: string) => void; onTerminal: (kind: 'agent' | 'workspace') => void; terminal: null | 'agent' | 'workspace'; onSendToAgent: (prompt: string) => void; onToast: (m: string) => void }) {
   const [changes, setChanges] = useState<Change[] | null>(null);
   const [changesError, setChangesError] = useState('');
@@ -1275,14 +1284,7 @@ function Overview({ source, chat, messages, refreshKey = 0, position, layout, on
         setPreviewUrl(allowedBrowserUrl(r.preview_url) ? r.preview_url : null);
         // A very large diff comes back empty with only the file list (truncated); list those files
         // and load each one's diff when it is opened.
-        const diff = typeof r.diff === 'string' ? r.diff : '';
-        if (Array.isArray(r.files)) {
-          setChanges(changesFromFiles(r.files as Parameters<typeof changesFromFiles>[0], diff, r.truncated === true));
-        } else {
-          // Desktops before 1.3.6 send the diff and status lines only.
-          const parsed = diffStats(diff);
-          setChanges(parsed.length === 0 && typeof r.status === 'string' ? changesFromStatus(r.status) : parsed);
-        }
+        setChanges(changesFromReply(r));
         const nextWt = typeof r.branch === 'string' ? r.branch : null;
         const nextGit = r.git_branch && typeof r.git_branch === 'object' ? (r.git_branch as GitBranch) : null;
         const nextHasOrigin = typeof r.has_origin === 'boolean' ? r.has_origin : undefined;

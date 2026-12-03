@@ -1345,6 +1345,8 @@ button.tool-line:hover { color: var(--text-2); }
 .body:has(> .resizer:is(:hover, .dragging, :focus-visible)) > .panel { border-left-color: var(--accent); }
 
 :is(.app, .modal-backdrop, .signin-screen) textarea:not(:where(.composer *, .monaco-editor *, .file-editor)) { box-sizing: border-box; width: 100%; min-height: calc(var(--control-height) * 2); padding: var(--s3); border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--raised); color: var(--text); font: inherit; line-height: 1.5; resize: vertical; }
+/* The pull request description grows with its text instead of showing the native resize grip. */
+.git-pane textarea { resize: none; field-sizing: content; max-height: 240px; }
 .segmented { box-sizing: border-box; height: var(--control-height); padding: 0; border: 0; gap: 0; }
 .segment-btn { box-sizing: border-box; height: var(--control-height); min-height: var(--control-height); }
 

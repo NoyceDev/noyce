@@ -157,4 +157,22 @@ test.describe('PR loop', () => {
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1);
     expect(overflow).toBe(true);
   });
+
+  test('a chat that was just started still reads its pull request', async ({ page, openApp }) => {
+    const asked: Record<string, unknown>[] = [];
+    await page.route('**/api/v1/command', async (route) => {
+      const req = route.request().postDataJSON() as Record<string, unknown> | null;
+      if (req?.type === 'pr_loop_status') {
+        asked.push(req);
+        return route.fulfill({ json: { type: 'pr_loop_status', ok: true, branch: 'feat/new', worktree_branches: [], pr: null, stack: [], watch: { watch_enabled: false, auto_fix: false } } });
+      }
+      return route.continue();
+    });
+    await page.route(/\/api\/v1\/sessions\/hosted/, (route) => route.fulfill({ json: { sessions: [{ session_id: 'fresh-1', agent: 'claude', repo_path: 'C:/work/fresh', started_at: new Date().toISOString(), title: 'Fresh chat' }] } }));
+    await openApp();
+    await page.locator('.chat-row', { hasText: 'Fresh chat' }).click();
+    await page.getByRole('button', { name: /Pull request/i }).click();
+    await expect.poll(() => asked.length).toBeGreaterThan(0);
+    expect(asked[0].workspace).toBe('C:/work/fresh');
+  });
 });
