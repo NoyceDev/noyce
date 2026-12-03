@@ -43,6 +43,9 @@ const config = {
   resolve: {
     extensions: ['.tsx', '.ts', '.mjs', '.js', '.json'],
     modules: [path.join(root, 'web/node_modules'), 'node_modules'],
+    // Worktrees often link web/node_modules to another checkout. Following that link would put
+    // paths outside root into the deterministic module ids and change the bundle.
+    symlinks: false,
   },
   module: {
     rules: [
