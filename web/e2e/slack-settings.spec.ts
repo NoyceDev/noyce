@@ -74,7 +74,7 @@ test('Settings > Slack connects, searches channels, toggles events, and sends a 
 
   // Searchable channel picker (styled popover, no native select).
   await page.getByRole('button', { name: /Select channel/i }).click();
-  await page.getByRole('textbox', { name: 'Search Slack channels' }).fill('alert');
+  await page.getByRole('combobox', { name: 'Search Slack channels' }).fill('alert');
   await page.getByRole('option', { name: /#eng-alerts/i }).click();
   await expect(page.getByRole('button', { name: /#eng-alerts/i })).toBeVisible();
 
@@ -151,9 +151,15 @@ test('Settings > Slack shows Slack error text with recovery steps', async ({ pag
 
 test('Settings > Slack picker: Escape closes only the list, arrows pick, and mode switch waits for Save', async ({ page, openApp }) => {
   const posts: Record<string, unknown>[] = [];
+  // Like the daemon, answer a save with the settings it stored, so the picker shows the saved channel.
+  let saved: Record<string, unknown> = { ...baseState };
   await page.route(/\/api\/v1\/settings\/slack$/, async (route) => {
-    if (route.request().method() === 'POST') posts.push(route.request().postDataJSON());
-    return route.fulfill({ json: baseState });
+    if (route.request().method() === 'POST') {
+      const { secret: _secret, ...next } = route.request().postDataJSON();
+      posts.push(route.request().postDataJSON());
+      saved = { ...saved, ...next };
+    }
+    return route.fulfill({ json: saved });
   });
   await page.route(/\/api\/v1\/settings\/slack\/channels$/, (route) =>
     route.fulfill({

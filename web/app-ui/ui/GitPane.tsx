@@ -167,8 +167,9 @@ export function GitPane({
     } catch (cause) {
       const reason = cause instanceof Error ? cause.message : 'The desktop returned no error details.';
       lastReason.current = reason;
-      setError(reason);
+      // Refresh first: loading clears the error line, and the reason must stay visible.
       await loadAll();
+      setError(reason);
       return false;
     } finally {
       setBusy(false);
@@ -314,7 +315,7 @@ export function GitPane({
                   }
                 }}
               />
-              <div className="git-list" role="list">
+              <div className="git-list">
                 {branches === null && <p className="small faint">Loading branches...</p>}
                 {filteredBranches.map((name) => {
                   const detail = detailByName.get(name);
@@ -345,6 +346,7 @@ export function GitPane({
                     <span className="grow">Create branch &ldquo;{queryTrimmed}&rdquo;</span>
                   </button>
                 )}
+                {canCreateBranch && <p className="small faint">{hasChanges ? 'Your uncommitted changes will carry over to the new branch.' : 'The new branch starts from the current checkout.'}</p>}
               </div>
             </>
           ) : (
@@ -632,7 +634,7 @@ export function GitPane({
           {commits.length === 0 ? (
             !logError && <p className="small faint">No commits yet.</p>
           ) : (
-            <div className="git-list" role="list">
+            <div className="git-list">
               {commits.map((c) => (
                 <button key={c.full_sha} type="button" className="menu-item git-commit-row" disabled={busy} onClick={() => void openCommitDiff(c)}>
                   <span className="mono sub">{c.sha}</span>

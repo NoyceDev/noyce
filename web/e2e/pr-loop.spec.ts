@@ -126,13 +126,21 @@ test.describe('PR loop', () => {
       await route.continue();
     });
 
+    // The PR loop reads the chat's project folder; give the fixture chats one so the panel loads.
+    await page.route(/\/api\/v1\/sessions\?page=1/, async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      for (const s of body.sessions || []) s.repo_path = s.repo_path || 'C:/work/pr-loop';
+      return route.fulfill({ response, json: body });
+    });
     await openApp();
+    await page.locator('.chat-row').first().click();
 
     // Open PR loop section in Overview
     const prToggle = page.getByRole('button', { name: /Pull request/i });
     await prToggle.click();
     await expect(page.getByText('#512 feat(daemon): add PR loop')).toBeVisible();
-    await expect(page.getByText('cargo test')).toBeVisible();
+    await expect(page.getByText('cargo test', { exact: true })).toBeVisible();
     await expect(page.getByText(/Rebase 'feat\/pr-child' onto 'main'/)).toBeVisible();
 
     // Draft from diff

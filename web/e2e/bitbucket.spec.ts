@@ -107,6 +107,7 @@ test('Bitbucket PR dialog renders Bitbucket Pipelines, comments, approvals, and 
           diff: '',
           files: [],
           git_branch: { name: 'feat/bitbucket-pr', upstream: 'origin/feat/bitbucket-pr', ahead: 1, behind: 0 },
+          has_origin: true,
         },
       });
     }
@@ -148,7 +149,7 @@ test('Bitbucket PR dialog renders Bitbucket Pipelines, comments, approvals, and 
       merged = true;
       return route.fulfill({
         json: {
-          type: 'worktree_action_ack',
+          type: 'git_action_ack',
           ok: true,
           message: 'Merged Bitbucket pull request #42 (abc1234).',
         },
@@ -159,15 +160,16 @@ test('Bitbucket PR dialog renders Bitbucket Pipelines, comments, approvals, and 
 
   await openApp('#/');
   await page.locator('.chat-row').first().click();
-  await page.getByRole('button', { name: /Git actions/i }).click();
-  await page.getByRole('button', { name: /Create pull request/i }).click();
+  await page.getByRole('region', { name: 'Session Git toolbar' }).locator('.st-git-btn').click();
+  const remote = page.locator('[data-pane="git"]').getByRole('region', { name: 'Remote and pull request' });
+  await remote.getByRole('button', { name: /Pull request/ }).click();
 
-  await expect(page.getByRole('heading', { name: 'Pull request & CI review' })).toBeVisible();
-  await expect(page.getByText('Existing PR #42 (OPEN):')).toBeVisible();
-  await expect(page.getByText('Bitbucket Pipelines')).toBeVisible();
-  await expect(page.getByText('Bitbucket Pipelines #101')).toBeVisible();
-  await expect(page.getByText('Please cover 429 rate-limit errors.')).toBeVisible();
+  await expect(remote.getByText('Existing PR #42 (OPEN):')).toBeVisible();
+  await expect(remote.getByText('Bitbucket Pipelines', { exact: true })).toBeVisible();
+  await expect(remote.getByText('Bitbucket Pipelines #101')).toBeVisible();
+  await expect(remote.getByText('Please cover 429 rate-limit errors.')).toBeVisible();
 
-  await page.getByRole('button', { name: 'Merge pull request' }).click();
-  await expect(page.getByText('Existing PR #42 (MERGED):')).toBeVisible();
+  await remote.getByRole('button', { name: 'Merge pull request' }).click();
+  await remote.getByRole('button', { name: 'Confirm merge' }).click();
+  await expect(remote.getByText('Existing PR #42 (MERGED):')).toBeVisible();
 });

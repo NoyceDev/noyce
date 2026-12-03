@@ -32,7 +32,7 @@ test('settings shows a shaped skeleton while loading, then the reason and a styl
   const alert = dialog.locator('.load-error[role="alert"]');
   await expect(alert).toBeVisible();
   await expect(alert).toContainText('Could not load general settings');
-  await expect(alert).toContainText('Request failed (500)');
+  await expect(alert).toContainText('config unreadable');
   broken = false;
   await alert.getByRole('button', { name: /Retry/ }).click();
   await expect(alert).toHaveCount(0);
@@ -83,7 +83,7 @@ test('chat shows a chat skeleton while messages load, then the reason and a styl
   await expect(page.locator('.sk-chat')).toBeVisible();
   const alert = page.locator('.notice[role="alert"]').filter({ hasText: 'Could not load this chat' });
   await expect(alert).toBeVisible();
-  await expect(alert).toContainText('Request failed (500)');
+  await expect(alert).toContainText('history locked');
   await alert.getByRole('button', { name: 'Retry' }).click();
   await expect(alert).toHaveCount(0);
 });

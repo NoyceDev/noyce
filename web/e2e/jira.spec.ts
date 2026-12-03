@@ -66,10 +66,10 @@ test('Jira Settings form tests connection, saves config, and surfaces plain-Engl
 
   await page.getByLabel('Jira API token').fill('good-token');
   await page.getByRole('button', { name: 'Test connection' }).click();
-  await expect(page.getByRole('status')).toContainText('Connected to Jira as Ada Lovelace');
+  await expect(page.getByRole('status').filter({ hasText: 'Connected to Jira' })).toContainText('Connected to Jira as Ada Lovelace');
 
   await page.getByRole('button', { name: 'Save' }).click();
-  await expect(page.getByRole('status')).toContainText('Jira settings saved.');
+  await expect(page.getByRole('status').filter({ hasText: 'Jira settings saved.' })).toBeVisible();
 });
 
 test('Jira issue picker filters issues, starts a chat, and shows linked issue in session header', async ({ page, openApp }) => {
@@ -172,11 +172,11 @@ test('Jira transition rules are picked from the project, not typed as IDs', asyn
 
   await page.getByLabel('Jira project key').fill('eng');
   await page.getByRole('button', { name: 'Load transitions' }).click();
-  await page.getByRole('button', { name: 'Transition when a pull request is opened' }).click();
+  await page.getByRole('combobox', { name: 'Transition when a pull request is opened' }).click();
   await page.getByRole('option', { name: /Start progress/ }).click();
-  await page.getByRole('button', { name: 'Transition when a pull request is merged' }).click();
+  await page.getByRole('combobox', { name: 'Transition when a pull request is merged' }).click();
   await page.getByRole('option', { name: /Finish/ }).click();
   await page.getByRole('button', { name: 'Add rule' }).click();
-  await expect(page.getByRole('status')).toContainText('Jira settings saved.');
+  await expect(page.getByRole('status').filter({ hasText: 'Jira settings saved.' })).toBeVisible();
   await expect.poll(() => JSON.stringify(saved.project_transitions)).toBe(JSON.stringify({ ENG: { on_pr_open: '21', on_pr_merge: '31' } }));
 });
