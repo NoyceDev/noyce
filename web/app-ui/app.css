@@ -2033,13 +2033,13 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
   flex-direction: column;
   gap: 10px;
   padding: 12px;
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--line-strong);
   background: var(--panel);
 }
 .proof-section.is-compact {
   padding: 10px 8px;
-  border-radius: var(--radius);
-  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line-strong);
   margin: 6px 0;
 }
 .proof-head {
@@ -2058,20 +2058,20 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
 .proof-heading {
   font-weight: 600;
   font-size: 13px;
-  color: var(--ink);
+  color: var(--text);
 }
 .proof-summary-badge {
   font-size: 11px;
   font-weight: 500;
   padding: 2px 8px;
   border-radius: 999px;
-  background: var(--surface);
+  background: var(--raised);
   color: var(--muted);
-  border: 1px solid var(--border);
+  border: 1px solid var(--line-strong);
 }
 .proof-summary-badge.is-good {
-  color: var(--good);
-  border-color: var(--good);
+  color: var(--ok);
+  border-color: var(--ok);
 }
 .proof-summary-badge.is-warn,
 .proof-diff-trigger.is-warn {
@@ -2085,10 +2085,10 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
 }
 .proof-error {
   padding: 8px 10px;
-  border-radius: var(--radius);
-  border: 1px solid var(--bad);
-  background: var(--surface);
-  color: var(--bad);
+  border-radius: var(--r-sm);
+  border: 1px solid var(--danger);
+  background: var(--raised);
+  color: var(--danger);
   font-size: 12px;
   line-height: 1.4;
 }
@@ -2102,9 +2102,9 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
   flex-direction: column;
   gap: 8px;
   padding: 10px;
-  border-radius: var(--radius);
-  border: 1px solid var(--border);
-  background: var(--surface);
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line-strong);
+  background: var(--raised);
 }
 .proof-kind-row,
 .proof-file-row,
@@ -2117,7 +2117,7 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
 .proof-pill {
   padding: 4px 10px;
   border-radius: 999px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--line-strong);
   background: var(--panel);
   color: var(--muted);
   font-size: 12px;
@@ -2136,10 +2136,10 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
   width: 100%;
   box-sizing: border-box;
   padding: 7px 10px;
-  border-radius: var(--radius);
-  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line-strong);
   background: var(--panel);
-  color: var(--ink);
+  color: var(--text);
   font-size: 12px;
   font-family: inherit;
 }
@@ -2157,9 +2157,9 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
   flex-direction: column;
   gap: 8px;
   padding: 8px;
-  border-radius: var(--radius);
-  border: 1px solid var(--border);
-  background: var(--surface);
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line-strong);
+  background: var(--raised);
 }
 .proof-card.is-selected {
   border-color: var(--accent);
@@ -2181,7 +2181,7 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
   height: 36px;
   border-radius: 6px;
   overflow: hidden;
-  border: 1px solid var(--border);
+  border: 1px solid var(--line-strong);
   background: var(--panel);
   flex-shrink: 0;
   display: flex;
@@ -2201,7 +2201,7 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
   padding: 4px 6px;
   border-radius: 6px;
   background: var(--panel);
-  border: 1px solid var(--border);
+  border: 1px solid var(--line-strong);
   color: var(--muted);
   flex-shrink: 0;
 }
@@ -2215,7 +2215,7 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
 .proof-card-title {
   font-size: 12px;
   font-weight: 600;
-  color: var(--ink);
+  color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2226,20 +2226,20 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
 }
 .proof-card-note {
   font-size: 11px;
-  color: var(--ink);
+  color: var(--text);
 }
 .proof-state-badge {
   font-size: 11px;
   font-weight: 500;
   padding: 2px 7px;
   border-radius: 999px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--line-strong);
   color: var(--muted);
   flex-shrink: 0;
 }
 .proof-state-badge.is-looks_good {
-  color: var(--good);
-  border-color: var(--good);
+  color: var(--ok);
+  border-color: var(--ok);
 }
 .proof-state-badge.is-needs_work {
   color: var(--warn);
@@ -2253,8 +2253,8 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
 }
 .proof-state-btn {
   padding: 3px 8px;
-  border-radius: var(--radius);
-  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line-strong);
   background: var(--panel);
   color: var(--muted);
   font-size: 11px;
@@ -2262,12 +2262,12 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
 }
 .proof-state-btn.is-active {
   border-color: var(--accent);
-  color: var(--ink);
+  color: var(--text);
   font-weight: 600;
 }
 .proof-state-btn.is-looks_good.is-active {
-  border-color: var(--good);
-  color: var(--good);
+  border-color: var(--ok);
+  color: var(--ok);
 }
 .proof-state-btn.is-needs_work.is-active {
   border-color: var(--warn);
@@ -2283,14 +2283,14 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
   gap: 6px;
 }
 .proof-viewer {
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--line-strong);
   padding-top: 8px;
 }
 .proof-image-stage {
   height: 260px;
-  border-radius: var(--radius);
+  border-radius: var(--r-sm);
   overflow: hidden;
-  border: 1px solid var(--border);
+  border: 1px solid var(--line-strong);
   background: var(--panel);
 }
 .proof-text-viewer {
@@ -2311,10 +2311,10 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
 .proof-pre {
   margin: 0;
   padding: 8px 10px;
-  border-radius: var(--radius);
-  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line-strong);
   background: var(--panel);
-  color: var(--ink);
+  color: var(--text);
   font-family: var(--mono);
   font-size: 11px;
   line-height: 1.45;
@@ -2323,7 +2323,21 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
   white-space: pre-wrap;
   word-break: break-word;
 }
+/* Proof controls: quiet buttons need a visible edge. */
+.proof-section .btn.ghost:not(.icon-btn) {
+  border: 1px solid var(--line-strong);
+  cursor: pointer;
+}
+.proof-section .btn.primary { cursor: pointer; }
+.proof-state-btn { min-height: var(--h-sm); }
+.proof-delete-btn { padding: 0 var(--s3); }
+.proof-note-row .proof-input { flex: 1; min-width: 0; }
+.proof-review-bar { margin-top: 2px; }
 @media (max-width: 640px) {
+  .proof-state-btn,
+  .proof-section .btn,
+  .proof-pill { min-height: 44px; padding-left: 12px; padding-right: 12px; }
+  .proof-input { min-height: 44px; }
   .proof-sheet-wrap {
     position: fixed;
     left: 0;
@@ -2334,7 +2348,7 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
     z-index: 60;
     border-top-left-radius: 16px;
     border-top-right-radius: 16px;
-    border-top: 1px solid var(--border);
+    border-top: 1px solid var(--line-strong);
     box-shadow: 0 -10px 30px rgba(0, 0, 0, 0.35);
     background: var(--panel);
     padding-bottom: env(safe-area-inset-bottom, 12px);

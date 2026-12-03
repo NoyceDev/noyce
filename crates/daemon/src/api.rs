@@ -637,6 +637,7 @@ mod tests {
         assert!(csp.contains("script-src 'self'"));
         assert!(csp.contains("worker-src 'self'"));
         assert!(csp.contains("font-src 'self' data:"));
+        assert!(csp.contains("img-src 'self' data: blob:"));
         assert!(
             !csp.split(';')
                 .find(|directive| directive.trim().starts_with("script-src"))

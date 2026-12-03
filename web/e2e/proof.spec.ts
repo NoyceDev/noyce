@@ -50,3 +50,43 @@ test('phone (390px): proof section renders inside viewport without horizontal ov
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
   expect(overflow).toBe(false);
 });
+
+// 1x1 PNG; enough for the browser to decode and report a natural size.
+const PNG_1PX = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  'base64',
+);
+
+async function attachScreenshotProof(page: import('@playwright/test').Page) {
+  const proofSection = page.getByRole('region', { name: 'Proof attachments' });
+  await expect(proofSection).toBeVisible();
+  await proofSection.getByRole('button', { name: 'Add proof' }).click();
+  await proofSection.getByRole('button', { name: 'Screenshot', exact: true }).click();
+  await proofSection.getByPlaceholder('Title (optional, e.g. Mobile 390px layout)').fill('Real shot');
+  await proofSection.locator('input[type=file]').setInputFiles({ name: 'shot.png', mimeType: 'image/png', buffer: PNG_1PX });
+  await proofSection.getByRole('button', { name: 'Attach proof' }).click();
+  await expect(proofSection.locator('.proof-card-title', { hasText: 'Real shot' })).toBeVisible();
+  const img = proofSection.locator('.proof-image-stage img');
+  await expect.poll(() => img.evaluate((el) => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+  await expect(proofSection.getByText('Could not load this image')).toHaveCount(0);
+  return proofSection;
+}
+
+test('desktop: screenshot proof renders under the daemon CSP and controls are styled', async ({ page, openApp }) => {
+  await openApp();
+  await page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row').first().click();
+  const proofSection = await attachScreenshotProof(page);
+  const border = await proofSection.locator('.proof-state-btn').first().evaluate((el) => getComputedStyle(el).borderTopWidth);
+  expect(border).not.toBe('0px');
+});
+
+test('phone (390px): screenshot proof renders and review buttons are tappable', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openApp();
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
+  await page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row').first().click();
+  await page.getByRole('button', { name: /Overview/i }).first().click();
+  const proofSection = await attachScreenshotProof(page);
+  const h = await proofSection.locator('.proof-state-btn').first().evaluate((el) => el.getBoundingClientRect().height);
+  expect(h).toBeGreaterThanOrEqual(44);
+});
