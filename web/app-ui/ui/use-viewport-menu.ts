@@ -1,0 +1,37 @@
+import { useLayoutEffect, useRef } from 'react';
+
+/**
+ * Keeps an absolutely positioned dropdown fully inside the viewport. When the menu would run past the
+ * bottom edge it flips above its anchor (the parent element); when neither side fits it is clamped to
+ * the roomier side and scrolls. It switches to fixed coordinates so no neighbouring pane can cover it. Fixed sheets (phone) are left to their own CSS.
+ */
+export function useViewportMenu<T extends HTMLElement>(open: boolean) {
+  const ref = useRef<T>(null);
+  useLayoutEffect(() => {
+    const menu = ref.current;
+    const anchor = menu?.parentElement;
+    if (!open || !menu || !anchor) return;
+    const place = () => {
+      const s = menu.style;
+      s.position = ''; s.top = ''; s.bottom = ''; s.left = ''; s.right = ''; s.maxHeight = ''; s.zIndex = '';
+      if (getComputedStyle(menu).position !== 'absolute') return;
+      const gap = 4, margin = 8;
+      const a = anchor.getBoundingClientRect();
+      const natural = menu.scrollHeight + 2;
+      const below = window.innerHeight - a.bottom - gap - margin;
+      const above = a.top - gap - margin;
+      // Fixed coordinates escape sibling panes that stack above the toolbar.
+      s.position = 'fixed'; s.zIndex = '70'; s.left = 'auto';
+      s.right = `${Math.max(margin, window.innerWidth - a.right)}px`;
+      if (natural <= below) { s.top = `${a.bottom + gap}px`; return; }
+      if (natural <= above || above > below) {
+        s.bottom = `${window.innerHeight - a.top + gap}px`; s.top = 'auto';
+        if (natural > above) s.maxHeight = `${Math.max(120, above)}px`;
+      } else { s.top = `${a.bottom + gap}px`; s.maxHeight = `${Math.max(120, below)}px`; }
+    };
+    place();
+    window.addEventListener('resize', place);
+    return () => window.removeEventListener('resize', place);
+  }, [open]);
+  return ref;
+}
