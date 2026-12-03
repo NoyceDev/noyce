@@ -196,7 +196,11 @@ async fn collect_changes(
     };
     let (root, prefix) = repo_scope(&canonical).await;
     let path = match (&prefix, path) {
-        (Some(prefix), Some(path)) => Some(format!("{prefix}/{path}")),
+        // Listed paths are repository-root-relative and are sent back as they were listed.
+        (Some(prefix), Some(path)) if !path.starts_with(&format!("{prefix}/")) => {
+            Some(format!("{prefix}/{path}"))
+        }
+        (Some(_), Some(path)) => Some(path.to_owned()),
         (Some(prefix), None) => Some(prefix.clone()),
         (None, path) => path.map(str::to_owned),
     };
@@ -482,6 +486,13 @@ mod tests {
         assert_eq!(paths, ["pkg/a.rs", "pkg/new.rs"]);
         assert!(changes.diff.contains("+++ b/pkg/new.rs"));
         assert!(!changes.diff.contains("outside.rs"));
+
+        let single = collect_changes(&repo.path().join("pkg"), Some("pkg/a.rs"))
+            .await
+            .expect("single");
+        assert_eq!(single.files.len(), 1);
+        assert_eq!(single.files[0]["path"], "pkg/a.rs");
+        assert!(single.diff.contains("+++ b/pkg/a.rs"));
     }
 
     #[tokio::test]
