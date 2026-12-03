@@ -209,3 +209,69 @@ test('Settings > Slack asks before disconnecting', async ({ page, openApp }) => 
   await page.getByRole('button', { name: 'Yes, disconnect' }).click();
   await expect.poll(() => deleted).toBe(true);
 });
+
+test('Settings > Slack explains bare HTTP failures and Retry runs the request again', async ({ page, openApp }) => {
+  let tests = 0;
+  await page.route(/\/api\/v1\/settings\/slack$/, (route) => route.fulfill({ json: baseState }));
+  await page.route(/\/api\/v1\/settings\/slack\/channels$/, (route) => route.fulfill({ json: { channels: [] } }));
+  await page.route(/\/api\/v1\/settings\/slack\/test-connection$/, (route) => {
+    tests += 1;
+    if (tests === 1) return route.fulfill({ status: 500, json: { error: 'Internal server error' } });
+    if (tests === 2) return route.fulfill({ status: 404, json: { error: 'Not found' } });
+    return route.fulfill({ json: { ok: true, workspace_name: 'Acme Eng' } });
+  });
+  await openSlack(page, openApp);
+
+  await page.getByRole('button', { name: 'Test connection' }).click();
+  const alert = page.getByRole('alert').filter({ hasText: 'hit a problem' });
+  await expect(alert).toContainText('HTTP 500');
+  await expect(alert).toContainText('Try again');
+  await expect(alert).not.toContainText(/^Internal server error$/);
+  await alert.getByRole('button', { name: 'Retry' }).click();
+
+  const notFound = page.getByRole('alert').filter({ hasText: 'could not find' });
+  await expect(notFound).toContainText('restart Gnomcode');
+  await expect(notFound.getByRole('button', { name: 'Retry' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Test connection' }).click();
+  await expect(page.getByText('Connection verified for Acme Eng.')).toBeVisible();
+});
+
+test('Settings > Slack lists public channels and says private ones need groups:read', async ({ page, openApp }) => {
+  await page.route(/\/api\/v1\/settings\/slack$/, (route) => route.fulfill({ json: baseState }));
+  await page.route(/\/api\/v1\/settings\/slack\/channels$/, (route) =>
+    route.fulfill({
+      json: {
+        channels: [{ id: 'C200', name: 'general', is_private: false, is_member: true }],
+        note: 'Only public channels are listed. To pick a private channel, add the groups:read scope to your Slack app, reinstall it, and reload this list.',
+      },
+    }),
+  );
+  await openSlack(page, openApp);
+  await expect(page.getByRole('note')).toContainText('groups:read');
+  await page.getByRole('button', { name: /Select channel/i }).click();
+  await expect(page.getByRole('option', { name: /#general/i })).toBeVisible();
+});
+
+test('Settings > Slack project override input shows its whole placeholder on desktop', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.route(/\/api\/v1\/settings\/slack$/, (route) => route.fulfill({ json: baseState }));
+  await page.route(/\/api\/v1\/settings\/slack\/channels$/, (route) => route.fulfill({ json: { channels: [] } }));
+  await openSlack(page, openApp);
+  const input = page.locator('#slack-project-override');
+  const box = await input.boundingBox();
+  expect(box!.width).toBeGreaterThanOrEqual(330);
+});
+
+test('Settings > Slack switches have a 44px touch target on a phone', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route(/\/api\/v1\/settings\/slack$/, (route) => route.fulfill({ json: baseState }));
+  await page.route(/\/api\/v1\/settings\/slack\/channels$/, (route) => route.fulfill({ json: { channels: [] } }));
+  await openSlack(page, openApp);
+  const toggle = page.getByRole('switch', { name: 'Notify when agent finishes' });
+  await toggle.scrollIntoViewIfNeeded();
+  const box = (await toggle.boundingBox())!;
+  const reaches = await toggle.evaluate((el, { y }) => document.elementFromPoint(el.getBoundingClientRect().x + 20, y) === el, { y: box.y - 8 });
+  expect(reaches).toBe(true);
+  const reachesBelow = await toggle.evaluate((el, { y }) => document.elementFromPoint(el.getBoundingClientRect().x + 20, y) === el, { y: box.y + box.height + 8 });
+  expect(reachesBelow).toBe(true);
+});

@@ -202,6 +202,23 @@ impl JiraError {
         }
     }
 
+    /// Names the host and a short reason. The reqwest text itself is dropped: it repeats the
+    /// full request URL and client wording that mean nothing to the person reading it.
+    fn transport(err: &reqwest::Error) -> Self {
+        let host = err
+            .url()
+            .and_then(reqwest::Url::host_str)
+            .unwrap_or("the site");
+        let reason = if err.is_timeout() {
+            "the request timed out"
+        } else if err.is_connect() {
+            "the connection failed"
+        } else {
+            "the request failed"
+        };
+        Self::site_unreachable(&format!("{host}: {reason}"))
+    }
+
     fn site_unreachable(detail: &str) -> Self {
         Self {
             code: "jira_site_unreachable",
@@ -516,7 +533,7 @@ impl JiraClient {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
             .build()
-            .map_err(|err| JiraError::site_unreachable(&err.to_string()))?;
+            .map_err(|err| JiraError::transport(&err))?;
         Ok(Self {
             http,
             site_url: normalized,
@@ -561,7 +578,7 @@ impl JiraClient {
             .header("Accept", "application/json")
             .send()
             .await
-            .map_err(|err| JiraError::site_unreachable(&err.to_string()))?;
+            .map_err(|err| JiraError::transport(&err))?;
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
         if !status.is_success() {
@@ -607,7 +624,7 @@ impl JiraClient {
             .json(&payload)
             .send()
             .await
-            .map_err(|err| JiraError::site_unreachable(&err.to_string()))?;
+            .map_err(|err| JiraError::transport(&err))?;
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
         if !status.is_success() {
@@ -640,7 +657,7 @@ impl JiraClient {
             .header("Accept", "application/json")
             .send()
             .await
-            .map_err(|err| JiraError::site_unreachable(&err.to_string()))?;
+            .map_err(|err| JiraError::transport(&err))?;
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
         if !status.is_success() {
@@ -687,7 +704,7 @@ impl JiraClient {
             .json(&build_adf_comment(trimmed))
             .send()
             .await
-            .map_err(|err| JiraError::site_unreachable(&err.to_string()))?;
+            .map_err(|err| JiraError::transport(&err))?;
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
         if !status.is_success() {
@@ -716,7 +733,7 @@ impl JiraClient {
             .json(&json!({ "transition": { "id": tid } }))
             .send()
             .await
-            .map_err(|err| JiraError::site_unreachable(&err.to_string()))?;
+            .map_err(|err| JiraError::transport(&err))?;
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
         if !status.is_success() {
@@ -1528,6 +1545,9 @@ mod tests {
             .expect_err("unreachable");
         assert_eq!(unreachable.code, "jira_site_unreachable");
         assert!(unreachable.message.contains("internet connection"));
+        assert!(unreachable.message.contains("127.0.0.1"));
+        assert!(!unreachable.message.contains("error sending request"));
+        assert!(!unreachable.message.contains("/rest/api"));
     }
 
     #[tokio::test]

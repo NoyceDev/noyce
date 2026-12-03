@@ -173,3 +173,18 @@ test('Bitbucket PR dialog renders Bitbucket Pipelines, comments, approvals, and 
   await remote.getByRole('button', { name: 'Confirm merge' }).click();
   await expect(remote.getByText('Existing PR #42 (MERGED):')).toBeVisible();
 });
+
+test('Bitbucket settings explains a bare server error instead of showing it raw', async ({ page, openApp }) => {
+  await page.route('**/api/v1/settings/bitbucket', (route) =>
+    route.fulfill({ json: { configured: true, workspace: 'acme', username: 'alice' } }),
+  );
+  await page.route('**/api/v1/settings/bitbucket/test', (route) =>
+    route.fulfill({ status: 503, json: { error: 'Service unavailable' } }),
+  );
+  await openApp('#/');
+  await page.getByRole('button', { name: /Settings/i }).first().click();
+  await page.getByRole('button', { name: 'Bitbucket', exact: true }).click();
+  await page.getByRole('button', { name: 'Test connection' }).click();
+  await expect(page.getByRole('alert')).toContainText('Bitbucket or Gnomcode');
+  await expect(page.getByRole('alert')).toContainText('HTTP 503');
+});

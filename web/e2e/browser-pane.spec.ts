@@ -271,3 +271,55 @@ for (const width of [1440, 390]) {
     await expect(pane.getByRole('region', { name: 'History' }).getByText('No history yet')).toBeVisible();
   });
 }
+
+for (const [width, height] of [[1440, 900], [390, 844]]) {
+  test(`browser tools menu stays inside the viewport at ${width}x${height}`, async ({ page, openApp }) => {
+    const phone = width === 390;
+    await page.setViewportSize({ width, height });
+    await page.route('**/app/app.js', (route) => route.fulfill({
+      path: path.resolve(__dirname, '../../crates/daemon/src/app-ui.js'), contentType: 'text/javascript',
+    }));
+    await page.route('**/app/app.css', (route) => route.fulfill({
+      path: path.resolve(__dirname, '../app-ui/app.css'), contentType: 'text/css',
+    }));
+    await page.route('**/api/v1/command', (route) => {
+      if (route.request().postDataJSON().type === 'session_changes') {
+        return route.fulfill({ json: { type: 'session_changes', diff: '', preview_url: 'http://localhost:3021/' } });
+      }
+      return route.continue();
+    });
+    await page.addInitScript(() => {
+      const tabs = new Map<string, string>();
+      Object.defineProperty(window, 'gnomcodeDesktop', { value: { browser: {
+        open: async ({ paneId, url }: { paneId: string; url: string }) => { tabs.set(paneId, url); },
+        navigate: async (url: string, paneId: string) => { tabs.set(paneId, url); return url; },
+        setBounds: async () => {}, setVisible: async () => {}, history: async () => {}, close: async (paneId: string) => { tabs.delete(paneId); },
+        state: async (paneId: string) => ({ url: tabs.get(paneId) || '', loading: false, canGoBack: false, canGoForward: false, title: '', favicon: '', zoom: 1, find: { query: '', matches: 0, active: 0 }, events: [] }),
+        find: async () => {}, stopFind: async () => {}, zoom: async () => 1, print: async () => {}, devTools: async () => {},
+        downloads: async () => [], cancelDownload: async () => {}, openDownload: async () => {}, showDownload: async () => {}, clearFinishedDownloads: async () => {}, clearData: async () => {},
+      } } });
+    });
+    await openApp();
+    if (phone) await page.getByRole('button', { name: 'Chats', exact: true }).click();
+    await page.locator('.chat-row').first().click();
+    if (phone) await page.getByRole('button', { name: 'Show overview', exact: true }).click();
+    await page.getByRole('button', { name: /Open worktree preview/ }).click();
+    const pane = page.getByRole('region', { name: 'Browser preview' });
+    await pane.getByRole('button', { name: 'Browser tools' }).click();
+    const menu = page.getByRole('menu', { name: 'Browser tools' });
+    await expect(menu).toBeVisible();
+    const inside = async () => menu.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return r.top >= 0 && r.left >= 0 && r.bottom <= window.innerHeight + 1 && r.right <= window.innerWidth + 1;
+    });
+    await expect.poll(inside).toBe(true);
+    // Every item must be reachable: either visible now or scrollable inside the menu.
+    for (const name of ['History', 'Downloads', 'Clear browsing data']) {
+      const item = menu.getByRole('menuitem', { name });
+      await item.scrollIntoViewIfNeeded();
+      const box = (await item.boundingBox())!;
+      expect(box.y).toBeGreaterThanOrEqual(0);
+      expect(box.y + box.height).toBeLessThanOrEqual(height + 1);
+    }
+  });
+}

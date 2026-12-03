@@ -21,7 +21,8 @@ async function get<T>(path: string, timeoutMs = 15000): Promise<T> {
   }
   if (!response.ok) {
     const msg = typeof data?.error === 'string' ? data.error : typeof data?.message === 'string' ? data.message : `Request failed (${response.status})`;
-    const failure = new Error(msg) as Error & { code?: string };
+    const failure = new Error(msg) as Error & { code?: string; status?: number };
+    failure.status = response.status;
     if (typeof data?.code === 'string') failure.code = data.code;
     throw failure;
   }
@@ -39,7 +40,8 @@ async function send<T>(path: string, method: string, body?: unknown, timeoutMs =
   }
   if (!response.ok) {
     const msg = typeof data?.error === 'string' ? data.error : typeof data?.message === 'string' ? data.message : `Request failed (${response.status})`;
-    const failure = new Error(msg) as Error & { code?: string };
+    const failure = new Error(msg) as Error & { code?: string; status?: number };
+    failure.status = response.status;
     if (typeof data?.code === 'string') failure.code = data.code;
     throw failure;
   }

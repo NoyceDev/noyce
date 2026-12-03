@@ -73,7 +73,7 @@ function gridForOverview(edge: DockEdge, rawRatio: number, order: ToolName[] = [
   if (edge === 'left') {
     const shifted = toolCells.map((cell) => ({ ...cell, col: cell.col + 1 }));
     return {
-      rowWeights: [0.65, 0.35, 0.3],
+      rowWeights: [0.55, 0.45, 0.3],
       rowColWeights: [[ratio, 1 - ratio], splitTools ? [ratio, ...(order.map(() => (1 - ratio) / order.length))] : [ratio, 1 - ratio], [1]],
       cells: [
         { row: 0, col: 0, rowSpan: 2, colSpan: 1, tabs: ['overview'] },
@@ -84,7 +84,7 @@ function gridForOverview(edge: DockEdge, rawRatio: number, order: ToolName[] = [
   }
   if (edge === 'top') {
     return {
-      rowWeights: [ratio, (1 - ratio) * 0.65, (1 - ratio) * 0.35],
+      rowWeights: [ratio, (1 - ratio) * 0.55, (1 - ratio) * 0.45],
       rowColWeights: [[1], [1], splitTools ? order.map(() => 1 / order.length) : [1]],
       cells: [
         { row: 0, col: 0, rowSpan: 1, colSpan: 3, tabs: ['overview'] },
@@ -95,7 +95,7 @@ function gridForOverview(edge: DockEdge, rawRatio: number, order: ToolName[] = [
   }
   if (edge === 'bottom') {
     return {
-      rowWeights: [(1 - ratio) * 0.65, (1 - ratio) * 0.35, ratio],
+      rowWeights: [(1 - ratio) * 0.55, (1 - ratio) * 0.45, ratio],
       rowColWeights: [[1], splitTools ? order.map(() => 1 / order.length) : [1], [1]],
       cells: [
         { row: 0, col: 0, rowSpan: 1, colSpan: 3, tabs: ['chat'] },
@@ -105,7 +105,7 @@ function gridForOverview(edge: DockEdge, rawRatio: number, order: ToolName[] = [
     };
   }
   return {
-    rowWeights: [0.65, 0.35, 0.3],
+    rowWeights: [0.55, 0.45, 0.3],
     rowColWeights: [[1 - ratio, ratio], splitTools ? [...(order.map(() => (1 - ratio) / order.length)), ratio] : [1 - ratio, ratio], [1]],
     cells: [
       { row: 0, col: 0, rowSpan: 1, colSpan: 2, tabs: ['chat'] },
@@ -170,7 +170,7 @@ function splitTreeToGrid(tree: SplitTree): GridModel {
 
   const rowStarts = [...new Set(leaves.map((l) => Math.round(l.y * 1000) / 1000))].sort((a, b) => a - b);
   const rowMap = new Map(rowStarts.map((y, idx) => [y, Math.min(2, idx)]));
-  const rowWeights: number[] = [0.65, 0.35, 0.3];
+  const rowWeights: number[] = [0.55, 0.45, 0.3];
   const rowColWeights: number[][] = [[], [], []];
   const cells: GridCell[] = [];
   const buckets: typeof leaves[] = [[], [], []];

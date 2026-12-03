@@ -158,3 +158,17 @@ test('GitLab settings form fits a 390px phone viewport without horizontal overfl
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   expect(overflow).toBeLessThanOrEqual(0);
 });
+
+test('GitLab settings explains a bare 404 instead of showing it raw', async ({ page, openApp }) => {
+  await page.route('**/api/v1/settings/gitlab', (route) =>
+    route.fulfill({ json: { configured: true, host: 'gitlab.com' } }),
+  );
+  await page.route('**/api/v1/settings/gitlab/test', (route) =>
+    route.fulfill({ status: 404, json: { error: 'Not found' } }),
+  );
+  await openApp('#/');
+  await page.getByRole('button', { name: /Settings/i }).first().click();
+  await page.getByRole('button', { name: 'GitLab', exact: true }).click();
+  await page.getByRole('button', { name: 'Test connection' }).click();
+  await expect(page.getByRole('alert')).toContainText('GitLab could not find what Gnomcode asked for');
+});

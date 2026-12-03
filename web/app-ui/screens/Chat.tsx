@@ -502,6 +502,23 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
     : hostSetup;
   const [toast, setToast] = useState('');
   const [gitPaneOpen, setGitPaneOpen] = useState(false);
+  // The Git pane needs branch and origin info even when the Overview is not mounted (phone), so it is
+  // read here whenever the pane is open instead of only inside Overview.
+  useEffect(() => {
+    if (!gitPaneOpen) return;
+    let live = true;
+    source.command({ type: 'session_changes', session_id: chat.id }, 'session_changes', 30000)
+      .then((r) => {
+        if (!live) return;
+        handleBranchInfo(
+          r.git_branch && typeof r.git_branch === 'object' ? (r.git_branch as GitBranch) : null,
+          typeof r.branch === 'string' ? r.branch : null,
+          typeof r.has_origin === 'boolean' ? r.has_origin : undefined,
+        );
+      })
+      .catch(() => undefined);
+    return () => { live = false; };
+  }, [gitPaneOpen, source, chat.id, changesTick, handleBranchInfo]);
   const [gitFocusSeq, setGitFocusSeq] = useState(0);
   const [stashCount, setStashCount] = useState(0);
   const [replacePickerOpen, setReplacePickerOpen] = useState(false);

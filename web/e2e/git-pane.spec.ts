@@ -107,3 +107,21 @@ test('stash drop asks first, names the stash, and explains a failure; Remote sec
   await expect(remote.getByRole('button', { name: 'Push' })).toBeVisible();
   await expect(remote.getByRole('button', { name: /Pull request/ })).toBeVisible();
 });
+
+test('phone: Push is enabled on a branch with an origin without opening Overview', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type === 'session_changes') {
+      return route.fulfill({ json: { type: 'session_changes', branch: null, git_branch: { name: 'feature/x', ahead: 1, behind: 0 }, has_origin: true, diff: '', files: [] } });
+    }
+    return route.continue();
+  });
+  await openApp();
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
+  await page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row').first().click();
+  await page.getByRole('region', { name: 'Session Git toolbar' }).locator('.st-git-btn').click();
+  const gitPane = page.locator('[data-pane="git"]');
+  await expect(gitPane).toBeVisible();
+  await expect(gitPane.getByRole('button', { name: 'Push', exact: true })).toBeEnabled();
+});
