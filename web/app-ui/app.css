@@ -2462,3 +2462,17 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
   .jira-rule-form .input { flex: 1 1 100%; }
   .jira-session-badge { max-width: 180px; }
 }
+
+/* Browser pane: compact chrome so the page keeps room, and styled tab and toolbar buttons. */
+.menu { max-height: calc(100dvh - 16px); overflow-y: auto; }
+@media (min-width: 761px) {
+  .browser-pane .browser-toolbar { padding: 4px var(--s2); gap: var(--s1); }
+  .browser-tabs .browser-tab-strip { flex: 1 1 0; min-width: 0; }
+  .browser-tab { border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--raised); }
+  .browser-tab:has(.btn[aria-pressed='true']) { border-color: var(--accent, var(--line-strong)); }
+  .browser-tab .btn { border: 0; background: transparent; }
+  .browser-pane .browser-toolbar > .btn, .browser-pane .browser-toolbar .browser-tools > .btn, .browser-nav .btn, .browser-star, .browser-bookmark { border: 1px solid var(--line-strong); background: var(--raised); color: var(--text-2); }
+  .browser-pane .browser-toolbar > .btn:hover:not(:disabled), .browser-tools > .btn:hover, .browser-nav .btn:hover:not(:disabled), .browser-star:hover, .browser-bookmark:hover { background: var(--hover); color: var(--text); }
+}
+.browser-pane .btn:not(:disabled) { cursor: pointer; }
+.browser-menu { background: var(--panel); }
