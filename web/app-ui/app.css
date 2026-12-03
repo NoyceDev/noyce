@@ -787,7 +787,6 @@ details[open] > .control-disclosure::before { transform: rotate(45deg); }
   .icon-btn, .folder-actions .icon-btn, .row-actions .btn { min-width: 44px; min-height: 44px; }
   .search-tab, .search-chip { min-height: 44px; }
   .pr-title-link { display: inline-block; padding-block: 12px; }
-  body:has(.mobile-tool-nav) .account-banner { display: none; }
   .diff-head { flex-wrap: wrap; row-gap: var(--s1, 4px); }
   .diff-head > .grow { flex: 1 1 8rem; min-width: 0; }
 }
@@ -2469,6 +2468,19 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
   .jira-session-badge { max-width: 180px; }
 }
 
+/* Browser pane: compact chrome so the page keeps room, and styled tab and toolbar buttons. */
+.menu { max-height: calc(100dvh - 16px); overflow-y: auto; }
+@media (min-width: 761px) {
+  .browser-pane .browser-toolbar { padding: 4px var(--s2); gap: var(--s1); }
+  .browser-tabs .browser-tab-strip { flex: 1 1 0; min-width: 0; }
+  .browser-tab { border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--raised); }
+  .browser-tab:has(.btn[aria-pressed='true']) { border-color: var(--accent, var(--line-strong)); }
+  .browser-tab .btn { border: 0; background: transparent; }
+  .browser-pane .browser-toolbar > .btn, .browser-pane .browser-toolbar .browser-tools > .btn, .browser-nav .btn, .browser-star, .browser-bookmark { border: 1px solid var(--line-strong); background: var(--raised); color: var(--text-2); }
+  .browser-pane .browser-toolbar > .btn:hover:not(:disabled), .browser-tools > .btn:hover, .browser-nav .btn:hover:not(:disabled), .browser-star:hover, .browser-bookmark:hover { background: var(--hover); color: var(--text); }
+}
+.browser-pane .btn:not(:disabled) { cursor: pointer; }
+.browser-menu { background: var(--panel); }
 /* Git pane: dirty-switch options wrap, PR/MR rows and watch toggles get a 44px hit area. */
 .git-list .branch-choice { height: auto; min-height: 44px; flex-direction: column; align-items: flex-start; white-space: normal; text-align: left; padding: var(--s2) var(--s3); min-width: 0; overflow-wrap: anywhere; cursor: pointer; }
 .git-pr-check, .pr-toggle-row { min-height: 44px; cursor: pointer; }

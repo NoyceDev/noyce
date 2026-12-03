@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Chat, Source } from '../data/source';
 import { allowedBrowserUrl, bookmarkFor, browserAddress, clearCutoff, downloadStatus, groupHistory, moveBrowserTab, restoreBrowserTabs, siteLabel, suggestAddresses } from './browser-tabs.mjs';
 import { Icon } from './Icon';
+import { useViewportMenu } from './use-viewport-menu';
 import { createPortal } from 'react-dom';
 import { LoadError, SkInline, SlowNotice, useSlowLoading } from './Skeleton';
 
@@ -286,9 +287,8 @@ export function BrowserPane({ paneId, initialUrl, request, agent, onAgentReply, 
       <button type="button" className="btn sm" onClick={() => move(-1)} disabled={activeIndex <= 0}>Move left</button>
       <button type="button" className="btn sm" onClick={() => move(1)} disabled={activeIndex < 0 || activeIndex === model.tabs.length - 1}>Move right</button>
     </div>
-    {barOn && <div className="browser-toolbar browser-bookmarks" role="toolbar" aria-label="Bookmarks">
-      {bookmarks.length === 0 ? <span className="small faint">Bookmark a page with the star and it appears here.</span>
-        : bookmarks.map((item) => <button key={item.url} type="button" className="btn sm browser-bookmark" title={item.url} onClick={() => openHere(item.url)}>
+    {barOn && bookmarks.length > 0 && <div className="browser-toolbar browser-bookmarks" role="toolbar" aria-label="Bookmarks">
+      {bookmarks.map((item) => <button key={item.url} type="button" className="btn sm browser-bookmark" title={item.url} onClick={() => openHere(item.url)}>
           {item.favicon && <img className="browser-favicon" src={item.favicon} alt="" width={14} height={14} />}<span className="browser-tab-label">{item.title || siteLabel(item.url)}</span></button>)}
     </div>}
     {notice && <p className="error browser-message" role="alert">{notice}</p>}
@@ -325,6 +325,7 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
   const [failedUrl, setFailedUrl] = useState('');
   const [design, setDesign] = useState(false);
   const [menu, setMenu] = useState(false);
+  const menuRef = useViewportMenu<HTMLDivElement>(menu);
   const [findOpen, setFindOpen] = useState(false);
   const [findText, setFindText] = useState('');
   const [focused, setFocused] = useState(false);
@@ -572,7 +573,7 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
       <div className="browser-tools">
         <button type="button" className="btn sm" aria-haspopup="menu" aria-expanded={menu} aria-label="Browser tools" onClick={() => setMenu(!menu)}>
           <Icon name="tools" size={14} /><span className="browser-btn-text">Tools</span>{tools.activeDownloads > 0 && <span className="browser-badge" aria-label={`${tools.activeDownloads} downloading`}>{tools.activeDownloads}</span>}</button>
-        {menu && <div className="menu browser-menu" role="menu" aria-label="Browser tools" onKeyDown={(event) => { if (event.key === 'Escape') setMenu(false); }}>
+        {menu && <div ref={menuRef} className="menu browser-menu" role="menu" aria-label="Browser tools" onKeyDown={(event) => { if (event.key === 'Escape') setMenu(false); }}>
           <button type="button" role="menuitem" className="menu-item" disabled={!bridge?.find} title={desktopOnly('Find in page')} onClick={run(openFind)}><span className="grow">Find in page</span><span className="sub small">Ctrl+F</span></button>
           <button type="button" role="menuitem" className="menu-item" disabled={!bridge?.zoom} title={desktopOnly('Zoom')} onClick={run(() => zoom('in'))}><span className="grow">Zoom in</span><span className="sub small">Ctrl +</span></button>
           <button type="button" role="menuitem" className="menu-item" disabled={!bridge?.zoom} onClick={run(() => zoom('out'))}><span className="grow">Zoom out</span><span className="sub small">Ctrl -</span></button>

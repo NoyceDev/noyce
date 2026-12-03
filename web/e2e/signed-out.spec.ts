@@ -136,3 +136,31 @@ test('signing out while the app is open shows the banner', async ({ page, openAp
   await page.keyboard.press('Escape');
   await expect(page.locator('.account-banner')).toContainText('This desktop is signed out');
 });
+
+test('sign-in failures explain connection, server and credential problems separately', async ({ page, openApp }) => {
+  await page.route('**/api/v1/auth/session', async (route) => {
+    await route.fulfill({ status: 200, contentType: 'application/json', json: { paired: false, email: null } });
+  });
+  let mode: 'network' | 'server' | 'bad' = 'network';
+  await page.route('**/api/v1/auth/signin', async (route) => {
+    if (mode === 'network') await route.abort('failed');
+    else if (mode === 'server') await route.fulfill({ status: 500, contentType: 'text/plain', body: 'oops' });
+    else await route.fulfill({ status: 401, contentType: 'application/json', json: { error: 'invalid credentials' } });
+  });
+  await openApp();
+  await page.locator('.account-banner').getByRole('button', { name: 'Sign in' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Email').fill('dev@example.com');
+  await dialog.getByLabel('Password').fill('pw');
+  const submit = dialog.getByRole('button', { name: 'Sign in' });
+  await submit.click();
+  await expect(dialog.locator('.error')).toContainText('could not reach the sign-in service');
+  await expect(dialog.locator('.error')).not.toContainText('Check your email and password');
+  mode = 'server';
+  await submit.click();
+  await expect(dialog.locator('.error')).toContainText('returned an error (500)');
+  await expect(dialog.locator('.error')).not.toContainText('..');
+  mode = 'bad';
+  await submit.click();
+  await expect(dialog.locator('.error')).toContainText('Check your email and password');
+});
