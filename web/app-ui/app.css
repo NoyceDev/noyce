@@ -1470,6 +1470,7 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
 @media (max-width: 600px) {
   .add-pane { position: static; }
   .add-pane-menu { position: fixed; left: var(--s3); right: var(--s3); top: auto; width: auto; min-width: 0; max-width: none; margin-top: var(--s2); }
+}
 /* Settings > Slack */
 .slack-status { font-size: var(--t-small); color: var(--muted); padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line-strong); background: var(--raised); }
 .slack-status.connected { color: var(--text); border-color: color-mix(in srgb, var(--accent) 45%, var(--line-strong)); background: color-mix(in srgb, var(--accent) 12%, var(--raised)); }
@@ -1494,6 +1495,7 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
 @media (max-width: 720px) {
   .slack-picker-btn { width: 100%; min-width: 0; }
   .slack-picker-menu { left: 0; right: 0; min-width: 0; max-width: 100%; }
+}
 /* Worktree setup recipe consent dialog and progress/failure banner. */
 .wt-setup-modal { width: min(540px, calc(100vw - 24px)); max-height: min(82vh, 640px); overflow-y: auto; padding: var(--s4); display: flex; flex-direction: column; gap: var(--s3); }
 .wt-setup-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); }
@@ -2022,6 +2024,8 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
 @media (max-width: 760px) {
   .pr-loop-toolbar .btn {
     min-height: var(--h-sm);
+  }
+}
 
 /* ---------- Proof attachments ---------- */
 .proof-section {
