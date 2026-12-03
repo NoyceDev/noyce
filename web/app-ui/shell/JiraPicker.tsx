@@ -2,10 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Project, Source } from '../data/source';
 import { Icon } from '../ui/Icon';
 import { Select, SelectOption } from '../ui/Select';
+import { explainServiceError } from '../ui/service-error';
 import {
   branchNameForIssue,
   buildJiraSearchParams,
-  formatJiraError,
   initialPromptForIssue,
   jiraErrorCode,
   jiraErrorNeedsSettings,
@@ -47,6 +47,9 @@ export function JiraPicker({
   const [starting, setStarting] = useState<'' | 'chat' | 'worktree' | 'link'>('');
   const [error, setError] = useState('');
   const [errorCode, setErrorCode] = useState('');
+  const [errorRetryable, setErrorRetryable] = useState(false);
+  // A failed start or link is shown beside the buttons that caused it, with a way to run it again.
+  const [actionError, setActionError] = useState<{ text: string; retry: (() => void) | null } | null>(null);
   const customJql = showJql && jql.trim() !== '';
 
   useEffect(() => {
@@ -58,6 +61,7 @@ export function JiraPicker({
     setLoading(true);
     setError('');
     setErrorCode('');
+    setErrorRetryable(false);
     try {
       const qs = buildJiraSearchParams({
         q: opts?.q ?? query,
@@ -71,8 +75,9 @@ export function JiraPicker({
     } catch (e) {
       setIssues([]);
       setSelected(null);
-      setError(formatJiraError(e, 'Could not load Jira issues. Check your Jira connection in Settings > Jira.'));
+      setError(explainServiceError(e, 'Jira', 'Could not load Jira issues. Check your Jira connection in Settings > Jira.').text);
       setErrorCode(jiraErrorCode(e));
+      setErrorRetryable(explainServiceError(e, 'Jira', '').retryable);
     } finally {
       setLoading(false);
     }
@@ -123,15 +128,17 @@ export function JiraPicker({
   const handleLinkExisting = async (issue: JiraIssue) => {
     if (!sessionId) return;
     setStarting('link');
-    setError('');
-    setErrorCode('');
+    setActionError(null);
     try {
       const linked = await linkIssue(sessionId, issue);
       onLinked?.(linked);
       onClose();
     } catch (e) {
-      setError(formatJiraError(e, 'Could not link this Jira issue to the session. Try again.'));
-      setErrorCode(jiraErrorCode(e));
+      const reason = explainServiceError(e, 'Jira', 'Jira did not answer.').text;
+      setActionError({
+        text: `Could not link ${issue.key} to this session: ${reason}${/[.!?]$/.test(reason) ? '' : '.'} Check your Jira connection, then try again.`,
+        retry: () => void handleLinkExisting(issue),
+      });
     } finally {
       setStarting('');
     }
@@ -140,12 +147,11 @@ export function JiraPicker({
   const handleStart = async (issue: JiraIssue, worktree: boolean) => {
     const targetFolder = folder.trim();
     if (!targetFolder) {
-      setError('Choose a project folder before starting a chat from a Jira issue.');
+      setActionError({ text: 'No project folder is chosen, so there is nowhere to start the chat. Choose a project folder above, then start again.', retry: null });
       return;
     }
     setStarting(worktree ? 'worktree' : 'chat');
-    setError('');
-    setErrorCode('');
+    setActionError(null);
     let chatId = '';
     try {
       chatId = await source.launch('claude-code', targetFolder, undefined, {
@@ -153,8 +159,11 @@ export function JiraPicker({
         ...(worktree ? { branch: branchNameForIssue(issue.key) } : {}),
       });
     } catch (e) {
-      setError(formatJiraError(e, 'Could not start a session from this Jira issue. Check that the folder is accessible, and that a branch named for this issue does not already exist, then try again.'));
-      setErrorCode(jiraErrorCode(e));
+      const reason = explainServiceError(e, 'Jira', 'the session did not start.').text;
+      setActionError({
+        text: `Could not start a chat for ${issue.key}: ${reason}${/[.!?]$/.test(reason) ? '' : '.'} Check that the project folder is accessible${worktree ? ` and that branch ${branchNameForIssue(issue.key)} does not already exist` : ''}, then try again.`,
+        retry: () => void handleStart(issue, worktree),
+      });
       setStarting('');
       return;
     }
@@ -164,13 +173,13 @@ export function JiraPicker({
     try {
       await linkIssue(chatId, issue);
     } catch (e) {
-      problem = `The session started but ${issue.key} could not be linked: ${formatJiraError(e, 'Jira did not answer.')} Use the Jira button in the session header to link it again.`;
+      problem = `The session started but ${issue.key} could not be linked: ${explainServiceError(e, 'Jira', 'Jira did not answer.').text} Use the Jira button in the session header to link it again.`;
     }
     if (!problem) {
       try {
         await source.send(chatId, initialPromptForIssue(issue));
       } catch (e) {
-        problem = `The session started and ${issue.key} is linked, but the issue text could not be sent: ${formatJiraError(e, 'the agent did not answer.')} Paste the issue details into the chat to continue.`;
+        problem = `The session started and ${issue.key} is linked, but the issue text could not be sent: ${explainServiceError(e, 'Jira', 'the agent did not answer.').text} Paste the issue details into the chat to continue.`;
       }
     }
     if (problem) onNotice?.(problem);
@@ -250,11 +259,14 @@ export function JiraPicker({
         {error && (
           <div className="jira-error-box" role="alert">
             <p className="error">{error}</p>
-            {onOpenSettings && jiraErrorNeedsSettings(errorCode) && (
-              <button type="button" className="btn outline" onClick={() => { onClose(); onOpenSettings(); }}>
-                Open Jira settings
-              </button>
-            )}
+            <div className="jira-actions">
+              {errorRetryable && <button type="button" className="btn outline" disabled={loading} onClick={() => void search()}>Retry</button>}
+              {onOpenSettings && jiraErrorNeedsSettings(errorCode) && (
+                <button type="button" className="btn outline" onClick={() => { onClose(); onOpenSettings(); }}>
+                  Open Jira settings
+                </button>
+              )}
+            </div>
           </div>
         )}
 
@@ -292,6 +304,12 @@ export function JiraPicker({
 
         {selected && (
           <div className="jira-picker-footer">
+            {actionError && (
+              <div className="jira-error-box" role="alert">
+                <p className="error">{actionError.text}</p>
+                {actionError.retry && <button type="button" className="btn outline" disabled={starting !== ''} onClick={actionError.retry}>Retry</button>}
+              </div>
+            )}
             {!sessionId && (
               <div className="jira-folder-row">
                 <label className="set-desc" htmlFor="jira-folder-select">Project folder</label>

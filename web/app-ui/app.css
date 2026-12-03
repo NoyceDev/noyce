@@ -504,6 +504,7 @@ details[open] > .control-disclosure::before { transform: rotate(45deg); }
 .switch[aria-checked='true'] { background: var(--accent); }
 .switch[aria-checked='true'] span { transform: translateX(18px); background: var(--on-accent); }
 .switch:disabled { opacity: 0.45; }
+@media (max-width: 760px) { .switch::before { content: ''; position: absolute; inset: -9px 0; } }
 .segmented { display: inline-flex; background: var(--raised); border: 1px solid var(--line-strong); border-radius: 9px; padding: 3px; }
 .segment-btn { height: 30px; padding: 0 14px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); }
 .segment-btn[aria-checked='true'] { background: var(--selected); color: var(--text); box-shadow: inset 0 0 0 1px var(--line-strong); }
@@ -1475,9 +1476,12 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
 .slack-status { font-size: var(--t-small); color: var(--muted); padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line-strong); background: var(--raised); }
 .slack-status.connected { color: var(--text); border-color: color-mix(in srgb, var(--accent) 45%, var(--line-strong)); background: color-mix(in srgb, var(--accent) 12%, var(--raised)); }
 .slack-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
-.slack-notice { padding: 12px 16px; border-radius: var(--r-md); border: 1px solid var(--line-strong); font-size: 13.5px; line-height: 1.45; }
+.slack-notice { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2); padding: 12px 16px; border-radius: var(--r-md); border: 1px solid var(--line-strong); font-size: 13.5px; line-height: 1.45; }
 .slack-notice.ok { background: color-mix(in srgb, var(--accent) 10%, var(--raised)); border-color: color-mix(in srgb, var(--accent) 40%, var(--line-strong)); color: var(--text); }
 .slack-notice.err { background: color-mix(in srgb, var(--danger) 10%, var(--raised)); border-color: color-mix(in srgb, var(--danger) 45%, var(--line-strong)); color: var(--text); }
+.slack-channel-note { margin: 0; padding: 0 var(--s4) var(--s3); }
+.set-form.slack-override-form { max-width: 640px; }
+.slack-override-form input { flex: 1 1 340px; min-width: 0; }
 .slack-hint { margin: 0; padding: 0 var(--s4) var(--s3); }
 .slack-confirm { margin-top: var(--s3); padding: var(--s3); border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--line-strong)); border-radius: var(--r-md); background: color-mix(in srgb, var(--danger) 8%, var(--raised)); }
 .slack-confirm p { margin: 0 0 var(--s2); }
@@ -2435,14 +2439,17 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
 /* Jira integration: settings, issue picker, and session header badge */
 .jira-jql-note { margin: 0 0 8px; }
 .jira-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.jira-actions .btn:not(.primary), .jira-filter-bar .btn:not(.primary) { border: 1px solid var(--line-strong); cursor: pointer; }
+.jira-filter-bar .btn[aria-pressed='true'], .jira-filter-bar .btn[aria-expanded='true'] { background: var(--selected); border-color: var(--accent); color: var(--text); }
 .jira-rule-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .jira-rule-form .input { flex: 1 1 130px; min-width: 0; }
 .jira-picker { width: min(680px, calc(100vw - 32px)); max-height: min(82vh, 720px); display: flex; flex-direction: column; gap: 12px; padding: 18px; }
 .jira-filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .jira-filter-bar .input { min-width: 180px; }
 .jira-jql-row { display: flex; gap: 8px; }
-.jira-error-box { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--r); background: var(--surface); }
-.jira-issue-list { flex: 1 1 auto; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; min-height: 140px; max-height: 360px; padding-right: 2px; }
+.jira-error-box { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--line-strong)); border-radius: var(--r); background: color-mix(in srgb, var(--danger) 8%, var(--raised)); }
+.jira-error-box .error { flex: 1 1 240px; margin: 0; }
+.jira-issue-list { flex: 0 1 auto; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; min-height: 0; max-height: 360px; padding: 2px; }
 .jira-issue-row { width: 100%; text-align: left; display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--r); background: var(--surface); color: var(--text); cursor: pointer; }
 .jira-issue-row:hover { border-color: var(--muted); }
 .jira-issue-row.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }

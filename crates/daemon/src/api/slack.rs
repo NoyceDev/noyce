@@ -257,7 +257,11 @@ pub(super) async fn slack_channels_get_handler(
     };
     let client = SlackClient::default();
     match client.list_channels(&secret).await {
-        Ok(channels) => Ok(Json(serde_json::json!({ "channels": channels })).into_response()),
+        Ok(list) => Ok(Json(serde_json::json!({
+            "channels": list.channels,
+            "note": list.note,
+        }))
+        .into_response()),
         Err(err) => Ok(slack_error_response(&err).into_response()),
     }
 }

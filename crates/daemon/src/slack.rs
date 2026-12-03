@@ -21,6 +21,17 @@ const MAX_CHANNEL_PAGES: usize = 5;
 /// Default dedupe window for identical `(project, agent, event)` bursts.
 pub const DEFAULT_DEDUPE_WINDOW: Duration = Duration::from_secs(60);
 
+/// Channels the bot can see, plus a note when part of the list is unavailable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlackChannelList {
+    /// Channels sorted by name.
+    pub channels: Vec<SlackChannel>,
+    /// Shown next to the picker when the token cannot list every channel type.
+    pub note: Option<String>,
+}
+
+const PRIVATE_CHANNELS_NOTE: &str = "Only public channels are listed. To pick a private channel, add the groups:read scope to your Slack app, reinstall it, and reload this list.";
+
 /// Slack channel returned by `conversations.list`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SlackChannel {
@@ -458,16 +469,39 @@ impl SlackClient {
     ///
     /// # Errors
     /// Returns [`SlackError`] if the token is invalid, missing `channels:read`, or Slack is unreachable.
-    pub async fn list_channels(&self, token: &str) -> Result<Vec<SlackChannel>, SlackError> {
+    pub async fn list_channels(&self, token: &str) -> Result<SlackChannelList, SlackError> {
         let token = token.trim();
         if !token.starts_with("xoxb-") {
             return Err(SlackError::InvalidToken);
         }
+        match self
+            .fetch_channels(token, "public_channel,private_channel")
+            .await
+        {
+            Err(SlackError::MissingScope { needed }) if needed.contains("groups:read") => {
+                let channels = self.fetch_channels(token, "public_channel").await?;
+                Ok(SlackChannelList {
+                    channels,
+                    note: Some(PRIVATE_CHANNELS_NOTE.to_owned()),
+                })
+            }
+            other => other.map(|channels| SlackChannelList {
+                channels,
+                note: None,
+            }),
+        }
+    }
+
+    async fn fetch_channels(
+        &self,
+        token: &str,
+        types: &str,
+    ) -> Result<Vec<SlackChannel>, SlackError> {
         let mut channels: Vec<SlackChannel> = Vec::new();
         let mut cursor: Option<String> = None;
         for _ in 0..MAX_CHANNEL_PAGES {
             let mut url = format!(
-                "{}/conversations.list?types=public_channel,private_channel&exclude_archived=true&limit=200",
+                "{}/conversations.list?types={types}&exclude_archived=true&limit=200",
                 self.api_base
             );
             if let Some(next) = cursor.as_deref() {
@@ -864,7 +898,8 @@ mod tests {
         let channels = client
             .list_channels("xoxb-valid-token")
             .await
-            .expect("list");
+            .expect("list")
+            .channels;
         assert_eq!(channels.len(), 2);
         assert_eq!(channels[0].name, "alerts");
         assert_eq!(channels[1].name, "general");
@@ -1041,6 +1076,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn channel_list_falls_back_to_public_when_groups_read_is_missing() {
+        let app = Router::new().route(
+            "/conversations.list",
+            get(
+                |axum::extract::RawQuery(q): axum::extract::RawQuery| async move {
+                    if q.unwrap_or_default().contains("private_channel") {
+                        Json(serde_json::json!({
+                            "ok": false, "error": "missing_scope", "needed": "groups:read"
+                        }))
+                    } else {
+                        Json(serde_json::json!({"ok": true, "channels": [
+                            {"id": "C1", "name": "general", "is_private": false}]}))
+                    }
+                },
+            ),
+        );
+        let base = start_mock_slack(app).await;
+        let list = SlackClient::new(base, true)
+            .list_channels("xoxb-token")
+            .await
+            .expect("public channels still listed");
+        assert_eq!(list.channels.len(), 1);
+        let note = list.note.expect("note about private channels");
+        assert!(note.contains("groups:read"), "{note}");
+    }
+
+    #[tokio::test]
+    async fn channel_list_has_no_note_when_the_token_can_read_everything() {
+        let app = Router::new().route(
+            "/conversations.list",
+            get(|| async { Json(serde_json::json!({"ok": true, "channels": []})) }),
+        );
+        let base = start_mock_slack(app).await;
+        let list = SlackClient::new(base, true)
+            .list_channels("xoxb-token")
+            .await
+            .expect("list");
+        assert!(list.note.is_none());
+    }
+
+    #[tokio::test]
     async fn channel_list_follows_cursor_pages() {
         let app = Router::new().route(
             "/conversations.list",
@@ -1061,7 +1137,8 @@ mod tests {
         let channels = SlackClient::new(base, true)
             .list_channels("xoxb-token")
             .await
-            .expect("list");
+            .expect("list")
+            .channels;
         let names: Vec<_> = channels.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["alpha", "zeta"]);
     }

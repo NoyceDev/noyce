@@ -5,6 +5,7 @@ import type { DesktopApi } from '../data/source';
 import { Icon } from '../ui/Icon';
 import { PasswordInput } from '../ui/PasswordInput';
 import { SkRows } from '../ui/Skeleton';
+import { explainServiceError } from '../ui/service-error';
 import { Row, Segmented, Switch } from './Settings';
 import {
   DEFAULT_SLACK_EVENTS as DEFAULT_EVENTS,
@@ -170,16 +171,24 @@ export function SlackSettings({ api }: { api: DesktopApi }) {
   const [channelsLoading, setChannelsLoading] = useState(false);
   const [newProjectKey, setNewProjectKey] = useState('');
   const [busy, setBusy] = useState(false);
-  const [notice, setNoticeState] = useState<{ kind: 'ok' | 'err'; text: string; area: NoticeArea } | null>(null);
+  const [notice, setNoticeState] = useState<{ kind: 'ok' | 'err'; text: string; area: NoticeArea; retry?: () => void } | null>(null);
+  const [channelNote, setChannelNote] = useState('');
   const [draftMode, setDraftMode] = useState<SlackMode>('bot_token');
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
   const setNotice = useCallback(
-    (n: { kind: 'ok' | 'err'; text: string; area?: NoticeArea } | null) =>
+    (n: { kind: 'ok' | 'err'; text: string; area?: NoticeArea; retry?: () => void } | null) =>
       setNoticeState(n ? { ...n, area: n.area ?? 'connection' } : null),
     [],
   );
+  const failNotice = useCallback(
+    (err: unknown, fallback: string, area: NoticeArea, retry: () => void) => {
+      const explained = explainServiceError(err, 'Slack', fallback);
+      setNotice({ kind: 'err', text: explained.text, area, ...(explained.retryable ? { retry } : {}) });
+    },
+    [setNotice],
+  );
 
-  const loadSettings = useCallback(async () => {
+  const loadSettings = useCallback(async (): Promise<void> => {
     try {
       const data = await api.get<SlackSettingsState>('settings/slack');
       setSettings({
@@ -190,28 +199,22 @@ export function SlackSettings({ api }: { api: DesktopApi }) {
       });
     } catch (err) {
       setSettings(EMPTY_SETTINGS);
-      setNotice({
-        kind: 'err',
-        text: err instanceof Error ? err.message : 'Could not load Slack settings from the desktop daemon.',
-      });
+      failNotice(err, 'Could not load Slack settings from the desktop daemon.', 'connection', () => void loadSettings());
     }
-  }, [api, setNotice]);
+  }, [api, failNotice]);
 
-  const loadChannels = useCallback(async () => {
+  const loadChannels = useCallback(async (): Promise<void> => {
     setChannelsLoading(true);
     try {
-      const res = await api.get<{ channels?: SlackChannel[]; message?: string }>('settings/slack/channels');
+      const res = await api.get<{ channels?: SlackChannel[]; note?: string | null }>('settings/slack/channels');
       setChannels(res.channels ?? []);
+      setChannelNote(res.note ?? '');
     } catch (err) {
-      setNotice({
-        kind: 'err',
-        text: err instanceof Error ? err.message : 'Could not load Slack channels.',
-        area: 'channels',
-      });
+      failNotice(err, 'Could not load Slack channels.', 'channels', () => void loadChannels());
     } finally {
       setChannelsLoading(false);
     }
-  }, [api, setNotice]);
+  }, [api, failNotice]);
 
   useEffect(() => {
     void loadSettings();
@@ -251,11 +254,7 @@ export function SlackSettings({ api }: { api: DesktopApi }) {
         void loadChannels();
       }
     } catch (err) {
-      setNotice({
-        kind: 'err',
-        text: err instanceof Error ? err.message : 'Could not save Slack settings.',
-        area,
-      });
+      failNotice(err, 'Could not save Slack settings.', area, () => void persist(next, newSecret, area));
     } finally {
       setBusy(false);
     }
@@ -300,10 +299,7 @@ export function SlackSettings({ api }: { api: DesktopApi }) {
         setNotice({ kind: 'err', text: res.message ?? 'Slack connection test failed.' });
       }
     } catch (err) {
-      setNotice({
-        kind: 'err',
-        text: err instanceof Error ? err.message : 'Could not reach the desktop daemon to test Slack.',
-      });
+      failNotice(err, 'Could not reach the desktop daemon to test Slack.', 'connection', () => void handleTestConnection());
     } finally {
       setBusy(false);
     }
@@ -329,10 +325,7 @@ export function SlackSettings({ api }: { api: DesktopApi }) {
       setChannels([]);
       setNotice({ kind: 'ok', text: 'Slack disconnected and credentials removed from OS keychain.' });
     } catch (err) {
-      setNotice({
-        kind: 'err',
-        text: err instanceof Error ? err.message : 'Could not disconnect Slack.',
-      });
+      failNotice(err, 'Could not disconnect Slack.', 'connection', () => void handleDisconnect());
     } finally {
       setBusy(false);
     }
@@ -351,11 +344,7 @@ export function SlackSettings({ api }: { api: DesktopApi }) {
         setNotice({ kind: 'err', text: res.message ?? 'Could not send test message.', area: 'notifications' });
       }
     } catch (err) {
-      setNotice({
-        kind: 'err',
-        text: err instanceof Error ? err.message : 'Could not send test message.',
-        area: 'notifications',
-      });
+      failNotice(err, 'Could not send test message.', 'notifications', () => void handleSendTestMessage());
     } finally {
       setBusy(false);
     }
@@ -364,7 +353,10 @@ export function SlackSettings({ api }: { api: DesktopApi }) {
   const renderNotice = (area: NoticeArea) =>
     notice && notice.area === area ? (
       <div className={`slack-notice ${notice.kind}`} role={notice.kind === 'err' ? 'alert' : 'status'}>
-        {notice.text}
+        <span>{notice.text}</span>
+        {notice.retry && (
+          <button type="button" className="btn outline" disabled={busy || channelsLoading} onClick={notice.retry}>Retry</button>
+        )}
       </div>
     ) : null;
 
@@ -485,6 +477,7 @@ export function SlackSettings({ api }: { api: DesktopApi }) {
                 )}
               </div>
             </Row>
+            {channelNote && <p className="set-desc slack-channel-note" role="note">{channelNote}</p>}
 
             <div className="set-row slack-override-header">
               <div className="grow">
@@ -527,7 +520,7 @@ export function SlackSettings({ api }: { api: DesktopApi }) {
               </div>
             ))}
 
-            <div className="set-form">
+            <div className="set-form slack-override-form">
               <label htmlFor="slack-project-override">Add project override</label>
               <div className="slack-actions">
                 <input

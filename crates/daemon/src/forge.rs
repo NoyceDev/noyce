@@ -467,8 +467,14 @@ fn map_bitbucket_status_error(
                         .map(str::to_owned)
                 })
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| body.lines().next().unwrap_or("request failed").to_owned());
-            let detail: String = detail.chars().take(200).collect();
+                .unwrap_or_else(|| match body.lines().next().map(str::trim) {
+                    Some(line) if !line.is_empty() => line.to_owned(),
+                    _ if matches!(status, 400 | 409) => format!(
+                        "Bitbucket gave no reason. Authors cannot approve their own pull request, and the token needs the {required_scope} scope"
+                    ),
+                    _ => "request failed".to_owned(),
+                });
+            let detail: String = detail.chars().take(260).collect();
             if matches!(status, 400 | 409 | 555) {
                 ForgeError::Refused { status, detail }
             } else {
@@ -637,10 +643,31 @@ pub(crate) async fn bitbucket_pr_status(
         }
     }
 
-    let pr = items
+    let listed = items
         .iter()
         .find(|p| p.get("state").and_then(Value::as_str) == Some("OPEN"))
         .or_else(|| items.first());
+
+    // The list endpoint can lag behind a merge, so read the pull request itself, which is current.
+    let fresh = match listed.and_then(|p| p.get("id").and_then(Value::as_u64)) {
+        Some(id) => {
+            let detail_url = format!("{base}/repositories/{ws}/{repo}/pullrequests/{id}");
+            match client
+                .get(&detail_url)
+                .basic_auth(trimmed_user, Some(trimmed_token))
+                .send()
+                .await
+            {
+                Ok(r) if r.status().is_success() => r.json::<Value>().await.ok(),
+                _ => None,
+            }
+        }
+        None => None,
+    };
+    let pr = fresh
+        .as_ref()
+        .filter(|p| p.get("state").is_some())
+        .or(listed);
 
     let Some(pr) = pr else {
         return Ok(BitbucketPrStatus {
@@ -1867,6 +1894,42 @@ mod tests {
         let text = err.to_string();
         assert!(text.contains("Needs 1 approval"));
         assert!(text.contains("Open the pull request in Bitbucket"));
+    }
+
+    #[tokio::test]
+    async fn bitbucket_status_reads_the_current_state_after_a_merge() {
+        let app = Router::new()
+            .route(
+                "/repositories/acme/widget/pullrequests",
+                get(|| async {
+                    axum::Json(json!({ "values": [{ "id": 1, "state": "OPEN", "title": "T" }] }))
+                }),
+            )
+            .route(
+                "/repositories/acme/widget/pullrequests/1",
+                get(|| async {
+                    axum::Json(json!({
+                        "id": 1,
+                        "state": "MERGED",
+                        "title": "T",
+                        "links": { "html": { "href": "https://bitbucket.org/acme/widget/pull-requests/1" } }
+                    }))
+                }),
+            );
+        let base = spawn_mock(app).await;
+        let status = bitbucket_pr_status(&base, "acme/widget", "feat/x", "alice", "tok")
+            .await
+            .expect("status");
+        assert_eq!(status.existing_pr.expect("pr").state, "MERGED");
+    }
+
+    #[tokio::test]
+    async fn bitbucket_empty_refusal_body_still_explains_recovery() {
+        let err = map_bitbucket_status_error(400, "", "acme/widget", "write:pullrequest");
+        let text = err.to_string();
+        assert!(text.contains("no reason"), "{text}");
+        assert!(text.contains("own pull request"), "{text}");
+        assert!(text.contains("write:pullrequest"), "{text}");
     }
 
     #[tokio::test]
