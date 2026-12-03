@@ -1,4 +1,5 @@
 import { expect, test } from './fixtures';
+import { checkApproveFlow } from './approve-flow';
 
 test('desktop: consolidated toolbar opens dockable Git pane with Branches search focused', async ({ page, openApp }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -124,4 +125,16 @@ test('phone: Push is enabled on a branch with an origin without opening Overview
   const gitPane = page.locator('[data-pane="git"]');
   await expect(gitPane).toBeVisible();
   await expect(gitPane.getByRole('button', { name: 'Push', exact: true })).toBeEnabled();
+});
+
+test('github: Approve explains a refusal, then shows Approved by you', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await checkApproveFlow(page, openApp, 'github', 'GitHub did not accept your approval. You opened this pull request. Ask a teammate to approve it.');
+});
+
+test('github: Approve is a 44px target on a 390px phone', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 390, height: 800 });
+  await checkApproveFlow(page, openApp, 'github', 'GitHub did not accept your approval. You opened this pull request. Ask a teammate to approve it.');
+  const box = await page.getByRole('button', { name: /Approve|Remove approval/ }).first().boundingBox();
+  expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
 });

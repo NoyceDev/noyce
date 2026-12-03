@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { test, expect } from './fixtures';
+import { checkApproveFlow } from './approve-flow';
 
 test.beforeEach(async ({ page }) => {
   await page.route('**/app/app.js', (route) =>
@@ -136,7 +137,7 @@ test('GitLab MR dialog renders Merge request wording, approvals, pipelines, and 
   await remote.getByRole('button', { name: /Pull request/ }).click();
 
   await expect(page.getByText(/Existing MR !42/)).toBeVisible();
-  await expect(page.getByText(/Approvals: 1 \/ 1 \(Approved by @bob\)/)).toBeVisible();
+  await expect(page.getByText(/Approvals: 1 of 1 required \(Approved by @bob\)/)).toBeVisible();
   await expect(page.getByText('Pipelines', { exact: true })).toBeVisible();
   await expect(page.getByText('Pipeline #1001')).toBeVisible();
   await expect(page.getByText('MR comments (untrusted external text)')).toBeVisible();
@@ -171,4 +172,16 @@ test('GitLab settings explains a bare 404 instead of showing it raw', async ({ p
   await page.getByRole('button', { name: 'GitLab', exact: true }).click();
   await page.getByRole('button', { name: 'Test connection' }).click();
   await expect(page.getByRole('alert')).toContainText('GitLab could not find what Gnomcode asked for');
+});
+
+test('gitlab: Approve explains a refusal, then shows Approved by you', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await checkApproveFlow(page, openApp, 'gitlab', 'GitLab did not accept your approval (HTTP 403). Ask a teammate to approve it.');
+});
+
+test('gitlab: Approve is a 44px target on a 390px phone', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 390, height: 800 });
+  await checkApproveFlow(page, openApp, 'gitlab', 'GitLab did not accept your approval (HTTP 403). Ask a teammate to approve it.');
+  const box = await page.getByRole('button', { name: /Approve|Remove approval/ }).first().boundingBox();
+  expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
 });

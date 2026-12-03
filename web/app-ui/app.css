@@ -2434,6 +2434,9 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
 .git-commit-form { display: grid; gap: var(--s2); }
 .git-commit-form input, .git-commit-form textarea { width: 100%; margin-top: 4px; }
 .git-pr { display: grid; gap: var(--s2); margin-top: var(--s2); }
+.git-approve { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+.git-approve-btn:not(:disabled) { cursor: pointer; }
+.git-check-logs { cursor: pointer; white-space: nowrap; }
 .git-pr-check { display: flex; gap: var(--s2); align-items: center; padding: 4px 0; }
 @media (max-width: 760px) { .git-list { max-height: none; } }
 .git-stash-row { display: grid; gap: var(--s1); padding: var(--s2); border: 1px solid var(--line); border-radius: var(--r-md); background: var(--raised); }
@@ -2512,3 +2515,4 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
 .git-list .branch-choice { height: auto; min-height: 44px; flex-direction: column; align-items: flex-start; white-space: normal; text-align: left; padding: var(--s2) var(--s3); min-width: 0; overflow-wrap: anywhere; cursor: pointer; }
 .git-pr-check, .pr-toggle-row { min-height: 44px; cursor: pointer; }
 .pr-toggle-row { display: flex; align-items: center; gap: var(--s2); }
+@media (max-width: 640px) { .git-approve-btn { min-height: 44px; } }
