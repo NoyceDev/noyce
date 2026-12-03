@@ -125,3 +125,31 @@ test('phone: Push is enabled on a branch with an origin without opening Overview
   await expect(gitPane).toBeVisible();
   await expect(gitPane.getByRole('button', { name: 'Push', exact: true })).toBeEnabled();
 });
+
+test('phone: Changes load and refresh after a commit without opening Overview', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  let committed = false;
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type === 'session_changes') {
+      const files = committed ? [] : [{ path: 'docs/launch.md', state: 'untracked', staged: false, unstaged: true, added: 3, removed: 0 }];
+      return route.fulfill({ json: { type: 'session_changes', branch: null, git_branch: { name: 'feature/x', ahead: 0, behind: 0, dirty: !committed }, has_origin: true, diff: '', files } });
+    }
+    if (body.type === 'git_commit') {
+      committed = true;
+      return route.fulfill({ json: { type: 'git_action_ack', message: 'Committed.' } });
+    }
+    return route.continue();
+  });
+  await openApp();
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
+  await page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row').first().click();
+  await page.getByRole('region', { name: 'Session Git toolbar' }).locator('.st-git-btn').click();
+  const gitPane = page.locator('[data-pane="git"]');
+  await expect(gitPane.getByText('docs/launch.md')).toBeVisible();
+  await expect(gitPane.getByText('Working tree clean.')).toBeHidden();
+  await gitPane.getByRole('textbox', { name: 'Commit message' }).fill('docs: launch');
+  await gitPane.getByRole('button', { name: 'Commit', exact: true }).click();
+  await expect(gitPane.getByText('docs/launch.md')).toBeHidden();
+  await expect(gitPane.getByText('Working tree clean.')).toBeVisible();
+});

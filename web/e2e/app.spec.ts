@@ -598,6 +598,26 @@ test('the folder browser opens from the folder menu and lists folders', async ({
   await expect(dialog).toBeHidden();
 });
 
+test('a path typed before the first folder listing arrives is not overwritten by it', async ({ page, openApp }) => {
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type !== 'workspaces') return route.continue();
+    if (body.path === 'C:/typed') return route.fulfill({ json: { type: 'workspaces', path: 'C:/typed', parent: null, roots: [], folders: [{ path: 'C:/typed/typed-child', name: 'typed-child' }] } });
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    return route.fulfill({ json: { type: 'workspaces', path: 'C:/home', parent: null, roots: [], folders: [{ path: 'C:/home/home-child', name: 'home-child' }] } });
+  });
+  await openApp();
+  await page.locator('.chip').nth(1).click();
+  await page.getByRole('button', { name: 'Browse folders...' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Choose a folder' });
+  await dialog.getByRole('textbox', { name: 'Folder path' }).fill('C:/typed');
+  await dialog.getByRole('button', { name: 'Go' }).click();
+  await expect(dialog.getByText('typed-child')).toBeVisible();
+  await page.waitForTimeout(1600);
+  await expect(dialog.getByText('typed-child')).toBeVisible();
+  await expect(dialog.getByText('home-child')).toHaveCount(0);
+});
+
 test('quick actions can be added and removed in Settings', async ({ page, openApp }) => {
   await openApp('#settings');
   const dialog = page.getByRole('dialog');

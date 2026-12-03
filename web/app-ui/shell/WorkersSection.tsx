@@ -178,7 +178,7 @@ function WorkerCard({ worker, now, busy, onAct }: { worker: Worker; now: number;
         <div><dt>Worktree</dt><dd className="ellipsis" title={worker.worktree_path}>{worker.worktree_path}</dd></div>
         <div><dt>Limit</dt><dd>{limitLabel(worker.limit_used_pct)}</dd></div>
       </dl>
-      {worker.last_line && <p className="wk-line" title="Last output line">{worker.last_line}</p>}
+      {worker.last_line && !worker.error && <p className="wk-line" title="Last output line">{worker.last_line}</p>}
       {worker.state === 'stalled' && <div className="wk-explain" role="status"><strong>No new output for a while.</strong><span>The agent is still running but has been silent longer than your stall time.</span><span className="faint">Open its chat to see if it is waiting for you. Stop it, or Retry for a fresh start, if it is stuck.</span></div>}
       {worker.error && <div className="wk-explain" role="alert"><strong>{worker.state === 'failed' ? 'The worker did not finish.' : 'Problem'}</strong><span>{worker.error}</span></div>}
       {worker.report && (

@@ -359,6 +359,24 @@ pub(crate) struct LiveHost {
     pub(crate) db: Arc<Mutex<Database>>,
 }
 
+const SIGNED_OUT: &str = "Claude is not signed in on this computer. Run `claude` once in a terminal to sign in, then retry.";
+
+/// True when a Claude terminal is sitting on its first-run theme or sign-in screen, which never
+/// takes a task until a person finishes it.
+fn is_claude_first_run(agent: &str, tail: &[String]) -> bool {
+    const MARKERS: [&str; 5] = [
+        "choose the text style",
+        "syntax theme:",
+        "select login method",
+        "claude account with subscription",
+        "paste code here if prompted",
+    ];
+    matches!(agent, "claude" | "claude-code") && {
+        let text = tail.join("\n").to_lowercase();
+        MARKERS.iter().any(|marker| text.contains(marker))
+    }
+}
+
 fn tail_of(screen: &str) -> Vec<String> {
     let lines: Vec<String> = screen
         .lines()
@@ -854,7 +872,12 @@ impl Supervisor {
             .map_or_else(|| worker.last_line.clone(), |line| line.trim().to_owned());
         let seen_busy = worker.seen_busy || probe.busy == Some(true);
         let tail_text = probe.tail.join("\n");
-        let outcome = if !probe.alive {
+        let signed_out = worker.state == WorkerState::Starting
+            && probe.alive
+            && is_claude_first_run(&worker.agent, &probe.tail);
+        let outcome = if signed_out {
+            Outcome::Failed(SIGNED_OUT.to_owned())
+        } else if !probe.alive {
             match (probe.exit_code, report.is_some(), probe.stopped) {
                 (Some(0), _, _) | (None, true, _) => Outcome::Finished,
                 (Some(code), _, _) => Outcome::Failed(format!(
@@ -884,7 +907,7 @@ impl Supervisor {
             w.digest = if probe.alive { digest } else { w.digest };
             w.seen_busy = seen_busy;
             w.last_output_at = last_output.to_rfc3339();
-            if !last_line.is_empty() {
+            if !last_line.is_empty() && w.state != WorkerState::Starting {
                 w.last_line = last_line.chars().take(300).collect();
             }
             match &outcome {
@@ -912,6 +935,9 @@ impl Supervisor {
             }
         })
         .await;
+        if signed_out {
+            let _ = self.host.stop(&worker.session_id).await;
+        }
         if finished {
             self.advance(id).await;
         }

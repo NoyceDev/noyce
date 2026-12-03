@@ -7,7 +7,7 @@ use chrono::Duration as ChronoDuration;
 use gnomcode_core::TrustLevel;
 use std::path::PathBuf;
 use std::sync::Mutex as StdMutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = std::process::Command::new("git")
@@ -52,6 +52,8 @@ struct ScriptHost {
     script: StdMutex<String>,
     launches: AtomicUsize,
     prompts: StdMutex<Vec<String>>,
+    /// While set, the agent never accepts the task, like a terminal waiting on a first-run screen.
+    refuse_task: AtomicBool,
 }
 
 impl ScriptHost {
@@ -61,6 +63,7 @@ impl ScriptHost {
             script: StdMutex::new(script.to_owned()),
             launches: AtomicUsize::new(0),
             prompts: StdMutex::new(Vec::new()),
+            refuse_task: AtomicBool::new(false),
         })
     }
 }
@@ -111,6 +114,9 @@ impl Host for ScriptHost {
 
     fn send_task<'a>(&'a self, session_id: &'a str, text: &'a str) -> HostFuture<'a, ()> {
         Box::pin(async move {
+            while self.refuse_task.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
             self.prompts.lock().expect("prompts").push(text.to_owned());
             if let Ok(record) = gnomcode_pty::load_session_record(session_id) {
                 let _ = gnomcode_pty::send_input(&record, b"\r").await;
@@ -184,6 +190,12 @@ const REPORT_THEN_LINGER: &str =
 const HELLO_THEN_SILENT: &str = "echo hello-from-worker & ping -n 60 127.0.0.1 >nul";
 #[cfg(not(windows))]
 const HELLO_THEN_SILENT: &str = "echo hello-from-worker; sleep 60";
+
+#[cfg(windows)]
+const FIRST_RUN: &str =
+    "echo Syntax theme: Monokai Extended (ctrl+t to disable) & ping -n 60 127.0.0.1 >nul";
+#[cfg(not(windows))]
+const FIRST_RUN: &str = "echo 'Syntax theme: Monokai Extended (ctrl+t to disable)'; sleep 60";
 
 #[cfg(windows)]
 const CRASH: &str = "echo oops & exit /b 3";
@@ -350,6 +362,26 @@ async fn worker_that_ends_without_a_report_fails_with_a_recovery() {
     let why = failed.error.expect("explained");
     assert!(why.contains("ended without a report"));
     assert!(why.contains("Retry"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claude_on_its_first_run_screen_fails_fast_as_not_signed_in() {
+    let rig = rig(FIRST_RUN, 300);
+    rig.host.refuse_task.store(true, Ordering::SeqCst);
+    let worker = rig.start().await;
+    let failed = rig
+        .until(&worker.id, "sign-in failure", |w| {
+            w.state == WorkerState::Failed
+        })
+        .await;
+    assert_eq!(failed.error.as_deref(), Some(SIGNED_OUT));
+    assert!(
+        !failed.last_line.contains("Syntax theme"),
+        "raw terminal text leaked: {}",
+        failed.last_line
+    );
+    rig.host.refuse_task.store(false, Ordering::SeqCst);
+    rig.cleanup(&failed).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

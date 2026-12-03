@@ -871,10 +871,14 @@ export function FolderBrowser({ source, start, onPick, onClose }: { source: Sour
   const [error, setError] = useState('');
   const [retryTick, setRetryTick] = useState(0);
   useEffect(() => {
+    // A newer path supersedes a listing still in flight, so a late reply cannot overwrite it.
+    let current = true;
     setError('');
+    setListing(null);
     source.command(path ? { type: 'workspaces', path } : { type: 'workspaces' }, 'workspaces')
-      .then((r) => { const l = { path: str(r.path), parent: typeof r.parent === 'string' ? r.parent : null, roots: (r.roots as string[]) || [], folders: ((r.folders as { path: string; name: string }[]) || []).sort((a, b) => Number(a.name.startsWith('.')) - Number(b.name.startsWith('.'))) }; setListing(l); setTyped(l.path); })
-      .catch((e: Error) => setError(e.message));
+      .then((r) => { if (!current) return; const l = { path: str(r.path), parent: typeof r.parent === 'string' ? r.parent : null, roots: (r.roots as string[]) || [], folders: ((r.folders as { path: string; name: string }[]) || []).sort((a, b) => Number(a.name.startsWith('.')) - Number(b.name.startsWith('.'))) }; setListing(l); setTyped(l.path); })
+      .catch((e: Error) => { if (current) setError(e.message); });
+    return () => { current = false; };
   }, [path, source, retryTick]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };

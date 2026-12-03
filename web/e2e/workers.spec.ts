@@ -22,6 +22,7 @@ function workersFixture() {
     { ...base, id: 'w-run', agent: 'codex', agent_name: 'Codex', task: 'Add the export button', session_id: 'codex-1', state: 'running', started_at: new Date(now - 192000).toISOString(), finished_at: null, last_line: 'Editing src/export.ts', branch: 'worker/add-the-export-button-1a2b3c', steps: [step('checks', 'pending'), step('pr', 'pending'), step('merge', 'pending')] },
     { ...base, id: 'w-stall', agent: 'antigravity', agent_name: 'Antigravity', provider: 'antigravity', task: 'Tidy the docs', session_id: 'antigravity-1', state: 'stalled', started_at: new Date(now - 900000).toISOString(), finished_at: null, last_line: 'Waiting for input', branch: 'worker/tidy-the-docs-4d5e6f', steps: [step('checks', 'pending'), step('pr', 'pending'), step('merge', 'pending')] },
     { ...base, id: 'w-done', agent: 'claude-code', agent_name: 'Claude Code', provider: 'claude-code', task: 'Fix the flaky test', session_id: 'claude-1', state: 'finished', started_at: new Date(now - 600000).toISOString(), finished_at: new Date(now - 60000).toISOString(), last_line: 'Report written', report: 'Fixed the flaky test by awaiting the fetch.', branch: 'worker/fix-the-flaky-test-7a8b9c', steps: [step('checks', 'passed', '`npm test` passed in 12s.'), step('pr', 'pending'), step('merge', 'pending')] },
+    { ...base, id: 'w-signedout', agent: 'claude-code', agent_name: 'Claude Code', provider: 'claude-code', task: 'Add the launch doc', session_id: 'claude-2', state: 'failed', started_at: new Date(now - 9000).toISOString(), finished_at: new Date(now - 4000).toISOString(), branch: 'worker/add-the-launch-doc-4d5e6f', last_line: 'Syntax theme: Monokai Extended (ctrl+t to disable)', error: 'Claude is not signed in on this computer. Run `claude` once in a terminal to sign in, then retry.', steps: [] },
   ];
 }
 
@@ -96,12 +97,21 @@ test.describe('Lead chat workers', () => {
     await running.getByRole('button', { name: 'Stop' }).click();
     await expect.poll(() => seen.some((r) => r.type === 'workers_stop' && r.id === 'w-run')).toBe(true);
 
-    const done = page.getByRole('article', { name: 'Claude Code worker' });
+    const done = page.getByRole('article', { name: 'Claude Code worker' }).filter({ hasText: 'Fix the flaky test' });
     await expect(done.getByRole('list', { name: 'After it finished' })).toContainText('Project checks');
     await expect(done).toContainText('`npm test` passed in 12s.');
     await expect(done.getByRole('button', { name: 'Merge' })).toHaveCount(0);
     await done.getByRole('button', { name: 'Open PR' }).click();
     await expect.poll(() => seen.some((r) => r.type === 'workers_step' && r.step === 'pr' && r.id === 'w-done')).toBe(true);
+  });
+
+  test('a Claude worker that is not signed in says so and hides the terminal text', async ({ page, openApp }) => {
+    await mockWorkers(page, []);
+    const overview = await openLead(page, openApp, false);
+    await overview.getByRole('button', { name: /^Workers/ }).click();
+    const card = page.getByRole('article', { name: 'Claude Code worker' }).filter({ hasText: 'Add the launch doc' });
+    await expect(card).toContainText('Claude is not signed in on this computer. Run `claude` once in a terminal to sign in, then retry.');
+    await expect(card).not.toContainText('Syntax theme');
   });
 
   test('phone (390px): workers fit without horizontal overflow', async ({ page, openApp }) => {
