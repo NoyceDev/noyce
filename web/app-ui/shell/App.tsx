@@ -539,7 +539,7 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
         <button type="button" className="tab" aria-current={route.view === 'insights' && !sidebarOpen && !settingsOpen ? 'page' : undefined} onClick={() => { setSettingsOpen(false); go('insights'); }}><Icon name="insights" size={21} />Insights</button>
         <button type="button" className="tab" aria-current={settingsOpen ? 'page' : undefined} onClick={() => { setSidebarOpen(false); setSettingsOpen(true); }}><Icon name="settings" size={21} />Settings</button>
       </nav>
-      {settingsOpen && <Settings source={source} onClose={closeSettings} initial={settingsInitial} onLaunched={(id) => { closeSettings(); refresh(); setLaunchedAt(Date.now()); go('chat', id); }} />}
+      {settingsOpen && <Settings source={source} onClose={closeSettings} initial={settingsInitial} onOpenJira={() => { closeSettings(); setJiraPickerOpen(true); }} onLaunched={(id) => { closeSettings(); refresh(); setLaunchedAt(Date.now()); go('chat', id); }} />}
       {jiraPickerOpen && source.desktop && (
         <JiraPicker
           source={source}

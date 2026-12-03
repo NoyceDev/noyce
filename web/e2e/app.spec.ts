@@ -1390,6 +1390,7 @@ test('Overview docks by keyboard and drag, and restores its workspace layout aft
   await page.mouse.up();
   await expect(workspace).toHaveAttribute('data-dock', 'top');
   await expect(glyph).toHaveAttribute('d', 'M3 4h18v16H3zM3 10h18');
+  const savedSize = await divider.getAttribute('aria-valuenow');
   await layoutButton.click();
   await page.getByRole('button', { name: 'Save as preset' }).click();
   const name = page.getByRole('textbox', { name: 'Preset name' });
@@ -1411,7 +1412,7 @@ test('Overview docks by keyboard and drag, and restores its workspace layout aft
   await page.getByRole('combobox', { name: 'Preset' }).click();
   await page.getByRole('option', { name: 'Review', exact: true }).click();
   await expect(workspace).toHaveAttribute('data-dock', 'top');
-  await expect(divider).toHaveAttribute('aria-valuenow', '40');
+  await expect(divider).toHaveAttribute('aria-valuenow', savedSize!);
 
   await layoutButton.click();
   await page.getByRole('button', { name: 'Bottom', exact: true }).click();
@@ -1896,6 +1897,8 @@ test('diff review: inline/side-by-side, file nav, line comments, stale anchors a
   await diffPane.getByRole('button', { name: 'Comment on new line 2' }).click();
   const sheet = (await editor.boundingBox())!;
   expect(sheet.x + sheet.width).toBeLessThanOrEqual(390);
+  const bar = (await page.locator('nav.tabs').boundingBox())!;
+  expect(sheet.y + sheet.height).toBeLessThanOrEqual(bar.y + 1);
   await editor.getByLabel('Review comment').fill('Use a clearer constant');
   await editor.getByRole('button', { name: 'Save comment' }).click();
   await page.setViewportSize({ width: 1280, height: 800 });
