@@ -2882,3 +2882,13 @@ test('a subagent chat names its parent and opens it; the parent lists its subage
   await page.keyboard.press('Enter');
   await expect(page.locator('details.chat-subagents')).toHaveAttribute('open', '');
 });
+
+test('opening a chat whose folder is missing makes no failing requests', async ({ page, openApp }) => {
+  const failed: string[] = [];
+  page.on('response', (response) => { if (response.status() >= 400) failed.push(`${response.status()} ${response.url()}`); });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  await expect(page.getByRole('complementary', { name: 'Overview' })).toBeVisible();
+  await page.waitForTimeout(1500);
+  expect(failed).toEqual([]);
+});

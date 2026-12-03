@@ -11,6 +11,7 @@ for (const width of [1280, 390]) {
     }
     const settings = page.getByRole('dialog');
     await settings.getByRole('button', { name: 'Agents', exact: true }).click();
+    expect(await settings.getByRole('button', { name: 'Browse folders' }).evaluate((el) => getComputedStyle(el).borderTopWidth)).toBe('1px');
     await settings.getByLabel('Name', { exact: true }).fill(`Terminal fixture ${width}`);
     await settings.getByLabel('Executable', { exact: true }).fill('gnomcode-test-command-not-installed');
     await settings.getByRole('button', { name: 'Save profile' }).click();

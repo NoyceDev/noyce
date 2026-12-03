@@ -71,6 +71,10 @@ test.describe('Lead chat workers', () => {
     await overview.getByRole('button', { name: /^Workers/ }).click();
     await expect(overview.getByRole('button', { name: /^Workers.*2 running/ })).toBeVisible();
 
+    const fieldLeft = (await page.getByLabel('Task').boundingBox())!.x;
+    const switchLeft = (await page.getByRole('switch', { name: 'Merge finished workers automatically' }).boundingBox())!.x;
+    expect(Math.abs(switchLeft - fieldLeft)).toBeLessThan(2);
+
     const running = page.getByRole('article', { name: 'Codex worker' });
     await expect(running).toContainText('Running');
     await expect(running).toContainText('Editing src/export.ts');

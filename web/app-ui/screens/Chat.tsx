@@ -1295,7 +1295,7 @@ function Overview({ source, chat, messages, refreshKey = 0, position, layout, on
       .catch((e: Error) => {
         setPreviewUrl(null);
         setChangesError(e.message || 'Gnomcode did not answer.');
-        void source.changes(chat.id).then((c) => { setChanges(c); if (c.length) setChangesError(''); }).catch(() => setChanges((c) => c ?? []));
+        setChanges((c) => c ?? []);
         void source.command({ type: 'worktree_status', session_id: chat.id }, 'worktree_status', 10000)
           .then((ws) => {
             const nextWt = typeof ws.branch === 'string' ? ws.branch : null;
