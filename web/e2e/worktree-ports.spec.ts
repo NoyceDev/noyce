@@ -54,6 +54,13 @@ for (const width of [1200, 390]) {
     await expect(dialog.getByText('20000–20019')).toBeVisible();
     await expect(dialog.getByText(/Another or unidentified process is listening on port 20000/)).toBeVisible();
     await expect(dialog.getByRole('link', { name: 'Open in browser' })).toHaveAttribute('href', previewUrl);
+    // Notices are calm notes, not errors, and both row actions have the same button chrome.
+    const note = dialog.getByRole('status').filter({ hasText: /Another or unidentified process/ });
+    const dangerRed = await page.evaluate(() => { const probe = document.createElement('i'); probe.style.color = 'var(--danger)'; document.body.append(probe); const c = getComputedStyle(probe).color; probe.remove(); return c; });
+    expect(await note.evaluate((el) => getComputedStyle(el).color)).not.toBe(dangerRed);
+    const chrome = (name: string) => dialog.getByRole(name === 'Open in browser' ? 'link' : 'button', { name }).evaluate((el) => { const s = getComputedStyle(el); return `${s.borderTopWidth} ${s.textDecorationLine}`; });
+    expect(await chrome('Open in browser')).toBe('1px none');
+    expect(await chrome('Copy URL')).toBe('1px none');
     await dialog.getByRole('button', { name: 'Copy URL' }).click();
     await expect(dialog.getByRole('status').filter({ hasText: 'URL copied.' })).toBeVisible();
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(previewUrl);

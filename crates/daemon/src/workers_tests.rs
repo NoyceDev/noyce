@@ -298,7 +298,17 @@ async fn worker_gets_worktree_task_file_launch_and_finish_is_detected() {
         .await;
     assert!(done.report.as_deref().unwrap_or("").contains("All-done"));
     assert!(done.finished_at.is_some());
-    assert!(!probe_session(&worker.session_id).await.alive);
+    // Finished can be seen from the report before the script's last line runs; the session
+    // still has to end on its own shortly after.
+    let mut alive = true;
+    for _ in 0..50 {
+        alive = probe_session(&worker.session_id).await.alive;
+        if !alive {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(!alive, "the finished worker's session exited");
     let prompts = rig.host.prompts.lock().expect("prompts").clone();
     assert_eq!(prompts.len(), 1);
     assert!(prompts[0].contains("TASK.md"));

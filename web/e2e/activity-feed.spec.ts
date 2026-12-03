@@ -43,6 +43,17 @@ const MOCK_FEED = {
   agents: ['claude-code', 'codex'],
 };
 
+test('desktop: a long session title truncates inside the pane instead of widening the page', async ({ page, openApp }) => {
+  const long = 'Session number 1 with a fairly long title that should truncate nicely inside the pane';
+  await page.route(/\/api\/v1\/activity\/feed/, async (route) => route.fulfill({ json: { ...MOCK_FEED, items: MOCK_FEED.items.map((i) => ({ ...i, session_title: long })) } }));
+  await openApp();
+  await page.getByTestId('activity-toggle').click();
+  const title = page.getByTestId('activity-pane').locator('.activity-item-title').first();
+  await expect(title).toHaveText(long);
+  expect(await title.evaluate((el) => el.scrollWidth > el.clientWidth && getComputedStyle(el).textOverflow === 'ellipsis')).toBe(true);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
 test('desktop: activity pane opens, highlights needs-attention items, and filters', async ({ page, openApp }) => {
   await page.route(/\/api\/v1\/activity\/feed/, async (route) => {
     const url = new URL(route.request().url());
