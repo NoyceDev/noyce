@@ -1,20 +1,201 @@
 import DocPage from "../../components/DocPage";
 import { pageMetadata } from "../../lib/seo";
 import branding from "../../branding.json";
+
 const relayHost = new URL(branding.remoteRelayUrl).host;
-export const metadata = pageMetadata("/privacy", "Privacy \u2014 Noyce", "How Noyce handles local agent history, optional account metadata, encrypted Remote, credentials and network requests.");
-export default function Page() { return <DocPage updated title={"Privacy"} answer={"Noyce processes agent logs on your machine and stores redacted local history for continuity. Optional account metadata sync and paired encrypted Remote have different data boundaries, described here. Noyce does not proxy the official agent\u2019s provider traffic."}>
-<section><h2>{"What Noyce is"}</h2><p>{"Noyce orchestrates independently installed official coding-agent CLIs and observes supported local logs. It reads conversation records locally and can display referenced files/diffs read-only. Your agent provider separately processes what its own CLI sends under your vendor agreement."}</p></section>
-<section><h2>{"What stays local by default"}</h2><p>{"The SQLite store, source checkpoints, raw agent logs and Noyce-owned redacted chat stay on the desktop by default. Arbitrary source files and raw tool output are not uploaded by monitoring. Redaction reduces risk but cannot guarantee removal of every secret. Do not enter credentials into chat."}</p></section>
-<section><h2>{"What optional account sync includes"}</h2><p>{"Connecting an account enables a non-E2EE owner-scoped snapshot. New desktop snapshots include usage timelines, quota, and selected session metadata including project labels and session identifiers. They exclude chat events, session titles, profile data and relay records. Older snapshots and backups may still contain previously shared titles or other metadata. A HMAC rollup helper does not make the live snapshot hash-only. The separate account settings service stores the profile and pricing settings you choose to save. Privacy and consent review remain required before launch."}</p></section>
-<section><h2>{"What Noyce Remote sees"}</h2><p>{"With your explicit pairing, conversation content, prompts, session details and bounded directory listings travel to your trusted browser over E2EE. The Cloudflare Durable Object relay at "}{relayHost}{" forwards encrypted frames and cannot decrypt conversation payloads under the protocol. The relay/infrastructure can observe room/connection and traffic metadata such as timing and sizes; no claim of metadata anonymity is made. Endpoint devices can read decrypted content. Independent security review remains outstanding."}</p></section>
-<section><h2>{"Optional background notifications"}</h2><p>{"When you enable notifications, Noyce saves this browser's push subscription under your signed-in account. Your online desktop sends generic lifecycle event identifiers to Noyce's authenticated notification service. That service sends a fixed generic notice through your browser's push vendor; chat text, tool output and repository paths are excluded. The service stores destination keys and delivery identifiers to retry and deduplicate notices. Delivery identifiers older than a day are removed during later delivery activity. Disable background alerts in Profile or sign out on this device to revoke its destination. Browser permission alone does not confirm that notification setup or OS display succeeded."}</p></section>
-<section><h2>{"Your local database"}</h2><p>{"The default store is ~/.noyce/state.db, or NOYCE_HOME/state.db; the CLI can select another database. It holds session/project metadata, usage, quota, checkpoints, settings, automation and redacted chat records. To reset it, first stop Noyce, back up needed records, then remove the resolved database and SQLite WAL/SHM sidecars. This resets settings/history and may allow preserved source logs to be ingested again. Session titles and agent logs are not deleted by chat deletion. Event IDs deleted after this change are remembered locally to prevent replay; changed IDs, older backups or a database reset can reimport messages. Backups and synced metadata need separate handling. Row deletion is not guaranteed forensic erasure."}</p></section>
-<section><h2>{"Network requests Noyce makes"}</h2><p>{"Disclosed categories include explicitly requested pricing refresh, optional account authentication/profile/metadata sync, Remote relay and entitlement validation, approved optional provider operations, and user-initiated download/navigation. There is no product analytics, crash telemetry or advertising tracker. Agent CLI traffic is separate. Use noyce doctor --network to review connection categories; it does not test connectivity. Update-check implementation and final endpoint reconciliation remain release checks."}</p></section>
-<section><h2>{"Running fully offline"}</h2><p>{"Local status, report, doctor, history, usage and orchestration do not need a Noyce account. Disable the update check and leave pricing refresh, account services and Remote off to avoid Noyce network activity. Official agents can still need their own provider network for authentication/inference. A default update check means it would be inaccurate to describe every network request as opt-in."}</p></section>
-<section><h2>{"Agent and account credentials"}</h2><p>{"Launch and model discovery do not read official agent subscription tokens. The official CLI owns its login and permissions. Noyce\u2019s optional account uses its own access/refresh credentials stored with local protection; browser remembered Remote trust uses a nonexportable proof key. These are separate from your provider\u2019s credentials. Sign out/disconnect and revoke devices when access should end."}</p></section>
-<section><h2>{"Retention and deletion"}</h2><p>{"Local chat supports deletion and retention primitives; scheduling/configuration and backup handling must be verified for release. Metadata on your optional account is separate from deleting local chat. Contact the developer for account data deletion questions. Browser trust expires after seven inactive days and can be forgotten or revoked; background polling does not renew it."}</p></section>
-<section><h2>{"Children"}</h2><p>{"Noyce is developer software and is not directed at children under 16. Do not create a child account or submit children\u2019s information through the product. Contact the developer if such data needs removal."}</p></section>
-<section><h2>{"Changes to this notice"}</h2><p>{"The date at the top identifies this notice. Material data-boundary changes will be documented before affected features are enabled. Legal/privacy approval remains a prelaunch gate; this notice reports the current implementation rather than asserting an independent audit."}</p></section>
-<section><h2>Contact and related notices</h2><p>Questions and reports go through <a href={`${branding.sourceRepository}/issues`}>GitHub Issues</a>.</p><p><a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href={`${branding.sourceRepository}/blob/main/LICENSE`}>Apache-2.0 license</a></p></section>
-</DocPage>; }
+const PRIVACY_EMAIL = "privacy@noyce.dev";
+const SECURITY_EMAIL = "security@noyce.dev";
+
+export const metadata = pageMetadata(
+  "/privacy",
+  "Privacy — Noyce",
+  "What Noyce keeps on your computer, what leaves it when you sign in, use Remote or turn on notifications, which providers are involved, and how to delete your data.",
+);
+
+export default function Page() {
+  return (
+    <DocPage
+      path="/privacy"
+      updated="2026-12-04"
+      title="Privacy"
+      answer="Noyce runs on your computer and keeps your chats, code and history there. Nothing leaves it unless you sign in, use Remote from a phone or browser, turn on notifications or connect an integration. Each of those is described below, with what is sent and where."
+    >
+      <section>
+        <h2>Who is responsible</h2>
+        <p>
+          Noyce is open-source software made and run by the Noyce developer. The developer operates the
+          optional account, Remote relay and notification services described here. For any privacy question
+          or request, write to <a href={`mailto:${PRIVACY_EMAIL}`}>{PRIVACY_EMAIL}</a>.
+        </p>
+      </section>
+
+      <section>
+        <h2>What stays on your computer</h2>
+        <p>
+          Noyce keeps its data in <code>~/.noyce</code> (or the folder set in <code>NOYCE_HOME</code>).
+          None of it is uploaded unless a feature below says so.
+        </p>
+        <ul>
+          <li>The local database <code>state.db</code>: sessions, projects, usage, limits, settings, automations, queued messages, browser history and bookmarks, and chat history.</li>
+          <li>Chat history is stored after redaction: values that look like tokens, passwords and keys are masked. Redaction lowers the risk but cannot catch every secret, so do not paste credentials into a chat.</li>
+          <li>Attachments you add to a chat. They are removed after 30 days or when the chat is deleted.</li>
+          <li>Proof files (screenshots, logs, test output) attached to sessions, worktrees, and the embedded browser&apos;s profile with its cookies and sign-ins.</li>
+          <li>Credentials for integrations you connect, in files only your user account can read or in the operating system&apos;s secret store.</li>
+        </ul>
+        <p>
+          Noyce reads the logs that Claude Code, Codex and Antigravity write on your computer. It never changes
+          or uploads them.
+        </p>
+      </section>
+
+      <section>
+        <h2>Your coding agents and their providers</h2>
+        <p>
+          Noyce starts the official agent programs you installed. What an agent sends to its provider
+          (Anthropic, OpenAI or Google) is between you and that provider, under their terms. Noyce does not
+          sit in that traffic. When you let an agent use the embedded browser, the page text and screenshots
+          it reads go to its provider like anything else the agent reads.
+        </p>
+      </section>
+
+      <section>
+        <h2>If you sign in</h2>
+        <p>
+          A Noyce account is optional and is needed only for Remote, notifications and usage across devices.
+          Accounts run on Supabase. You can sign in with GitHub or with an email address and password.
+        </p>
+        <ul>
+          <li><strong>Account:</strong> your email address and the sign-in details Supabase keeps for GitHub sign-in. Your desktop keeps its sign-in in <code>~/.noyce/session.json</code>, readable only by your user.</li>
+          <li><strong>Devices:</strong> a generic name such as &ldquo;Desktop 3f2a&rdquo; or &ldquo;Phone 81c0&rdquo;, when it was last seen, and the public key used for Remote. Computer names are not sent.</li>
+          <li><strong>Desktop summary:</strong> while you are signed in, the desktop updates a summary about once a minute so your phone can show it. It holds usage and cost figures, limits, the activity heatmap, project names, and for up to 200 recent sessions the agent, model, state, times and token counts. It never holds chat text, session titles or file paths.</li>
+          <li><strong>Usage history backup:</strong> off unless you turn it on. It stores per-session and per-turn usage figures (agent, model, project name, times, tokens and cost) so another device can restore them.</li>
+        </ul>
+        <p>
+          Signing in on the desktop turns on Remote for your account. Any device signed in to the same account
+          can then reach this desktop. Sign out, or remove a device in Settings, to stop that.
+        </p>
+      </section>
+
+      <section>
+        <h2>Remote from your phone or browser</h2>
+        <p>
+          Remote shows your desktop&apos;s chats, terminals, files and diffs on another device. That content is
+          end-to-end encrypted between your devices: they agree a key with X25519 and encrypt every message
+          with AES-256-GCM. Messages pass through the relay at <code>{relayHost}</code>, run by the Noyce
+          developer on Fly.io. The relay cannot read them. It holds connections in memory only and stores no
+          messages, but it does see IP addresses, room identifiers, timing and message sizes, and Fly.io may keep
+          connection logs.
+        </p>
+        <p>
+          A device you pair stays trusted until you sign out on it or remove it in Settings. The encryption has
+          not had an independent security review yet.
+        </p>
+      </section>
+
+      <section>
+        <h2>Notifications</h2>
+        <p>
+          If you turn on notifications, Noyce saves your device&apos;s push address under your account. When an
+          agent needs you, your desktop tells the Noyce website which kind of event happened, for which agent and
+          conversation. The website sends a fixed message such as &ldquo;Claude Code needs approval&rdquo; through
+          your device&apos;s push service: Google Firebase Cloud Messaging on Android, or the push service of your
+          browser (Google, Apple, Mozilla or Microsoft). The message never contains chat text, tool output or file
+          paths; its link includes the conversation&apos;s identifier. Delivery records are deleted after a day.
+          Turn notifications off in Settings to remove the push address.
+        </p>
+      </section>
+
+      <section>
+        <h2>Integrations you connect</h2>
+        <ul>
+          <li><strong>GitHub:</strong> Noyce uses your own <code>gh</code> command and its sign-in for pull requests and tasks.</li>
+          <li><strong>GitLab, Bitbucket and Jira:</strong> the token you enter is kept on your computer and sent only to that service. With Jira automation on, Noyce comments on the linked issue when a pull request opens or merges, and can move the issue to another status.</li>
+          <li><strong>Linear:</strong> read-only, with the key in your <code>LINEAR_API_KEY</code> environment variable.</li>
+          <li><strong>Slack:</strong> the bot token or webhook is kept in your operating system&apos;s secret store. Messages name the project, agent and event, and link the pull request when there is one. They never include chat text or session titles.</li>
+        </ul>
+        <p>No integration sends your chats. What each service does with the data is governed by its own terms.</p>
+      </section>
+
+      <section>
+        <h2>Other network requests</h2>
+        <ul>
+          <li><strong>Update check, on by default:</strong> at start-up and every six hours the desktop reads the update manifest from noyce.dev. Updates download from noyce.dev or GitHub. Turn it off in Settings or set <code>NOYCE_AUTO_UPDATE=0</code>.</li>
+          <li><strong>Exact Claude limits, off by default:</strong> after <code>noyce limits enable claude</code>, Noyce sends your Claude Code sign-in token to Anthropic every five minutes to read your usage limits. Nothing goes anywhere else.</li>
+          <li><strong>Price list, when you ask:</strong> refreshing model prices downloads a public price file from GitHub.</li>
+        </ul>
+        <p>
+          <code>noyce doctor --network</code> lists these destinations. Without an account, Remote,
+          notifications, integrations and the update check, Noyce makes no network requests of its own.
+        </p>
+      </section>
+
+      <section>
+        <h2>The website and Android app</h2>
+        <p>
+          noyce.dev is hosted on Vercel. It has no analytics, advertising or tracking, and sets no cookies. In the
+          web app and the Android app, your browser storage keeps your sign-in, display preferences and, if you set
+          one, a hashed app-lock PIN. The Android app keeps a small summary on the phone for its home-screen
+          widgets (today&apos;s usage, limits, and agents waiting for you, with project names). It is excluded from
+          phone backups and asks for no permission beyond internet access.
+        </p>
+      </section>
+
+      <section>
+        <h2>Service providers</h2>
+        <p>Data described above is processed by these providers on the developer&apos;s behalf:</p>
+        <ul>
+          <li>Supabase: accounts, devices, desktop summaries and push addresses.</li>
+          <li>Fly.io: the Remote relay.</li>
+          <li>Vercel: the website and the notification service.</li>
+          <li>Google Firebase Cloud Messaging and browser push services: notification delivery.</li>
+          <li>GitHub: downloads and source code.</li>
+        </ul>
+        <p>These providers may process data outside your country. No data is sold or used for advertising.</p>
+      </section>
+
+      <section>
+        <h2>Keeping and deleting data</h2>
+        <ul>
+          <li><strong>On your computer:</strong> you control it. Deleting a chat removes Noyce&apos;s copy; the agent&apos;s own log stays where the agent wrote it. To remove everything, quit Noyce and delete <code>~/.noyce</code>.</li>
+          <li><strong>In your account:</strong> kept while the account exists. Signing out stops new updates but does not delete what is already stored.</li>
+          <li><strong>Deleting your account:</strong> email <a href={`mailto:${PRIVACY_EMAIL}`}>{PRIVACY_EMAIL}</a> from the address you signed up with. Your account, devices, desktop summaries, usage backup and push addresses are deleted within 30 days.</li>
+        </ul>
+      </section>
+
+      <section>
+        <h2>Your rights</h2>
+        <p>
+          You can ask for a copy of the data held in your account, ask for it to be corrected or deleted, or object
+          to its use. Write to <a href={`mailto:${PRIVACY_EMAIL}`}>{PRIVACY_EMAIL}</a>; you will get an answer
+          within 30 days. Account data is used only to provide the features you turned on. You can also complain to
+          the data protection authority where you live.
+        </p>
+      </section>
+
+      <section>
+        <h2>Security</h2>
+        <p>
+          The local service listens only on your own computer and requires a per-install key. Remote is end-to-end
+          encrypted. Report security problems to <a href={`mailto:${SECURITY_EMAIL}`}>{SECURITY_EMAIL}</a>.
+        </p>
+      </section>
+
+      <section>
+        <h2>Children</h2>
+        <p>
+          Noyce is developer software and is not meant for anyone under 16. Do not create an account for a child.
+          If a child&apos;s data reached us, email <a href={`mailto:${PRIVACY_EMAIL}`}>{PRIVACY_EMAIL}</a> and it
+          will be deleted.
+        </p>
+      </section>
+
+      <section>
+        <h2>Changes</h2>
+        <p>
+          The date at the top shows when this notice last changed. Changes to what leaves your computer are listed in
+          the <a href="/changelog">changelog</a> before they ship.
+        </p>
+      </section>
+    </DocPage>
+  );
+}

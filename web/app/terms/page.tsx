@@ -1,15 +1,136 @@
 import DocPage from "../../components/DocPage";
 import { pageMetadata } from "../../lib/seo";
 import branding from "../../branding.json";
-export const metadata = pageMetadata("/terms", "Terms of Service \u2014 Noyce", "Terms for using Noyce local software and optional services, including third-party agents, estimates, licensing and privacy.");
-export default function Page() { return <DocPage updated title={"Terms of Service"} answer={"Noyce is software you run locally to orchestrate independently installed coding agents. It does not supply AI inference, provider subscriptions or guaranteed coding outcomes. Noyce is licensed under the Apache License 2.0."}>
-<section><h2>{"What you are agreeing to"}</h2><p>{"Use Noyce lawfully and respect third-party licenses, terms, rate limits and access controls. Do not use it to escalate agent permissions or access another person\u2019s device/account without authorization. Redistribution and modification follow the Apache License 2.0; third-party component rights remain intact. The Noyce name and logo are covered by the trademark policy."}</p></section>
-<section><h2>{"Noyce commitments and boundaries"}</h2><p>{"Noyce is licensed under Apache-2.0. Local use does not require a Noyce account; Remote requires sign-in and account-access consent. Launch uses official CLIs and does not read their subscription tokens. Hooks are designed to fail open. Conversation history is stored locally in redacted form; paired Remote transmits it as ciphertext and optional account sync has the separate boundary disclosed in Privacy. These design commitments are not guarantees of uninterrupted processes or universal compatibility."}</p></section>
-<section><h2>{"Third-party services"}</h2><p>{"Agent CLIs and inference are governed by their vendors, including Anthropic, OpenAI and Google. Optional account services use Supabase; Remote uses Cloudflare relay infrastructure and exposes connection metadata to that infrastructure. You remain responsible for vendor accounts, authorizations, usage charges and reviewing agent actions."}</p></section>
-<section><h2>{"Intellectual property"}</h2><p>{"Noyce is open source software licensed under the Apache License 2.0, which permits personal and commercial use, modification and redistribution under its terms, and preserves third-party component licenses. These terms do not transfer ownership of your work or agent histories."}</p></section>
-<section><h2>{"Estimates and warranties"}</h2><p>{"Noyce is provided as-is to the extent permitted by law. Cost equivalents, cache savings, quota predictions and Plan Value are not billing guarantees. Measurements declare exact, estimated, api or unknown provenance; a source-exact token count does not make calculated money an invoice. Verify billing and entitlement with the provider."}</p></section>
-<section><h2>{"Limitation of liability"}</h2><p>{"To the extent permitted by applicable law, Noyce\u2019s rights holder is not responsible for agent actions, provider charges, code changes, lost data or indirect losses resulting from use. Back up your work and review changes before applying them. Nothing here excludes rights, remedies or liability which the law does not allow an agreement to exclude."}</p></section>
-<section><h2>{"Governing law and mandatory rights"}</h2><p>{"Applicable mandatory consumer and other statutory protections remain in force. These terms do not select an exclusive jurisdiction. No jurisdiction is inferred from a device timezone or user location."}</p></section>
-<section><h2>{"Changes and contact"}</h2><p>{"Updated terms will carry a new date and be made available before affected optional service terms take effect. Mandatory notice/consent requirements continue to apply. Contact the developer for licensing or service questions. The license text is available alongside these terms."}</p></section>
-<section><h2>Contact and related notices</h2><p>Questions and reports go through <a href={`${branding.sourceRepository}/issues`}>GitHub Issues</a>.</p><p><a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href={`${branding.sourceRepository}/blob/main/LICENSE`}>Apache-2.0 license</a></p></section>
-</DocPage>; }
+
+const SUPPORT_EMAIL = "support@noyce.dev";
+const PRIVACY_EMAIL = "privacy@noyce.dev";
+
+export const metadata = pageMetadata(
+  "/terms",
+  "Terms of Service — Noyce",
+  "Terms for using Noyce: the Apache-2.0 software, the optional account, Remote and notification services, third-party agents, estimates and liability.",
+);
+
+export default function Page() {
+  return (
+    <DocPage
+      path="/terms"
+      updated="2026-12-04"
+      title="Terms of Service"
+      answer="Noyce is free, open-source software you run on your own computer to work with coding agents you installed yourself. These terms cover the software and the optional online services: the account, Remote and notifications. Noyce does not provide AI models, agent subscriptions or guaranteed results."
+    >
+      <section>
+        <h2>Who these terms are with</h2>
+        <p>
+          These terms are between you and the Noyce developer, who makes Noyce and runs its online services. By
+          using the software or the services you accept them. Questions go to{" "}
+          <a href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>.
+        </p>
+      </section>
+
+      <section>
+        <h2>The software</h2>
+        <p>
+          The Noyce software is licensed under the <a href={`${branding.sourceRepository}/blob/main/LICENSE`}>Apache License 2.0</a>.
+          You may use, change and redistribute it, including commercially, under that license. Third-party
+          components keep their own licenses. Nothing in these terms limits the rights the license gives you.
+        </p>
+      </section>
+
+      <section>
+        <h2>The optional services</h2>
+        <p>
+          You need no account to use Noyce on your computer. The account, Remote relay and notifications are
+          offered free of charge, as they are, and may change, be limited or stop. You must be at least 16 to
+          create an account. Keep your sign-in safe: anyone signed in to your account can reach your desktop through
+          Remote. You can stop using the services at any time and ask for your account to be deleted, as described
+          in the <a href="/privacy">privacy notice</a>.
+        </p>
+        <p>
+          Accounts that abuse the services, for example by attacking the relay or other users, may be suspended
+          or removed.
+        </p>
+      </section>
+
+      <section>
+        <h2>Acceptable use</h2>
+        <ul>
+          <li>Use Noyce lawfully, and only on computers, accounts and repositories you are allowed to use.</li>
+          <li>Follow the terms, rate limits and access rules of your agent providers and connected services.</li>
+          <li>Do not use Noyce to get around another system&apos;s security or to give an agent permissions you would not give it yourself.</li>
+          <li>Do not overload, probe or misuse the relay, notification service or account service.</li>
+        </ul>
+      </section>
+
+      <section>
+        <h2>Your agents and other services</h2>
+        <p>
+          Claude Code, Codex, Antigravity and other agents are separate products from Anthropic, OpenAI, Google and
+          others. Their terms, charges and limits apply to your use of them. The same goes for GitHub, GitLab,
+          Bitbucket, Jira, Linear and Slack when you connect them. You are responsible for those accounts and for
+          reviewing what an agent does before you merge, push or deploy it.
+        </p>
+      </section>
+
+      <section>
+        <h2>Your work</h2>
+        <p>
+          You keep all rights to your code, prompts, chats and other content. Noyce claims no ownership of them and
+          does not use them for anything except running the features you use.
+        </p>
+      </section>
+
+      <section>
+        <h2>Names and logo</h2>
+        <p>
+          The Noyce name and logo are not covered by the software license. The{" "}
+          <a href={`${branding.sourceRepository}/blob/main/TRADEMARKS.md`}>trademark policy</a> explains how you may use them.
+        </p>
+      </section>
+
+      <section>
+        <h2>Estimates</h2>
+        <p>
+          Costs, limits, plan value and savings that Noyce shows are estimates unless marked exact. They are not a
+          bill. Check charges and limits with your provider.
+        </p>
+      </section>
+
+      <section>
+        <h2>No warranty</h2>
+        <p>
+          Noyce and its services are provided &ldquo;as is&rdquo;, without warranties of any kind, to the extent the
+          law allows. They may contain errors, and the services may be unavailable at times.
+        </p>
+      </section>
+
+      <section>
+        <h2>Limitation of liability</h2>
+        <p>
+          To the extent the law allows, the Noyce developer is not liable for what agents do, for charges from your
+          providers, for changes to your code, for lost data, or for indirect or consequential losses. Keep backups
+          and review changes before you apply them. Nothing here limits liability that the law does not allow to be
+          limited, or your rights as a consumer.
+        </p>
+      </section>
+
+      <section>
+        <h2>Law</h2>
+        <p>
+          These terms do not choose the law of a particular country. The consumer and other protections that the law
+          where you live gives you still apply.
+        </p>
+      </section>
+
+      <section>
+        <h2>Changes</h2>
+        <p>
+          The date at the top shows when these terms last changed. Changes that affect the online services are listed
+          in the <a href="/changelog">changelog</a> before they take effect. If you keep using the services after
+          that, the new terms apply. Privacy requests go to{" "}
+          <a href={`mailto:${PRIVACY_EMAIL}`}>{PRIVACY_EMAIL}</a>.
+        </p>
+      </section>
+    </DocPage>
+  );
+}

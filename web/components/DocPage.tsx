@@ -9,16 +9,18 @@ export default function DocPage({
   answer,
   children,
   path,
-  updated = false,
+  updated,
 }: {
   title: string;
   answer: string;
   children: ReactNode;
   /** The page's own address, for breadcrumbs and the canonical entity. */
   path?: string;
-  /** Legal notices show the date of the notice itself, not the site review date. */
-  updated?: boolean;
+  /** ISO date of the notice itself, for legal pages; other pages show the site review date. */
+  updated?: string;
 }) {
+  const modified = updated ?? SITE_UPDATED;
+  const shown = new Date(`${modified}T00:00:00Z`).toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric", timeZone: "UTC" });
   const schema = {
     "@context": "https://schema.org",
     "@type": "TechArticle",
@@ -26,7 +28,7 @@ export default function DocPage({
     "description": answer,
     "inLanguage": "en",
     "datePublished": "2026-10-29",
-    "dateModified": SITE_UPDATED,
+    "dateModified": modified,
     "image": `${branding.baseUrl}/og-image.png`,
     ...(path ? { "mainEntityOfPage": { "@type": "WebPage", "@id": `${branding.baseUrl}${path}` } } : {}),
     "author": {
@@ -55,7 +57,7 @@ export default function DocPage({
         <header className="pm-doc-header">
           <Link href="/docs">Documentation</Link>
           <h1>{title}</h1>
-          {updated ? <p>Last updated October 29, 2026</p> : <p>Last updated <time dateTime={SITE_UPDATED}>December 3, 2026</time></p>}
+          <p>Last updated <time dateTime={modified}>{shown}</time></p>
         </header>
         <p className="pm-doc-lede">{answer}</p>
         {children}
