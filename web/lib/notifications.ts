@@ -327,7 +327,7 @@ export async function disableDeviceNotifications({timeoutMs=10000,localOnly=fals
       let token:string|null=null;
       try{token=localStorage.getItem(NATIVE_TOKEN_KEY);}catch{/* storage unavailable */}
       // Phones that enabled notifications before the token was kept: ask Firebase for it again.
-      if(!token && getNotificationPermission()==='granted')token=await nativeToken(push,timeoutMs);
+      if(!token && !localOnly && getNotificationPermission()==='granted')token=await nativeToken(push,timeoutMs);
       if(token && !localOnly && !(await removeAddress({fcm_token:token},timeoutMs)))return false;
       await push.unregister?.();
       try{localStorage.removeItem(NATIVE_TOKEN_KEY);localStorage.removeItem(NATIVE_PUSH_KEY);}catch{/* storage unavailable */}
