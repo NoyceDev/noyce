@@ -5,7 +5,7 @@ for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 900 });
     await page.goto('/auth');
     for (const mode of ['Sign in', 'Create account']) {
-      await page.getByRole('button', { name: mode, exact: true }).click();
+      await page.getByRole('group', { name: 'Account action' }).getByRole('button', { name: mode, exact: true }).click();
       const email = page.locator('#auth-email');
       const password = page.locator('#auth-password');
       const a = (await email.boundingBox())!;

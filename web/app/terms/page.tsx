@@ -17,7 +17,7 @@ export default function Page() {
       path="/terms"
       updated="2026-12-04"
       title="Terms of Service"
-      answer="Noyce is free, open-source software you run on your own computer to work with coding agents you installed yourself. These terms cover the software and the optional online services: the account, Remote and notifications. Noyce does not provide AI models, agent subscriptions or guaranteed results."
+      answer="Noyce is open-source software you run on your own computer to work with coding agents you installed yourself. These terms cover the software and the optional online services: the account, Remote and notifications. Noyce does not provide AI models, agent subscriptions or guaranteed results."
     >
       <section>
         <h2>Who these terms are with</h2>
@@ -41,7 +41,7 @@ export default function Page() {
         <h2>The optional services</h2>
         <p>
           You need no account to use Noyce on your computer. The account, Remote relay and notifications are
-          offered free of charge, as they are, and may change, be limited or stop. You must be at least 16 to
+          offered at no charge, as they are, and may change, be limited or stop. You must be at least 16 to
           create an account. Keep your sign-in safe: anyone signed in to your account can reach your desktop through
           Remote. You can stop using the services at any time and ask for your account to be deleted, as described
           in the <a href="/privacy">privacy notice</a>.
