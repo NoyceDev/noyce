@@ -58,7 +58,7 @@ export function Icon({ name, size = 16 }: { name: keyof typeof PATHS | string; s
 
 /** The Gnomcode mark (web/public/gnomcode-mark.svg): a triangle with a square set into it. */
 export function Mark({ size = 22, muted = false }: { size?: number; muted?: boolean }) {
-  const fill = muted ? 'var(--line-strong)' : '#4f67f0';
+  const fill = muted ? 'var(--line-strong)' : 'var(--brand-mark)';
   return (
     <svg width={size} height={size} viewBox="0 0 2048 2048" role="img" aria-label="Gnomcode">
       <path fill={fill} d="M290.67 1756.53V291.47h1465.06z" />

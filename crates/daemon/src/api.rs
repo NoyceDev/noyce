@@ -147,6 +147,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/app/app.css", get(app_ui::style_handler))
         .route("/fonts/inter-variable.woff2", get(inter_font_handler))
         .route("/fonts/jetbrains-mono.woff2", get(mono_font_handler))
+        .route("/fonts/departure-mono.woff2", get(display_font_handler))
         .route("/auth/callback", get(auth_callback_handler))
         .route("/api/v1/auth/signin", post(auth_signin_handler))
         .route("/api/v1/auth/oauth/start", post(auth_oauth_start_handler))
@@ -541,6 +542,13 @@ async fn mono_font_handler() -> impl IntoResponse {
     (
         [(header::CONTENT_TYPE, "font/woff2")],
         include_bytes!("../../../web/public/fonts/jetbrains-mono.woff2").as_slice(),
+    )
+}
+
+async fn display_font_handler() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "font/woff2")],
+        include_bytes!("../../../web/public/fonts/departure-mono.woff2").as_slice(),
     )
 }
 

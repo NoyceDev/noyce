@@ -1,4 +1,6 @@
-/* Gnomcode app design system. One file, shared by desktop, web and phone.
+/* App design system. One file, shared by desktop, web and phone.
+   World: Lahore Heat. Black (dark) and cream (light) grounds; orange is the one action colour,
+   lavender marks what needs you, maroon carries text on light grounds.
    Scale: text 13 / 14.5 / 15.5 / 24 / 30; space 4-step; controls 32 and 40 high. */
 
 @font-face {
@@ -13,34 +15,44 @@
   font-weight: 400;
   font-display: swap;
 }
+@font-face {
+  font-family: 'Departure Mono';
+  src: url('/fonts/departure-mono.woff2') format('woff2');
+  font-weight: 400;
+  font-display: swap;
+}
 
 :root {
   /* Height of the top bar; on a phone it grows by the status-bar inset (viewport-fit=cover). */
   --top-bar: 52px;
-  --canvas: #07080b;
-  --panel: #0d1015;
-  --raised: #12161d;
-  --hover: #151922;
-  --selected: #1a1f29;
-  --line: #1c212b;
-  --line-strong: #262c38;
-  --text: #edf0f5;
-  --text-2: #c9cfda;
-  --muted: #9aa3b2;
-  --faint: #8a93a3;
-  --accent: #8ea2ff;
-  --on-accent: #0a0f2e;
-  --ok: #4ad295;
-  --warn: #f2b14c;
-  --warn-bg: #1a1710;
-  --warn-line: #3a3320;
-  --warn-text: #f2d49b;
-  --danger: #ff6b72;
-  --code-bg: #1a1f29;
-  --code: #ffb3c1;
-  --shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
+  --canvas: #050505;
+  --panel: #0e0b0d;
+  --raised: #17121a;
+  --hover: #1c1620;
+  --selected: #221b27;
+  --line: #241c26;
+  --line-strong: #3a2e3d;
+  --text: #fff1e0;
+  --text-2: #e6d6c4;
+  --muted: #b8a797;
+  --faint: #a8988a;
+  --accent: #ff4d00;
+  --on-accent: #050505;
+  --attention: #bdaee0;
+  --on-attention: #050505;
+  --brand-mark: #ff4d00;
+  --ok: #5fd39e;
+  --warn: #f5c35a;
+  --warn-bg: #1c1508;
+  --warn-line: #4a3a14;
+  --warn-text: #f8dc9c;
+  --danger: #ff6b8a;
+  --code-bg: #17121a;
+  --code: #ffb3a0;
+  --shadow: 0 16px 40px rgba(0, 0, 0, 0.6);
   --font: 'Inter', system-ui, sans-serif;
   --mono: 'JetBrains Mono', ui-monospace, monospace;
+  --display: 'Departure Mono', 'JetBrains Mono', ui-monospace, monospace;
   --t-small: 13px;
   --t-body: 14.5px;
   --t-read: 15.5px;
@@ -58,66 +70,75 @@
   --r-sm: 8px;
   --r-md: 12px;
   --r-lg: 16px;
+  /* Motion: short, eased out, never blocking. Reduced motion zeroes the durations. */
+  --ease-out: cubic-bezier(.16, 1, .3, 1);
+  --dur-1: 120ms;
+  --dur-2: 200ms;
+  --dur-3: 320ms;
   color-scheme: dark;
 }
 
 :root[data-theme='light'] {
-  --canvas: #ecece6;
-  --panel: #fbfbf8;
-  --raised: #ffffff;
-  --hover: #f0f0ea;
-  --selected: #e7e7e0;
-  --line: #e0e0d7;
-  --line-strong: #cfcfc4;
-  --text: #13161c;
-  --text-2: #2b303a;
-  --muted: #4d5462;
-  --faint: #5b616d;
-  --accent: #2d43c0;
+  --canvas: #f8e8d4;
+  --panel: #fffaf3;
+  --raised: #fffdf9;
+  --hover: #f6e7d4;
+  --selected: #ebe3f5;
+  --line: #ecd7bd;
+  --line-strong: #d9b994;
+  --text: #730000;
+  --text-2: #7d3326;
+  --muted: #8a4f40;
+  --faint: #8f5646;
+  --accent: #b83800;
   --on-accent: #ffffff;
-  --ok: #0f7f4f;
-  --warn: #965800;
+  --attention: #5e4a99;
+  --on-attention: #ffffff;
+  --brand-mark: #ff4d00;
+  --ok: #0b6b42;
+  --warn: #8a5300;
   --on-warn: #ffffff;
-  --warn-bg: #fbf3e2;
-  --warn-line: #ecd6a6;
-  --warn-text: #6b4000;
-  --danger: #c0262e;
-  --code-bg: #efeee8;
-  --code: #a3213b;
-  --shadow: 0 16px 40px rgba(20, 20, 30, 0.14);
+  --warn-bg: #fff0d6;
+  --warn-line: #ecc98a;
+  --warn-text: #6b3d00;
+  --danger: #b0123a;
+  --code-bg: #f6e4cd;
+  --code: #8f1d3a;
+  --shadow: 0 16px 40px rgba(115, 0, 0, 0.12);
   color-scheme: light;
 }
 
 @media (prefers-color-scheme: light) {
   :root:not([data-theme='dark']) {
-    --canvas: #ecece6;
-    --panel: #fbfbf8;
-    --raised: #ffffff;
-    --hover: #f0f0ea;
-    --selected: #e7e7e0;
-    --line: #e0e0d7;
-    --line-strong: #cfcfc4;
-    --text: #13161c;
-    --text-2: #2b303a;
-    --muted: #4d5462;
-    --faint: #5b616d;
-    --accent: #2d43c0;
+    --canvas: #f8e8d4;
+    --panel: #fffaf3;
+    --raised: #fffdf9;
+    --hover: #f6e7d4;
+    --selected: #ebe3f5;
+    --line: #ecd7bd;
+    --line-strong: #d9b994;
+    --text: #730000;
+    --text-2: #7d3326;
+    --muted: #8a4f40;
+    --faint: #8f5646;
+    --accent: #b83800;
     --on-accent: #ffffff;
-    --ok: #0f7f4f;
-    --warn: #965800;
+    --attention: #5e4a99;
+    --on-attention: #ffffff;
+    --brand-mark: #ff4d00;
+    --ok: #0b6b42;
+    --warn: #8a5300;
     --on-warn: #ffffff;
-  --on-warn: #ffffff;
-    --warn-bg: #fbf3e2;
-    --warn-line: #ecd6a6;
-    --warn-text: #6b4000;
-    --danger: #c0262e;
-    --code-bg: #efeee8;
-    --code: #a3213b;
-    --shadow: 0 16px 40px rgba(20, 20, 30, 0.14);
+    --warn-bg: #fff0d6;
+    --warn-line: #ecc98a;
+    --warn-text: #6b3d00;
+    --danger: #b0123a;
+    --code-bg: #f6e4cd;
+    --code: #8f1d3a;
+    --shadow: 0 16px 40px rgba(115, 0, 0, 0.12);
     color-scheme: light;
   }
 }
-
 
 /* High contrast: pure black or white, strong borders on every pane and control, and text at
    7:1 or better. Chosen separately from light and dark. */
@@ -125,16 +146,16 @@
   --canvas: #000000; --panel: #000000; --raised: #0b0b0b; --hover: #1c1c1c; --selected: #2a2a2a;
   --line: #747474; --line-strong: #b0b0b0;
   --text: #ffffff; --text-2: #f5f5f5; --muted: #dedede; --faint: #cccccc;
-  --accent: #aebcff; --on-accent: #000000;
+  --accent: #ff7a3d; --on-accent: #000000; --attention: #d4c8f0; --on-attention: #000000;
   --ok: #6af2b0; --warn: #ffcb70; --on-warn: #000000; --warn-bg: #1f1700; --warn-line: #9a7a2a; --warn-text: #ffe4ad;
-  --danger: #ff9399; --code-bg: #161616; --code: #ffc6d2;
+  --danger: #ff9399; --code-bg: #161616; --code: #ffc6b5;
   --shadow: 0 0 0 1px #b0b0b0;
 }
 :root[data-contrast='high'][data-theme='light'] {
   --canvas: #ffffff; --panel: #ffffff; --raised: #ffffff; --hover: #ebebeb; --selected: #dcdcdc;
   --line: #6f6f6f; --line-strong: #3d3d3d;
   --text: #000000; --text-2: #0d0d0d; --muted: #262626; --faint: #303030;
-  --accent: #1a2a99; --on-accent: #ffffff;
+  --accent: #8f2a00; --on-accent: #ffffff; --attention: #3d2b7a; --on-attention: #ffffff;
   --ok: #005c37; --warn: #643a00; --on-warn: #ffffff; --warn-bg: #fff4d6; --warn-line: #7a5a10; --warn-text: #3d2400;
   --danger: #9b0c15; --code-bg: #f0f0f0; --code: #7a0d28;
   --shadow: 0 0 0 1px #3d3d3d;
@@ -144,12 +165,13 @@
   --canvas: #ffffff; --panel: #ffffff; --raised: #ffffff; --hover: #ebebeb; --selected: #dcdcdc;
   --line: #6f6f6f; --line-strong: #3d3d3d;
   --text: #000000; --text-2: #0d0d0d; --muted: #262626; --faint: #303030;
-  --accent: #1a2a99; --on-accent: #ffffff;
+  --accent: #8f2a00; --on-accent: #ffffff; --attention: #3d2b7a; --on-attention: #ffffff;
   --ok: #005c37; --warn: #643a00; --on-warn: #ffffff; --warn-bg: #fff4d6; --warn-line: #7a5a10; --warn-text: #3d2400;
   --danger: #9b0c15; --code-bg: #f0f0f0; --code: #7a0d28;
   --shadow: 0 0 0 1px #3d3d3d;
   }
 }
+
 :root[data-contrast='high'] .panel, :root[data-contrast='high'] .menu, :root[data-contrast='high'] .modal, :root[data-contrast='high'] .composer, :root[data-contrast='high'] .set-card { border-color: var(--line-strong); }
 :root[data-contrast='high'] :focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 /* The composer box already frames the message field; a second ring around the text reads as noise. */
@@ -947,7 +969,7 @@ a.btn { text-decoration: none; cursor: pointer; }
 .accent-swatches { display: flex; flex-wrap: wrap; gap: 10px; padding: 4px 16px 14px; }
 .swatch { width: 32px; height: 32px; border-radius: 50%; border: 2px solid transparent; padding: 3px; background: transparent; cursor: pointer; display: grid; place-items: center; position: relative; }
 .swatch span { width: 100%; height: 100%; border-radius: 50%; background: var(--sw); }
-.swatch.default span { background: conic-gradient(#8ea2ff 0 50%, #2d43c0 50% 100%); }
+.swatch.default span { background: conic-gradient(#ff4d00 0 50%, #b83800 50% 100%); }
 .swatch[aria-checked='true'], .swatch[data-on] { border-color: var(--text); }
 .swatch.custom { background: conic-gradient(#f87171, #facc15, #4ade80, #38bdf8, #a78bfa, #f472b6, #f87171); background-clip: content-box; }
 .swatch.custom input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; height: 100%; }
@@ -2526,3 +2548,8 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
 .git-pr-check, .pr-toggle-row { min-height: 44px; cursor: pointer; }
 .pr-toggle-row { display: flex; align-items: center; gap: var(--s2); }
 @media (max-width: 640px) { .git-approve-btn { min-height: 44px; } }
+
+/* Reduced motion: keep state changes, drop the movement. */
+@media (prefers-reduced-motion: reduce) {
+  :root { --dur-1: 0ms; --dur-2: 0ms; --dur-3: 0ms; }
+}

@@ -735,7 +735,7 @@ function Account({ api }: { api: DesktopApi }) {
   );
 }
 
-const ACCENTS: [string, string][] = [['#8ea2ff', 'Gnomcode blue'], ['#a78bfa', 'Violet'], ['#f472b6', 'Pink'], ['#f87171', 'Red'], ['#fb923c', 'Orange'], ['#facc15', 'Yellow'], ['#4ade80', 'Green'], ['#2dd4bf', 'Teal'], ['#38bdf8', 'Sky']];
+const ACCENTS: [string, string][] = [['#ff4d00', 'Lahore orange'], ['#bdaee0', 'Lavender'], ['#a78bfa', 'Violet'], ['#f472b6', 'Pink'], ['#f87171', 'Red'], ['#facc15', 'Yellow'], ['#4ade80', 'Green'], ['#2dd4bf', 'Teal'], ['#38bdf8', 'Sky']];
 
 function Appearance() {
   const [mode, setMode] = useState<ThemeMode>(readThemeMode);
@@ -767,7 +767,7 @@ function Appearance() {
             <button key={hex} type="button" role="radio" aria-checked={accent === hex} className="swatch" aria-label={name} title={name} style={{ ['--sw' as string]: hex }} onClick={() => pickAccent(hex)}><span /></button>
           ))}
           <label className="swatch custom" title="Custom color" data-on={accent && !ACCENTS.some(([h]) => h === accent) ? true : undefined}>
-            <input className="control-color" type="color" aria-label="Custom accent color" value={accent || '#8ea2ff'} onChange={(e) => pickAccent(e.target.value)} />
+            <input className="control-color" type="color" aria-label="Custom accent color" value={accent || '#ff4d00'} onChange={(e) => pickAccent(e.target.value)} />
           </label>
         </div>
         <div className="accent-preview" aria-hidden="true">

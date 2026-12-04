@@ -9,7 +9,8 @@ const PRECACHE_ASSETS = [
   '/icons/gnomcode-192.png',
   '/icons/gnomcode-512.png',
   '/fonts/inter-variable.woff2',
-  '/fonts/jetbrains-mono.woff2'
+  '/fonts/jetbrains-mono.woff2',
+  '/fonts/departure-mono.woff2'
 ];
 
 self.addEventListener('install', (event) => {

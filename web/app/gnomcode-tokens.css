@@ -1,40 +1,45 @@
-/* Canonical gnomcode visual tokens shared by the daemon console, web app, Remote and site.
-   World: datasheet. Graphite (dark) and paper (light) grounds, one ink-blue interactive colour,
-   hairline rules, Inter with tabular figures. Names are stable; values define the world. */
+/* Canonical visual tokens shared by the daemon console, web app, Remote and site.
+   World: Lahore Heat. Black (dark) and cream (light) grounds; orange is the one action colour,
+   lavender marks what needs you, maroon carries text on light grounds. Names are stable; values define the world. */
 @font-face { font-family: Inter; src: url('/fonts/inter-variable.woff2') format('woff2'); font-weight: 100 900; font-style: normal; font-display: swap; }
+@font-face { font-family: 'Departure Mono'; src: url('/fonts/departure-mono.woff2') format('woff2'); font-weight: 400; font-style: normal; font-display: swap; }
 @font-face { font-family: 'JetBrains Mono'; src: url('/fonts/jetbrains-mono.woff2') format('woff2'); font-weight: 400; font-style: normal; font-display: swap; }
 :root {
   color-scheme: dark;
   --sp-control-radius: 8px;
   --sp-control-height: 44px;
-  --sp-bg: #0d1015;
-  --sp-surface: #12161d;
-  --sp-surface-2: #181d26;
-  --sp-surface-raised: #181d26;
-  --sp-surface-overlay: #1c222c;
-  --sp-border: #252b36;
-  --sp-border-strong: #363e4c;
-  --sp-text: #edf0f5;
-  --sp-text-2: #b4bccb;
-  --sp-text-3: #939cad;
-  /* Ink: the one interactive colour. Brand red is retired from interface chrome. */
-  --sp-primary: #8ea2ff;
-  --sp-primary-text: #8ea2ff;
-  --sp-on-primary: #0a0f2e;
-  --sp-accent: #8ea2ff;
-  --sp-accent-soft: rgb(142 162 255 / .14);
-  --sp-cta-bg: #8ea2ff;
-  --sp-cta-text: #0a0f2e;
-  --sp-cta-hover: #a6b6ff;
-  --sp-hover: rgb(237 240 245 / .06);
-  --sp-pressed: rgb(237 240 245 / .1);
-  --sp-selected: rgb(142 162 255 / .16);
-  --sp-focus: #8ea2ff;
-  --sp-knob: #fff;
-  --sp-scrim: rgb(5 7 10 / .62);
+  --sp-bg: #050505;
+  --sp-surface: #0e0b0d;
+  --sp-surface-2: #17121a;
+  --sp-surface-raised: #17121a;
+  --sp-surface-overlay: #1c1620;
+  --sp-border: #241c26;
+  --sp-border-strong: #3a2e3d;
+  --sp-text: #fff1e0;
+  --sp-text-2: #e6d6c4;
+  --sp-text-3: #b8a797;
+  /* Orange: the one action colour. Lavender: attention (needs you). */
+  --sp-primary: #ff4d00;
+  --sp-primary-text: #ff6a2b;
+  --sp-on-primary: #050505;
+  --sp-accent: #ff4d00;
+  --sp-accent-soft: rgb(255 77 0 / .14);
+  --sp-cta-bg: #ff4d00;
+  --sp-cta-text: #050505;
+  --sp-cta-hover: #ff6a2b;
+  --sp-hover: rgb(255 241 224 / .06);
+  --sp-pressed: rgb(255 241 224 / .1);
+  --sp-selected: rgb(189 174 224 / .16);
+  --sp-focus: #bdaee0;
+  --sp-knob: #fff1e0;
+  --sp-scrim: rgb(5 5 5 / .7);
   --sp-font-sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --sp-font-mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
+  --sp-font-display: "Departure Mono", "JetBrains Mono", ui-monospace, monospace;
   --sp-font-features: "cv05", "cv08", "calt";
+  --sp-attention: #bdaee0;
+  --sp-on-attention: #050505;
+  --sp-brand-mark: #ff4d00;
 
   /* layout */
   --sp-radius-card: 10px;
@@ -66,29 +71,29 @@
 
   /* elevation: flat at rest, one shadow for floating layers */
   --sp-card-shadow: none;
-  --sp-shadow-popover: 0 12px 32px rgb(0 0 0 / .5), 0 2px 6px rgb(0 0 0 / .3);
-  --sp-card-hover-border: #313846;
+  --sp-shadow-popover: 0 12px 32px rgb(0 0 0 / .6), 0 2px 6px rgb(0 0 0 / .4);
+  --sp-card-hover-border: #3a2e3d;
 
   /* state colors */
-  --sp-ok: #4ad295;
-  --sp-low: #f2b14c;
-  --sp-warn: #f2b14c;
-  --sp-exhausted: #ff6b72;
-  --sp-danger: #ff6b72;
-  --sp-on-danger: #2a0508;
-  --sp-unknown: #6b7486;
-  --sp-ok-soft: rgb(74 210 149 / .14);
-  --sp-low-soft: rgb(242 177 76 / .14);
-  --sp-warn-soft: rgb(242 177 76 / .14);
-  --sp-exhausted-soft: rgb(255 107 114 / .14);
-  --sp-danger-soft: rgb(255 107 114 / .14);
+  --sp-ok: #5fd39e;
+  --sp-low: #f5c35a;
+  --sp-warn: #f5c35a;
+  --sp-exhausted: #ff6b8a;
+  --sp-danger: #ff6b8a;
+  --sp-on-danger: #2a0510;
+  --sp-unknown: #8d8290;
+  --sp-ok-soft: rgb(95 211 158 / .14);
+  --sp-low-soft: rgb(245 195 90 / .14);
+  --sp-warn-soft: rgb(245 195 90 / .14);
+  --sp-exhausted-soft: rgb(255 107 138 / .14);
+  --sp-danger-soft: rgb(255 107 138 / .14);
 
-  /* activity heat ramp, level 0..4 (ink, the primary colour; owner decision 2026-11-25) */
-  --sp-heat-0: #181d26;
-  --sp-heat-1: #233063;
-  --sp-heat-2: #3149a6;
-  --sp-heat-3: #5670dc;
-  --sp-heat-4: #8ea2ff;
+  /* activity heat ramp, level 0..4: maroon into orange */
+  --sp-heat-0: #17121a;
+  --sp-heat-1: #3d0a0a;
+  --sp-heat-2: #730000;
+  --sp-heat-3: #b32a00;
+  --sp-heat-4: #ff4d00;
 
   /* motion */
   --sp-ease: cubic-bezier(.2, .8, .2, 1);
@@ -99,97 +104,101 @@
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) {
     color-scheme: light;
-    --sp-bg: #f5f5f0;
-    --sp-surface: #fff;
-    --sp-surface-2: #ecece5;
-    --sp-surface-raised: #ecece5;
-    --sp-surface-overlay: #fff;
-    --sp-border: #dadad0;
-    --sp-border-strong: #c2c2b6;
-    --sp-text: #13161c;
-    --sp-text-2: #434955;
-    --sp-text-3: #5b616d;
-    --sp-primary: #2d43c0;
-    --sp-primary-text: #2d43c0;
-    --sp-on-primary: #fff;
-    --sp-accent: #2d43c0;
-    --sp-accent-soft: rgb(45 67 192 / .10);
-    --sp-cta-bg: #2d43c0;
-    --sp-cta-text: #fff;
-    --sp-cta-hover: #24369c;
-    --sp-hover: rgb(19 22 28 / .05);
-    --sp-pressed: rgb(19 22 28 / .09);
-    --sp-selected: rgb(45 67 192 / .10);
-    --sp-focus: #2d43c0;
-    --sp-scrim: rgb(19 22 28 / .36);
+    --sp-bg: #fff1e0;
+    --sp-surface: #fffaf3;
+    --sp-surface-2: #f6e4cd;
+    --sp-surface-raised: #f6e4cd;
+    --sp-surface-overlay: #fffaf3;
+    --sp-border: #ecd7bd;
+    --sp-border-strong: #d9b994;
+    --sp-text: #730000;
+    --sp-text-2: #7d3326;
+    --sp-text-3: #8a4f40;
+    --sp-primary: #b83800;
+    --sp-primary-text: #b83800;
+    --sp-on-primary: #ffffff;
+    --sp-accent: #b83800;
+    --sp-accent-soft: rgb(184 56 0 / .10);
+    --sp-cta-bg: #ff4d00;
+    --sp-cta-text: #050505;
+    --sp-cta-hover: #ff6a2b;
+    --sp-hover: rgb(115 0 0 / .05);
+    --sp-pressed: rgb(115 0 0 / .09);
+    --sp-selected: rgb(94 74 153 / .12);
+    --sp-focus: #730000;
+    --sp-attention: #5e4a99;
+    --sp-on-attention: #ffffff;
+    --sp-scrim: rgb(115 0 0 / .28);
     --sp-card-shadow: none;
-    --sp-shadow-popover: 0 12px 28px rgb(19 22 28 / .14), 0 2px 6px rgb(19 22 28 / .08);
-    --sp-card-hover-border: #cbcbc0;
-    --sp-ok: #0f7f4f;
-    --sp-low: #965800;
-    --sp-warn: #965800;
-    --sp-exhausted: #c0262d;
-    --sp-danger: #c0262d;
-    --sp-on-danger: #fff;
-    --sp-unknown: #7a8190;
-    --sp-ok-soft: rgb(15 127 79 / .10);
-    --sp-low-soft: rgb(150 88 0 / .10);
-    --sp-warn-soft: rgb(150 88 0 / .10);
-    --sp-exhausted-soft: rgb(192 38 45 / .09);
-    --sp-danger-soft: rgb(192 38 45 / .09);
-    --sp-heat-0: #e6e6de;
-    --sp-heat-1: #c9d0f5;
-    --sp-heat-2: #93a2ea;
-    --sp-heat-3: #5a6fd6;
-    --sp-heat-4: #2d43c0;
+    --sp-shadow-popover: 0 12px 28px rgb(115 0 0 / .14), 0 2px 6px rgb(115 0 0 / .08);
+    --sp-card-hover-border: #d9b994;
+    --sp-ok: #0b6b42;
+    --sp-low: #8a5300;
+    --sp-warn: #8a5300;
+    --sp-exhausted: #b0123a;
+    --sp-danger: #b0123a;
+    --sp-on-danger: #ffffff;
+    --sp-unknown: #8f5646;
+    --sp-ok-soft: rgb(11 107 66 / .10);
+    --sp-low-soft: rgb(138 83 0 / .10);
+    --sp-warn-soft: rgb(138 83 0 / .10);
+    --sp-exhausted-soft: rgb(176 18 58 / .09);
+    --sp-danger-soft: rgb(176 18 58 / .09);
+    --sp-heat-0: #f6e4cd;
+    --sp-heat-1: #ffd2b8;
+    --sp-heat-2: #ff9a66;
+    --sp-heat-3: #ff6a26;
+    --sp-heat-4: #ff4d00;
   }
 }
 
 :root[data-theme="light"] {
   color-scheme: light;
-  --sp-bg: #f5f5f0;
-  --sp-surface: #fff;
-  --sp-surface-2: #ecece5;
-  --sp-surface-raised: #ecece5;
-  --sp-surface-overlay: #fff;
-  --sp-border: #dadad0;
-  --sp-border-strong: #c2c2b6;
-  --sp-text: #13161c;
-  --sp-text-2: #434955;
-  --sp-text-3: #5b616d;
-  --sp-primary: #2d43c0;
-  --sp-primary-text: #2d43c0;
-  --sp-on-primary: #fff;
-  --sp-accent: #2d43c0;
-  --sp-accent-soft: rgb(45 67 192 / .10);
-  --sp-cta-bg: #2d43c0;
-  --sp-cta-text: #fff;
-  --sp-cta-hover: #24369c;
-  --sp-hover: rgb(19 22 28 / .05);
-  --sp-pressed: rgb(19 22 28 / .09);
-  --sp-selected: rgb(45 67 192 / .10);
-  --sp-focus: #2d43c0;
-  --sp-scrim: rgb(19 22 28 / .36);
+  --sp-bg: #fff1e0;
+  --sp-surface: #fffaf3;
+  --sp-surface-2: #f6e4cd;
+  --sp-surface-raised: #f6e4cd;
+  --sp-surface-overlay: #fffaf3;
+  --sp-border: #ecd7bd;
+  --sp-border-strong: #d9b994;
+  --sp-text: #730000;
+  --sp-text-2: #7d3326;
+  --sp-text-3: #8a4f40;
+  --sp-primary: #b83800;
+  --sp-primary-text: #b83800;
+  --sp-on-primary: #ffffff;
+  --sp-accent: #b83800;
+  --sp-accent-soft: rgb(184 56 0 / .10);
+  --sp-cta-bg: #ff4d00;
+  --sp-cta-text: #050505;
+  --sp-cta-hover: #ff6a2b;
+  --sp-hover: rgb(115 0 0 / .05);
+  --sp-pressed: rgb(115 0 0 / .09);
+  --sp-selected: rgb(94 74 153 / .12);
+  --sp-focus: #730000;
+  --sp-attention: #5e4a99;
+  --sp-on-attention: #ffffff;
+  --sp-scrim: rgb(115 0 0 / .28);
   --sp-card-shadow: none;
-  --sp-shadow-popover: 0 12px 28px rgb(19 22 28 / .14), 0 2px 6px rgb(19 22 28 / .08);
-  --sp-card-hover-border: #cbcbc0;
-  --sp-ok: #0f7f4f;
-  --sp-low: #965800;
-  --sp-warn: #965800;
-  --sp-exhausted: #c0262d;
-  --sp-danger: #c0262d;
-  --sp-on-danger: #fff;
-  --sp-unknown: #7a8190;
-  --sp-ok-soft: rgb(15 127 79 / .10);
-  --sp-low-soft: rgb(150 88 0 / .10);
-  --sp-warn-soft: rgb(150 88 0 / .10);
-  --sp-exhausted-soft: rgb(192 38 45 / .09);
-  --sp-danger-soft: rgb(192 38 45 / .09);
-  --sp-heat-0: #e6e6de;
-  --sp-heat-1: #c9d0f5;
-  --sp-heat-2: #93a2ea;
-  --sp-heat-3: #5a6fd6;
-  --sp-heat-4: #2d43c0;
+  --sp-shadow-popover: 0 12px 28px rgb(115 0 0 / .14), 0 2px 6px rgb(115 0 0 / .08);
+  --sp-card-hover-border: #d9b994;
+  --sp-ok: #0b6b42;
+  --sp-low: #8a5300;
+  --sp-warn: #8a5300;
+  --sp-exhausted: #b0123a;
+  --sp-danger: #b0123a;
+  --sp-on-danger: #ffffff;
+  --sp-unknown: #8f5646;
+  --sp-ok-soft: rgb(11 107 66 / .10);
+  --sp-low-soft: rgb(138 83 0 / .10);
+  --sp-warn-soft: rgb(138 83 0 / .10);
+  --sp-exhausted-soft: rgb(176 18 58 / .09);
+  --sp-danger-soft: rgb(176 18 58 / .09);
+  --sp-heat-0: #f6e4cd;
+  --sp-heat-1: #ffd2b8;
+  --sp-heat-2: #ff9a66;
+  --sp-heat-3: #ff6a26;
+  --sp-heat-4: #ff4d00;
 }
 
 :root[data-theme="dark"] { color-scheme: dark; }

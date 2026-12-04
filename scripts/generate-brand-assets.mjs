@@ -21,7 +21,7 @@ for (const size of [192, 512]) {
     .resize(markSize, markSize)
     .extend({
       top: inset, left: inset, bottom: size - markSize - inset, right: size - markSize - inset,
-      background: '#070708'
+      background: '#050505'
     })
     .png()
     .toBuffer();
@@ -37,8 +37,8 @@ for (const size of iconSizes) {
   const inset = Math.floor((size - markSize) / 2);
   const windowsImage = await sharp(images.get(size)).resize(markSize, markSize).extend({
     top: inset, left: inset, bottom: size - markSize - inset, right: size - markSize - inset,
-    background: '#070708'
-  }).flatten({ background: '#070708' }).png().toBuffer();
+    background: '#050505'
+  }).flatten({ background: '#050505' }).png().toBuffer();
   if (size === 256) { frames.set(size, await sharp(windowsImage).png().toBuffer()); continue; }
   const pixels = await sharp(windowsImage).ensureAlpha().raw().toBuffer();
   const maskStride = Math.ceil(size / 32) * 4;
@@ -76,14 +76,14 @@ const badgeDirectory = new URL('scripts/tray-badges/', root);
 await mkdir(badgeDirectory, { recursive: true });
 for (let count = 1; count <= 10; count++) {
   const label = count === 10 ? '9+' : String(count);
-  const badge = Buffer.from(`<svg width="32" height="32" xmlns="http://www.w3.org/2000/svg"><rect x="13" y="13" width="18" height="18" fill="#4f67f0" stroke="#070708" stroke-width="2"/><text x="22" y="26" text-anchor="middle" font-family="Arial" font-size="${count === 10 ? 10 : 14}" font-weight="bold" fill="#070708">${label}</text></svg>`);
-  const icon = await sharp(images.get(32)).flatten({ background: '#070708' }).composite([{ input: badge }]).png().toBuffer();
+  const badge = Buffer.from(`<svg width="32" height="32" xmlns="http://www.w3.org/2000/svg"><rect x="13" y="13" width="18" height="18" fill="#ff4d00" stroke="#050505" stroke-width="2"/><text x="22" y="26" text-anchor="middle" font-family="Arial" font-size="${count === 10 ? 10 : 14}" font-weight="bold" fill="#050505">${label}</text></svg>`);
+  const icon = await sharp(images.get(32)).flatten({ background: '#050505' }).composite([{ input: badge }]).png().toBuffer();
   await writeFile(new URL(`gnomcode-tray-${count === 10 ? '9plus' : count}.png`, badgeDirectory), icon);
 }
 for (const path of ['scripts/gnomcode.ico', 'web/app/favicon.ico', 'web/public/downloads/gnomcode.ico']) {
   await writeFile(new URL(path, root), ico);
 }
-await writeFile(new URL('web/app/apple-icon.png', root), await sharp(source).resize(180, 180).flatten({ background: '#070708' }).png().toBuffer());
+await writeFile(new URL('web/app/apple-icon.png', root), await sharp(source).resize(180, 180).flatten({ background: '#050505' }).png().toBuffer());
 // Modern macOS icon family: 512 and 1024 px PNG representations.
 const chunks = [ [512, 'ic09'], [1024, 'ic10'] ].map(([size, type]) => {
   const chunk = Buffer.alloc(8);
