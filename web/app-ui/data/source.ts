@@ -431,3 +431,14 @@ export function projectTotals(rows: ProjectReportRow[]): { name: string; chats: 
   }
   return [...byName.values()].sort((a, b) => b.costUsd - a.costUsd).slice(0, 12);
 }
+
+/** Why Stop had nothing to stop. An agent waiting on a question in its terminal is not working, and
+ *  Stop does not answer the question for it, so the message says where to answer it. */
+export function nothingToStop(reply: Record<string, unknown> | null | undefined): Error {
+  switch (reply?.waiting) {
+    case 'permission': return new Error('The agent is not working: it is waiting for your permission in its terminal. Open the agent terminal to allow or deny it.');
+    case 'trust_folder': return new Error('The agent is not working: it is waiting for you to trust this folder. Use Trust folder, or answer in the agent terminal.');
+    case 'setup': return new Error('The agent is not working: it is waiting for an answer in its terminal (an update, sign-in or folder question). Open the agent terminal to answer it.');
+    default: return new Error('Nothing was running to stop. The agent had already finished its turn, or its terminal is closed.');
+  }
+}

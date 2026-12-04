@@ -9,6 +9,7 @@ import type { Model, Project, ProviderLimits, ProviderProfile, Source } from '..
 import { leftTone, when, reason } from '../ui/format';
 import { Icon } from '../ui/Icon';
 import { SkRows } from '../ui/Skeleton';
+import { useConnectionRevision } from '../ui/live';
 
 function effortLabel(value: string): string {
   return ({ low: 'Light', xhigh: 'Extra high' } as Record<string, string>)[value]
@@ -136,6 +137,8 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   // One agent row per provider; extra accounts show only in the limits popover.
   const agentCards = (limits || []).filter((p, i, all) => all.findIndex((q) => q.provider === p.provider) === i);
   const currentModel = models.find((m) => m.agent === agent && m.id === model) || null;
+  const connectionRevision = useConnectionRevision(source.connection);
+  const connected = !source.connection || source.connection.state === 'ready';
 
   const levels = effortOnLaunch || effortChat ? currentModel?.reasoningEffort?.levels ?? [] : [];
   const effort = effortChoice && effortChoice.agent === agent && effortChoice.model === model &&
@@ -144,7 +147,10 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   useEffect(() => {
     setEffortChoice(undefined);
     setEffortError('');
-    if (!effortChat || !model) return;
+  }, [source, agent, model, effortOnLaunch, effortChat]);
+
+  useEffect(() => {
+    if (!connected || !effortChat || !model) return;
     let current = true;
     source.command({ type: 'chat_effort', session_id: effortChat, agent, model }, 'chat_effort_ack')
       .then((reply) => {
@@ -152,7 +158,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
       })
       .catch(() => undefined);
     return () => { current = false; };
-  }, [source, agent, model, effortOnLaunch, effortChat]);
+  }, [source, agent, model, effortOnLaunch, effortChat, connectionRevision]);
 
   const chooseEffort = async (value: string) => {
     if (!model) return;
@@ -172,24 +178,36 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     }
   };
 
-  useEffect(() => { source.models().then((m) => { setModels(m); setModelsError(''); }).catch((e: Error) => setModelsError(`Could not load the model list: ${reason(e, 'no answer')}. The agent's default model is used.`)); }, [source]);
   useEffect(() => {
+    setModelsError('');
+    if (!connected) return;
+    let active = true;
+    source.models().then((models) => { if (active) setModels(models); })
+      .catch((error: Error) => { if (active) setModelsError(`Could not load the model list: ${reason(error, 'no answer')}. The agent's default model is used.`); });
+    return () => { active = false; };
+  }, [source, connectionRevision]);
+  useEffect(() => {
+    if (!connected) return;
+    let active = true;
     source.command({ type: 'generic_clis' }, 'generic_clis', 5000)
       .then((reply) => {
-        if (Array.isArray(reply.specs)) {
+        if (active && Array.isArray(reply.specs)) {
           setGenericClis((reply.specs as { id: string; label: string; binary: string; installed: boolean }[]).filter((s) => s.installed));
         }
       })
       .catch(() => undefined);
-  }, [source]);
+    return () => { active = false; };
+  }, [source, connectionRevision]);
   useEffect(() => {
-    if (!chips) return;
+    if (!connected || !chips) return;
+    let active = true;
     source.command({ type: 'profiles' }, 'profiles', 5000)
       .then((reply) => {
-        if (Array.isArray(reply.profiles)) setProfiles(reply.profiles as ProviderProfile[]);
+        if (active && Array.isArray(reply.profiles)) setProfiles(reply.profiles as ProviderProfile[]);
       })
       .catch(() => undefined);
-  }, [source, chips]);
+    return () => { active = false; };
+  }, [source, chips, connectionRevision]);
 
   const agentProfiles = profiles.filter((p) => p.agent === agent);
   const selectedProfile = agentProfiles.find((p) => p.id === profileId);

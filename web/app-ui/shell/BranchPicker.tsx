@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { Source } from '../data/source';
 import { Icon } from '../ui/Icon';
+import { clickedDialogBackdrop } from '../ui/dismiss';
 import { LoadingState, SkRows } from '../ui/Skeleton';
 
 const choices = [
@@ -118,7 +119,7 @@ export function BranchPicker({ source, sessionId, branch, dirty, drafts, canMove
     <dialog
       ref={dialog} className="modal branch-picker" aria-labelledby="branch-picker-title"
       onCancel={(event) => { event.preventDefault(); close(); }}
-      onClick={(event) => { if (event.target === event.currentTarget) close(); }}
+      onClick={(event) => { if (clickedDialogBackdrop(event)) close(); }}
     >
       <div className="branch-picker-content">
         <header className="diff-head">

@@ -1,4 +1,5 @@
 import AxeBuilder from '@axe-core/playwright';
+import path from 'node:path';
 import { expect, test } from './fixtures';
 import type { Page } from '@playwright/test';
 
@@ -1833,6 +1834,8 @@ test('worktrees: isolate toggle on Home and archive/recover actions in Overview 
 });
 
 test('diff review: inline/side-by-side, file nav, line comments, stale anchors after edit, phone sheet, edit/delete and send', async ({ page, openApp }) => {
+  await page.route('**/app/app.js', (route) => route.fulfill({ path: path.resolve(__dirname, '../../crates/daemon/src/app-ui.js'), contentType: 'text/javascript' }));
+  await page.route('**/app/app.css', (route) => route.fulfill({ path: path.resolve(__dirname, '../app-ui/app.css'), contentType: 'text/css' }));
   await page.setViewportSize({ width: 1280, height: 800 });
   let edited = false;
   let sentFeedback = '';
@@ -1903,6 +1906,12 @@ test('diff review: inline/side-by-side, file nav, line comments, stale anchors a
   // Add a line comment on new line 2
   await diffPane.getByRole('button', { name: 'Comment on new line 2' }).press('c');
   const editor = page.getByRole('dialog', { name: 'Add review comment' });
+  await expect(editor).toBeVisible();
+  await editor.getByLabel('Review comment').fill('Dismissed draft');
+  await page.mouse.click(2, 2);
+  await expect(editor).toBeHidden();
+  expect(drafts).toHaveLength(0);
+  await diffPane.getByRole('button', { name: 'Comment on new line 2' }).press('c');
   await expect(editor).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(editor).toBeHidden();

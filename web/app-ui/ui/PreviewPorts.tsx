@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { Reply, Source } from '../data/source';
 import { copyText } from './Copy';
+import { clickedDialogBackdrop } from './dismiss';
 
 type Preview = { port: number; url: string; outside_range: boolean };
 type PortReply = Reply & {
@@ -77,7 +78,8 @@ function PortSheet({ source, sessionId, close, onOpenPane }: {
   const previews = result?.previews.filter((item) => safeUrl(item.url)) || [];
   const busy = result?.busy || [];
   return (
-    <dialog ref={dialog} className="modal port-sheet" aria-labelledby={title} onCancel={(event) => { event.preventDefault(); close(); }}>
+    <dialog ref={dialog} className="modal port-sheet" aria-labelledby={title} onCancel={(event) => { event.preventDefault(); close(); }}
+      onClick={(event) => { if (clickedDialogBackdrop(event)) close(); }}>
       <header className="port-sheet-head">
         <h2 id={title} className="grow">Preview ports</h2>
         <button type="button" className="btn sm" onClick={() => { setLoading(true); setResult(null); setError(''); setClipboard(''); setRevision((value) => value + 1); }} disabled={loading}>Refresh</button>

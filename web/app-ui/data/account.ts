@@ -5,7 +5,7 @@ import { publishWidgetSnapshot } from '../../lib/widget-bridge';
 import { forgetDevice } from '../../lib/remote-device';
 import { RemoteLink } from './remote';
 import { chatFromRow, limitsFromViews, type RawProvider, type RawSession, type RawWindow } from './local';
-import { CHAT_PAGE, catalogModels, isHiddenProject, projectTotals, type ProviderModels, type Agent, type Approval, type Change, type Chat, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust } from './source';
+import { CHAT_PAGE, catalogModels, isHiddenProject, projectTotals, type ProviderModels, type Agent, type Approval, type Change, type Chat, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust, nothingToStop } from './source';
 import { diffStats } from './local';
 
 type Snapshot = {
@@ -144,7 +144,7 @@ export class AccountSource implements Source {
 
   async interrupt(chatId: string): Promise<void> {
     const reply = await this.link.request({ type: 'interrupt', session_id: chatId, request_id: `ui-${crypto.randomUUID().slice(0, 18)}` }, 'interrupt_ack');
-    if (reply.sent === false) throw new Error('Nothing was running to stop. The agent had already finished its turn, or its terminal is closed.');
+    if (reply.sent === false) throw nothingToStop(reply);
   }
 
   async switchModel(chatId: string, agent: Agent, model: string): Promise<void> {

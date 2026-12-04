@@ -1,5 +1,5 @@
 // LocalSource: reads the desktop daemon's API on this computer (Electron and the local console).
-import { CHAT_PAGE, catalogModels, isHiddenProject, projectTotals, type AddProofInput, type ProofAttachment, type ProofListResponse, type ProofReviewState, type ProofSummary, type ActivityFeedPage, type ActivityFeedQuery, type ProviderModels, type Agent, type Approval, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust } from './source';
+import { CHAT_PAGE, catalogModels, isHiddenProject, projectTotals, type AddProofInput, type ProofAttachment, type ProofListResponse, type ProofReviewState, type ProofSummary, type ActivityFeedPage, type ActivityFeedQuery, type ProviderModels, type Agent, type Approval, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust, nothingToStop } from './source';
 
 function token(): string {
   try {
@@ -292,7 +292,7 @@ export class LocalSource implements Source {
   async chats(): Promise<Chat[]> {
     const [data, hosted] = await Promise.all([
       get<{ sessions?: RawSession[] }>('/api/v1/sessions?page=1&limit=200&include_subagents=true'),
-      get<{ sessions?: { session_id: string; agent: string; repo_path: string; started_at: string; title?: string; archived?: boolean; native_id?: string | null }[] }>('/api/v1/sessions/hosted').catch(() => ({ sessions: [] })),
+      get<{ sessions?: { session_id: string; agent: string; repo_path: string; started_at: string; title?: string; archived?: boolean; native_id?: string | null; waiting?: string | null }[] }>('/api/v1/sessions/hosted').catch(() => ({ sessions: [] })),
     ]);
     // Subagents are listed under their parent chat, never as chats of their own.
     const chats = (data.sessions || []).map(chatFromRow);
@@ -314,7 +314,7 @@ export class LocalSource implements Source {
       const known = h.native_id ? chats.find((c) => c.id === h.native_id || c.id.endsWith(`:${h.native_id}`)) : undefined;
       if (known) { known.hostedId = h.session_id; known.managed = true; continue; }
       const project = h.repo_path.split(/[\\/]/).filter(Boolean).pop() || 'No project';
-      chats.unshift({ id: h.session_id, title: h.title || project, archived: h.archived, agent: (h.agent === 'claude' ? 'claude-code' : h.agent === 'agy' ? 'antigravity' : h.agent) as Agent, project, state: 'running', lastAt: h.started_at, subagents: [], managed: true, workspace: h.repo_path });
+      chats.unshift({ id: h.session_id, title: h.title || project, archived: h.archived, agent: (h.agent === 'claude' ? 'claude-code' : h.agent === 'agy' ? 'antigravity' : h.agent) as Agent, project, state: h.waiting ? 'waiting' : 'running', lastAt: h.started_at, subagents: [], managed: true, workspace: h.repo_path });
     }
     return chats;
   }
@@ -361,8 +361,8 @@ export class LocalSource implements Source {
   }
 
   async interrupt(chatId: string): Promise<void> {
-    const reply = await send<{ sent?: boolean }>(`/api/v1/sessions/${enc(chatId)}/interrupt`, 'POST', { request_id: `ui-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}` });
-    if (reply?.sent === false) throw new Error('Nothing was running to stop. The agent had already finished its turn, or its terminal is closed.');
+    const reply = await send<{ sent?: boolean; waiting?: string }>(`/api/v1/sessions/${enc(chatId)}/interrupt`, 'POST', { request_id: `ui-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}` });
+    if (reply?.sent === false) throw nothingToStop(reply);
   }
 
   async switchModel(chatId: string, agent: Agent, model: string): Promise<void> {

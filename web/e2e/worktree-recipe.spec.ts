@@ -101,6 +101,12 @@ test('worktree setup consent dialog lists recipe items and handles Allow once', 
   await expect(dialog.getByRole('button', { name: 'Always for this repo' })).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Skip' })).toBeVisible();
 
+  await page.mouse.click(2, 2);
+  await expect(dialog).toBeHidden();
+  expect(consentDecision).toBe('');
+  await page.getByRole('button', { name: 'Review recipe', exact: true }).click();
+  await expect(dialog).toBeVisible();
+
   await dialog.getByRole('button', { name: 'Allow once' }).click();
   await expect(dialog).toBeHidden();
   expect(consentDecision).toBe('allow_once');

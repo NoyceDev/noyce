@@ -426,6 +426,14 @@ export function SplitDividers({ layout, colDividers, rowDividers, highlightEdge,
   onClosePane?: (pane: WorkspacePane) => void;
 }) {
   const pointer = useRef<{ start: number; ratio: number; span: number } | undefined>(undefined);
+  const closeResizedPane = (event: PointerEvent<HTMLButtonElement>, pane: WorkspacePane) => {
+    // Removing the divider prevents its lost-pointer-capture handler from clearing the resize state.
+    pointer.current = undefined;
+    event.currentTarget.closest('.chat-workspace')?.removeAttribute('data-resizing');
+    highlightEdge?.();
+    event.currentTarget.releasePointerCapture(event.pointerId);
+    onClosePane?.(pane);
+  };
   return <>
     {colDividers.map((d) => {
       const resize = (next: number, undo = false) => {
@@ -452,8 +460,8 @@ export function SplitDividers({ layout, colDividers, rowDividers, highlightEdge,
           const start = pointer.current;
           if (!start || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
           const next = start.ratio + (event.clientX - start.start) / start.span;
-          if (next < 0.08 && d.leftPane !== 'chat') { pointer.current = undefined; onClosePane?.(d.leftPane); return; }
-          if (next > 0.92 && d.rightPane !== 'chat') { pointer.current = undefined; onClosePane?.(d.rightPane); return; }
+          if (next < 0.08 && d.leftPane !== 'chat') { closeResizedPane(event, d.leftPane); return; }
+          if (next > 0.92 && d.rightPane !== 'chat') { closeResizedPane(event, d.rightPane); return; }
           resize(next);
         }}
         onLostPointerCapture={(event) => {
@@ -493,8 +501,8 @@ export function SplitDividers({ layout, colDividers, rowDividers, highlightEdge,
           const start = pointer.current;
           if (!start || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
           const next = start.ratio + (event.clientY - start.start) / start.span;
-          if (next < 0.08 && d.topPane !== 'chat') { pointer.current = undefined; onClosePane?.(d.topPane); return; }
-          if (next > 0.92 && d.bottomPane !== 'chat') { pointer.current = undefined; onClosePane?.(d.bottomPane); return; }
+          if (next < 0.08 && d.topPane !== 'chat') { closeResizedPane(event, d.topPane); return; }
+          if (next > 0.92 && d.bottomPane !== 'chat') { closeResizedPane(event, d.bottomPane); return; }
           resize(next);
         }}
         onLostPointerCapture={(event) => {
