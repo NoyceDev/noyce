@@ -28,7 +28,7 @@ class ChecksumPackagingTest(unittest.TestCase):
                 (root / 'scripts' / name).write_bytes(b'Synthetic test resource')
             result = subprocess.run([sys.executable, str(root / 'scripts/package-artifacts.py'), '--windows-exe', str(binary), '--windows-setup', str(setup)], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            assets = sorted([output / 'noyce.exe', output / 'Noyce-Setup.exe', output / 'Gnomcode-v1.1.0-windows-x64.zip'])
+            assets = sorted([output / 'noyce.exe', output / 'Noyce-Setup.exe', output / 'Noyce-v1.1.0-windows-x64.zip'])
             expected = ''.join(hashlib.sha256(path.read_bytes()).hexdigest() + '  ' + path.name + '\n' for path in assets).encode()
             for name in ['SHA256SUMS', 'SHA256SUMS-v1.1.0.txt']:
                 self.assertEqual((output / name).read_bytes(), expected)
