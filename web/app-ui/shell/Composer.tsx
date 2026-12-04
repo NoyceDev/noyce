@@ -609,8 +609,9 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             {profileError && <p className="error" role="alert">{profileError}</p>}
           </div>}
           <span className="grow" />
-          <button type="button" className="btn sm" aria-haspopup="dialog" aria-expanded={menu === 'dictate'} onClick={() => setMenu(menu === 'dictate' ? null : 'dictate')}>
-            {dictRecording ? 'Recording...' : 'Dictate'}
+          <button type="button" className="btn sm dictate-btn" aria-haspopup="dialog" aria-expanded={menu === 'dictate'}
+            aria-label={dictRecording ? 'Recording, open dictation' : 'Dictate'} onClick={() => setMenu(menu === 'dictate' ? null : 'dictate')}>
+            <Icon name="mic" size={16} /><span className="dictate-label">{dictRecording ? 'Recording...' : 'Dictate'}</span>
           </button>
           {menu === 'dictate' && (
             <div role="dialog" aria-label="Local dictation" className="menu effort-menu" style={menuStyle}>

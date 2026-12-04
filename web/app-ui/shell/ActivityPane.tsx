@@ -196,7 +196,7 @@ export function ActivityPane({
         </div>
       </header>
 
-      <div className="activity-filters" role="region" aria-label="Activity filters">
+      {supported && <div className="activity-filters" role="region" aria-label="Activity filters">
         <div className="activity-filter-row">
           <Select
             className="activity-select"
@@ -240,14 +240,14 @@ export function ActivityPane({
             </button>
           )}
         </div>
-      </div>
+      </div>}
 
       <div className="activity-body" aria-busy={loading || refreshing} data-pending={refreshing && !loading ? 'true' : undefined}>
         {!supported && (
           <div className="activity-empty" role="status">
-            <p className="activity-empty-title">Activity is not available on this connection.</p>
+            <p className="activity-empty-title">Activity shows on your computer</p>
             <p className="activity-empty-sub">
-              This connection (phone link, account or demo) does not carry the activity feed, so an empty list would be misleading. Open Noyce on the computer that runs your agents to see activity across worktrees.
+              Open Noyce on the computer that runs your agents to see activity across all worktrees.
             </p>
           </div>
         )}

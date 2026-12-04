@@ -384,9 +384,12 @@ a.btn { text-decoration: none; cursor: pointer; }
 .composer { container-type: inline-size; }
 @container (max-width: 460px) { .model-btn > .ellipsis > .sub { display: none; } }
 @container (max-width: 340px) { .model-btn > .sub { display: none; } }
+/* On a phone the bar stays one row: the agent name truncates and Dictate keeps only its icon. */
+.dictate-btn { display: inline-flex; align-items: center; gap: 6px; }
 @container (max-width: 460px) {
-  .composer .bar { flex-wrap: wrap; }
-  .composer .bar > .model-btn[aria-haspopup='menu'] { flex: 1 1 calc(100% - 56px); }
+  .composer .bar > .model-btn[aria-haspopup='menu'] { min-width: 72px; }
+  .dictate-btn { width: 34px; padding: 0; justify-content: center; }
+  .dictate-label { display: none; }
 }
 .model-btn { height: 34px; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text); min-width: 0; }
 .model-btn:hover { background: var(--hover); }
@@ -1596,7 +1599,10 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
   display: flex;
   min-width: 260px;
   max-width: 520px;
-  border-left: 1px solid var(--line);
+  /* A pane like the chat and diff panes: a bordered card with the same corner radius. */
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  overflow: hidden;
   background: var(--panel);
 }
 
@@ -1615,7 +1621,7 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
   align-items: center;
   justify-content: space-between;
   gap: var(--s2);
-  padding: var(--s3) var(--s3) var(--s2);
+  padding: 10px var(--s3);
   border-bottom: 1px solid var(--line);
 }
 
@@ -1651,7 +1657,6 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
   gap: var(--s2);
   padding: var(--s2) var(--s3);
   border-bottom: 1px solid var(--line);
-  background: var(--surface, var(--panel));
 }
 
 .activity-filter-row {
@@ -1838,7 +1843,8 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
     max-width: none;
     min-width: 0;
     z-index: 60;
-    border-left: 0;
+    border: 0;
+    border-radius: 0;
     padding-top: env(safe-area-inset-top, 0px);
     padding-bottom: env(safe-area-inset-bottom, 0px);
   }

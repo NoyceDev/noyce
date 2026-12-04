@@ -10,7 +10,7 @@ test('ActivityPane uses shared LoadingState and has no emojis', () => {
   const src = fs.readFileSync(panePath, 'utf8');
   assert.match(src, /import \{ LoadingState, SkRows \} from '\.\.\/ui\/Skeleton';/);
   assert.match(src, /<LoadingState/);
-  assert.match(src, /not available on this connection/);
+  assert.match(src, /Activity shows on your computer/);
   assert.match(src, /latest\.current/);
   assert.match(src, /Needs attention only/);
   assert.match(src, /What:/);
