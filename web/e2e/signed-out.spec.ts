@@ -25,7 +25,7 @@ test('signed-out desktop shows a calm banner, opens Account sign-in, and clears 
   const banner = page.locator('.account-banner');
   await expect(banner).toBeVisible();
   await expect(banner).toContainText('This desktop is signed out');
-  await expect(banner).toContainText('Phone Remote and cloud sync of usage totals are paused');
+  await expect(banner).toContainText('Phone Remote needs an account');
 
   // Clicking Sign in opens Settings directly on the Account section.
   await banner.getByRole('button', { name: 'Sign in' }).click();
@@ -37,7 +37,7 @@ test('signed-out desktop shows a calm banner, opens Account sign-in, and clears 
   // Devices and phone also shows the signed-out status and links back to Account.
   await dialog.getByRole('button', { name: 'Devices and phone' }).click();
   await expect(dialog.getByRole('heading', { level: 1 })).toHaveText('Devices and phone');
-  await expect(dialog.locator('.notice')).toContainText('Phone Remote and cloud sync of usage totals are paused');
+  await expect(dialog.locator('.notice')).toContainText('Phone Remote needs an account');
   await dialog.locator('.notice').getByRole('button', { name: 'Sign in' }).click();
   await expect(dialog.getByRole('heading', { level: 1 })).toHaveText('Account');
 

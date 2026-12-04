@@ -192,12 +192,39 @@ fn synced_quota(mut snapshots: Vec<noyce_core::QuotaSnapshot>) -> Vec<noyce_core
     snapshots
 }
 
+/// Runs once: account sync used to be on by default, so a desktop that was already signed in
+/// with the default keeps publishing. Every later sign-in leaves it off until turned on.
+fn keep_existing_account_sync(db: &Database, signed_in: bool) -> Result<(), noyce_store::Error> {
+    const DONE: &str = "account_sync_default_off";
+    if db.conn_query_pref(DONE)?.is_some() {
+        return Ok(());
+    }
+    if signed_in && db.conn_query_pref("feature_toggles")?.is_none() {
+        db.set_feature_toggles(&noyce_core::FeatureToggles {
+            account_sync_enabled: true,
+            ..noyce_core::FeatureToggles::default()
+        })?;
+    }
+    db.conn_execute_pref(DONE, "1")
+}
+
 /// Pushes a privacy-filtered live snapshot every minute after the user pairs an account.
 pub fn spawn_cloud_sync(
     db: Arc<Mutex<Database>>,
     remote: Arc<crate::remote::RemoteManager>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
+        let signed_in = noyce_platform::noyce_home().join("session.json").exists();
+        let shared = Arc::clone(&db);
+        if !matches!(
+            tokio::task::spawn_blocking(move || {
+                keep_existing_account_sync(&shared.blocking_lock(), signed_in)
+            })
+            .await,
+            Ok(Ok(()))
+        ) {
+            tracing::warn!("could not record the account sync default");
+        }
         let Ok(client) = reqwest::Client::builder()
             .https_only(true)
             .timeout(Duration::from_secs(10))
@@ -978,6 +1005,41 @@ mod tests {
     use super::*;
     use noyce_core::{AgentId, Project, Session, SessionState, Surface, TrustLevel, UsageRecord};
     use noyce_store::SourceCheckpoint;
+
+    #[test]
+    fn account_sync_stays_on_only_for_desktops_already_signed_in_with_the_old_default() {
+        let existing = Database::open_in_memory().expect("db");
+        keep_existing_account_sync(&existing, true).expect("upgrade");
+        assert!(
+            existing
+                .get_feature_toggles()
+                .expect("toggles")
+                .account_sync_enabled
+        );
+
+        let fresh = Database::open_in_memory().expect("db");
+        keep_existing_account_sync(&fresh, false).expect("upgrade signed out");
+        keep_existing_account_sync(&fresh, true).expect("sign in later, restart");
+        assert!(
+            !fresh
+                .get_feature_toggles()
+                .expect("toggles")
+                .account_sync_enabled,
+            "signing in after the upgrade never turns account sync on"
+        );
+
+        let chosen = Database::open_in_memory().expect("db");
+        chosen
+            .set_feature_toggles(&noyce_core::FeatureToggles::default())
+            .expect("explicit choice");
+        keep_existing_account_sync(&chosen, true).expect("upgrade");
+        assert!(
+            !chosen
+                .get_feature_toggles()
+                .expect("toggles")
+                .account_sync_enabled
+        );
+    }
 
     #[test]
     fn saved_credentials_exclude_oauth_provider_tokens() {
