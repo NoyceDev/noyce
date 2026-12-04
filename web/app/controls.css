@@ -74,15 +74,7 @@ html :is(.sp-button-outline, .sp-nav-cta.sp-nav-cta, .sp-site-download, .sp-docs
   transform: translateY(1px);
 }
 
-/* Download rows keep their two-line layout; only their chrome and states are unified. */
-html .sp-download-action.sp-download-action:not(.sp-download-primary) {
-  border: 1px solid var(--sp-border-strong);
-  border-radius: var(--ctl-radius);
-  background: var(--sp-surface);
-  transition: background-color var(--ctl-ease), border-color var(--ctl-ease);
-}
-html .sp-download-action.sp-download-action:not(.sp-download-primary):hover { background: var(--sp-surface-2); }
-html .sp-download-action.sp-download-action { border-radius: var(--ctl-radius); text-align: left; }
+/* Download rows are styled with the platform picker in globals.css. */
 
 /* ---------- Danger (outlined) ---------- */
 html :is(.sp-dev-quiet-danger.sp-dev-quiet-danger, .remote-sheet-forget.remote-sheet-forget, .btn-danger) {
@@ -132,7 +124,7 @@ html body :is(.btn-control, .btn-primary, .btn-danger, .btn-quiet, .sp-console-a
 }
 
 /* ---------- Tabs: underline, sentence case ---------- */
-html :is(.sp-platform-tabs [role="tab"], .sp-tour-tabs button) {
+html .sp-tour-tabs button {
   min-height: 44px; padding: 0 16px;
   border: 0; border-bottom: 2px solid transparent; border-radius: 0;
   background: transparent; color: var(--sp-text-2);
@@ -140,9 +132,9 @@ html :is(.sp-platform-tabs [role="tab"], .sp-tour-tabs button) {
   transition: color var(--ctl-ease), border-color var(--ctl-ease), background-color var(--ctl-ease);
   cursor: pointer;
 }
-html :is(.sp-platform-tabs [role="tab"], .sp-tour-tabs button):hover { color: var(--sp-text); background: var(--ctl-hover-fill); }
-html :is(.sp-platform-tabs [role="tab"], .sp-tour-tabs button):is([aria-selected="true"]) { color: var(--sp-text); border-bottom-color: var(--sp-primary); }
-html :is(.sp-platform-tabs [role="tab"], .sp-tour-tabs button):focus-visible { outline-offset: -2px; }
+html .sp-tour-tabs button:hover { color: var(--sp-text); background: var(--ctl-hover-fill); }
+html .sp-tour-tabs button[aria-selected="true"] { color: var(--sp-text); border-bottom-color: var(--sp-primary); }
+html .sp-tour-tabs button:focus-visible { outline-offset: -2px; }
 
 /* ---------- Segmented control (theme) ---------- */
 html body .sp-theme-control.sp-theme-control button {
