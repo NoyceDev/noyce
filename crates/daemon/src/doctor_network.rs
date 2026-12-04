@@ -1,0 +1,417 @@
+//! Every destination Noyce itself contacts, for `noyce doctor --network`.
+//!
+//! Agents, the embedded browser and commands you run yourself use their own connections and are
+//! not listed. Keep this list in step with the privacy page (`web/app/privacy/page.tsx`).
+
+use noyce_store::Database;
+use serde::Serialize;
+use std::path::Path;
+
+/// Whether Noyce contacts a destination on this install.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Use {
+    /// Turned on: Noyce contacts it on its own schedule.
+    On,
+    /// Turned off or not connected: Noyce does not contact it.
+    Off,
+    /// Contacted only when you ask for it.
+    OnRequest,
+}
+
+impl Use {
+    /// Plain-text badge for the CLI.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::On => "ON",
+            Self::Off => "OFF",
+            Self::OnRequest => "ON REQUEST",
+        }
+    }
+
+    const fn from(on: bool) -> Self {
+        if on { Self::On } else { Self::Off }
+    }
+}
+
+/// One network destination with what it is for and whether this install uses it.
+#[derive(Debug, Clone, Serialize)]
+pub struct Destination {
+    /// Feature name as Settings and the privacy page call it.
+    pub name: &'static str,
+    /// Host names contacted.
+    pub hosts: Vec<String>,
+    /// What is sent and when, in one line.
+    pub purpose: &'static str,
+    /// Whether this install uses it.
+    pub state: Use,
+}
+
+/// Service locations this build talks to.
+#[derive(Debug, Clone)]
+pub struct Endpoints {
+    /// Website origin (update manifest, downloads, notification service).
+    pub website: String,
+    /// Binary releases repository on GitHub.
+    pub releases_repository: String,
+    /// Supabase project URL.
+    pub supabase: String,
+    /// Remote relay WebSocket URL.
+    pub relay: String,
+}
+
+impl Endpoints {
+    /// Bundled branding with the same environment overrides the daemon honours.
+    #[must_use]
+    pub fn current() -> Self {
+        let brand = noyce_core::branding::branding();
+        let pick = |value: fn(&noyce_core::branding::Branding) -> &String| {
+            brand.map(value).cloned().unwrap_or_default()
+        };
+        Self {
+            website: pick(|b| &b.base_url),
+            releases_repository: pick(|b| &b.releases_repository),
+            supabase: crate::sync::cloud_config().0,
+            relay: noyce_core::env::var("REMOTE_RELAY_URL")
+                .unwrap_or_else(|_| pick(|b| &b.remote_relay_url)),
+        }
+    }
+}
+
+/// What this install has turned on.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Setup {
+    /// The update check is on.
+    pub update_check: bool,
+    /// The desktop is signed in to an account.
+    pub signed_in: bool,
+    /// Use this desktop from your phone (Remote) is on, or an older pairing is saved.
+    pub remote: bool,
+    /// Publish usage to your account is on.
+    pub desktop_summary: bool,
+    /// Back up usage history is on.
+    pub usage_backup: bool,
+    /// Exact Claude limits are enabled.
+    pub claude_limits: bool,
+    /// A GitLab token is saved.
+    pub gitlab: bool,
+    /// A Bitbucket token is saved.
+    pub bitbucket: bool,
+    /// A Jira token is saved.
+    pub jira: bool,
+    /// `LINEAR_API_KEY` is set.
+    pub linear: bool,
+    /// Slack is set up.
+    pub slack: bool,
+}
+
+/// Reads what is turned on from Noyce's data folder and database. Never reads token values.
+#[must_use]
+pub fn read_setup(home: &Path, db: Option<&Database>) -> Setup {
+    let owner = std::fs::read(home.join("session.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|session| {
+            session
+                .pointer("/user/id")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        })
+        .filter(|id| !id.is_empty() && !id.contains(['/', '\\', '.']));
+    let account_access = owner.as_ref().is_some_and(|owner| {
+        std::fs::read(home.join("remote-devices").join(owner).join("devices.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .is_some_and(|devices| devices["account_access"] == true)
+    });
+    let toggles = db
+        .and_then(|db| db.get_feature_toggles().ok())
+        .unwrap_or_default();
+    let signed_in = owner.is_some();
+    Setup {
+        update_check: noyce_core::env::var("AUTO_UPDATE").as_deref() != Ok("0")
+            && db.is_none_or(|db| db.get_auto_update_enabled().unwrap_or(true)),
+        signed_in,
+        remote: (signed_in && account_access) || home.join("remote-device.json").exists(),
+        desktop_summary: signed_in && toggles.account_sync_enabled,
+        usage_backup: signed_in && toggles.usage_history_sync_enabled,
+        claude_limits: crate::vendor_limits::enabled_in(&home.join("vendor-limits.json"), "claude"),
+        gitlab: home.join("gitlab-forge.json").exists(),
+        bitbucket: home.join("bitbucket-forge.json").exists(),
+        jira: home.join("jira-credentials.json").exists(),
+        linear: std::env::var_os("LINEAR_API_KEY").is_some_and(|key| !key.is_empty()),
+        slack: db.is_some_and(|db| {
+            db.conn_query_pref("slack_settings")
+                .ok()
+                .flatten()
+                .is_some()
+        }),
+    }
+}
+
+fn host(url: &str) -> String {
+    reqwest::Url::parse(url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .unwrap_or_else(|| url.to_owned())
+}
+
+/// Every destination Noyce itself may contact, with whether this install uses it.
+#[must_use]
+pub fn destinations(endpoints: &Endpoints, setup: &Setup) -> Vec<Destination> {
+    let website = host(&endpoints.website);
+    let supabase = host(&endpoints.supabase);
+    let entry = |name, hosts: &[&str], purpose, state| Destination {
+        name,
+        hosts: hosts.iter().map(|host| (*host).to_owned()).collect(),
+        purpose,
+        state,
+    };
+    vec![
+        entry(
+            "Update check",
+            &[&website],
+            "Reads the update manifest at start-up and every six hours.",
+            Use::from(setup.update_check),
+        ),
+        entry(
+            "Update downloads",
+            &[
+                &website,
+                &host(&endpoints.releases_repository),
+                "objects.githubusercontent.com",
+                "release-assets.githubusercontent.com",
+            ],
+            "Downloads a newer version when the update check finds one.",
+            Use::from(setup.update_check),
+        ),
+        entry(
+            "Account",
+            &[&supabase],
+            "Sign-in and this desktop's entry in your device list (generic name, last seen). Phones save their push addresses here.",
+            Use::from(setup.signed_in),
+        ),
+        entry(
+            "Desktop summary",
+            &[&supabase],
+            "Usage, limits and recent session metadata for your phone, about once a minute. Never chat text.",
+            Use::from(setup.desktop_summary),
+        ),
+        entry(
+            "Usage history backup",
+            &[&supabase],
+            "Per-session and per-turn usage figures, so another device can restore them.",
+            Use::from(setup.usage_backup),
+        ),
+        entry(
+            "Remote relay",
+            &[&host(&endpoints.relay)],
+            "End-to-end encrypted traffic with your phone or browser.",
+            Use::from(setup.remote),
+        ),
+        entry(
+            "Notification service",
+            &[&website],
+            "Which kind of event needs you, for which agent and chat, so your phone gets a push.",
+            Use::from(setup.signed_in && setup.remote),
+        ),
+        entry(
+            "Exact Claude limits",
+            &["api.anthropic.com"],
+            "Your Claude Code sign-in token, every five minutes, to read your usage limits.",
+            Use::from(setup.claude_limits),
+        ),
+        entry(
+            "Price list",
+            &["raw.githubusercontent.com"],
+            "Downloads a public model price file when you refresh prices.",
+            Use::OnRequest,
+        ),
+        entry(
+            "GitHub",
+            &["github.com", "api.github.com"],
+            "Pull requests and tasks, through your own gh command and its sign-in.",
+            Use::OnRequest,
+        ),
+        entry(
+            "GitLab",
+            &["gitlab.com or your GitLab host"],
+            "Merge requests and pipelines, with the token you saved.",
+            Use::from(setup.gitlab),
+        ),
+        entry(
+            "Bitbucket",
+            &["api.bitbucket.org"],
+            "Pull requests and pipelines, with the token you saved.",
+            Use::from(setup.bitbucket),
+        ),
+        entry(
+            "Jira",
+            &["your-site.atlassian.net"],
+            "Linked issues, comments and status changes, with the token you saved.",
+            Use::from(setup.jira),
+        ),
+        entry(
+            "Linear",
+            &["api.linear.app"],
+            "Reads issues with the key in LINEAR_API_KEY.",
+            Use::from(setup.linear),
+        ),
+        entry(
+            "Slack",
+            &["slack.com", "hooks.slack.com"],
+            "Project, agent and event names, with a pull request link. Never chat text.",
+            Use::from(setup.slack),
+        ),
+        entry(
+            "SSH hosts",
+            &["hosts you add"],
+            "Workspaces and port forwards, through your own ssh command.",
+            Use::OnRequest,
+        ),
+    ]
+}
+
+/// Destinations for this install, read from the data folder and database at `db_path`.
+#[must_use]
+pub fn for_cli(db_path: &Path) -> Vec<Destination> {
+    let db = db_path
+        .exists()
+        .then(|| Database::open(db_path).ok())
+        .flatten();
+    destinations(
+        &Endpoints::current(),
+        &read_setup(&noyce_platform::noyce_home(), db.as_ref()),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn endpoints() -> Endpoints {
+        Endpoints {
+            website: "https://noyce.dev".into(),
+            releases_repository: "https://github.com/mwahaj36/gnomcode".into(),
+            supabase: "https://project.supabase.co".into(),
+            relay: "wss://relay.noyce.dev/relay".into(),
+        }
+    }
+
+    fn state(list: &[Destination], name: &str) -> Use {
+        list.iter()
+            .find(|destination| destination.name == name)
+            .map(|destination| destination.state)
+            .expect("destination is listed")
+    }
+
+    #[test]
+    fn every_destination_noyce_contacts_is_listed() {
+        let list = destinations(&endpoints(), &Setup::default());
+        let hosts: Vec<&str> = list
+            .iter()
+            .flat_map(|destination| destination.hosts.iter().map(String::as_str))
+            .collect();
+        for expected in [
+            "noyce.dev",
+            "github.com",
+            "objects.githubusercontent.com",
+            "release-assets.githubusercontent.com",
+            "project.supabase.co",
+            "relay.noyce.dev",
+            "api.anthropic.com",
+            "raw.githubusercontent.com",
+            "api.github.com",
+            "gitlab.com or your GitLab host",
+            "api.bitbucket.org",
+            "your-site.atlassian.net",
+            "api.linear.app",
+            "slack.com",
+            "hooks.slack.com",
+        ] {
+            assert!(hosts.contains(&expected), "{expected} is missing");
+        }
+        let bundled = noyce_core::branding::branding().expect("branding");
+        assert_eq!(host(&bundled.remote_relay_url), "relay.noyce.dev");
+        assert_eq!(host(&bundled.base_url), "noyce.dev");
+    }
+
+    #[test]
+    fn states_follow_this_install() {
+        let off = destinations(&endpoints(), &Setup::default());
+        for name in [
+            "Update check",
+            "Account",
+            "Remote relay",
+            "Desktop summary",
+            "Slack",
+        ] {
+            assert_eq!(state(&off, name), Use::Off, "{name}");
+        }
+        assert_eq!(state(&off, "Price list"), Use::OnRequest);
+        let on = destinations(
+            &endpoints(),
+            &Setup {
+                update_check: true,
+                signed_in: true,
+                remote: true,
+                desktop_summary: true,
+                claude_limits: true,
+                jira: true,
+                ..Setup::default()
+            },
+        );
+        for name in [
+            "Update check",
+            "Update downloads",
+            "Account",
+            "Remote relay",
+            "Notification service",
+            "Desktop summary",
+            "Exact Claude limits",
+            "Jira",
+        ] {
+            assert_eq!(state(&on, name), Use::On, "{name}");
+        }
+        assert_eq!(state(&on, "Usage history backup"), Use::Off);
+    }
+
+    #[test]
+    fn setup_is_read_from_the_data_folder_and_database() {
+        let home = tempfile::tempdir().expect("home");
+        let db = Database::open_in_memory().expect("db");
+        assert_eq!(
+            read_setup(home.path(), Some(&db)),
+            Setup {
+                update_check: read_setup(home.path(), None).update_check,
+                linear: read_setup(home.path(), None).linear,
+                ..Setup::default()
+            },
+            "a fresh install contacts nothing beyond the update check"
+        );
+        let owner = "80000000-0000-0000-0000-000000000008";
+        std::fs::write(
+            home.path().join("session.json"),
+            format!(r#"{{"access_token":"x","user":{{"id":"{owner}"}}}}"#),
+        )
+        .expect("session");
+        let devices = home.path().join("remote-devices").join(owner);
+        std::fs::create_dir_all(&devices).expect("devices");
+        std::fs::write(devices.join("devices.json"), r#"{"account_access":true}"#)
+            .expect("consent");
+        std::fs::write(home.path().join("vendor-limits.json"), r#"{"claude":true}"#)
+            .expect("limits");
+        std::fs::write(home.path().join("bitbucket-forge.json"), "{}").expect("bitbucket");
+        db.set_feature_toggles(&noyce_core::FeatureToggles {
+            usage_history_sync_enabled: true,
+            ..noyce_core::FeatureToggles::default()
+        })
+        .expect("toggles");
+        db.set_auto_update_enabled(false).expect("updates off");
+        let setup = read_setup(home.path(), Some(&db));
+        assert!(setup.signed_in && setup.remote && setup.usage_backup);
+        assert!(setup.claude_limits && setup.bitbucket);
+        assert!(!setup.desktop_summary && !setup.update_check && !setup.gitlab);
+    }
+}

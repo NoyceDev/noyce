@@ -126,8 +126,9 @@ export default function Page() {
           <li><strong>Price list, when you ask:</strong> refreshing model prices downloads a public price file from GitHub.</li>
         </ul>
         <p>
-          <code>noyce doctor --network</code> lists these destinations. Without an account, Remote,
-          notifications, integrations and the update check, Noyce makes no network requests of its own.
+          <code>noyce doctor --network</code> lists every destination in this notice and shows which ones are
+          on for your install. Without an account, Remote, notifications, integrations and the update check,
+          Noyce makes no network requests of its own.
         </p>
       </section>
 
