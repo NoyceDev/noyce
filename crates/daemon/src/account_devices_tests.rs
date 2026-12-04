@@ -25,6 +25,7 @@ async fn native_consent_grants_all_account_devices_across_desktops_and_survives_
         revoked: false,
         offer: None,
         state: String::new(),
+        last_connected_at: None,
     };
     let mut first = load_state(owner).await.expect("first desktop");
     first.remote_enabled = true;
@@ -180,6 +181,7 @@ fn device_request_rejects_paths_and_unbounded_labels() {
         revoked: false,
         offer: None,
         state: String::new(),
+        last_connected_at: None,
     };
     assert!(request.valid());
     request.id = "../outside".into();
@@ -190,8 +192,36 @@ fn device_request_rejects_paths_and_unbounded_labels() {
     assert!(!uuid_owner("../../not-an-account"));
 }
 
+/// Reruns `test` in a child process with a temporary `NOYCE_HOME`; true inside the child.
+fn in_temp_home(test: &str) -> bool {
+    if std::env::var_os("NOYCE_ACCOUNT_DEVICE_TEST").is_some() {
+        return true;
+    }
+    let home = tempfile::tempdir().expect("home");
+    let result = std::process::Command::new(std::env::current_exe().expect("test executable"))
+        .args([
+            &format!("account_devices::tests::{test}"),
+            "--exact",
+            "--nocapture",
+        ])
+        .env("NOYCE_HOME", home.path())
+        .env("NOYCE_ACCOUNT_DEVICE_TEST", "1")
+        .output()
+        .expect("child");
+    assert!(
+        result.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    false
+}
+
 #[tokio::test]
 async fn remove_device_deletes_approved_connection_and_persists() {
+    if !in_temp_home("remove_device_deletes_approved_connection_and_persists") {
+        return;
+    }
     let owner = "30000000-0000-0000-0000-000000000003";
     let devices = AccountDevices::default();
     devices.enable_account_access(owner).await.expect("enable");
@@ -203,6 +233,7 @@ async fn remove_device_deletes_approved_connection_and_persists() {
         revoked: false,
         offer: None,
         state: String::new(),
+        last_connected_at: None,
     };
     let mut state = load_state(owner).await.expect("load");
     state.remote_enabled = true;
@@ -223,4 +254,174 @@ async fn remove_device_deletes_approved_connection_and_persists() {
 
     let updated = load_state(owner).await.expect("reload");
     assert!(!updated.approved.contains_key(&device_id));
+}
+
+fn phone(id: char, last_connected_at: Option<i64>) -> Request {
+    Request {
+        id: id.to_string().repeat(32),
+        public_key: "b".repeat(64),
+        name: "Phone browser".into(),
+        revoked: false,
+        offer: None,
+        state: String::new(),
+        last_connected_at,
+    }
+}
+
+#[test]
+fn devices_idle_past_ninety_days_are_listed_and_admission_keeps_the_saved_time() {
+    let now = 1_000_000_000;
+    let mut state = State {
+        owner: "40000000-0000-0000-0000-000000000004".into(),
+        desktop: "4".repeat(32),
+        account_access: true,
+        remote_enabled: true,
+        ..State::default()
+    };
+    let idle = phone('a', Some(now - TRUST_IDLE_SECONDS - 1));
+    let recent = phone('c', Some(now - TRUST_IDLE_SECONDS));
+    let unknown = phone('d', None);
+    for request in [&idle, &recent, &unknown] {
+        state.approved.insert(request.id.clone(), request.clone());
+    }
+    assert_eq!(state.idle_devices(now), vec![idle.id.clone()]);
+
+    // A directory row has no connection time; admitting it again must not reset the clock.
+    assert!(state.admit(&phone('a', None)));
+    assert_eq!(
+        state.approved[&idle.id].last_connected_at,
+        idle.last_connected_at
+    );
+    assert!(state.admit(&phone('e', None)));
+    assert!(
+        state.approved[&"e".repeat(32)]
+            .last_connected_at
+            .is_some_and(|at| at > now),
+        "a newly approved device counts from now"
+    );
+}
+
+#[tokio::test]
+async fn saved_devices_without_a_connection_time_count_from_now() {
+    if !in_temp_home("saved_devices_without_a_connection_time_count_from_now") {
+        return;
+    }
+    let owner = "50000000-0000-0000-0000-000000000005";
+    let id = "a".repeat(32);
+    let old = json!({
+        "desktop": "5".repeat(32),
+        "account_access": true,
+        "approved": {(id.clone()): {"id": id, "public_key": "b".repeat(64), "name": "Phone browser", "revoked": false}},
+    });
+    write_json(root(owner).join("devices.json"), old)
+        .await
+        .expect("old record");
+    let before = chrono::Utc::now().timestamp();
+    let state = load_state(owner).await.expect("load old record");
+    let saved = state.approved[&id].last_connected_at.expect("backfilled");
+    assert!(saved >= before);
+    assert!(
+        state
+            .idle_devices(chrono::Utc::now().timestamp())
+            .is_empty()
+    );
+    let reloaded = load_state(owner).await.expect("reload");
+    assert_eq!(
+        reloaded.approved[&id].last_connected_at,
+        Some(saved),
+        "the backfilled time is saved, not moved forward on every start"
+    );
+}
+
+#[tokio::test]
+async fn poll_drops_a_device_idle_for_ninety_days_and_deletes_its_directory_row() {
+    if !in_temp_home("poll_drops_a_device_idle_for_ninety_days_and_deletes_its_directory_row") {
+        return;
+    }
+    let owner = "60000000-0000-0000-0000-000000000006";
+    let idle = phone(
+        'a',
+        Some(chrono::Utc::now().timestamp() - TRUST_IDLE_SECONDS - 60),
+    );
+    let mut state = load_state(owner).await.expect("load");
+    state.account_access = true;
+    state.approved.insert(idle.id.clone(), idle.clone());
+    save_state(&state).await.expect("save");
+    let trust_file = root(owner).join(format!("{}.json", idle.id));
+    write_json(trust_file.clone(), json!({}))
+        .await
+        .expect("saved device key");
+
+    let calls = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+    let capture = calls.clone();
+    let row = json!([{"id": idle.id, "public_key": idle.public_key, "name": idle.name, "revoked": false, "state": "approved"}]);
+    let app = axum::Router::new().fallback(axum::routing::any(
+        move |request: axum::extract::Request| {
+            let (capture, row) = (capture.clone(), row.clone());
+            async move {
+                let method = request.method().to_string();
+                let uri = request.uri().to_string();
+                capture.lock().await.push((method.clone(), uri.clone()));
+                axum::Json(if method != "GET" {
+                    json!({})
+                } else if uri.contains("spawnt_device_requests") {
+                    row
+                } else {
+                    json!([{"remote_enabled": true}])
+                })
+            }
+        },
+    ));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("cloud fixture");
+    let address = listener.local_addr().expect("address");
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.expect("serve");
+    });
+    let auth = CloudAuth {
+        user_id: owner.into(),
+        access_token: "synthetic".into(),
+        public_key: "synthetic".into(),
+        base_url: format!("http://{address}"),
+    };
+    let devices = Arc::new(AccountDevices::default());
+    let db = Arc::new(Mutex::new(Database::open_in_memory().expect("database")));
+    devices
+        .poll(&reqwest::Client::new(), &auth, db)
+        .await
+        .expect("poll");
+    server.abort();
+
+    assert!(
+        calls
+            .lock()
+            .await
+            .iter()
+            .any(|(method, uri)| method == "DELETE"
+                && uri.contains("spawnt_device_requests")
+                && uri.contains(&format!("id=eq.{}", idle.id))),
+        "the idle device's directory row is deleted"
+    );
+    assert!(
+        !calls
+            .lock()
+            .await
+            .iter()
+            .any(|(method, uri)| method == "PATCH" && uri.contains("spawnt_device_requests")),
+        "the idle device is not offered a room again"
+    );
+    assert!(
+        devices.view().await["devices"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
+    );
+    assert!(
+        !load_state(owner)
+            .await
+            .expect("reload")
+            .approved
+            .contains_key(&idle.id)
+    );
+    assert!(!trust_file.exists(), "the device's saved key is deleted");
 }

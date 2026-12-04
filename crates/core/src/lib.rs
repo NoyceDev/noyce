@@ -466,9 +466,11 @@ pub struct SubscriptionPlan {
 /// User-configurable retention, backfill, plan, and notification settings (SPEC §3.16).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UserSettings {
-    /// Days to retain raw `usage_record` rows before rolling into `usage_daily` (`None` = forever).
+    /// Days to retain raw `usage_record` rows before rolling into a daily summary (`None` =
+    /// forever). Not applied yet: no daily rollup exists, and usage totals, export and the usage
+    /// backup read every raw row, so nothing is deleted.
     pub raw_turns_retention_days: Option<u32>,
-    /// Days to retain `activity_event` rows (`None` = forever).
+    /// Days to retain `activity_event` rows (`None` = forever). Applied hourly by the daemon.
     pub activity_retention_days: Option<u32>,
     /// Days of historical logs to backfill on initial scan (`0..=30`).
     pub initial_backfill_days: u32,
@@ -511,16 +513,15 @@ impl Default for UserSettings {
     }
 }
 
-/// Feature toggles for the subsystems frozen during 1.0 development (E3, ADR 0049). Both are
-/// on by default now that they are exercised: a feature nobody can find is a feature that
-/// looks broken. Each stays switchable in Settings, and account sync still publishes nothing
-/// until the person signs in and registers a desktop themselves.
+/// Feature toggles for the subsystems frozen during 1.0 development (E3, ADR 0049). Scheduled
+/// messages are on by default. Account sync is off by default: signing in never starts
+/// publishing on its own, the person turns it on in Settings > Account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FeatureToggles {
     /// Deliver and create scheduled prompts (local only).
     pub scheduled_messages_enabled: bool,
-    /// Publish the account metadata snapshot that the web console reads.
+    /// Publish the account metadata snapshot that the web console reads (opt-in, off by default).
     pub account_sync_enabled: bool,
     /// Back up per-record usage history to the paired Supabase account (opt-in, off by default).
     #[serde(default)]
@@ -534,7 +535,7 @@ impl Default for FeatureToggles {
     fn default() -> Self {
         Self {
             scheduled_messages_enabled: true,
-            account_sync_enabled: true,
+            account_sync_enabled: false,
             usage_history_sync_enabled: false,
             keep_awake_for_remote: false,
         }

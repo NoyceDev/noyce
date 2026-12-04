@@ -1,6 +1,7 @@
 //! Explicit native consent grants Remote to authenticated devices on the same account.
 
 use crate::remote::{RemoteError, RemoteManager};
+use crate::remote_trust::TRUST_IDLE_SECONDS;
 use crate::sync::CloudAuth;
 use noyce_store::Database;
 use serde::{Deserialize, Serialize};
@@ -19,6 +20,9 @@ struct Request {
     offer: Option<Value>,
     #[serde(default, skip_serializing)]
     state: String,
+    /// Unix time the device last connected. Kept only in the saved approved record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_connected_at: Option<i64>,
 }
 
 impl Request {
@@ -53,8 +57,33 @@ impl State {
         if !self.account_access || !self.remote_enabled || request.revoked || !request.valid() {
             return false;
         }
-        self.approved.insert(request.id.clone(), request.clone());
+        // The directory row never carries the connection time: keep the saved one.
+        let last_connected_at = self
+            .approved
+            .get(&request.id)
+            .and_then(|approved| approved.last_connected_at)
+            .unwrap_or_else(|| chrono::Utc::now().timestamp());
+        self.approved.insert(
+            request.id.clone(),
+            Request {
+                last_connected_at: Some(last_connected_at),
+                ..request.clone()
+            },
+        );
         true
+    }
+
+    /// Approved devices that have not connected within the trust window.
+    fn idle_devices(&self, now: i64) -> Vec<String> {
+        self.approved
+            .iter()
+            .filter(|(_, request)| {
+                request
+                    .last_connected_at
+                    .is_some_and(|at| now.saturating_sub(at) > TRUST_IDLE_SECONDS)
+            })
+            .map(|(id, _)| id.clone())
+            .collect()
     }
 }
 
@@ -68,6 +97,15 @@ fn root(owner: &str) -> PathBuf {
     noyce_platform::noyce_home()
         .join("remote-devices")
         .join(owner)
+}
+
+/// Ends a device's Remote trust: closes its room, or deletes its saved key when no room is open.
+async fn close_device(state: &mut State, device_id: &str) -> Result<(), RemoteError> {
+    if let Some(room) = state.rooms.remove(device_id) {
+        room.revoke().await?;
+        return Ok(());
+    }
+    crate::remote::clear_trust_at(root(&state.owner).join(format!("{device_id}.json"))).await
 }
 
 async fn write_json(path: PathBuf, value: Value) -> Result<(), RemoteError> {
@@ -97,7 +135,7 @@ async fn load_state(owner: &str) -> Result<State, RemoteError> {
         }
         None => return Err(RemoteError::Persistence),
     };
-    let approved: BTreeMap<String, Request> = if value.is_null() {
+    let mut approved: BTreeMap<String, Request> = if value.is_null() {
         BTreeMap::new()
     } else {
         serde_json::from_value(value["approved"].clone()).map_err(|_| RemoteError::Persistence)?
@@ -107,6 +145,11 @@ async fn load_state(owner: &str) -> Result<State, RemoteError> {
         .any(|(id, request)| id != &request.id || !request.valid())
     {
         return Err(RemoteError::Persistence);
+    }
+    // Records saved before connection times were kept count from now, never as already idle.
+    let now = chrono::Utc::now().timestamp();
+    for request in approved.values_mut() {
+        request.last_connected_at.get_or_insert(now);
     }
     let state = State {
         owner: owner.to_owned(),
@@ -173,6 +216,25 @@ impl AccountDevices {
         Ok(())
     }
 
+    /// Records that an approved device just connected, so it keeps its trust.
+    pub(crate) async fn device_connected(&self, device_id: &str) {
+        let mut state = self.state.lock().await;
+        let now = chrono::Utc::now().timestamp();
+        let Some(request) = state.approved.get_mut(device_id) else {
+            return;
+        };
+        if request
+            .last_connected_at
+            .is_some_and(|at| (0..60).contains(&now.saturating_sub(at)))
+        {
+            return;
+        }
+        request.last_connected_at = Some(now);
+        if save_state(&state).await.is_err() {
+            tracing::warn!("could not save when a paired device last connected");
+        }
+    }
+
     pub(crate) async fn changed(&self) {
         self.changed.notified().await;
     }
@@ -214,7 +276,11 @@ impl AccountDevices {
             } else {
                 false
             };
-            devices.push(json!({"id":request.id,"name":request.name,"state":"account","connected":connected}));
+            let last_seen_at = request
+                .last_connected_at
+                .and_then(|at| chrono::DateTime::from_timestamp(at, 0))
+                .map(|at| at.to_rfc3339());
+            devices.push(json!({"id":request.id,"name":request.name,"state":"account","connected":connected,"last_seen_at":last_seen_at}));
         }
         json!({"type":"devices","desktop_id":state.desktop,"account_access":state.account_access,"remote_enabled":state.remote_enabled,"devices":devices,"directory_error":state.directory_error})
     }
@@ -266,9 +332,7 @@ impl AccountDevices {
         device_id: &str,
     ) -> Result<(), RemoteError> {
         let mut state = self.state.lock().await;
-        if let Some(room) = state.rooms.remove(device_id) {
-            let _ = room.revoke().await;
-        }
+        let _ = close_device(&mut state, device_id).await;
         state.approved.remove(device_id);
         save_state(&state).await?;
         let desktop = state.desktop.clone();
@@ -370,7 +434,7 @@ impl AccountDevices {
             state.directory_error = true;
             return Err(RemoteError::Relay);
         }
-        let requests: BTreeMap<_, _> = response
+        let mut requests: BTreeMap<_, _> = response
             .into_iter()
             .map(|request| (request.id.clone(), request))
             .collect();
@@ -386,11 +450,43 @@ impl AccountDevices {
             .map(|(id, _)| id.clone())
             .collect();
         for id in revoked {
-            if let Some(room) = state.rooms.remove(&id) {
-                room.revoke().await?;
-            }
+            close_device(&mut state, &id).await?;
             state.approved.remove(&id);
             save_state(&state).await?;
+        }
+        // A device that has not connected for 90 days loses trust: its room closes and its
+        // directory row is deleted, as when it is removed in Settings. It can ask again.
+        let now = chrono::Utc::now().timestamp();
+        for id in state.idle_devices(now) {
+            requests.remove(&id);
+            let connected = match state.rooms.get(&id) {
+                Some(room) => room.status().await.paired,
+                None => false,
+            };
+            if connected {
+                if let Some(request) = state.approved.get_mut(&id) {
+                    request.last_connected_at = Some(now);
+                }
+                save_state(&state).await?;
+                continue;
+            }
+            close_device(&mut state, &id).await?;
+            let deleted = client
+                .delete(format!(
+                    "{}/rest/v1/spawnt_device_requests?user_id=eq.{}&desktop_id=eq.{desktop}&id=eq.{id}",
+                    auth.base_url, auth.user_id
+                ))
+                .header("apikey", &auth.public_key)
+                .bearer_auth(&auth.access_token)
+                .send()
+                .await
+                .and_then(reqwest::Response::error_for_status);
+            // On failure the idle record stays, so the next poll retries the delete instead
+            // of admitting the device again with a fresh connection time.
+            if deleted.is_ok() {
+                state.approved.remove(&id);
+                save_state(&state).await?;
+            }
         }
         let mut connections_changed = false;
         for request in requests.values() {

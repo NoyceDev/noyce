@@ -479,8 +479,8 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
         <section className="notice account-banner" role="status" aria-label="Account status">
           <div className="grow">
             <b>This desktop is signed out</b>
-            <div className="set-desc">Phone Remote and cloud sync of usage totals are paused until you sign in.</div>
-            <div className="set-desc-short">Phone Remote is paused</div>
+            <div className="set-desc">Phone Remote needs an account. Signing in turns nothing on by itself: choose what to share in Settings afterwards.</div>
+            <div className="set-desc-short">Phone Remote needs an account</div>
           </div>
           <button type="button" className="btn primary" onClick={() => openSettings('Account')}>Sign in</button>
         </section>

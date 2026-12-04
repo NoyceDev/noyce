@@ -83,7 +83,7 @@ mod tests {
     use tower::ServiceExt;
 
     #[tokio::test]
-    async fn features_are_on_by_default_and_roundtrip() {
+    async fn feature_defaults_and_roundtrip() {
         let dir = tempdir().expect("tempdir");
         let db = Arc::new(Mutex::new(
             Database::open(&dir.path().join("state.db")).expect("open db"),
@@ -92,7 +92,10 @@ mod tests {
         let initial = handle_remote(&db, &json!({ "type": "features.get" })).await;
         assert_eq!(initial["type"], "features");
         assert_eq!(initial["features"]["scheduled_messages_enabled"], true);
-        assert_eq!(initial["features"]["account_sync_enabled"], true);
+        assert_eq!(
+            initial["features"]["account_sync_enabled"], false,
+            "signing in never starts account sync on its own"
+        );
         assert_eq!(initial["features"]["usage_history_sync_enabled"], false);
 
         // Turning one off is saved, and turning it back on is saved too.

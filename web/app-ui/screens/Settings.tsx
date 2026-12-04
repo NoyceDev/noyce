@@ -686,13 +686,13 @@ function Devices({ api, onOpenAccount }: { api: DesktopApi; onOpenAccount: () =>
         <section className="notice" role="status" aria-label="Account status">
           <div className="grow">
             <b>This desktop is signed out</b>
-            <div className="set-desc">Phone Remote and cloud sync of usage totals are paused until you sign in.</div>
+            <div className="set-desc">Phone Remote needs an account. Signing in does not turn it on: you choose that here afterwards.</div>
           </div>
           <button type="button" className="btn primary" onClick={onOpenAccount}>Sign in</button>
         </section>
       )}
       <Group>
-        <Row title="Use this desktop from your phone" desc={account.value?.paired ? 'Any device signed in to your account can open its chats.' : 'Sign in under Account first.'}>
+        <Row title="Use this desktop from your phone" desc={account.value?.paired ? 'When on, any device signed in to your account can open its chats. Signing in does not turn this on.' : 'Sign in under Account first.'}>
           <Switch label="Use this desktop from your phone" disabled={!account.value?.paired} on={Boolean(d.value?.account_access)} onChange={(on) => d.save(() => api.post('remote/devices', { type: on ? 'enable_account_access' : 'disable_account_access', remote_access_confirmed: on }))} />
         </Row>
       </Group>
@@ -722,7 +722,7 @@ function Account({ api }: { api: DesktopApi }) {
   const github = async () => {
     setNote('');
     try {
-      const { url } = await api.post<{ url: string }>('auth/oauth/start', { provider: 'github', remote_access_confirmed: true });
+      const { url } = await api.post<{ url: string }>('auth/oauth/start', { provider: 'github' });
       window.open(url, '_blank', 'noopener');
       setNote('Finish signing in with GitHub in your browser.');
       const until = Date.now() + 10 * 60000;
@@ -746,7 +746,7 @@ function Account({ api }: { api: DesktopApi }) {
           </Row>
         </Group>
         <Group title="What this desktop shares">
-          <Row title="Publish usage to your account" desc="Lets your phone show limits, spend and activity. Chat text is never sent.">
+          <Row title="Publish usage to your account" desc="Lets your phone show limits, spend and activity. Chat text is never sent. Off by default.">
             <Switch label="Publish usage to your account" on={Boolean(features.value?.account_sync_enabled)} onChange={(on) => setFeature('account_sync_enabled', on)} />
           </Row>
           <Row title="Back up usage history" desc="Restore your history on a new computer. Off by default.">
@@ -764,7 +764,7 @@ function Account({ api }: { api: DesktopApi }) {
       <section className="notice" role="status" aria-label="Account status">
         <div className="grow">
           <b>This desktop is signed out</b>
-          <div className="set-desc">Phone Remote and cloud sync of usage totals are paused. Sign in below to reconnect this desktop without restarting.</div>
+          <div className="set-desc">Signing in shares nothing by itself. Afterwards, choose what this desktop shares here, and turn on phone access in Devices and phone.</div>
         </div>
       </section>
       <Group>
@@ -775,7 +775,7 @@ function Account({ api }: { api: DesktopApi }) {
       <Group title="Or use email">
         <form className="set-form" onSubmit={(e) => {
           e.preventDefault();
-          session.save(() => api.post('auth/signin', { email: email.trim(), password, remote_access_confirmed: true }).then(() => {
+          session.save(() => api.post('auth/signin', { email: email.trim(), password }).then(() => {
             setPassword('');
             notifyDesktopAccountChanged();
           }, (e: unknown) => {

@@ -101,40 +101,45 @@ mod tests {
     use tower::ServiceExt as _;
 
     #[tokio::test]
-    async fn native_link_requires_account_wide_consent_before_auth_or_persistence() {
+    async fn remote_needs_explicit_consent_but_sign_in_does_not_turn_it_on() {
         let app = build_router(AppState {
             db: Arc::new(Mutex::new(Database::open_in_memory().expect("database"))),
             bearer_token: "consent-test".into(),
             orchestrator: None,
             remote: Arc::new(crate::remote::RemoteManager::new()),
         });
-        for path in [
-            "/api/v1/auth/signin",
-            "/api/v1/auth/session",
-            "/api/v1/remote/devices",
-        ] {
-            let request = Request::builder()
+        let post = |path: &str, body: &'static str| {
+            Request::builder()
                 .method("POST")
                 .uri(path)
                 .header("Host", "127.0.0.1")
                 .header("Authorization", "Bearer consent-test")
                 .header("Content-Type", "application/json")
-                .body(Body::from(if path.ends_with("devices") {
+                .body(Body::from(body))
+                .expect("request")
+        };
+        assert_eq!(
+            app.clone()
+                .oneshot(post(
+                    "/api/v1/remote/devices",
                     r#"{"type":"enable_account_access"}"#
-                } else {
-                    "{}"
-                }))
-                .expect("request");
-            assert_eq!(
-                app.clone()
-                    .oneshot(request)
-                    .await
-                    .expect("response")
-                    .status(),
-                StatusCode::PRECONDITION_REQUIRED,
-                "linking must require explicit account-wide access consent before any network/write: {path}"
-            );
-        }
+                ))
+                .await
+                .expect("response")
+                .status(),
+            StatusCode::PRECONDITION_REQUIRED,
+            "Remote must require explicit account-wide consent before any network or write"
+        );
+        // Signing in asks for no Remote consent because it no longer turns Remote on. A request
+        // without credentials fails validation before any network call.
+        assert_eq!(
+            app.clone()
+                .oneshot(post("/api/v1/auth/signin", "{}"))
+                .await
+                .expect("response")
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
     }
 
     #[tokio::test]

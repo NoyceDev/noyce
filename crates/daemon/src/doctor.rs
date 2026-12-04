@@ -8,6 +8,9 @@ use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::AsyncReadExt as _;
 
+#[path = "doctor_network.rs"]
+pub mod network;
+
 const FIVE_GIB: u64 = 5 * 1024 * 1024 * 1024;
 const HUNDRED_MIB: u64 = 100 * 1024 * 1024;
 const CLAUDE_REFRESH_WARN_MS: i64 = 30 * 60 * 1000;

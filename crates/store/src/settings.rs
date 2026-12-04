@@ -312,6 +312,25 @@ impl Database {
             .unwrap_or_default())
     }
 
+    /// Returns the retention and backfill settings, or their defaults when none were saved.
+    ///
+    /// # Errors
+    /// Returns [`Error`] on SQLite query failure.
+    pub fn get_user_settings(&self) -> Result<noyce_core::UserSettings, Error> {
+        Ok(self
+            .conn_query_pref("user_settings")?
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default())
+    }
+
+    /// Persists the retention and backfill settings in `desktop_preferences`.
+    ///
+    /// # Errors
+    /// Returns [`Error`] on SQLite write or JSON serialization failure.
+    pub fn set_user_settings(&self, settings: &noyce_core::UserSettings) -> Result<(), Error> {
+        self.conn_execute_pref("user_settings", &serde_json::to_string(settings)?)
+    }
+
     /// Persists the E3 feature toggles in `desktop_preferences`.
     ///
     /// # Errors

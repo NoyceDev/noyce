@@ -55,7 +55,7 @@ enum Commands {
     },
     /// Run diagnostic checks on local agent log directories and system environment.
     Doctor {
-        /// Display all network endpoints required for licensing, cloud sync, and pricing updates.
+        /// List every network destination Noyce itself contacts, and whether this install uses it.
         #[arg(long)]
         network: bool,
         /// Output diagnostic report as JSON.
@@ -1043,8 +1043,13 @@ async fn cmd_doctor(db_path: &std::path::Path, network: bool, json: bool) -> Res
     use noyce_daemon::doctor::CheckStatus;
 
     let report = noyce_daemon::doctor::run_for_cli(db_path, std::env::current_dir().ok()).await;
+    let destinations = network.then(|| noyce_daemon::doctor::network::for_cli(db_path));
     if json {
-        println!("{}", serde_json::to_string_pretty(&report)?);
+        let mut value = serde_json::to_value(&report)?;
+        if let (Some(destinations), Some(object)) = (&destinations, value.as_object_mut()) {
+            object.insert("network".into(), serde_json::to_value(destinations)?);
+        }
+        println!("{}", serde_json::to_string_pretty(&value)?);
         if report.status == CheckStatus::Fail {
             std::process::exit(1);
         }
@@ -1089,21 +1094,19 @@ async fn cmd_doctor(db_path: &std::path::Path, network: bool, json: bool) -> Res
         );
     }
 
-    if network {
-        println!(
-            "\nNetwork connections (configuration and user actions determine actual traffic):"
-        );
-        println!("  127.0.0.1                Local daemon and PTY services; ports vary");
-        println!(
-            "  Account service          Account authentication, metadata sync and Remote entitlement; configurable"
-        );
-        println!(
-            "  Remote relay             Outbound encrypted Remote traffic after pairing; configurable"
-        );
-        println!("  raw.githubusercontent.com  Optional pricing refresh when requested");
-        println!(
-            "  Browser / agent CLI      Visited websites and installed agents use their own services"
-        );
+    if let Some(destinations) = destinations {
+        println!("\nNetwork destinations Noyce itself contacts (state for this install):");
+        for destination in destinations {
+            println!(
+                "  [{:<10}] {:<21} {}",
+                destination.state.label(),
+                destination.name,
+                destination.hosts.join(", ")
+            );
+            println!("               {:<21} {}", "", destination.purpose);
+        }
+        println!("  127.0.0.1 only: the local service, terminals and agent hooks.");
+        println!("  Agents, the embedded browser and commands you run use their own connections.");
         println!("  No connections are tested by this report.");
     }
 

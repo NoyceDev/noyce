@@ -402,14 +402,18 @@ pub(super) async fn chat_delete_handler(
         .find(|session| session.id == native)
         .and_then(|session| crate::remote::session_host(session, &sessions, &hosted))
         .map_or(id.as_str(), |record| record.session_id.as_str());
-    match db.delete_session_chat_with_host(&native, host) {
-        Ok(deleted_count) => Ok(Json(json!({
-            "ok": true,
-            "session_id": id,
-            "deleted_count": deleted_count
-        }))),
-        Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR),
-    }
+    let attachment_ids = crate::attachments::chat_attachment_ids(&db, &id, &native);
+    let deleted_count = db
+        .delete_session_chat_with_host(&native, host)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    drop(db);
+    // Deleting a chat's history deletes its attachments too, as Settings promises.
+    crate::attachments::remove_chat_attachments_everywhere(attachment_ids).await;
+    Ok(Json(json!({
+        "ok": true,
+        "session_id": id,
+        "deleted_count": deleted_count
+    })))
 }
 
 pub(super) async fn list_conversations_handler(
@@ -563,6 +567,59 @@ mod tests {
         let events_after: Vec<noyce_core::ChatEvent> =
             serde_json::from_slice(&body_after).expect("json");
         assert!(events_after.is_empty());
+    }
+
+    #[tokio::test]
+    async fn deleting_chat_history_deletes_its_attachments() {
+        // Run in a child so the attachment folder lives in a temporary NOYCE_HOME.
+        if std::env::var_os("NOYCE_CHAT_DELETE_TEST").is_none() {
+            let home = tempfile::tempdir().expect("home");
+            let result = std::process::Command::new(std::env::current_exe().expect("exe"))
+                .args([
+                    "api::conversation::tests::deleting_chat_history_deletes_its_attachments",
+                    "--exact",
+                ])
+                .env("NOYCE_HOME", home.path())
+                .env("NOYCE_CHAT_DELETE_TEST", "1")
+                .output()
+                .expect("child");
+            assert!(
+                result.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            );
+            return;
+        }
+        let folder = noyce_platform::session_attachments_dir_in(
+            &noyce_platform::attachments_root(),
+            "codex:attached",
+        );
+        std::fs::create_dir_all(&folder).expect("folder");
+        std::fs::write(folder.join("notes.txt"), b"attached").expect("file");
+        let app = build_router(AppState {
+            db: Arc::new(Mutex::new(Database::open_in_memory().expect("db"))),
+            bearer_token: "chat-token".to_owned(),
+            orchestrator: None,
+            remote: Arc::new(crate::remote::RemoteManager::new()),
+        });
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri("/api/v1/sessions/codex:attached/chat")
+                    .header("Host", "127.0.0.1")
+                    .header("Authorization", "Bearer chat-token")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(
+            !folder.exists(),
+            "the chat's attachments are deleted with it"
+        );
     }
 
     #[tokio::test]

@@ -80,9 +80,6 @@ pub(super) async fn auth_session_post_handler(
     Json(payload): Json<serde_json::Value>,
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
-    if payload["remote_access_confirmed"] != true {
-        return Err(StatusCode::PRECONDITION_REQUIRED);
-    }
     let client = reqwest::Client::builder()
         .https_only(true)
         .timeout(std::time::Duration::from_secs(10))
@@ -92,29 +89,7 @@ pub(super) async fn auth_session_post_handler(
     crate::sync::validate_session(&client, &base, &key, &payload)
         .await
         .map_err(|_| StatusCode::BAD_REQUEST)?;
-    crate::sync::save_cloud_session(&session_file_path(), &payload)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let owner = payload
-        .pointer("/user/id")
-        .and_then(Value::as_str)
-        .ok_or(StatusCode::BAD_REQUEST)?;
-    let auth = crate::sync::CloudAuth {
-        user_id: owner.to_owned(),
-        access_token: payload["access_token"]
-            .as_str()
-            .ok_or(StatusCode::BAD_REQUEST)?
-            .to_owned(),
-        base_url: base,
-        public_key: key,
-    };
-    state
-        .remote
-        .devices
-        .set_account_access(&client, &auth, true)
-        .await
-        .map_err(|_| StatusCode::BAD_GATEWAY)?;
-
+    complete_cloud_sign_in(&payload).await?;
     Ok((cors_headers(), Json(json!({ "success": true }))))
 }
 
@@ -124,9 +99,6 @@ pub(super) async fn auth_signin_handler(
     Json(payload): Json<Value>,
 ) -> Result<Json<Value>, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
-    if payload["remote_access_confirmed"] != true {
-        return Err(StatusCode::PRECONDITION_REQUIRED);
-    }
     let email = payload["email"]
         .as_str()
         .filter(|value| value.len() <= 320 && value.contains('@'))
@@ -151,41 +123,24 @@ pub(super) async fn auth_signin_handler(
         .json::<Value>()
         .await
         .map_err(|_| StatusCode::BAD_GATEWAY)?;
-    complete_cloud_sign_in(&state, &client, session, base, key).await?;
+    complete_cloud_sign_in(&session).await?;
     Ok(Json(json!({"success":true})))
 }
 
-/// Saves a Supabase session and links this desktop to the account.
-async fn complete_cloud_sign_in(
-    state: &AppState,
-    client: &reqwest::Client,
-    session: Value,
-    base: String,
-    key: String,
-) -> Result<(), StatusCode> {
-    crate::sync::save_cloud_session(&session_file_path(), &session)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let owner = session
+/// Saves a Supabase session. Signing in turns nothing on by itself: Remote and the account
+/// sharing switches stay as they were until the person changes them in Settings.
+async fn complete_cloud_sign_in(session: &Value) -> Result<(), StatusCode> {
+    if session
         .pointer("/user/id")
         .and_then(Value::as_str)
-        .ok_or(StatusCode::BAD_GATEWAY)?;
-    let auth = crate::sync::CloudAuth {
-        user_id: owner.to_owned(),
-        access_token: session["access_token"]
-            .as_str()
-            .ok_or(StatusCode::BAD_REQUEST)?
-            .to_owned(),
-        base_url: base,
-        public_key: key,
-    };
-    state
-        .remote
-        .devices
-        .set_account_access(client, &auth, true)
+        .is_none()
+        || session["access_token"].as_str().is_none()
+    {
+        return Err(StatusCode::BAD_GATEWAY);
+    }
+    crate::sync::save_cloud_session(&session_file_path(), session)
         .await
-        .map_err(|_| StatusCode::BAD_GATEWAY)?;
-    Ok(())
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 /// One desktop OAuth sign-in in flight: PKCE verifier and when it started.
@@ -219,9 +174,6 @@ pub(super) async fn auth_oauth_start_handler(
     Json(payload): Json<Value>,
 ) -> Result<Json<Value>, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
-    if payload["remote_access_confirmed"] != true {
-        return Err(StatusCode::PRECONDITION_REQUIRED);
-    }
     let provider = match payload["provider"].as_str() {
         Some(p @ ("github" | "google")) => p,
         _ => return Err(StatusCode::BAD_REQUEST),
@@ -276,7 +228,7 @@ fn callback_page(ok: bool) -> axum::response::Html<String> {
 /// pending flow the console started: the code is useless without the in-memory verifier.
 pub(super) async fn auth_callback_handler(
     headers: HeaderMap,
-    State(state): State<AppState>,
+    State(_): State<AppState>,
     axum::extract::Query(query): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> impl IntoResponse {
     let loopback = headers
@@ -311,11 +263,7 @@ pub(super) async fn auth_callback_handler(
     let Ok(session) = response.json::<Value>().await else {
         return callback_page(false);
     };
-    callback_page(
-        complete_cloud_sign_in(&state, &client, session, base, key)
-            .await
-            .is_ok(),
-    )
+    callback_page(complete_cloud_sign_in(&session).await.is_ok())
 }
 
 pub(super) async fn auth_session_delete_handler(
@@ -354,6 +302,50 @@ pub(super) async fn auth_session_delete_handler(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn signing_in_saves_the_session_and_turns_nothing_on() {
+        // Run in a child so the test never touches the real NOYCE_HOME.
+        if std::env::var_os("NOYCE_SIGN_IN_TEST").is_none() {
+            let home = tempfile::tempdir().expect("home");
+            let result = std::process::Command::new(std::env::current_exe().expect("exe"))
+                .args([
+                    "api::account::tests::signing_in_saves_the_session_and_turns_nothing_on",
+                    "--exact",
+                ])
+                .env("NOYCE_HOME", home.path())
+                .env("NOYCE_SIGN_IN_TEST", "1")
+                .output()
+                .expect("child");
+            assert!(
+                result.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            );
+            return;
+        }
+        let session = serde_json::json!({
+            "access_token": "synthetic",
+            "refresh_token": "synthetic",
+            "user": {"id": "70000000-0000-0000-0000-000000000007"}
+        });
+        super::complete_cloud_sign_in(&session)
+            .await
+            .expect("sign in");
+        let home = noyce_platform::noyce_home();
+        assert!(home.join("session.json").exists());
+        assert!(
+            !home.join("remote-devices").exists(),
+            "signing in must not record Remote consent"
+        );
+        let db = noyce_store::Database::open_in_memory().expect("db");
+        assert!(
+            !db.get_feature_toggles()
+                .expect("toggles")
+                .account_sync_enabled
+        );
+    }
+
     #[test]
     fn pkce_challenge_is_unpadded_base64url_sha256() {
         assert_eq!(

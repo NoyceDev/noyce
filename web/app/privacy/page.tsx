@@ -67,12 +67,14 @@ export default function Page() {
         <ul>
           <li><strong>Account:</strong> your email address and the sign-in details Supabase keeps for GitHub sign-in. Your desktop keeps its sign-in in <code>~/.noyce/session.json</code>, readable only by your user.</li>
           <li><strong>Devices:</strong> a generic name such as &ldquo;Desktop 3f2a&rdquo; or &ldquo;Phone 81c0&rdquo;, when it was last seen, and the public key used for Remote. Computer names are not sent.</li>
-          <li><strong>Desktop summary:</strong> while you are signed in, the desktop updates a summary about once a minute so your phone can show it. It holds usage and cost figures, limits, the activity heatmap, project names, and for up to 200 recent sessions the agent, model, state, times and token counts. It never holds chat text, session titles or file paths.</li>
+          <li><strong>Desktop summary:</strong> off unless you turn on &ldquo;Publish usage to your account&rdquo; in Settings. While it is on and you are signed in, the desktop updates a summary about once a minute so your phone can show it. It holds usage and cost figures, limits, the activity heatmap, project names, and for up to 200 recent sessions the agent, model, state, times and token counts. It never holds chat text, session titles or file paths.</li>
           <li><strong>Usage history backup:</strong> off unless you turn it on. It stores per-session and per-turn usage figures (agent, model, project name, times, tokens and cost) so another device can restore them.</li>
         </ul>
         <p>
-          Signing in on the desktop turns on Remote for your account. Any device signed in to the same account
-          can then reach this desktop. Sign out, or remove a device in Settings, to stop that.
+          Signing in on the desktop turns nothing on by itself. Remote, the desktop summary and the usage
+          history backup stay off until you turn them on in Settings. Once you turn on Remote, any device signed
+          in to the same account can reach this desktop. Turn it off, sign out, or remove a device in Settings to
+          stop that.
         </p>
       </section>
 
@@ -87,8 +89,8 @@ export default function Page() {
           connection logs.
         </p>
         <p>
-          A device you pair stays trusted until you sign out on it or remove it in Settings. The encryption has
-          not had an independent security review yet.
+          A device you pair stays trusted until you sign out on it, remove it in Settings, or it does not
+          connect for 90 days. The encryption has not had an independent security review yet.
         </p>
       </section>
 
@@ -124,8 +126,9 @@ export default function Page() {
           <li><strong>Price list, when you ask:</strong> refreshing model prices downloads a public price file from GitHub.</li>
         </ul>
         <p>
-          <code>noyce doctor --network</code> lists these destinations. Without an account, Remote,
-          notifications, integrations and the update check, Noyce makes no network requests of its own.
+          <code>noyce doctor --network</code> lists every destination in this notice and shows which ones are
+          on for your install. Without an account, Remote, notifications, integrations and the update check,
+          Noyce makes no network requests of its own.
         </p>
       </section>
 
@@ -156,7 +159,7 @@ export default function Page() {
       <section>
         <h2>Keeping and deleting data</h2>
         <ul>
-          <li><strong>On your computer:</strong> you control it. Deleting a chat removes Noyce&apos;s copy; the agent&apos;s own log stays where the agent wrote it. To remove everything, quit Noyce and delete <code>~/.noyce</code>.</li>
+          <li><strong>On your computer:</strong> you control it. Deleting a chat removes Noyce&apos;s copy and its attachments; the agent&apos;s own log stays where the agent wrote it. Noyce deletes its record of agent activity (which tools ran and when) after 30 days. To remove everything, quit Noyce and delete <code>~/.noyce</code>.</li>
           <li><strong>In your account:</strong> kept while the account exists. Signing out stops new updates and removes that device&apos;s push address, but does not delete what is already stored.</li>
           <li><strong>Deleting your account:</strong> in the web app or the Android app, open Settings &gt; Account and choose Delete my account. Your account, devices, desktop summaries, usage backup and push addresses are deleted straight away. You can also email <a href={`mailto:${PRIVACY_EMAIL}`}>{PRIVACY_EMAIL}</a> from the address you signed up with, and it is done within 30 days.</li>
         </ul>
