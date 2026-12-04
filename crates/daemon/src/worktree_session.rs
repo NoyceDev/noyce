@@ -1177,14 +1177,18 @@ pub(crate) async fn git_commit_diff(workspace: &Path, sha: &str) -> Result<Strin
 }
 
 async fn require_idle_checkout(top: &Path) -> Result<(), WorktreeError> {
-    if gnomcode_pty::try_list_active_sessions()
-        .map_err(|error| WorktreeError::Io(error.to_string()))?
-        .iter()
-        .any(|record| {
-            crate::agent_for_model("@default", Some(&record.agent)).is_some()
-                && same_or_inside(Path::new(&record.repo_path), top)
-        })
-    {
+    let hosts = match gnomcode_pty::try_list_active_sessions() {
+        Ok(hosts) => hosts,
+        // No sessions folder yet (no agent has run on this machine): nothing can hold the checkout.
+        Err(gnomcode_pty::Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+            Vec::new()
+        }
+        Err(error) => return Err(WorktreeError::Io(error.to_string())),
+    };
+    if hosts.iter().any(|record| {
+        crate::agent_for_model("@default", Some(&record.agent)).is_some()
+            && same_or_inside(Path::new(&record.repo_path), top)
+    }) {
         return Err(WorktreeError::InUse);
     }
     Ok(())
@@ -2689,6 +2693,22 @@ mod tests {
             sh(repo.path(), &["symbolic-ref", "HEAD"]),
             "refs/heads/remote-work"
         );
+    }
+
+    #[tokio::test]
+    async fn branch_switch_works_before_any_agent_has_run() {
+        if !crate::isolated_home(
+            "worktree_session::tests::branch_switch_works_before_any_agent_has_run",
+        ) {
+            return;
+        }
+        assert!(!gnomcode_pty::sessions_dir().exists());
+        let repo = repo();
+        sh(repo.path(), &["branch", "feat/fresh"]);
+        let branch = git_switch_branch(repo.path(), "feat/fresh", false, false)
+            .await
+            .expect("switch on a fresh install");
+        assert_eq!(branch, "feat/fresh");
     }
 
     #[tokio::test]
