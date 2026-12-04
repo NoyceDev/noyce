@@ -101,7 +101,7 @@ export default function Page() {
           your device&apos;s push service: Google Firebase Cloud Messaging on Android, or the push service of your
           browser (Google, Apple, Mozilla or Microsoft). The message never contains chat text, tool output or file
           paths; its link includes the conversation&apos;s identifier. Delivery records are deleted after a day.
-          Turn notifications off in Settings to remove the push address.
+          Turn notifications off in Settings, or sign out on that device, to remove its push address.
         </p>
       </section>
 
@@ -157,17 +157,18 @@ export default function Page() {
         <h2>Keeping and deleting data</h2>
         <ul>
           <li><strong>On your computer:</strong> you control it. Deleting a chat removes Noyce&apos;s copy; the agent&apos;s own log stays where the agent wrote it. To remove everything, quit Noyce and delete <code>~/.noyce</code>.</li>
-          <li><strong>In your account:</strong> kept while the account exists. Signing out stops new updates but does not delete what is already stored.</li>
-          <li><strong>Deleting your account:</strong> email <a href={`mailto:${PRIVACY_EMAIL}`}>{PRIVACY_EMAIL}</a> from the address you signed up with. Your account, devices, desktop summaries, usage backup and push addresses are deleted within 30 days.</li>
+          <li><strong>In your account:</strong> kept while the account exists. Signing out stops new updates and removes that device&apos;s push address, but does not delete what is already stored.</li>
+          <li><strong>Deleting your account:</strong> in the web app or the Android app, open Settings &gt; Account and choose Delete my account. Your account, devices, desktop summaries, usage backup and push addresses are deleted straight away. You can also email <a href={`mailto:${PRIVACY_EMAIL}`}>{PRIVACY_EMAIL}</a> from the address you signed up with, and it is done within 30 days.</li>
         </ul>
       </section>
 
       <section>
         <h2>Your rights</h2>
         <p>
-          You can ask for a copy of the data held in your account, ask for it to be corrected or deleted, or object
-          to its use. Write to <a href={`mailto:${PRIVACY_EMAIL}`}>{PRIVACY_EMAIL}</a>; you will get an answer
-          within 30 days. Account data is used only to provide the features you turned on. You can also complain to
+          You can get a copy of the data held in your account, or delete the account, yourself: in the web app or
+          the Android app, open Settings &gt; Account and choose Export my data or Delete my account. You can also
+          ask for a copy, a correction or deletion, or object to the data&apos;s use, by writing to{" "}
+          <a href={`mailto:${PRIVACY_EMAIL}`}>{PRIVACY_EMAIL}</a>; you will get an answer within 30 days. Account data is used only to provide the features you turned on. You can also complain to
           the data protection authority where you live.
         </p>
       </section>

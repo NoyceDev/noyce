@@ -3,6 +3,7 @@
 import { supabase } from '../../lib/supabase';
 import { publishWidgetSnapshot } from '../../lib/widget-bridge';
 import { forgetDevice } from '../../lib/remote-device';
+import { removeDevicePushBeforeSignOut } from '../../lib/notifications';
 import { RemoteLink } from './remote';
 import { chatFromRow, limitsFromViews, type RawProvider, type RawSession, type RawWindow } from './local';
 import { CHAT_PAGE, catalogModels, isHiddenProject, projectTotals, type ProviderModels, type Agent, type Approval, type Change, type Chat, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust, nothingToStop } from './source';
@@ -29,7 +30,11 @@ export class AccountSource implements Source {
     email: async () => (await supabase.auth.getSession()).data.session?.user.email ?? null,
     signOut: async () => {
       const { data: { session } } = await supabase.auth.getSession();
-      if (session) await forgetDevice(session.user.id, this.link.desktopId || undefined).catch(() => undefined);
+      if (session) {
+        // First, while the session can still authorize it; a failure or timeout never blocks signing out.
+        await removeDevicePushBeforeSignOut();
+        await forgetDevice(session.user.id, this.link.desktopId || undefined).catch(() => undefined);
+      }
       await supabase.auth.signOut();
       this.liveChats = null;
       this.link.reconnect();
