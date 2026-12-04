@@ -15,7 +15,7 @@ test('settings list attachments older builds left in a project and move them onl
   let project = '';
   const daemon = await startDaemon({ seedWith: async (home) => {
     project = path.join(home, 'photo-project');
-    const legacy = path.join(project, '.noyce', 'attachments');
+    const legacy = path.join(project, '.gnomcode', 'attachments');
     await mkdir(legacy, { recursive: true });
     await writeFile(path.join(legacy, 'a1b2c3-holiday.png'), Buffer.alloc(2048, 1));
     const logs = path.join(home, 'claude', 'projects', '-photo-project');
@@ -23,7 +23,7 @@ test('settings list attachments older builds left in a project and move them onl
     const sample = await readFile(path.resolve(__dirname, '../../fixtures/claude-code/v2.1/session_sample.jsonl'), 'utf8');
     await writeFile(path.join(logs, '11111111-1111-4111-8111-111111111111.jsonl'), sample.replaceAll('"/workspace/sample-project"', JSON.stringify(project)));
   } });
-  const legacyFile = path.join(project, '.noyce', 'attachments', 'a1b2c3-holiday.png');
+  const legacyFile = path.join(project, '.gnomcode', 'attachments', 'a1b2c3-holiday.png');
   try {
     // Wait until the daemon has read the fixture chat and knows its project folder.
     await expect.poll(async () => {
@@ -58,7 +58,7 @@ test('settings list attachments older builds left in a project and move them onl
     await confirm.getByRole('button', { name: 'Move files' }).click();
     await expect(group.getByRole('status')).toHaveText('Moved 1 file from photo-project.');
     await expect(group).toContainText('No older attachments in your projects');
-    expect(await exists(path.join(project, '.noyce'))).toBe(false);
+    expect(await exists(path.join(project, '.gnomcode'))).toBe(false);
     const moved = path.join(daemon.home, 'attachments', 'from-project-folders');
     const kept = await readdir(moved, { recursive: true });
     expect(kept.some((name) => String(name).endsWith('a1b2c3-holiday.png'))).toBe(true);

@@ -556,7 +556,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           </button>
           {levels.length > 0 && <button type="button" className="model-btn" ref={effortTrigger}
             aria-haspopup="dialog" aria-expanded={menu === 'effort'} onClick={() => setMenu(menu === 'effort' ? null : 'effort')}>
-            {effort ? effortLabel(effort) : 'Select effort'}
+            <span className="ellipsis">{effort ? effortLabel(effort) : 'Select effort'}</span>
           </button>}
           {menu === 'effort' && levels.length > 0 && <div role="dialog" aria-label="Thinking effort"
             className="menu effort-menu" style={menuStyle}>
@@ -571,9 +571,10 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             {effortError && <p className="error" role="alert">{effortError}</p>}
             <button type="button" className="btn" disabled={effortSaving} onClick={() => { setMenu(null); effortTrigger.current?.focus(); }}>Done</button>
           </div>}
-          {chips && !agent.startsWith('generic-cli:') && <button type="button" className="btn sm" ref={profileTrigger}
+          {chips && !agent.startsWith('generic-cli:') && <button type="button" className="btn sm profile-btn" ref={profileTrigger}
+            aria-label={selectedProfile ? `Profile: ${selectedProfile.label}` : 'Profile'}
             aria-haspopup="dialog" aria-expanded={menu === 'profile'} onClick={() => setMenu(menu === 'profile' ? null : 'profile')}>
-            {selectedProfile ? `Profile: ${selectedProfile.label}` : 'Profile'}
+            <Icon name="user" size={16} /><span className="profile-label">{selectedProfile ? `Profile: ${selectedProfile.label}` : 'Profile'}</span>
           </button>}
           {menu === 'profile' && chips && <div role="dialog" aria-label="Provider profile"
             className="menu effort-menu" style={menuStyle}>
@@ -610,7 +611,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           </div>}
           <span className="grow" />
           <button type="button" className="btn sm dictate-btn" aria-haspopup="dialog" aria-expanded={menu === 'dictate'}
-            aria-label={dictRecording ? 'Recording, open dictation' : 'Dictate'} onClick={() => setMenu(menu === 'dictate' ? null : 'dictate')}>
+            aria-label={dictRecording ? 'Recording...' : 'Dictate'} onClick={() => setMenu(menu === 'dictate' ? null : 'dictate')}>
             <Icon name="mic" size={16} /><span className="dictate-label">{dictRecording ? 'Recording...' : 'Dictate'}</span>
           </button>
           {menu === 'dictate' && (

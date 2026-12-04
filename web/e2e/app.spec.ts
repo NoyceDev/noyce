@@ -2545,7 +2545,7 @@ test('android device: defaults to emulator, runs logs, and passes axe', async ({
   await overview.getByRole('button', { name: /Devices/i }).click();
   await expect(overview.getByRole('combobox', { name: 'Android device' })).toContainText('emulator-5554');
   await overview.getByRole('button', { name: 'Logs', exact: true }).click();
-  await expect(overview.getByText(/Displayed dev\.noyce\.app/)).toBeVisible();
+  await expect(overview.getByText(/Displayed dev\.gnomcode\.app/)).toBeVisible();
 
   const axe = await new AxeBuilder({ page }).include('.overview').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
   expect(axe.violations).toEqual([]);

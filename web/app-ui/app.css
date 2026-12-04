@@ -386,12 +386,17 @@ a.btn { text-decoration: none; cursor: pointer; }
 .composer { container-type: inline-size; }
 @container (max-width: 460px) { .model-btn > .ellipsis > .sub { display: none; } }
 @container (max-width: 340px) { .model-btn > .sub { display: none; } }
-/* On a phone the bar stays one row: the agent name truncates and Dictate keeps only its icon. */
-.dictate-btn { display: inline-flex; align-items: center; gap: 6px; }
+/* On a phone the bar stays one row. The agent name stays whole; Profile and Dictate keep only
+   their icons, and the effort label is the one that truncates. */
+.dictate-btn, .profile-btn { display: inline-flex; align-items: center; gap: 6px; }
+.composer .bar > .model-btn[aria-haspopup='dialog'] { min-width: 0; }
 @container (max-width: 460px) {
-  .composer .bar > .model-btn[aria-haspopup='menu'] { min-width: 72px; }
-  .dictate-btn { width: 34px; padding: 0; justify-content: center; }
-  .dictate-label { display: none; }
+  .composer .bar > .model-btn[aria-haspopup='menu'] { flex: 0 0 auto; max-width: 50%; }
+  .composer .bar > .model-btn[aria-haspopup='dialog'] { padding: 0 8px; }
+  .composer .bar > .grow { display: none; }
+  .composer .bar > .dictate-btn { margin-left: auto; }
+  .dictate-btn, .profile-btn { width: 34px; padding: 0; justify-content: center; }
+  .dictate-label, .profile-label { display: none; }
 }
 .model-btn { height: 34px; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text); min-width: 0; }
 .model-btn:hover { background: var(--hover); }
