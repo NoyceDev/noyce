@@ -10,7 +10,7 @@ import FooterWrapper from "../components/FooterWrapper";
 export const metadata: Metadata = {
   metadataBase: new URL(branding.baseUrl),
   title: { default: "Noyce — The Agentic Development Environment for AI Coding Agents", template: "%s | Noyce" },
-  description: "Open-source Agentic Development Environment. Run Claude Code, Codex and Antigravity in parallel worktrees, review diffs and pull requests, switch agents when a limit runs out, and approve from your phone.",
+  description: `${branding.description}. Run Claude Code, Codex and Antigravity in parallel worktrees, review diffs and pull requests, switch agents when a limit runs out, and approve from your phone.`,
   keywords: ["AI coding agents", "Claude Code", "OpenAI Codex", "Antigravity", "agent orchestrator", "switch AI models", "remote AI agent control", "AI developer tools", "multi-agent"],
   authors: [{ name: "Wahaj", url: "https://github.com/mwahaj36" }], creator: "Wahaj", publisher: "Noyce",
   robots: { index: true, follow: true, googleBot: { index: true, follow: true } },

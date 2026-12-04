@@ -30,7 +30,7 @@
     "typescript": "^5.9.0",
     "typescript-eslint": "^8.72.1"
   },
-  "description": "Noyce local agent desktop",
+  "description": "Noyce, the open-source Agentic Development Environment",
   "author": "Wahaj",
   "dependencies": {
     "electron-squirrel-startup": "^1.0.1"

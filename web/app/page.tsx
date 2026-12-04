@@ -1,11 +1,12 @@
 import LandingClient from "./LandingClient";
+import branding from "../branding.json";
 import { pageMetadata, buildSoftwareAppJsonLd, buildFaqJsonLd, buildWebSiteJsonLd, buildOrganizationJsonLd } from "../lib/seo";
 import { landingFaq } from "../lib/landing-faq";
 
 export const metadata = pageMetadata(
   "",
-  "Noyce: The Open-Source Agentic Development Environment",
-  "Open-source desktop app for Claude Code, Codex and Antigravity: parallel worktrees, Git and PR review, limit handoffs and phone control."
+  branding.description,
+  `${branding.description} (formerly ${branding.formerName}). Run Claude Code, Codex and Antigravity side by side in parallel worktrees.`
 );
 
 const softwareApp = buildSoftwareAppJsonLd();

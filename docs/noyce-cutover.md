@@ -63,5 +63,7 @@ builds that still point there keep working. Do not create a new repository named
 
 ## Naming
 
-Write **Noyce**. Never write "Noyce IDE": another product uses that name. Describe the product as an
-Agentic Development Environment.
+Write **Noyce**. Never write "Noyce IDE" (another product uses that name) or "Noyce ADE". Describe the
+product with one sentence, word for word: "Noyce, the open-source Agentic Development Environment". It
+lives in `web/branding.json` (`description`), and the site and the README add "formerly Gnomcode".
+`web/test/product-description.test.mjs` fails when a package, store manifest or page drifts from it.

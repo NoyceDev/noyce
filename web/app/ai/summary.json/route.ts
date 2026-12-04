@@ -9,7 +9,8 @@ export function GET() {
   return Response.json({
     name: branding.productName,
     url: branding.baseUrl,
-    description: "Noyce is a free, open-source (Apache-2.0) Agentic Development Environment for Claude Code, OpenAI Codex and Google Antigravity. It runs on your own computer, runs agents side by side in Git worktrees, reviews diffs and pull requests, hands a task to another agent when a usage limit runs out, and lets you follow and approve agents from your phone over an end-to-end encrypted connection. It has no telemetry.",
+    description: `${branding.description}, formerly ${branding.formerName}. It is free and open source (Apache-2.0), works with Claude Code, OpenAI Codex and Google Antigravity, runs on your own computer, runs agents side by side in Git worktrees, reviews diffs and pull requests, hands a task to another agent when a usage limit runs out, and lets you follow and approve agents from your phone over an end-to-end encrypted connection. It has no telemetry.`,
+    formerName: branding.formerName,
     category: "Developer tool: Agentic Development Environment",
     license: "Apache-2.0",
     price: "Free",

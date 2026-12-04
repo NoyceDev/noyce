@@ -25,7 +25,7 @@ use std::sync::Arc;
 #[command(
     name = "noyce",
     version,
-    about = "Live mission control for AI coding agents (Claude Code, Codex, Antigravity)"
+    about = "Noyce, the open-source Agentic Development Environment."
 )]
 struct Cli {
     /// Custom path to the SQLite database.
@@ -1395,7 +1395,7 @@ foreach ($lnkPath in @("$DesktopDir\Noyce Console.lnk", "$DesktopDir\Noyce.lnk",
 Start-Process -FilePath "wscript.exe" -ArgumentList "//B `"$InstallDir\run-tray.vbs`"" -WindowStyle Hidden
 Start-Process -FilePath "wscript.exe" -ArgumentList "//B `"$InstallDir\open-console.vbs`"" -WindowStyle Hidden
 Add-Type -AssemblyName System.Windows.Forms
-[System.Windows.Forms.MessageBox]::Show("Noyce has been installed to $InstallDir.`n`n- Desktop & Start Menu shortcuts created for Noyce Console`n- Configured to start automatically on login`n- Mission Control is now running in your system tray.", "Noyce Setup Complete", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information) | Out-Null
+[System.Windows.Forms.MessageBox]::Show("Noyce has been installed to $InstallDir.`n`n- Desktop & Start Menu shortcuts created for Noyce Console`n- Configured to start automatically on login`n- Noyce is now running in your system tray.", "Noyce Setup Complete", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information) | Out-Null
 "#
         );
 

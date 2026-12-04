@@ -144,7 +144,7 @@ if (Test-Path $IconPath) {
 } else {
     $notifyIcon.Icon = [System.Drawing.SystemIcons]::Application
 }
-$notifyIcon.Text = "noyce Mission Control"
+$notifyIcon.Text = "Noyce"
 $notifyIcon.Visible = $true
 
 function Update-TrayIconBadge([int]$count) {
@@ -430,7 +430,7 @@ $timer.Add_Tick({
     } catch {
         $notifyIcon.Text = "noyce: daemon unavailable - click to restart"
         $sessionsHeader.Text = "Local sessions unavailable"
-        $idleSessionItem.Text = "  Open Mission Control to reconnect"
+        $idleSessionItem.Text = "  Open Noyce to reconnect"
         $idleSessionItem.Visible = $true
         foreach ($item in $sessionMenuItems) { $item.Visible = $false }
     }

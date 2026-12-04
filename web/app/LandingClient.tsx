@@ -93,12 +93,12 @@ export default function LandingPage() {
       <section className="pm-hero" aria-labelledby="hero-title">
         <div className="pm-hero-copy pm-width">
           <h1 id="hero-title">{NAME}: every coding agent,<br /> at once.</h1>
-          <p>{NAME} is the open-source Agentic Development Environment. Run Claude Code, Codex and Antigravity side by side, each in its own worktree, and step in only when one needs you.</p>
+          <p>{branding.description}. Run Claude Code, Codex and Antigravity side by side, each in its own worktree, and step in only when one needs you.</p>
           <div className="pm-ctas">
             <Link className="pm-btn pm-btn-primary pm-btn-lg" href="/downloads">{downloadLabel}</Link>
             <a className="pm-btn pm-btn-ghost pm-btn-lg" href="#demo">Try the live demo</a>
           </div>
-          <p className="pm-hero-note">Free and open source under Apache-2.0. Windows, macOS, Linux and Android.</p>
+          <p className="pm-hero-note">Formerly {branding.formerName}. Free and open source under Apache-2.0. Windows, macOS, Linux and Android.</p>
         </div>
         <div className="pm-hero-shot pm-width">
           <div className="pm-glow" aria-hidden="true" />

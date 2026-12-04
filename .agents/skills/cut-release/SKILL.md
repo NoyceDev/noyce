@@ -100,7 +100,7 @@ This runs:
 
 5. **Post-Release Verification (Windows)**:
    - Smoke-test installer: `web/public/downloads/Noyce-Setup.exe`.
-   - Verify Windows Settings -> "Installed apps" displays `Noyce Mission Control vX.Y.Z`.
+   - Verify Windows Settings -> "Installed apps" displays `Noyce` version `X.Y.Z`.
    - Test `Noyce-Uninstall.exe` cleanly purges services, registry entries, and shortcuts.
 
 6. **Finish the cross-platform release** (macOS/Linux binaries, npm packages, GitHub release, website, npm publish — everything that needs no secret, only an authenticated `gh`/`npm`/`vercel`):

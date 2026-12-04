@@ -1,7 +1,7 @@
 {
   "name": "Noyce — The Agentic Development Environment for AI Coding Agents",
   "short_name": "Noyce",
-  "description": "Open-source Agentic Development Environment. Run Claude Code, Codex and Antigravity in parallel worktrees, review diffs and pull requests, and approve from your phone.",
+  "description": "Noyce, the open-source Agentic Development Environment. Run Claude Code, Codex and Antigravity in parallel worktrees, review diffs and pull requests, and approve from your phone.",
   "start_url": "/console?source=pwa",
   "scope": "/",
   "display": "standalone",

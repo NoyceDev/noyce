@@ -1,8 +1,8 @@
-# Noyce ADE
+# Noyce
 
-**The open-source Agentic Development Environment.**
+**Noyce, the open-source Agentic Development Environment.** Formerly Gnomcode.
 
-Noyce ADE is an open-source, local-first Agentic Development Environment for [Claude Code](https://claude.com/product/claude-code), [Codex](https://openai.com/codex/), [Antigravity](https://antigravity.google/), and generic CLIs. Run agents in parallel across isolated Git worktrees, edit in Monaco, review diffs, open pull requests and run the review loop on GitHub, GitLab and Bitbucket, orchestrate DAG workers, test web/mobile/desktop surfaces, and approve from your phone over an end-to-end encrypted connection. It runs on your own computer, needs no account to start, and has no telemetry.
+Noyce is local-first and works with [Claude Code](https://claude.com/product/claude-code), [Codex](https://openai.com/codex/), [Antigravity](https://antigravity.google/), and generic CLIs. Run agents in parallel across isolated Git worktrees, edit in Monaco, review diffs, open pull requests and run the review loop on GitHub, GitLab and Bitbucket, orchestrate DAG workers, test web/mobile/desktop surfaces, and approve from your phone over an end-to-end encrypted connection. It runs on your own computer, needs no account to start, and has no telemetry.
 
 <p align="center">
   <a href="https://noyce.dev">Website</a> &middot;

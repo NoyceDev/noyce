@@ -1,6 +1,6 @@
 [package]
 name = "noyce"
-description = "Live mission control for AI coding agents: the noyce CLI."
+description = "Noyce, the open-source Agentic Development Environment."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

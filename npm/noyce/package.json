@@ -1,7 +1,7 @@
 {
   "name": "@noycedev/cli",
   "version": "2.0.0",
-  "description": "Noyce: the open-source Agentic Development Environment for Claude Code, Codex and Antigravity, as a standalone CLI",
+  "description": "Noyce, the open-source Agentic Development Environment",
   "license": "Apache-2.0",
   "bin": {
     "noyce": "bin/noyce.js"

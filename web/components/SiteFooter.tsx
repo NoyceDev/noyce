@@ -10,7 +10,7 @@ export default function SiteFooter() {
     <div className="pm-width pm-footer-grid">
       <div className="pm-footer-intro">
         <Link className="pm-brand" href="/"><BrandMark /><span>{NAME}</span></Link>
-        <p>The open-source Agentic Development Environment. Every coding agent, at once.</p>
+        <p>{branding.description}. Formerly {branding.formerName}.</p>
       </div>
       <nav aria-label="Product"><h2>Product</h2><Link href="/downloads">Download</Link><Link href="/#demo">Live demo</Link><Link href="/changelog">Changelog</Link><Link href="/console">Open the web app</Link></nav>
       <nav aria-label="Resources"><h2>Resources</h2><Link href="/docs">Documentation</Link><Link href="/docs/getting-started">Get started</Link><Link href="/docs/supported-agents">Supported agents</Link><a href={branding.sourceRepository} rel="noopener">GitHub</a></nav>

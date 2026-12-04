@@ -1,6 +1,6 @@
 # noyce
 
-The command-line app for [Noyce ADE](https://noyce.dev), the open-source Agentic Development Environment for Claude Code, Codex and Antigravity.
+The command-line app for [Noyce](https://noyce.dev): Noyce, the open-source Agentic Development Environment, for Claude Code, Codex and Antigravity. Formerly Gnomcode.
 
 ## Install
 

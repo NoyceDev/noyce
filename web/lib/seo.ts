@@ -55,7 +55,8 @@ export function buildSoftwareAppJsonLd() {
     "image": `${branding.baseUrl}/og-image.png`,
     "author": { "@type": "Person", "name": "Wahaj", "url": "https://github.com/mwahaj36" },
     "sameAs": ["https://github.com/NoyceDev/noyce", "https://www.npmjs.com/package/@noycedev/cli"],
-    "description": "Open-source, local-first Agentic Development Environment for Claude Code, OpenAI Codex and Antigravity: parallel worktrees, Git and pull request review, limit handoffs and encrypted phone control.",
+    "alternateName": branding.formerName,
+    "description": `${branding.description}, for Claude Code, OpenAI Codex and Antigravity: parallel worktrees, Git and pull request review, limit handoffs and encrypted phone control.`,
     "url": branding.baseUrl,
     "softwareVersion": packageInfo.version,
     "dateModified": SITE_UPDATED,
@@ -84,7 +85,8 @@ export function buildWebSiteJsonLd() {
     "name": "Noyce",
     "url": branding.baseUrl,
     "dateModified": SITE_UPDATED,
-    "description": "Open-source Agentic Development Environment for Claude Code, OpenAI Codex and Antigravity: parallel worktrees, pull request review, agent handoffs, usage and quota tracking, and phone control.",
+    "alternateName": branding.formerName,
+    "description": `${branding.description}, for Claude Code, OpenAI Codex and Antigravity: parallel worktrees, pull request review, agent handoffs, usage and quota tracking, and phone control.`,
     "publisher": { "@type": "Organization", "name": "Noyce", "url": branding.baseUrl, "logo": `${branding.baseUrl}/icons/noyce-192.png`, "sameAs": ["https://github.com/NoyceDev/noyce"] }
   };
 }
@@ -126,6 +128,8 @@ export function buildOrganizationJsonLd() {
     "@context": "https://schema.org",
     "@type": "Organization",
     "name": "Noyce",
+    "alternateName": branding.formerName,
+    "description": branding.description,
     "url": branding.baseUrl,
     "logo": `${branding.baseUrl}/icons/noyce-192.png`,
     "sameAs": ["https://github.com/NoyceDev/noyce", "https://www.npmjs.com/package/@noycedev/cli"],

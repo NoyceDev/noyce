@@ -3,7 +3,7 @@
   "_hosting": "https://github.com/NoyceDev/scoop-bucket",
   "_install_future": "scoop bucket add noyce https://github.com/NoyceDev/scoop-bucket && scoop install noyce",
   "version": "PLACEHOLDER",
-  "description": "Mission control for AI coding agents",
+  "description": "Noyce, the open-source Agentic Development Environment",
   "homepage": "https://noyce.dev",
   "license": "BUSL-1.1",
   "architecture": {

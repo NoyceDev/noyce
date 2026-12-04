@@ -10,7 +10,7 @@
 pkgname=noyce-bin
 pkgver=PLACEHOLDER
 pkgrel=1
-pkgdesc="Mission control for AI coding agents"
+pkgdesc="Noyce, the open-source Agentic Development Environment"
 arch=('x86_64')
 url="https://noyce.dev"
 license=('custom:BUSL-1.1')

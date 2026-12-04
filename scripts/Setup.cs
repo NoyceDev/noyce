@@ -14,6 +14,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Noyce Setup")]
 [assembly: AssemblyProduct("Noyce")]
+[assembly: AssemblyDescription("Noyce, the open-source Agentic Development Environment")]
 [assembly: AssemblyCompany("Noyce")]
 [assembly: AssemblyVersion("2.0.0.0")]
 [assembly: AssemblyFileVersion("2.0.0.0")]
@@ -335,7 +336,7 @@ public class SetupForm : Form
             scDesktop.TargetPath = Path.Combine(installDir,"desktop","noyce-desktop.exe");
             scDesktop.Arguments = "";
             scDesktop.IconLocation = ico + ",0";
-            scDesktop.Description = "Noyce";
+            scDesktop.Description = "Noyce, the open-source Agentic Development Environment";
             scDesktop.WorkingDirectory = installDir;
             scDesktop.Save();
         }
@@ -348,7 +349,7 @@ public class SetupForm : Form
             scStart.TargetPath = Path.Combine(installDir,"desktop","noyce-desktop.exe");
             scStart.Arguments = "";
             scStart.IconLocation = ico + ",0";
-            scStart.Description = "Noyce";
+            scStart.Description = "Noyce, the open-source Agentic Development Environment";
             scStart.WorkingDirectory = installDir;
             scStart.Save();
         }

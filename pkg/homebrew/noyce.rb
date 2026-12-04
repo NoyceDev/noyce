@@ -11,7 +11,7 @@
 # Install (future): brew install noycedev/tap/noyce
 
 class Noyce < Formula
-  desc "Mission control for AI coding agents"
+  desc "Noyce, the open-source Agentic Development Environment"
   homepage "https://noyce.dev"
   version "PLACEHOLDER"
   license "BUSL-1.1"
