@@ -9,7 +9,7 @@ type DownloadAction = { label: string; href: string; detail: string };
 
 const platforms = [
   {
-    id: "windows", name: "Windows", availability: "Available", detail: "Windows · x64",
+    id: "windows", name: "Windows", detail: "Windows · x64",
     body: "Launch Claude Code, Codex and Antigravity, continue conversations, review diffs and pull requests, and keep a separate workspace terminal close at hand.",
     actions: [
       {label: "Download Windows installer", href: "/downloads/Noyce-Setup.exe", detail: "Windows x64"},
@@ -19,7 +19,7 @@ const platforms = [
     note: "Unsigned Windows installer. Review the release notes and SHA-256 checksums before installing.",
   },
   {
-    id: "macos", name: "macOS", availability: "Available", detail: "macOS · Apple Silicon & Intel",
+    id: "macos", name: "macOS", detail: "macOS · Apple Silicon & Intel",
     body: "Bring your agent conversations, recorded usage, worktrees and model-switch workflow into one local workspace.",
     actions: [
       {label: "Download desktop (Apple Silicon)", href: `/downloads/Noyce-darwin-arm64-${version}.zip`, detail: "macOS arm64 desktop app"},
@@ -31,7 +31,7 @@ const platforms = [
     note: "Unsigned, unnotarized macOS packages verified in CI. Review the release notes and SHA-256 checksums before installing.",
   },
   {
-    id: "linux", name: "Linux", availability: "Available", detail: "Linux · x86_64 & arm64",
+    id: "linux", name: "Linux", detail: "Linux · x86_64 & arm64",
     body: "Use the desktop app or the standalone CLI to run agents in parallel worktrees and inspect usage on your own machine.",
     actions: [
       {label: "Download desktop (.deb)", href: `/downloads/noyce-desktop_${version}_amd64.deb`, detail: "Debian / Ubuntu x64"},
@@ -44,7 +44,7 @@ const platforms = [
     note: "Linux desktop and CLI packages verified in CI. ARM64 and musl are CLI-only distributions.",
   },
   {
-    id: "android", name: "Android", availability: "Available", detail: "Android 8 and later",
+    id: "android", name: "Android", detail: "Android 8 and later",
     body: "Check your agents, limits and waiting chats from your phone, reply over the encrypted connection to your desktop, and add home-screen widgets.",
     actions: [
       {label: "Download Android app (APK)", href: `/downloads/noyce-android-${version}.apk`, detail: "Install the APK; allow installs from your browser when asked"},
@@ -112,10 +112,7 @@ export function PlatformDownloads() {
         ))}
       </div>
       <article className="pm-picker-panel" id="platform-panel" role="tabpanel" aria-labelledby={`platform-tab-${active.id}`}>
-        <header>
-          <h2>{active.name}</h2>
-          <span className={active.actions.length ? "pm-picker-state" : "pm-picker-state is-pending"}>{active.availability}</span>
-        </header>
+        <h2>{active.name}</h2>
         <p className="pm-picker-detail">{active.detail}</p>
         <p className="pm-picker-body">{active.body}</p>
         {active.command && <div className="pm-install"><span>Quick install</span><CopyCommand command={active.command} /></div>}
