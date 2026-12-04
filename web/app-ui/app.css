@@ -907,6 +907,18 @@ a.btn { text-decoration: none; cursor: pointer; }
 .overview, .diff-pane, .term-pane { animation: gc-slide-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
 .menu, .modal, .search { animation: gc-pop 160ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
 .chat-row, .ov-file, .limit-card { animation: gc-fade 200ms ease-out both; }
+/* Micro-interactions: every control answers the pointer. Colour eases, presses dip, focus rings
+   grow in. Durations come from the motion tokens, so reduced motion turns them off. */
+:is(.btn, .icon-btn, .nav-row, .chat-row, .search-tab, .search-chip, .swatch, .search-hit) {
+  transition: background-color var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out),
+    border-color var(--dur-1) var(--ease-out), box-shadow var(--dur-2) var(--ease-out), transform var(--dur-1) var(--ease-out);
+}
+:is(.btn, .icon-btn, .swatch):not(:disabled):active { transform: scale(0.97); }
+.btn.primary:not(:disabled):hover { box-shadow: 0 6px 18px -8px color-mix(in srgb, var(--accent) 70%, transparent); }
+:is(.btn, .icon-btn, .nav-row, .chat-row):focus-visible { outline: 2px solid var(--attention); outline-offset: 2px; }
+.home h1, .signin-screen h1 { font-family: var(--display); font-weight: 400; letter-spacing: 0; }
+.home h1 { font-size: calc(var(--t-display) + 2px); }
+
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 
 /* Every scrolling pane fades out under its top edge once it is scrolled, like the chat. */
