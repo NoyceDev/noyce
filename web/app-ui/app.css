@@ -1079,6 +1079,10 @@ button.tool-line:hover { color: var(--text-2); }
 .compare-reply { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .compare-actions { display: flex; gap: var(--s2); flex-wrap: wrap; margin-top: auto; padding-top: var(--s3); }
 .compare-pick { display: flex; align-items: center; gap: var(--s2); margin-bottom: var(--s2); }
+/* Inline with plain-text neighbours: the select shrinks to a chip so the row reads as one line. */
+.compare-pick .control-select { min-height: 28px; padding: 0 var(--s2) 0 10px; gap: 6px; border-color: var(--line); background: transparent; font-size: var(--t-small); }
+.compare-pick .control-select:hover:not(:disabled), .compare-pick .control-select[aria-expanded='true'] { border-color: var(--line-strong); background: var(--hover); }
+@media (max-width: 899px), (pointer: coarse) { .compare-pick .control-select { min-height: 44px; } }
 
 /* Menus: a tap anywhere outside closes them, and on a phone they are a sheet with a close button. */
 .menu-backdrop { position: fixed; inset: 0; z-index: 19; background: transparent; }
