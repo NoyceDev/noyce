@@ -76,7 +76,7 @@ impl Database {
     ) -> Result<Vec<ActivityFeedRow>, Error> {
         let cap = i64::try_from(limit.clamp(1, 500)).unwrap_or(500);
         let mut stmt = self.conn.prepare(
-            "SELECT ae.id, ae.session_id, s.agent, s.title, p.display_name, p.repo_root,
+            "SELECT ae.id, ae.session_id, s.agent, s.title, p.name, p.repo_root,
                     s.state, ae.timestamp, ae.kind, ae.tool_name, ae.summary_redacted
              FROM activity_event ae
              JOIN session s ON s.id = ae.session_id
@@ -118,7 +118,7 @@ impl Database {
     ) -> Result<Vec<ActivitySessionRow>, Error> {
         let cap = i64::try_from(limit.clamp(1, 200)).unwrap_or(200);
         let mut stmt = self.conn.prepare(
-            "SELECT s.id, s.agent, s.title, p.display_name, p.repo_root,
+            "SELECT s.id, s.agent, s.title, p.name, p.repo_root,
                     s.state, s.started_at, s.last_event_at
              FROM session s
              JOIN project p ON p.id = s.project_id
@@ -149,6 +149,21 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn feed_and_session_queries_run_against_the_schema() {
+        let db = Database::open_in_memory().expect("db");
+        db.conn
+            .execute_batch(
+                "INSERT INTO project (id, canonical_key, repo_root, name) VALUES ('p', 'p', '/p', 'shop');
+                 INSERT INTO session (id, agent, surface, project_id, state, started_at, last_event_at)
+                 VALUES ('s', 'codex', 'cli', 'p', 'idle', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+                 INSERT INTO activity_event (session_id, timestamp, kind) VALUES ('s', '2026-01-01T00:00:00Z', 'finished');",
+            )
+            .expect("rows");
+        assert_eq!(db.list_activity_feed_rows(10, None).expect("feed").len(), 1);
+        assert_eq!(db.list_activity_sessions(10, None).expect("sessions").len(), 1);
+    }
 
     #[test]
     fn purge_removes_only_activity_older_than_the_window() {
