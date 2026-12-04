@@ -59,9 +59,21 @@ fn doctor_network_discloses_opt_in_remote_and_pricing_without_connecting() {
         .expect("doctor");
     assert!(output.status.success());
     let text = String::from_utf8_lossy(&output.stdout);
-    assert!(text.contains("Remote relay"));
-    assert!(text.contains("pricing"));
-    assert!(text.contains("agent CLI"));
+    for destination in [
+        "Update check",
+        "Remote relay",
+        "Notification service",
+        "Price list",
+        "api.anthropic.com",
+        "raw.githubusercontent.com",
+        "Slack",
+    ] {
+        assert!(text.contains(destination), "{destination} is listed");
+    }
+    // A fresh install is signed out, so nothing account-bound is on.
+    assert!(text.contains("[OFF       ] Remote relay"));
+    assert!(text.contains("[OFF       ] Account"));
+    assert!(text.contains("Agents, the embedded browser"));
 }
 
 #[test]
