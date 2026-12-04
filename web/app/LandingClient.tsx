@@ -6,7 +6,6 @@ import branding from "../branding.json";
 import AccountLink from "../components/AccountLink";
 import { PlatformDownloads, useDownloadLabel } from "./downloads/PlatformDownloads";
 import { landingFaq } from "../lib/landing-faq";
-import { ProviderLogo } from "./components/ProviderLogo";
 import "./landing.css";
 import "./controls.css";
 
@@ -25,14 +24,32 @@ const rearRows: { depth: 1 | 2 | 3; text: string }[] = [
   { depth: 1, text: "git worktree add  ·  monaco  ·  diff review  ·  pull requests  github  gitlab  bitbucket  ·  workers  ·  browser  ·  jira  linear  slack  ·  mcp  ·  " },
 ];
 
-// Built in: full chat, history and limits. Everything else runs in a terminal pane as a terminal agent
-// (any binary on PATH; the first five ship as presets).
-const builtInAgents = [
-  { name: "Claude Code", provider: "claude-code" },
-  { name: "Codex", provider: "codex" },
-  { name: "Antigravity", provider: "antigravity" },
-] as const;
-const terminalAgents = ["OpenCode", "Aider", "Goose", "Cline", "Gemini CLI", "Amp", "Qwen Code", "Crush", "GitHub Copilot CLI", "Cursor CLI", "Droid", "Kimi CLI", "Kiro CLI", "Continue", "OpenHands", "Plandex"];
+// Built in: full chat, history and limits. Any other coding CLI on PATH runs in a terminal pane as a
+// terminal agent; OpenCode, Aider, Goose, Cline and Gemini CLI ship as presets. Logos: public/agents/marks.
+type Agent = { name: string; mark: string; builtIn?: boolean };
+const agentRows: Agent[][] = [
+  [
+    { name: "Claude Code", mark: "claude-code", builtIn: true },
+    { name: "Codex", mark: "codex", builtIn: true },
+    { name: "Antigravity", mark: "antigravity", builtIn: true },
+    { name: "OpenCode", mark: "opencode" },
+    { name: "Gemini CLI", mark: "gemini-cli" },
+    { name: "Goose", mark: "goose" },
+    { name: "Cline", mark: "cline" },
+    { name: "GitHub Copilot CLI", mark: "github-copilot" },
+  ],
+  [
+    { name: "Amp", mark: "amp" },
+    { name: "Qwen Code", mark: "qwen-code" },
+    { name: "Cursor CLI", mark: "cursor" },
+    { name: "Kimi CLI", mark: "kimi" },
+    { name: "Kiro CLI", mark: "kiro" },
+    { name: "OpenHands", mark: "openhands" },
+    { name: "Kilo Code", mark: "kilo-code" },
+    { name: "Qoder CLI", mark: "qoder" },
+    { name: "CodeBuddy Code", mark: "codebuddy" },
+  ],
+];
 
 type Shot = { src: string; alt: string; width: number; height: number; phone?: boolean };
 type Scene = { id: string; index: string; title: string; body: string; lines: string[]; shot?: Shot; demo?: string[] };
@@ -277,14 +294,14 @@ export default function LandingPage() {
           <p>Claude Code, Codex and Antigravity are built in, with their chats, history and limits. Any other coding CLI on your machine runs as a terminal agent in its own worktree.</p>
         </div>
         <div className="ch-carousel" aria-hidden="true">
-          {[[...builtInAgents.map((a) => ({ ...a, kind: "built in" })), ...terminalAgents.slice(0, 5).map((name) => ({ name, provider: null, kind: "terminal" }))], terminalAgents.slice(5).map((name) => ({ name, provider: null, kind: "terminal" }))].map((row, r) => <div key={r} className={`ch-carousel-row r${r + 1}`}>
-            {[0, 1].map((copy) => <ul key={copy}>{row.map((agent) => <li key={agent.name} className={agent.provider ? "is-built-in" : undefined}>
-              {agent.provider ? <ProviderLogo provider={agent.provider} size={26} /> : <span className="ch-glyph">&gt;_</span>}
-              <span className="ch-agent-name">{agent.name}</span><small>{agent.kind}</small>
+          {agentRows.map((row, r) => <div key={r} className={`ch-carousel-row r${r + 1}`}>
+            {[0, 1].map((copy) => <ul key={copy}>{row.map((agent) => <li key={agent.name} className={agent.builtIn ? "is-built-in" : undefined}>
+              <img src={`/agents/marks/${agent.mark}.svg`} alt="" width={28} height={28} loading="lazy" decoding="async" />
+              <span className="ch-agent-name">{agent.name}</span><small>{agent.builtIn ? "built in" : "terminal"}</small>
             </li>)}</ul>)}
           </div>)}
         </div>
-        <p className="ch-sr">Built in: {builtInAgents.map((a) => a.name).join(", ")}. Terminal agents, for example: {terminalAgents.join(", ")}.</p>
+        <p className="ch-sr">Built in: Claude Code, Codex and Antigravity. Terminal agents include {agentRows.flat().filter((agent) => !agent.builtIn).map((agent) => agent.name).join(", ")}, and any other coding CLI.</p>
       </section>
 
       <div id="features" className="ch-scenes">

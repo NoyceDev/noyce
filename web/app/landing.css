@@ -102,12 +102,11 @@
 .ch-carousel li { display: flex; align-items: center; gap: 12px; height: 72px; padding: 0 26px 0 22px; border: 1px solid var(--line); background: var(--panel); white-space: nowrap; transition: border-color .25s var(--ease), background-color .25s var(--ease), transform .25s var(--ease); }
 .ch-carousel li:hover { border-color: var(--orange); background: var(--raised); transform: translateY(-2px); }
 .ch-carousel li.is-built-in { padding-inline: 26px 30px; border-color: var(--line-strong); }
-.ch-carousel li svg { color: var(--cream); flex: none; }
+.ch-carousel li img { flex: none; width: 28px; height: 28px; transition: transform .3s var(--ease); }
+.ch-carousel li:hover img { transform: scale(1.1) rotate(-4deg); }
 .ch-agent-name { font-size: clamp(17px, 1.4vw, 20px); font-weight: 600; color: var(--cream); }
 .ch-carousel small { margin-left: 4px; font: 400 11px/1 var(--display); letter-spacing: .12em; text-transform: uppercase; color: var(--dusk); }
 .ch-carousel .is-built-in small { color: var(--orange-text); }
-.ch-glyph { display: grid; place-items: center; width: 30px; height: 30px; border: 1px solid var(--line-strong); font: 400 12px/1 var(--display); color: var(--lavender); }
-.ch-carousel li:hover .ch-glyph { border-color: var(--orange); color: var(--orange-text); }
 
 /* ---------- feature scenes ---------- */
 .ch-scenes { counter-reset: scene; }
