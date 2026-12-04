@@ -7,7 +7,7 @@ import { pageMetadata } from "../../lib/seo";
 export const metadata = pageMetadata(
   "/changelog",
   "Gnomcode Changelog: What's New in Each Release",
-  "Release notes for Gnomcode, the Agentic Development Environment for Claude Code, Codex and Antigravity: new features, fixes and platform changes in every version.",
+  "Gnomcode release notes: new features, fixes and platform changes in every version of the Agentic Development Environment.",
 );
 
 type Release = { version: string; date: string; groups: Array<{ title: string; items: string[] }> };
