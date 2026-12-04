@@ -335,6 +335,8 @@ a.btn { text-decoration: none; cursor: pointer; }
 .confirm h2 { margin: 0; font-size: 17px; font-weight: 600; }
 .confirm p { margin: 0; color: var(--muted); line-height: 1.5; }
 .confirm-actions { display: flex; justify-content: flex-end; gap: var(--s2); margin-top: var(--s2); flex-wrap: wrap; }
+.confirm-field { display: grid; gap: var(--s2); font-size: 13px; color: var(--muted); }
+.confirm-field input { height: var(--h-md); padding: 0 var(--s3); border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--raised); color: var(--text); font: inherit; }
 .btn.danger-solid { background: var(--danger); color: #fff; font-weight: 500; }
 .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 60; max-width: calc(100% - 32px); padding: 10px 16px; border-radius: var(--r-md); background: var(--raised); border: 1px solid var(--line-strong); box-shadow: var(--shadow); animation: toast 4.5s ease-out forwards; }
 @keyframes toast { 0% { opacity: 0; transform: translate(-50%, 8px); } 6%, 85% { opacity: 1; transform: translate(-50%, 0); } 100% { opacity: 0; } }

@@ -17,9 +17,13 @@ import { GenericCliSettings } from './GenericCliSettings';
 import { WorkersSettings } from './WorkersSettings';
 import { AccountDevices } from './AccountDevices';
 import { SlackSettings } from './SlackSettings';
+import { deleteAccount, exportAccountData } from '../data/account-privacy';
+import { saveToDevice } from '../ui/save';
 
 import { explainServiceError } from '../ui/service-error';
 import { isValidJiraProjectKey, isValidJiraSiteUrl, type JiraConfigPublic, type JiraIssue, type JiraProjectTransitions, type JiraTestResult, type JiraTransition } from '../ui/jira';
+/** Where account requests go when the app cannot do them (matches the privacy notice). */
+const PRIVACY_EMAIL = 'privacy@noyce.dev';
 const SECTIONS = ['General', 'Agents', 'Bitbucket', 'GitLab', 'Jira', 'Quick actions', 'Notifications', 'Slack', 'Devices and phone', 'Account', 'Appearance', 'Plugins', 'Security', 'Advanced', 'Diagnostics', 'About'] as const;
 export type SettingsSection = (typeof SECTIONS)[number];
 type Section = SettingsSection;
@@ -273,9 +277,38 @@ function PluginsPanel({ source }: { source: Source }) {
 function AccountWeb({ source }: { source: Source }) {
   const [email, setEmail] = useState<string | null | undefined>(undefined);
   const [busy, setBusy] = useState(false);
+  const [data, setData] = useState<{ error?: string; notice?: string; fallback?: boolean }>({});
+  const [confirming, setConfirming] = useState(false);
+  const [typed, setTyped] = useState('');
+  const [deleted, setDeleted] = useState(false);
   const link = source.connection;
   useEffect(() => { source.account?.email().then(setEmail).catch(() => setEmail(null)); }, [source]);
+  const exportData = async () => {
+    setBusy(true); setData({});
+    try {
+      const name = `noyce-account-${new Date().toISOString().slice(0, 10)}.json`;
+      const saved = await saveToDevice(name, { text: await exportAccountData() });
+      setData(saved === 'failed' ? { error: 'Your data was read but this device could not save the file. Try again, or use another browser.' } : saved === 'saved' ? { notice: `Saved ${name} to your downloads.` } : {});
+    } catch (e) {
+      setData({ error: `Could not export your data: ${e instanceof Error ? e.message : 'unknown error'}. Check your connection and try again.` });
+    } finally { setBusy(false); }
+  };
+  const remove = async () => {
+    if (!email) return;
+    setBusy(true); setData({});
+    const result = await deleteAccount(typed.trim());
+    setBusy(false); setConfirming(false); setTyped('');
+    if (!result.ok) { setData({ error: result.error, fallback: result.fallback }); return; }
+    setDeleted(true);
+  };
   const STATE: Record<string, string> = { ready: 'Connected', connecting: 'Connecting', finding: 'Looking for your desktop', approving: 'Waiting for your desktop to accept this device', offline: 'Offline, showing the last update', 'no-desktop': 'No desktop shared yet', 'signed-out': 'Not signed in' };
+  if (deleted) return (
+    <Group title="Account deleted">
+      <Row title="Your account and its data were deleted" desc="This device is signed out. Noyce on your desktop keeps its own local history; sign out there too.">
+        <button type="button" className="btn primary" onClick={() => window.location.assign('/')}>Done</button>
+      </Row>
+    </Group>
+  );
   if (email === undefined) return <LoadingState loading what="account details" skeleton={<SkSettings rows={2} />} />;
   if (!email) return (
     <Group title="Sign in">
@@ -313,6 +346,30 @@ function AccountWeb({ source }: { source: Source }) {
           </div>
         ))}
       </Group>}
+      <Group title="Your data">
+        <Row title="Export my data" desc="Download a copy of everything your account holds: desktops, paired devices, desktop summaries, usage backup and notification addresses.">
+          <button type="button" className="btn outline" disabled={busy} onClick={() => void exportData()}>{busy && !confirming ? 'Working...' : 'Export'}</button>
+        </Row>
+        <Row title="Delete my account" desc="Deletes your account and everything above from Noyce's servers, and signs out here. Chats and history on your desktop stay there.">
+          <button type="button" className="btn outline danger" disabled={busy} onClick={() => { setData({}); setTyped(''); setConfirming(true); }}>Delete account</button>
+        </Row>
+        <FormResult error={data.error} notice={data.notice} />
+        {data.fallback && <Row title="Delete by email instead" desc={<>Email <a href={`mailto:${PRIVACY_EMAIL}`}>{PRIVACY_EMAIL}</a> from {email} and your account will be deleted within 30 days.</>} />}
+      </Group>
+      {confirming && (
+        <Confirm
+          title="Delete your account?"
+          body="Your account, desktops, paired devices, desktop summaries, usage backup and notification addresses are deleted for good. Every phone and browser loses access to your desktops. This cannot be undone."
+          action={busy ? 'Deleting...' : 'Delete account'}
+          disabled={busy || typed.trim().toLowerCase() !== email.toLowerCase()}
+          onConfirm={() => void remove()}
+          onCancel={() => { if (!busy) setConfirming(false); }}
+        >
+          <label className="confirm-field">Type {email} to confirm
+            <input type="email" autoComplete="off" spellCheck={false} value={typed} onChange={(e) => setTyped(e.target.value)} />
+          </label>
+        </Confirm>
+      )}
     </>
   );
 }
