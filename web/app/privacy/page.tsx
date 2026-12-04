@@ -9,7 +9,7 @@ const SECURITY_EMAIL = "security@noyce.dev";
 export const metadata = pageMetadata(
   "/privacy",
   "Privacy — Noyce",
-  "What Noyce keeps on your computer, what leaves it when you sign in, use Remote or turn on notifications, which providers are involved, and how to delete your data.",
+  "What Noyce keeps on your computer, what leaves it when you sign in or use Remote, which providers are involved, and how to delete your data.",
 );
 
 export default function Page() {
