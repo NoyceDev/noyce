@@ -159,7 +159,7 @@ export default function Page() {
       <section>
         <h2>Keeping and deleting data</h2>
         <ul>
-          <li><strong>On your computer:</strong> you control it. Deleting a chat removes Noyce&apos;s copy; the agent&apos;s own log stays where the agent wrote it. To remove everything, quit Noyce and delete <code>~/.noyce</code>.</li>
+          <li><strong>On your computer:</strong> you control it. Deleting a chat removes Noyce&apos;s copy and its attachments; the agent&apos;s own log stays where the agent wrote it. Noyce deletes its record of agent activity (which tools ran and when) after 30 days. To remove everything, quit Noyce and delete <code>~/.noyce</code>.</li>
           <li><strong>In your account:</strong> kept while the account exists. Signing out stops new updates but does not delete what is already stored.</li>
           <li><strong>Deleting your account:</strong> email <a href={`mailto:${PRIVACY_EMAIL}`}>{PRIVACY_EMAIL}</a> from the address you signed up with. Your account, devices, desktop summaries, usage backup and push addresses are deleted within 30 days.</li>
         </ul>
