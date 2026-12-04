@@ -122,14 +122,14 @@ export default function AuthPage() {
   };
 
   return (
-    <div className="sp-auth-page">
+    <div className="sp-auth-page pm-auth">
       <section className="sp-auth-panel">
         <header className="sp-auth-heading">
           <h1>{mode === "signin" ? "Sign in" : mode === "signup" ? "Create account" : "Reset password"}</h1>
           <p>
-          {mode === "signin" && "Sign in to access your synced account and cloud console."}
-          {mode === "signup" && "Create a noyce account to sync your account settings across devices."}
-          {mode === "forgot" && "Enter your registered email address to receive password reset instructions."}
+          {mode === "signin" && "Use Noyce from your phone or browser, and get a notification when an agent needs you."}
+          {mode === "signup" && "An account lets your phone and browser reach the Noyce desktop on your computer."}
+          {mode === "forgot" && "Enter the email address you signed up with. We will send a link to set a new password."}
           </p>
         </header>
 
@@ -238,20 +238,20 @@ export default function AuthPage() {
             {loading
               ? "Processing..."
               : mode === "signup"
-              ? "Create noyce Account"
+              ? "Create account"
               : mode === "signin"
-              ? "Sign In to Console"
-              : "Send Reset Link"}
+              ? "Sign in"
+              : "Send reset link"}
           </button>
         </form>
         </div>
 
         <nav className="sp-auth-links" aria-label="More options">
           <Link href="/console">
-            ← Local console
+            Open the web app
           </Link>
           <Link href="/downloads">
-            Download app ↓
+            Download Noyce
           </Link>
         </nav>
       </section>

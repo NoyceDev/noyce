@@ -264,3 +264,33 @@ html.pm-menu-open { overflow: hidden; }
   :is(.pm-site, .pm-page, .pm-header, .pm-footer) *, :is(.pm-site, .pm-page, .pm-header, .pm-footer) *::before, :is(.pm-site, .pm-page, .pm-header, .pm-footer) *::after { animation: none !important; transition-duration: 0s !important; transition-delay: 0s !important; }
   .pm-site [data-reveal].is-pending { opacity: 1; transform: none; }
 }
+
+/* Sign-in page in the Product-black look: one centred column on black, no card. */
+.pm-auth.sp-auth-page { min-height: 100vh; padding: clamp(112px, 14vw, 152px) var(--pm-gutter) 96px; background: var(--pm-bg); color: var(--pm-text); font-family: var(--pm-sans); }
+.pm-auth .sp-auth-panel { width: min(440px, 100%); padding: 0; border: 0; border-radius: 0; background: transparent; }
+.pm-auth .sp-auth-heading h1 { font: 500 clamp(36px, 5vw, 48px)/1.05 var(--pm-display); letter-spacing: -.04em; color: var(--pm-text); }
+.pm-auth .sp-auth-heading p { margin: 14px 0 28px; color: var(--pm-text-2); font: 16px/1.55 var(--pm-sans); }
+.pm-auth .sp-auth-tabs { border-bottom: 1px solid var(--pm-line-2); }
+.pm-auth .sp-auth-tabs button { flex: none; white-space: nowrap; min-height: 44px; padding: 0; margin-right: 24px; color: var(--pm-text-3); font: 500 14.5px/1.4 var(--pm-sans); border-bottom: 2px solid transparent; }
+.pm-auth .sp-auth-tabs button:hover { color: var(--pm-text); }
+.pm-auth .sp-auth-tabs button[aria-pressed="true"] { color: var(--pm-text); border-bottom-color: var(--pm-orange); }
+.pm-auth .sp-auth-content { padding-top: 24px; }
+.pm-auth.sp-auth-page .sp-auth-oauth { min-height: 48px; margin-bottom: 22px; border: 0; border-radius: 8px; background: transparent; box-shadow: inset 0 0 0 1px var(--pm-line-2); color: var(--pm-text) !important; font: 500 15px/1 var(--pm-sans); }
+.pm-auth.sp-auth-page .sp-auth-oauth:hover:not(:disabled) { background: rgb(255 241 224 / .06); box-shadow: inset 0 0 0 1px var(--pm-line-3); }
+.pm-auth .sp-auth-divider { color: var(--pm-text-3); font: 14px/1.4 var(--pm-sans); }
+.pm-auth .sp-auth-divider::before, .pm-auth .sp-auth-divider::after { background: var(--pm-line-2); }
+.pm-auth .sp-auth-form { gap: 18px; }
+.pm-auth .sp-auth-form label { margin-bottom: 8px; color: var(--pm-text-2); font: 500 14px/1.4 var(--pm-sans); }
+.pm-auth .sp-auth-input { min-height: 48px; padding: 0 14px; border: 1px solid var(--pm-line-2); border-radius: 8px; background: rgb(255 241 224 / .03); color: var(--pm-text); font: 16px/1.5 var(--pm-sans); }
+.pm-auth .sp-auth-input::placeholder { color: var(--pm-text-3); }
+.pm-auth .sp-auth-input:focus-visible { border-color: var(--pm-orange-text); outline: 2px solid var(--pm-orange); outline-offset: 2px; }
+.pm-auth .sp-auth-forgot { color: var(--pm-orange-text); font: 14px/1.4 var(--pm-sans); text-decoration: none; }
+.pm-auth .sp-auth-forgot:hover { text-decoration: underline; }
+.pm-auth.sp-auth-page .sp-auth-submit { min-height: 48px; margin-top: 6px; border: 0; border-radius: 8px; background: var(--pm-text); color: #050505 !important; font: 500 15px/1 var(--pm-sans); }
+.pm-auth.sp-auth-page .sp-auth-submit:hover:not(:disabled) { opacity: 1; background: #fff; }
+.pm-auth .sp-auth-feedback { border-color: var(--pm-line-2); color: var(--pm-text-2); font: 14px/1.5 var(--pm-sans); }
+.pm-auth .sp-auth-error { border-color: var(--pm-orange); color: var(--pm-orange-text); }
+.pm-auth .sp-auth-links { margin-top: 28px; padding-top: 18px; border-top: 1px solid var(--pm-line); }
+.pm-auth .sp-auth-links a { color: var(--pm-text-2); font: 14px/1.5 var(--pm-sans); }
+.pm-auth .sp-auth-links a:hover { color: var(--pm-text); text-decoration: none; }
+.pm-auth :focus-visible { outline-color: var(--pm-orange); }
