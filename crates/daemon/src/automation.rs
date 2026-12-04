@@ -551,6 +551,7 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>, previous: &mut Observations)
     route_limited(db).await;
     resume_due(db).await;
     crate::attachments::prune_if_due().await;
+    crate::retention::prune_if_due(db).await;
     if let Ok(messages) = store(db, Database::claim_automation_notices).await {
         for message in messages {
             tokio::task::spawn_blocking(move || {

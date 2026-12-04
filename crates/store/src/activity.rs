@@ -52,6 +52,19 @@ pub struct ActivitySessionRow {
 }
 
 impl Database {
+    /// Deletes `activity_event` rows older than `days` days. Rows whose timestamp cannot be
+    /// read are kept. Returns the number of rows deleted.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite delete fails.
+    pub fn purge_activity_events_older_than(&self, days: u32) -> Result<usize, Error> {
+        Ok(self.conn.execute(
+            "DELETE FROM activity_event
+             WHERE julianday(timestamp) < julianday('now', '-' || ?1 || ' days')",
+            [days],
+        )?)
+    }
+
     /// Lists recent `activity_event` rows joined with session and project metadata, newest first.
     ///
     /// # Errors
@@ -130,5 +143,46 @@ impl Database {
             out.push(row?);
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn purge_removes_only_activity_older_than_the_window() {
+        let db = Database::open_in_memory().expect("db");
+        db.conn
+            .execute_batch(
+                "INSERT INTO project (id, canonical_key, repo_root, name) VALUES ('p', 'p', '/p', 'p');
+                 INSERT INTO session (id, agent, surface, project_id, state, started_at, last_event_at)
+                 VALUES ('s', 'codex', 'cli', 'p', 'idle', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');",
+            )
+            .expect("session");
+        let now = Utc::now();
+        for (kind, at) in [
+            ("old", (now - chrono::Duration::days(31)).to_rfc3339()),
+            ("recent", (now - chrono::Duration::days(29)).to_rfc3339()),
+            ("unreadable", "not a time".to_owned()),
+        ] {
+            db.conn
+                .execute(
+                    "INSERT INTO activity_event (session_id, timestamp, kind) VALUES ('s', ?1, ?2)",
+                    [at, kind.to_owned()],
+                )
+                .expect("activity");
+        }
+        assert_eq!(db.purge_activity_events_older_than(30).expect("purge"), 1);
+        let mut kinds: Vec<String> = db
+            .conn
+            .prepare("SELECT kind FROM activity_event")
+            .expect("query")
+            .query_map([], |row| row.get(0))
+            .expect("rows")
+            .collect::<Result<_, _>>()
+            .expect("kinds");
+        kinds.sort();
+        assert_eq!(kinds, ["recent", "unreadable"]);
     }
 }

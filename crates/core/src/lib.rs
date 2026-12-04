@@ -466,9 +466,11 @@ pub struct SubscriptionPlan {
 /// User-configurable retention, backfill, plan, and notification settings (SPEC §3.16).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UserSettings {
-    /// Days to retain raw `usage_record` rows before rolling into `usage_daily` (`None` = forever).
+    /// Days to retain raw `usage_record` rows before rolling into a daily summary (`None` =
+    /// forever). Not applied yet: no daily rollup exists, and usage totals, export and the usage
+    /// backup read every raw row, so nothing is deleted.
     pub raw_turns_retention_days: Option<u32>,
-    /// Days to retain `activity_event` rows (`None` = forever).
+    /// Days to retain `activity_event` rows (`None` = forever). Applied hourly by the daemon.
     pub activity_retention_days: Option<u32>,
     /// Days of historical logs to backfill on initial scan (`0..=30`).
     pub initial_backfill_days: u32,
