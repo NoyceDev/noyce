@@ -1,9 +1,9 @@
-//! Gnomcode CLI entry point (`SPEC §3.6`, `§4.6`).
+//! Noyce CLI entry point (`SPEC §3.6`, `§4.6`).
 //!
 //! Provides read-only CLI commands:
-//! - `gnomcode status`: live & recent agent sessions, state, model, surface.
-//! - `gnomcode report`: usage & cost breakdown by project/agent/model + quota pools + Plan Value ROI.
-//! - `gnomcode doctor`: environment diagnostics, detected agent roots, and network requirements.
+//! - `noyce status`: live & recent agent sessions, state, model, surface.
+//! - `noyce report`: usage & cost breakdown by project/agent/model + quota pools + Plan Value ROI.
+//! - `noyce doctor`: environment diagnostics, detected agent roots, and network requirements.
 
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
@@ -13,19 +13,17 @@ mod integrate;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use gnomcode_core::pricing::calculate_plan_roi;
-use gnomcode_ingest::ingest_all;
-use gnomcode_platform::{
-    attach_parent_console, default_db_path, discover_agent_roots, gnomcode_home,
-};
-use gnomcode_store::Database;
+use noyce_core::pricing::calculate_plan_roi;
+use noyce_ingest::ingest_all;
+use noyce_platform::{attach_parent_console, default_db_path, discover_agent_roots, noyce_home};
+use noyce_store::Database;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "gnomcode",
+    name = "noyce",
     version,
     about = "Live mission control for AI coding agents (Claude Code, Codex, Antigravity)"
 )]
@@ -64,7 +62,7 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Start the gnomcode background daemon and local web console.
+    /// Start the noyce background daemon and local web console.
     Daemon {
         /// Port to bind the local HTTP server to.
         #[arg(long, default_value_t = 41738)]
@@ -85,26 +83,26 @@ enum Commands {
         #[arg(long, default_value_t = 41738)]
         port: u16,
     },
-    /// Backwards compatible alias for `gnomcode console`.
+    /// Backwards compatible alias for `noyce console`.
     #[command(hide = true)]
     Dashboard {
         /// Port to bind the local HTTP server to.
         #[arg(long, default_value_t = 41738)]
         port: u16,
     },
-    /// Install gnomcode to the local system, create Desktop/Start Menu shortcuts, and configure autostart.
+    /// Install noyce to the local system, create Desktop/Start Menu shortcuts, and configure autostart.
     Install,
     /// Add or remove the optional Claude Code hooks (guardrail and phone approvals).
     Integrate {
         /// Agent to integrate (currently `claude`).
         agent: String,
-        /// Remove gnomcode's hooks without changing other hooks.
+        /// Remove noyce's hooks without changing other hooks.
         #[arg(long)]
         remove: bool,
         /// Do not install the approval hooks (phone and console approve/deny).
         #[arg(long)]
         no_approvals: bool,
-        /// Also register or remove the `gnomcode mcp-server` entry in `mcpServers`.
+        /// Also register or remove the `noyce mcp-server` entry in `mcpServers`.
         #[arg(long)]
         mcp: bool,
     },
@@ -221,7 +219,7 @@ enum Commands {
         #[command(flatten)]
         opts: ctl::CtlGlobalOpts,
     },
-    /// Request a visible browser action in the open Gnomcode Desktop chat.
+    /// Request a visible browser action in the open Noyce Desktop chat.
     Browser {
         #[command(flatten)]
         args: ctl::BrowserArgs,
@@ -274,6 +272,20 @@ async fn main() -> Result<()> {
         .is_some_and(|name| name.contains("install") || name.contains("setup"));
 
     let cli = Cli::parse();
+    if !matches!(
+        std::env::args().nth(1).as_deref(),
+        Some("hook" | "statusline" | "pty-host" | "mcp-server")
+    ) {
+        match noyce_platform::migrate_legacy_home() {
+            Ok(noyce_platform::home_migration::HomeMigration::Deferred { from }) => eprintln!(
+                "Noyce did not move your data from {} yet: Gnomcode is still running from that folder. \
+                 Quit Gnomcode from its tray or menu bar icon, then start Noyce again to finish.",
+                from.display()
+            ),
+            Ok(_) => {}
+            Err(error) => eprintln!("{error}"),
+        }
+    }
     let db_path = cli.db.unwrap_or_else(default_db_path);
     let default_cmd = if exe_is_installer {
         Commands::Install
@@ -336,9 +348,9 @@ async fn main() -> Result<()> {
         }
         Commands::Host { action } => cmd_host(action).await,
         Commands::McpServer => {
-            let db = gnomcode_store::Database::open(&db_path)?;
+            let db = noyce_store::Database::open(&db_path)?;
             let shared = tokio::sync::Mutex::new(db);
-            gnomcode_daemon::mcp_server::run_stdio(&shared)
+            noyce_daemon::mcp_server::run_stdio(&shared)
                 .await
                 .map_err(Into::into)
         }
@@ -409,7 +421,7 @@ fn cmd_hook() -> Result<()> {
     let session_key = format!("claude-code:{id}");
 
     // Invariant 3: Fail open. Check whether daemon is alive and blocked-sessions.json is fresh (< 30s)
-    let block_file = gnomcode_home().join("blocked-sessions.json");
+    let block_file = noyce_home().join("blocked-sessions.json");
     let is_stale = match std::fs::metadata(&block_file) {
         Ok(meta) => match meta.modified() {
             Ok(mtime) => match std::time::SystemTime::now().duration_since(mtime) {
@@ -434,7 +446,7 @@ fn cmd_hook() -> Result<()> {
     };
     if blocked.iter().any(|session| session == &session_key) {
         eprintln!(
-            "gnomcode guardrail: session threshold reached. Remove or raise the rule to continue."
+            "noyce guardrail: session threshold reached. Remove or raise the rule to continue."
         );
         std::process::exit(2);
     }
@@ -447,8 +459,8 @@ fn cmd_hook() -> Result<()> {
 /// daemon, nobody watching, timeout, error) prints nothing and exits 0, so Claude shows its
 /// own prompt (invariants 3 and 7). Nothing is ever allowed by default.
 fn hook_permission_request(payload: &serde_json::Value) {
-    use gnomcode_core::approval::{self, Decision};
-    use gnomcode_daemon::approvals::client::{Endpoint, REPLY_BUDGET, call};
+    use noyce_core::approval::{self, Decision};
+    use noyce_daemon::approvals::client::{Endpoint, REPLY_BUDGET, call};
     let (Some(session), Some(tool)) = (
         payload.get("session_id").and_then(|v| v.as_str()),
         payload.get("tool_name").and_then(|v| v.as_str()),
@@ -543,13 +555,13 @@ impl TranscriptWatch {
             return false;
         }
         self.offset += chunk.len() as u64;
-        gnomcode_core::approval::transcript_shows_answer(&String::from_utf8_lossy(&chunk))
+        noyce_core::approval::transcript_shows_answer(&String::from_utf8_lossy(&chunk))
     }
 }
 
 /// `Notification` hook for permission prompts: detection only, no decision.
 fn hook_notification(payload: &serde_json::Value) {
-    use gnomcode_daemon::approvals::client::{Endpoint, REPLY_BUDGET, call};
+    use noyce_daemon::approvals::client::{Endpoint, REPLY_BUDGET, call};
     if payload.get("notification_type").and_then(|v| v.as_str()) != Some("permission_prompt") {
         return;
     }
@@ -571,7 +583,7 @@ fn hook_notification(payload: &serde_json::Value) {
 fn cmd_protocol_approvals(action: &str, agent: &str) -> Result<()> {
     match action {
         "enable" | "disable" => {
-            gnomcode_pty::protocol_host::set_protocol_approvals(agent, action == "enable")?;
+            noyce_pty::protocol_host::set_protocol_approvals(agent, action == "enable")?;
             println!(
                 "{agent} protocol approvals {action}d. New {agent} sessions {} run through the agent's JSON-RPC protocol in a plain-text terminal; approvals are answered from the console or phone and anything unanswered is cancelled. Resumed sessions keep the normal terminal.",
                 if action == "enable" {
@@ -583,7 +595,7 @@ fn cmd_protocol_approvals(action: &str, agent: &str) -> Result<()> {
         }
         "status" => println!(
             "{agent} protocol approvals {}",
-            if gnomcode_pty::protocol_host::protocol_approvals_enabled(agent) {
+            if noyce_pty::protocol_host::protocol_approvals_enabled(agent) {
                 "enabled"
             } else {
                 "disabled"
@@ -595,7 +607,7 @@ fn cmd_protocol_approvals(action: &str, agent: &str) -> Result<()> {
 }
 
 async fn cmd_limits(action: &str, provider: &str, no_refresh: bool) -> Result<()> {
-    use gnomcode_daemon::vendor_limits;
+    use noyce_daemon::vendor_limits;
     anyhow::ensure!(
         vendor_limits::PROVIDERS.contains(&provider),
         "supported providers: {}",
@@ -608,7 +620,7 @@ async fn cmd_limits(action: &str, provider: &str, no_refresh: bool) -> Result<()
                 vendor_limits::set_refresh_enabled(!no_refresh)?;
             }
             println!(
-                "{provider} API limits {action}d. When enabled, Gnomcode reads {provider}'s local sign-in only to request your limits from the provider every 5 minutes; the token is never stored or logged."
+                "{provider} API limits {action}d. When enabled, Noyce reads {provider}'s local sign-in only to request your limits from the provider every 5 minutes; the token is never stored or logged."
             );
             if provider == "claude" && action == "enable" {
                 println!(
@@ -616,7 +628,7 @@ async fn cmd_limits(action: &str, provider: &str, no_refresh: bool) -> Result<()
                     if no_refresh {
                         "Sign-in refresh is off: run `claude` in a terminal when the sign-in expires."
                     } else {
-                        "When the sign-in is about to expire, Gnomcode runs the official `claude auth status` in the background to refresh it (no model usage). Use `--no-refresh` to turn this off."
+                        "When the sign-in is about to expire, Noyce runs the official `claude auth status` in the background to refresh it (no model usage). Use `--no-refresh` to turn this off."
                     }
                 );
             }
@@ -687,16 +699,16 @@ fn cmd_statusline(origin: Option<&str>) {
     };
     // Persist only the limits, never the session, cwd or cost fields of the status input.
     let origin = origin
-        .filter(|o| gnomcode_ingest::valid_limits_origin(o))
+        .filter(|o| noyce_ingest::valid_limits_origin(o))
         .unwrap_or("");
     let record = serde_json::json!({
         "observed_at": chrono::Utc::now().to_rfc3339(),
         "rate_limits": limits,
         "origin": origin,
     });
-    let path = gnomcode_home().join(gnomcode_ingest::claude_limits_file(origin));
+    let path = noyce_home().join(noyce_ingest::claude_limits_file(origin));
     let temp = path.with_extension("json.tmp");
-    if std::fs::create_dir_all(gnomcode_home()).is_ok()
+    if std::fs::create_dir_all(noyce_home()).is_ok()
         && std::fs::write(&temp, record.to_string()).is_ok()
     {
         let _ = std::fs::rename(&temp, &path);
@@ -715,11 +727,11 @@ fn cmd_statusline(origin: Option<&str>) {
     println!("{}", line.join(" · "));
 }
 
-/// On Windows, hooks and the status line run through the windowless `gnomcode-hook.exe` beside
+/// On Windows, hooks and the status line run through the windowless `noyce-hook.exe` beside
 /// the engine when it is installed, so GUI agents never flash a console window; elsewhere the
 /// engine runs them itself.
 fn hook_launcher(exe: &std::path::Path) -> std::path::PathBuf {
-    let shim = exe.with_file_name("gnomcode-hook.exe");
+    let shim = exe.with_file_name("noyce-hook.exe");
     if cfg!(windows) && shim.is_file() {
         shim
     } else {
@@ -727,15 +739,12 @@ fn hook_launcher(exe: &std::path::Path) -> std::path::PathBuf {
     }
 }
 
-/// Gnomcode owns the status line only when it installed it.
-fn is_gnomcode_status_line(settings: &serde_json::Value) -> bool {
+/// Noyce owns the status line only when it (or Gnomcode before the rename) installed it.
+fn is_noyce_status_line(settings: &serde_json::Value) -> bool {
     settings
         .pointer("/statusLine/command")
         .and_then(|command| command.as_str())
-        .is_some_and(|command| {
-            command.contains("gnomcode")
-                && (command.ends_with(" statusline") || command.contains(" statusline --origin "))
-        })
+        .is_some_and(noyce_core::integration::is_own_status_line)
 }
 
 fn cmd_integrate(agent: &str, remove: bool, approvals: bool, mcp: bool) -> Result<()> {
@@ -743,10 +752,10 @@ fn cmd_integrate(agent: &str, remove: bool, approvals: bool, mcp: bool) -> Resul
     // A WSL distro integrated from Windows tags its readings, so they never overwrite the host's.
     // A tag that cannot be used fails before anything is written: falling back to no tag would
     // send this distro's limits onto the host's card.
-    let origin_arg = match std::env::var("GNOMCODE_STATUS_ORIGIN") {
+    let origin_arg = match noyce_core::env::var("STATUS_ORIGIN") {
         Ok(origin) if !origin.is_empty() => {
             anyhow::ensure!(
-                gnomcode_ingest::valid_limits_origin(&origin),
+                noyce_ingest::valid_limits_origin(&origin),
                 "Cannot keep Claude limits apart for \"{}\": a WSL distro name may use only letters, digits, dot, dash and underscore, up to 64 characters. Rename the distro with `wsl --export` and `wsl --import`, then set it up again.",
                 origin.strip_prefix("wsl:").unwrap_or(&origin)
             );
@@ -758,7 +767,7 @@ fn cmd_integrate(agent: &str, remove: bool, approvals: bool, mcp: bool) -> Resul
         .ok()
         .filter(|s| !s.trim().is_empty())
         .map_or_else(
-            || gnomcode_platform::user_home_dir().join(".claude"),
+            || noyce_platform::user_home_dir().join(".claude"),
             PathBuf::from,
         );
     std::fs::create_dir_all(&config_dir)?;
@@ -774,7 +783,7 @@ fn cmd_integrate(agent: &str, remove: bool, approvals: bool, mcp: bool) -> Resul
         "Claude settings must be a JSON object"
     );
     // Integrating a WSL distro from Windows writes the interop path the distro can run.
-    let exe = match std::env::var("GNOMCODE_HOOK_EXE") {
+    let exe = match noyce_core::env::var("HOOK_EXE") {
         Ok(path) if !path.trim().is_empty() => path,
         _ => hook_launcher(&std::env::current_exe()?)
             .to_string_lossy()
@@ -785,14 +794,14 @@ fn cmd_integrate(agent: &str, remove: bool, approvals: bool, mcp: bool) -> Resul
         integrate::apply_mcp_server(&mut settings, &exe, remove)?;
     }
     let status_line = if remove {
-        if is_gnomcode_status_line(&settings) {
+        if is_noyce_status_line(&settings) {
             settings
                 .as_object_mut()
                 .context("Claude settings must be a JSON object")?
                 .remove("statusLine");
         }
         "removed"
-    } else if settings.get("statusLine").is_none() || is_gnomcode_status_line(&settings) {
+    } else if settings.get("statusLine").is_none() || is_noyce_status_line(&settings) {
         let origin = origin_arg
             .as_deref()
             .map(|o| format!(" --origin {o}"))
@@ -802,10 +811,11 @@ fn cmd_integrate(agent: &str, remove: bool, approvals: bool, mcp: bool) -> Resul
     } else {
         "skipped: you already have a custom status line, so Claude limits stay unavailable"
     };
-    // Keep the first backup: it holds the person's settings from before Gnomcode, and setting up
-    // again (say, to upgrade a WSL distro) must not replace it with a copy Gnomcode already changed.
-    let backup = config_dir.join("settings.json.gnomcode.bak");
-    if path.exists() && !backup.exists() {
+    // Keep the first backup: it holds the person's settings from before Noyce, and setting up
+    // again (say, to upgrade a WSL distro) must not replace it with a copy Noyce already changed.
+    let backup = config_dir.join("settings.json.noyce.bak");
+    let gnomcode_backup = config_dir.join("settings.json.gnomcode.bak");
+    if path.exists() && !backup.exists() && !gnomcode_backup.exists() {
         std::fs::copy(&path, &backup)?;
     }
     std::fs::write(&path, serde_json::to_vec_pretty(&settings)?)?;
@@ -834,7 +844,7 @@ fn cmd_status(db_path: &std::path::Path, limit: usize) -> Result<()> {
         .list_sessions_paginated(None, Some("ongoing"), 0, limit)
         .context("failed to query active sessions")?;
 
-    println!("=== GNOMCODE ACTIVE SESSIONS ===");
+    println!("=== NOYCE ACTIVE SESSIONS ===");
     if sessions.is_empty() {
         println!("No active or recent agent sessions found.");
         println!("Run an agent (Claude Code, Codex, Antigravity) to populate.");
@@ -874,7 +884,7 @@ fn cmd_report(db_path: &std::path::Path, plan_usd: Option<f64>, range: &str) -> 
             .context("failed to generate timeline report")?;
 
         println!(
-            "=== GNOMCODE USAGE & COST REPORT ({}) ===",
+            "=== NOYCE USAGE & COST REPORT ({}) ===",
             tl.range_label.to_uppercase()
         );
         if tl.providers.is_empty() {
@@ -933,9 +943,9 @@ fn cmd_report(db_path: &std::path::Path, plan_usd: Option<f64>, range: &str) -> 
             println!("{}", "-".repeat(78));
             for q in quota {
                 let win_str = match q.window {
-                    gnomcode_core::QuotaWindow::FiveHour => "5-hour",
-                    gnomcode_core::QuotaWindow::Weekly => "weekly",
-                    gnomcode_core::QuotaWindow::Monthly => "monthly",
+                    noyce_core::QuotaWindow::FiveHour => "5-hour",
+                    noyce_core::QuotaWindow::Weekly => "weekly",
+                    noyce_core::QuotaWindow::Monthly => "monthly",
                 };
                 let reset_str = q.resets_at.map_or_else(
                     || "N/A".to_owned(),
@@ -955,7 +965,7 @@ fn cmd_report(db_path: &std::path::Path, plan_usd: Option<f64>, range: &str) -> 
         .generate_usage_report()
         .context("failed to generate usage report")?;
 
-    println!("=== GNOMCODE USAGE & COST REPORT ===");
+    println!("=== NOYCE USAGE & COST REPORT ===");
     if report_rows.is_empty() {
         println!("No usage data recorded yet.");
         return Ok(());
@@ -1011,9 +1021,9 @@ fn cmd_report(db_path: &std::path::Path, plan_usd: Option<f64>, range: &str) -> 
         println!("{}", "-".repeat(78));
         for q in quota {
             let win_str = match q.window {
-                gnomcode_core::QuotaWindow::FiveHour => "5-hour",
-                gnomcode_core::QuotaWindow::Weekly => "weekly",
-                gnomcode_core::QuotaWindow::Monthly => "monthly",
+                noyce_core::QuotaWindow::FiveHour => "5-hour",
+                noyce_core::QuotaWindow::Weekly => "weekly",
+                noyce_core::QuotaWindow::Monthly => "monthly",
             };
             let reset_str = q.resets_at.map_or_else(
                 || "N/A".to_owned(),
@@ -1030,9 +1040,9 @@ fn cmd_report(db_path: &std::path::Path, plan_usd: Option<f64>, range: &str) -> 
 }
 
 async fn cmd_doctor(db_path: &std::path::Path, network: bool, json: bool) -> Result<()> {
-    use gnomcode_daemon::doctor::CheckStatus;
+    use noyce_daemon::doctor::CheckStatus;
 
-    let report = gnomcode_daemon::doctor::run_for_cli(db_path, std::env::current_dir().ok()).await;
+    let report = noyce_daemon::doctor::run_for_cli(db_path, std::env::current_dir().ok()).await;
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
         if report.status == CheckStatus::Fail {
@@ -1041,8 +1051,8 @@ async fn cmd_doctor(db_path: &std::path::Path, network: bool, json: bool) -> Res
         return Ok(());
     }
 
-    println!("=== GNOMCODE DOCTOR DIAGNOSTICS ===");
-    println!("Home Directory: {}", report.gnomcode_home);
+    println!("=== NOYCE DOCTOR DIAGNOSTICS ===");
+    println!("Home Directory: {}", report.noyce_home);
     println!("Database Path:  {}", report.db_path);
     let db_status = if db_path.exists() {
         "EXISTS (OK)"
@@ -1125,17 +1135,17 @@ fn truncate_str(s: &str, max_len: usize) -> String {
 }
 
 async fn cmd_daemon(db_path: &std::path::Path, port: u16, open: bool) -> Result<()> {
-    let (mut lock, info) = match gnomcode_daemon::DaemonLock::hold(port) {
+    let (mut lock, info) = match noyce_daemon::DaemonLock::hold(port) {
         Ok(res) => res,
-        Err(gnomcode_daemon::Error::AlreadyRunning) => {
-            if let Some(existing) = gnomcode_daemon::read_daemon_info() {
+        Err(noyce_daemon::Error::AlreadyRunning) => {
+            if let Some(existing) = noyce_daemon::read_daemon_info() {
                 let local_url = format!(
                     "http://127.0.0.1:{}/?token={}",
                     existing.port, existing.token
                 );
                 let console_url =
-                    std::env::var("GNOMCODE_CONSOLE_URL").unwrap_or_else(|_| local_url.clone());
-                println!("gnomcode is already active (PID {}).", existing.pid);
+                    noyce_core::env::var("CONSOLE_URL").unwrap_or_else(|_| local_url.clone());
+                println!("noyce is already active (PID {}).", existing.pid);
                 if open {
                     open_browser(&console_url);
                     println!("Opened the local console.");
@@ -1149,16 +1159,17 @@ async fn cmd_daemon(db_path: &std::path::Path, port: u16, open: bool) -> Result<
         Err(e) => return Err(e.into()),
     };
 
+    noyce_daemon::legacy_settings::upgrade_agent_settings();
     let orchestrator =
-        gnomcode_daemon::DaemonOrchestrator::new(db_path, std::time::Duration::from_secs(2))
+        noyce_daemon::DaemonOrchestrator::new(db_path, std::time::Duration::from_secs(2))
             .context("failed to initialize daemon orchestrator")?;
     let _reconciler_handle = orchestrator.spawn_reconciler();
     let _hibernation_handle = orchestrator.spawn_hibernation_reaper();
     let _automation_handle = orchestrator.spawn_automation();
     let _conflicts_handle = orchestrator.spawn_conflicts();
     let _workers_handle = orchestrator.spawn_workers();
-    let _vendor_limits_handle = gnomcode_daemon::vendor_limits::spawn(orchestrator.db());
-    let remote = Arc::new(gnomcode_daemon::remote::RemoteManager::new());
+    let _vendor_limits_handle = noyce_daemon::vendor_limits::spawn(orchestrator.db());
+    let remote = Arc::new(noyce_daemon::remote::RemoteManager::new());
     let restore_remote = remote.clone();
     let restore_db = orchestrator.db();
     tokio::spawn(async move {
@@ -1167,17 +1178,17 @@ async fn cmd_daemon(db_path: &std::path::Path, port: u16, open: bool) -> Result<
         }
     });
     let _cloud_sync_handle =
-        gnomcode_daemon::sync::spawn_cloud_sync(orchestrator.db(), remote.clone());
-    let _update_handle = gnomcode_daemon::update::spawn(orchestrator.db());
+        noyce_daemon::sync::spawn_cloud_sync(orchestrator.db(), remote.clone());
+    let _update_handle = noyce_daemon::update::spawn(orchestrator.db());
 
-    let state = gnomcode_daemon::api::AppState {
+    let state = noyce_daemon::api::AppState {
         db: orchestrator.db(),
         bearer_token: info.token.clone(),
         orchestrator: Some(Arc::new(orchestrator)),
         remote,
     };
 
-    let router = gnomcode_daemon::api::build_router(state);
+    let router = noyce_daemon::api::build_router(state);
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     let listener = tokio::net::TcpListener::bind(addr)
         .await
@@ -1186,8 +1197,8 @@ async fn cmd_daemon(db_path: &std::path::Path, port: u16, open: bool) -> Result<
     lock.publish(&info)?;
 
     let local_url = format!("http://127.0.0.1:{port}/?token={}", info.token);
-    let console_url = std::env::var("GNOMCODE_CONSOLE_URL").unwrap_or_else(|_| local_url.clone());
-    println!("=== GNOMCODE DAEMON STARTED ===");
+    let console_url = noyce_core::env::var("CONSOLE_URL").unwrap_or_else(|_| local_url.clone());
+    println!("=== NOYCE DAEMON STARTED ===");
     println!("Status: Running");
     println!("Loopback Port: {port}");
     println!("PID: {}", info.pid);
@@ -1212,21 +1223,22 @@ fn open_browser(url: &str) {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
         let local_app_data = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".to_owned());
+        // The install folder keeps its Gnomcode-era name so upgrades replace it in place.
         let install_dir = std::path::PathBuf::from(&local_app_data).join("Gnomcode");
 
         let desktop = std::env::current_exe()
             .ok()
             .and_then(|exe| {
                 exe.parent()
-                    .map(|base| base.join("desktop").join("gnomcode-desktop.exe"))
+                    .map(|base| base.join("desktop").join("noyce-desktop.exe"))
             })
             .filter(|exe| exe.is_file())
-            .unwrap_or_else(|| install_dir.join("desktop").join("gnomcode-desktop.exe"));
+            .unwrap_or_else(|| install_dir.join("desktop").join("noyce-desktop.exe"));
         if desktop.is_file()
             && std::process::Command::new(desktop)
                 .args(
                     url.find('#')
-                        .map(|index| vec!["--gnomcode-open-hash", &url[index..]])
+                        .map(|index| vec!["--noyce-open-hash", &url[index..]])
                         .unwrap_or_default(),
                 )
                 .creation_flags(CREATE_NO_WINDOW)
@@ -1245,7 +1257,11 @@ fn open_browser(url: &str) {
         }
 
         let app_arg = format!("--app={url}");
-        let profile_arg = format!("--user-data-dir={local_app_data}\\Gnomcode\\AppProfile");
+        // Same browser profile as before the rename, so its sign-in carries over.
+        let profile_arg = format!(
+            "--user-data-dir={}",
+            install_dir.join("AppProfile").display()
+        );
         let candidate_paths = [
             r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
             r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
@@ -1260,7 +1276,7 @@ fn open_browser(url: &str) {
                 .args([
                     &app_arg,
                     &profile_arg,
-                    "--window-name=Gnomcode",
+                    "--window-name=Noyce",
                     "--window-size=1280,850",
                     "--no-first-run",
                     "--no-default-browser-check",
@@ -1286,7 +1302,7 @@ fn open_browser(url: &str) {
 }
 
 #[cfg(target_os = "windows")]
-const GNOMCODE_ICO: &[u8] = include_bytes!("../../../scripts/gnomcode.ico");
+const NOYCE_ICO: &[u8] = include_bytes!("../../../scripts/noyce.ico");
 #[cfg(target_os = "windows")]
 const TRAY_PS1: &str = include_str!("../../../scripts/tray.ps1");
 #[cfg(target_os = "windows")]
@@ -1297,7 +1313,7 @@ const OPEN_CONSOLE_VBS: &str = include_str!("../../../scripts/open-console.vbs")
 const OPEN_DASH_VBS: &str = include_str!("../../../scripts/open-dashboard.vbs");
 
 fn cmd_install(db_path: &std::path::Path) -> Result<()> {
-    println!("=== GNOMCODE NATIVE INSTALLER ===");
+    println!("=== Noyce native installer ===");
     if let Ok(mut db) = Database::open(db_path) {
         let _ = ingest_all(&mut db);
     }
@@ -1310,7 +1326,7 @@ fn cmd_install(db_path: &std::path::Path) -> Result<()> {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
         let local_app_data = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| {
-            gnomcode_home()
+            noyce_home()
                 .parent()
                 .unwrap_or_else(|| std::path::Path::new("."))
                 .join("AppData")
@@ -1318,14 +1334,15 @@ fn cmd_install(db_path: &std::path::Path) -> Result<()> {
                 .to_string_lossy()
                 .into_owned()
         });
-        let install_dir = PathBuf::from(local_app_data).join("gnomcode");
+        // Same folder, Run value and process names as Gnomcode 1.x, so this upgrades it in place.
+        let install_dir = PathBuf::from(local_app_data).join("Gnomcode");
         std::fs::create_dir_all(&install_dir).context("failed to create installation directory")?;
 
-        let dest_exe = install_dir.join("gnomcode.exe");
+        let dest_exe = install_dir.join("noyce.exe");
         if current_exe != dest_exe {
             let my_pid = std::process::id();
             let kill_cmd = format!(
-                "Get-Process -Name gnomcode -ErrorAction SilentlyContinue | Where-Object {{ $_.Id -ne {my_pid} }} | Stop-Process -Force -ErrorAction SilentlyContinue"
+                "Get-Process -Name noyce,gnomcode -ErrorAction SilentlyContinue | Where-Object {{ $_.Id -ne {my_pid} }} | Stop-Process -Force -ErrorAction SilentlyContinue"
             );
             let _ = std::process::Command::new("powershell")
                 .args(["-NoProfile", "-Command", &kill_cmd])
@@ -1333,10 +1350,10 @@ fn cmd_install(db_path: &std::path::Path) -> Result<()> {
                 .status();
             std::thread::sleep(std::time::Duration::from_millis(300));
             std::fs::copy(&current_exe, &dest_exe)
-                .context("failed to copy gnomcode.exe to install directory")?;
+                .context("failed to copy noyce.exe to install directory")?;
         }
 
-        std::fs::write(install_dir.join("gnomcode.ico"), GNOMCODE_ICO)?;
+        std::fs::write(install_dir.join("noyce.ico"), NOYCE_ICO)?;
         std::fs::write(install_dir.join("tray.ps1"), TRAY_PS1)?;
         std::fs::write(install_dir.join("run-tray.vbs"), RUN_TRAY_VBS)?;
         std::fs::write(install_dir.join("open-console.vbs"), OPEN_CONSOLE_VBS)?;
@@ -1346,33 +1363,36 @@ fn cmd_install(db_path: &std::path::Path) -> Result<()> {
         let ps_setup = format!(
             r#"
 $InstallDir = '{dir_str}'
-$ExeDest = "$InstallDir\gnomcode.exe"
-$IcoDest = "$InstallDir\gnomcode.ico"
+$ExeDest = "$InstallDir\noyce.exe"
+$IcoDest = "$InstallDir\noyce.ico"
 $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
 if ($UserPath -notlike "*$InstallDir*") {{
     [Environment]::SetEnvironmentVariable("Path", "$UserPath;$InstallDir", "User")
 }}
 $RunKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
-$DesktopExe = "$InstallDir\desktop\gnomcode-desktop.exe"
+$DesktopExe = "$InstallDir\desktop\noyce-desktop.exe"
 $AutostartCmd = if (Test-Path $DesktopExe) {{ "`"$DesktopExe`" --background" }} else {{ "wscript.exe `"$InstallDir\run-tray.vbs`"" }}
 Set-ItemProperty -Path $RunKey -Name "Gnomcode" -Value $AutostartCmd -Force
 $ApprovedKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
 if (Test-Path $ApprovedKey) {{ Remove-ItemProperty -Path $ApprovedKey -Name "Gnomcode" -ErrorAction SilentlyContinue }}
 $WshShell = New-Object -ComObject WScript.Shell
 $DesktopDir = [Environment]::GetFolderPath("Desktop")
-foreach ($lnkPath in @("$DesktopDir\Gnomcode Console.lnk", "$DesktopDir\Gnomcode.lnk", "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Gnomcode Console.lnk")) {{
+foreach ($old in @("$DesktopDir\Gnomcode Console.lnk", "$DesktopDir\Gnomcode.lnk", "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Gnomcode Console.lnk")) {{
+    Remove-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue
+}}
+foreach ($lnkPath in @("$DesktopDir\Noyce Console.lnk", "$DesktopDir\Noyce.lnk", "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Noyce Console.lnk")) {{
     $Shortcut = $WshShell.CreateShortcut($lnkPath)
     $Shortcut.TargetPath = "wscript.exe"
     $Shortcut.Arguments = "`"$InstallDir\open-console.vbs`""
     $Shortcut.WorkingDirectory = $InstallDir
     $Shortcut.IconLocation = "$IcoDest,0"
-    $Shortcut.Description = "gnomcode console"
+    $Shortcut.Description = "Noyce console"
     $Shortcut.Save()
 }}
 Start-Process -FilePath "wscript.exe" -ArgumentList "//B `"$InstallDir\run-tray.vbs`"" -WindowStyle Hidden
 Start-Process -FilePath "wscript.exe" -ArgumentList "//B `"$InstallDir\open-console.vbs`"" -WindowStyle Hidden
 Add-Type -AssemblyName System.Windows.Forms
-[System.Windows.Forms.MessageBox]::Show("gnomcode has been installed to $InstallDir.`n`n- Desktop & Start Menu shortcuts created for gnomcode Console`n- Configured to start automatically on login`n- Mission Control is now running in your system tray.", "gnomcode Setup Complete", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information) | Out-Null
+[System.Windows.Forms.MessageBox]::Show("Noyce has been installed to $InstallDir.`n`n- Desktop & Start Menu shortcuts created for Noyce Console`n- Configured to start automatically on login`n- Mission Control is now running in your system tray.", "Noyce Setup Complete", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information) | Out-Null
 "#
         );
 
@@ -1387,7 +1407,7 @@ Add-Type -AssemblyName System.Windows.Forms
             .creation_flags(CREATE_NO_WINDOW)
             .status();
 
-        println!("Installed gnomcode to {}", install_dir.display());
+        println!("Installed noyce to {}", install_dir.display());
     }
 
     #[cfg(not(target_os = "windows"))]
@@ -1395,11 +1415,11 @@ Add-Type -AssemblyName System.Windows.Forms
         let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_owned());
         let bin_dir = PathBuf::from(home).join(".local").join("bin");
         std::fs::create_dir_all(&bin_dir)?;
-        let dest = bin_dir.join("gnomcode");
+        let dest = bin_dir.join("noyce");
         if current_exe != dest {
             std::fs::copy(&current_exe, &dest)?;
         }
-        println!("Installed gnomcode to {}", dest.display());
+        println!("Installed noyce to {}", dest.display());
     }
 
     Ok(())
@@ -1427,7 +1447,7 @@ async fn cmd_launch(agent: &str, repo: Option<PathBuf>, model: Option<String>) -
     );
 
     let record =
-        gnomcode_pty::launch_session(&session_id, agent, &repo_path, model.as_deref()).await?;
+        noyce_pty::launch_session(&session_id, agent, &repo_path, model.as_deref()).await?;
 
     println!("[RUN] Session launched successfully");
     println!("Session ID: {}", record.session_id);
@@ -1440,16 +1460,16 @@ async fn cmd_launch(agent: &str, repo: Option<PathBuf>, model: Option<String>) -
     println!("Stream:     ws://127.0.0.1:{}/stream", record.port);
     println!();
     println!("To attach to the terminal:");
-    println!("  gnomcode attach {}", record.session_id);
+    println!("  noyce attach {}", record.session_id);
     println!("To stop the session:");
-    println!("  gnomcode stop {}", record.session_id);
+    println!("  noyce stop {}", record.session_id);
 
     Ok(())
 }
 
 async fn cmd_stop(session_id: &str) -> Result<()> {
     println!("[WAIT] Stopping session {}...", session_id);
-    gnomcode_pty::stop_session(session_id).await?;
+    noyce_pty::stop_session(session_id).await?;
     println!("[IDLE] Session {} stopped", session_id);
     Ok(())
 }
@@ -1459,7 +1479,7 @@ async fn cmd_attach(session_id: &str) -> Result<()> {
     use tokio_tungstenite::connect_async;
     use tokio_tungstenite::tungstenite::Message;
 
-    let record = gnomcode_pty::load_session_record(session_id)?;
+    let record = noyce_pty::load_session_record(session_id)?;
     let url = format!(
         "ws://127.0.0.1:{}/stream?token={}",
         record.port, record.token
@@ -1520,7 +1540,7 @@ async fn cmd_attach(session_id: &str) -> Result<()> {
 }
 
 async fn cmd_models() -> Result<()> {
-    for provider in gnomcode_daemon::model_catalog::discover().await {
+    for provider in noyce_daemon::model_catalog::discover().await {
         println!(
             "{} [{}]: {}",
             provider.name, provider.status, provider.message
@@ -1533,15 +1553,14 @@ async fn cmd_models() -> Result<()> {
 }
 
 async fn cmd_switch(session_id: &str, model: &str, db_path: &Path) -> Result<()> {
-    let db = gnomcode_store::Database::open(db_path)?;
+    let db = noyce_store::Database::open(db_path)?;
     let record =
-        gnomcode_daemon::switch_session(&tokio::sync::Mutex::new(db), session_id, model, None)
-            .await?;
+        noyce_daemon::switch_session(&tokio::sync::Mutex::new(db), session_id, model, None).await?;
     println!(
         "[RUN] Switched to {} in session {}",
         model, record.session_id
     );
-    println!("Attach with: gnomcode attach {}", record.session_id);
+    println!("Attach with: noyce attach {}", record.session_id);
     Ok(())
 }
 
@@ -1551,19 +1570,19 @@ async fn cmd_resume(session_id: &str, prompt: Option<String>, db_path: &Path) ->
         "Only the default resume prompt is supported"
     );
     println!("[WAIT] Arming resume queue for session {}...", session_id);
-    let db = gnomcode_store::Database::open(db_path)?;
+    let db = noyce_store::Database::open(db_path)?;
     let target = db
         .get_session_focus_target(session_id)?
         .context("Session not found")?;
     let agent = match target.agent.as_str() {
-        "claude-code" => gnomcode_core::AgentId::ClaudeCode,
-        "codex" => gnomcode_core::AgentId::Codex,
+        "claude-code" => noyce_core::AgentId::ClaudeCode,
+        "codex" => noyce_core::AgentId::Codex,
         _ => anyhow::bail!("Agent does not support resume"),
     };
     let cwd = target.repo_root.context(
         "Session has no recorded folder to resume in (Codex chats, temporary and unassigned sessions cannot be resumed)",
     )?;
-    let entry = gnomcode_core::rules::ResumeQueueEntry {
+    let entry = noyce_core::rules::ResumeQueueEntry {
         session_id: session_id.to_owned(),
         agent,
         cwd,
@@ -1579,9 +1598,9 @@ async fn cmd_resume(session_id: &str, prompt: Option<String>, db_path: &Path) ->
 }
 
 async fn cmd_policy(set: Option<String>, db_path: &Path) -> Result<()> {
-    let db = gnomcode_store::Database::open(db_path)?;
+    let db = noyce_store::Database::open(db_path)?;
     if let Some(new_policy) = set {
-        let policy = gnomcode_core::RoutingPolicy::parse_policy(&new_policy).ok_or_else(|| {
+        let policy = noyce_core::RoutingPolicy::parse_policy(&new_policy).ok_or_else(|| {
             anyhow::anyhow!(
                 "Invalid policy: {new_policy}. Valid options: ask_first, automatic, deny_cross_provider"
             )
@@ -1591,7 +1610,7 @@ async fn cmd_policy(set: Option<String>, db_path: &Path) -> Result<()> {
     } else {
         let policy = db
             .get_routing_policy()
-            .unwrap_or(gnomcode_core::RoutingPolicy::AskFirst);
+            .unwrap_or(noyce_core::RoutingPolicy::AskFirst);
         println!("Current routing policy: {}", policy.as_str());
         println!("Available policies:     ask_first, automatic, deny_cross_provider");
     }
@@ -1615,18 +1634,18 @@ async fn cmd_pty_host(
         })
         .collect();
     // Opt-in protocol mode (ADR 0057) applies to new launches only; the terminal stays the default.
-    if resume_session.is_none() && gnomcode_pty::protocol_host::protocol_approvals_enabled(agent) {
-        let daemon: gnomcode_pty::protocol_host::DaemonEndpoint = std::sync::Arc::new(|| {
-            gnomcode_daemon::approvals::client::Endpoint::from_daemon_info()
+    if resume_session.is_none() && noyce_pty::protocol_host::protocol_approvals_enabled(agent) {
+        let daemon: noyce_pty::protocol_host::DaemonEndpoint = std::sync::Arc::new(|| {
+            noyce_daemon::approvals::client::Endpoint::from_daemon_info()
                 .map(|endpoint| (endpoint.port, endpoint.token))
         });
-        return gnomcode_pty::protocol_host::run_protocol_host(
+        return noyce_pty::protocol_host::run_protocol_host(
             session_id, agent, repo, model, effort, daemon,
         )
         .await
         .map_err(|e| anyhow::anyhow!("Protocol session host failed: {e}"));
     }
-    gnomcode_pty::run_pty_host_with_env(
+    noyce_pty::run_pty_host_with_env(
         session_id,
         agent,
         repo,
@@ -1659,8 +1678,8 @@ enum HostAction {
 }
 
 async fn cmd_host(action: HostAction) -> Result<()> {
-    let endpoint = gnomcode_daemon::approvals::client::Endpoint::from_daemon_info().context(
-        "Gnomcode daemon is not running (daemon.json not found). Start with `gnomcode daemon`.",
+    let endpoint = noyce_daemon::approvals::client::Endpoint::from_daemon_info().context(
+        "Noyce daemon is not running (daemon.json not found). Start with `noyce daemon`.",
     )?;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
@@ -1745,8 +1764,7 @@ mod host_cli_tests {
 
     #[test]
     fn host_subcommand_parses_status_enroll_and_revoke() {
-        let enroll =
-            Cli::try_parse_from(["gnomcode", "host", "enroll", "--confirm"]).expect("parse");
+        let enroll = Cli::try_parse_from(["noyce", "host", "enroll", "--confirm"]).expect("parse");
         assert!(matches!(
             enroll.command,
             Some(Commands::Host {
@@ -1754,7 +1772,7 @@ mod host_cli_tests {
             })
         ));
         let revoke = Cli::try_parse_from([
-            "gnomcode",
+            "noyce",
             "host",
             "revoke",
             "--device",
@@ -1772,7 +1790,7 @@ mod host_cli_tests {
     #[test]
     fn cli_parses_proof_add_command() {
         let parsed = Cli::try_parse_from([
-            "gnomcode",
+            "noyce",
             "proof",
             "add",
             "shot.png",
@@ -1800,12 +1818,12 @@ mod host_cli_tests {
 enum ProofCommands {
     /// Attach a file (screenshot, test output, log, or trace) as proof for a session.
     Add {
-        /// Path to the evidence file to copy into ~/.gnomcode/proof/<session>/.
+        /// Path to the evidence file to copy into ~/.noyce/proof/<session>/.
         file: PathBuf,
         /// Evidence kind: screenshot, test, log, or trace.
         #[arg(long, default_value = "log")]
         kind: String,
-        /// Owning session ID (defaults to GNOMCODE_SESSION_ID or most recent active session).
+        /// Owning session ID (defaults to NOYCE_SESSION_ID or most recent active session).
         #[arg(long)]
         session: Option<String>,
         /// Optional short label for the proof item.
@@ -1820,7 +1838,7 @@ enum ProofCommands {
     },
     /// List proof attachments and review summary for a session.
     List {
-        /// Owning session ID (defaults to GNOMCODE_SESSION_ID or most recent active session).
+        /// Owning session ID (defaults to NOYCE_SESSION_ID or most recent active session).
         #[arg(long)]
         session: Option<String>,
         /// Print machine-readable JSON output.
@@ -1847,7 +1865,7 @@ fn resolve_cli_proof_session(db: &Database, explicit: Option<&str>) -> Result<St
     if let Some(s) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
         return Ok(s.to_string());
     }
-    if let Ok(env_id) = std::env::var("GNOMCODE_SESSION_ID") {
+    if let Ok(env_id) = noyce_core::env::var("SESSION_ID") {
         let trimmed = env_id.trim();
         if !trimmed.is_empty() {
             return Ok(trimmed.to_string());
@@ -1857,7 +1875,7 @@ fn resolve_cli_proof_session(db: &Database, explicit: Option<&str>) -> Result<St
         return Ok(latest.id);
     }
     anyhow::bail!(
-        "Could not determine which session to attach proof to because no --session flag was passed, GNOMCODE_SESSION_ID is unset, and no active sessions exist. Pass --session <id> and retry."
+        "Could not determine which session to attach proof to because no --session flag was passed, NOYCE_SESSION_ID is unset, and no active sessions exist. Pass --session <id> and retry."
     )
 }
 
@@ -1872,14 +1890,14 @@ fn cmd_proof(db_path: &Path, action: ProofCommands) -> Result<()> {
             note,
             json,
         } => {
-            let Some(parsed_kind) = gnomcode_store::ProofKind::parse_str(&kind) else {
+            let Some(parsed_kind) = noyce_store::ProofKind::parse_str(&kind) else {
                 anyhow::bail!(
                     "Could not attach proof because '{kind}' is not a supported kind. Choose screenshot, test, log, or trace."
                 );
             };
             let session_id = resolve_cli_proof_session(&db, session.as_deref())?;
-            let root = gnomcode_daemon::proof::proof_root_dir()?;
-            let item = gnomcode_daemon::proof::attach_proof_from_file(
+            let root = noyce_daemon::proof::proof_root_dir()?;
+            let item = noyce_daemon::proof::attach_proof_from_file(
                 &db,
                 &root,
                 &session_id,
@@ -1887,7 +1905,7 @@ fn cmd_proof(db_path: &Path, action: ProofCommands) -> Result<()> {
                 parsed_kind,
                 title.as_deref(),
                 note.as_deref(),
-                gnomcode_store::ProofSource::Agent,
+                noyce_store::ProofSource::Agent,
             )?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&item)?);
@@ -1948,14 +1966,14 @@ fn cmd_proof(db_path: &Path, action: ProofCommands) -> Result<()> {
             note,
             json,
         } => {
-            let Some(parsed_state) = gnomcode_store::ProofReviewState::parse_str(&state) else {
+            let Some(parsed_state) = noyce_store::ProofReviewState::parse_str(&state) else {
                 anyhow::bail!(
                     "Could not update review state because '{state}' is not valid. Choose unreviewed, looks_good, or needs_work."
                 );
             };
             let Some(item) = db.update_proof_review(&id, parsed_state, note.as_deref())? else {
                 anyhow::bail!(
-                    "Could not update review state because proof item '{id}' was not found. Run `gnomcode proof list` to check the ID."
+                    "Could not update review state because proof item '{id}' was not found. Run `noyce proof list` to check the ID."
                 );
             };
             if json {

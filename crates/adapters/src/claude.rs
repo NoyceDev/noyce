@@ -6,7 +6,7 @@
 
 use crate::{FileCtx, FileKind, ParsedBatch, SourceAdapter};
 use chrono::{DateTime, Utc};
-use gnomcode_core::{
+use noyce_core::{
     ActivityEvent, ActivityKind, AgentId, ChatEvent, ChatRole, Project, QuotaSnapshot, QuotaWindow,
     Session, SessionState, Surface, TrustLevel, UsageRecord,
     pricing::{TokenBreakdown, calculate_cost},
@@ -261,10 +261,7 @@ impl SourceAdapter for ClaudeAdapter {
                 let (text, tool_images) = if has_tool_result {
                     (text, images)
                 } else {
-                    (
-                        gnomcode_core::chat_meta::with_image_markers(text, images),
-                        0,
-                    )
+                    (noyce_core::chat_meta::with_image_markers(text, images), 0)
                 };
                 let event_key = obj
                     .get("uuid")
@@ -327,16 +324,16 @@ impl SourceAdapter for ClaudeAdapter {
                 }
                 let (role, text, status) = if role == ChatRole::User && !text.is_empty() {
                     let flag = |key: &str| obj.get(key).and_then(Value::as_bool) == Some(true);
-                    match gnomcode_core::chat_meta::classify_user_entry(
+                    match noyce_core::chat_meta::classify_user_entry(
                         &text,
                         flag("isMeta"),
                         flag("isCompactSummary"),
                     ) {
-                        gnomcode_core::chat_meta::UserEntry::User(text) => {
+                        noyce_core::chat_meta::UserEntry::User(text) => {
                             sess.state = SessionState::Thinking;
                             (role, text, None)
                         }
-                        gnomcode_core::chat_meta::UserEntry::System {
+                        noyce_core::chat_meta::UserEntry::System {
                             subtype,
                             summary,
                             detail,
@@ -486,7 +483,7 @@ pub fn subagent_label_from_meta(bytes: &[u8]) -> Option<String> {
         .iter()
         .filter_map(|key| meta.get(*key).and_then(Value::as_str))
         .map(|text| {
-            gnomcode_core::redact::redact_chat_content(text)
+            noyce_core::redact::redact_chat_content(text)
                 .trim()
                 .chars()
                 .take(120)
@@ -629,7 +626,7 @@ pub(crate) fn fallback_id_from_path(path: &str) -> &str {
         .unwrap_or("unknown")
 }
 
-/// Converts the limits file written by `gnomcode statusline` into exact account-wide quota rows.
+/// Converts the limits file written by `noyce statusline` into exact account-wide quota rows.
 ///
 /// Claude reports `rate_limits.{five_hour,seven_day}.{used_percentage,resets_at}` (epoch seconds)
 /// for Pro/Max plans; absent windows stay absent rather than becoming zero.
@@ -642,7 +639,7 @@ pub fn parse_status_limits(bytes: &[u8]) -> Vec<QuotaSnapshot> {
     let origin = value
         .get("origin")
         .and_then(Value::as_str)
-        .filter(|o| gnomcode_core::wsl::valid_origin(o))
+        .filter(|o| noyce_core::wsl::valid_origin(o))
         .unwrap_or_default()
         .to_owned();
     let Some(observed_at) = value

@@ -1,10 +1,10 @@
-# AGENTS.md — Gnomcode
+# AGENTS.md — Noyce
 
 Rules for any AI agent (or human) working in this repo. Read this first, every session.
 
 ## 1. What this project is
 
-Gnomcode is a free, open source (Apache-2.0) local-first runtime and orchestrator for AI coding agents on Windows, macOS and Linux. It launches supported official CLIs, stores redacted local history for continuity, compiles model handoffs and offers paired encrypted Remote alongside usage/quota reporting. 1.0 supports exactly Claude Code, Codex and Antigravity; control capabilities vary. The Rust daemon owns product logic. See `docs/PRODUCT.md` for the product brief, and tracked `docs/` for public documentation. Detailed design notes, ADRs and the launch checklist live in the maintainers' local `localdocs/` tree, which is not part of the public repository.
+Noyce is a free, open source (Apache-2.0) local-first runtime and orchestrator for AI coding agents on Windows, macOS and Linux. It launches supported official CLIs, stores redacted local history for continuity, compiles model handoffs and offers paired encrypted Remote alongside usage/quota reporting. 1.0 supports exactly Claude Code, Codex and Antigravity; control capabilities vary. The Rust daemon owns product logic. See `docs/PRODUCT.md` for the product brief, and tracked `docs/` for public documentation. Detailed design notes, ADRs and the launch checklist live in the maintainers' local `localdocs/` tree, which is not part of the public repository.
 
 **Single source of truth: `localdocs/SPEC.md` (maintainer-local; `localdocs/` is git-ignored and not in the public repo).** Before working on a feature, read the relevant SPEC section. If your change alters scope, architecture, the roadmap or deliverables, update SPEC.md **in the same change**. Never let code and SPEC drift apart. Public documentation lives in tracked `docs/`.
 
@@ -12,14 +12,14 @@ Architectural decisions (ADRs) and the full specification are kept in the mainta
 
 ## 2. Non-negotiable product invariants
 
-1. **Protect conversation history.** Gnomcode-owned chat history is permitted locally for session continuity and model switches. Preserve agent-owned history. Do not add chat content to the existing unencrypted cloud sync. Do not persist unrelated file contents or tool output; activity summaries go through `core::redact` *before* persistence. Design retention, deletion and access controls in SPEC before implementing chat storage.
-2. **Read-only by default.** Only `gnomcode integrate <agent>` may modify agent config, and it must back up first and support `--remove`.
-3. **Fail open.** Hooks and integrations must never block an agent when Gnomcode is down, slow or erroring (hook IPC timeout: 50 ms).
+1. **Protect conversation history.** Noyce-owned chat history is permitted locally for session continuity and model switches. Preserve agent-owned history. Do not add chat content to the existing unencrypted cloud sync. Do not persist unrelated file contents or tool output; activity summaries go through `core::redact` *before* persistence. Design retention, deletion and access controls in SPEC before implementing chat storage.
+2. **Read-only by default.** Only `noyce integrate <agent>` may modify agent config, and it must back up first and support `--remove`.
+3. **Fail open.** Hooks and integrations must never block an agent when Noyce is down, slow or erroring (hook IPC timeout: 50 ms).
 4. **No telemetry.** No analytics, no phone-home. The only network traffic allowed is the opt-out update-manifest GET, the opt-in pricing refresh, opt-in vendor APIs, and the existing opt-in metadata cloud sync.
 5. **Loopback only.** Servers bind to `127.0.0.1` and require the bearer token plus Host/Origin validation.
 6. **Every number declares its trust level** (`exact | estimated | api | unknown`). Never present an estimate as exact.
 7. **Never escalate agent permissions.** Auto-resume and guardrails must never pass `--dangerously-skip-permissions`, `--yolo` or similar flags.
-8. **Keep business logic in Rust.** Parsing, pricing, quota math, rules and routing live in Rust, never in TypeScript. Gnomcode is open source under Apache-2.0: no string obfuscation, license checks or packers. Release builds still disable sourcemaps and Electron DevTools.
+8. **Keep business logic in Rust.** Parsing, pricing, quota math, rules and routing live in Rust, never in TypeScript. Noyce is open source under Apache-2.0: no string obfuscation, license checks or packers. Release builds still disable sourcemaps and Electron DevTools.
 9. **No emojis anywhere.** Never use emojis in CLI output, UI components, tray labels, notifications, documentation, commit messages, or comments. Use clean typography, geometric SVG icons, or plain-text badges (`[WAIT]`, `[RUN]`, `EXACT`, `EST`).
 
 ## 3. Repo map
@@ -32,7 +32,7 @@ Architectural decisions (ADRs) and the full specification are kept in the mainta
 | `crates/store` | SQLite schema, migrations, queries, rollups. |
 | `crates/platform` | OS-specific code: paths, process scan, focus, autostart. All `cfg(target_os)` code lives here. |
 | `crates/daemon` | axum HTTP/WS API, IPC server, orchestration. |
-| `crates/cli` | The `gnomcode` binary. Thin: parse args, call into the other crates. |
+| `crates/cli` | The `noyce` binary. Thin: parse args, call into the other crates. |
 | `apps/desktop` | Electron shell and tray. |
 | `web/` | React dashboard (M2). |
 | `npm/` | npm shim and per-platform binary packages. |
@@ -49,7 +49,7 @@ cargo fmt --all                                            # format
 cargo clippy --workspace --all-targets -- -D warnings      # lint (CI gate)
 cargo test --workspace                                     # tests (CI gate)
 cargo deny check                                           # licenses/advisories (CI gate)
-cargo run -p gnomcode -- <subcommand>                      # run the CLI
+cargo run -p noyce -- <subcommand>                      # run the CLI
 ```
 
 To run the full local gate, use the `rust-quality-gate` skill (`.agents/skills/rust-quality-gate/`).
@@ -64,7 +64,7 @@ To run the full local gate, use the `rust-quality-gate` skill (`.agents/skills/r
 - **Logging:** `tracing`. Never log content fields or tokens. Levels: `error` = needs user action, `warn` = degraded, `info` = lifecycle, `debug`/`trace` = dev.
 - **Dependencies:** prefer well-maintained crates with permissive licenses (allow-list in `deny.toml`). Add them to `[workspace.dependencies]` first, then reference with `{ workspace = true }`. Justify each new dependency in the PR description.
 - **Public API:** every `pub` item in library crates gets a doc comment. Keep things `pub(crate)` unless another crate needs them.
-- **Paths:** never hardcode `/` or `\`. Use `Path`/`PathBuf` and resolve home and app dirs through `platform::paths`. Respect env overrides (`GNOMCODE_HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`).
+- **Paths:** never hardcode `/` or `\`. Use `Path`/`PathBuf` and resolve home and app dirs through `platform::paths`. Respect env overrides (`NOYCE_HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`).
 - **Time:** store UTC (`time` or `chrono`, one only, chosen in M1). Convert to local time only in the UI.
 
 ## 6. Testing standards
@@ -103,6 +103,6 @@ Maintain an up-to-date ignored session record under `localdocs/sessions/` throug
   - `rust-best-practices`, `supabase-postgres-best-practices`: domain guides for idiomatic Rust and Supabase RLS/schema design.
   - `caveman` (`juliusbrussee/caveman`) and `ponytail`: required for all agent work to keep token usage low. caveman governs chat and reports (terse, payload verbatim; never applies to code, docs, commits or PRs); ponytail governs code size.
   - `apple-design` (`dickwu/apple-design-skill`): UI/UX review against Apple's Human Interface Guidelines plus a craft lens; `impeccable`: frontend design and polish. Use both for every console, tray, web console and PWA UI change.
-  - `rust-quality-gate`, `add-agent-adapter`, `cross-platform-review`, `cut-release`: Gnomcode-specific runbooks.
+  - `rust-quality-gate`, `add-agent-adapter`, `cross-platform-review`, `cut-release`: Noyce-specific runbooks.
 - Don't add features that aren't in SPEC. Propose them in SPEC (and an ADR if architectural) first.
 - Don't rewrite or delete existing comments and docs that are unrelated to your change.

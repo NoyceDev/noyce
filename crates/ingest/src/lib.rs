@@ -5,19 +5,19 @@ mod antigravity;
 pub mod watcher;
 
 use chrono::Utc;
-use gnomcode_adapters::{
+use noyce_adapters::{
     FileCtx, SourceAdapter,
     antigravity::{AntigravityAdapter, extract_conversation_id},
     claude::ClaudeAdapter,
     codex::{CodexAdapter, codex_session_id_from_path},
     opencode::OpenCodeAdapter,
 };
-use gnomcode_core::{AgentId, Project, Session, Surface};
-use gnomcode_platform::{
+use noyce_core::{AgentId, Project, Session, Surface};
+use noyce_platform::{
     AgentRoot, detect_local_subscriptions, discover_agent_roots, read_antigravity_fallback_model,
     read_from_offset,
 };
-use gnomcode_store::{Database, SourceCheckpoint};
+use noyce_store::{Database, SourceCheckpoint};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -28,10 +28,10 @@ use thiserror::Error;
 pub enum Error {
     /// Platform reading error.
     #[error("platform error: {0}")]
-    Platform(#[from] gnomcode_platform::Error),
+    Platform(#[from] noyce_platform::Error),
     /// Store operation error.
     #[error("store error: {0}")]
-    Store(#[from] gnomcode_store::Error),
+    Store(#[from] noyce_store::Error),
     /// Standard I/O error.
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
@@ -159,8 +159,7 @@ pub fn resolve_project(project: &Project) -> Project {
     if project.is_unassigned() || project.is_scratch() {
         return project.clone();
     }
-    let (root, remote) =
-        gnomcode_platform::resolve_git_repo_and_remote(Path::new(&project.repo_root));
+    let (root, remote) = noyce_platform::resolve_git_repo_and_remote(Path::new(&project.repo_root));
     let Some(root) = root else {
         return project.clone();
     };
@@ -189,7 +188,7 @@ pub fn resolve_project(project: &Project) -> Project {
 ///
 /// Returns each session's own folder (before resolution; none for Unassigned), so resume can start
 /// the agent where the session ran even when its project merges several folders.
-fn resolve_batch_projects(batch: &mut gnomcode_adapters::ParsedBatch) -> Vec<(String, String)> {
+fn resolve_batch_projects(batch: &mut noyce_adapters::ParsedBatch) -> Vec<(String, String)> {
     let cwds = batch
         .sessions
         .iter()
@@ -219,13 +218,13 @@ fn resolve_batch_projects(batch: &mut gnomcode_adapters::ParsedBatch) -> Vec<(St
 /// Rewrites Linux project folders parsed from a WSL log (`/home/a/x`) to their UNC
 /// spelling (`\\wsl.localhost\<distro>\home\a\x`) so they share the Windows project
 /// key normalization and can be resolved, launched and tagged (ADR 0060).
-fn map_wsl_projects(batch: &mut gnomcode_adapters::ParsedBatch, distro: &str) {
+fn map_wsl_projects(batch: &mut noyce_adapters::ParsedBatch, distro: &str) {
     // Limits belong to the account signed in inside this distro, so tag its readings.
     for quota in &mut batch.quota_snapshots {
         quota.origin = format!("wsl:{distro}");
     }
     for project in &mut batch.projects {
-        let Some(unc) = gnomcode_core::wsl::linux_to_unc(distro, &project.repo_root) else {
+        let Some(unc) = noyce_core::wsl::linux_to_unc(distro, &project.repo_root) else {
             continue;
         };
         let mapped = Project::from_origin(
@@ -297,7 +296,7 @@ pub fn ingest_all(db: &mut Database) -> Result<u64, Error> {
     let repair_chat_format = db.chat_format_needs_repair()?;
     let total = ingest_files(db, &roots, &discovered, repair_chat_format)?;
     // The host's readings plus one file per WSL distro whose Claude Code was integrated.
-    let home = gnomcode_platform::gnomcode_home();
+    let home = noyce_platform::noyce_home();
     let mut files = vec![home.join(CLAUDE_LIMITS_FILE)];
     if let Ok(entries) = fs::read_dir(&home) {
         files.extend(entries.flatten().map(|e| e.path()).filter(|p| {
@@ -312,10 +311,10 @@ pub fn ingest_all(db: &mut Database) -> Result<u64, Error> {
     Ok(total)
 }
 
-/// Written by `gnomcode statusline` from Claude Code's status line input.
+/// Written by `noyce statusline` from Claude Code's status line input.
 pub const CLAUDE_LIMITS_FILE: &str = "claude-limits.json";
 
-pub use gnomcode_core::wsl::valid_origin as valid_limits_origin;
+pub use noyce_core::wsl::valid_origin as valid_limits_origin;
 
 /// The limits file for `origin`: the host keeps `claude-limits.json`, a distro its own file.
 #[must_use]
@@ -339,7 +338,7 @@ fn ingest_claude_status_limits(db: &mut Database, path: &Path) -> Result<(), Err
     {
         return Ok(());
     }
-    let quota = gnomcode_adapters::claude::parse_status_limits(&bytes);
+    let quota = noyce_adapters::claude::parse_status_limits(&bytes);
     let size = bytes.len() as u64;
     db.commit_batch(
         &[],
@@ -490,7 +489,7 @@ fn ingest_files(
                 session.surface = owner;
             }
         }
-        if let Some(distro) = gnomcode_core::wsl::distro_of(&path_str) {
+        if let Some(distro) = noyce_core::wsl::distro_of(&path_str) {
             map_wsl_projects(&mut batch, distro);
         }
         let cwds = resolve_batch_projects(&mut batch);
@@ -559,7 +558,7 @@ fn ingest_files(
 
 /// Names a Claude subagent from the `agent-<id>.meta.json` Claude Code writes beside its transcript.
 fn import_subagent_label(db: &Database, transcript: &str) {
-    let Some((sidecar, id)) = gnomcode_adapters::claude::subagent_sidecar(transcript) else {
+    let Some((sidecar, id)) = noyce_adapters::claude::subagent_sidecar(transcript) else {
         return;
     };
     if !fs::metadata(&sidecar).is_ok_and(|metadata| metadata.len() <= 64 * 1024) {
@@ -567,7 +566,7 @@ fn import_subagent_label(db: &Database, transcript: &str) {
     }
     if let Some(label) = fs::read(&sidecar)
         .ok()
-        .and_then(|bytes| gnomcode_adapters::claude::subagent_label_from_meta(&bytes))
+        .and_then(|bytes| noyce_adapters::claude::subagent_label_from_meta(&bytes))
         && let Err(error) = db.update_native_session_title(&id, &label)
     {
         tracing::warn!("failed to name subagent: {error}");
@@ -575,7 +574,7 @@ fn import_subagent_label(db: &Database, transcript: &str) {
 }
 
 fn import_native_titles(db: &Database, agent: AgentId, bytes: &[u8]) -> Result<(), Error> {
-    for (id, title) in gnomcode_adapters::titles::native_session_titles(agent, bytes) {
+    for (id, title) in noyce_adapters::titles::native_session_titles(agent, bytes) {
         db.update_native_session_title(&id, &title)?;
     }
     Ok(())
@@ -637,7 +636,7 @@ mod tests {
         assert_ne!(host, wsl);
         std::fs::write(&host, limits("", 10.0)).expect("host");
         std::fs::write(&wsl, limits("wsl:Ubuntu-22.04", 80.0)).expect("wsl");
-        let mut db = gnomcode_store::Database::open_in_memory().expect("db");
+        let mut db = noyce_store::Database::open_in_memory().expect("db");
         super::ingest_claude_status_limits(&mut db, &host).expect("host ingest");
         super::ingest_claude_status_limits(&mut db, &wsl).expect("wsl ingest");
         let mut origins: Vec<_> = db
@@ -662,7 +661,7 @@ mod tests {
 
     #[test]
     fn legacy_markdown_repairs_from_native_source_without_rewinding_checkpoint() {
-        const CHILD: &str = "GNOMCODE_TEST_CHAT_REPAIR";
+        const CHILD: &str = "NOYCE_TEST_CHAT_REPAIR";
         if std::env::var_os(CHILD).is_none() {
             let root = tempfile::tempdir().expect("root");
             let status=std::process::Command::new(std::env::current_exe().expect("test binary"))
@@ -693,11 +692,10 @@ mod tests {
         let mut batch = CodexAdapter::new().parse(&context, bytes.as_bytes());
         let expected_project = batch.sessions[0].project_id.clone();
         let original_project = batch.projects[0].clone();
-        batch.sessions[0].project_id =
-            gnomcode_core::Project::from_origin(None, "/unknown", None).id;
+        batch.sessions[0].project_id = noyce_core::Project::from_origin(None, "/unknown", None).id;
         batch
             .projects
-            .push(gnomcode_core::Project::from_origin(None, "/unknown", None));
+            .push(noyce_core::Project::from_origin(None, "/unknown", None));
         batch.chat_events[0].content = markdown.split_whitespace().collect::<Vec<_>>().join(" ");
         let mut db = Database::open_in_memory().expect("db");
         let checkpoint = SourceCheckpoint {
@@ -822,11 +820,11 @@ mod tests {
     }
     #[test]
     fn codex_chat_batch_persists_and_replays_without_duplicates() {
-        use gnomcode_adapters::{FileCtx, SourceAdapter, codex::CodexAdapter};
+        use noyce_adapters::{FileCtx, SourceAdapter, codex::CodexAdapter};
         let bytes = include_bytes!("../../../fixtures/codex/v0.162/conversation_sample.jsonl");
         let batch = CodexAdapter::new().parse(&FileCtx::default(), bytes);
-        let mut db = gnomcode_store::Database::open_in_memory().expect("database");
-        let checkpoint = gnomcode_store::SourceCheckpoint {
+        let mut db = noyce_store::Database::open_in_memory().expect("database");
+        let checkpoint = noyce_store::SourceCheckpoint {
             file_path: "synthetic".into(),
             last_read_offset: bytes.len() as u64,
             file_size: bytes.len() as u64,
@@ -847,16 +845,16 @@ mod tests {
         }
         let chat = db.get_session_chat("codex:id_0001", None).expect("chat");
         assert_eq!(chat.len(), 2);
-        assert_eq!(chat[0].role, gnomcode_core::ChatRole::User);
-        assert_eq!(chat[1].role, gnomcode_core::ChatRole::Assistant);
+        assert_eq!(chat[0].role, noyce_core::ChatRole::User);
+        assert_eq!(chat[1].role, noyce_core::ChatRole::Assistant);
     }
     #[test]
     fn deleted_chat_stays_deleted_after_source_replay() {
-        use gnomcode_adapters::{FileCtx, SourceAdapter, codex::CodexAdapter};
+        use noyce_adapters::{FileCtx, SourceAdapter, codex::CodexAdapter};
         let bytes = include_bytes!("../../../fixtures/codex/v0.162/conversation_sample.jsonl");
         let batch = CodexAdapter::new().parse(&FileCtx::default(), bytes);
-        let mut db = gnomcode_store::Database::open_in_memory().expect("database");
-        let checkpoint = gnomcode_store::SourceCheckpoint {
+        let mut db = noyce_store::Database::open_in_memory().expect("database");
+        let checkpoint = noyce_store::SourceCheckpoint {
             file_path: "synthetic".into(),
             last_read_offset: bytes.len() as u64,
             file_size: bytes.len() as u64,
@@ -892,8 +890,8 @@ mod tests {
     }
 
     use super::{complete_jsonl_prefix_len, scan_log_files};
-    use gnomcode_core::AgentId;
-    use gnomcode_platform::AgentRoot;
+    use noyce_core::AgentId;
+    use noyce_platform::AgentRoot;
     use std::fs;
     use tempfile::tempdir;
 
@@ -944,7 +942,7 @@ mod tests {
             std::path::Path::new(name)
         ));
         assert_eq!(
-            gnomcode_adapters::codex::codex_session_id_from_path(name),
+            noyce_adapters::codex::codex_session_id_from_path(name),
             "01a11180-e7a8-7d12-9e69-9f6fadc2399b"
         );
         let plain = b"{\"type\":\"session_meta\"}

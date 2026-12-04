@@ -1,26 +1,26 @@
-# AUR PKGBUILD for gnomcode-bin — https://aur.archlinux.org
+# AUR PKGBUILD for noyce-bin — https://aur.archlinux.org
 #
 # PRE-RELEASE STUB. Do not submit to AUR until:
 #   1. A real glibc Linux x86_64 tarball is available from the public releases repo.
 #   2. SHA-256 is computed from the actual artifact.
 #   3. AUR account 'mwahaj36' is prepared to maintain it.
 #
-# Install (future): yay -S gnomcode-bin
+# Install (future): yay -S noyce-bin
 
-pkgname=gnomcode-bin
+pkgname=noyce-bin
 pkgver=PLACEHOLDER
 pkgrel=1
 pkgdesc="Mission control for AI coding agents"
 arch=('x86_64')
-url="https://gnomcode.vercel.app"
+url="https://noyce.dev"
 license=('custom:BUSL-1.1')
-provides=('gnomcode')
-conflicts=('gnomcode')
+provides=('noyce')
+conflicts=('noyce')
 
-source_x86_64=("https://github.com/mwahaj36/gnomcode/releases/download/v${pkgver}/gnomcode-v${pkgver}-linux-x86_64.tar.gz")
+source_x86_64=("https://github.com/mwahaj36/gnomcode/releases/download/v${pkgver}/noyce-v${pkgver}-linux-x86_64.tar.gz")
 sha256sums_x86_64=('PLACEHOLDER_SHA256_LINUX_X86_64')
 
 package() {
-    install -Dm755 "${srcdir}/gnomcode" "${pkgdir}/usr/bin/gnomcode"
+    install -Dm755 "${srcdir}/noyce" "${pkgdir}/usr/bin/noyce"
     install -Dm644 "${srcdir}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
 }

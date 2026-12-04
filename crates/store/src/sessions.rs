@@ -42,13 +42,13 @@ pub struct SessionListItem {
     pub is_ongoing: bool,
     /// Source-independent presence classification.
     #[serde(default)]
-    pub presence: gnomcode_core::presence::SessionPresence,
+    pub presence: noyce_core::presence::SessionPresence,
     /// Home board group derived from presence; absent in payloads from older daemons.
     #[serde(default)]
-    pub home_group: Option<gnomcode_core::presence::HomeGroup>,
+    pub home_group: Option<noyce_core::presence::HomeGroup>,
     /// Chat live state (Working, Waiting for you, Idle, Stopped) with trust and current step.
     #[serde(default)]
-    pub live: Option<gnomcode_core::presence::LiveStatus>,
+    pub live: Option<noyce_core::presence::LiveStatus>,
     /// When the current turn's user message was recorded, only while Working.
     #[serde(default)]
     pub turn_started_at: Option<String>,
@@ -113,13 +113,13 @@ pub struct SubagentItem {
     /// Stored state, "unknown" when a stale open execution can no longer be trusted.
     pub state: String,
     /// Source-independent presence classification.
-    pub presence: gnomcode_core::presence::SessionPresence,
+    pub presence: noyce_core::presence::SessionPresence,
     /// Whether execution or an approval wait is established by source observations.
     pub is_active: bool,
     /// Running, approval-waiting or recently idle.
     pub is_ongoing: bool,
     /// Home board group derived from presence.
-    pub home_group: gnomcode_core::presence::HomeGroup,
+    pub home_group: noyce_core::presence::HomeGroup,
     /// Started at timestamp.
     pub started_at: String,
     /// Last event timestamp.
@@ -381,7 +381,7 @@ impl Database {
         )
     }
 
-    /// Lists sessions with optional filtering and live Gnomcode-hosted native session IDs.
+    /// Lists sessions with optional filtering and live Noyce-hosted native session IDs.
     ///
     /// # Errors
     /// Returns an error on SQLite failure.
@@ -443,14 +443,14 @@ impl Database {
         limit: usize,
     ) -> Result<(Vec<SessionListItem>, usize), Error> {
         let cutoff = (now
-            - chrono::Duration::milliseconds(gnomcode_core::presence::RECENT_ACTIVITY_GRACE_MS))
+            - chrono::Duration::milliseconds(noyce_core::presence::RECENT_ACTIVITY_GRACE_MS))
         .to_rfc3339();
         let stale_cutoff = (now
-            - chrono::Duration::milliseconds(gnomcode_core::presence::APPROVAL_WAIT_LIMIT_MS))
+            - chrono::Duration::milliseconds(noyce_core::presence::APPROVAL_WAIT_LIMIT_MS))
         .to_rfc3339();
         // Open tool/model executions use the shorter limit so counts match presence classification.
         let execution_cutoff = (now
-            - chrono::Duration::milliseconds(gnomcode_core::presence::OPEN_EXECUTION_LIMIT_MS))
+            - chrono::Duration::milliseconds(noyce_core::presence::OPEN_EXECUTION_LIMIT_MS))
         .to_rfc3339();
         let agent = agent_filter
             .filter(|value| !value.is_empty())
@@ -592,7 +592,7 @@ impl Database {
             let host_alive = live_hosted_ids.iter().any(|live_id| live_id == &id);
             let latest_tool: Option<String> = row.get(20)?;
             let turn_started_at: Option<String> = row.get(21)?;
-            let presence = gnomcode_core::presence::classify_presence_with_host(
+            let presence = noyce_core::presence::classify_presence_with_host(
                 &state_str,
                 age,
                 open_execution,
@@ -600,14 +600,14 @@ impl Database {
             );
             let is_ongoing = presence.is_ongoing();
             let is_active = presence.is_active();
-            let live = gnomcode_core::presence::live_status(
+            let live = noyce_core::presence::live_status(
                 presence,
                 &state_str,
                 host_alive,
                 host_alive,
                 latest_tool.as_deref(),
             );
-            let state = if presence == gnomcode_core::presence::SessionPresence::Inactive
+            let state = if presence == noyce_core::presence::SessionPresence::Inactive
                 && matches!(state_str.as_str(), "thinking" | "tool")
             {
                 "unknown".to_owned()
@@ -635,7 +635,7 @@ impl Database {
                     .map(|window| {
                         (context_tokens.max(0) as f64 / window as f64 * 100.0).clamp(0.0, 100.0)
                     }),
-                surface_label: gnomcode_core::surface_label(&agent, &surface).map(str::to_owned),
+                surface_label: noyce_core::surface_label(&agent, &surface).map(str::to_owned),
                 id,
                 agent,
                 surface: surface.clone(),
@@ -647,7 +647,7 @@ impl Database {
                 is_ongoing,
                 presence,
                 home_group: Some(presence.home_group()),
-                turn_started_at: (live.state == gnomcode_core::presence::LiveState::Working)
+                turn_started_at: (live.state == noyce_core::presence::LiveState::Working)
                     .then_some(turn_started_at)
                     .flatten(),
                 live: Some(live),
@@ -689,7 +689,7 @@ impl Database {
         items: &mut [SessionListItem],
         now: DateTime<Utc>,
     ) -> Result<(), Error> {
-        use gnomcode_core::presence::{HomeGroup, SessionPresence, classify_presence};
+        use noyce_core::presence::{HomeGroup, SessionPresence, classify_presence};
         if items.is_empty() {
             return Ok(());
         }
@@ -772,11 +772,11 @@ impl Database {
             for (ordinal, index) in order.into_iter().enumerate() {
                 let child = &mut item.subagents[index];
                 child.name =
-                    gnomcode_core::subagent::subagent_name(child.title.as_deref(), ordinal + 1);
+                    noyce_core::subagent::subagent_name(child.title.as_deref(), ordinal + 1);
             }
             let running = running_children.get(&item.id).copied().unwrap_or(0);
             if running > 0 && item.state != "awaiting_approval" {
-                item.state_label = Some(gnomcode_core::subagent::working_label(running));
+                item.state_label = Some(noyce_core::subagent::working_label(running));
             }
         }
         for item in items.iter_mut().filter(|item| !item.is_ongoing) {
@@ -792,9 +792,9 @@ impl Database {
                 item.home_group = Some(HomeGroup::Running);
                 if live {
                     // The parent's log is quiet while a subagent works: inferred, not observed.
-                    item.live = Some(gnomcode_core::presence::LiveStatus {
-                        state: gnomcode_core::presence::LiveState::Working,
-                        basis: gnomcode_core::TrustLevel::Estimated,
+                    item.live = Some(noyce_core::presence::LiveStatus {
+                        state: noyce_core::presence::LiveState::Working,
+                        basis: noyce_core::TrustLevel::Estimated,
                         step: "Running a subagent".to_owned(),
                     });
                 }
@@ -846,9 +846,7 @@ mod tests {
     use super::*;
     use super::{Database, SourceCheckpoint};
     use chrono::Utc;
-    use gnomcode_core::{
-        AgentId, Project, Session, SessionState, Surface, TrustLevel, UsageRecord,
-    };
+    use noyce_core::{AgentId, Project, Session, SessionState, Surface, TrustLevel, UsageRecord};
 
     #[test]
     fn unresolved_tool_step_is_running_only_within_ten_minutes() {
@@ -993,7 +991,7 @@ mod tests {
         assert!(quiet.is_active && quiet.is_ongoing);
         assert_eq!(
             quiet.home_group,
-            Some(gnomcode_core::presence::HomeGroup::Running)
+            Some(noyce_core::presence::HomeGroup::Running)
         );
         assert_eq!((quiet.subagent_count, quiet.subagents_ongoing), (1, 1));
         assert_eq!(quiet.subagents[0].id, "claude-code:quiet-sub");
@@ -1286,7 +1284,7 @@ mod tests {
         assert_eq!((rows.len(), count), (1, 1));
         db.generate_usage_report().expect("report");
         assert_eq!(
-            gnomcode_core::pricing::format_agent_display("gemini-cli"),
+            noyce_core::pricing::format_agent_display("gemini-cli"),
             "Unsupported agent"
         );
         let remaining: i64 = db
@@ -1399,27 +1397,27 @@ mod tests {
         let by_id = |id: &str| all_rows.iter().find(|r| r.id == id).expect("row");
         assert_eq!(
             by_id("hosted-alive").presence,
-            gnomcode_core::presence::SessionPresence::Running
+            noyce_core::presence::SessionPresence::Running
         );
         assert!(by_id("hosted-alive").is_active);
         assert_eq!(
             by_id("hosted-dead").presence,
-            gnomcode_core::presence::SessionPresence::Inactive
+            noyce_core::presence::SessionPresence::Inactive
         );
         assert_eq!(by_id("hosted-dead").state, "unknown");
         assert_eq!(
             by_id("non-hosted").presence,
-            gnomcode_core::presence::SessionPresence::Inactive
+            noyce_core::presence::SessionPresence::Inactive
         );
         assert_eq!(by_id("non-hosted").state, "unknown");
         let live = |id: &str| by_id(id).live.clone().expect("live status");
         let alive = live("hosted-alive");
-        assert_eq!(alive.state, gnomcode_core::presence::LiveState::Working);
-        assert_eq!(alive.basis, gnomcode_core::TrustLevel::Exact);
+        assert_eq!(alive.state, noyce_core::presence::LiveState::Working);
+        assert_eq!(alive.basis, noyce_core::TrustLevel::Exact);
         assert_eq!(alive.step, "Running a tool");
         let silent = live("non-hosted");
-        assert_eq!(silent.state, gnomcode_core::presence::LiveState::Idle);
-        assert_eq!(silent.basis, gnomcode_core::TrustLevel::Estimated);
+        assert_eq!(silent.state, noyce_core::presence::LiveState::Idle);
+        assert_eq!(silent.basis, noyce_core::TrustLevel::Estimated);
         assert!(by_id("non-hosted").turn_started_at.is_none());
 
         for filter in ["active", "ongoing"] {

@@ -1,12 +1,12 @@
-//! Keeps Gnomcode's own `.gnomcode/` folder out of a project's Git status. Whenever Gnomcode
-//! writes under `<workspace>/.gnomcode/`, the repository's local `.git/info/exclude` (never
-//! committed) gets a `.gnomcode/` line if it has none.
+//! Keeps Noyce's own `.noyce/` folder out of a project's Git status. Whenever Noyce
+//! writes under `<workspace>/.noyce/`, the repository's local `.git/info/exclude` (never
+//! committed) gets a `.noyce/` line if it has none.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-const LINE: &str = ".gnomcode/";
-const NOTE: &str = "# Gnomcode's local files (added by Gnomcode; never part of the project)";
+const LINE: &str = ".noyce/";
+const NOTE: &str = "# Noyce's local files (added by Noyce; never part of the project)";
 
 /// The Git folder holding `info/exclude` for the repository containing `workspace`: the common
 /// folder for a linked worktree. `None` outside a Git repository.
@@ -32,13 +32,31 @@ fn exclude_file(workspace: &Path) -> Option<PathBuf> {
     None
 }
 
-/// Adds `.gnomcode/` to the local exclude file of the repository containing `workspace`, once.
+/// Whether `existing` exclude text already ignores the top-level folder `name`.
+fn is_excluded(existing: &str, name: &str) -> bool {
+    existing.lines().map(str::trim).any(|line| {
+        let line = line.strip_prefix('/').unwrap_or(line);
+        line.strip_suffix('/').unwrap_or(line) == name
+    })
+}
+
+/// Whether the project's Git already ignores Noyce's folder under either name
+/// (`.noyce/`, or Gnomcode's `.gnomcode/`).
+#[cfg(test)]
+pub(crate) fn excludes_either_name(existing: &str) -> (bool, bool) {
+    (
+        is_excluded(existing, crate::project_dir::DIR),
+        is_excluded(existing, crate::project_dir::LEGACY_DIR),
+    )
+}
+
+/// Adds `.noyce/` to the local exclude file of the repository containing `workspace`, once.
 /// Returns `Ok(true)` when the line was added, `Ok(false)` when it was already there or the
 /// workspace is not in a Git repository.
 ///
 /// # Errors
 /// Returns the I/O error when the exclude file cannot be read or written.
-pub(crate) fn ensure_gnomcode_excluded(workspace: &Path) -> std::io::Result<bool> {
+pub(crate) fn ensure_noyce_excluded(workspace: &Path) -> std::io::Result<bool> {
     let Some(path) = exclude_file(workspace) else {
         return Ok(false);
     };
@@ -47,12 +65,7 @@ pub(crate) fn ensure_gnomcode_excluded(workspace: &Path) -> std::io::Result<bool
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(err) => return Err(err),
     };
-    if existing.lines().map(str::trim).any(|line| {
-        matches!(
-            line,
-            ".gnomcode/" | ".gnomcode" | "/.gnomcode/" | "/.gnomcode"
-        )
-    }) {
+    if is_excluded(&existing, crate::project_dir::DIR) {
         return Ok(false);
     }
     if let Some(parent) = path.parent() {
@@ -76,13 +89,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn recognises_both_folder_names() {
+        assert_eq!(excludes_either_name("/.gnomcode\n"), (false, true));
+        assert_eq!(excludes_either_name(".noyce/\n.gnomcode/\n"), (true, true));
+        assert_eq!(excludes_either_name("noyce\n"), (false, false));
+    }
+
+    #[test]
+    fn adds_new_name_when_only_old_name_is_excluded() {
+        let repo = tempfile::tempdir().unwrap();
+        let info = repo.path().join(".git").join("info");
+        std::fs::create_dir_all(&info).unwrap();
+        std::fs::write(info.join("exclude"), ".gnomcode/\n").unwrap();
+        assert!(ensure_noyce_excluded(repo.path()).unwrap());
+        let text = std::fs::read_to_string(info.join("exclude")).unwrap();
+        assert!(text.starts_with(".gnomcode/\n"));
+        assert!(text.ends_with(".noyce/\n"));
+    }
+
+    #[test]
     fn appends_once_and_keeps_existing_lines() {
         let repo = tempfile::tempdir().unwrap();
         let info = repo.path().join(".git").join("info");
         std::fs::create_dir_all(&info).unwrap();
         std::fs::write(info.join("exclude"), "# git ls-files --others\n*.log").unwrap();
-        assert!(ensure_gnomcode_excluded(repo.path()).unwrap());
-        assert!(!ensure_gnomcode_excluded(repo.path()).unwrap());
+        assert!(ensure_noyce_excluded(repo.path()).unwrap());
+        assert!(!ensure_noyce_excluded(repo.path()).unwrap());
         let text = std::fs::read_to_string(info.join("exclude")).unwrap();
         assert!(text.starts_with("# git ls-files --others\n*.log\n"));
         assert_eq!(text.lines().filter(|line| *line == LINE).count(), 1);
@@ -94,7 +126,7 @@ mod tests {
         std::fs::create_dir_all(repo.path().join(".git")).unwrap();
         let sub = repo.path().join("packages").join("app");
         std::fs::create_dir_all(&sub).unwrap();
-        assert!(ensure_gnomcode_excluded(&sub).unwrap());
+        assert!(ensure_noyce_excluded(&sub).unwrap());
         let text = std::fs::read_to_string(repo.path().join(".git/info/exclude")).unwrap();
         assert!(text.lines().any(|line| line == LINE));
     }
@@ -104,14 +136,14 @@ mod tests {
         let repo = tempfile::tempdir().unwrap();
         let info = repo.path().join(".git").join("info");
         std::fs::create_dir_all(&info).unwrap();
-        std::fs::write(info.join("exclude"), "/.gnomcode\n").unwrap();
-        assert!(!ensure_gnomcode_excluded(repo.path()).unwrap());
+        std::fs::write(info.join("exclude"), "/.noyce\n").unwrap();
+        assert!(!ensure_noyce_excluded(repo.path()).unwrap());
         assert_eq!(
             std::fs::read_to_string(info.join("exclude")).unwrap(),
-            "/.gnomcode\n"
+            "/.noyce\n"
         );
         let plain = tempfile::tempdir().unwrap();
-        assert!(!ensure_gnomcode_excluded(plain.path()).unwrap());
+        assert!(!ensure_noyce_excluded(plain.path()).unwrap());
         assert!(!plain.path().join(".git").exists());
     }
 
@@ -127,7 +159,7 @@ mod tests {
             format!("gitdir: {}\n", wt_git.display()),
         )
         .unwrap();
-        assert!(ensure_gnomcode_excluded(wt.path()).unwrap());
+        assert!(ensure_noyce_excluded(wt.path()).unwrap());
         let text =
             std::fs::read_to_string(main.path().join(".git").join("info").join("exclude")).unwrap();
         assert!(text.lines().any(|line| line == LINE));

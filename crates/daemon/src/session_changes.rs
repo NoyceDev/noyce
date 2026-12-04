@@ -6,7 +6,7 @@ use axum::Json;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
-use gnomcode_store::Database;
+use noyce_store::Database;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -26,7 +26,7 @@ struct SessionChanges {
     /// One entry per changed file, as a git client lists them.
     files: Vec<Value>,
     /// The checked-out branch and how far it is from its upstream.
-    git_branch: Option<gnomcode_core::gitchanges::BranchInfo>,
+    git_branch: Option<noyce_core::gitchanges::BranchInfo>,
 }
 
 /// New files git does not track yet are shown in full, within these bounds.
@@ -47,7 +47,7 @@ fn untracked_diff(repo: &Path, path: &str) -> Option<String> {
     if !meta.is_file() || meta.len() > MAX_NEW_FILE_BYTES {
         return None;
     }
-    gnomcode_core::gitchanges::new_file_diff(path, &std::fs::read(full).ok()?)
+    noyce_core::gitchanges::new_file_diff(path, &std::fs::read(full).ok()?)
 }
 
 #[derive(Default, Deserialize)]
@@ -98,7 +98,7 @@ async fn run_git_readonly(repo: &Path, args: &[&str]) -> Result<(String, bool), 
         "core.fsmonitor=false",
     ];
     arguments.extend_from_slice(args);
-    let native = gnomcode_platform::executables::workspace_command("git", repo, &arguments)
+    let native = noyce_platform::executables::workspace_command("git", repo, &arguments)
         .map_err(|_| ChangesError::Io)?;
     let mut command = tokio::process::Command::from(native);
     command
@@ -190,7 +190,7 @@ async fn collect_changes(
             .await
             .is_err() =>
         {
-            gnomcode_core::EMPTY_TREE_OBJECT.to_owned()
+            noyce_core::EMPTY_TREE_OBJECT.to_owned()
         }
         None => "HEAD".to_owned(),
     };
@@ -221,7 +221,7 @@ async fn collect_changes(
         status_args.extend(["--", path]);
     }
     let (status_raw, status_lossy) = run_git_readonly(&root, &status_args).await?;
-    let (git_branch, mut entries) = gnomcode_core::gitchanges::parse_status(&status_raw);
+    let (git_branch, mut entries) = noyce_core::gitchanges::parse_status(&status_raw);
     if let Some(path) = path.filter(|_| !whole_scope) {
         entries.retain(|entry| entry.path == path || entry.old_path.as_deref() == Some(path));
     }
@@ -243,8 +243,8 @@ async fn collect_changes(
             }
         }
     }
-    let mut counts: std::collections::HashMap<String, gnomcode_core::gitchanges::FileCount> =
-        gnomcode_core::gitchanges::per_file_counts(&diff)
+    let mut counts: std::collections::HashMap<String, noyce_core::gitchanges::FileCount> =
+        noyce_core::gitchanges::per_file_counts(&diff)
             .into_iter()
             .map(|count| (count.path.clone(), count))
             .collect();
@@ -275,7 +275,7 @@ async fn collect_changes(
                 let binary = a == "-" || d == "-";
                 counts.insert(
                     path.to_string(),
-                    gnomcode_core::gitchanges::FileCount {
+                    noyce_core::gitchanges::FileCount {
                         path: path.to_string(),
                         added,
                         removed,
@@ -309,7 +309,7 @@ async fn collect_changes(
         .collect::<Vec<_>>()
         .join("\n");
     Ok(SessionChanges {
-        repo: gnomcode_platform::workspaces::display_path(&canonical),
+        repo: noyce_platform::workspaces::display_path(&canonical),
         diff,
         status,
         lossy: diff_lossy || status_lossy,
@@ -377,7 +377,7 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gnomcode_core::{AgentId, Project, Session, SessionState, Surface};
+    use noyce_core::{AgentId, Project, Session, SessionState, Surface};
 
     fn seeded_db_with_session(session_id: &str, repo: &Path) -> Arc<Mutex<Database>> {
         let mut db = Database::open_in_memory().expect("in-memory db");
@@ -396,7 +396,7 @@ mod tests {
             started_at: now,
             last_event_at: now,
         };
-        let checkpoint = gnomcode_store::SourceCheckpoint {
+        let checkpoint = noyce_store::SourceCheckpoint {
             file_path: "fixture".into(),
             last_read_offset: 0,
             file_size: 0,

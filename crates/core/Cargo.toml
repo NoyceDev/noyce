@@ -1,5 +1,5 @@
 [package]
-name = "gnomcode-core"
+name = "noyce-core"
 description = "Domain types, pricing, quota, rules and redaction. Pure: no I/O, no async."
 version.workspace = true
 edition.workspace = true
@@ -19,6 +19,7 @@ hmac = { workspace = true }
 x25519-dalek = { workspace = true }
 aes-gcm = { workspace = true }
 zeroize = { workspace = true }
+tracing = { workspace = true }
 
 [dev-dependencies]
 insta = { workspace = true }

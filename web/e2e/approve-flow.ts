@@ -74,7 +74,7 @@ export async function checkApproveFlow(page: Page, openApp: () => Promise<unknow
   const undo = remote.getByRole('button', { name: 'Remove approval' });
   if (forge === 'github') {
     await expect(undo).toBeDisabled();
-    await expect(remote.getByText(/cannot be removed from Gnomcode/)).toBeVisible();
+    await expect(remote.getByText(/cannot be removed from Noyce/)).toBeVisible();
   } else {
     await undo.click();
     await expect(remote.getByRole('button', { name: 'Approve', exact: true })).toBeVisible();

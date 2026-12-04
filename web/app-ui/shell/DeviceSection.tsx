@@ -360,8 +360,8 @@ export function DeviceSection({ source }: { source: Source }) {
   const previewMcpRegistration = async () => {
     setError('');
     try {
-      const reply = await source.command({ type: 'mcp_preview_registration', agent: 'claude', server_name: 'gnomcode' }, 'mcp_preview_registration', 5000);
-      setMcpPreview(`Apply via CLI: ${String(reply.apply_command ?? 'gnomcode integrate claude --mcp')}`);
+      const reply = await source.command({ type: 'mcp_preview_registration', agent: 'claude', server_name: 'noyce' }, 'mcp_preview_registration', 5000);
+      setMcpPreview(`Apply via CLI: ${String(reply.apply_command ?? 'noyce integrate claude --mcp')}`);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not preview MCP registration');
     }

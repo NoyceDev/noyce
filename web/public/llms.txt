@@ -1,8 +1,8 @@
-# Gnomcode
+# Noyce
 
-> Gnomcode is an open source (Apache-2.0) Agentic Development Environment for Claude Code, Codex and Antigravity. It runs on your own computer, shows all three agents' chats, limits and usage in one place, runs agents in parallel Git worktrees, reviews diffs and pull requests, switches a task to another agent with a short handoff when a usage limit runs out, and lets you follow and approve agents from your phone over an end-to-end encrypted connection. It has no telemetry.
+> Noyce is an open source (Apache-2.0) Agentic Development Environment for Claude Code, Codex and Antigravity. It runs on your own computer, shows all three agents' chats, limits and usage in one place, runs agents in parallel Git worktrees, reviews diffs and pull requests, switches a task to another agent with a short handoff when a usage limit runs out, and lets you follow and approve agents from your phone over an end-to-end encrypted connection. It has no telemetry.
 
-Gnomcode supports exactly three agents: Anthropic Claude Code, OpenAI Codex and Google Antigravity. It launches their official command-line tools and reads their own history; it does not read their sign-in tokens and never raises their permissions.
+Noyce supports exactly three agents: Anthropic Claude Code, OpenAI Codex and Google Antigravity. It launches their official command-line tools and reads their own history; it does not read their sign-in tokens and never raises their permissions.
 
 ## What it does
 
@@ -18,8 +18,8 @@ Gnomcode supports exactly three agents: Anthropic Claude Code, OpenAI Codex and 
 
 ## Platforms and install
 
-- Windows x64 (installer and zip) and Windows arm64 (CLI), macOS (Apple Silicon and Intel), Linux (x86_64 zip, .deb and tar.gz; arm64 and x86_64 musl tar.gz), Android 8+ (signed APK), and `npm install -g gnomcode`.
-- Downloads and SHA-256 checksums: https://gnomcode.vercel.app/downloads
+- Windows x64 (installer and zip) and Windows arm64 (CLI), macOS (Apple Silicon and Intel), Linux (x86_64 zip, .deb and tar.gz; arm64 and x86_64 musl tar.gz), Android 8+ (signed APK), and `npm install -g @noycedev/cli`.
+- Downloads and SHA-256 checksums: https://noyce.dev/downloads
 - Source: https://github.com/mwahaj36/gnomcode
 
 ## Privacy
@@ -30,21 +30,21 @@ Gnomcode supports exactly three agents: Anthropic Claude Code, OpenAI Codex and 
 
 ## Guides
 
-- [Getting started](https://gnomcode.vercel.app/docs/getting-started): install and start your first chat.
-- [What to do when Claude Code or Codex hits its limit](https://gnomcode.vercel.app/docs/switch-when-limit-reached): automatic and manual switching.
-- [Model switching](https://gnomcode.vercel.app/docs/model-switching): how the handoff is built and what carries over.
-- [Approve prompts from your phone](https://gnomcode.vercel.app/docs/approve-from-phone): pairing, notifications and approvals.
-- [Gnomcode for Android](https://gnomcode.vercel.app/docs/android-app): install and pair the app.
-- [Compare two agents](https://gnomcode.vercel.app/docs/compare-ai-coding-agents): same request, separate worktrees.
-- [Search your chats](https://gnomcode.vercel.app/docs/search-ai-coding-history): local search across all agents.
-- [Remote access](https://gnomcode.vercel.app/docs/remote-access) and [prompt from your phone](https://gnomcode.vercel.app/docs/prompt-from-phone): the encrypted connection.
-- [Supported agents](https://gnomcode.vercel.app/docs/supported-agents): what each agent supports.
-- [Claude Code vs Codex](https://gnomcode.vercel.app/docs/claude-code-vs-codex): differences, limits and using both.
-- [Quota and cost](https://gnomcode.vercel.app/docs/quota-and-cost), [quota limits explained](https://gnomcode.vercel.app/docs/quota-limits-explained) and [model pricing](https://gnomcode.vercel.app/docs/model-pricing).
-- [Workspace, Git and pull requests](https://gnomcode.vercel.app/docs/workspace-ide), [tasks, orchestration and QA](https://gnomcode.vercel.app/docs/orchestration-and-qa), and [remote hosts, MCP and automations](https://gnomcode.vercel.app/docs/remote-and-extensibility).
-- [Automate multiple agents](https://gnomcode.vercel.app/docs/automate-multiple-agents).
-- [FAQ](https://gnomcode.vercel.app/docs/faq) and [changelog](https://gnomcode.vercel.app/changelog).
+- [Getting started](https://noyce.dev/docs/getting-started): install and start your first chat.
+- [What to do when Claude Code or Codex hits its limit](https://noyce.dev/docs/switch-when-limit-reached): automatic and manual switching.
+- [Model switching](https://noyce.dev/docs/model-switching): how the handoff is built and what carries over.
+- [Approve prompts from your phone](https://noyce.dev/docs/approve-from-phone): pairing, notifications and approvals.
+- [Noyce for Android](https://noyce.dev/docs/android-app): install and pair the app.
+- [Compare two agents](https://noyce.dev/docs/compare-ai-coding-agents): same request, separate worktrees.
+- [Search your chats](https://noyce.dev/docs/search-ai-coding-history): local search across all agents.
+- [Remote access](https://noyce.dev/docs/remote-access) and [prompt from your phone](https://noyce.dev/docs/prompt-from-phone): the encrypted connection.
+- [Supported agents](https://noyce.dev/docs/supported-agents): what each agent supports.
+- [Claude Code vs Codex](https://noyce.dev/docs/claude-code-vs-codex): differences, limits and using both.
+- [Quota and cost](https://noyce.dev/docs/quota-and-cost), [quota limits explained](https://noyce.dev/docs/quota-limits-explained) and [model pricing](https://noyce.dev/docs/model-pricing).
+- [Workspace, Git and pull requests](https://noyce.dev/docs/workspace-ide), [tasks, orchestration and QA](https://noyce.dev/docs/orchestration-and-qa), and [remote hosts, MCP and automations](https://noyce.dev/docs/remote-and-extensibility).
+- [Automate multiple agents](https://noyce.dev/docs/automate-multiple-agents).
+- [FAQ](https://noyce.dev/docs/faq) and [changelog](https://noyce.dev/changelog).
 
 ## Optional
 
-- Longer reference with design principles and invariants: https://gnomcode.vercel.app/llms-full.txt
+- Longer reference with design principles and invariants: https://noyce.dev/llms-full.txt

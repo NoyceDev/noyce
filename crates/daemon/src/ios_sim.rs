@@ -235,7 +235,7 @@ pub(crate) async fn remote_command(request: &Value) -> Value {
                 }
                 "logs" => {
                     let pred = bundle_id.as_deref().map_or_else(
-                        || "processImagePath CONTAINS 'gnomcode'".to_owned(),
+                        || "processImagePath CONTAINS 'noyce'".to_owned(),
                         |b| format!("subsystem == '{b}'"),
                     );
                     match run_simctl(&[

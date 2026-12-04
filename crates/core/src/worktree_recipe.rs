@@ -1,6 +1,6 @@
 //! Pure worktree setup recipe parsing, path validation, and consent hashing.
 //!
-//! Supports `.gnomcode/worktree.yaml` and `.worktreeinclude` without external YAML dependencies.
+//! Supports `.noyce/worktree.yaml` and `.worktreeinclude` without external YAML dependencies.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -9,7 +9,7 @@ use thiserror::Error;
 /// Errors returned when parsing or validating a worktree setup recipe.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum RecipeError {
-    /// A line in `.gnomcode/worktree.yaml` could not be understood.
+    /// A line in `.noyce/worktree.yaml` could not be understood.
     #[error("Line {line}: {message}")]
     Syntax {
         /// 1-based line number in the recipe file.
@@ -63,6 +63,7 @@ impl WorktreeRecipe {
 pub fn consent_hash(recipe: &WorktreeRecipe) -> String {
     let mut hasher = Sha256::new();
     // Length-prefixed fields so a command containing a newline can never hash like two commands.
+    // The label keeps its Gnomcode-era text: changing it would void every repo approval made before the rename.
     hasher.update(b"gnomcode-worktree-recipe-v2\n");
     for (label, items) in [
         ("copy", &recipe.copy),
@@ -309,7 +310,7 @@ fn push_item(
     Ok(())
 }
 
-/// Parses `.gnomcode/worktree.yaml` into a [`WorktreeRecipe`].
+/// Parses `.noyce/worktree.yaml` into a [`WorktreeRecipe`].
 pub fn parse_yaml(input: &str) -> Result<WorktreeRecipe, RecipeError> {
     let mut recipe = WorktreeRecipe::default();
     let mut current_section: Option<Section> = None;
@@ -378,7 +379,7 @@ pub fn parse_yaml(input: &str) -> Result<WorktreeRecipe, RecipeError> {
     Ok(recipe)
 }
 
-/// Merges an optional `.gnomcode/worktree.yaml` recipe with paths from `.worktreeinclude`.
+/// Merges an optional `.noyce/worktree.yaml` recipe with paths from `.worktreeinclude`.
 #[must_use]
 pub fn merge_recipes(yaml: Option<WorktreeRecipe>, include_paths: Vec<String>) -> WorktreeRecipe {
     let mut recipe = yaml.unwrap_or_default();

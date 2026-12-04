@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Zero-knowledge E2EE relay for Gnomcode Remote companion, run as a plain
+ * Zero-knowledge E2EE relay for Noyce Remote companion, run as a plain
  * long-lived process on Fly.io (Machines) instead of Cloudflare Workers.
  *
  * Same contract as workers/remote-relay/src/index.mjs: forwards raw sealed
@@ -147,5 +147,5 @@ const heartbeat = setInterval(() => {
 heartbeat.unref();
 
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`[relay] Gnomcode remote relay listening on 0.0.0.0:${PORT}`);
+  console.log(`[relay] Noyce remote relay listening on 0.0.0.0:${PORT}`);
 });

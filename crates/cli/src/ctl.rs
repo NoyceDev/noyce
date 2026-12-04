@@ -158,7 +158,7 @@ pub(crate) enum BrowserAction {
 pub(crate) struct BrowserArgs {
     /// Browser action to request.
     pub action: BrowserAction,
-    /// ID of the chat open in Gnomcode Desktop.
+    /// ID of the chat open in Noyce Desktop.
     #[arg(long)]
     pub session: String,
     /// HTTP or HTTPS address for opening a tab.
@@ -422,8 +422,7 @@ pub(crate) async fn run_ctl(cmd: CtlCommand, opts: CtlGlobalOpts) -> i32 {
     let (payload, requires_confirm) = build_request(&cmd);
     let (code, envelope) = if opts.dry_run || (requires_confirm && !opts.yes) {
         execute_against("http://127.0.0.1:0", "", payload, requires_confirm, &opts).await
-    } else if let Some(endpoint) = gnomcode_daemon::approvals::client::Endpoint::from_daemon_info()
-    {
+    } else if let Some(endpoint) = noyce_daemon::approvals::client::Endpoint::from_daemon_info() {
         let base_url = format!("http://127.0.0.1:{}", endpoint.port);
         execute_against(&base_url, &endpoint.token, payload, requires_confirm, &opts).await
     } else {
@@ -432,7 +431,7 @@ pub(crate) async fn run_ctl(cmd: CtlCommand, opts: CtlGlobalOpts) -> i32 {
             json!({
                 "ok": false,
                 "command": payload.get("type").and_then(Value::as_str).unwrap_or("unknown"),
-                "error": "Gnomcode daemon is not running (daemon.json not found)",
+                "error": "Noyce daemon is not running (daemon.json not found)",
             }),
         )
     };

@@ -9,7 +9,7 @@ use crate::{
     claude::{classify_tool_kind, extract_tool_detail},
 };
 use chrono::{DateTime, Utc};
-use gnomcode_core::{
+use noyce_core::{
     ActivityEvent, ActivityKind, AgentId, ChatEvent, ChatRole, Project, QuotaSnapshot, QuotaWindow,
     Session, SessionState, Surface, TrustLevel, UsageRecord,
     pricing::{TokenBreakdown, calculate_cost},
@@ -161,7 +161,7 @@ impl SourceAdapter for AntigravityAdapter {
                                 .count()
                         });
                     let prompt = extract_antigravity_user_prompt(raw_content).unwrap_or_default();
-                    Some(gnomcode_core::chat_meta::with_image_markers(prompt, images))
+                    Some(noyce_core::chat_meta::with_image_markers(prompt, images))
                         .filter(|t| !t.is_empty())
                 } else if source == "MODEL" && matches!(step_type, "GENERIC" | "PLANNER_RESPONSE") {
                     if is_antigravity_tool_output(raw_content) {
@@ -851,7 +851,7 @@ pub fn extract_antigravity_user_prompt(content: &str) -> Option<String> {
         if let Some(end) = after.find("</USER_REQUEST>") {
             let prompt = after[..end].trim();
             if !prompt.is_empty() {
-                return Some(gnomcode_core::redact::clean_user_message(prompt));
+                return Some(noyce_core::redact::clean_user_message(prompt));
             }
         }
     }
@@ -867,7 +867,7 @@ pub fn extract_antigravity_user_prompt(content: &str) -> Option<String> {
     if trimmed.is_empty() {
         None
     } else {
-        Some(gnomcode_core::redact::clean_user_message(trimmed))
+        Some(noyce_core::redact::clean_user_message(trimmed))
     }
 }
 

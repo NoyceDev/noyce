@@ -23,10 +23,10 @@ export function daemonEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 }
 
 export function trayTooltip(value: unknown): string {
-  if (typeof value !== 'object' || value === null) return 'Gnomcode: daemon unavailable';
+  if (typeof value !== 'object' || value === null) return 'Noyce: daemon unavailable';
   const rec = value as Record<string, unknown>;
   const count = rec.ongoing_count;
-  if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) return 'Gnomcode: daemon unavailable';
+  if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) return 'Noyce: daemon unavailable';
   const awaiting = rec.awaiting_approval_count;
   if (typeof awaiting === 'number' && Number.isSafeInteger(awaiting) && awaiting > 0) {
     return `${count} ongoing session${count === 1 ? '' : 's'} · ${awaiting} awaiting approval (estimated)`;
@@ -36,8 +36,8 @@ export function trayTooltip(value: unknown): string {
 
 export function trayBadgeName(value: unknown): string {
   const count = value && typeof value === 'object' ? (value as Record<string, unknown>).ongoing_count : null;
-  if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 1) return 'gnomcode-tray.ico';
-  return `gnomcode-tray-${count > 9 ? '9plus' : count}.png`;
+  if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 1) return 'noyce-tray.ico';
+  return `noyce-tray-${count > 9 ? '9plus' : count}.png`;
 }
 
 export function isAllowedResource(input: string, port: number): boolean {
@@ -89,16 +89,16 @@ export function windowChrome(platform: string, dark: boolean): Pick<Electron.Bro
 }
 
 export function desktopNotification(args: string[]): {title:string;body:string} | null {
-  const index=args.indexOf('--gnomcode-notification');
+  const index=args.indexOf('--noyce-notification');
   if(index < 0)return null;
   const body=args[index+1];
   // eslint-disable-next-line no-control-regex -- intentionally rejects control characters in notification text
   if(!body || body.length>512 || /[\x00-\x1f]/.test(body))return null;
-  return {title:'Gnomcode',body};
+  return {title:'Noyce',body};
 }
 
 export function workspaceLaunchHash(args:string[]):string | null {
-  const index=args.indexOf('--gnomcode-open-hash'),hash=index<0?'':args[index+1];
+  const index=args.indexOf('--noyce-open-hash'),hash=index<0?'':args[index+1];
   if(!hash || hash.length>8192 || !hash.startsWith('#sessions?'))return null;
   const query=new URLSearchParams(hash.slice('#sessions?'.length));
   return query.size===1 && Boolean(query.get('folder')) ? hash : null;

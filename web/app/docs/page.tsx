@@ -4,17 +4,17 @@ import Link from "next/link";
 import { CopyCommand } from "../components/CopyCommand";
 import { PlatformDownloads } from "../downloads/PlatformDownloads";
 
-export const metadata = pageMetadata("/docs", "Gnomcode Documentation", "Install Gnomcode, switch between Claude Code, Codex and Antigravity when a limit runs out, approve from your phone, and find every guide.");
+export const metadata = pageMetadata("/docs", "Noyce Documentation", "Install Noyce, switch between Claude Code, Codex and Antigravity when a limit runs out, approve from your phone, and find every guide.");
 
 const docsJsonLd = {
   "@context": "https://schema.org",
   "@type": "TechArticle",
-  headline: "gnomcode Technical Documentation and Architecture Guide",
+  headline: "noyce Technical Documentation and Architecture Guide",
   description:
-    "Manual for running Claude Code, Codex and Antigravity with Gnomcode: setup, switching, phone control, CLI usage and REST API.",
+    "Manual for running Claude Code, Codex and Antigravity with Noyce: setup, switching, phone control, CLI usage and REST API.",
   author: {
     "@type": "Organization",
-    name: "gnomcode",
+    name: "noyce",
     url: branding.baseUrl,
   },
   dependencies: "Windows x64, macOS (arm64 & x86_64), and Linux (x86_64 & arm64)",
@@ -62,7 +62,7 @@ export default function DocsPage() {
               {branding.productName} documentation
             </h1>
             <p>
-              Gnomcode is an open source Agentic Development Environment for Claude Code, Codex and Antigravity, plus other coding CLIs as terminal agents. Chat with all three in one place, give each its own Git worktree, switch with a handoff when a limit runs out, search every chat, compare two agents, and approve from your phone over an encrypted connection.
+              Noyce is an open source Agentic Development Environment for Claude Code, Codex and Antigravity, plus other coding CLIs as terminal agents. Chat with all three in one place, give each its own Git worktree, switch with a handoff when a limit runs out, search every chat, compare two agents, and approve from your phone over an encrypted connection.
             </p>
           </header>
 
@@ -73,7 +73,7 @@ export default function DocsPage() {
               Quickstart
             </h2>
             <p className="text-muted text-sm leading-relaxed mb-4">
-              gnomcode runs locally with no external runtime dependencies. Check the platform guide for current release availability:
+              Noyce runs locally with no external runtime dependencies. Check the platform guide for current release availability:
             </p>
 
             <PlatformDownloads />
@@ -81,7 +81,7 @@ export default function DocsPage() {
             <p className="text-muted text-xs mt-4">
               Once installed, verify the installation by running:
             </p>
-            <CopyCommand command="gnomcode status" />
+            <CopyCommand command="noyce status" />
           </section>
 
           {/* Section 1.5: Agentic IDE Features */}
@@ -90,7 +90,7 @@ export default function DocsPage() {
               Agentic IDE features
             </h2>
             <p className="text-muted text-sm leading-relaxed mb-6">
-              Beyond multi-agent chat and quota handoffs, Gnomcode includes a full local-first workspace, a Git pane and pull request review loop, an embedded browser, remote hosts, MCP extensibility, durable automations and bot inboxes.
+              Beyond multi-agent chat and quota handoffs, Noyce includes a full local-first workspace, a Git pane and pull request review loop, an embedded browser, remote hosts, MCP extensibility, durable automations and bot inboxes.
             </p>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4 font-mono text-xs">
               <div className="bg-card border border-border rounded-lg p-5">
@@ -103,7 +103,7 @@ export default function DocsPage() {
               <div className="bg-card border border-border rounded-lg p-5">
                 <div className="font-bold text-foreground text-sm mb-2">Orchestration &amp; QA</div>
                 <p className="text-muted leading-relaxed mb-3">
-                  GitHub/Linear/Jira tasks, outside agents as workers, DAG worker orchestration with quota stops, scriptable CLI verbs (gnomcode worker, session, schedule), and the embedded Browser pane.
+                  GitHub/Linear/Jira tasks, outside agents as workers, DAG worker orchestration with quota stops, scriptable CLI verbs (noyce worker, session, schedule), and the embedded Browser pane.
                 </p>
                 <Link href="/docs/orchestration-and-qa" className="text-accent underline">Read Orchestration &amp; QA guide</Link>
               </div>
@@ -123,7 +123,7 @@ export default function DocsPage() {
               Supported agents & adapters
             </h2>
             <p className="text-muted text-sm leading-relaxed mb-6">
-              gnomcode has full support for Claude Code, OpenAI Codex and Google Antigravity. Other coding CLIs run as terminal agents with a raw terminal and no usage tracking. It reads their local activity files and needs no configuration in the agent for observation.
+              Noyce has full support for Claude Code, OpenAI Codex and Google Antigravity. Other coding CLIs run as terminal agents with a raw terminal and no usage tracking. It reads their local activity files and needs no configuration in the agent for observation.
             </p>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 font-mono text-xs">
@@ -135,7 +135,7 @@ export default function DocsPage() {
                   </span>
                 </div>
                 <p className="text-muted text-[11px] mb-3 leading-relaxed">
-                  Extracts token usage, cached input reads, and thinking tokens from <code className="text-foreground">~/.claude/projects/</code>. Set your Claude subscription plan manually in Settings. By default gnomcode does not read Claude credentials; the optional usage-limit source reads Claude Code&apos;s own sign-in only after you enable it.
+                  Extracts token usage, cached input reads, and thinking tokens from <code className="text-foreground">~/.claude/projects/</code>. Set your Claude subscription plan manually in Settings. By default Noyce does not read Claude credentials; the optional usage-limit source reads Claude Code&apos;s own sign-in only after you enable it.
                 </p>
                 <div className="text-[10px] text-muted">
                   Log Path: <code className="text-foreground">~/.claude/projects/*/*.jsonl</code>
@@ -180,14 +180,14 @@ export default function DocsPage() {
               Non-Negotiable Privacy Invariants
             </h2>
             <p className="text-muted text-sm leading-relaxed mb-4">
-              gnomcode is designed for privacy-conscious developers. It upholds four non-negotiable architectural guarantees:
+              Noyce is designed for privacy-conscious developers. It upholds four non-negotiable architectural guarantees:
             </p>
 
             <div className="space-y-3 font-mono text-xs">
               <div className="bg-card border border-border rounded-lg p-4">
                 <div className="text-accent font-semibold mb-1">Local-first history</div>
                 <div className="text-muted text-[11px] leading-relaxed">
-                  Gnomcode stores redacted local chat for continuity. Chat events are excluded from non-E2EE account metadata sync. Paired Remote carries conversations over a separate encrypted channel.
+                  Noyce stores redacted local chat for continuity. Chat events are excluded from non-E2EE account metadata sync. Paired Remote carries conversations over a separate encrypted channel.
                 </div>
               </div>
 
@@ -201,7 +201,7 @@ export default function DocsPage() {
               <div className="bg-card border border-border rounded-lg p-4">
                 <div className="text-accent font-semibold mb-1">Fail-open integrations</div>
                 <div className="text-muted text-[11px] leading-relaxed">
-                  Integrations and hooks operate asynchronously. If the gnomcode daemon is stopped or slow, agent execution never blocks.
+                  Integrations and hooks operate asynchronously. If the Noyce daemon is stopped or slow, agent execution never blocks.
                 </div>
               </div>
 
@@ -220,33 +220,33 @@ export default function DocsPage() {
               CLI commands
             </h2>
             <p className="text-muted text-sm leading-relaxed mb-4">
-              The gnomcode CLI provides fast terminal commands for local inspection:
+              The noyce CLI provides fast terminal commands for local inspection:
             </p>
 
             <div className="space-y-4 font-mono text-xs">
               <div className="bg-card border border-border rounded-lg p-4">
-                <CopyCommand command="gnomcode status" />
+                <CopyCommand command="noyce status" />
                 <div className="text-muted text-[11px] mb-2">
                   Inspect currently active and idle agent sessions across all installed tools.
                 </div>
               </div>
 
               <div className="bg-card border border-border rounded-lg p-4">
-                <CopyCommand command="gnomcode report --range 7d" />
+                <CopyCommand command="noyce report --range 7d" />
                 <div className="text-muted text-[11px] mb-2">
                   Shows a seven-day API-equivalent usage report with trust levels supplied by the local engine.
                 </div>
               </div>
 
               <div className="bg-card border border-border rounded-lg p-4">
-                <CopyCommand command="gnomcode daemon" />
+                <CopyCommand command="noyce daemon" />
                 <div className="text-muted text-[11px] mb-2">
                   Starts the local HTTP and WebSocket service on port 41738 that the desktop app and the local web app read from.
                 </div>
               </div>
 
               <div className="bg-card border border-border rounded-lg p-4">
-                <CopyCommand command="gnomcode install" />
+                <CopyCommand command="noyce install" />
                 <div className="text-muted text-[11px] mb-2">
                   Configures autostart, the system tray and shortcuts for the current platform on Windows, macOS and Linux.
                 </div>
@@ -329,12 +329,12 @@ export default function DocsPage() {
           {/* Pricing and quota remain in the local Rust engine. */}
           <section id="pricing-engine" className="sp-docs-section mb-14 scroll-mt-24">
             <h2>Cost and trust</h2>
-            <p>gnomcode calculates token costs, cache savings and quota usage locally. Costs use the rate catalog available on your desktop; unpriced usage is identified separately.</p>
+            <p>Noyce calculates token costs, cache savings and quota usage locally. Costs use the rate catalog available on your desktop; unpriced usage is identified separately.</p>
             <h3>Reading model and pricing labels</h3>
             <dl className="sp-docs-label-list">
               <div><dt>Frontier</dt><dd>A model family or capability tier label. It is not a price or a measurement-confidence level.</dd></div>
               <div><dt>Tiered</dt><dd>The provider rate depends on a tier or request conditions such as context length, volume, or service level. A rate-based cost remains estimated unless usage is reconciled against an API or invoice.</dd></div>
-              <div><dt>Exact</dt><dd>In a provider pricing catalog, the rate is listed by the provider for the named model and conditions. In gnomcode&apos;s live views, <code>EXACT</code> separately means the measurement came directly from an exact local record or provider limit response.</dd></div>
+              <div><dt>Exact</dt><dd>In a provider pricing catalog, the rate is listed by the provider for the named model and conditions. In Noyce&apos;s live views, <code>EXACT</code> separately means the measurement came directly from an exact local record or provider limit response.</dd></div>
             </dl>
             <div className="sp-docs-trust-grid" aria-label="Measurement trust levels">
               <div><strong>EXACT</strong><p>Measured from local usage records or an exact provider limit response.</p></div>
@@ -356,7 +356,7 @@ export default function DocsPage() {
                   Q: Why did an agent turn status switch from &quot;Thinking&quot; to &quot;Idle&quot;?
                 </div>
                 <div className="text-muted text-[11px] leading-relaxed">
-                  gnomcode stops showing a session as Running when its agent has recorded no recent activity or an open tool step has gone stale. New activity changes the session state again.
+                  Noyce stops showing a session as Running when its agent has recorded no recent activity or an open tool step has gone stale. New activity changes the session state again.
                 </div>
               </div>
 
@@ -373,10 +373,10 @@ export default function DocsPage() {
 
               <div className="bg-card border border-border rounded-lg p-4">
                 <div className="text-foreground font-semibold mb-1">
-                  Q: Can I use gnomcode completely offline?
+                  Q: Can I use noyce completely offline?
                 </div>
                 <div className="text-muted text-[11px] leading-relaxed">
-                  Yes. The local CLI, daemon, SQLite store, and tray app work without a Gnomcode account or internet access. Agent CLIs still need their own provider network. Account sync is optional for viewing desktop activity across devices.
+                  Yes. The local CLI, daemon, SQLite store, and tray app work without a Noyce account or internet access. Agent CLIs still need their own provider network. Account sync is optional for viewing desktop activity across devices.
                 </div>
               </div>
             </div>

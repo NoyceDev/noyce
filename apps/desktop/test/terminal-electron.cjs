@@ -7,7 +7,7 @@ const { WebSocketServer } = require('ws');
 const { isAllowedResource, windowChrome } = require('../dist/security.js');
 const { handleLinks } = require('../dist/links.js');
 
-app.setPath('userData', mkdtempSync(path.join(tmpdir(), 'gnomcode-electron-test-')));
+app.setPath('userData', mkdtempSync(path.join(tmpdir(), 'noyce-electron-test-')));
 const timeout = setTimeout(() => { console.error('Terminal WebSocket timed out'); app.exit(1); }, 15000);
 app.whenReady().then(async () => {
   const server = createServer((_request, response) => {

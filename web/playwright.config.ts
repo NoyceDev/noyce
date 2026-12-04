@@ -10,7 +10,7 @@ export default defineConfig({
   expect: { timeout: 10_000 },
   reporter: process.env.CI ? [['list'], ['github']] : 'list',
   use: {
-    ...(process.env.GNOMCODE_E2E_CHANNEL ? { channel: process.env.GNOMCODE_E2E_CHANNEL } : {}),
+    ...(process.env.NOYCE_E2E_CHANNEL ? { channel: process.env.NOYCE_E2E_CHANNEL } : {}),
     trace: 'retain-on-failure',
     viewport: { width: 1440, height: 900 },
   },

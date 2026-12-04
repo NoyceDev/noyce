@@ -86,7 +86,7 @@ pub struct UpdateStatus {
     pub current_version: String,
     /// Manifest target version when newer.
     pub available_version: Option<String>,
-    /// Verified local installer path inside `GNOMCODE_HOME/updates/`.
+    /// Verified local installer path inside `NOYCE_HOME/updates/`.
     pub downloaded_path: Option<String>,
     /// Expected/verified SHA-256 hex digest of `downloaded_path`.
     pub sha256: Option<String>,
@@ -268,38 +268,38 @@ mod tests {
     #[test]
     fn allowed_release_url_blocks_untrusted_origins_http_and_credentials() {
         let allowed = [
-            "https://gnomcode.vercel.app/downloads",
+            "https://noyce.dev/downloads",
             "https://github.com/mwahaj36/gnomcode-releases/releases",
         ];
         assert!(is_allowed_release_url(
-            "https://gnomcode.vercel.app/downloads/Gnomcode-Setup.exe",
+            "https://noyce.dev/downloads/Noyce-Setup.exe",
             &allowed
         ));
         assert!(is_allowed_release_url(
-            "https://github.com/mwahaj36/gnomcode-releases/releases/download/v0.9.5/Gnomcode-Setup.exe",
+            "https://github.com/mwahaj36/gnomcode-releases/releases/download/v0.9.5/Noyce-Setup.exe",
             &allowed
         ));
         assert!(!is_allowed_release_url(
-            "http://gnomcode.vercel.app/downloads/Gnomcode-Setup.exe",
+            "http://noyce.dev/downloads/Noyce-Setup.exe",
             &allowed
         ));
         assert!(!is_allowed_release_url(
-            "https://evil.example/downloads/Gnomcode-Setup.exe",
+            "https://evil.example/downloads/Noyce-Setup.exe",
             &allowed
         ));
         assert!(!is_allowed_release_url(
-            "https://user@gnomcode.vercel.app/downloads/Gnomcode-Setup.exe",
+            "https://user@noyce.dev/downloads/Noyce-Setup.exe",
             &allowed
         ));
         assert!(!is_allowed_release_url(
-            "https://gnomcode.vercel.app/downloads/Gnomcode-Setup.exe?redirect=bad",
+            "https://noyce.dev/downloads/Noyce-Setup.exe?redirect=bad",
             &allowed
         ));
     }
 
     #[test]
     fn verifies_sha256_and_ed25519_signatures_strictly() {
-        let payload = b"gnomcode verified installer bytes";
+        let payload = b"noyce verified installer bytes";
         let digest = Sha256::digest(payload);
         let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
         assert!(verify_sha256_hex(payload, &hex));
@@ -327,8 +327,8 @@ mod tests {
     #[test]
     fn rejects_path_traversal_and_unsafe_asset_filenames() {
         assert_eq!(
-            safe_asset_filename("https://example.com/Gnomcode-Setup.exe", None).as_deref(),
-            Some("Gnomcode-Setup.exe")
+            safe_asset_filename("https://example.com/Noyce-Setup.exe", None).as_deref(),
+            Some("Noyce-Setup.exe")
         );
         assert!(
             safe_asset_filename("https://example.com/../evil.exe", Some("../evil.exe")).is_none()

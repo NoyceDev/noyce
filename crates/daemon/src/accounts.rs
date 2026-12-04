@@ -26,7 +26,7 @@ static CACHE: Mutex<Vec<CacheEntry>> = Mutex::new(Vec::new());
 pub(crate) fn account_from(email: Option<&str>, origin: &str) -> Account {
     let email = email.map(str::trim).filter(|e| !e.is_empty());
     let place = || match origin.strip_prefix("wsl:") {
-        Some(distro) => gnomcode_core::wsl::distro_label(distro),
+        Some(distro) => noyce_core::wsl::distro_label(distro),
         None => "This computer".to_owned(),
     };
     Account {
@@ -90,11 +90,11 @@ fn read_email(provider: &str, origin: &str) -> Option<String> {
     match origin.strip_prefix("wsl:") {
         None if origin.is_empty() => crate::onboarding::claude_account_at(
             &crate::vendor_limits::claude_config_dir(),
-            &gnomcode_platform::user_home_dir(),
+            &noyce_platform::user_home_dir(),
         ),
         None => None,
         Some(distro) => {
-            if !gnomcode_platform::wsl::running_distros()
+            if !noyce_platform::wsl::running_distros()
                 .iter()
                 .any(|running| running.eq_ignore_ascii_case(distro))
             {

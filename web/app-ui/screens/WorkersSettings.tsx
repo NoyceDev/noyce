@@ -25,7 +25,7 @@ export function WorkersSettings({ source }: { source: Source }) {
     setError('');
     return source.command({ type: 'workers_settings' }, 'workers_settings', 15000)
       .then((r) => { fill(r.settings as WorkerSettings); setAgents(Array.isArray(r.agents) ? (r.agents as AgentChoice[]) : []); })
-      .catch((e: Error) => setError(`Could not load worker settings: ${e.message || 'Gnomcode did not answer'}. Make sure the desktop app is running, then press Retry.`));
+      .catch((e: Error) => setError(`Could not load worker settings: ${e.message || 'Noyce did not answer'}. Make sure the desktop app is running, then press Retry.`));
   }, [source]);
   useEffect(() => { void load(); }, [load]);
 

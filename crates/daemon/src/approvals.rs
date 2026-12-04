@@ -11,7 +11,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Json},
 };
-use gnomcode_core::approval::{
+use noyce_core::approval::{
     Applied, Approval, ApprovalBook, CreateError, DecideError, Decider, Decision, Grant, HOLD_SECS,
     NewApproval, Scope, State as ApprovalState,
 };
@@ -244,7 +244,7 @@ pub struct CreateBody {
 }
 
 /// Resolves the daemon-owned workspace identity; aliases and symlinks share one grant.
-pub(crate) fn project_path(db: &gnomcode_store::Database, session_id: &str) -> Option<String> {
+pub(crate) fn project_path(db: &noyce_store::Database, session_id: &str) -> Option<String> {
     crate::workspace_files::resolve_session_workspace(db, session_id)
         .ok()?
         .canonicalize()
@@ -254,11 +254,11 @@ pub(crate) fn project_path(db: &gnomcode_store::Database, session_id: &str) -> O
 }
 
 fn approval_project_path(
-    db: &gnomcode_store::Database,
+    db: &noyce_store::Database,
     agent: &str,
     session_id: &str,
 ) -> Option<String> {
-    let agent = gnomcode_core::canonical_agent(agent);
+    let agent = noyce_core::canonical_agent(agent);
     let prefix = format!("{agent}:");
     let id = if session_id.starts_with(&prefix) {
         session_id.to_owned()
@@ -270,12 +270,12 @@ fn approval_project_path(
 
 /// Checks persistent project coverage without ever answering permission escalation.
 pub(crate) async fn project_trusted(
-    db: &std::sync::Arc<tokio::sync::Mutex<gnomcode_store::Database>>,
+    db: &std::sync::Arc<tokio::sync::Mutex<noyce_store::Database>>,
     session_id: &str,
     agent: &str,
     tool: &str,
 ) -> bool {
-    if tool == gnomcode_core::approval::ESCALATION_TOOL {
+    if tool == noyce_core::approval::ESCALATION_TOOL {
         return false;
     }
     let db = std::sync::Arc::clone(db);
@@ -473,7 +473,7 @@ pub(crate) async fn decision_handler(
                 .into_iter()
                 .find(|item| item.id == id)
                 .ok_or(StatusCode::NOT_FOUND)?;
-            if approval.tool == gnomcode_core::approval::ESCALATION_TOOL {
+            if approval.tool == noyce_core::approval::ESCALATION_TOOL {
                 return Err(StatusCode::BAD_REQUEST);
             }
             let path = approval_project_path(&guard, &approval.agent, &approval.session_id)
@@ -658,7 +658,7 @@ mod tests {
     use super::*;
     use crate::approvals::client::{Endpoint, call};
     use axum::{body::Body, http::Request};
-    use gnomcode_store::Database;
+    use noyce_store::Database;
     use std::sync::Arc;
     use tokio::sync::Mutex as AsyncMutex;
     use tower::ServiceExt as _;
@@ -783,7 +783,7 @@ mod tests {
 
     #[tokio::test]
     async fn held_approvals_queue_redacted_alerts_for_all_protocol_agents() {
-        if std::env::var_os("GNOMCODE_TEST_APPROVAL_ALERTS").is_none() {
+        if std::env::var_os("NOYCE_TEST_APPROVAL_ALERTS").is_none() {
             let home = tempfile::tempdir().expect("isolated home");
             let output = std::process::Command::new(
                 std::env::current_exe().expect("test executable"),
@@ -792,8 +792,8 @@ mod tests {
                 "--exact",
                 "approvals::tests::held_approvals_queue_redacted_alerts_for_all_protocol_agents",
             ])
-            .env("GNOMCODE_HOME", home.path())
-            .env("GNOMCODE_TEST_APPROVAL_ALERTS", "1")
+            .env("NOYCE_HOME", home.path())
+            .env("NOYCE_TEST_APPROVAL_ALERTS", "1")
             .output()
             .expect("isolated alerts test");
             assert!(
@@ -831,7 +831,7 @@ mod tests {
                     for payload in alerts {
                         assert_eq!(
                             payload.event,
-                            gnomcode_core::notifications::NotificationEventKind::ApprovalWaiting
+                            noyce_core::notifications::NotificationEventKind::ApprovalWaiting
                         );
                         let serialized = serde_json::to_string(payload).expect("payload");
                         assert!(!serialized.contains("PRIVATE_TOOL_SUMMARY_1234"));

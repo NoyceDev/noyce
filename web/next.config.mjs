@@ -3,9 +3,16 @@ const nextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
   devIndicators: false,
-  distDir: process.env.GNOMCODE_NEXT_DIST_DIR || '.next',
+  distDir: process.env.NOYCE_NEXT_DIST_DIR || '.next',
   async redirects() {
     return [
+      // Gnomcode is now Noyce: every path on the old host, downloads included, moves to noyce.dev.
+      {
+        source: "/:path*",
+        has: [{ type: "host", value: "gnomcode.vercel.app" }],
+        destination: "https://noyce.dev/:path*",
+        permanent: true,
+      },
       { source: "/pricing", destination: "/docs/getting-started", permanent: true },
       // One app address. The old names stay as permanent redirects because installed phones, home-screen
       // apps, notifications and bookmarks still open them.
@@ -24,7 +31,7 @@ const nextConfig = {
       },
       {
         source: "/download",
-        destination: "/downloads/Gnomcode-Setup.exe",
+        destination: "/downloads/Noyce-Setup.exe",
       },
       {
         source: "/sh",

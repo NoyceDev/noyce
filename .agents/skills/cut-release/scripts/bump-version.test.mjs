@@ -8,9 +8,9 @@ import test from 'node:test';
 
 const root = fileURLToPath(new URL('../../../../', import.meta.url));
 test('version bump synchronizes desktop lock metadata and workspace lock packages', () => {
-  const fixture = mkdtempSync(path.join(tmpdir(), 'gnomcode-version-test-'));
+  const fixture = mkdtempSync(path.join(tmpdir(), 'noyce-version-test-'));
   try {
-    for (const rel of ['.agents/skills/cut-release/scripts/bump-version.mjs', 'Cargo.toml', 'Cargo.lock', 'apps/desktop/package.json', 'apps/desktop/package-lock.json', 'npm/gnomcode/package.json', 'npm/platform', 'web/package.json']) {
+    for (const rel of ['.agents/skills/cut-release/scripts/bump-version.mjs', 'Cargo.toml', 'Cargo.lock', 'apps/desktop/package.json', 'apps/desktop/package-lock.json', 'npm/noyce/package.json', 'npm/platform', 'web/package.json']) {
       mkdirSync(path.dirname(path.join(fixture, rel)), { recursive: true });
       cpSync(path.join(root, rel), path.join(fixture, rel), { recursive: true });
     }
@@ -20,7 +20,7 @@ test('version bump synchronizes desktop lock metadata and workspace lock package
     assert.equal(lock.version, '1.0.0');
     assert.equal(lock.packages[''].version, '1.0.0');
     const cargo = readFileSync(path.join(fixture, 'Cargo.lock'), 'utf8');
-    const packages = [...cargo.matchAll(/name = "(gnomcode(?:-[^"]+)?)"\nversion = "([^"]+)"/g)];
+    const packages = [...cargo.matchAll(/name = "(noyce(?:-[^"]+)?)"\nversion = "([^"]+)"/g)];
     assert.ok(packages.length >= 8);
     for (const [, name, version] of packages) assert.equal(version, '1.0.0', name);
   } finally {

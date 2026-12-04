@@ -47,7 +47,7 @@ function bindDesktop(){const connection=desktop;channel=null;desktop.onmessage=e
 };desktop.onclose=()=>{if(!finished && connection===desktop)reconnectTimer=setTimeout(()=>{desktop=new WebSocket(`${relay}/${room}?role=desktop`);desktop.binaryType='arraybuffer';bindDesktop();},200);};
 }
 bindDesktop();
-const browser=await chromium.launch(process.env.GNOMCODE_TEST_BROWSER ? {executablePath:process.env.GNOMCODE_TEST_BROWSER} : {});
+const browser=await chromium.launch(process.env.NOYCE_TEST_BROWSER ? {executablePath:process.env.NOYCE_TEST_BROWSER} : {});
 try {
   const page=await browser.newPage({viewport:{width:390,height:844}});
   page.setDefaultTimeout(15000);
@@ -96,7 +96,7 @@ try {
     const request=indexedDB.open('gnomcode-remote-device',1);
     request.onsuccess=()=>{const db=request.result;const tx=db.transaction('devices','readwrite'),store=tx.objectStore('devices');const get=store.getAll();get.onsuccess=()=>{const saved=get.result.find(value=>value.offer.owner_id===owner);const old='0'.repeat(32);store.put({...saved,offer:{...saved.offer,desktop_id:old,room:old,request_id:old}},`${owner}:${old}`);};tx.oncomplete=()=>{db.close();resolve();};tx.onerror=reject;};request.onerror=reject;
   }),owner);
-  await page.evaluate(()=>sessionStorage.removeItem('gnomcode-pairing-offer'));
+  await page.evaluate(()=>sessionStorage.removeItem('noyce-pairing-offer'));
   await page.getByRole('button',{name:'Desktop connection',exact:true}).click();
   await page.getByRole('link',{name:'Dashboard',exact:true}).click();
   for(let attempt=0;attempt<3;attempt++){
@@ -132,7 +132,7 @@ try {
   await page.screenshot({path:new URL('../.tmp/remote-verification/model-picker-390.png',import.meta.url).pathname.replace(/^\/([A-Za-z]:)/,'$1'),fullPage:true});
   modelCatalogError=true;
   await page.getByRole('button',{name:'Refresh models',exact:true}).click();
-  await page.getByText('Your desktop could not provide a model list. Update Gnomcode on your desktop, then refresh.',{exact:true}).waitFor();
+  await page.getByText('Your desktop could not provide a model list. Update Noyce on your desktop, then refresh.',{exact:true}).waitFor();
   assert.equal(await page.locator('#remote-prompt').inputValue(),'Draft survives provider selection','catalog errors do not cancel the prompt');
   modelCatalogError=false;
   await page.getByRole('button',{name:'Refresh models',exact:true}).click();
@@ -147,7 +147,7 @@ try {
   assert.ok(streamBox.width >= chatWidth - 1,`phone bubbles use the available conversation width (${streamBox.width}/${chatWidth})`);
   await page.locator('.sp-chat-notice').filter({hasText:'Model active: gpt-6.1-sol'}).waitFor();
   assert.doesNotMatch(await page.locator('.sp-remote-chat').textContent(),/Command output/);
-  assert.equal(await page.locator('.sp-chat-user').evaluate(node=>{const probe=document.createElement('span');probe.style.color='var(--sp-primary)';node.appendChild(probe);const want=getComputedStyle(probe).color;probe.remove();return getComputedStyle(node).backgroundColor===want;}),true,'phone user bubbles use the Gnomcode accent');
+  assert.equal(await page.locator('.sp-chat-user').evaluate(node=>{const probe=document.createElement('span');probe.style.color='var(--sp-primary)';node.appendChild(probe);const want=getComputedStyle(probe).color;probe.remove();return getComputedStyle(node).backgroundColor===want;}),true,'phone user bubbles use the Noyce accent');
   assert.equal(await page.locator('.sp-remote-chat').evaluate(element=>[...element.querySelectorAll('.sp-chat-body,pre,.sp-chat-table')].every(node=>node.scrollWidth<=node.clientWidth+1)),true,'phone bubble content never scrolls horizontally');
   await page.locator('#remote-prompt').fill('Review synthetic input\nThen run checks');
   await page.waitForFunction(()=>!document.querySelector('button[type="submit"]:disabled') || [...document.querySelectorAll('button')].some(button=>button.textContent==='Send'&&!button.disabled));

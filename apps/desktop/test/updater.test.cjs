@@ -8,11 +8,11 @@ const path = require('node:path');
 const { parseUpdateStatus, verifyStagedInstaller, launchVerifiedInstaller } = require('../dist/updater');
 
 test('verifyStagedInstaller accepts matching sha256 inside updates root and rejects tampering or traversal', () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gnomcode-updater-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'noyce-updater-'));
   try {
     const versionDir = path.join(root, 'v0.9.5');
     fs.mkdirSync(versionDir, { recursive: true });
-    const installer = path.join(versionDir, 'Gnomcode-Setup.exe');
+    const installer = path.join(versionDir, 'Noyce-Setup.exe');
     const bytes = Buffer.from('MZ-test-installer-bytes');
     fs.writeFileSync(installer, bytes);
     const sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
@@ -42,16 +42,16 @@ test('verifyStagedInstaller accepts matching sha256 inside updates root and reje
 
 test('launchVerifiedInstaller spawns detached once and fails open on spawn errors', () => {
   const calls = [];
-  const ok = launchVerifiedInstaller('C:\\Users\\test\\updates\\Gnomcode-Setup.exe', (cmd, args, opts) => {
+  const ok = launchVerifiedInstaller('C:\\Users\\test\\updates\\Noyce-Setup.exe', (cmd, args, opts) => {
     calls.push({ cmd, args, opts });
     return { unref() {} };
   });
   assert.equal(ok, true);
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].cmd, 'C:\\Users\\test\\updates\\Gnomcode-Setup.exe');
+  assert.equal(calls[0].cmd, 'C:\\Users\\test\\updates\\Noyce-Setup.exe');
   assert.equal(calls[0].opts.detached, true);
 
-  const failed = launchVerifiedInstaller('C:\\bad\\Gnomcode-Setup.exe', () => {
+  const failed = launchVerifiedInstaller('C:\\bad\\Noyce-Setup.exe', () => {
     throw new Error('ENOENT');
   });
   assert.equal(failed, false);

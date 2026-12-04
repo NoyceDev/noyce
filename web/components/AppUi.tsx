@@ -7,6 +7,39 @@ import { App } from "../app-ui/shell/App";
 import AppLockGate from "./AppLockGate";
 import { syncNativeBars } from "../lib/theme";
 
+const MOVED_DISMISSED = "noyce-moved-notice-dismissed";
+
+/**
+ * The Android app moved from gnomcode.vercel.app to noyce.dev with the rename. Its sign-in and pairing
+ * key stayed with the old address (the key cannot be exported), so the first launch after the update
+ * opens /console?moved=gnomcode and this explains the one-time sign-in and re-pair.
+ */
+function MovedNotice() {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("moved") !== "gnomcode") return;
+    url.searchParams.delete("moved");
+    window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+    try { if (localStorage.getItem(MOVED_DISMISSED)) return; } catch { /* storage unavailable */ }
+    setOpen(true);
+  }, []);
+  if (!open) return null;
+  const dismiss = () => {
+    try { localStorage.setItem(MOVED_DISMISSED, "1"); } catch { /* storage unavailable */ }
+    setOpen(false);
+  };
+  return (
+    <div className="gc-moved-notice" role="status">
+      <p>
+        <strong>Gnomcode is now Noyce.</strong> Sign in and pair your desktop again to reconnect this phone.
+        Your chats and history are safe on your desktop. If you used an app lock, set it again in Settings.
+      </p>
+      <button type="button" onClick={dismiss}>Got it</button>
+    </div>
+  );
+}
+
 export default function AppUi() {
   // The account source opens a live connection, so it is created in the browser only,
   // never while the page is prerendered on the server.
@@ -18,6 +51,7 @@ export default function AppUi() {
   }, []);
   return (
     <AppLockGate>
+      <MovedNotice />
       <div className="gc-app-host">{source && <App source={source} />}</div>
     </AppLockGate>
   );

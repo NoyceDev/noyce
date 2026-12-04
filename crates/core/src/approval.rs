@@ -500,7 +500,7 @@ pub fn claude_hook_output(decision: Decision) -> String {
         Decision::Allow => serde_json::json!({"behavior": "allow"}),
         Decision::Deny => serde_json::json!({
             "behavior": "deny",
-            "message": "Denied from Gnomcode.",
+            "message": "Denied from Noyce.",
             "interrupt": false
         }),
     };

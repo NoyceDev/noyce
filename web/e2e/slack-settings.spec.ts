@@ -41,7 +41,7 @@ test('Settings > Slack connects, searches channels, toggles events, and sends a 
 
   await page.route(/\/api\/v1\/settings\/slack\/test-connection$/, async (route) => {
     return route.fulfill({
-      json: { ok: true, workspace_name: 'Acme Eng', bot_user: 'gnomcode-bot' },
+      json: { ok: true, workspace_name: 'Acme Eng', bot_user: 'noyce-bot' },
     });
   });
 
@@ -112,7 +112,7 @@ const baseState = {
   enabled: true,
   mode: 'bot_token',
   workspace_name: 'Acme Eng',
-  bot_user: 'gnomcode-bot',
+  bot_user: 'noyce-bot',
   default_channel: null,
   project_channels: {},
   events: { agent_finished: true, agent_needs_input: true, agent_errored: true, pr_activity: true },
@@ -230,7 +230,7 @@ test('Settings > Slack explains bare HTTP failures and Retry runs the request ag
   await alert.getByRole('button', { name: 'Retry' }).click();
 
   const notFound = page.getByRole('alert').filter({ hasText: 'could not find' });
-  await expect(notFound).toContainText('restart Gnomcode');
+  await expect(notFound).toContainText('restart Noyce');
   await expect(notFound.getByRole('button', { name: 'Retry' })).toHaveCount(0);
   await page.getByRole('button', { name: 'Test connection' }).click();
   await expect(page.getByText('Connection verified for Acme Eng.')).toBeVisible();

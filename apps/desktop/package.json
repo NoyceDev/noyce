@@ -1,5 +1,5 @@
 {
-  "name": "gnomcode-desktop",
+  "name": "noyce-desktop",
   "private": true,
   "version": "1.5.0",
   "main": "dist/main.js",
@@ -30,7 +30,7 @@
     "typescript": "^5.9.0",
     "typescript-eslint": "^8.72.1"
   },
-  "description": "Gnomcode local agent desktop",
+  "description": "Noyce local agent desktop",
   "author": "Wahaj",
   "dependencies": {
     "electron-squirrel-startup": "^1.0.1"

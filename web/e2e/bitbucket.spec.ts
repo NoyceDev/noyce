@@ -186,7 +186,7 @@ test('Bitbucket settings explains a bare server error instead of showing it raw'
   await page.getByRole('button', { name: /Settings/i }).first().click();
   await page.getByRole('button', { name: 'Bitbucket', exact: true }).click();
   await page.getByRole('button', { name: 'Test connection' }).click();
-  await expect(page.getByRole('alert')).toContainText('Bitbucket or Gnomcode');
+  await expect(page.getByRole('alert')).toContainText('Bitbucket or Noyce');
   await expect(page.getByRole('alert')).toContainText('HTTP 503');
 });
 

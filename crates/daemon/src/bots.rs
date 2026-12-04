@@ -3,7 +3,7 @@
 //! Keeps code and run state on the owned host, sanitizes untrusted external text,
 //! enforces allowlists/budgets, and gates external writes behind explicit approval.
 
-use gnomcode_store::Database;
+use noyce_store::Database;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Mutex as AsyncMutex;
@@ -291,7 +291,7 @@ pub(crate) async fn remote_command(db: &AsyncMutex<Database>, request: &Value) -
                 target: target.to_owned(),
                 branch: format!("bot/{id}"),
                 untrusted_summary: summary,
-                untrusted_text: gnomcode_core::redact::redact_chat_content(
+                untrusted_text: noyce_core::redact::redact_chat_content(
                     &request["text"]
                         .as_str()
                         .unwrap_or("")

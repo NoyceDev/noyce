@@ -30,7 +30,7 @@ public class ActivityWidgetProvider extends AppWidgetProvider {
         if (stats != null) {
             line = WidgetData.compact(stats.optLong("total_tokens")) + " tokens · " + stats.optInt("current_streak") + " day streak";
         } else {
-            line = snap == null ? "Sign in to Gnomcode Remote" : "Turn on Account sync on your desktop";
+            line = snap == null ? "Sign in to Noyce Remote" : "Turn on Account sync on your desktop";
         }
         String todayLine = today == null ? "" : "Today " + WidgetData.compact(today.optLong("tokens")) + " · " + WidgetData.money(today.optDouble("cost_usd", 0), today.optString("basis"));
         float density = context.getResources().getDisplayMetrics().density;

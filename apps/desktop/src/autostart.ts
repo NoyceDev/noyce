@@ -10,6 +10,8 @@ export interface LoginItemAppAdapter {
 
 const WIN_RUN_KEY = String.raw`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`;
 const WIN_APPROVED_KEY = String.raw`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run`;
+// Registered names predate the rename. Keeping them keeps the user's on/off choice (and any
+// StartupApproved override) across the upgrade; the visible name is Noyce.
 const WIN_VALUE_NAME = 'Gnomcode';
 
 export function parseWindowsRegQueryValue(stdout: string, valueName = WIN_VALUE_NAME): string | null {
@@ -36,7 +38,7 @@ export function linuxDesktopFilePath(env: NodeJS.ProcessEnv = process.env, home:
 
 export function renderLinuxDesktopEntry(execPath: string): string {
   const escaped = execPath.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-  return `[Desktop Entry]\nType=Application\nName=Gnomcode\nExec="${escaped}" --background\nTerminal=false\nX-GNOME-Autostart-enabled=true\n`;
+  return `[Desktop Entry]\nType=Application\nName=Noyce\nExec="${escaped}" --background\nTerminal=false\nX-GNOME-Autostart-enabled=true\n`;
 }
 
 export function getLoginItemEnabled(

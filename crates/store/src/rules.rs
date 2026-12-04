@@ -198,8 +198,8 @@ impl Database {
 mod tests {
     use super::Database;
     use chrono::Utc;
-    use gnomcode_core::AgentId;
-    use gnomcode_core::rules::{GuardrailRule, RuleAction};
+    use noyce_core::AgentId;
+    use noyce_core::rules::{GuardrailRule, RuleAction};
 
     #[test]
     fn guardrail_rules_and_alerts_persist_without_duplicates() {
@@ -230,7 +230,7 @@ mod tests {
 
     #[test]
     fn resume_queue_does_not_store_user_prompt_text() {
-        use gnomcode_core::rules::ResumeQueueEntry;
+        use noyce_core::rules::ResumeQueueEntry;
         let db = Database::open_in_memory().expect("database");
         let entry = ResumeQueueEntry {
             session_id: "codex:session-privacy".to_owned(),
@@ -248,7 +248,7 @@ mod tests {
 
     #[test]
     fn resume_queue_persists_arms_and_disarms() {
-        use gnomcode_core::rules::ResumeQueueEntry;
+        use noyce_core::rules::ResumeQueueEntry;
         let db = Database::open_in_memory().expect("in-memory db");
         let entry = ResumeQueueEntry {
             session_id: "claude-code:session-1".to_owned(),

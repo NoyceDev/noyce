@@ -37,7 +37,7 @@ export function configureBrowserProfile(getWindow: () => BrowserWindow | null): 
     const options: Electron.MessageBoxOptions = {
       type: 'question', buttons: ['Allow', 'Block'], defaultId: 1, cancelId: 1,
       title: 'Site permission', message: `Allow ${origin} to ${READABLE_PERMISSION[permission] ?? 'use this feature'}?`,
-      detail: 'Gnomcode remembers your choice for this site. Agents cannot see or change it.',
+      detail: 'Noyce remembers your choice for this site. Agents cannot see or change it.',
     };
     const { response } = parent && !parent.isDestroyed() ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options);
     permissions.remember(origin, permission, response === 0 ? 'allow' : 'deny');

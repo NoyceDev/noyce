@@ -1,8 +1,8 @@
-//! `gnomcode evals handoff`: run the handoff quality evals and print a report (ADR 0055).
+//! `noyce evals handoff`: run the handoff quality evals and print a report (ADR 0055).
 
 use anyhow::{Context, Result};
 use clap::Subcommand;
-use gnomcode_core::handoff_eval::EvalReport;
+use noyce_core::handoff_eval::EvalReport;
 use std::path::PathBuf;
 
 /// Evaluation suites.
@@ -27,13 +27,13 @@ pub(crate) fn run(action: EvalsCommands) -> Result<()> {
     match action {
         EvalsCommands::Handoff { json, dir, no_save } => {
             let report = match &dir {
-                Some(dir) => gnomcode_daemon::handoff_eval::run_dir(dir)
+                Some(dir) => noyce_daemon::handoff_eval::run_dir(dir)
                     .with_context(|| format!("could not run evals in {}", dir.display()))?,
-                None => gnomcode_daemon::handoff_eval::run_embedded()?,
+                None => noyce_daemon::handoff_eval::run_embedded()?,
             };
             if dir.is_none() && !no_save {
-                let path = gnomcode_daemon::handoff_eval::report_path();
-                gnomcode_daemon::handoff_eval::save_report(&path, &report)
+                let path = noyce_daemon::handoff_eval::report_path();
+                noyce_daemon::handoff_eval::save_report(&path, &report)
                     .with_context(|| format!("could not store the report at {}", path.display()))?;
             }
             if json {
@@ -104,7 +104,7 @@ fn render(report: &EvalReport) -> String {
 mod tests {
     #[test]
     fn report_lists_each_case_provider_and_total() {
-        let report = gnomcode_daemon::handoff_eval::run_embedded().expect("run");
+        let report = noyce_daemon::handoff_eval::run_embedded().expect("run");
         let text = super::render(&report);
         assert!(text.contains("[PASS]") && !text.contains("[FAIL]"));
         assert!(text.contains("By receiving provider") && text.contains("[EST]"));

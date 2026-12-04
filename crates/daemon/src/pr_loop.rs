@@ -3,7 +3,7 @@
 //! and opt-in CI failure watching.
 
 use crate::worktree_session::{self, WorktreeRecord};
-use gnomcode_store::Database;
+use noyce_store::Database;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -277,7 +277,7 @@ pub trait ForgeProvider: Send + Sync {
         Box::pin(async {
             Err(PrLoopError::new(
                 "merge_unsupported",
-                "This forge cannot merge from Gnomcode. Why: merging is only built for GitHub. Recovery: merge the pull request on the forge's website.",
+                "This forge cannot merge from Noyce. Why: merging is only built for GitHub. Recovery: merge the pull request on the forge's website.",
             ))
         })
     }

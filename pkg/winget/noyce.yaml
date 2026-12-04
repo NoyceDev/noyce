@@ -1,0 +1,33 @@
+# winget manifest for Noyce — https://noyce.dev
+#
+# PRE-RELEASE STUB. Do not submit to microsoft/winget-pkgs until:
+#   1. A signed installer (Noyce-Setup.exe) is available from the public releases repo.
+#   2. SHA-256 is computed from the real artifact.
+#   3. Code-signing certificate is obtained.
+#   4. winget validation pipeline passes.
+#
+# Manifest format: https://github.com/microsoft/winget-pkgs/blob/master/doc/manifest/schema/1.6.0/
+# Future path: manifests/m/mwahaj36/noyce/PLACEHOLDER/
+
+PackageIdentifier: mwahaj36.noyce
+PackageVersion: PLACEHOLDER
+PackageName: Noyce
+Publisher: Wahaj
+PublisherUrl: https://noyce.dev
+License: Apache-2.0
+LicenseUrl: https://github.com/mwahaj36/gnomcode/blob/main/LICENSE
+ShortDescription: Open-source Agentic Development Environment for AI coding agents
+Description: |
+  Noyce is an open-source Agentic Development Environment for Claude Code,
+  Codex and Antigravity. It runs agents in parallel Git worktrees, reviews diffs
+  and pull requests, tracks cost and quota, and lets you approve from your phone,
+  through a CLI, a local web app and an Electron desktop shell.
+Installers:
+  - Architecture: x64
+    InstallerType: exe
+    InstallerUrl: https://github.com/mwahaj36/gnomcode/releases/download/vPLACEHOLDER/Noyce-Setup.exe
+    InstallerSha256: PLACEHOLDER_SHA256_WIN32_SETUP
+    InstallerSwitches:
+      Silent: /SILENT
+ManifestType: singleton
+ManifestVersion: 1.6.0

@@ -46,7 +46,7 @@ export function WorkersSection({ source, chat, onOpenChat, onToast }: {
           if (first) { setAgent(first.id); picked.current = true; }
         }
       })
-      .catch((e: Error) => setFailed(e.message || 'Gnomcode did not answer.'));
+      .catch((e: Error) => setFailed(e.message || 'Noyce did not answer.'));
   }, [source, leadId]);
 
   useEffect(() => { picked.current = false; setWorkers(null); setRefusal(null); setNote(null); void load(); }, [load]);
@@ -118,7 +118,7 @@ export function WorkersSection({ source, chat, onOpenChat, onToast }: {
             <div className="wk-explain" role="alert">
               <strong>Could not load workers.</strong>
               <span>{failed}</span>
-              <span className="faint">Gnomcode keeps worker state on the desktop. Make sure the desktop app is running, then reopen this list.</span>
+              <span className="faint">Noyce keeps worker state on the desktop. Make sure the desktop app is running, then reopen this list.</span>
             </div>
           )}
           <form className="wk-form" onSubmit={(e) => { e.preventDefault(); start(agent); }}>

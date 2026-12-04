@@ -54,11 +54,11 @@ export interface Chat {
   title: string;
   agent: Agent;
   model?: string;
-  /** False for chats running in another app: Gnomcode can watch them but not send to them. */
+  /** False for chats running in another app: Noyce can watch them but not send to them. */
   managed?: boolean;
   /** Where an outside chat runs, e.g. "Claude desktop app". */
   surface?: string;
-  /** The id Gnomcode gave the chat when it started it, before the agent's own history existed. */
+  /** The id Noyce gave the chat when it started it, before the agent's own history existed. */
   hostedId?: string;
   project: string;
   workspace?: string;
@@ -248,7 +248,7 @@ export interface GitStashEntry {
   message: string;
   branch: string;
   created_at: string;
-  gnomcode: boolean;
+  noyce: boolean;
 }
 
 export interface GitLogEntry {
@@ -386,7 +386,7 @@ export interface Source {
   projects(): Promise<Project[]>;
   /** Hides a project from lists; its usage still counts. */
   archiveProject(id: string, archived: boolean): Promise<void>;
-  /** Deletes chats from Gnomcode. Usage records stay, so totals never change. */
+  /** Deletes chats from Noyce. Usage records stay, so totals never change. */
   deleteChat(id: string): Promise<void>;
   /** Which agent to suggest if `current` runs out, from the user's fallback order (Rust). */
   suggestion(current: Agent): Promise<Agent | null>;

@@ -23,7 +23,7 @@ export function entriesOf(reply: Record<string, unknown> | null | undefined): Co
   return items.filter((e): e is ConflictEntry => Boolean(e) && typeof (e as ConflictEntry).session_id === 'string' && Array.isArray((e as ConflictEntry).collisions));
 }
 
-/** The entry for a chat, whose id may be the session id or the id Gnomcode gave its host. */
+/** The entry for a chat, whose id may be the session id or the id Noyce gave its host. */
 export function entryForChat(items: ConflictEntry[], chat: { id: string; hostedId?: string }): ConflictEntry | null {
   return items.find((e) => e.session_id === chat.id || (chat.hostedId && e.session_id === chat.hostedId)) ?? null;
 }

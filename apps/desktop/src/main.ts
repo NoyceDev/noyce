@@ -25,7 +25,7 @@ let browserProfile: BrowserProfile | null = null;
 let trayMenuOpen = false;
 let trayMenuKey = '';
 let trayLimitsTooltip: string | null = null;
-let trayStatusTooltip = 'Gnomcode';
+let trayStatusTooltip = 'Noyce';
 
 function stopDaemon(): void {
   if (spawnedDaemon && !spawnedDaemon.killed) {
@@ -57,8 +57,8 @@ const DAEMON_CONNECT_INTERVAL_MS = 250;
 function spawnDaemonBinary(): { child: ChildProcess; exitedEarly: () => boolean } {
   const extension = process.platform === 'win32' ? '.exe' : '';
   const binary = app.isPackaged
-    ? path.join(process.resourcesPath, 'bin', `gnomcode${extension}`)
-    : path.resolve(__dirname, '../../../target/debug', `gnomcode${extension}`);
+    ? path.join(process.resourcesPath, 'bin', `noyce${extension}`)
+    : path.resolve(__dirname, '../../../target/debug', `noyce${extension}`);
   let exited = false;
   const child = spawn(binary, ['daemon'], {
     // On Windows libuv skips CREATE_NO_WINDOW when detached is true, which causes console flashes.
@@ -114,7 +114,7 @@ async function refreshTray(url: string): Promise<void> {
   if (tray) {
     const badge = trayBadgeName(status);
     const resource = app.isPackaged ? process.resourcesPath : path.resolve(__dirname, '../../../scripts');
-    tray.setImage(path.join(resource, badge === 'gnomcode-tray.ico' ? badge : path.join('tray-badges', badge)));
+    tray.setImage(path.join(resource, badge === 'noyce-tray.ico' ? badge : path.join('tray-badges', badge)));
   }
 }
 let currentDaemonUrl = '';
@@ -218,10 +218,10 @@ function showWindow(): void {
 }
 
 function getAppIcon(): string {
-  const iconName = process.platform === 'win32' ? 'gnomcode.ico' : 'gnomcode-64.png';
+  const iconName = process.platform === 'win32' ? 'noyce.ico' : 'noyce-64.png';
   return app.isPackaged
     ? path.join(process.resourcesPath, iconName)
-    : path.resolve(__dirname, process.platform === 'win32' ? '../../../scripts/gnomcode.ico' : '../../../web/public/icons/gnomcode-64.png');
+    : path.resolve(__dirname, process.platform === 'win32' ? '../../../scripts/noyce.ico' : '../../../web/public/icons/noyce-64.png');
 }
 
 async function start(): Promise<void> {
@@ -229,7 +229,7 @@ async function start(): Promise<void> {
   if(process.platform==='win32'){
     // Electron's toast setup (re)creates the Start Menu shortcut without an icon, so repair after it.
     Notification.isSupported();
-    repairNotificationShortcut(path.join(app.getPath('appData'),'Microsoft','Windows','Start Menu','Programs','gnomcode.lnk'),process.execPath,shell,appIconPath);
+    repairNotificationShortcut(path.join(app.getPath('appData'),'Microsoft','Windows','Start Menu','Programs','noyce.lnk'),process.execPath,shell,appIconPath);
   }
   const baseUrl=await connectDaemon();
   let connectedUrl = baseUrl;
@@ -244,7 +244,7 @@ async function start(): Promise<void> {
   window = new BrowserWindow({
     ...windowChrome(process.platform, nativeTheme.shouldUseDarkColors),
     icon: iconImage.isEmpty() ? appIconPath : iconImage,
-    title: 'Gnomcode', width: 1280, height: 820, show: false,
+    title: 'Noyce', width: 1280, height: 820, show: false,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, devTools: !app.isPackaged, session: isolatedSession }
   });
   if (!iconImage.isEmpty()) {
@@ -335,9 +335,11 @@ async function start(): Promise<void> {
     const controller = browserFor(paneId);
     if (action === 'text') return controller.pageProof(action);
     const image = await controller.pageProof(action);
+    const root = dataHome();
     try {
-      let folder = await realpath(app.getPath('home'));
-      for (const name of ['.gnomcode', 'proof', 'browser']) {
+      await mkdir(root, { recursive: true, mode: 0o700 });
+      let folder = await realpath(root);
+      for (const name of ['proof', 'browser']) {
         folder = path.join(folder, name);
         try {
           await mkdir(folder, { mode: 0o700 });
@@ -350,7 +352,7 @@ async function start(): Promise<void> {
       await writeFile(file, image, { flag: 'wx', mode: 0o600 });
       return file;
     } catch (cause) {
-      throw new Error('Could not save the screenshot because the proof folder is unavailable. Check write access and free space under .gnomcode, then retry.', { cause });
+      throw new Error(`Could not save the screenshot because the proof folder is unavailable. Check write access and free space under ${root}, then retry.`, { cause });
     }
   });
   const profile = () => (browserProfile ??= configureBrowserProfile(() => window));
@@ -467,12 +469,12 @@ async function start(): Promise<void> {
       request.end();
     });
   });
-  const iconName = process.platform === 'win32' ? 'gnomcode-tray.ico' : 'gnomcode-64.png';
+  const iconName = process.platform === 'win32' ? 'noyce-tray.ico' : 'noyce-64.png';
   const icon = app.isPackaged ? path.join(process.resourcesPath, iconName) :
-    path.resolve(__dirname, process.platform === 'win32' ? '../../../scripts/gnomcode-tray.ico' : '../../../web/public/icons/gnomcode-64.png');
+    path.resolve(__dirname, process.platform === 'win32' ? '../../../scripts/noyce-tray.ico' : '../../../web/public/icons/noyce-64.png');
   try {
     tray = new Tray(icon);
-    tray.setToolTip('Gnomcode');
+    tray.setToolTip('Noyce');
     currentDaemonUrl = baseUrl;
     latestTrayTemplate = formatTrayMenu(null, null, new Date());
     applyTrayMenu();
@@ -486,7 +488,7 @@ async function start(): Promise<void> {
     showWindow();
   }
   if (!tray) {
-    void dialog.showMessageBox(current, { type: 'info', message: 'System tray unavailable', detail: 'Keep this window open to use Gnomcode. Closing it quits the desktop shell; the daemon keeps running.' });
+    void dialog.showMessageBox(current, { type: 'info', message: 'System tray unavailable', detail: 'Keep this window open to use Noyce. Closing it quits the desktop shell; the daemon keeps running.' });
   }
   let checking = false;
   const checkDaemon = async (): Promise<void> => {
@@ -511,7 +513,7 @@ async function start(): Promise<void> {
       trayLimitsTooltip = null;
       latestTrayTemplate = formatTrayMenu(null, null, new Date());
       applyTrayMenu();
-      tray?.setToolTip('Gnomcode: daemon unavailable');
+      tray?.setToolTip('Noyce: daemon unavailable');
     } finally {
       checking = false;
     }
@@ -522,7 +524,10 @@ async function start(): Promise<void> {
   setInterval(() => { void refreshTrayMenu(); }, 30000).unref();
 }
 
-app.setName('Gnomcode');
+// The data folder keeps its Gnomcode-era name so the browser profile, sign-ins and UI state
+// survive the rename. Electron would otherwise derive it from the package name (noyce-desktop).
+app.setPath('userData', path.join(app.getPath('appData'), 'gnomcode-desktop'));
+app.setName('Noyce');
 // Dev runs use their own identity so electron.exe never claims the installed app's taskbar icon.
 if (process.platform === 'win32') app.setAppUserModelId(app.isPackaged ? 'app.gnomcode.desktop' : 'app.gnomcode.desktop.dev');
 
@@ -543,7 +548,7 @@ if (squirrelStartup) {
     if (!tray) app.quit();
   });
   app.whenReady().then(start).catch(() => {
-    dialog.showErrorBox('Gnomcode could not start', 'Check that the local daemon is installed and try again.');
+    dialog.showErrorBox('Noyce could not start', 'Check that the local daemon is installed and try again.');
     app.exit(1);
   });
 }

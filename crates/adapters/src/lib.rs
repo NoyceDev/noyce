@@ -10,7 +10,7 @@ pub mod generic_cli;
 pub mod opencode;
 pub mod titles;
 
-use gnomcode_core::{ActivityEvent, AgentId, Project, QuotaSnapshot, Session, UsageRecord};
+use noyce_core::{ActivityEvent, AgentId, Project, QuotaSnapshot, Session, UsageRecord};
 use serde::{Deserialize, Serialize};
 
 /// How an agent writes its log files on disk (`SPEC §3.5`).
@@ -32,7 +32,7 @@ pub struct FileCtx {
     /// Optional fallback workspace path if the log file omits `cwd`.
     pub fallback_cwd: Option<String>,
     /// Last observed activity when parsing an incremental chunk.
-    pub fallback_state: Option<gnomcode_core::SessionState>,
+    pub fallback_state: Option<noyce_core::SessionState>,
 }
 
 /// Normalized batch of domain records produced by an adapter from a byte chunk.
@@ -47,7 +47,7 @@ pub struct ParsedBatch {
     /// Redacted tool/file/command activity summaries.
     pub activity_events: Vec<ActivityEvent>,
     /// Redacted user and assistant conversation events for local continuity.
-    pub chat_events: Vec<gnomcode_core::ChatEvent>,
+    pub chat_events: Vec<noyce_core::ChatEvent>,
     /// Per-model quota pool snapshots.
     pub quota_snapshots: Vec<QuotaSnapshot>,
     /// Count of malformed or unparseable lines/records skipped cleanly.
@@ -62,7 +62,7 @@ pub trait SourceAdapter {
     /// The file write pattern used by this agent.
     fn file_kind(&self) -> FileKind;
 
-    /// Parses a raw byte chunk into normalized Gnomcode records.
+    /// Parses a raw byte chunk into normalized Noyce records.
     ///
     /// Must never panic or fail on malformed, truncated, or unknown-schema input:
     /// skip bad lines, increment `parse_errors`, and continue (`AGENTS.md` §5).
@@ -93,7 +93,7 @@ mod tests {
         );
         assert!(
             rows.iter()
-                .all(|row| row.basis == gnomcode_core::TrustLevel::Api)
+                .all(|row| row.basis == noyce_core::TrustLevel::Api)
         );
         assert_eq!(
             super::antigravity::parse_cli_usage(&text.replace('\n', "\r\n"), now),
@@ -139,7 +139,7 @@ mod tests {
         let users: Vec<_> = batch
             .chat_events
             .iter()
-            .filter(|e| e.role == gnomcode_core::ChatRole::User)
+            .filter(|e| e.role == noyce_core::ChatRole::User)
             .map(|e| e.content.as_str())
             .collect();
         assert_eq!(users, ["Please add tests"]);
@@ -164,10 +164,7 @@ mod tests {
             &FileCtx::default(),
             include_bytes!("../../../fixtures/claude-code/2026-11-06/new-turn.jsonl"),
         );
-        assert_eq!(
-            batch.sessions[0].state,
-            gnomcode_core::SessionState::Thinking
-        );
+        assert_eq!(batch.sessions[0].state, noyce_core::SessionState::Thinking);
         insta::with_settings!({snapshot_path => std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("snapshots")}, {insta::assert_debug_snapshot!("claude_new_turn",(batch.sessions,batch.chat_events));});
     }
 
@@ -178,15 +175,12 @@ mod tests {
         let mut ctx = FileCtx::default();
         let bytes = include_bytes!("../../../fixtures/codex/2026-11-06/progress.jsonl");
         let batch = adapter.parse(&ctx, bytes);
-        assert_eq!(
-            batch.sessions[0].state,
-            gnomcode_core::SessionState::Thinking
-        );
+        assert_eq!(batch.sessions[0].state, noyce_core::SessionState::Thinking);
         insta::with_settings!({snapshot_path => std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("snapshots")}, {insta::assert_debug_snapshot!("codex_progress",(&batch.sessions,&batch.chat_events));});
-        ctx.fallback_state = Some(gnomcode_core::SessionState::Thinking);
+        ctx.fallback_state = Some(noyce_core::SessionState::Thinking);
         ctx.source_offset = bytes.len() as u64;
         let batch=adapter.parse(&ctx,b"{\"timestamp\":\"2026-11-06T14:00:04Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\"}}\n");
-        assert_eq!(batch.sessions[0].state, gnomcode_core::SessionState::Idle);
+        assert_eq!(batch.sessions[0].state, noyce_core::SessionState::Idle);
     }
 
     #[test]
@@ -196,7 +190,7 @@ mod tests {
             &FileCtx::default(),
             include_bytes!("../../../fixtures/codex/2026-11-06/model-settings.jsonl"),
         );
-        assert_eq!(batch.sessions[0].state, gnomcode_core::SessionState::Idle);
+        assert_eq!(batch.sessions[0].state, noyce_core::SessionState::Idle);
         insta::with_settings!({snapshot_path => std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("snapshots")}, {insta::assert_debug_snapshot!("codex_settings",(&batch.sessions,&batch.chat_events));});
         assert_eq!(batch.sessions[0].model.as_deref(), Some("gpt-6-luna"));
         assert!(
@@ -237,13 +231,13 @@ mod tests {
         assert_eq!(events.len(), 3, "{events:?}");
         assert_eq!(events[0].status.as_deref(), Some("thinking"));
         assert_eq!(events[0].content, "Checking the retry path");
-        assert_eq!(events[1].role, gnomcode_core::ChatRole::Tool);
+        assert_eq!(events[1].role, noyce_core::ChatRole::Tool);
         assert_eq!(events[1].tool_name.as_deref(), Some("shell"));
         assert_eq!(events[1].content, "cargo test");
         assert!(events.iter().all(|e| !e.content.contains("SECRET")));
         assert_eq!(
             events[2].content,
-            gnomcode_core::chat_meta::with_image_markers(String::new(), 1)
+            noyce_core::chat_meta::with_image_markers(String::new(), 1)
         );
     }
 
@@ -277,7 +271,7 @@ mod tests {
         assert_eq!(events[1].content, "npm test");
         assert_eq!(
             events[2].content,
-            gnomcode_core::chat_meta::with_image_markers(String::new(), 1)
+            noyce_core::chat_meta::with_image_markers(String::new(), 1)
         );
     }
 
@@ -288,12 +282,12 @@ mod tests {
             source_path: "rollout-2026-11-06T18-37-55-01a1b114-8aa7-7793-b4f9-1422ef6159b1.jsonl"
                 .into(),
             source_offset: 100,
-            fallback_state: Some(gnomcode_core::SessionState::Idle),
+            fallback_state: Some(noyce_core::SessionState::Idle),
             fallback_cwd: Some("/workspace/audit".into()),
             ..FileCtx::default()
         };
         let batch = CodexAdapter::new().parse(&ctx, b"{\"timestamp\":\"2026-11-06T13:40:23Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"thread_settings_applied\",\"thread_settings\":{\"model\":\"gpt-6-luna\"}}}\n");
-        assert_eq!(batch.sessions[0].state, gnomcode_core::SessionState::Idle);
+        assert_eq!(batch.sessions[0].state, noyce_core::SessionState::Idle);
         assert_eq!(batch.projects[0].repo_root, "/workspace/audit");
     }
     #[test]
@@ -350,10 +344,7 @@ mod tests {
         let line = br#"{"type":"user","sessionId":"s","entrypoint":"claude-desktop","timestamp":"2026-11-11T20:40:20Z","cwd":"/w","message":{"role":"user","content":"Hi"}}
 "#;
         let batch = ClaudeAdapter::new().parse(&FileCtx::default(), line);
-        assert_eq!(
-            batch.sessions[0].surface,
-            gnomcode_core::Surface::DesktopApp
-        );
+        assert_eq!(batch.sessions[0].surface, noyce_core::Surface::DesktopApp);
     }
     #[test]
     fn claude_status_limits_are_exact_and_missing_windows_stay_absent() {
@@ -362,7 +353,7 @@ mod tests {
         );
         assert_eq!(quota.len(), 1);
         assert_eq!(quota[0].provider, "claude-code");
-        assert_eq!(quota[0].window, gnomcode_core::QuotaWindow::FiveHour);
+        assert_eq!(quota[0].window, noyce_core::QuotaWindow::FiveHour);
         assert!((quota[0].used_pct - 42.5).abs() < f64::EPSILON);
         assert_eq!(quota[0].basis, TrustLevel::Exact);
         assert!(quota[0].resets_at.is_some());
@@ -386,9 +377,9 @@ mod tests {
         assert_eq!(
             ids,
             [
-                ("claude", gnomcode_core::QuotaWindow::FiveHour),
-                ("claude", gnomcode_core::QuotaWindow::Weekly),
-                ("sonnet", gnomcode_core::QuotaWindow::Weekly)
+                ("claude", noyce_core::QuotaWindow::FiveHour),
+                ("claude", noyce_core::QuotaWindow::Weekly),
+                ("sonnet", noyce_core::QuotaWindow::Weekly)
             ]
         );
         assert!(quota.iter().all(|q| q.basis == TrustLevel::Exact));
@@ -415,9 +406,9 @@ mod tests {
         assert_eq!(
             pools,
             [
-                ("Gemini Models", gnomcode_core::QuotaWindow::Weekly, 53),
-                ("Gemini Models", gnomcode_core::QuotaWindow::FiveHour, 0),
-                ("Gemini 4 Argon", gnomcode_core::QuotaWindow::Weekly, 100)
+                ("Gemini Models", noyce_core::QuotaWindow::Weekly, 53),
+                ("Gemini Models", noyce_core::QuotaWindow::FiveHour, 0),
+                ("Gemini 4 Argon", noyce_core::QuotaWindow::Weekly, 100)
             ]
         );
         assert!(
@@ -440,9 +431,9 @@ mod tests {
         let quota = super::antigravity::parse_user_status(&body, now);
         assert_eq!(quota.len(), 2);
         assert_eq!(quota[0].limit_id, "Gemini 3.8 Flash");
-        assert_eq!(quota[0].window, gnomcode_core::QuotaWindow::FiveHour);
+        assert_eq!(quota[0].window, noyce_core::QuotaWindow::FiveHour);
         assert!((quota[0].used_pct - 25.0).abs() < 1e-9);
-        assert_eq!(quota[1].window, gnomcode_core::QuotaWindow::Weekly);
+        assert_eq!(quota[1].window, noyce_core::QuotaWindow::Weekly);
         assert!((quota[1].used_pct - 100.0).abs() < 1e-9);
         assert_eq!(quota[0].plan.as_deref(), Some("Pro"));
     }
@@ -477,11 +468,8 @@ mod tests {
         assert_eq!(
             said,
             [
-                (gnomcode_core::ChatRole::User, "List the open issues."),
-                (
-                    gnomcode_core::ChatRole::User,
-                    "Also check the terminal pane."
-                ),
+                (noyce_core::ChatRole::User, "List the open issues."),
+                (noyce_core::ChatRole::User, "Also check the terminal pane."),
             ],
             "the mid-turn message appears once; the task notification is not a user message"
         );
@@ -495,7 +483,7 @@ mod tests {
         assert_eq!(batch.sessions.len(), 1);
         let session = &batch.sessions[0];
         assert_eq!(session.id, "claude-code:id_0001");
-        assert_eq!(session.surface, gnomcode_core::Surface::DesktopApp);
+        assert_eq!(session.surface, noyce_core::Surface::DesktopApp);
         assert_eq!(session.parent_session_id, None);
     }
 
@@ -648,14 +636,14 @@ mod tests {
             batch
                 .chat_events
                 .iter()
-                .any(|event| event.role == gnomcode_core::ChatRole::User
+                .any(|event| event.role == noyce_core::ChatRole::User
                     && event.content == "[REDACTED]")
         );
         assert_eq!(
             batch
                 .chat_events
                 .iter()
-                .filter(|event| event.role == gnomcode_core::ChatRole::User)
+                .filter(|event| event.role == noyce_core::ChatRole::User)
                 .count(),
             1
         );
@@ -663,7 +651,7 @@ mod tests {
 
     #[test]
     fn codex_legacy_context_cleanup_preserves_prompts_and_cursor_ids() {
-        use gnomcode_core::{ChatEvent, ChatRole};
+        use noyce_core::{ChatEvent, ChatRole};
         let event = |id: &str, text: &str| ChatEvent {
             event_id: id.into(),
             session_id: "codex:legacy".into(),
@@ -789,11 +777,8 @@ mod tests {
         let second = CodexAdapter::new().parse(&context, bytes);
         assert_eq!(first.chat_events.len(), 2);
         assert_eq!(first.chat_events, second.chat_events);
-        assert_eq!(first.chat_events[0].role, gnomcode_core::ChatRole::User);
-        assert_eq!(
-            first.chat_events[1].role,
-            gnomcode_core::ChatRole::Assistant
-        );
+        assert_eq!(first.chat_events[0].role, noyce_core::ChatRole::User);
+        assert_eq!(first.chat_events[1].role, noyce_core::ChatRole::Assistant);
         let split = bytes.iter().position(|b| *b == b'\n').expect("newline") + 1;
         let mut adapter = CodexAdapter::new();
         let _ = adapter.parse(&context, &bytes[..split]);
@@ -836,11 +821,11 @@ mod tests {
         let (steps, spoken): (Vec<_>, Vec<_>) = batch
             .chat_events
             .iter()
-            .partition(|event| event.role == gnomcode_core::ChatRole::Tool);
+            .partition(|event| event.role == noyce_core::ChatRole::Tool);
         // The conversation itself: the prompt and the reply.
         assert_eq!(spoken.len(), 2);
-        assert_eq!(spoken[0].role, gnomcode_core::ChatRole::User);
-        assert_eq!(spoken[1].role, gnomcode_core::ChatRole::Assistant);
+        assert_eq!(spoken[0].role, noyce_core::ChatRole::User);
+        assert_eq!(spoken[1].role, noyce_core::ChatRole::Assistant);
         assert!(spoken.iter().all(|event| event.content == "[REDACTED]"));
         // The two Bash calls are steps with a name and at most a short description; the two
         // tool results (and any output they carry) are never stored.
@@ -884,7 +869,7 @@ mod tests {
             "cursor pages must retain their original size"
         );
         assert_eq!(cleaned[0].content, "Question");
-        assert_eq!(cleaned[1].role, gnomcode_core::ChatRole::Tool);
+        assert_eq!(cleaned[1].role, noyce_core::ChatRole::Tool);
         assert!(cleaned[1].content.is_empty());
     }
 
@@ -901,7 +886,7 @@ mod tests {
         };
         let batch = AntigravityAdapter::new().parse(&context, bytes);
         assert_eq!(batch.parse_errors, 0);
-        assert_eq!(batch.sessions[0].surface, gnomcode_core::Surface::Cli);
+        assert_eq!(batch.sessions[0].surface, noyce_core::Surface::Cli);
         assert_eq!(batch.chat_events.len(), 1);
         assert_eq!(batch.chat_events[0].content, "[REDACTED]");
         insta::with_settings!({snapshot_path => std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("snapshots")}, {
@@ -913,7 +898,7 @@ mod tests {
         FileCtx, SourceAdapter, antigravity::AntigravityAdapter, claude::ClaudeAdapter,
         codex::CodexAdapter,
     };
-    use gnomcode_core::{AgentId, Surface, TrustLevel};
+    use noyce_core::{AgentId, Surface, TrustLevel};
     use std::fs;
     use std::path::PathBuf;
 
@@ -996,7 +981,7 @@ mod tests {
             "{\"timestamp\":\"2026-10-26T10:00:01Z\",\"type\":\"assistant\",\"sessionId\":\"s1\",\"cwd\":\"/workspace/test\",\"message\":{\"model\":\"claude-sonnet-5\",\"stop_reason\":\"end_turn\",\"content\":[]}}\n",
         );
         let batch = ClaudeAdapter::new().parse(&FileCtx::default(), lines.as_bytes());
-        assert_eq!(batch.sessions[0].state, gnomcode_core::SessionState::Idle);
+        assert_eq!(batch.sessions[0].state, noyce_core::SessionState::Idle);
     }
 
     #[test]
@@ -1050,7 +1035,7 @@ mod tests {
         );
         let mut adapter = CodexAdapter::new();
         let batch = adapter.parse(&FileCtx::default(), lines.as_bytes());
-        assert_eq!(batch.sessions[0].state, gnomcode_core::SessionState::Idle);
+        assert_eq!(batch.sessions[0].state, noyce_core::SessionState::Idle);
     }
 
     #[test]
@@ -1074,7 +1059,7 @@ mod tests {
             batch.sessions[0].model.as_deref(),
             Some("Gemini 4 Argon (Medium)")
         );
-        assert_eq!(batch.sessions[0].state, gnomcode_core::SessionState::Idle);
+        assert_eq!(batch.sessions[0].state, noyce_core::SessionState::Idle);
     }
 
     #[test]
@@ -1151,12 +1136,12 @@ mod tests {
         let bytes = include_bytes!("../../../fixtures/claude-code/2026-11-13/usage-limit.jsonl");
         let batch = ClaudeAdapter::new().parse(&FileCtx::default(), bytes);
         assert_eq!(batch.sessions.len(), 1);
-        assert_eq!(batch.sessions[0].state, gnomcode_core::SessionState::Error);
+        assert_eq!(batch.sessions[0].state, noyce_core::SessionState::Error);
         assert!(
             batch
                 .activity_events
                 .iter()
-                .any(|e| e.kind == gnomcode_core::ActivityKind::RateLimited)
+                .any(|e| e.kind == noyce_core::ActivityKind::RateLimited)
         );
         let snap = batch
             .quota_snapshots
@@ -1176,9 +1161,9 @@ mod tests {
         use super::{FileCtx, SourceAdapter, claude::ClaudeAdapter};
         let auth_err = br#"{"type":"assistant","sessionId":"s-auth","timestamp":"2026-11-13T00:00:00Z","isApiErrorMessage":true,"apiErrorStatus":401,"error":"authentication_failed","message":{"role":"assistant","content":[{"type":"text","text":"401 Unauthorized"}]}}"#;
         let b1 = ClaudeAdapter::new().parse(&FileCtx::default(), auth_err);
-        assert_eq!(b1.sessions[0].state, gnomcode_core::SessionState::Error);
+        assert_eq!(b1.sessions[0].state, noyce_core::SessionState::Error);
         assert!(b1.activity_events.iter().any(|e| {
-            e.kind == gnomcode_core::ActivityKind::Error
+            e.kind == noyce_core::ActivityKind::Error
                 && e.summary_redacted
                     .as_deref()
                     .is_some_and(|s| s.contains("claude auth login"))
@@ -1186,24 +1171,24 @@ mod tests {
 
         let rl_ev = br#"{"type":"rate_limit_event","sessionId":"s-rl","timestamp":"2026-11-13T00:00:01Z","rate_limit_info":{"status":"rejected","resetsAt":1794507600,"rateLimitType":"seven_day"}}"#;
         let b2 = ClaudeAdapter::new().parse(&FileCtx::default(), rl_ev);
-        assert_eq!(b2.sessions[0].state, gnomcode_core::SessionState::Error);
+        assert_eq!(b2.sessions[0].state, noyce_core::SessionState::Error);
         assert!(
             b2.activity_events
                 .iter()
-                .any(|e| e.kind == gnomcode_core::ActivityKind::RateLimited)
+                .any(|e| e.kind == noyce_core::ActivityKind::RateLimited)
         );
         assert_eq!(
             b2.quota_snapshots[0].window,
-            gnomcode_core::QuotaWindow::Weekly
+            noyce_core::QuotaWindow::Weekly
         );
 
         let res_err = br#"{"type":"result","sessionId":"s-res","timestamp":"2026-11-13T00:00:02Z","is_error":true,"result":"API error 529 overloaded"}"#;
         let b3 = ClaudeAdapter::new().parse(&FileCtx::default(), res_err);
-        assert_eq!(b3.sessions[0].state, gnomcode_core::SessionState::Error);
+        assert_eq!(b3.sessions[0].state, noyce_core::SessionState::Error);
         assert!(
             b3.activity_events
                 .iter()
-                .any(|e| e.kind == gnomcode_core::ActivityKind::Error)
+                .any(|e| e.kind == noyce_core::ActivityKind::Error)
         );
     }
 
@@ -1214,11 +1199,11 @@ mod tests {
             "../../../fixtures/antigravity/synthetic/resource-exhausted-model.jsonl"
         );
         let batch = AntigravityAdapter::new().parse(&FileCtx::default(), bytes);
-        assert_eq!(batch.sessions[0].state, gnomcode_core::SessionState::Error);
+        assert_eq!(batch.sessions[0].state, noyce_core::SessionState::Error);
         let event = batch
             .activity_events
             .iter()
-            .find(|e| e.kind == gnomcode_core::ActivityKind::RateLimited)
+            .find(|e| e.kind == noyce_core::ActivityKind::RateLimited)
             .expect("rate limited event");
         assert_eq!(event.tool_name.as_deref(), Some("Claude Opus 5.5 (High)"));
         assert!(
@@ -1234,20 +1219,17 @@ mod tests {
             &FileCtx::default(),
             include_bytes!("../../../fixtures/antigravity/synthetic/tool-pending.jsonl"),
         );
-        assert_eq!(pending.sessions[0].state, gnomcode_core::SessionState::Tool);
+        assert_eq!(pending.sessions[0].state, noyce_core::SessionState::Tool);
         let cancelled = AntigravityAdapter::new().parse(
             &FileCtx::default(),
             include_bytes!("../../../fixtures/antigravity/synthetic/tool-cancelled.jsonl"),
         );
-        assert_eq!(
-            cancelled.sessions[0].state,
-            gnomcode_core::SessionState::Idle
-        );
+        assert_eq!(cancelled.sessions[0].state, noyce_core::SessionState::Idle);
         assert!(
             cancelled
                 .activity_events
                 .iter()
-                .any(|e| e.kind == gnomcode_core::ActivityKind::ToolEnd)
+                .any(|e| e.kind == noyce_core::ActivityKind::ToolEnd)
         );
     }
 
@@ -1258,11 +1240,11 @@ mod tests {
             "../../../fixtures/antigravity/synthetic/resource-exhausted-no-model.jsonl"
         );
         let batch = AntigravityAdapter::new().parse(&FileCtx::default(), bytes);
-        assert_eq!(batch.sessions[0].state, gnomcode_core::SessionState::Error);
+        assert_eq!(batch.sessions[0].state, noyce_core::SessionState::Error);
         let event = batch
             .activity_events
             .iter()
-            .find(|e| e.kind == gnomcode_core::ActivityKind::RateLimited)
+            .find(|e| e.kind == noyce_core::ActivityKind::RateLimited)
             .expect("rate limited event");
         assert_eq!(event.tool_name, None);
         assert!(batch.quota_snapshots.is_empty());
@@ -1306,7 +1288,7 @@ mod tests {
     fn claude_v2_1_325_header_lines_without_cwd_or_timestamp_adopt_first_turn_project_and_timestamp()
      {
         use super::{FileCtx, SourceAdapter, claude::ClaudeAdapter};
-        let cwd = r"C:\Users\Wahaj\AppData\Local\Temp\gnomcode-live-handoff-repo";
+        let cwd = r"C:\Users\Wahaj\AppData\Local\Temp\noyce-live-handoff-repo";
         let payload = concat!(
             r#"{"type":"mode","mode":"normal","sessionId":"35596450-15f1-48f8-a249-a5d9b05cf8d5"}"#,
             "\n",
@@ -1316,12 +1298,12 @@ mod tests {
             "\n",
             r#"{"type":"atis-latch","atis":"","sessionId":"35596450-15f1-48f8-a249-a5d9b05cf8d5"}"#,
             "\n",
-            r#"{"type":"user","sessionId":"35596450-15f1-48f8-a249-a5d9b05cf8d5","timestamp":"2026-11-14T17:12:50.161Z","cwd":"C:\\Users\\Wahaj\\AppData\\Local\\Temp\\gnomcode-live-handoff-repo","gitBranch":"master","uuid":"u-1","message":{"role":"user","content":"Reply with the exact single word PINEAPPLE and nothing else."}}"#,
+            r#"{"type":"user","sessionId":"35596450-15f1-48f8-a249-a5d9b05cf8d5","timestamp":"2026-11-14T17:12:50.161Z","cwd":"C:\\Users\\Wahaj\\AppData\\Local\\Temp\\noyce-live-handoff-repo","gitBranch":"master","uuid":"u-1","message":{"role":"user","content":"Reply with the exact single word PINEAPPLE and nothing else."}}"#,
             "\n"
         );
         let batch = ClaudeAdapter::new().parse(&FileCtx::default(), payload.as_bytes());
         assert_eq!(batch.sessions.len(), 1);
-        let expected_project = gnomcode_core::Project::from_origin(None, cwd, Some("master"));
+        let expected_project = noyce_core::Project::from_origin(None, cwd, Some("master"));
         assert_eq!(batch.sessions[0].project_id, expected_project.id);
         assert_eq!(
             batch.sessions[0].started_at.to_rfc3339(),

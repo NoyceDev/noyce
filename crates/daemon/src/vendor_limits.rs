@@ -1,11 +1,11 @@
 //! Opt-in exact limits from provider APIs, using the agent's own local sign-in (ADR 0029).
 //!
 //! Tokens are read at fetch time, sent only to their provider (or loopback), and never
-//! logged, stored or rewritten by Gnomcode. Only the official `claude` CLI refreshes the Claude
-//! sign-in (ADR 0030). Disabled unless the user runs `gnomcode limits enable`.
+//! logged, stored or rewritten by Noyce. Only the official `claude` CLI refreshes the Claude
+//! sign-in (ADR 0030). Disabled unless the user runs `noyce limits enable`.
 
-use gnomcode_core::QuotaSnapshot;
-use gnomcode_store::{Database, SourceCheckpoint};
+use noyce_core::QuotaSnapshot;
+use noyce_store::{Database, SourceCheckpoint};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,7 +16,7 @@ pub const PROVIDERS: [&str; 2] = ["claude", "antigravity"];
 const POLL: Duration = Duration::from_secs(300);
 
 fn consent_path() -> PathBuf {
-    gnomcode_platform::gnomcode_home().join("vendor-limits.json")
+    noyce_platform::noyce_home().join("vendor-limits.json")
 }
 
 fn read_consent(path: &Path) -> Option<serde_json::Value> {
@@ -63,15 +63,15 @@ fn refresh_enabled_in(path: &Path, provider: &str) -> bool {
             .is_none_or(|flag| flag != serde_json::Value::Bool(false))
 }
 
-/// Returns whether Gnomcode may run the official `claude` CLI to refresh an expiring sign-in.
+/// Returns whether Noyce may run the official `claude` CLI to refresh an expiring sign-in.
 ///
-/// On by default once Claude limits are enabled; `gnomcode limits enable claude --no-refresh` turns it off.
+/// On by default once Claude limits are enabled; `noyce limits enable claude --no-refresh` turns it off.
 #[must_use]
 pub fn refresh_enabled(provider: &str) -> bool {
     refresh_enabled_in(&consent_path(), provider)
 }
 
-/// Records whether Gnomcode may refresh the Claude sign-in through the official CLI.
+/// Records whether Noyce may refresh the Claude sign-in through the official CLI.
 ///
 /// # Errors
 /// Returns an I/O error if the consent file cannot be written.
@@ -176,7 +176,7 @@ pub(crate) fn claude_config_dir() -> PathBuf {
     std::env::var_os("CLAUDE_CONFIG_DIR")
         .filter(|dir| !dir.is_empty())
         .map_or_else(
-            || gnomcode_platform::user_home_dir().join(".claude"),
+            || noyce_platform::user_home_dir().join(".claude"),
             PathBuf::from,
         )
 }
@@ -267,7 +267,7 @@ fn claude_access_token() -> Result<String, String> {
 }
 
 fn claude_oauth_in(dir: &Path) -> Result<serde_json::Value, String> {
-    let file = gnomcode_platform::read_from_offset(&dir.join(".credentials.json"), 0)
+    let file = noyce_platform::read_from_offset(&dir.join(".credentials.json"), 0)
         .map_err(|_| "Claude sign-in not found; sign in to Claude Code".to_owned())?
         .bytes;
     serde_json::from_slice::<serde_json::Value>(&file)
@@ -284,10 +284,10 @@ fn claude_access_token_in(dir: &Path, now_ms: i64) -> Result<String, String> {
         .get("expiresAt")
         .and_then(serde_json::Value::as_i64)
         .unwrap_or(0);
-    // Gnomcode never refreshes the token itself: Claude Code rotates refresh tokens. The daemon
+    // Noyce never refreshes the token itself: Claude Code rotates refresh tokens. The daemon
     // asks the official CLI to do it (`Refresher`); the Claude desktop app does not rewrite this file.
     if expires_ms <= now_ms {
-        // Gnomcode retries with the official CLI, which fixes a token that merely lapsed
+        // Noyce retries with the official CLI, which fixes a token that merely lapsed
         // while the computer was off. A real sign-out needs the person, so say both.
         return Err(if refresh_enabled("claude") {
             "Claude limits credential expired; retrying through the official CLI. If Claude still works, restart its session before signing in again".to_owned()
@@ -309,10 +309,7 @@ async fn fetch_claude(client: &reqwest::Client) -> Result<Vec<QuotaSnapshot>, St
         .bearer_auth(token)
         .header("anthropic-beta", "oauth-2025-04-20")
         .header("Accept", "application/json")
-        .header(
-            "User-Agent",
-            concat!("gnomcode/", env!("CARGO_PKG_VERSION")),
-        )
+        .header("User-Agent", concat!("noyce/", env!("CARGO_PKG_VERSION")))
         .send()
         .await
         .map_err(|error| format!("Claude limits request failed: {error}"))?;
@@ -327,7 +324,7 @@ async fn fetch_claude(client: &reqwest::Client) -> Result<Vec<QuotaSnapshot>, St
         .json::<serde_json::Value>()
         .await
         .map_err(|_| "Claude limits response was not JSON".to_owned())?;
-    Ok(gnomcode_adapters::claude::parse_oauth_usage(
+    Ok(noyce_adapters::claude::parse_oauth_usage(
         &body,
         chrono::Utc::now(),
     ))
@@ -338,7 +335,7 @@ async fn fetch_antigravity() -> Result<Vec<QuotaSnapshot>, String> {
     let gemini = std::env::var_os("GEMINI_HOME")
         .filter(|dir| !dir.is_empty())
         .map_or_else(
-            || gnomcode_platform::user_home_dir().join(".gemini"),
+            || noyce_platform::user_home_dir().join(".gemini"),
             PathBuf::from,
         );
     let mut hubs: Vec<_> = std::fs::read_dir(gemini.join("antigravity").join("daemon"))
@@ -385,15 +382,15 @@ async fn fetch_antigravity() -> Result<Vec<QuotaSnapshot>, String> {
             };
             let now = chrono::Utc::now();
             let quota = if method == "GetUserStatus" {
-                gnomcode_adapters::antigravity::parse_user_status(&body, now)
+                noyce_adapters::antigravity::parse_user_status(&body, now)
             } else {
-                gnomcode_adapters::antigravity::parse_quota_summary(&body, now)
+                noyce_adapters::antigravity::parse_quota_summary(&body, now)
             };
             if !quota.is_empty() {
                 if method != "GetUserStatus"
                     && let Ok(mut members) = POOL_MEMBERS.lock()
                 {
-                    *members = gnomcode_adapters::antigravity::parse_quota_pool_members(&body);
+                    *members = noyce_adapters::antigravity::parse_quota_pool_members(&body);
                 }
                 return Ok(quota);
             }
@@ -443,9 +440,7 @@ pub fn spawn(db: Arc<Mutex<Database>>) -> tokio::task::JoinHandle<()> {
                             std::time::Instant::now(),
                             || {
                                 let mut command =
-                                    gnomcode_platform::executables::background_agent_command(
-                                        "claude",
-                                    );
+                                    noyce_platform::executables::background_agent_command("claude");
                                 command.args(["auth", "status"]);
                                 command
                             },
@@ -486,7 +481,7 @@ pub(crate) async fn refresh_if_stale(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gnomcode_core::{QuotaWindow, TrustLevel};
+    use noyce_core::{QuotaWindow, TrustLevel};
 
     fn reading(provider: &str) -> QuotaSnapshot {
         QuotaSnapshot {

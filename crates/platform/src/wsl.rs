@@ -3,7 +3,7 @@
 //! to "no WSL roots".
 
 use crate::AgentRoot;
-use gnomcode_core::AgentId;
+use noyce_core::AgentId;
 use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use std::sync::Mutex;
@@ -130,7 +130,7 @@ pub fn dedupe_roots(roots: Vec<AgentRoot>) -> Vec<AgentRoot> {
 
 fn root_key(path: &Path) -> String {
     let s = path.to_string_lossy();
-    match gnomcode_core::wsl::unc_to_linux(&s) {
+    match noyce_core::wsl::unc_to_linux(&s) {
         Some((d, l)) => format!("wsl:{}:{l}", d.to_lowercase()),
         None => s.into_owned(),
     }
@@ -140,11 +140,11 @@ fn root_key(path: &Path) -> String {
 /// roots are polled instead of watched.
 #[must_use]
 pub fn is_wsl_path(path: &Path) -> bool {
-    gnomcode_core::wsl::distro_of(&path.to_string_lossy()).is_some()
+    noyce_core::wsl::distro_of(&path.to_string_lossy()).is_some()
 }
 
 /// Agent roots of every running distro, cached for 60 s. Empty off Windows, when WSL is
-/// absent, when `GNOMCODE_DISABLE_WSL` is set, or when
+/// absent, when `NOYCE_DISABLE_WSL` is set, or when
 /// `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `GEMINI_HOME` are all set.
 #[must_use]
 pub fn discover_wsl_roots() -> Vec<AgentRoot> {
@@ -155,7 +155,7 @@ pub fn discover_wsl_roots() -> Vec<AgentRoot> {
         let pinned = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "GEMINI_HOME"]
             .iter()
             .all(|k| std::env::var_os(k).is_some());
-        if pinned || std::env::var_os("GNOMCODE_DISABLE_WSL").is_some() {
+        if pinned || noyce_core::env::var_os("DISABLE_WSL").is_some() {
             return Vec::new();
         }
         let Ok(mut cache) = CACHE.lock() else {
@@ -179,7 +179,7 @@ pub fn discover_wsl_roots() -> Vec<AgentRoot> {
 pub fn running_distros() -> Vec<String> {
     #[cfg(windows)]
     {
-        if std::env::var_os("GNOMCODE_DISABLE_WSL").is_some() {
+        if noyce_core::env::var_os("DISABLE_WSL").is_some() {
             return Vec::new();
         }
         let registered = registry_distros();
@@ -197,7 +197,7 @@ pub fn running_distros() -> Vec<String> {
 pub fn registered_distros() -> Vec<String> {
     #[cfg(windows)]
     {
-        if std::env::var_os("GNOMCODE_DISABLE_WSL").is_some() {
+        if noyce_core::env::var_os("DISABLE_WSL").is_some() {
             return Vec::new();
         }
         registry_distros()
@@ -206,24 +206,24 @@ pub fn registered_distros() -> Vec<String> {
     Vec::new()
 }
 
-/// Whether Claude `settings.json` text already carries a Gnomcode hook.
+/// Whether Claude `settings.json` text already carries a Noyce hook.
 #[must_use]
-pub fn settings_has_gnomcode_hook(settings: &str) -> bool {
+pub fn settings_has_noyce_hook(settings: &str) -> bool {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(settings) else {
         return false;
     };
     // Integrated means the hooks and a status line that tags limits with this distro, so a
     // distro's readings never land on the Windows host's card.
-    value
-        .get("hooks")
-        .is_some_and(|hooks| hooks.to_string().contains("gnomcode"))
-        && value
-            .pointer("/statusLine/command")
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|command| command.contains("statusline --origin wsl:"))
+    value.get("hooks").is_some_and(|hooks| {
+        let text = hooks.to_string();
+        text.contains("noyce") || text.contains("gnomcode")
+    }) && value
+        .pointer("/statusLine/command")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|command| command.contains("statusline --origin wsl:"))
 }
 
-/// `C:\Program Files\G\gnomcode.exe` as seen from inside a distro: `/mnt/c/Program Files/G/gnomcode.exe`.
+/// `C:\Program Files\G\noyce.exe` as seen from inside a distro: `/mnt/c/Program Files/G/noyce.exe`.
 #[must_use]
 pub fn windows_to_wsl_path(path: &str) -> Option<String> {
     let mut chars = path.chars();
@@ -236,7 +236,7 @@ pub fn windows_to_wsl_path(path: &str) -> Option<String> {
 }
 
 /// Claude config folders (`~/.claude`) of a running distro, with whether each has the
-/// Gnomcode hook. Reads only; empty for a stopped distro (never boots it).
+/// Noyce hook. Reads only; empty for a stopped distro (never boots it).
 #[must_use]
 pub fn claude_hook_states(distro: &str) -> Vec<(PathBuf, bool)> {
     if !running_distros()
@@ -251,7 +251,7 @@ pub fn claude_hook_states(distro: &str) -> Vec<(PathBuf, bool)> {
         .filter(|dir| dir.is_dir())
         .map(|dir| {
             let hooked = std::fs::read_to_string(dir.join("settings.json"))
-                .is_ok_and(|text| settings_has_gnomcode_hook(&text));
+                .is_ok_and(|text| settings_has_noyce_hook(&text));
             (dir, hooked)
         })
         .collect()
@@ -333,20 +333,20 @@ mod tests {
 
     #[test]
     fn hook_detection_and_interop_paths() {
-        assert!(settings_has_gnomcode_hook(
-            r#"{"hooks":{"PreToolUse":[{"hooks":[{"command":"/mnt/c/x/gnomcode.exe hook"}]}]},"statusLine":{"command":"/mnt/c/x/gnomcode.exe statusline --origin wsl:Ubuntu"}}"#
+        assert!(settings_has_noyce_hook(
+            r#"{"hooks":{"PreToolUse":[{"hooks":[{"command":"/mnt/c/x/noyce.exe hook"}]}]},"statusLine":{"command":"/mnt/c/x/noyce.exe statusline --origin wsl:Ubuntu"}}"#
         ));
         assert!(
-            !settings_has_gnomcode_hook(
-                r#"{"hooks":{"PreToolUse":[{"hooks":[{"command":"/mnt/c/x/gnomcode.exe hook"}]}]}}"#
+            !settings_has_noyce_hook(
+                r#"{"hooks":{"PreToolUse":[{"hooks":[{"command":"/mnt/c/x/noyce.exe hook"}]}]}}"#
             ),
             "hooks without a tagged status line still need setting up"
         );
-        assert!(!settings_has_gnomcode_hook(r#"{"hooks":{}}"#));
-        assert!(!settings_has_gnomcode_hook("not json"));
+        assert!(!settings_has_noyce_hook(r#"{"hooks":{}}"#));
+        assert!(!settings_has_noyce_hook("not json"));
         assert_eq!(
-            windows_to_wsl_path(r"C:\Program Files\G\gnomcode.exe").as_deref(),
-            Some("/mnt/c/Program Files/G/gnomcode.exe")
+            windows_to_wsl_path(r"C:\Program Files\G\noyce.exe").as_deref(),
+            Some("/mnt/c/Program Files/G/noyce.exe")
         );
         assert_eq!(windows_to_wsl_path("/usr/bin/x"), None);
         assert!(claude_hook_states("NoSuchDistro").is_empty());

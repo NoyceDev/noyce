@@ -1,6 +1,6 @@
-# Gnomcode Mobile Companion (Android & iOS)
+# Noyce Mobile Companion (Android & iOS)
 
-The mobile companion wraps the shared Gnomcode Remote console (`web/app-ui/`) in Capacitor so Android, iOS, and PWA users share identical chat, approvals, files/diffs, and multi-host switching.
+The mobile companion wraps the shared Noyce Remote console (`web/app-ui/`) in Capacitor so Android, iOS, and PWA users share identical chat, approvals, files/diffs, and multi-host switching.
 
 ## Android (`mobile/android`)
 
@@ -12,6 +12,6 @@ The mobile companion wraps the shared Gnomcode Remote console (`web/app-ui/`) in
 ## iOS Packaging & Store Distribution Plan
 
 1. **Capacitor iOS target**: Add `@capacitor/ios` matching `@capacitor/core` (`8.5.3`), run `npx cap add ios`, and configure `NSUserNotification` + APNs capability in Xcode.
-2. **Deep-linking & Universal Links**: Configure Associated Domains (`applinks:gnomcode.vercel.app`) so push notifications and `/console#/chat/<id>` open directly inside the app.
+2. **Deep-linking & Universal Links**: Configure Associated Domains (`applinks:noyce.dev`) so push notifications and `/console#/chat/<id>` open directly inside the app.
 3. **Push delivery**: Register APNs device token or Web Push (iOS 16.4+ standalone PWA via `web.push.apple.com` already allowlisted in `web/lib/push-policy.ts`).
 4. **Signing & Store Release**: Apple Developer Program signing certificate, App Store Connect provisioning profile, TestFlight internal/external beta track, and App Review privacy nutrition label (E2EE metadata only, zero telemetry).

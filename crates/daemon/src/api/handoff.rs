@@ -51,7 +51,7 @@ pub(super) fn handoff_error_response(error: crate::HandoffError) -> axum::respon
     let (status, message) = match error {
         crate::HandoffError::ImportedSession => (
             StatusCode::FORBIDDEN,
-            "This provider session is view-only. Start a Gnomcode conversation to send messages or switch models.",
+            "This provider session is view-only. Start a Noyce conversation to send messages or switch models.",
         ),
         crate::HandoffError::Busy => (
             StatusCode::CONFLICT,
@@ -152,7 +152,7 @@ mod tests {
     use super::*;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
-    use gnomcode_store::Database;
+    use noyce_store::Database;
     use std::sync::Arc;
     use tokio::sync::Mutex;
     use tower::ServiceExt as _;
@@ -203,7 +203,7 @@ mod tests {
 
     #[tokio::test]
     async fn imported_session_cannot_be_armed_through_the_legacy_resume_endpoint() {
-        use gnomcode_core::{AgentId, Project, Session, SessionState, Surface};
+        use noyce_core::{AgentId, Project, Session, SessionState, Surface};
         let mut db = Database::open_in_memory().expect("database");
         let project = Project::from_origin(None, "/workspace/resume", None);
         let session = Session {
@@ -219,7 +219,7 @@ mod tests {
             started_at: chrono::Utc::now(),
             last_event_at: chrono::Utc::now(),
         };
-        let checkpoint = gnomcode_store::SourceCheckpoint {
+        let checkpoint = noyce_store::SourceCheckpoint {
             file_path: "/fixture".to_owned(),
             last_read_offset: 0,
             file_size: 0,

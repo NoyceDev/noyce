@@ -6,10 +6,12 @@ pub mod approval;
 pub mod branding;
 pub mod chat_meta;
 pub mod chat_title;
+pub mod env;
 pub mod file_preview;
 pub mod gitchanges;
 pub mod handoff_eval;
 pub mod hibernation;
+pub mod integration;
 pub mod notifications;
 pub mod presence;
 pub mod pricing;
@@ -38,7 +40,7 @@ pub use project_path::{CODEX_CHATS_KEY, TEMPORARY_KEY, UNASSIGNED_KEY};
 pub enum TrustLevel {
     /// Read directly from agent data (e.g. token counts in a log line).
     Exact,
-    /// Derived by Gnomcode heuristics (e.g. Claude 5-hour window estimate).
+    /// Derived by Noyce heuristics (e.g. Claude 5-hour window estimate).
     Estimated,
     /// Obtained from an opt-in, possibly unofficial vendor API.
     Api,
@@ -184,7 +186,7 @@ pub struct Project {
     pub canonical_key: String,
     /// Most recently observed working directory path on disk.
     pub repo_root: String,
-    /// Short human-readable project name (e.g. `gnomcode`).
+    /// Short human-readable project name (e.g. `noyce`).
     pub name: String,
     /// Last active Git branch, if known.
     pub git_branch: Option<String>,
@@ -523,7 +525,7 @@ pub struct FeatureToggles {
     /// Back up per-record usage history to the paired Supabase account (opt-in, off by default).
     #[serde(default)]
     pub usage_history_sync_enabled: bool,
-    /// Keep this computer awake while Gnomcode runs, so a paired phone can reach it (opt-in).
+    /// Keep this computer awake while Noyce runs, so a paired phone can reach it (opt-in).
     #[serde(default)]
     pub keep_awake_for_remote: bool,
 }

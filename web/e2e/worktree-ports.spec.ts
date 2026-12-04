@@ -11,7 +11,7 @@ for (const width of [1200, 390]) {
     await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
     if (width === 1200) {
       await page.addInitScript(() => {
-        Object.assign(window, { gnomcodeDesktop: { browser: {
+        Object.assign(window, { noyceDesktop: { browser: {
           open: async ({ url }: { url: string }) => { document.body.dataset.previewUrl = url; },
           setVisible: async () => {},
           setBounds: async () => {},

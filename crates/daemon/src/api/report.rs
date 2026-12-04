@@ -56,7 +56,7 @@ pub(super) async fn export_handler(
                 (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
                 (
                     header::CONTENT_DISPOSITION,
-                    "attachment; filename=gnomcode-report.csv",
+                    "attachment; filename=noyce-report.csv",
                 ),
             ],
             csv,
@@ -68,7 +68,7 @@ pub(super) async fn export_handler(
                 (header::CONTENT_TYPE, "application/json"),
                 (
                     header::CONTENT_DISPOSITION,
-                    "attachment; filename=gnomcode-report.json",
+                    "attachment; filename=noyce-report.json",
                 ),
             ],
             Json(report),
@@ -89,7 +89,7 @@ pub(super) async fn report_handler(
     let to = params.to.clone();
     let (report, user_profile) = tokio::task::spawn_blocking(move || {
         let db = state.db.blocking_lock();
-        Ok::<_, gnomcode_store::Error>((
+        Ok::<_, noyce_store::Error>((
             db.generate_usage_report_timeline(&query_range, from.as_deref(), to.as_deref())?,
             db.get_user_profile()?,
         ))
@@ -120,7 +120,7 @@ pub(super) async fn activity_heatmap_handler(
 }
 
 pub(crate) fn report_roi(
-    report: &gnomcode_store::TimelineReport,
+    report: &noyce_store::TimelineReport,
     user_profile: &UserProfile,
     range: &str,
 ) -> Value {
@@ -178,7 +178,7 @@ pub(crate) fn report_roi(
     if user_profile.claude_plan_usd > 0.0 && claude_spend > 0.0 {
         let eff_plan = user_profile.claude_plan_usd * time_factor;
         combined_plan += eff_plan;
-        let roi = gnomcode_core::pricing::calculate_plan_roi(claude_spend, eff_plan);
+        let roi = noyce_core::pricing::calculate_plan_roi(claude_spend, eff_plan);
         roi_by_provider.push(PlanRoiInfo {
             provider: "Claude Code".to_owned(),
             plan_usd: eff_plan,
@@ -193,7 +193,7 @@ pub(crate) fn report_roi(
     if user_profile.openai_plan_usd > 0.0 && openai_spend > 0.0 {
         let eff_plan = user_profile.openai_plan_usd * time_factor;
         combined_plan += eff_plan;
-        let roi = gnomcode_core::pricing::calculate_plan_roi(openai_spend, eff_plan);
+        let roi = noyce_core::pricing::calculate_plan_roi(openai_spend, eff_plan);
         roi_by_provider.push(PlanRoiInfo {
             provider: "OpenAI Codex".to_owned(),
             plan_usd: eff_plan,
@@ -208,7 +208,7 @@ pub(crate) fn report_roi(
     if user_profile.google_plan_usd > 0.0 && google_spend > 0.0 {
         let eff_plan = user_profile.google_plan_usd * time_factor;
         combined_plan += eff_plan;
-        let roi = gnomcode_core::pricing::calculate_plan_roi(google_spend, eff_plan);
+        let roi = noyce_core::pricing::calculate_plan_roi(google_spend, eff_plan);
         roi_by_provider.push(PlanRoiInfo {
             provider: "Google Antigravity".to_owned(),
             plan_usd: eff_plan,
@@ -221,7 +221,7 @@ pub(crate) fn report_roi(
     }
 
     let combined_roi_calc =
-        gnomcode_core::pricing::calculate_plan_roi(report.total_cost_usd, combined_plan);
+        noyce_core::pricing::calculate_plan_roi(report.total_cost_usd, combined_plan);
     let combined_roi = PlanRoiInfo {
         provider: "All Plans (Combined)".to_owned(),
         plan_usd: combined_plan,
@@ -254,7 +254,7 @@ mod tests {
     use super::*;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
-    use gnomcode_store::Database;
+    use noyce_store::Database;
     use std::sync::Arc;
     use tokio::sync::Mutex;
     use tower::ServiceExt as _;

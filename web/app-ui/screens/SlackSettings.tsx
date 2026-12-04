@@ -526,7 +526,7 @@ export function SlackSettings({ api }: { api: DesktopApi }) {
                 <input
                   id="slack-project-override"
                   type="text"
-                  placeholder="Project name or full folder path (e.g. gnomcode)"
+                  placeholder="Project name or full folder path (e.g. noyce)"
                   value={newProjectKey}
                   onChange={(e) => setNewProjectKey(e.target.value)}
                   disabled={!settings.has_secret || busy}

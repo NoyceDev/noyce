@@ -7,7 +7,7 @@
 use std::io::{BufRead, Seek, SeekFrom};
 use std::sync::Arc;
 
-use gnomcode_store::Database;
+use noyce_store::Database;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
@@ -157,7 +157,7 @@ fn read_antigravity_image(
         .ok()?
         .read_to_end(&mut bytes)
         .ok()?;
-    Some((mime, gnomcode_core::file_preview::encode_base64(&bytes)))
+    Some((mime, noyce_core::file_preview::encode_base64(&bytes)))
 }
 
 /// Decodes `%XX` escapes in a file URI path.

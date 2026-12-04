@@ -94,8 +94,8 @@ pub struct Inputs<'a> {
     pub codex_dir: PathBuf,
     /// Gemini home (`GEMINI_HOME` or `<home>/.gemini`).
     pub gemini_dir: PathBuf,
-    /// Gnomcode home (opt-in files).
-    pub gnomcode_home: PathBuf,
+    /// Noyce home (opt-in files).
+    pub noyce_home: PathBuf,
     /// CLI probe result; `None` when not probed.
     pub cli: Option<AgentCliStatus>,
     /// Protocol approvals opted in for this agent.
@@ -265,7 +265,7 @@ fn integrated_step(inputs: &Inputs<'_>) -> Step {
         .and_then(|d| d.get("hook_installed"))
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
-    let base = step("integrated", "Gnomcode hook", StepState::Todo, Trust::Exact);
+    let base = step("integrated", "Noyce hook", StepState::Todo, Trust::Exact);
     if hook {
         Step {
             state: StepState::Done,
@@ -275,7 +275,7 @@ fn integrated_step(inputs: &Inputs<'_>) -> Step {
     } else {
         Step {
             note: "Adds the hook, limits status line and phone approvals; backs up settings.json first; undo with --remove".into(),
-            command: Some("gnomcode integrate claude".into()),
+            command: Some("noyce integrate claude".into()),
             ..base
         }
     }
@@ -301,7 +301,7 @@ fn protocol_step(inputs: &Inputs<'_>) -> Step {
         Step {
             note: "Optional: answer approval prompts from your phone or the console".into(),
             command: Some(format!(
-                "gnomcode protocol-approvals enable {}",
+                "noyce protocol-approvals enable {}",
                 inputs.provider
             )),
             ..base
@@ -314,7 +314,7 @@ fn protocol_step(inputs: &Inputs<'_>) -> Step {
 const CLAUDE_READING_FRESH: chrono::Duration = chrono::Duration::hours(6);
 
 fn fresh_claude_reading(
-    rows: &[gnomcode_core::QuotaSnapshot],
+    rows: &[noyce_core::QuotaSnapshot],
     now: chrono::DateTime<chrono::Utc>,
 ) -> bool {
     rows.iter()
@@ -322,11 +322,11 @@ fn fresh_claude_reading(
 }
 
 fn limits_step(inputs: &Inputs<'_>) -> Step {
-    let consent = inputs.gnomcode_home.join("vendor-limits.json");
+    let consent = inputs.noyce_home.join("vendor-limits.json");
     let enabled = crate::vendor_limits::enabled_in(&consent, "claude")
         || inputs
-            .gnomcode_home
-            .join(gnomcode_ingest::CLAUDE_LIMITS_FILE)
+            .noyce_home
+            .join(noyce_ingest::CLAUDE_LIMITS_FILE)
             .is_file();
     let base = Step {
         optional: true,
@@ -345,7 +345,7 @@ fn limits_step(inputs: &Inputs<'_>) -> Step {
         },
         (false, false) => Step {
             note: "Optional: read plan limits from Anthropic with your existing sign-in".into(),
-            command: Some("gnomcode limits enable claude".into()),
+            command: Some("noyce limits enable claude".into()),
             ..base
         },
     }
@@ -410,7 +410,7 @@ pub fn evaluate(inputs: &Inputs<'_>) -> ProviderStatus {
         signed_in_step(inputs, account.as_deref())
     }));
     if provider == "claude" {
-        steps.push(file_step("integrated", "Gnomcode hook", &|| {
+        steps.push(file_step("integrated", "Noyce hook", &|| {
             integrated_step(inputs)
         }));
         steps.push(limits_step(inputs));
@@ -477,7 +477,7 @@ async fn probe_cli(
         None => crate::doctor::probe_one_cli(exe).await,
         Some(_) if !reachable => return None,
         Some(distro) => {
-            let probe = gnomcode_pty::wsl::probe(distro, exe).ok()?;
+            let probe = noyce_pty::wsl::probe(distro, exe).ok()?;
             let mut command = tokio::process::Command::new(&probe.executable);
             command
                 .args(&probe.arguments)
@@ -490,7 +490,7 @@ async fn probe_cli(
                 .await
                 .ok()?
                 .ok()?;
-            let found = gnomcode_pty::wsl::probe_found(&String::from_utf8_lossy(&out.stdout));
+            let found = noyce_pty::wsl::probe_found(&String::from_utf8_lossy(&out.stdout));
             AgentCliStatus {
                 agent: exe.to_owned(),
                 detected: found,
@@ -508,8 +508,8 @@ async fn probe_cli(
 }
 
 pub(crate) fn wsl_home(distro: &str) -> Option<PathBuf> {
-    let share = gnomcode_platform::wsl::distro_share(distro);
-    let homes = gnomcode_platform::wsl::distro_homes(&share);
+    let share = noyce_platform::wsl::distro_share(distro);
+    let homes = noyce_platform::wsl::distro_homes(&share);
     homes
         .iter()
         .find(|h| {
@@ -529,7 +529,7 @@ fn valid_distro(distro: &str) -> bool {
 
 /// Live status for `provider`, optionally inside a running WSL distro.
 pub async fn status(
-    db: &std::sync::Arc<tokio::sync::Mutex<gnomcode_store::Database>>,
+    db: &std::sync::Arc<tokio::sync::Mutex<noyce_store::Database>>,
     provider: &str,
     distro: Option<&str>,
 ) -> Option<ProviderStatus> {
@@ -538,11 +538,11 @@ pub async fn status(
     }
     let (exe, agent) = agent_id(provider);
     let (reachable, home) = match distro {
-        None => (true, Some(gnomcode_platform::user_home_dir())),
+        None => (true, Some(noyce_platform::user_home_dir())),
         Some(d) => {
             let owned = d.to_owned();
             tokio::task::spawn_blocking(move || {
-                let running = gnomcode_platform::wsl::running_distros()
+                let running = noyce_platform::wsl::running_distros()
                     .iter()
                     .any(|r| r.eq_ignore_ascii_case(&owned));
                 (running, running.then(|| wsl_home(&owned)).flatten())
@@ -588,9 +588,9 @@ pub async fn status(
         claude_dir,
         codex_dir,
         gemini_dir,
-        gnomcode_home: gnomcode_platform::gnomcode_home(),
+        noyce_home: noyce_platform::noyce_home(),
         cli,
-        protocol_approvals: gnomcode_pty::protocol_host::protocol_approvals_enabled(provider),
+        protocol_approvals: noyce_pty::protocol_host::protocol_approvals_enabled(provider),
         first_session,
         claude_reading,
         os: current_os(),
@@ -611,7 +611,7 @@ mod tests {
             claude_dir: home.join(".claude"),
             codex_dir: home.join(".codex"),
             gemini_dir: home.join(".gemini"),
-            gnomcode_home: home.join(".gnomcode"),
+            noyce_home: home.join(".noyce"),
             cli: Some(AgentCliStatus {
                 agent: provider.into(),
                 detected: false,
@@ -668,7 +668,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             claude.join("settings.json"),
-            r#"{"hooks":{"PreToolUse":[{"hooks":[{"command":"gnomcode","args":["hook"]}]}]}}"#,
+            r#"{"hooks":{"PreToolUse":[{"hooks":[{"command":"noyce","args":["hook"]}]}]}}"#,
         )
         .unwrap();
         let mut i = inputs("claude", dir.path());
@@ -687,14 +687,14 @@ mod tests {
     #[test]
     fn stale_claude_reading_does_not_count_as_limits_set_up() {
         let now = chrono::Utc::now();
-        let snap = |age_hours| gnomcode_core::QuotaSnapshot {
+        let snap = |age_hours| noyce_core::QuotaSnapshot {
             provider: "claude-code".into(),
             limit_id: "five_hour".into(),
-            window: gnomcode_core::QuotaWindow::FiveHour,
+            window: noyce_core::QuotaWindow::FiveHour,
             used_pct: 0.0,
             resets_at: None,
             plan: None,
-            basis: gnomcode_core::TrustLevel::Exact,
+            basis: noyce_core::TrustLevel::Exact,
             observed_at: now - chrono::Duration::hours(age_hours),
             origin: String::new(),
         };
@@ -705,7 +705,7 @@ mod tests {
     #[test]
     fn claude_limits_enabled_waits_for_first_reading() {
         let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join(".gnomcode");
+        let home = dir.path().join(".noyce");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join("vendor-limits.json"), r#"{"claude":true}"#).unwrap();
         let s = evaluate(&inputs("claude", dir.path()));
@@ -726,7 +726,7 @@ mod tests {
         assert!(proto.optional);
         assert_eq!(
             proto.command.as_deref(),
-            Some("gnomcode protocol-approvals enable codex")
+            Some("noyce protocol-approvals enable codex")
         );
         std::fs::create_dir_all(dir.path().join(".codex")).unwrap();
         std::fs::write(dir.path().join(".codex").join("auth.json"), "{}").unwrap();

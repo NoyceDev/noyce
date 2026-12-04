@@ -204,10 +204,9 @@ impl Database {
                     .filter(|snap| snap.provider == "antigravity")
                 {
                     let pool = snap.limit_id.as_str();
-                    let covers = gnomcode_core::quota::model_matches_pool_name(model, pool)
+                    let covers = noyce_core::quota::model_matches_pool_name(model, pool)
                         || members.iter().any(|(id, member)| {
-                            id == pool
-                                && gnomcode_core::quota::model_matches_pool_name(model, member)
+                            id == pool && noyce_core::quota::model_matches_pool_name(model, member)
                         });
                     if covers && !pools.contains(&pool) {
                         pools.push(pool);
@@ -251,15 +250,15 @@ impl Database {
 mod tests {
     use super::{Database, SourceCheckpoint};
     use chrono::Utc;
-    use gnomcode_core::TrustLevel;
+    use noyce_core::TrustLevel;
 
     fn pool(
         id: &str,
-        window: gnomcode_core::QuotaWindow,
+        window: noyce_core::QuotaWindow,
         used: f64,
         now: chrono::DateTime<Utc>,
-    ) -> gnomcode_core::QuotaSnapshot {
-        gnomcode_core::QuotaSnapshot {
+    ) -> noyce_core::QuotaSnapshot {
+        noyce_core::QuotaSnapshot {
             provider: "antigravity".to_owned(),
             limit_id: id.to_owned(),
             window,
@@ -278,29 +277,29 @@ mod tests {
         model: Option<&str>,
         age: chrono::Duration,
         members: &[(&str, &str)],
-        pools: &[gnomcode_core::QuotaSnapshot],
-    ) -> Vec<(String, gnomcode_core::QuotaWindow, f64, TrustLevel)> {
+        pools: &[noyce_core::QuotaSnapshot],
+    ) -> Vec<(String, noyce_core::QuotaWindow, f64, TrustLevel)> {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut db = Database::open(&dir.path().join("store.db")).expect("open");
         let now = Utc::now();
-        let proj = gnomcode_core::Project::from_origin(None, "/repo", None);
-        let sess = gnomcode_core::Session {
+        let proj = noyce_core::Project::from_origin(None, "/repo", None);
+        let sess = noyce_core::Session {
             id: "antigravity:ag-1".to_owned(),
-            agent: gnomcode_core::AgentId::Antigravity,
-            surface: gnomcode_core::Surface::Cli,
+            agent: noyce_core::AgentId::Antigravity,
+            surface: noyce_core::Surface::Cli,
             project_id: proj.id.clone(),
             parent_session_id: None,
             model: model.map(str::to_owned),
             title: None,
-            state: gnomcode_core::SessionState::Error,
+            state: noyce_core::SessionState::Error,
             pid: None,
             started_at: now - age,
             last_event_at: now - age,
         };
-        let act = gnomcode_core::ActivityEvent {
+        let act = noyce_core::ActivityEvent {
             session_id: sess.id.clone(),
             timestamp: now - age,
-            kind: gnomcode_core::ActivityKind::RateLimited,
+            kind: noyce_core::ActivityKind::RateLimited,
             tool_name: model.map(str::to_owned),
             summary_redacted: Some("RESOURCE_EXHAUSTED".to_owned()),
             duration_ms: None,
@@ -327,9 +326,9 @@ mod tests {
             .collect()
     }
 
-    const FIVE: gnomcode_core::QuotaWindow = gnomcode_core::QuotaWindow::FiveHour;
+    const FIVE: noyce_core::QuotaWindow = noyce_core::QuotaWindow::FiveHour;
 
-    const WEEK: gnomcode_core::QuotaWindow = gnomcode_core::QuotaWindow::Weekly;
+    const WEEK: noyce_core::QuotaWindow = noyce_core::QuotaWindow::Weekly;
 
     const MEMBERS: [(&str, &str); 5] = [
         ("Gemini Models", "Gemini Models"),
@@ -339,7 +338,7 @@ mod tests {
         ("Claude and GPT models", "GPT-OSS"),
     ];
 
-    fn two_pools(now: chrono::DateTime<Utc>) -> Vec<gnomcode_core::QuotaSnapshot> {
+    fn two_pools(now: chrono::DateTime<Utc>) -> Vec<noyce_core::QuotaSnapshot> {
         vec![
             pool("Claude and GPT models", FIVE, 0.0, now),
             pool("Claude and GPT models", WEEK, 10.0, now),

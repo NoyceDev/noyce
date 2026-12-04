@@ -4,8 +4,8 @@
 //! (no Browser Speech API), editable composer insertion, and explicit
 //! confirmation before terminal input.
 
-use gnomcode_core::redact::redact_chat_content;
-use gnomcode_store::Database;
+use noyce_core::redact::redact_chat_content;
+use noyce_store::Database;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Mutex as AsyncMutex;

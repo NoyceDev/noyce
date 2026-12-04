@@ -2,7 +2,7 @@ use std::io::Write as _;
 
 fn main() -> std::io::Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    if let Ok(path) = std::env::var("GNOMCODE_FAKE_USAGE_MARKER") {
+    if let Ok(path) = std::env::var("NOYCE_FAKE_USAGE_MARKER") {
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -12,14 +12,14 @@ fn main() -> std::io::Result<()> {
     if args == ["--version"] {
         println!(
             "{}",
-            std::env::var("GNOMCODE_FAKE_USAGE_VERSION").unwrap_or_else(|_| "1.5.7".into())
+            std::env::var("NOYCE_FAKE_USAGE_VERSION").unwrap_or_else(|_| "1.5.7".into())
         );
         return Ok(());
     }
     if args != ["--output-format", "text", "-p=/usage"] {
         std::process::exit(2);
     }
-    match std::env::var("GNOMCODE_FAKE_USAGE_MODE")
+    match std::env::var("NOYCE_FAKE_USAGE_MODE")
         .unwrap_or_default()
         .as_str()
     {

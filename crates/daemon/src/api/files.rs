@@ -83,7 +83,7 @@ async fn diff_base(repo: &std::path::Path) -> &'static str {
     {
         "HEAD"
     } else {
-        gnomcode_core::EMPTY_TREE_OBJECT
+        noyce_core::EMPTY_TREE_OBJECT
     }
 }
 
@@ -103,7 +103,7 @@ pub(super) async fn git_output(
         "core.fsmonitor=false",
     ];
     arguments.extend_from_slice(args);
-    let native = gnomcode_platform::executables::workspace_command("git", repo, &arguments)
+    let native = noyce_platform::executables::workspace_command("git", repo, &arguments)
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let mut command = tokio::process::Command::from(native);
     command
@@ -153,7 +153,7 @@ mod tests {
     use super::*;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
-    use gnomcode_store::Database;
+    use noyce_store::Database;
     use std::sync::Arc;
     use tokio::sync::Mutex;
     use tower::ServiceExt as _;
@@ -181,7 +181,7 @@ mod tests {
                 .success()
         );
         let base = super::diff_base(dir.path()).await;
-        assert_eq!(base, gnomcode_core::EMPTY_TREE_OBJECT);
+        assert_eq!(base, noyce_core::EMPTY_TREE_OBJECT);
         let (diff, _) = super::git_output(dir.path(), &["diff", "--no-ext-diff", base])
             .await
             .expect("diff without HEAD");

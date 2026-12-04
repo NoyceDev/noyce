@@ -298,7 +298,7 @@ impl Database {
     ///
     /// # Errors
     /// Returns [`Error`] on SQLite query failure.
-    pub fn get_feature_toggles(&self) -> Result<gnomcode_core::FeatureToggles, Error> {
+    pub fn get_feature_toggles(&self) -> Result<noyce_core::FeatureToggles, Error> {
         let val: Option<String> = self
             .conn
             .query_row(
@@ -316,10 +316,7 @@ impl Database {
     ///
     /// # Errors
     /// Returns [`Error`] on SQLite write or JSON serialization failure.
-    pub fn set_feature_toggles(
-        &self,
-        toggles: &gnomcode_core::FeatureToggles,
-    ) -> Result<(), Error> {
+    pub fn set_feature_toggles(&self, toggles: &noyce_core::FeatureToggles) -> Result<(), Error> {
         let json = serde_json::to_string(toggles)?;
         self.conn.execute(
             "INSERT INTO desktop_preferences(key, value) VALUES ('feature_toggles', ?1)
@@ -396,7 +393,7 @@ impl Database {
     ///
     /// # Errors
     /// Returns [`Error`] if querying or decoding fails.
-    pub fn list_provider_profiles(&self) -> Result<Vec<gnomcode_core::ProviderProfile>, Error> {
+    pub fn list_provider_profiles(&self) -> Result<Vec<noyce_core::ProviderProfile>, Error> {
         let raw: Option<String> = self
             .conn
             .query_row(
@@ -418,7 +415,7 @@ impl Database {
     pub fn get_provider_profile(
         &self,
         id: &str,
-    ) -> Result<Option<gnomcode_core::ProviderProfile>, Error> {
+    ) -> Result<Option<noyce_core::ProviderProfile>, Error> {
         Ok(self
             .list_provider_profiles()?
             .into_iter()
@@ -431,8 +428,8 @@ impl Database {
     /// Returns [`Error`] if saving fails.
     pub fn save_provider_profile(
         &self,
-        profile: gnomcode_core::ProviderProfile,
-    ) -> Result<gnomcode_core::ProviderProfile, Error> {
+        profile: noyce_core::ProviderProfile,
+    ) -> Result<noyce_core::ProviderProfile, Error> {
         let mut profiles = self.list_provider_profiles()?;
         if let Some(existing) = profiles.iter_mut().find(|p| p.id == profile.id) {
             *existing = profile.clone();

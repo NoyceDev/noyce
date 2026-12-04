@@ -1,10 +1,15 @@
 // Generate every platform mark from the approved SVG. Run after npm ci --prefix web.
+// SHARP_FROM=<folder with node_modules/sharp> uses another sharp install (for example a Linux one
+// when web/node_modules was installed on Windows).
 import { createRequire } from 'node:module';
-import { readFile, writeFile, mkdir } from 'node:fs/promises';
-const require = createRequire(new URL('../web/package.json', import.meta.url));
+import { readFile, writeFile, mkdir, readdir } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
+const require = createRequire(process.env.SHARP_FROM
+  ? pathToFileURL(`${process.env.SHARP_FROM}/package.json`)
+  : new URL('../web/package.json', import.meta.url));
 const sharp = require('sharp');
 const root = new URL('../', import.meta.url);
-const source = await readFile(new URL('web/public/gnomcode-mark.svg', root));
+const source = await readFile(new URL('web/public/noyce-mark.svg', root));
 const directory = new URL('web/public/icons/', root);
 await mkdir(directory, { recursive: true });
 const sizes = [16, 24, 32, 48, 64, 128, 192, 256, 384, 512, 1024];
@@ -12,7 +17,7 @@ const images = new Map();
 for (const size of sizes) {
   const png = await sharp(source).resize(size, size).png().toBuffer();
   images.set(size, png);
-  await writeFile(new URL(`gnomcode-${size}.png`, directory), png);
+  await writeFile(new URL(`noyce-${size}.png`, directory), png);
 }
 for (const size of [192, 512]) {
   const markSize = Math.round(size * 0.75);
@@ -23,9 +28,10 @@ for (const size of [192, 512]) {
       top: inset, left: inset, bottom: size - markSize - inset, right: size - markSize - inset,
       background: '#050505'
     })
+    .flatten({ background: '#050505' })
     .png()
     .toBuffer();
-  await writeFile(new URL(`gnomcode-maskable-${size}.png`, directory), maskable);
+  await writeFile(new URL(`noyce-maskable-${size}.png`, directory), maskable);
 }
 const iconSizes = [16, 24, 32, 48, 64, 128, 256];
 // Legacy Windows tray/GDI+ cannot draw PNG-compressed small ICO frames.
@@ -71,16 +77,16 @@ return Buffer.concat([header, ...iconSizes.map(size => frames.get(size))]);
 }
 const ico = await windowsIcon(0.65);
 const trayIco = await windowsIcon(1);
-for (const path of ['scripts/gnomcode-tray.ico', 'web/public/downloads/gnomcode-tray.ico']) await writeFile(new URL(path, root), trayIco);
+for (const path of ['scripts/noyce-tray.ico', 'web/public/downloads/noyce-tray.ico']) await writeFile(new URL(path, root), trayIco);
 const badgeDirectory = new URL('scripts/tray-badges/', root);
 await mkdir(badgeDirectory, { recursive: true });
 for (let count = 1; count <= 10; count++) {
   const label = count === 10 ? '9+' : String(count);
   const badge = Buffer.from(`<svg width="32" height="32" xmlns="http://www.w3.org/2000/svg"><rect x="13" y="13" width="18" height="18" fill="#ff4d00" stroke="#050505" stroke-width="2"/><text x="22" y="26" text-anchor="middle" font-family="Arial" font-size="${count === 10 ? 10 : 14}" font-weight="bold" fill="#050505">${label}</text></svg>`);
   const icon = await sharp(images.get(32)).flatten({ background: '#050505' }).composite([{ input: badge }]).png().toBuffer();
-  await writeFile(new URL(`gnomcode-tray-${count === 10 ? '9plus' : count}.png`, badgeDirectory), icon);
+  await writeFile(new URL(`noyce-tray-${count === 10 ? '9plus' : count}.png`, badgeDirectory), icon);
 }
-for (const path of ['scripts/gnomcode.ico', 'web/app/favicon.ico', 'web/public/downloads/gnomcode.ico']) {
+for (const path of ['scripts/noyce.ico', 'web/app/favicon.ico', 'web/public/downloads/noyce.ico']) {
   await writeFile(new URL(path, root), ico);
 }
 await writeFile(new URL('web/app/apple-icon.png', root), await sharp(source).resize(180, 180).flatten({ background: '#050505' }).png().toBuffer());
@@ -94,5 +100,39 @@ const chunks = [ [512, 'ic09'], [1024, 'ic10'] ].map(([size, type]) => {
 const icns = Buffer.alloc(8);
 icns.write('icns');
 icns.writeUInt32BE(8 + chunks.reduce((sum, chunk) => sum + chunk.length, 0), 4);
-await writeFile(new URL('gnomcode.icns', directory), Buffer.concat([icns, ...chunks]));
-console.log('Generated Windows, macOS, Linux, favicon and Apple assets from gnomcode-mark.svg');
+await writeFile(new URL('noyce.icns', directory), Buffer.concat([icns, ...chunks]));
+
+// Android: launcher icons, adaptive-icon foregrounds and splash screens, each at the size the
+// existing file has. Background is the same black as the app.
+const BLACK = '#050505';
+const res = new URL('mobile/android/app/src/main/res/', root);
+const markAt = (size) => sharp(source).resize(size, size).png().toBuffer();
+async function launcher(size, round) {
+  const shape = round
+    ? `<circle cx="${size / 2}" cy="${size / 2}" r="${size / 2}" fill="${BLACK}"/>`
+    : `<rect width="${size}" height="${size}" rx="${Math.round(size * 0.18)}" fill="${BLACK}"/>`;
+  const base = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}">${shape}</svg>`);
+  const mark = Math.round(size * 0.56);
+  const inset = Math.floor((size - mark) / 2);
+  return sharp(base).composite([{ input: await markAt(mark), top: inset, left: inset }]).png().toBuffer();
+}
+for (const [folder, size] of [['mdpi', 48], ['hdpi', 72], ['xhdpi', 96], ['xxhdpi', 144], ['xxxhdpi', 192]]) {
+  await writeFile(new URL(`mipmap-${folder}/ic_launcher.png`, res), await launcher(size, false));
+  await writeFile(new URL(`mipmap-${folder}/ic_launcher_round.png`, res), await launcher(size, true));
+  // Adaptive foreground: 108dp canvas, mark kept inside the 66dp safe zone.
+  const canvas = size * 2.25;
+  const mark = Math.round(canvas * 0.5);
+  const inset = Math.floor((canvas - mark) / 2);
+  await writeFile(new URL(`mipmap-${folder}/ic_launcher_foreground.png`, res), await sharp(await markAt(mark))
+    .extend({ top: inset, left: inset, bottom: canvas - mark - inset, right: canvas - mark - inset, background: { r: 0, g: 0, b: 0, alpha: 0 } })
+    .png().toBuffer());
+}
+for (const folder of (await readdir(res)).filter(name => name === 'drawable' || name.startsWith('drawable-'))) {
+  const file = new URL(`${folder}/splash.png`, res);
+  let meta;
+  try { meta = await sharp(await readFile(file)).metadata(); } catch { continue; }
+  const mark = Math.round(Math.min(meta.width, meta.height) * 0.22);
+  await writeFile(file, await sharp({ create: { width: meta.width, height: meta.height, channels: 4, background: BLACK } })
+    .composite([{ input: await markAt(mark), gravity: 'centre' }]).png().toBuffer());
+}
+console.log('Generated Windows, macOS, Linux, Android, favicon and Apple assets from noyce-mark.svg');

@@ -17,9 +17,9 @@ pub(crate) fn chat_event_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<C
     let mut content = content;
     // Rows stored before harness entries were classified are reclassified on read.
     if role == ChatRole::User {
-        match gnomcode_core::chat_meta::classify_user_entry(&content, false, false) {
-            gnomcode_core::chat_meta::UserEntry::User(text) => content = text,
-            gnomcode_core::chat_meta::UserEntry::System {
+        match noyce_core::chat_meta::classify_user_entry(&content, false, false) {
+            noyce_core::chat_meta::UserEntry::User(text) => content = text,
+            noyce_core::chat_meta::UserEntry::System {
                 subtype,
                 summary,
                 detail,
@@ -34,7 +34,7 @@ pub(crate) fn chat_event_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<C
             }
         }
     }
-    let content = gnomcode_core::redact::redact_chat_content(&content);
+    let content = noyce_core::redact::redact_chat_content(&content);
     let created_at = DateTime::parse_from_rfc3339(&created_at_str)
         .map(|dt| dt.with_timezone(&Utc))
         .unwrap_or_else(|_| Utc::now());
@@ -134,7 +134,7 @@ fn format_fts_snippet(raw: &str) -> String {
         .chars()
         .filter(|c| *c != '\x02' && *c != '\x03')
         .collect();
-    let redacted = gnomcode_core::redact::redact_chat_content(&plain);
+    let redacted = noyce_core::redact::redact_chat_content(&plain);
     let source = if redacted == plain {
         raw
     } else {
@@ -472,8 +472,8 @@ impl Database {
             if !seen.insert(session.clone()) {
                 continue;
             }
-            let content = gnomcode_core::redact::redact_chat_content(&content);
-            if let Some(snippet) = gnomcode_core::chat_meta::search_snippet(&content, needle, 60) {
+            let content = noyce_core::redact::redact_chat_content(&content);
+            if let Some(snippet) = noyce_core::chat_meta::search_snippet(&content, needle, 60) {
                 hits.push((session, snippet, at));
                 if hits.len() >= limit {
                     break;
@@ -521,7 +521,7 @@ impl Database {
                             event.event_id,
                             event.session_id,
                             event.turn_index,
-                            gnomcode_core::redact::redact_chat_content(&event.content),
+                            noyce_core::redact::redact_chat_content(&event.content),
                             event.created_at.to_rfc3339(),
                             event_marker(&event.event_id),
                         ])?;
@@ -531,15 +531,15 @@ impl Database {
                             event.session_id,
                             event.turn_index,
                             event.role.as_str(),
-                            gnomcode_core::redact::redact_chat_content(&event.content),
+                            noyce_core::redact::redact_chat_content(&event.content),
                             event
                                 .tool_name
                                 .as_deref()
-                                .map(gnomcode_core::redact::redact_chat_content),
+                                .map(noyce_core::redact::redact_chat_content),
                             event
                                 .status
                                 .as_deref()
-                                .map(gnomcode_core::redact::redact_chat_content),
+                                .map(noyce_core::redact::redact_chat_content),
                             event.created_at.to_rfc3339(),
                             event_marker(&event.event_id),
                         ])?;
@@ -549,13 +549,13 @@ impl Database {
                 if role != event.role.as_str() {
                     continue;
                 }
-                let content = gnomcode_core::redact::redact_chat_content(&event.content);
+                let content = noyce_core::redact::redact_chat_content(&event.content);
                 let old = if event.role == ChatRole::User {
-                    gnomcode_core::redact::clean_user_message(&old)
+                    noyce_core::redact::clean_user_message(&old)
                 } else {
                     old
                 };
-                let old = gnomcode_core::redact::redact_chat_content(&old);
+                let old = noyce_core::redact::redact_chat_content(&old);
                 if !old.split_whitespace().eq(content.split_whitespace()) {
                     continue;
                 }
@@ -620,9 +620,9 @@ impl Database {
                 event.session_id,
                 event.turn_index,
                 event.role.as_str(),
-                gnomcode_core::redact::redact_chat_content(&event.content),
-                event.tool_name.as_deref().map(gnomcode_core::redact::redact_chat_content),
-                event.status.as_deref().map(gnomcode_core::redact::redact_chat_content),
+                noyce_core::redact::redact_chat_content(&event.content),
+                event.tool_name.as_deref().map(noyce_core::redact::redact_chat_content),
+                event.status.as_deref().map(noyce_core::redact::redact_chat_content),
                 created_at,
                 event_marker(&event.event_id),
             ],
@@ -656,7 +656,7 @@ impl Database {
     /// # Errors
     /// Returns an error if SQLite cannot update existing session metadata.
     pub fn update_native_session_title(&self, session_id: &str, title: &str) -> Result<(), Error> {
-        let title: String = gnomcode_core::redact::redact_chat_content(title)
+        let title: String = noyce_core::redact::redact_chat_content(title)
             .trim()
             .chars()
             .take(256)
@@ -752,7 +752,7 @@ impl Database {
         session_id: &str,
         target_model: &str,
         touched_files: Vec<String>,
-    ) -> Result<Option<gnomcode_core::HandoffPacket>, Error> {
+    ) -> Result<Option<noyce_core::HandoffPacket>, Error> {
         let source: Option<(Option<String>, Option<String>)> = self
             .conn
             .query_row(
@@ -771,11 +771,11 @@ impl Database {
             events.insert(0, first);
         }
         let title = self.conversation_title(session_id)?.or(title);
-        Ok(Some(gnomcode_core::HandoffPacket {
+        Ok(Some(noyce_core::HandoffPacket {
             session_id: session_id.to_owned(),
             source_model: source_model.unwrap_or_else(|| "unknown".to_owned()),
             target_model: target_model.to_owned(),
-            prompt_summary: gnomcode_core::handoff_summary_with_title(&events, title.as_deref()),
+            prompt_summary: noyce_core::handoff_summary_with_title(&events, title.as_deref()),
             touched_files,
             turn_count: u32::try_from(events.len()).unwrap_or(u32::MAX),
             created_at: Utc::now(),
@@ -958,22 +958,22 @@ mod tests {
         assert!(db.list_queued_messages("expired").expect("list").is_empty());
     }
     use chrono::Utc;
-    use gnomcode_core::{AgentId, Project, Session, SessionState, Surface};
+    use noyce_core::{AgentId, Project, Session, SessionState, Surface};
 
     #[test]
     fn format_repair_updates_existing_chat_without_resurrecting_deleted_rows() {
         let mut db = super::Database::open_in_memory().expect("db");
         let now = chrono::Utc::now();
-        let project = gnomcode_core::Project::from_origin(None, "/fixture", None);
-        let session = gnomcode_core::Session {
+        let project = noyce_core::Project::from_origin(None, "/fixture", None);
+        let session = noyce_core::Session {
             id: "codex:format".into(),
-            agent: gnomcode_core::AgentId::Codex,
-            surface: gnomcode_core::Surface::Cli,
+            agent: noyce_core::AgentId::Codex,
+            surface: noyce_core::Surface::Cli,
             project_id: project.id.clone(),
             parent_session_id: None,
             model: None,
             title: None,
-            state: gnomcode_core::SessionState::Idle,
+            state: noyce_core::SessionState::Idle,
             pid: None,
             started_at: now,
             last_event_at: now,
@@ -987,11 +987,11 @@ mod tests {
         };
         db.commit_batch(&[project], &[session], &[], &[], &[], &checkpoint)
             .expect("metadata");
-        let mut event = gnomcode_core::ChatEvent {
+        let mut event = noyce_core::ChatEvent {
             event_id: "format-event".into(),
             session_id: "codex:format".into(),
             turn_index: 1,
-            role: gnomcode_core::ChatRole::Assistant,
+            role: noyce_core::ChatRole::Assistant,
             content: "# Heading body".into(),
             tool_name: None,
             status: None,
@@ -1041,16 +1041,16 @@ mod tests {
             db.get_session_chat("codex:format", None).expect("chat")[0].content,
             event.content
         );
-        let step = gnomcode_core::ChatEvent {
+        let step = noyce_core::ChatEvent {
             event_id: "codex:format:step".into(),
-            role: gnomcode_core::ChatRole::Tool,
+            role: noyce_core::ChatRole::Tool,
             content: "cargo test".into(),
             tool_name: Some("shell".into()),
             ..event.clone()
         };
-        let thought = gnomcode_core::ChatEvent {
+        let thought = noyce_core::ChatEvent {
             event_id: "codex:format:thought".into(),
-            role: gnomcode_core::ChatRole::System,
+            role: noyce_core::ChatRole::System,
             status: Some("thinking".into()),
             content: "Checking".into(),
             ..event.clone()
@@ -1063,14 +1063,14 @@ mod tests {
             3,
             "steps and thoughts are added to a live chat"
         );
-        let typed = gnomcode_core::ChatEvent {
+        let typed = noyce_core::ChatEvent {
             event_id: "codex:format:typed".into(),
-            role: gnomcode_core::ChatRole::User,
+            role: noyce_core::ChatRole::User,
             content: "also do this".into(),
             created_at: event.created_at + chrono::Duration::seconds(5),
             ..event.clone()
         };
-        let pruned = gnomcode_core::ChatEvent {
+        let pruned = noyce_core::ChatEvent {
             event_id: "codex:format:pruned".into(),
             created_at: event.created_at - chrono::Duration::days(400),
             ..typed.clone()
@@ -1109,16 +1109,16 @@ mod tests {
     fn format_repair_run_twice_or_beside_normal_ingest_adds_each_event_once() {
         let mut db = super::Database::open_in_memory().expect("db");
         let now = chrono::Utc::now();
-        let project = gnomcode_core::Project::from_origin(None, "/fixture", None);
-        let session = gnomcode_core::Session {
+        let project = noyce_core::Project::from_origin(None, "/fixture", None);
+        let session = noyce_core::Session {
             id: "claude-code:twice".into(),
-            agent: gnomcode_core::AgentId::ClaudeCode,
-            surface: gnomcode_core::Surface::Cli,
+            agent: noyce_core::AgentId::ClaudeCode,
+            surface: noyce_core::Surface::Cli,
             project_id: project.id.clone(),
             parent_session_id: None,
             model: None,
             title: None,
-            state: gnomcode_core::SessionState::Idle,
+            state: noyce_core::SessionState::Idle,
             pid: None,
             started_at: now,
             last_event_at: now,
@@ -1130,7 +1130,7 @@ mod tests {
             fingerprint: "twice".into(),
             last_ingested_at: now,
         };
-        let event = |id: &str, role, content: &str, seconds| gnomcode_core::ChatEvent {
+        let event = |id: &str, role, content: &str, seconds| noyce_core::ChatEvent {
             event_id: format!("claude-code:twice:{id}"),
             session_id: "claude-code:twice".into(),
             turn_index: seconds,
@@ -1140,7 +1140,7 @@ mod tests {
             status: None,
             created_at: now + chrono::Duration::seconds(seconds),
         };
-        let reply = event("reply", gnomcode_core::ChatRole::Assistant, "Done.", 0);
+        let reply = event("reply", noyce_core::ChatRole::Assistant, "Done.", 0);
         db.commit_batch_with_chat(
             std::slice::from_ref(&project),
             std::slice::from_ref(&session),
@@ -1154,14 +1154,14 @@ mod tests {
         // What the repair re-reads from the native log; event ids come from the log itself.
         let source = vec![
             reply,
-            event("typed", gnomcode_core::ChatRole::User, "also this", 5),
-            gnomcode_core::ChatEvent {
+            event("typed", noyce_core::ChatRole::User, "also this", 5),
+            noyce_core::ChatEvent {
                 tool_name: Some("shell".into()),
-                ..event("step", gnomcode_core::ChatRole::Tool, "cargo test", 6)
+                ..event("step", noyce_core::ChatRole::Tool, "cargo test", 6)
             },
-            gnomcode_core::ChatEvent {
+            noyce_core::ChatEvent {
                 status: Some("thinking".into()),
-                ..event("thought", gnomcode_core::ChatRole::System, "Checking", 7)
+                ..event("thought", noyce_core::ChatRole::System, "Checking", 7)
             },
         ];
         let count = |db: &super::Database| {
@@ -1259,7 +1259,7 @@ mod tests {
 
     #[test]
     fn chat_event_storage_retrieval_and_hard_deletion() {
-        use gnomcode_core::{ChatEvent, ChatRole};
+        use noyce_core::{ChatEvent, ChatRole};
         let mut db = Database::open_in_memory().expect("db");
         let project = Project::from_origin(None, "C:\\repo", None);
         let session = Session {

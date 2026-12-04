@@ -5,7 +5,7 @@ const { chromium } = createRequire(new URL('../web/package.json', import.meta.ur
 const base = process.argv[2] || 'http://127.0.0.1:43915';
 const guides = ['getting-started', 'model-switching', 'remote-access', 'supported-agents', 'quota-and-cost', 'model-pricing', 'automate-multiple-agents', 'prompt-from-phone', 'faq', 'quota-limits-explained', 'privacy', 'claude-code-vs-codex', 'switch-when-limit-reached', 'approve-from-phone', 'search-ai-coding-history', 'compare-ai-coding-agents', 'android-app'];
 const routes = ['/', '/downloads', '/docs', '/changelog', '/privacy', '/terms', ...guides.map(slug => `/docs/${slug}`)];
-const browser = await chromium.launch({ headless: true, executablePath: process.env.GNOMCODE_TEST_BROWSER });
+const browser = await chromium.launch({ headless: true, executablePath: process.env.NOYCE_TEST_BROWSER });
 const titles = new Set();
 const descriptions = new Set();
 try {
@@ -18,8 +18,8 @@ try {
     const description = await page.locator('meta[name="description"]').getAttribute('content');
     assert.ok(description && description.length <= 150, `description: ${route}`);
     assert.ok(!descriptions.has(description), `duplicate description: ${route}`); descriptions.add(description);
-    assert.equal(await page.locator('link[rel="canonical"]').getAttribute('href'), `https://gnomcode.vercel.app${route === '/' ? '' : route}`);
-    assert.equal(await page.locator('meta[property="og:image"]').getAttribute('content'), 'https://gnomcode.vercel.app/og-image.png');
+    assert.equal(await page.locator('link[rel="canonical"]').getAttribute('href'), `https://noyce.dev${route === '/' ? '' : route}`);
+    assert.equal(await page.locator('meta[property="og:image"]').getAttribute('content'), 'https://noyce.dev/og-image.png');
     for (const script of await page.locator('script[type="application/ld+json"]').allTextContents()) JSON.parse(script);
     const text = await page.locator('body').innerText();
     assert.ok(!/\bTODO\b|\bTBD\b|\bplaceholder\b|coming soon|\p{Emoji_Presentation}/iu.test(text), `unfinished copy: ${route}`);
@@ -48,7 +48,7 @@ try {
     assert.match(html, /name="robots" content="noindex, nofollow[^"]*"/, `private route: ${route}`);
   }
   const sitemap = await (await page.request.get(base + '/sitemap.xml')).text();
-  for (const route of routes) assert.ok(sitemap.includes(`<loc>https://gnomcode.vercel.app${route === '/' ? '' : route}</loc>`), `sitemap: ${route}`);
+  for (const route of routes) assert.ok(sitemap.includes(`<loc>https://noyce.dev${route === '/' ? '' : route}</loc>`), `sitemap: ${route}`);
   assert.ok(!/\/console<|\/auth<|\/settings</.test(sitemap));
   const robots = await (await page.request.get(base + '/robots.txt')).text();
   for (const rule of ['Disallow: /api/', 'Disallow: /_next/', 'Disallow: /console', 'User-Agent: GPTBot', 'User-Agent: PerplexityBot', 'User-Agent: ClaudeBot']) assert.ok(robots.toLowerCase().includes(rule.toLowerCase()), rule);
@@ -70,7 +70,7 @@ try {
     await page.setViewportSize({ width, height: 900 });
     for (const route of ['/', '/docs/model-switching', '/privacy', '/terms', '/downloads', '/pricing']) {
       await page.goto(base + route, { waitUntil: 'networkidle' });
-      await page.evaluate(theme => { document.documentElement.dataset.theme = theme; localStorage.setItem('gnomcode-theme', theme); }, theme);
+      await page.evaluate(theme => { document.documentElement.dataset.theme = theme; localStorage.setItem('noyce-theme', theme); }, theme);
       await page.evaluate(() => document.fonts.ready);
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `overflow: ${route} ${width}`);
       await page.screenshot({ path: `.tmp/marketing-seo/${route.replaceAll('/', '-') || 'home'}-${width}-${theme}.png`, fullPage: true });

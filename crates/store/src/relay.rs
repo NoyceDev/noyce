@@ -182,7 +182,7 @@ mod tests {
 
     #[test]
     fn context_relay_config_and_ledger_persist() {
-        use gnomcode_core::RoutingPolicy;
+        use noyce_core::RoutingPolicy;
         let db = Database::open_in_memory().expect("in-memory db");
         let def = db.get_context_relay_config().expect("default config");
         assert_eq!(def.policy, "ask_first");
@@ -218,8 +218,8 @@ mod tests {
             session_id: "claude-code:s1".to_owned(),
             source_agent: "claude-code".to_owned(),
             target_agent: "claude-code".to_owned(),
-            project_name: "gnomcode".to_owned(),
-            cwd: "/workspace/gnomcode".to_owned(),
+            project_name: "noyce".to_owned(),
+            cwd: "/workspace/noyce".to_owned(),
             fill_pct: 92,
             status: "pending".to_owned(),
             created_at: Utc::now().to_rfc3339(),

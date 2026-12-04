@@ -4,7 +4,7 @@
 //! enforces local-bound access, budget/quota caps, idempotency dedupe, and orphan cleanup.
 
 use chrono::{Duration, Utc};
-use gnomcode_store::Database;
+use noyce_store::Database;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Mutex as AsyncMutex;

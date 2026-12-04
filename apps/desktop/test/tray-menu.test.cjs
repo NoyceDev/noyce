@@ -17,7 +17,7 @@ const antigravity = { provider: 'antigravity', display_name: 'Antigravity', head
   win({ pool: 'Gemini Pro', label: 'Gemini Pro Weekly', state: 'exhausted', remaining_pct: 0, resets_at: '2026-11-16T13:20:00Z' }),
   win({ pool: 'Gemini Flash', label: 'Gemini Flash Weekly', remaining_pct: 80, resets_at: '2026-11-15T08:00:00Z' }),
 ] };
-const empty = { provider: 'codex', display_name: 'Codex', headline_window: null, updated_at: null, windows: [], enable_command: 'gnomcode limits enable codex' };
+const empty = { provider: 'codex', display_name: 'Codex', headline_window: null, updated_at: null, windows: [], enable_command: 'noyce limits enable codex' };
 const running = { id: 'r1', title: 'Console UI overhaul plan', agent: 'claude-code', home_group: 'running', last_event_at: '2026-11-12T09:58:00Z' };
 
 const labels = (items) => items.map(item => item.type === 'separator' ? '---' : item.label);
@@ -29,7 +29,7 @@ test('menu text for the mockup sample data', () => {
     'Claude Code    Weekly 98% left · Thu',
     'Codex    Weekly out · back Mon 1:20 PM',
     'Antigravity    1 pool out',
-    '---', 'Updated 1m ago', 'New session', 'Open Gnomcode', '---', 'Quit Gnomcode',
+    '---', 'Updated 1m ago', 'New session', 'Open Noyce', '---', 'Quit Noyce',
   ]);
   assert.equal(menu[0].enabled, false);
 });
@@ -45,7 +45,7 @@ test('submenu lists windows disabled and ends with Open limits', () => {
 test('provider without data shows Limits off and a single copy action', () => {
   const menu = formatTrayMenu([empty], [], NOW, OPTIONS);
   assert.equal(menu[0].label, 'Codex    Limits off');
-  assert.deepEqual(menu[0].submenu, [{ label: 'Copy enable command', action: { kind: 'copy', text: 'gnomcode limits enable codex' } }]);
+  assert.deepEqual(menu[0].submenu, [{ label: 'Copy enable command', action: { kind: 'copy', text: 'noyce limits enable codex' } }]);
   assert.ok(!labels(menu).some(text => String(text).startsWith('Updated')));
 });
 
@@ -96,9 +96,9 @@ test('every label is ASCII except the middle dot', () => {
 
 test('daemon unavailable fails open to Open and Quit', () => {
   const menu = formatTrayMenu(null, null, NOW, OPTIONS);
-  assert.deepEqual(labels(menu), ['Daemon unavailable', '---', 'Open Gnomcode', '---', 'Quit Gnomcode']);
+  assert.deepEqual(labels(menu), ['Daemon unavailable', '---', 'Open Noyce', '---', 'Quit Noyce']);
   assert.equal(menu[0].enabled, false);
-  assert.equal(formatTrayTooltip(null), 'Gnomcode: daemon unavailable');
+  assert.equal(formatTrayTooltip(null), 'Noyce: daemon unavailable');
 });
 
 test('overview failure alone keeps sessions and says limits are unavailable', () => {
@@ -107,8 +107,8 @@ test('overview failure alone keeps sessions and says limits are unavailable', ()
 });
 
 test('tooltip names the tightest limit and never exceeds 127 characters', () => {
-  assert.equal(formatTrayTooltip([claude, codex]), 'Gnomcode · Claude weekly 98% · Codex out');
-  assert.equal(formatTrayTooltip([empty]), 'Gnomcode');
+  assert.equal(formatTrayTooltip([claude, codex]), 'Noyce · Claude weekly 98% · Codex out');
+  assert.equal(formatTrayTooltip([empty]), 'Noyce');
   const many = Array.from({ length: 30 }, (_, index) => ({ ...claude, display_name: `Provider number ${index}` }));
   const tooltip = formatTrayTooltip(many);
   assert.ok(tooltip.length <= 127 && tooltip.endsWith('...'));

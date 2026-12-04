@@ -17,7 +17,7 @@ pub(super) async fn custom_pricing_get_handler(
 pub(super) async fn custom_pricing_post_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
-    Json(pricing): Json<gnomcode_store::CustomModelPricing>,
+    Json(pricing): Json<noyce_store::CustomModelPricing>,
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
     let mut db = state.db.lock().await;
@@ -54,12 +54,12 @@ pub(super) async fn pricing_models_handler(
     State(state): State<AppState>,
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
-    let models = gnomcode_core::pricing::all_model_pricings();
+    let models = noyce_core::pricing::all_model_pricings();
     let db = state.db.lock().await;
     let custom = db.get_custom_model_pricings().unwrap_or_default();
 
     Ok(Json(json!({
-        "version": gnomcode_core::pricing::PRICING_VERSION,
+        "version": noyce_core::pricing::PRICING_VERSION,
         "source": "Official Provider Documentation & BerriAI/LiteLLM Open Source Pricing Registry",
         "source_url": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
         "last_updated": "2026-10-26",
@@ -112,7 +112,7 @@ pub(super) async fn pricing_refresh_handler(
                 let out_mtok = oc * 1_000_000.0;
                 let cache_read_mtok = cache_cost.map_or(in_mtok * 0.1, |c| c * 1_000_000.0);
 
-                let custom = gnomcode_store::CustomModelPricing {
+                let custom = noyce_store::CustomModelPricing {
                     model_pattern: model_name.clone(),
                     input_per_mtok_usd: in_mtok,
                     output_per_mtok_usd: out_mtok,

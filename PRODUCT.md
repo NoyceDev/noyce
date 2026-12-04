@@ -14,7 +14,7 @@ Developers who already run one or more official AI coding agent CLIs (Claude Cod
 
 ## Product Purpose
 
-Gnomcode is a free, open source (Apache-2.0), local-first runtime and orchestrator around the official agent CLIs. The Rust daemon owns product logic; the console shows sessions, conversations, usage and limits with an explicit trust level on every number. Success is a developer who keeps their agents' work, cost and limits in view without leaving their flow.
+Noyce is a free, open source (Apache-2.0), local-first runtime and orchestrator around the official agent CLIs. The Rust daemon owns product logic; the console shows sessions, conversations, usage and limits with an explicit trust level on every number. Success is a developer who keeps their agents' work, cost and limits in view without leaving their flow.
 
 ## Positioning
 
@@ -30,7 +30,7 @@ See [docs/PRODUCT.md](docs/PRODUCT.md) and [AGENTS.md](AGENTS.md). Binding for d
 
 ## Brand Commitments
 
-Lowercase wordmark `gnomcode` and the solid triangle-and-square mark (`web/public/gnomcode-mark.svg`) are kept. Owner chose on 2026-11-25: replace the visual world, use Inter (self-hosted, already bundled), apply to the whole app including marketing.
+Lowercase wordmark `noyce` and the solid triangle-and-square mark (`web/public/noyce-mark.svg`) are kept. Owner chose on 2026-11-25: replace the visual world, use Inter (self-hosted, already bundled), apply to the whole app including marketing.
 
 ## Evidence on Hand
 
@@ -42,7 +42,7 @@ Anonymized fixtures in `fixtures/`, real console screens rendered by the e2e har
 2. The work comes first: conversations, sessions and limits before chrome.
 3. Local and private by default; say plainly what leaves the machine.
 4. Familiar patterns over novelty for anything people operate daily.
-5. Fail open: Gnomcode never stands between a developer and their agent.
+5. Fail open: Noyce never stands between a developer and their agent.
 
 ## Accessibility & Inclusion
 

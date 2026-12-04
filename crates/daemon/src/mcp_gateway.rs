@@ -65,8 +65,8 @@ pub(crate) fn classify_tool_operation(
         "read_",
         "search_",
         "status_",
-        "gnomcode_session_status",
-        "gnomcode_quota_status",
+        "noyce_session_status",
+        "noyce_quota_status",
     ];
     let dangerous = [
         "write", "edit", "delete", "remove", "exec", "shell", "run", "deploy", "grant", "approve",
@@ -156,12 +156,12 @@ pub(crate) async fn remote_command(request: &Value) -> Value {
                 .get("server_name")
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
-                .unwrap_or("gnomcode");
+                .unwrap_or("noyce");
             let command = request
                 .get("command")
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
-                .unwrap_or("gnomcode");
+                .unwrap_or("noyce");
             let args = request
                 .get("args")
                 .cloned()
@@ -181,8 +181,8 @@ pub(crate) async fn remote_command(request: &Value) -> Value {
                 "agent": agent,
                 "server_name": server_name,
                 "mutated": false,
-                "apply_command": format!("gnomcode integrate {agent} --mcp"),
-                "remove_command": format!("gnomcode integrate {agent} --mcp --remove"),
+                "apply_command": format!("noyce integrate {agent} --mcp"),
+                "remove_command": format!("noyce integrate {agent} --mcp --remove"),
                 "entry": {
                     "command": command,
                     "args": args,
@@ -358,7 +358,7 @@ mod tests {
         }))
         .await;
         assert_eq!(preview["mutated"], false);
-        assert_eq!(preview["apply_command"], "gnomcode integrate claude --mcp");
+        assert_eq!(preview["apply_command"], "noyce integrate claude --mcp");
         assert_eq!(preview["entry"]["env"][0], "GITHUB_TOKEN=[REDACTED]");
     }
 
@@ -380,7 +380,7 @@ mod tests {
 
     #[tokio::test]
     async fn gateway_rejects_changed_args_changed_schema_replay_and_denied() {
-        let args = json!({"repo": "gnomcode", "api_key": "secret-123"});
+        let args = json!({"repo": "noyce", "api_key": "secret-123"});
         let schema = json!({"type": "object"});
         let req = remote_command(&json!({
             "type": "mcp_gateway_request",

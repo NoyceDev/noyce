@@ -6,6 +6,8 @@ Stage genuine release binaries with `node npm/stage-release.cjs <artifacts> LICE
 
 When packing on Windows, verify native Unix archive entries have mode `0755`. Publish the prepared `.tgz` files rather than repacking Linux/macOS platform directories on Windows; that can lose executable permissions.
 
-From an authenticated npm terminal, publish all seven `@gnomcode/cli-*` package tarballs with `npm publish <tarball> --access public`, then publish the `gnomcode` launcher tarball last. Use the prepared `Publish-npm.ps1` alongside the verified release tarballs when available. It stops on the first failure; complete any npm authentication/2FA prompts yourself. The agent prepares and verifies packages but does not publish them without an explicit request.
+From an authenticated npm terminal, publish all seven `@noycedev/cli-*` package tarballs with `npm publish <tarball> --access public`, then publish the `noyce` launcher tarball last. Use the prepared `Publish-npm.ps1` alongside the verified release tarballs when available. It stops on the first failure; complete any npm authentication/2FA prompts yourself. The agent prepares and verifies packages but does not publish them without an explicit request.
 
-After publishing, verify `npm view gnomcode version` reports the new version, then test `npm install -g gnomcode@<version>` and `gnomcode --version`. OS code signing and Ed25519 automatic-update signing are separate from npm's registry integrity checks.
+After publishing, verify `npm view @noycedev/cli version` reports the new version, then test `npm install -g @noycedev/cli@<version>` and `noyce --version`. OS code signing and Ed25519 automatic-update signing are separate from npm's registry integrity checks.
+
+Gnomcode-era packages: after `@noycedev/cli` is published, deprecate `gnomcode` and the seven `@gnomcode/cli-*` packages with `npm deprecate <name> "Gnomcode is now Noyce. Install the new package instead: npm install -g @noycedev/cli"`. `scripts/release/finish-cross-platform-release.mjs` does this as part of step 8 and skips packages that are already deprecated. The unscoped `noyce` name is not available; do not publish under it.

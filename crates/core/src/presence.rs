@@ -66,7 +66,7 @@ impl SessionPresence {
 }
 /// Classifies source observations without assuming silence means completion.
 /// A thinking/tool state counts as Running only within [`OPEN_EXECUTION_LIMIT_MS`] of the last
-/// observation, unless `classify_presence_with_host` confirms a live Gnomcode host for an open
+/// observation, unless `classify_presence_with_host` confirms a live Noyce host for an open
 /// `tool_start`.
 #[must_use]
 pub fn classify_presence(
@@ -77,10 +77,10 @@ pub fn classify_presence(
     classify_presence_with_host(state, age_millis, open_execution, false)
 }
 
-/// Classifies source observations with Gnomcode host liveness.
+/// Classifies source observations with Noyce host liveness.
 ///
 /// A session in `"tool"` with an open `tool_start` (`open_execution`) and a positively alive
-/// Gnomcode host (`host_alive`) stays [`SessionPresence::Running`] past
+/// Noyce host (`host_alive`) stays [`SessionPresence::Running`] past
 /// [`OPEN_EXECUTION_LIMIT_MS`]. Everything else keeps the standard time limits.
 #[must_use]
 pub fn classify_presence_with_host(
@@ -123,7 +123,7 @@ pub enum LiveState {
 pub struct LiveStatus {
     /// Displayed state.
     pub state: LiveState,
-    /// `exact` when a live Gnomcode host or an explicit end confirms it, `estimated` when it is
+    /// `exact` when a live Noyce host or an explicit end confirms it, `estimated` when it is
     /// inferred from log recency.
     pub basis: crate::TrustLevel,
     /// Current step while working ("Thinking", "Running Bash"), empty otherwise.
@@ -132,7 +132,7 @@ pub struct LiveStatus {
 
 /// Derives the chat live state from presence, the stored state and host evidence.
 ///
-/// `hosted` is whether Gnomcode hosts this session; `host_alive` whether that host process
+/// `hosted` is whether Noyce hosts this session; `host_alive` whether that host process
 /// is running. A hosted session whose host is gone is Stopped even if its log looks busy.
 #[must_use]
 pub fn live_status(

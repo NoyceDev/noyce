@@ -4,10 +4,10 @@ Pre-release stubs for Homebrew, Scoop, winget, and AUR. Replace `PLACEHOLDER` va
 
 | File | Target registry | Future repo |
 | :--- | :--- | :--- |
-| `homebrew/gnomcode.rb` | Homebrew tap | `mwahaj36/homebrew-tap` |
-| `scoop/gnomcode.json` | Scoop bucket | `mwahaj36/scoop-bucket` |
-| `winget/gnomcode.yaml` | `microsoft/winget-pkgs` | PR to winget community repo |
-| `aur/PKGBUILD` | Arch User Repository | AUR `gnomcode-bin` package |
+| `homebrew/noyce.rb` | Homebrew tap | `mwahaj36/homebrew-tap` |
+| `scoop/noyce.json` | Scoop bucket | `mwahaj36/scoop-bucket` |
+| `winget/noyce.yaml` | `microsoft/winget-pkgs` | PR to winget community repo |
+| `aur/PKGBUILD` | Arch User Repository | AUR `noyce-bin` package |
 
 **Do not submit any of these until:**
 1. The `mwahaj36/gnomcode-releases` repository is made public.
@@ -17,10 +17,10 @@ Pre-release stubs for Homebrew, Scoop, winget, and AUR. Replace `PLACEHOLDER` va
 
 ## Verified name availability (2026-10-28)
 
-- npm: `gnomcode@0.0.1` is published; `@gnomcode` org exists.
-- Homebrew `formulae.brew.sh`: no existing `gnomcode` formula.
-- Scoop (ScoopInstaller/Main, ScoopInstaller/Extras, ScoopInstaller/Versions): no existing `gnomcode` entry.
-- winget (`microsoft/winget-pkgs`): no existing `mwahaj36.gnomcode` or `gnomcode` identifier.
-- AUR (`aur.archlinux.org`): no existing `gnomcode` or `gnomcode-bin` package.
+- npm: `noyce@0.0.1` is published; `@noyce` org exists.
+- Homebrew `formulae.brew.sh`: no existing `noyce` formula.
+- Scoop (ScoopInstaller/Main, ScoopInstaller/Extras, ScoopInstaller/Versions): no existing `noyce` entry.
+- winget (`microsoft/winget-pkgs`): no existing `mwahaj36.noyce` or `noyce` identifier.
+- AUR (`aur.archlinux.org`): no existing `noyce` or `noyce-bin` package.
 
 All four package-manager names appear available as of the date above.

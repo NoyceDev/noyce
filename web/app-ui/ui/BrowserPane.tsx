@@ -49,9 +49,9 @@ type BrowserBridge = {
 
 const browserError = (cause: unknown) => String(cause instanceof Error ? cause.message : cause)
   .replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '');
-const barKey = 'gnomcode-browser-bookmarks-bar';
+const barKey = 'noyce-browser-bookmarks-bar';
 export const desktopBrowser = () => typeof window === 'undefined' ? undefined
-  : (window as unknown as { gnomcodeDesktop?: { browser?: BrowserBridge } }).gnomcodeDesktop?.browser;
+  : (window as unknown as { noyceDesktop?: { browser?: BrowserBridge } }).noyceDesktop?.browser;
 function paneCovered(target: HTMLElement) {
   const bounds = target.getBoundingClientRect();
   return [...document.querySelectorAll('.modal-backdrop, dialog[open], .menu, details[open] > :not(summary), .chat-workspace[data-resizing="true"]')]
@@ -69,7 +69,7 @@ export function BrowserPane({ paneId, initialUrl, request, agent, onAgentReply, 
   paneId: string; initialUrl: string; request?: number; source: Source; chat: Chat; onClose: () => void; layoutControl: ReactNode;
   agent?: BrowserRequest | null; onAgentReply: (id: string, reply: BrowserReply) => void;
 }) {
-  const key = `gnomcode-browser-tabs:${chat.id}:${paneId}`;
+  const key = `noyce-browser-tabs:${chat.id}:${paneId}`;
   const [model, setModel] = useState(() => {
     const initial = { tabs: [{ id: crypto.randomUUID(), url: allowedBrowserUrl(initialUrl) ? initialUrl : '' }] };
     try { return restoreBrowserTabs(JSON.parse(localStorage.getItem(key) || 'null') ?? initial); }
@@ -184,7 +184,7 @@ export function BrowserPane({ paneId, initialUrl, request, agent, onAgentReply, 
       await library(saved ? { action: 'bookmark_remove', url: tab.url } : { action: 'bookmark_save', bookmark: record });
       setNotice('');
       await loadBookmarks();
-    } catch (cause) { setNotice(`Could not ${saved ? 'remove' : 'save'} the bookmark. ${browserError(cause)} Check that Gnomcode is running and try again.`); }
+    } catch (cause) { setNotice(`Could not ${saved ? 'remove' : 'save'} the bookmark. ${browserError(cause)} Check that Noyce is running and try again.`); }
   };
   const close = (id: string) => {
     setModel((current) => {
@@ -525,7 +525,7 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
   const slow = useSlowLoading(navigation.loading && !error);
   const zoomLevel = navigation.zoom ?? 1;
   const matches = navigation.find;
-  const desktopOnly = (name: string) => (bridge ? undefined : `${name} needs Gnomcode Desktop.`);
+  const desktopOnly = (name: string) => (bridge ? undefined : `${name} needs Noyce Desktop.`);
   return <div className="browser-tab-page" hidden={!visible || !native} onKeyDown={(event) => {
     if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
     const key = event.key.toLowerCase();
@@ -617,7 +617,7 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
     {error && <LoadError what="the page" reason={error} onRetry={(failedUrl || tab.url) ? () => void load(failedUrl || tab.url) : undefined} compact />}
     <div ref={host} className="browser-view-host" style={error ? { visibility: 'hidden' } : undefined}>
       {!tab.url && !started.current ? <p className="empty">Enter an address or search to start browsing.</p>
-        : !bridge && <p className="empty">This device cannot embed the page because it lacks the isolated desktop browser. Open it in the system browser or use Gnomcode Desktop.</p>}
+        : !bridge && <p className="empty">This device cannot embed the page because it lacks the isolated desktop browser. Open it in the system browser or use Noyce Desktop.</p>}
     </div>
   </div>;
 }
@@ -639,7 +639,7 @@ function HistoryPanel({ library, onOpen, onClear, onBack }: { library: Library; 
     const timer = window.setTimeout(() => {
       library({ action: 'list', query: query.trim() })
         .then((reply) => { if (alive) { setProblem(''); setEntries(Array.isArray(reply.entries) ? reply.entries as Visit[] : []); } })
-        .catch((cause: unknown) => { if (alive) setProblem(`Could not load your history. ${browserError(cause)} Check that Gnomcode is running, then retry.`); });
+        .catch((cause: unknown) => { if (alive) setProblem(`Could not load your history. ${browserError(cause)} Check that Noyce is running, then retry.`); });
     }, query ? 150 : 0);
     return () => { alive = false; clearTimeout(timer); };
   }, [query, attempt]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -681,7 +681,7 @@ function DownloadsPanel({ bridge, onBack }: { bridge?: BrowserBridge; onBack: ()
     </PageHeader>
     <div className="browser-page-body">
       {problem && <p className="error browser-message" role="alert">{problem}</p>}
-      {!bridge?.downloads && <p className="empty">Downloads need Gnomcode Desktop. Open this page in the desktop app to save files.</p>}
+      {!bridge?.downloads && <p className="empty">Downloads need Noyce Desktop. Open this page in the desktop app to save files.</p>}
       {bridge?.downloads && items.length === 0 && !problem && <p className="empty">No downloads yet. Files you save from a page appear here with their progress.</p>}
       {items.map((item) => <div key={item.id} className="browser-download" role="group" aria-label={item.name}>
         <div className="grow">
@@ -723,7 +723,7 @@ function ClearDataDialog({ library, bridge, onDone, onCancel }: { library: Libra
       onDone('Browsing data cleared.');
     } catch (cause) {
       setBusy(false);
-      setProblem(`Could not clear browsing data. ${browserError(cause)} Nothing else was removed. Try again, or restart Gnomcode if it keeps failing.`);
+      setProblem(`Could not clear browsing data. ${browserError(cause)} Nothing else was removed. Try again, or restart Noyce if it keeps failing.`);
     }
   };
   const toggle = (label: string, value: boolean, set: (value: boolean) => void, hint: string, disabled = false) => <div className="set-row browser-clear-row">
@@ -733,13 +733,13 @@ function ClearDataDialog({ library, bridge, onDone, onCancel }: { library: Libra
   return createPortal(<div className="modal-backdrop browser-clear-backdrop" onPointerDown={(event) => { if (event.target === event.currentTarget) onCancel(); }}>
     <div className="modal confirm browser-clear" role="alertdialog" aria-modal="true" aria-labelledby="clear-title" aria-describedby="clear-body">
       <h2 id="clear-title">Clear browsing data</h2>
-      <p id="clear-body">This removes the selected data from the Gnomcode browser only. Your Chrome and the rest of Gnomcode are not touched. It cannot be undone.</p>
+      <p id="clear-body">This removes the selected data from the Noyce browser only. Your Chrome and the rest of Noyce are not touched. It cannot be undone.</p>
       <div className="browser-ranges" role="group" aria-label="Time range">
         {ranges.map(([value, text]) => <button key={value} type="button" className="btn sm outline" aria-pressed={range === value} onClick={() => setRange(value)}>{text}</button>)}
       </div>
       {toggle('Browsing history', history, setHistory, 'Pages you visited and their titles.')}
-      {toggle('Cookies and site data', cookies, setCookies, bridge?.clearData ? 'Signs you out of sites. Sign-ins from before this version cannot be limited to a time range and stay unless you pick All time.' : 'Needs Gnomcode Desktop.', !bridge?.clearData)}
-      {toggle('Cached files', cache, setCache, bridge?.clearData ? 'Saved copies of pages and images. Any range clears the whole cache.' : 'Needs Gnomcode Desktop.', !bridge?.clearData)}
+      {toggle('Cookies and site data', cookies, setCookies, bridge?.clearData ? 'Signs you out of sites. Sign-ins from before this version cannot be limited to a time range and stay unless you pick All time.' : 'Needs Noyce Desktop.', !bridge?.clearData)}
+      {toggle('Cached files', cache, setCache, bridge?.clearData ? 'Saved copies of pages and images. Any range clears the whole cache.' : 'Needs Noyce Desktop.', !bridge?.clearData)}
       {problem && <p className="error" role="alert">{problem}</p>}
       <div className="confirm-actions">
         <button type="button" ref={cancel} className="btn outline lg" onClick={onCancel}>Cancel</button>

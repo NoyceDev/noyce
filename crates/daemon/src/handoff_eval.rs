@@ -3,7 +3,7 @@
 //! Each synthetic case under `fixtures/evals/handoff/` is a short conversation plus what a
 //! handoff must keep. The runner builds the same context the daemon delivers to a new agent
 //! (`continuation_prompt` over the newest events, after the same read-time cleaning) and the
-//! zero-token packet summary, then scores both with `gnomcode_core::handoff_eval`. Fixtures are
+//! zero-token packet summary, then scores both with `noyce_core::handoff_eval`. Fixtures are
 //! synthetic: no real user data.
 
 use crate::api::{AppState, validate_auth};
@@ -11,10 +11,10 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use chrono::{DateTime, TimeZone as _, Utc};
-use gnomcode_core::handoff_eval::{
+use noyce_core::handoff_eval::{
     EvalCaseResult, EvalReport, HandoffExpectation, build_report, describe, score_handoff,
 };
-use gnomcode_core::{ChatEvent, ChatRole, TrustLevel, handoff_summary, redact};
+use noyce_core::{ChatEvent, ChatRole, TrustLevel, handoff_summary, redact};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
@@ -52,7 +52,7 @@ pub enum EvalError {
     Io(#[from] std::io::Error),
     /// Storing the report failed.
     #[error("could not store report: {0}")]
-    Store(#[from] gnomcode_platform::Error),
+    Store(#[from] noyce_platform::Error),
 }
 
 #[derive(Debug, Deserialize)]
@@ -146,8 +146,8 @@ fn run_case(case: &FixtureCase) -> Result<EvalCaseResult, EvalError> {
     {
         events.insert(0, first);
     }
-    let events = gnomcode_adapters::codex::clean_stored_conversation(
-        gnomcode_adapters::antigravity::clean_stored_conversation(events),
+    let events = noyce_adapters::codex::clean_stored_conversation(
+        noyce_adapters::antigravity::clean_stored_conversation(events),
     );
     let budget = case.budget_chars.unwrap_or(DEFAULT_BUDGET_CHARS);
     let delivered = crate::continuation_prompt(&events, "Continue the task.");
@@ -213,7 +213,7 @@ pub fn run_dir(dir: &Path) -> Result<EvalReport, EvalError> {
 /// Where the latest report is stored.
 #[must_use]
 pub fn report_path() -> PathBuf {
-    gnomcode_platform::gnomcode_home()
+    noyce_platform::noyce_home()
         .join("evals")
         .join("handoff-latest.json")
 }
@@ -227,7 +227,7 @@ pub fn save_report(path: &Path, report: &EvalReport) -> Result<(), EvalError> {
         name: "report".into(),
         reason: error.to_string(),
     })?;
-    gnomcode_platform::write_private_file(path, &bytes)?;
+    noyce_platform::write_private_file(path, &bytes)?;
     Ok(())
 }
 
@@ -379,7 +379,7 @@ mod tests {
         use tower::ServiceExt as _;
         let app = crate::api::build_router(AppState {
             db: std::sync::Arc::new(tokio::sync::Mutex::new(
-                gnomcode_store::Database::open_in_memory().expect("database"),
+                noyce_store::Database::open_in_memory().expect("database"),
             )),
             bearer_token: "eval-token".into(),
             orchestrator: None,

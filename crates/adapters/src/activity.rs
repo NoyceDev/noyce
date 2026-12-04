@@ -5,7 +5,7 @@
 //! and tool results are never read, and the line goes through the chat redactor and a length cap
 //! before it is stored.
 
-use gnomcode_core::{ChatEvent, ChatRole, redact::redact_chat_content};
+use noyce_core::{ChatEvent, ChatRole, redact::redact_chat_content};
 use serde_json::Value;
 
 /// Keys whose value says what a call did, most telling first.
@@ -220,7 +220,7 @@ pub(crate) fn image_event(
     images: usize,
     created_at: chrono::DateTime<chrono::Utc>,
 ) -> ChatEvent {
-    let markers = gnomcode_core::chat_meta::with_image_markers(String::new(), images);
+    let markers = noyce_core::chat_meta::with_image_markers(String::new(), images);
     tool_event(session_id, key, offset, "image", &markers, created_at)
 }
 

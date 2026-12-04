@@ -35,4 +35,4 @@ Follow this procedure whenever adding support for a new AI coding agent or updat
 
 ## Verify against real logs
 
-After changing an adapter, ingest into a scratch database (`gnomcode --db <tmp>/state.db status`) and run `python scripts/verify-ingest.py <tmp>/state.db`. Every token class must print OK; investigate any MISMATCH or missing session before merging, then turn the case into a fixture test.
+After changing an adapter, ingest into a scratch database (`noyce --db <tmp>/state.db status`) and run `python scripts/verify-ingest.py <tmp>/state.db`. Every token class must print OK; investigate any MISMATCH or missing session before merging, then turn the case into a fixture test.

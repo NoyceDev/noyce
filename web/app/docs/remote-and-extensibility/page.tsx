@@ -3,8 +3,8 @@ import { pageMetadata } from "../../../lib/seo";
 
 export const metadata = pageMetadata(
   "/docs/remote-and-extensibility",
-  "Remote Hosts, SSH, MCP, Plugins & Bots | Gnomcode",
-  "Extend Gnomcode across remote hosts, SSH tunnels, the stdio MCP server, declarative TOML plugins, scheduled automations, and bot inboxes with redacted memory."
+  "Remote Hosts, SSH, MCP, Plugins & Bots | Noyce",
+  "Extend Noyce across remote hosts, SSH tunnels, the stdio MCP server, declarative TOML plugins, scheduled automations, and bot inboxes with redacted memory."
 );
 
 export default function Page() {
@@ -12,11 +12,11 @@ export default function Page() {
     <DocPage
       path="/docs/remote-and-extensibility"
       title="Remote Hosts, SSH, MCP, Plugins & Bots"
-      answer="Gnomcode scales beyond one desk without giving up local-first privacy: opt-in push alerts and multi-host mobile companion, headless host enrollment, SSH workspaces with loopback port forwarding, stdio MCP server and scoped MCP gateway, declarative TOML plugins, durable scheduled prompts, GitHub/Linear/Slack bot inboxes with owner-only instructions and and redacted Markdown memory."
+      answer="Noyce scales beyond one desk without giving up local-first privacy: opt-in push alerts and multi-host mobile companion, headless host enrollment, SSH workspaces with loopback port forwarding, stdio MCP server and scoped MCP gateway, declarative TOML plugins, durable scheduled prompts, GitHub/Linear/Slack bot inboxes with owner-only instructions and and redacted Markdown memory."
     >
       <section>
         <h2>Push Alerts, Mobile Companion &amp; Remote Hosts</h2>
-        <p>Opt in to budget and approval push notifications with session deep-links and automatic retry/revocation handling. Switch between paired hosts in the mobile companion using versioned host capabilities, and enroll or revoke headless hosts with gnomcode host.</p>
+        <p>Opt in to budget and approval push notifications with session deep-links and automatic retry/revocation handling. Switch between paired hosts in the mobile companion using versioned host capabilities, and enroll or revoke headless hosts with noyce host.</p>
       </section>
       <section>
         <h2>SSH Workspaces</h2>
@@ -24,7 +24,7 @@ export default function Page() {
       </section>
       <section>
         <h2>MCP Server, MCP Gateway &amp; Declarative Plugins</h2>
-        <p>Expose session status, quota provenance, and pending handoffs over stdio via the built-in MCP server, or wire gnomcode integrate --mcp with the scoped MCP approval gateway. Install declarative TOML plugins with contrast and safety validation, toggle states, and one-click rollback.</p>
+        <p>Expose session status, quota provenance, and pending handoffs over stdio via the built-in MCP server, or wire noyce integrate --mcp with the scoped MCP approval gateway. Install declarative TOML plugins with contrast and safety validation, toggle states, and one-click rollback.</p>
       </section>
       <section>
         <h2>Scheduled Automations, Bots &amp; Bot Memory</h2>

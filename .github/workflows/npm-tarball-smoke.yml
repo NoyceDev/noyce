@@ -40,8 +40,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release }}
         run: |
-          version=$(node -p 'require("./npm/gnomcode/package.json").version')
-          gh release download "$RELEASE_TAG" --pattern "gnomcode-${version}.tgz" --pattern "gnomcode-cli-${{ matrix.platform }}-${version}.tgz" --dir npm-artifacts
+          version=$(node -p 'require("./npm/noyce/package.json").version')
+          gh release download "$RELEASE_TAG" --pattern "noycedev-cli-${version}.tgz" --pattern "noycedev-cli-${{ matrix.platform }}-${version}.tgz" --dir npm-artifacts
       - name: Install and execute published-style packages
         if: matrix.platform != 'linux-x64-musl'
         run: node npm/smoke-tarballs.cjs npm-artifacts

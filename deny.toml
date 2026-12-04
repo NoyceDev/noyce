@@ -31,7 +31,7 @@ allow = [
 ]
 confidence-threshold = 0.9
 
-# Gnomcode is proprietary and all workspace crates have publish = false.
+# Noyce is proprietary and all workspace crates have publish = false.
 # Third-party dependency licenses are still checked against the allow-list above.
 [licenses.private]
 ignore = true

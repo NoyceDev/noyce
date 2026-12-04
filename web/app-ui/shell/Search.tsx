@@ -501,7 +501,7 @@ export function Search({
               )}
               {!msgLoading && !msgError && query.trim().length >= 2 && msgGroups.length === 0 && (
                 <div className="search-empty">
-                  <p>{msgIndexing ? 'No matches yet. Gnomcode is still indexing older chats, so try again in a minute.' : <>No messages matched &ldquo;{query.trim()}&rdquo;.</>}</p>
+                  <p>{msgIndexing ? 'No matches yet. Noyce is still indexing older chats, so try again in a minute.' : <>No messages matched &ldquo;{query.trim()}&rdquo;.</>}</p>
                   {hasActiveFilters && (
                     <button type="button" className="btn sm" onClick={clearFilters}>Clear filters</button>
                   )}

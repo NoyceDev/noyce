@@ -221,7 +221,7 @@ mod tests {
     fn temporary_directories_share_one_project() {
         for raw in [
             "D:\\spawnt-ide-test-temp\\real-codex-QT57Qs\\account-retest-1793248674048",
-            "C:/Users/Wahaj/AppData/Local/Temp/gnomcode-live-audit-20261106",
+            "C:/Users/Wahaj/AppData/Local/Temp/noyce-live-audit-20261106",
             "//wsl.localhost/Ubuntu-22.04/tmp/pr74/web",
             "/tmp/build",
         ] {

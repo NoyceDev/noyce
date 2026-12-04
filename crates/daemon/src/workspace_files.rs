@@ -5,7 +5,7 @@ use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
-use gnomcode_store::Database;
+use noyce_store::Database;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -278,7 +278,7 @@ pub(crate) fn save_workspace_file_versioned(
     content: &str,
     expected_revision: Option<&str>,
 ) -> Result<String, FileAccessError> {
-    use gnomcode_core::file_preview::{PreviewKind, classify};
+    use noyce_core::file_preview::{PreviewKind, classify};
     if content.len() > MAX_SAVE_BYTES {
         return Err(FileAccessError::BadPath("File is too large to edit here"));
     }
@@ -381,7 +381,7 @@ fn find_workspace_filename(root: &Path, name: &str) -> Result<String, FileAccess
 /// Text is capped and flagged `truncated`; images, PDFs and other binaries are inlined as a
 /// `data_url` only up to the inline cap, otherwise only name and size are returned.
 pub(crate) fn preview_workspace_file(root: &Path, rel_raw: &str) -> Result<Value, FileAccessError> {
-    use gnomcode_core::file_preview::{PreviewKind, classify, encode_base64, read_budget};
+    use noyce_core::file_preview::{PreviewKind, classify, encode_base64, read_budget};
     let rel = validate_relative_path(rel_raw, false)?;
     let (_, canonical_file) = canonical_confined_path(root, &rel)?;
     if !canonical_file.is_file() {
@@ -444,7 +444,7 @@ pub(crate) fn preview_workspace_file(root: &Path, rel_raw: &str) -> Result<Value
     Ok(out)
 }
 
-/// Previews a chat attachment already confined to Gnomcode's attachment folder
+/// Previews a chat attachment already confined to Noyce's attachment folder
 /// ([`crate::attachments::resolve_reference`]). The reply keeps the path the chat message named
 /// and is marked `attachment` (read-only: it is not a workspace file).
 fn preview_attachment(file: &Path, named: &str) -> Result<Value, FileAccessError> {
@@ -467,7 +467,7 @@ pub(crate) fn resolve_session_workspace(
     if session_id.trim().is_empty() || session_id.len() > 128 {
         return Err("Invalid session");
     }
-    let hosted = gnomcode_pty::list_active_sessions();
+    let hosted = noyce_pty::list_active_sessions();
     if let Some(record) = hosted.iter().find(|r| r.session_id == session_id) {
         let path = PathBuf::from(&record.repo_path);
         if path.is_dir() {
@@ -609,10 +609,10 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
         "repo_file" => {
             let lookup_by_name = request["lookup_by_name"].as_bool() == Some(true);
             match tokio::task::spawn_blocking(move || {
-                // Attachments live in Gnomcode's data folder, outside the workspace.
+                // Attachments live in Noyce's data folder, outside the workspace.
                 if !lookup_by_name
                     && let Some(file) = crate::attachments::resolve_reference(
-                        &gnomcode_platform::attachments_root(),
+                        &noyce_platform::attachments_root(),
                         &workspace,
                         &rel_path,
                     )
@@ -723,7 +723,7 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             let opened = validate_relative_path(&rel_path, false)
                 .and_then(|rel| canonical_confined_path(&workspace, &rel))
                 .and_then(|(root, file)| {
-                    gnomcode_platform::editor::open_in_editor(&root, &file)
+                    noyce_platform::editor::open_in_editor(&root, &file)
                         .map_err(|_| FileAccessError::BadPath("No app could open this file"))
                 });
             match opened {
@@ -768,7 +768,7 @@ mod tests {
         assert!(
             save_workspace_file(root.path(), "notes.md", &"a".repeat(MAX_SAVE_BYTES + 1)).is_err()
         );
-        assert!(!root.path().join(".notes.md.gnomcode-save").exists());
+        assert!(!root.path().join(".notes.md.noyce-save").exists());
     }
 
     #[test]
@@ -808,7 +808,7 @@ mod tests {
         assert_eq!(saved["content"], "saved text");
         assert_eq!(saved["revision"], revision);
     }
-    use gnomcode_core::{AgentId, Project, Session, SessionState, Surface};
+    use noyce_core::{AgentId, Project, Session, SessionState, Surface};
 
     fn seeded_db_with_session(session_id: &str, repo: &Path) -> Arc<Mutex<Database>> {
         let mut db = Database::open_in_memory().expect("in-memory db");
@@ -827,7 +827,7 @@ mod tests {
             started_at: now,
             last_event_at: now,
         };
-        let checkpoint = gnomcode_store::SourceCheckpoint {
+        let checkpoint = noyce_store::SourceCheckpoint {
             file_path: "fixture".into(),
             last_read_offset: 0,
             file_size: 0,
@@ -848,7 +848,7 @@ mod tests {
         std::fs::create_dir_all(root.path().join("src")).expect("src");
         std::fs::write(root.path().join("src").join("lib.rs"), "pub fn ok() {}\n").expect("lib");
         std::fs::write(outside.path().join("secret.txt"), "top-secret").expect("secret");
-        let huge = vec![b'a'; (gnomcode_core::file_preview::TEXT_PREVIEW_CAP as usize) + 1];
+        let huge = vec![b'a'; (noyce_core::file_preview::TEXT_PREVIEW_CAP as usize) + 1];
         std::fs::write(root.path().join("huge.txt"), huge).expect("huge");
 
         let db = seeded_db_with_session("codex:files-test", root.path());
@@ -931,7 +931,7 @@ mod tests {
         assert_eq!(too_big["truncated"], true);
         assert_eq!(
             too_big["content"].as_str().map(str::len),
-            Some(gnomcode_core::file_preview::TEXT_PREVIEW_CAP as usize)
+            Some(noyce_core::file_preview::TEXT_PREVIEW_CAP as usize)
         );
 
         std::fs::write(root.path().join("pixel.png"), [0x89, b'P', b'N', b'G']).expect("png");
@@ -944,7 +944,7 @@ mod tests {
         assert_eq!(image["data_url"], "data:image/png;base64,iVBORw==");
         assert!(image.get("content").is_none());
 
-        let big_image = vec![0_u8; (gnomcode_core::file_preview::INLINE_BYTES_CAP as usize) + 1];
+        let big_image = vec![0_u8; (noyce_core::file_preview::INLINE_BYTES_CAP as usize) + 1];
         std::fs::write(root.path().join("big.png"), big_image).expect("big png");
         let big = remote_command(
             &db,

@@ -206,8 +206,8 @@ impl Database {
         }
 
         for event in chat {
-            let content = gnomcode_core::redact::redact_chat_content(&event.content);
-            tx.execute("INSERT OR IGNORE INTO chat_event (event_id, session_id, turn_index, role, content, tool_name, status, created_at) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 WHERE NOT EXISTS (SELECT 1 FROM deleted_chat_event WHERE event_id=?9)", params![event.event_id, event.session_id, event.turn_index, event.role.as_str(), content, event.tool_name.as_deref().map(gnomcode_core::redact::redact_chat_content), event.status.as_deref().map(gnomcode_core::redact::redact_chat_content), event.created_at.to_rfc3339(), event_marker(&event.event_id)])?;
+            let content = noyce_core::redact::redact_chat_content(&event.content);
+            tx.execute("INSERT OR IGNORE INTO chat_event (event_id, session_id, turn_index, role, content, tool_name, status, created_at) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 WHERE NOT EXISTS (SELECT 1 FROM deleted_chat_event WHERE event_id=?9)", params![event.event_id, event.session_id, event.turn_index, event.role.as_str(), content, event.tool_name.as_deref().map(noyce_core::redact::redact_chat_content), event.status.as_deref().map(noyce_core::redact::redact_chat_content), event.created_at.to_rfc3339(), event_marker(&event.event_id)])?;
         }
 
         // 6. Update source file checkpoint
@@ -295,7 +295,7 @@ impl Database {
 mod tests {
     use super::{Database, SourceCheckpoint};
     use chrono::Utc;
-    use gnomcode_core::{
+    use noyce_core::{
         ActivityEvent, ActivityKind, AgentId, Project, QuotaSnapshot, QuotaWindow, Session,
         SessionState, Surface, TrustLevel, UsageRecord,
     };
@@ -305,7 +305,7 @@ mod tests {
         let mut db = Database::open_in_memory().expect("in-memory db");
         let p = Project::from_origin(
             Some("https://github.com/mwahaj36/gnomcode"),
-            "/workspace/gnomcode",
+            "/workspace/noyce",
             Some("main"),
         );
         let s = Session {
@@ -503,7 +503,7 @@ mod tests {
 
         let other_project = Project::from_origin(
             Some("https://github.com/other/spawnt"),
-            "/workspace/other/gnomcode",
+            "/workspace/other/noyce",
             None,
         );
         let mut other_session = db.list_active_sessions(1).expect("session").remove(0);

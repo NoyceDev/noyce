@@ -92,12 +92,12 @@ impl Database {
     ///
     /// # Errors
     /// Returns [`Error`] if the query fails.
-    pub fn list_projects(&self) -> Result<Vec<gnomcode_core::Project>, Error> {
+    pub fn list_projects(&self) -> Result<Vec<noyce_core::Project>, Error> {
         let mut statement = self
             .conn
             .prepare("SELECT id, canonical_key, repo_root, name, git_branch FROM project")?;
         let rows = statement.query_map([], |row| {
-            Ok(gnomcode_core::Project {
+            Ok(noyce_core::Project {
                 id: row.get(0)?,
                 canonical_key: row.get(1)?,
                 repo_root: row.get(2)?,
@@ -116,7 +116,7 @@ impl Database {
     pub fn reassign_project(
         &mut self,
         old_id: &str,
-        project: &gnomcode_core::Project,
+        project: &noyce_core::Project,
     ) -> Result<(), Error> {
         let tx = self.conn.transaction()?;
         let target: Option<String> = tx
@@ -264,7 +264,7 @@ impl Database {
                     .as_deref()
                     .is_none_or(|name| name == "unknown");
                 if let Some(ws) = detected_ws.filter(|_| unassigned) {
-                    let project = gnomcode_core::Project::from_origin(None, &ws, None);
+                    let project = noyce_core::Project::from_origin(None, &ws, None);
                     let _ = self.conn.execute(
                         r#"
                             INSERT INTO project (id, canonical_key, repo_root, name, git_branch)
@@ -431,7 +431,7 @@ mod tests {
     }
 
     use super::*;
-    use gnomcode_core::Project;
+    use noyce_core::Project;
 
     #[test]
     fn known_workspace_folders_cover_projects_sessions_and_launches_once() {
@@ -515,7 +515,7 @@ mod tests {
             1,
             "sessions without a folder are not a project"
         );
-        assert_eq!(projects[0].repo_root, "/workspace/gnomcode");
+        assert_eq!(projects[0].repo_root, "/workspace/noyce");
         assert_eq!(projects[0].agents, ["antigravity"]);
         assert!(
             projects[0]

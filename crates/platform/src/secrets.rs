@@ -4,10 +4,15 @@
 
 use crate::Error;
 #[cfg(target_os = "windows")]
-use crate::{gnomcode_home, write_private_file};
+use crate::{noyce_home, write_private_file};
 use std::io;
 #[cfg(target_os = "windows")]
 use std::path::PathBuf;
+
+/// Keychain / Secret Service identity. Kept from the Gnomcode era on purpose: changing it
+/// would orphan secrets that existing installs already stored under this name.
+#[cfg(unix)]
+const KEYSTORE_ID: &str = "gnomcode";
 
 /// Validates a secret key name to prevent path traversal or shell metacharacters.
 fn validate_name(name: &str) -> Result<(), Error> {
@@ -33,7 +38,7 @@ fn secret_file_path_in(base: &std::path::Path, name: &str) -> PathBuf {
 
 #[cfg(target_os = "windows")]
 fn secret_file_path(name: &str) -> PathBuf {
-    secret_file_path_in(&gnomcode_home(), name)
+    secret_file_path_in(&noyce_home(), name)
 }
 
 /// Saves a secret using the OS credential protection mechanism.
@@ -156,7 +161,7 @@ fn save_secret_os(name: &str, value: &str) -> Result<(), Error> {
             "-s",
             &service,
             "-a",
-            "gnomcode",
+            KEYSTORE_ID,
             "-w",
             value,
         ])
@@ -178,7 +183,7 @@ fn load_secret_os(name: &str) -> Result<Option<String>, Error> {
             "-s",
             &service,
             "-a",
-            "gnomcode",
+            KEYSTORE_ID,
         ])
         .output()?;
     if !output.status.success() {
@@ -194,7 +199,7 @@ fn delete_secret_os(name: &str) -> Result<(), Error> {
     use std::process::Command;
     let service = format!("com.gnomcode.{name}");
     let _ = Command::new("security")
-        .args(["delete-generic-password", "-s", &service, "-a", "gnomcode"])
+        .args(["delete-generic-password", "-s", &service, "-a", KEYSTORE_ID])
         .status();
     Ok(())
 }
@@ -207,9 +212,9 @@ fn save_secret_os(name: &str, value: &str) -> Result<(), Error> {
         .args([
             "store",
             "--label",
-            &format!("Gnomcode {name}"),
+            &format!("Noyce {name}"),
             "service",
-            "gnomcode",
+            KEYSTORE_ID,
             "account",
             name,
         ])
@@ -231,7 +236,7 @@ fn save_secret_os(name: &str, value: &str) -> Result<(), Error> {
 fn load_secret_os(name: &str) -> Result<Option<String>, Error> {
     use std::process::Command;
     let output = Command::new("secret-tool")
-        .args(["lookup", "service", "gnomcode", "account", name])
+        .args(["lookup", "service", KEYSTORE_ID, "account", name])
         .output()?;
     if !output.status.success() || output.stdout.is_empty() {
         return Ok(None);
@@ -245,7 +250,7 @@ fn load_secret_os(name: &str) -> Result<Option<String>, Error> {
 fn delete_secret_os(name: &str) -> Result<(), Error> {
     use std::process::Command;
     let _ = Command::new("secret-tool")
-        .args(["clear", "service", "gnomcode", "account", name])
+        .args(["clear", "service", KEYSTORE_ID, "account", name])
         .status();
     Ok(())
 }

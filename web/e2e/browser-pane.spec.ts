@@ -21,7 +21,7 @@ async function prepareBrowser(page: Page, width = 1440) {
     const tabs = new Map<string, string>();
     const visible = new Map<string, boolean>();
     (window as unknown as { __browserVisible: Map<string, boolean> }).__browserVisible = visible;
-    Object.defineProperty(window, 'gnomcodeDesktop', { value: { browser: {
+    Object.defineProperty(window, 'noyceDesktop', { value: { browser: {
       open: async ({ paneId, url }: { paneId: string; url: string }) => { tabs.set(paneId, url); visible.set(paneId, false); },
       navigate: async (url: string, paneId: string) => { tabs.set(paneId, url); return url; },
       setBounds: async () => {},
@@ -172,7 +172,7 @@ for (const width of [1440, 390]) {
       ];
       w.__calls = calls;
       w.__events = events;
-      Object.defineProperty(window, 'gnomcodeDesktop', { value: { browser: {
+      Object.defineProperty(window, 'noyceDesktop', { value: { browser: {
         open: async ({ paneId, url }: { paneId: string; url: string }) => { tabs.set(paneId, url); },
         navigate: async (url: string, paneId: string) => { tabs.set(paneId, url); return url; },
         setBounds: async () => {}, setVisible: async () => {}, history: async () => {}, close: async (paneId: string) => { tabs.delete(paneId); },
@@ -337,7 +337,7 @@ for (const [width, height] of [[1440, 900], [390, 844]]) {
     });
     await page.addInitScript(() => {
       const tabs = new Map<string, string>();
-      Object.defineProperty(window, 'gnomcodeDesktop', { value: { browser: {
+      Object.defineProperty(window, 'noyceDesktop', { value: { browser: {
         open: async ({ paneId, url }: { paneId: string; url: string }) => { tabs.set(paneId, url); },
         navigate: async (url: string, paneId: string) => { tabs.set(paneId, url); return url; },
         setBounds: async () => {}, setVisible: async () => {}, history: async () => {}, close: async (paneId: string) => { tabs.delete(paneId); },

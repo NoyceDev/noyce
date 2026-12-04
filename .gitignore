@@ -35,8 +35,8 @@ Thumbs.db
 *.pem
 *.key
 
-# Local Gnomcode data (never commit real agent data)
-.gnomcode/
+# Local Noyce data (never commit real agent data)
+.noyce/
 .spawnt/
 fixtures/**/raw/
 
@@ -84,7 +84,7 @@ web/public/downloads/*.zip
 web/public/downloads/*.exe
 web/public/downloads/*.dmg
 web/public/downloads/*.AppImage
-npm/gnomcode/LICENSE
+npm/noyce/LICENSE
 npm/platform/*/bin/
 npm/platform/*/LICENSE
 npm/platform/*/THIRD_PARTY_NOTICES.html

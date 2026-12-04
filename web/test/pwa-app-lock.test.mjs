@@ -61,7 +61,7 @@ test('PWA app lock wires into the app, its Settings, and tokens CSS without touc
   const gate = readFileSync(join(root, 'web/components/AppLockGate.tsx'), 'utf8');
   const client = readFileSync(join(root, 'web/components/AppUi.tsx'), 'utf8');
   const settings = readFileSync(join(root, 'web/app-ui/screens/Settings.tsx'), 'utf8');
-  const css = readFileSync(join(root, 'web/app/gnomcode-console.css'), 'utf8');
+  const css = readFileSync(join(root, 'web/app/noyce-console.css'), 'utf8');
   const remoteDevice = readFileSync(join(root, 'web/lib/remote-device.ts'), 'utf8');
 
   assert.match(client, /AppLockGate/);
@@ -69,7 +69,7 @@ test('PWA app lock wires into the app, its Settings, and tokens CSS without touc
   assert.match(gate, /sp-lock-screen/);
   assert.match(gate, /forgetAllDevices/);
   assert.match(remoteDevice, /export async function forgetAllDevices[\s\S]*objectStore\('devices'\)\.clear\(\)/);
-  assert.doesNotMatch(remoteDevice, /app-lock|gnomcode-pwa-lock/);
+  assert.doesNotMatch(remoteDevice, /app-lock|noyce-pwa-lock/);
 
   const marker = css.indexOf('/* Section C PWA app lock */');
   assert.notEqual(marker, -1, 'Expected Section C PWA app lock CSS block');

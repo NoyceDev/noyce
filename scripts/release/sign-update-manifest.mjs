@@ -7,9 +7,9 @@ import path from 'node:path';
 try {
   const [manifestPath, assetsDir] = process.argv.slice(2);
   if (!manifestPath || !assetsDir || process.argv.length !== 4) throw new Error('Usage: node scripts/release/sign-update-manifest.mjs <manifest.json> <assets-directory>');
-  const pem = process.env.GNOMCODE_UPDATE_PRIVATE_KEY;
-  const keyFile = process.env.GNOMCODE_UPDATE_PRIVATE_KEY_FILE;
-  if (Boolean(pem) === Boolean(keyFile)) throw new Error('Provide exactly one private-key source: GNOMCODE_UPDATE_PRIVATE_KEY or GNOMCODE_UPDATE_PRIVATE_KEY_FILE.');
+  const pem = process.env.NOYCE_UPDATE_PRIVATE_KEY;
+  const keyFile = process.env.NOYCE_UPDATE_PRIVATE_KEY_FILE;
+  if (Boolean(pem) === Boolean(keyFile)) throw new Error('Provide exactly one private-key source: NOYCE_UPDATE_PRIVATE_KEY or NOYCE_UPDATE_PRIVATE_KEY_FILE.');
   let key;
   try {
     key = createPrivateKey(pem || readFileSync(keyFile));
@@ -18,7 +18,7 @@ try {
   }
   if (key.asymmetricKeyType !== 'ed25519') throw new Error('An Ed25519 private key is required.');
   const publicKey = Buffer.from(createPublicKey(key).export({ format: 'jwk' }).x, 'base64url').toString('hex');
-  if (publicKey !== process.env.GNOMCODE_UPDATE_PUBLIC_KEY?.trim().toLowerCase()) throw new Error('Signing key does not match GNOMCODE_UPDATE_PUBLIC_KEY used for the release build.');
+  if (publicKey !== process.env.NOYCE_UPDATE_PUBLIC_KEY?.trim().toLowerCase()) throw new Error('Signing key does not match NOYCE_UPDATE_PUBLIC_KEY used for the release build.');
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
   if (!/^\d+\.\d+\.\d+$/.test(manifest.version) || !manifest.platforms || !Object.keys(manifest.platforms).length) throw new Error('Manifest requires a stable version and at least one platform.');
   for (const asset of Object.values(manifest.platforms)) {

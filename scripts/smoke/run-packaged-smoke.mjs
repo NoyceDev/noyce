@@ -12,7 +12,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '../..');
 
 function parseArgs(argv) {
-  let binary = process.env.GNOMCODE_SMOKE_BIN || '';
+  let binary = process.env.NOYCE_SMOKE_BIN || '';
   let trayModule = '';
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -38,14 +38,14 @@ function findPackagedBinary(explicitPath) {
     return resolved;
   }
 
-  const exe = process.platform === 'win32' ? 'gnomcode.exe' : 'gnomcode';
+  const exe = process.platform === 'win32' ? 'noyce.exe' : 'noyce';
   const candidates = [];
   const outDir = path.join(repoRoot, 'apps', 'desktop', 'out');
   if (fs.existsSync(outDir)) {
     for (const entry of fs.readdirSync(outDir, { withFileTypes: true })) {
       if (!entry.isDirectory() || entry.name === 'make') continue;
       candidates.push(path.join(outDir, entry.name, 'resources', 'bin', exe));
-      candidates.push(path.join(outDir, entry.name, 'Gnomcode.app', 'Contents', 'Resources', 'bin', exe));
+      candidates.push(path.join(outDir, entry.name, 'Noyce.app', 'Contents', 'Resources', 'bin', exe));
     }
   }
   candidates.push(
@@ -62,7 +62,7 @@ function findPackagedBinary(explicitPath) {
     }
   });
   if (!found) {
-    throw new Error(`No packaged or built gnomcode binary found. Checked:\n${candidates.join('\n')}`);
+    throw new Error(`No packaged or built noyce binary found. Checked:\n${candidates.join('\n')}`);
   }
   return found;
 }
@@ -161,7 +161,7 @@ function verifyTrayTemplate(trayModulePath, providers, sessions) {
     throw new Error('formatTrayMenu returned an empty menu');
   }
   const labels = menu.map(item => (item.type === 'separator' ? '---' : item.label));
-  for (const required of ['New session', 'Open Gnomcode', 'Quit Gnomcode']) {
+  for (const required of ['New session', 'Open Noyce', 'Quit Noyce']) {
     if (!labels.includes(required)) {
       throw new Error(`Tray menu missing required item "${required}". Got: ${JSON.stringify(labels)}`);
     }
@@ -186,19 +186,19 @@ async function main() {
   const { binary: explicitBinary, trayModule } = parseArgs(process.argv.slice(2));
   const binary = findPackagedBinary(explicitBinary);
   const port = await getFreePort();
-  const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'gnomcode-smoke-'));
+  const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'noyce-smoke-'));
   const stderrChunks = [];
   let child = null;
 
   console.log(`Starting smoke test with binary: ${binary}`);
-  console.log(`Temp GNOMCODE_HOME: ${tempHome}, port: ${port}`);
+  console.log(`Temp NOYCE_HOME: ${tempHome}, port: ${port}`);
 
   try {
     child = spawn(binary, ['daemon', '--port', String(port)], {
       env: {
         ...process.env,
-        GNOMCODE_HOME: tempHome,
-        GNOMCODE_AUTO_UPDATE: '0',
+        NOYCE_HOME: tempHome,
+        NOYCE_AUTO_UPDATE: '0',
       },
       stdio: ['ignore', 'ignore', 'pipe'],
       windowsHide: true,
@@ -230,7 +230,7 @@ async function main() {
     console.log(`/api/v1/sessions ok (${sessions.sessions.length} sessions)`);
 
     const html = await requestHtml(port, info.token, '/');
-    if (!html.toLowerCase().includes('gnomcode') || !html.includes('gnomcode-app')) {
+    if (!html.toLowerCase().includes('noyce') || !html.includes('noyce-app')) {
       throw new Error('GET / app HTML does not mount the shared app');
     }
     console.log('GET / app HTML ok');

@@ -3,8 +3,8 @@ import { pageMetadata } from "../../../lib/seo";
 
 export const metadata = pageMetadata(
   "/docs/workspace-ide",
-  "Workspace IDE, Editor, Worktrees & Diff Review | Gnomcode",
-  "Use Gnomcode's 9x9 bento workspace grid, Monaco editor, Quick Open, isolated Git worktrees, the Git pane, GitHub, GitLab and Bitbucket pull request review loop, inline and side-by-side diff review, embedded browser, and provider profiles."
+  "Workspace IDE, Editor, Worktrees & Diff Review | Noyce",
+  "Use Noyce's 9x9 bento workspace grid, Monaco editor, Quick Open, isolated Git worktrees, the Git pane, GitHub, GitLab and Bitbucket pull request review loop, inline and side-by-side diff review, embedded browser, and provider profiles."
 );
 
 export default function Page() {
@@ -12,7 +12,7 @@ export default function Page() {
     <DocPage
       path="/docs/workspace-ide"
       title="Workspace IDE, Editor, Worktrees & Diff Review"
-      answer="Gnomcode combines multi-agent chat with a full local workspace: a dockable 9x9 bento grid, Monaco code editor with local diagnostics, Quick Open and command palette, isolated Git worktrees, inline and side-by-side diff review with line comments, a Git pane with a pull request review loop, an embedded browser pane, terminal continuity, generic CLI agents, and per-provider account profiles."
+      answer="Noyce combines multi-agent chat with a full local workspace: a dockable 9x9 bento grid, Monaco code editor with local diagnostics, Quick Open and command palette, isolated Git worktrees, inline and side-by-side diff review with line comments, a Git pane with a pull request review loop, an embedded browser pane, terminal continuity, generic CLI agents, and per-provider account profiles."
     >
       <section>
         <h2>9x9 Bento Workspace Grid &amp; Docking</h2>

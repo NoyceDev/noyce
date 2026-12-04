@@ -16,7 +16,7 @@ test('timeouts and fetch failures can be retried', () => {
   const timeout = Object.assign(new Error('signal timed out'), { name: 'TimeoutError' });
   assert.equal(explainServiceError(timeout, 'Slack', 'x').retryable, true);
   const offline = explainServiceError(new TypeError('Failed to fetch'), 'Slack', 'x');
-  assert.match(offline.text, /Could not reach the Gnomcode background service/);
+  assert.match(offline.text, /Could not reach the Noyce background service/);
   assert.equal(offline.retryable, true);
 });
 

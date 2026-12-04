@@ -217,7 +217,7 @@ pub(super) async fn relay_execute_post_handler(
                 .or_else(|| db.find_antigravity_workspace(&s.id))
                 // No recorded folder (Codex chat, temporary, unassigned): never start the agent somewhere else.
                 .ok_or(StatusCode::CONFLICT)?;
-            let entry = gnomcode_store::ContextRelayEntry {
+            let entry = noyce_store::ContextRelayEntry {
                 id: format!("relay-{}", s.id),
                 session_id: s.id.clone(),
                 source_agent: s.agent.clone(),
@@ -287,7 +287,7 @@ mod tests {
     use super::*;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
-    use gnomcode_store::Database;
+    use noyce_store::Database;
     use std::sync::Arc;
     use tokio::sync::Mutex;
     use tower::ServiceExt as _;

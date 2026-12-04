@@ -31,6 +31,7 @@ mod host_watch;
 mod interrupt;
 mod ios_sim;
 pub mod jira;
+pub mod legacy_settings;
 mod lsp;
 mod mcp_gateway;
 pub mod mcp_server;
@@ -42,6 +43,7 @@ mod plugins;
 pub mod pr_loop;
 pub mod pro;
 mod profiles;
+mod project_dir;
 pub mod proof;
 mod quick_actions;
 pub mod remote;
@@ -66,9 +68,9 @@ mod worktree_session;
 mod wsl_launch;
 
 use chrono::Utc;
-use gnomcode_ingest::ingest_all;
-use gnomcode_platform::gnomcode_home;
-use gnomcode_store::Database;
+use noyce_ingest::ingest_all;
+use noyce_platform::noyce_home;
+use noyce_store::Database;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -81,15 +83,15 @@ use tokio::task::JoinHandle;
 /// Daemon subsystem error type.
 #[derive(Debug, Error)]
 pub enum Error {
-    /// Another instance of Gnomcode daemon is already running.
+    /// Another instance of Noyce daemon is already running.
     #[error("daemon is already running (locked by another process)")]
     AlreadyRunning,
     /// Store error.
     #[error("store error: {0}")]
-    Store(#[from] gnomcode_store::Error),
+    Store(#[from] noyce_store::Error),
     /// Ingest error.
     #[error("ingest error: {0}")]
-    Ingest(#[from] gnomcode_ingest::Error),
+    Ingest(#[from] noyce_ingest::Error),
     /// I/O error.
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
@@ -100,7 +102,7 @@ pub enum Error {
 pub enum HandoffError {
     /// Imported provider sessions are available for viewing only.
     #[error(
-        "This session was started outside Gnomcode and is view-only. Start a new Gnomcode conversation to send messages or switch models."
+        "This session was started outside Noyce and is view-only. Start a new Noyce conversation to send messages or switch models."
     )]
     ImportedSession,
     /// A live turn or approval is still in progress.
@@ -120,10 +122,10 @@ pub enum HandoffError {
     MissingSession,
     /// The session store could not be read.
     #[error("store error: {0}")]
-    Store(#[from] gnomcode_store::Error),
+    Store(#[from] noyce_store::Error),
     /// The repository could not be inspected.
     #[error("repository error: {0}")]
-    Platform(#[from] gnomcode_platform::Error),
+    Platform(#[from] noyce_platform::Error),
     /// The target model does not belong to a supported interactive agent.
     #[error("unsupported target model or agent")]
     UnsupportedTarget,
@@ -189,12 +191,12 @@ pub fn agent_for_model(model: &str, requested_agent: Option<&str>) -> Option<&'s
     }
 }
 
-/// Runs the named test again in a child process whose Gnomcode home is a temporary folder, so
-/// agent hosts it starts never appear in, or leave records in, the person's real Gnomcode.
+/// Runs the named test again in a child process whose Noyce home is a temporary folder, so
+/// agent hosts it starts never appear in, or leave records in, the person's real Noyce.
 /// True in that child, where the test body runs; the parent only checks that the child passed.
 #[cfg(test)]
 pub(crate) fn isolated_home(test: &str) -> bool {
-    const CHILD: &str = "GNOMCODE_ISOLATED_HOME_TEST";
+    const CHILD: &str = "NOYCE_ISOLATED_HOME_TEST";
     if std::env::var_os(CHILD).is_some() {
         return true;
     }
@@ -202,7 +204,7 @@ pub(crate) fn isolated_home(test: &str) -> bool {
     let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
         .args(["--exact", test, "--nocapture"])
         .env(CHILD, "1")
-        .env("GNOMCODE_HOME", home.path())
+        .env("NOYCE_HOME", home.path())
         .output()
         .expect("isolated test process");
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -264,7 +266,7 @@ mod switch_tests {
 
     #[test]
     fn provider_error_allows_handoff_but_active_generation_does_not() {
-        const CHILD: &str = "GNOMCODE_TEST_ERROR_HANDOFF";
+        const CHILD: &str = "NOYCE_TEST_ERROR_HANDOFF";
         if std::env::var_os(CHILD).is_none() {
             let root = tempfile::tempdir().expect("root");
             let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
@@ -273,18 +275,17 @@ mod switch_tests {
                     "switch_tests::provider_error_allows_handoff_but_active_generation_does_not",
                 ])
                 .env(CHILD, "1")
-                .env("GNOMCODE_HOME", root.path())
+                .env("NOYCE_HOME", root.path())
                 .status()
                 .expect("isolated test");
             assert!(status.success());
             return;
         }
         let repo = tempfile::tempdir().expect("repo");
-        let project =
-            gnomcode_core::Project::from_origin(None, &repo.path().to_string_lossy(), None);
+        let project = noyce_core::Project::from_origin(None, &repo.path().to_string_lossy(), None);
         let now = chrono::Utc::now();
         let pid = std::process::id();
-        let record = gnomcode_pty::SessionRecord {
+        let record = noyce_pty::SessionRecord {
             session_id: "test-host".into(),
             agent: "codex".into(),
             repo_path: repo.path().to_string_lossy().into_owned(),
@@ -296,22 +297,22 @@ mod switch_tests {
             started_at: now.to_rfc3339(),
             native_id: None,
         };
-        gnomcode_pty::save_session_record(&record).expect("host fixture");
-        let mut db = gnomcode_store::Database::open_in_memory().expect("db");
-        let mut session = gnomcode_core::Session {
+        noyce_pty::save_session_record(&record).expect("host fixture");
+        let mut db = noyce_store::Database::open_in_memory().expect("db");
+        let mut session = noyce_core::Session {
             id: "codex:fixture".into(),
-            agent: gnomcode_core::AgentId::Codex,
-            surface: gnomcode_core::Surface::Cli,
+            agent: noyce_core::AgentId::Codex,
+            surface: noyce_core::Surface::Cli,
             project_id: project.id.clone(),
             parent_session_id: None,
             model: None,
             title: None,
-            state: gnomcode_core::SessionState::Error,
+            state: noyce_core::SessionState::Error,
             pid: Some(pid),
             started_at: now,
             last_event_at: now,
         };
-        let checkpoint = gnomcode_store::SourceCheckpoint {
+        let checkpoint = noyce_store::SourceCheckpoint {
             file_path: "fixture".into(),
             last_read_offset: 0,
             file_size: 0,
@@ -319,10 +320,10 @@ mod switch_tests {
             last_ingested_at: now,
         };
         for (state, allowed) in [
-            (gnomcode_core::SessionState::Error, true),
-            (gnomcode_core::SessionState::Thinking, false),
-            (gnomcode_core::SessionState::Tool, false),
-            (gnomcode_core::SessionState::AwaitingApproval, false),
+            (noyce_core::SessionState::Error, true),
+            (noyce_core::SessionState::Thinking, false),
+            (noyce_core::SessionState::Tool, false),
+            (noyce_core::SessionState::AwaitingApproval, false),
         ] {
             session.state = state;
             db.commit_batch(
@@ -372,7 +373,7 @@ mod switch_tests {
 
     #[test]
     fn fresh_session_before_ingest_supports_model_and_provider_switch() {
-        const CHILD: &str = "GNOMCODE_TEST_FRESH_SWITCH";
+        const CHILD: &str = "NOYCE_TEST_FRESH_SWITCH";
         if std::env::var_os(CHILD).is_none() {
             let root = tempfile::tempdir().expect("root");
             let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
@@ -381,7 +382,7 @@ mod switch_tests {
                     "switch_tests::fresh_session_before_ingest_supports_model_and_provider_switch",
                 ])
                 .env(CHILD, "1")
-                .env("GNOMCODE_HOME", root.path())
+                .env("NOYCE_HOME", root.path())
                 .status()
                 .expect("isolated test");
             assert!(status.success());
@@ -391,7 +392,7 @@ mod switch_tests {
         let repo_str = repo.path().to_string_lossy().into_owned();
         let now = chrono::Utc::now();
         let pid = std::process::id();
-        let mut claude_record = gnomcode_pty::SessionRecord {
+        let mut claude_record = noyce_pty::SessionRecord {
             session_id: "claude-fresh-host".into(),
             agent: "claude".into(),
             repo_path: repo_str.clone(),
@@ -403,9 +404,9 @@ mod switch_tests {
             started_at: now.to_rfc3339(),
             native_id: None,
         };
-        gnomcode_pty::save_session_record(&claude_record).expect("host fixture");
+        noyce_pty::save_session_record(&claude_record).expect("host fixture");
 
-        let db = gnomcode_store::Database::open_in_memory().expect("db");
+        let db = noyce_store::Database::open_in_memory().expect("db");
         db.save_conversation_launch(&claude_record.session_id, "claude", &repo_str, None)
             .expect("launch");
 
@@ -426,7 +427,7 @@ mod switch_tests {
         assert_eq!(cross.agent, "codex");
         assert_eq!(cross.repo, repo_str);
 
-        let codex_record = gnomcode_pty::SessionRecord {
+        let codex_record = noyce_pty::SessionRecord {
             session_id: "switch-fresh-codex".into(),
             agent: "codex".into(),
             repo_path: repo_str,
@@ -457,7 +458,7 @@ pub async fn switch_session(
     session_id: &str,
     target_model: &str,
     requested_agent: Option<&str>,
-) -> Result<gnomcode_pty::SessionRecord, HandoffError> {
+) -> Result<noyce_pty::SessionRecord, HandoffError> {
     let _control = CONVERSATION_CONTROL.lock().await;
     let prepared = prepare_model_change(db, session_id, target_model, requested_agent).await?;
     let record = execute_switch(prepared).await?;
@@ -469,7 +470,7 @@ pub(crate) struct PreparedSwitch {
     agent: &'static str,
     repo: String,
     model: String,
-    native: Option<gnomcode_pty::SessionRecord>,
+    native: Option<noyce_pty::SessionRecord>,
     /// The chat's durable id, which names its attachment folder.
     conversation: String,
 }
@@ -486,7 +487,7 @@ pub(crate) async fn prepare_model_change(
     let resume_same_agent = {
         let guard = db.lock().await;
         let sessions = guard.list_active_sessions(usize::MAX)?;
-        let hosted = gnomcode_pty::list_active_sessions();
+        let hosted = noyce_pty::list_active_sessions();
         remote::sync_conversation_bindings(&guard, &sessions, &hosted)?;
         let native = remote::active_conversation_id(&guard, id, &sessions, &hosted)?;
         model != "@default"
@@ -566,7 +567,7 @@ pub(crate) fn settle_prompt_id(session: &str, id: &str, status: Option<&'static 
 pub(crate) async fn resume_conversation(
     db: &Mutex<Database>,
     id: &str,
-) -> Result<gnomcode_pty::SessionRecord, HandoffError> {
+) -> Result<noyce_pty::SessionRecord, HandoffError> {
     let _control = CONVERSATION_CONTROL.lock().await;
     ensure_conversation_running(db, id).await
 }
@@ -574,11 +575,11 @@ pub(crate) async fn resume_conversation(
 pub(crate) async fn ensure_conversation_running(
     db: &Mutex<Database>,
     id: &str,
-) -> Result<gnomcode_pty::SessionRecord, HandoffError> {
+) -> Result<noyce_pty::SessionRecord, HandoffError> {
     let (native, agent, repo, model, bound_profile) = {
         let guard = db.lock().await;
         let sessions = guard.list_active_sessions(usize::MAX)?;
-        let hosted = gnomcode_pty::list_active_sessions();
+        let hosted = noyce_pty::list_active_sessions();
         if let Some(record) = remote::conversation_host(&guard, id, &sessions, &hosted)? {
             if agent_for_model("@default", Some(&record.agent)).is_none() {
                 return Err(HandoffError::UnsupportedTarget);
@@ -639,13 +640,13 @@ pub(crate) async fn ensure_conversation_running(
     let mut random = [0u8; 8];
     getrandom::fill(&mut random).map_err(|error| HandoffError::Launch(error.to_string()))?;
     let host = format!("resume-{}", u64::from_be_bytes(random));
-    gnomcode_pty::set_attachment_folder_key(&host, &db.lock().await.conversation_id(id)?);
+    noyce_pty::set_attachment_folder_key(&host, &db.lock().await.conversation_id(id)?);
     let (bound_profile_id, env_overrides) = bound_profile;
     let record = if let Some(native) = native.as_deref() {
         let raw = native
             .strip_prefix(&format!("{agent}:"))
             .ok_or(HandoffError::UnsupportedTarget)?;
-        gnomcode_pty::resume_session_with_env(
+        noyce_pty::resume_session_with_env(
             &host,
             &agent,
             Path::new(&repo),
@@ -655,7 +656,7 @@ pub(crate) async fn ensure_conversation_running(
         )
         .await
     } else {
-        gnomcode_pty::launch_session_with_env(
+        noyce_pty::launch_session_with_env(
             &host,
             &agent,
             Path::new(&repo),
@@ -697,13 +698,13 @@ pub(crate) async fn conversation_accepts_prompt(
     let (host, transcript_ready, blocked) = tokio::task::spawn_blocking(move || {
         let guard = database.blocking_lock();
         let sessions = guard.list_active_sessions(usize::MAX)?;
-        let hosted = gnomcode_pty::list_active_sessions();
+        let hosted = noyce_pty::list_active_sessions();
         let native = remote::active_conversation_id(&guard, &conversation, &sessions, &hosted)?;
         let host = remote::conversation_host(&guard, &conversation, &sessions, &hosted)?.cloned();
         let observed = sessions.iter().find(|session| session.id == native);
         let blocked = observed.is_some_and(|session| {
-            session.state == gnomcode_core::SessionState::AwaitingApproval
-                || (session.state == gnomcode_core::SessionState::Error
+            session.state == noyce_core::SessionState::AwaitingApproval
+                || (session.state == noyce_core::SessionState::Error
                     && !guard
                         .quota_reset_ready(&session.id, session.last_event_at)
                         .unwrap_or(false))
@@ -714,14 +715,14 @@ pub(crate) async fn conversation_accepts_prompt(
                     .is_some_and(|(_, id)| approval.session_id == id)
         });
         let transcript_ready = observed.is_none_or(|session| {
-            session.state == gnomcode_core::SessionState::Idle
-                || (session.state == gnomcode_core::SessionState::Error && !blocked)
+            session.state == noyce_core::SessionState::Idle
+                || (session.state == noyce_core::SessionState::Error && !blocked)
                 || host.as_ref().is_some_and(|host| {
                     chrono::DateTime::parse_from_rfc3339(&host.started_at)
                         .is_ok_and(|started| session.last_event_at < started)
                 })
         });
-        Ok::<_, gnomcode_store::Error>((host, transcript_ready, blocked))
+        Ok::<_, noyce_store::Error>((host, transcript_ready, blocked))
     })
     .await
     .map_err(|_| HandoffError::Launch("Prompt readiness worker stopped".into()))??;
@@ -729,7 +730,7 @@ pub(crate) async fn conversation_accepts_prompt(
         return Ok(false);
     }
     Ok(match host {
-        Some(host) => gnomcode_pty::turn_busy(&host)
+        Some(host) => noyce_pty::turn_busy(&host)
             .await
             .map_or(transcript_ready, |busy| !busy),
         None => transcript_ready,
@@ -754,7 +755,7 @@ pub(crate) async fn deliver_conversation_prompt_locked(
             let text = message.as_str();
             let guard = database.blocking_lock();
             let sessions = guard.list_active_sessions(usize::MAX)?;
-            let hosted = gnomcode_pty::list_active_sessions();
+            let hosted = noyce_pty::list_active_sessions();
             let record = remote::conversation_host(&guard, id, &sessions, &hosted)?
                 .ok_or(HandoffError::MissingSession)?
                 .clone();
@@ -765,8 +766,8 @@ pub(crate) async fn deliver_conversation_prompt_locked(
             let prompt = if needs_context {
                 let (events, title) =
                     remote::conversation_handoff_chat(&guard, id, &native, &sessions)?;
-                let events = gnomcode_adapters::codex::clean_stored_conversation(
-                    gnomcode_adapters::antigravity::clean_stored_conversation(events),
+                let events = noyce_adapters::codex::clean_stored_conversation(
+                    noyce_adapters::antigravity::clean_stored_conversation(events),
                 );
                 continuation_prompt_with_title(&events, text, title.as_deref())
             } else {
@@ -776,10 +777,10 @@ pub(crate) async fn deliver_conversation_prompt_locked(
         })
         .await
         .map_err(|_| HandoffError::Launch("Handoff storage worker stopped".into()))??;
-    gnomcode_pty::send_prompt(&record, &prompt)
+    noyce_pty::send_prompt(&record, &prompt)
         .await
         .map_err(|error| match error {
-            gnomcode_pty::Error::NotReady => HandoffError::NotReady,
+            noyce_pty::Error::NotReady => HandoffError::NotReady,
             other => HandoffError::Launch(other.to_string()),
         })?;
     if needs_context {
@@ -793,18 +794,18 @@ pub(crate) async fn deliver_conversation_prompt_locked(
 /// Newest conversation events carried into a handoff to another agent (also scored by the F3 evals).
 pub(crate) const HANDOFF_CONTEXT_EVENTS: usize = 50;
 
-pub(crate) fn continuation_prompt(events: &[gnomcode_core::ChatEvent], text: &str) -> String {
+pub(crate) fn continuation_prompt(events: &[noyce_core::ChatEvent], text: &str) -> String {
     continuation_prompt_with_title(events, text, None)
 }
 
 fn continuation_prompt_with_title(
-    events: &[gnomcode_core::ChatEvent],
+    events: &[noyce_core::ChatEvent],
     text: &str,
     title: Option<&str>,
 ) -> String {
     let mut remaining = 16000;
     let title = title.filter(|title| !title.trim().is_empty()).map(|title| {
-        let content: String = gnomcode_core::redact::redact_chat_content(title)
+        let content: String = noyce_core::redact::redact_chat_content(title)
             .chars()
             .take(256)
             .collect();
@@ -812,14 +813,14 @@ fn continuation_prompt_with_title(
         serde_json::json!({"role":"system", "content":content})
     });
     let original = events.iter().position(|event| {
-        event.role == gnomcode_core::ChatRole::User
-            && !gnomcode_core::redact::clean_user_message(&event.content)
+        event.role == noyce_core::ChatRole::User
+            && !noyce_core::redact::clean_user_message(&event.content)
                 .trim()
                 .is_empty()
     });
     let goal = original.map(|index| {
-        let content: String = gnomcode_core::redact::redact_chat_content(
-            &gnomcode_core::redact::clean_user_message(&events[index].content),
+        let content: String = noyce_core::redact::redact_chat_content(
+            &noyce_core::redact::clean_user_message(&events[index].content),
         )
         .chars()
         .take(remaining)
@@ -832,13 +833,13 @@ fn continuation_prompt_with_title(
         Some(*index) != original
             && matches!(
                 event.role,
-                gnomcode_core::ChatRole::User | gnomcode_core::ChatRole::Assistant
+                noyce_core::ChatRole::User | noyce_core::ChatRole::Assistant
             )
     }) {
         if remaining == 0 {
             break;
         }
-        let content: String = gnomcode_core::redact::redact_chat_content(&event.content)
+        let content: String = noyce_core::redact::redact_chat_content(&event.content)
             .chars()
             .take(remaining.min(4000))
             .collect();
@@ -873,7 +874,7 @@ pub(crate) fn prepare_switch(
     let agent =
         agent_for_model(target_model, requested_agent).ok_or(HandoffError::UnsupportedTarget)?;
     let sessions = db.list_active_sessions(usize::MAX)?;
-    let hosted = gnomcode_pty::list_active_sessions();
+    let hosted = noyce_pty::list_active_sessions();
     let current = remote::conversation_host(db, session_id, &sessions, &hosted)?;
     if current.is_none() && db.conversation_launch(session_id)?.is_none() {
         return Err(if db.get_session_focus_target(session_id)?.is_some() {
@@ -889,9 +890,9 @@ pub(crate) fn prepare_switch(
         .is_some_and(|session| {
             matches!(
                 session.state,
-                gnomcode_core::SessionState::Thinking
-                    | gnomcode_core::SessionState::Tool
-                    | gnomcode_core::SessionState::AwaitingApproval
+                noyce_core::SessionState::Thinking
+                    | noyce_core::SessionState::Tool
+                    | noyce_core::SessionState::AwaitingApproval
             ) && current.is_some_and(|record| {
                 chrono::DateTime::parse_from_rfc3339(&record.started_at)
                     .is_ok_and(|started| session.last_event_at >= started)
@@ -945,23 +946,23 @@ pub(crate) async fn execute_switch(
         native,
         conversation,
     }: PreparedSwitch,
-) -> Result<gnomcode_pty::SessionRecord, HandoffError> {
+) -> Result<noyce_pty::SessionRecord, HandoffError> {
     if let Some(mut record) = native {
-        gnomcode_pty::switch_model(&record, &model)
+        noyce_pty::switch_model(&record, &model)
             .await
             .map_err(|error| match error {
-                gnomcode_pty::Error::NotReady => HandoffError::NotReady,
+                noyce_pty::Error::NotReady => HandoffError::NotReady,
                 other => HandoffError::Launch(other.to_string()),
             })?;
         record.model = Some(model);
-        let _ = gnomcode_pty::save_session_record(&record);
+        let _ = noyce_pty::save_session_record(&record);
         return Ok(record);
     }
     let mut random = [0u8; 8];
     getrandom::fill(&mut random).map_err(|e| HandoffError::Launch(e.to_string()))?;
     let new_id = format!("switch-{}", u64::from_be_bytes(random));
-    gnomcode_pty::set_attachment_folder_key(&new_id, &conversation);
-    let record = gnomcode_pty::launch_session(
+    noyce_pty::set_attachment_folder_key(&new_id, &conversation);
+    let record = noyce_pty::launch_session(
         &new_id,
         agent,
         Path::new(&repo),
@@ -980,12 +981,12 @@ pub fn prepare_handoff(
     db: &Database,
     session_id: &str,
     target_model: &str,
-) -> Result<gnomcode_core::HandoffPacket, HandoffError> {
+) -> Result<noyce_core::HandoffPacket, HandoffError> {
     let target = db
         .get_session_focus_target(session_id)?
         .ok_or(HandoffError::MissingSession)?;
     let repo = target.repo_root.ok_or(HandoffError::MissingSession)?;
-    let files = gnomcode_platform::handoff_files(Path::new(&repo))?;
+    let files = noyce_platform::handoff_files(Path::new(&repo))?;
     db.prepare_handoff(session_id, target_model, files)?
         .ok_or(HandoffError::MissingSession)
 }
@@ -1000,7 +1001,7 @@ pub(crate) fn conversation_title(db: &Database, session_id: &str) -> Option<Stri
         .ok()?
         .into_iter()
         .find_map(|text| {
-            let title = gnomcode_core::chat_title::title_from_prompt(&text)?;
+            let title = noyce_core::chat_title::title_from_prompt(&text)?;
             (!matches!(
                 title.to_ascii_lowercase().as_str(),
                 "unknown" | "untitled session"
@@ -1009,7 +1010,7 @@ pub(crate) fn conversation_title(db: &Database, session_id: &str) -> Option<Stri
         })
 }
 
-/// Metadata written to `~/.gnomcode/daemon.json` for local API clients (`SPEC §3.1`).
+/// Metadata written to `~/.noyce/daemon.json` for local API clients (`SPEC §3.1`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DaemonInfo {
     /// Process ID of the running daemon.
@@ -1022,10 +1023,10 @@ pub struct DaemonInfo {
     pub started_at: String,
 }
 
-/// Reads `~/.gnomcode/daemon.json` if present to connect to a running daemon.
+/// Reads `~/.noyce/daemon.json` if present to connect to a running daemon.
 #[must_use]
 pub fn read_daemon_info() -> Option<DaemonInfo> {
-    let path = gnomcode_home().join("daemon.json");
+    let path = noyce_home().join("daemon.json");
     let bytes = fs::read(path).ok()?;
     serde_json::from_slice(&bytes).ok()
 }
@@ -1038,20 +1039,20 @@ pub struct DaemonLock {
 }
 
 impl DaemonLock {
-    /// Acquires an exclusive lock on `~/.gnomcode/daemon.lock` without yet
+    /// Acquires an exclusive lock on `~/.noyce/daemon.lock` without yet
     /// writing `daemon.json`, so callers can open SQLite and bind the TCP
     /// listener before advertising the port/token via [`Self::publish`].
     ///
     /// # Errors
     /// Returns [`Error::AlreadyRunning`] if another process holds the lock.
     pub fn hold(port: u16) -> Result<(Self, DaemonInfo), Error> {
-        let home = gnomcode_home();
+        let home = noyce_home();
         fs::create_dir_all(&home)?;
 
         let lock_path = home.join("daemon.lock");
         let info_path = home.join("daemon.json");
 
-        let file = match gnomcode_platform::open_exclusive_lock(&lock_path) {
+        let file = match noyce_platform::open_exclusive_lock(&lock_path) {
             Ok(file) => file,
             Err(_) => return Err(Error::AlreadyRunning),
         };
@@ -1080,13 +1081,13 @@ impl DaemonLock {
     /// Returns an I/O error if serializing or securing `daemon.json` fails.
     pub fn publish(&mut self, info: &DaemonInfo) -> Result<(), Error> {
         let json_bytes = serde_json::to_vec_pretty(info).map_err(std::io::Error::other)?;
-        gnomcode_platform::write_private_file(&self.info_path, &json_bytes)
+        noyce_platform::write_private_file(&self.info_path, &json_bytes)
             .map_err(|error| std::io::Error::other(error.to_string()))?;
         self.published = true;
         Ok(())
     }
 
-    /// Attempts to acquire an exclusive lock on `~/.gnomcode/daemon.lock`
+    /// Attempts to acquire an exclusive lock on `~/.noyce/daemon.lock`
     /// and persists `daemon.json` with the generated bearer token.
     ///
     /// # Errors
@@ -1126,10 +1127,10 @@ const IDLE_FALLBACK_INTERVAL: Duration = Duration::from_secs(60);
 async fn run_reconcile_loop<F>(
     interval: Duration,
     watching: bool,
-    watcher: &mut gnomcode_ingest::watcher::IngestWatcher,
+    watcher: &mut noyce_ingest::watcher::IngestWatcher,
     mut pass: F,
 ) where
-    F: FnMut() -> Result<u64, gnomcode_ingest::Error> + Send + 'static,
+    F: FnMut() -> Result<u64, noyce_ingest::Error> + Send + 'static,
 {
     let mut ticker = tokio::time::interval(interval);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -1208,7 +1209,7 @@ impl DaemonOrchestrator {
                 tracing::error!("ingestion database could not start");
                 return;
             };
-            let mut watcher = gnomcode_ingest::watcher::IngestWatcher::new(
+            let mut watcher = noyce_ingest::watcher::IngestWatcher::new(
                 interval,
                 interval.max(IDLE_FALLBACK_INTERVAL),
             );
@@ -1222,14 +1223,14 @@ impl DaemonOrchestrator {
                     && remote::sync_conversation_bindings(
                         &ingest_db,
                         &sessions,
-                        &gnomcode_pty::list_active_sessions(),
+                        &noyce_pty::list_active_sessions(),
                     )
                     .is_err()
                 {
                     tracing::warn!("conversation binding could not be saved");
                 }
                 let _ = ingest_db.reconcile_antigravity_projects();
-                let _ = gnomcode_ingest::reproject_all(&mut ingest_db);
+                let _ = noyce_ingest::reproject_all(&mut ingest_db);
                 if let Err(error) = pro::run_guardrails(&ingest_db) {
                     tracing::warn!("guardrail evaluation failed: {error}");
                 }
@@ -1279,7 +1280,7 @@ impl DaemonOrchestrator {
                 let mut states = automation::shared_observations();
                 let mut ticker = tokio::time::interval(Duration::from_secs(1));
                 ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                let mut awake = gnomcode_platform::keepawake::SleepInhibitor::default();
+                let mut awake = noyce_platform::keepawake::SleepInhibitor::default();
                 loop {
                     ticker.tick().await;
                     automation::tick(&db, &mut states).await;
@@ -1319,7 +1320,7 @@ impl DaemonOrchestrator {
             let mut db = Database::open(&db_path).map_err(Error::Store)?;
             ingest_all(&mut db)?;
             db.reconcile_antigravity_projects().map_err(Error::Store)?;
-            gnomcode_ingest::reproject_all(&mut db)?;
+            noyce_ingest::reproject_all(&mut db)?;
             if let Err(error) = pro::run_guardrails(&db) {
                 tracing::warn!("guardrail evaluation failed: {error}");
             }
@@ -1359,7 +1360,7 @@ mod tests {
 
     #[test]
     fn handoff_reserves_original_request_and_title_before_recent_budget() {
-        use gnomcode_core::{ChatEvent, ChatRole};
+        use noyce_core::{ChatEvent, ChatRole};
         let timestamp = chrono::DateTime::from_timestamp(1_700_000_000, 0).expect("timestamp");
         let mut events: Vec<_> = (0..80).map(|index| ChatEvent {
             event_id: format!("event-{index}"), session_id: "codex:fixture".into(),
@@ -1389,17 +1390,17 @@ mod tests {
 
     #[test]
     fn conversation_title_prefers_saved_native_label_over_pasted_prompt() {
-        use gnomcode_adapters::{FileCtx, SourceAdapter, codex::CodexAdapter};
+        use noyce_adapters::{FileCtx, SourceAdapter, codex::CodexAdapter};
         let bytes = b"{\"type\":\"session_meta\",\"timestamp\":\"2026-10-26T12:00:00Z\",\"payload\":{\"id\":\"named\",\"cwd\":\"/workspace\",\"title\":\"Native app title\"}}\n{\"type\":\"event_msg\",\"timestamp\":\"2026-10-26T12:00:01Z\",\"payload\":{\"type\":\"user_message\",\"message\":\"# Files pasted by the user:\\nattachment metadata\\n## My request:\\nFix reconnect\"}}\n";
         let batch = CodexAdapter::new().parse(&FileCtx::default(), bytes);
-        let mut db = gnomcode_store::Database::open_in_memory().expect("database");
+        let mut db = noyce_store::Database::open_in_memory().expect("database");
         db.commit_batch_with_chat(
             &batch.projects,
             &batch.sessions,
             &[],
             &[],
             &[],
-            &gnomcode_store::SourceCheckpoint {
+            &noyce_store::SourceCheckpoint {
                 file_path: "fixture".into(),
                 last_read_offset: 0,
                 file_size: 0,
@@ -1411,11 +1412,11 @@ mod tests {
         .expect("fixture");
         let prompt =
             "# Files pasted by the user:\nattachment metadata\n## My request:\nFix reconnect";
-        let chat = |id: &str| gnomcode_core::ChatEvent {
+        let chat = |id: &str| noyce_core::ChatEvent {
             event_id: format!("{id}:opening"),
             session_id: id.into(),
             turn_index: 0,
-            role: gnomcode_core::ChatRole::User,
+            role: noyce_core::ChatRole::User,
             content: prompt.into(),
             tool_name: None,
             status: None,
@@ -1444,7 +1445,7 @@ mod tests {
             &[],
             &[],
             &[],
-            &gnomcode_store::SourceCheckpoint {
+            &noyce_store::SourceCheckpoint {
                 file_path: "fallback".into(),
                 last_read_offset: 0,
                 file_size: 0,
@@ -1464,17 +1465,17 @@ mod tests {
     /// source app had already saved with that markup must read cleanly without user action.
     #[test]
     fn conversation_titles_skip_ide_and_pasted_markup_including_stored_ones() {
-        use gnomcode_adapters::{FileCtx, SourceAdapter, codex::CodexAdapter};
+        use noyce_adapters::{FileCtx, SourceAdapter, codex::CodexAdapter};
         let bytes = b"{\"type\":\"session_meta\",\"timestamp\":\"2026-10-26T12:00:00Z\",\"payload\":{\"id\":\"wrapped\",\"cwd\":\"/workspace\",\"title\":\"<pasted_content id=\\\"p9\\\">\\nnpm ERR! code ERESOLVE\\n</pasted_content>\"}}\n";
         let batch = CodexAdapter::new().parse(&FileCtx::default(), bytes);
-        let mut db = gnomcode_store::Database::open_in_memory().expect("database");
+        let mut db = noyce_store::Database::open_in_memory().expect("database");
         db.commit_batch_with_chat(
             &batch.projects,
             &batch.sessions,
             &[],
             &[],
             &[],
-            &gnomcode_store::SourceCheckpoint {
+            &noyce_store::SourceCheckpoint {
                 file_path: "fixture".into(),
                 last_read_offset: 0,
                 file_size: 0,
@@ -1497,7 +1498,7 @@ mod tests {
             &[],
             &[],
             &[],
-            &gnomcode_store::SourceCheckpoint {
+            &noyce_store::SourceCheckpoint {
                 file_path: "ide".into(),
                 last_read_offset: 0,
                 file_size: 0,
@@ -1506,11 +1507,11 @@ mod tests {
             },
         )
         .expect("ide session");
-        db.insert_chat_event(&gnomcode_core::ChatEvent {
+        db.insert_chat_event(&noyce_core::ChatEvent {
             event_id: "codex:ide:opening".into(),
             session_id: "codex:ide".into(),
             turn_index: 0,
-            role: gnomcode_core::ChatRole::User,
+            role: noyce_core::ChatRole::User,
             content: "<ide_opened_file>The user opened the file c:\\repo\\src\\cart.ts in the IDE. This may or may not be related to the current task.</ide_opened_file>\nAdd a unit test for the cart total".into(),
             tool_name: None,
             status: None,
@@ -1525,9 +1526,7 @@ mod tests {
 
     #[test]
     fn handoff_preparation_includes_repository_and_redacted_chat() {
-        use gnomcode_core::{
-            AgentId, ChatEvent, ChatRole, Project, Session, SessionState, Surface,
-        };
+        use noyce_core::{AgentId, ChatEvent, ChatRole, Project, Session, SessionState, Surface};
         let repo = tempfile::tempdir().expect("repo");
         assert!(
             std::process::Command::new("git")
@@ -1538,7 +1537,7 @@ mod tests {
                 .success()
         );
         std::fs::write(repo.path().join("new file.txt"), "data").expect("file");
-        let mut db = gnomcode_store::Database::open_in_memory().expect("database");
+        let mut db = noyce_store::Database::open_in_memory().expect("database");
         let project = Project::from_origin(None, &repo.path().to_string_lossy(), None);
         let now = chrono::Utc::now();
         let session = Session {
@@ -1554,7 +1553,7 @@ mod tests {
             started_at: now,
             last_event_at: now,
         };
-        let checkpoint = gnomcode_store::SourceCheckpoint {
+        let checkpoint = noyce_store::SourceCheckpoint {
             file_path: "fixture".into(),
             last_read_offset: 0,
             file_size: 0,
@@ -1602,7 +1601,7 @@ mod tests {
     }
     #[test]
     fn handoff_preparation_rejects_unknown_session() {
-        let db = gnomcode_store::Database::open_in_memory().expect("database");
+        let db = noyce_store::Database::open_in_memory().expect("database");
         assert!(matches!(
             super::prepare_handoff(&db, "missing", "o3"),
             Err(super::HandoffError::MissingSession)
@@ -1621,13 +1620,13 @@ mod tests {
 
     #[tokio::test]
     async fn orchestrator_runs_ingest_periodically() {
-        const CHILD: &str = "GNOMCODE_TEST_PERIODIC_INGEST";
+        const CHILD: &str = "NOYCE_TEST_PERIODIC_INGEST";
         if std::env::var_os(CHILD).is_none() {
             let root = tempdir().expect("root");
             let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
                 .args(["--exact", "tests::orchestrator_runs_ingest_periodically"])
                 .env(CHILD, root.path())
-                .env("GNOMCODE_HOME", root.path())
+                .env("NOYCE_HOME", root.path())
                 .env("HOME", root.path())
                 .env("USERPROFILE", root.path())
                 .env("APPDATA", root.path())
@@ -1678,7 +1677,7 @@ mod tests {
 
     fn counting_pass() -> (
         std::sync::Arc<std::sync::atomic::AtomicUsize>,
-        impl FnMut() -> Result<u64, gnomcode_ingest::Error> + Send + 'static,
+        impl FnMut() -> Result<u64, noyce_ingest::Error> + Send + 'static,
     ) {
         let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let inner = std::sync::Arc::clone(&count);
@@ -1690,7 +1689,7 @@ mod tests {
 
     #[tokio::test]
     async fn reconcile_loop_runs_on_file_event_and_idles_otherwise() {
-        use gnomcode_ingest::watcher::IngestWatcher;
+        use noyce_ingest::watcher::IngestWatcher;
         use std::sync::atomic::Ordering;
         let dir = tempfile::tempdir().expect("tempdir");
         let mut watcher = IngestWatcher::with_paths(
@@ -1772,7 +1771,7 @@ mod tests {
 
     #[tokio::test]
     async fn reconcile_loop_picks_up_root_created_after_start() {
-        use gnomcode_ingest::watcher::IngestWatcher;
+        use noyce_ingest::watcher::IngestWatcher;
         use std::sync::atomic::Ordering;
         let home = tempfile::tempdir().expect("tempdir");
         let root = home.path().join(".codex").join("sessions");
@@ -1827,7 +1826,7 @@ mod tests {
 
     #[tokio::test]
     async fn reconcile_loop_falls_back_to_polling_without_watcher() {
-        use gnomcode_ingest::watcher::IngestWatcher;
+        use noyce_ingest::watcher::IngestWatcher;
         use std::sync::atomic::Ordering;
         let mut watcher = IngestWatcher::with_paths(
             &[],

@@ -1,6 +1,6 @@
 //! Verified, bounded native usage fallback; never an inference request.
 
-use gnomcode_core::QuotaSnapshot;
+use noyce_core::QuotaSnapshot;
 use std::{process::Command, time::Duration};
 
 /// Keeps the running-server source authoritative, with the verified CLI as fallback.
@@ -9,7 +9,7 @@ pub(crate) async fn fallback(
 ) -> Result<Vec<QuotaSnapshot>, String> {
     fallback_with(
         current,
-        || gnomcode_platform::executables::background_agent_command("agy"),
+        || noyce_platform::executables::background_agent_command("agy"),
         Duration::from_secs(8),
     )
     .await
@@ -80,7 +80,7 @@ async fn fallback_with(
         .await?;
         let text =
             std::str::from_utf8(&bytes).map_err(|_| "Antigravity usage is not valid UTF-8")?;
-        let rows = gnomcode_adapters::antigravity::parse_cli_usage(text, chrono::Utc::now());
+        let rows = noyce_adapters::antigravity::parse_cli_usage(text, chrono::Utc::now());
         if rows.is_empty() {
             return Err("Antigravity returned no recognized usage windows");
         }
@@ -126,19 +126,19 @@ mod tests {
         let command = |mode: &str, version: &str| {
             let mut command = Command::new(&exe);
             command
-                .env("GNOMCODE_FAKE_USAGE_MODE", mode)
-                .env("GNOMCODE_FAKE_USAGE_VERSION", version)
-                .env("GNOMCODE_FAKE_USAGE_MARKER", &marker);
+                .env("NOYCE_FAKE_USAGE_MODE", mode)
+                .env("NOYCE_FAKE_USAGE_VERSION", version)
+                .env("NOYCE_FAKE_USAGE_MARKER", &marker);
             command
         };
         let existing = QuotaSnapshot {
             provider: "antigravity".into(),
             limit_id: "existing".into(),
-            window: gnomcode_core::QuotaWindow::Weekly,
+            window: noyce_core::QuotaWindow::Weekly,
             used_pct: 20.0,
             resets_at: None,
             plan: None,
-            basis: gnomcode_core::TrustLevel::Api,
+            basis: noyce_core::TrustLevel::Api,
             observed_at: chrono::Utc::now(),
             origin: String::new(),
         };
@@ -229,13 +229,13 @@ mod tests {
             .parse()
             .expect("process ID");
         for _ in 0..20 {
-            if !gnomcode_platform::process_is_alive(pid) {
+            if !noyce_platform::process_is_alive(pid) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         assert!(
-            !gnomcode_platform::process_is_alive(pid),
+            !noyce_platform::process_is_alive(pid),
             "timed-out owned probe must exit"
         );
     }

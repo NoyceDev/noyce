@@ -1,13 +1,13 @@
 //! End-to-end failover test: Claude Code exhausted -> select Codex -> compile handoff -> continue in Codex.
 
 use chrono::{Duration, Utc};
-use gnomcode_core::routing::select_failover;
-use gnomcode_core::{
+use noyce_core::routing::select_failover;
+use noyce_core::{
     AgentId, ChatEvent, ChatRole, Project, QuotaSnapshot, QuotaWindow, RoutingPolicy, Session,
     SessionState, Surface, TrustLevel,
 };
-use gnomcode_daemon::prepare_handoff;
-use gnomcode_store::{Database, SourceCheckpoint};
+use noyce_daemon::prepare_handoff;
+use noyce_store::{Database, SourceCheckpoint};
 use tempfile::tempdir;
 
 #[test]

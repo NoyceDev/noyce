@@ -1,10 +1,10 @@
 //! File-system watcher and exponential idle back-off for ingestion (`SPEC §3.5`, `§4.4`).
 
 use crate::{Error, ingest_all};
-use gnomcode_platform::{discover_agent_roots, gnomcode_home};
-use gnomcode_store::Database;
 use notify::event::ModifyKind;
 use notify::{Event, EventKind, RecursiveMode, Watcher};
+use noyce_platform::{discover_agent_roots, noyce_home};
+use noyce_store::Database;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{
@@ -75,7 +75,7 @@ pub struct IngestWatcher {
 }
 
 impl IngestWatcher {
-    /// Starts watching discovered agent log directories and `GNOMCODE_HOME`.
+    /// Starts watching discovered agent log directories and `NOYCE_HOME`.
     /// Missing roots are picked up when created; falls back to periodic back-off
     /// scans if the OS file watcher cannot be created.
     #[must_use]
@@ -84,8 +84,8 @@ impl IngestWatcher {
             .into_iter()
             .map(|r| (r.path, RecursiveMode::Recursive))
             .collect();
-        let home = gnomcode_home();
-        // Only top-level files (status-line limits) matter in the Gnomcode home; recursive
+        let home = noyce_home();
+        // Only top-level files (status-line limits) matter in the Noyce home; recursive
         // watching would pick up worktrees and our own SQLite writes.
         // `sessions/` holds launched PTY records the daemon binds to conversations.
         roots.push((home.join("sessions"), RecursiveMode::NonRecursive));
@@ -115,7 +115,7 @@ impl IngestWatcher {
     ) -> Self {
         let roots: Vec<(PathBuf, RecursiveMode)> = roots
             .into_iter()
-            .map(|(p, mode)| (gnomcode_platform::canonical_watch_path(&p), mode))
+            .map(|(p, mode)| (noyce_platform::canonical_watch_path(&p), mode))
             .collect();
         let dirty = Arc::new(AtomicBool::new(true));
         let roots_changed = Arc::new(AtomicBool::new(false));
@@ -168,7 +168,7 @@ impl IngestWatcher {
         for (root, mode) in &self.roots {
             // 9P shares deliver no reliable change events and an open watch would hold a
             // handle on the distro; WSL roots rely on the back-off poll (ADR 0060).
-            if gnomcode_platform::wsl::is_wsl_path(root) {
+            if noyce_platform::wsl::is_wsl_path(root) {
                 continue;
             }
             if root.is_dir() {
@@ -332,7 +332,7 @@ fn classify(event: &Event, roots: &Shared) -> (bool, bool) {
     (data, layout)
 }
 
-/// SQLite files written by Gnomcode itself must not wake ingestion (feedback loop).
+/// SQLite files written by Noyce itself must not wake ingestion (feedback loop).
 fn is_own_db_write(event: &Event) -> bool {
     !event.paths.is_empty()
         && event.paths.iter().all(|p| {
@@ -368,7 +368,7 @@ mod tests {
 
     #[tokio::test]
     async fn ingest_watcher_wakes_on_file_write_and_skips_idle_rescan() {
-        const CHILD: &str = "GNOMCODE_WATCHER_TEST_CHILD";
+        const CHILD: &str = "NOYCE_WATCHER_TEST_CHILD";
         const NAME: &str =
             "watcher::tests::ingest_watcher_wakes_on_file_write_and_skips_idle_rescan";
         if std::env::var_os(CHILD).is_none() {
@@ -381,8 +381,8 @@ mod tests {
                 .env(CHILD, "1")
                 .env("HOME", home.path())
                 .env("USERPROFILE", home.path())
-                .env("GNOMCODE_HOME", home.path().join("gnomcode"))
-                .env("SPAWNT_HOME", home.path().join("gnomcode"))
+                .env("NOYCE_HOME", home.path().join("noyce"))
+                .env("SPAWNT_HOME", home.path().join("noyce"))
                 .env("CLAUDE_CONFIG_DIR", home.path().join("claude"))
                 .env("CODEX_HOME", home.path().join("codex"))
                 .env("GEMINI_HOME", home.path().join("gemini"))

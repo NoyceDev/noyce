@@ -1,6 +1,6 @@
 [package]
-name = "gnomcode-tray"
-description = "Gnomcode desktop notification and focus helpers."
+name = "noyce-tray"
+description = "Noyce desktop notification and focus helpers."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,10 +9,10 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-gnomcode-core = { workspace = true }
-gnomcode-daemon = { workspace = true }
-gnomcode-store = { workspace = true }
-gnomcode-platform = { workspace = true }
+noyce-core = { workspace = true }
+noyce-daemon = { workspace = true }
+noyce-store = { workspace = true }
+noyce-platform = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

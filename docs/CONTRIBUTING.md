@@ -1,6 +1,6 @@
-# Contributing to Gnomcode
+# Contributing to Noyce
 
-Gnomcode is licensed under the Apache License 2.0. Read [`AGENTS.md`](../AGENTS.md) first: it holds the invariants (no telemetry, fail open, loopback only, trust labels on every number, business logic in Rust).
+Noyce is licensed under the Apache License 2.0. Read [`AGENTS.md`](../AGENTS.md) first: it holds the invariants (no telemetry, fail open, loopback only, trust labels on every number, business logic in Rust).
 
 ## Workflow
 

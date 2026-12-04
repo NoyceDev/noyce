@@ -1,4 +1,4 @@
-//! `gnomcode hook` for Claude `PermissionRequest`, and `integrate claude` hook management.
+//! `noyce hook` for Claude `PermissionRequest`, and `integrate claude` hook management.
 
 #![allow(clippy::expect_used)]
 
@@ -20,9 +20,9 @@ fn payload() -> String {
 
 fn run_hook(home: &std::path::Path, input: &str) -> (String, bool, Duration) {
     let started = Instant::now();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_gnomcode"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_noyce"))
         .arg("hook")
-        .env("GNOMCODE_HOME", home)
+        .env("NOYCE_HOME", home)
         .env("HOME", home)
         .env("USERPROFILE", home)
         .env("APPDATA", home)
@@ -257,11 +257,11 @@ fn notification_hook_posts_only_permission_prompts() {
 }
 
 fn integrate(config: &std::path::Path, extra: &[&str]) -> String {
-    let output = Command::new(env!("CARGO_BIN_EXE_gnomcode"))
+    let output = Command::new(env!("CARGO_BIN_EXE_noyce"))
         .args(["integrate", "claude"])
         .args(extra)
         .env("CLAUDE_CONFIG_DIR", config)
-        .env("GNOMCODE_HOME", config)
+        .env("NOYCE_HOME", config)
         .output()
         .expect("integrate");
     assert!(
@@ -284,7 +284,7 @@ fn integrate_backs_up_chains_and_removes_approval_hooks() {
 
     integrate(config.path(), &[]);
     let backup: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(config.path().join("settings.json.gnomcode.bak")).expect("backup"),
+        &std::fs::read(config.path().join("settings.json.noyce.bak")).expect("backup"),
     )
     .expect("backup json");
     assert_eq!(

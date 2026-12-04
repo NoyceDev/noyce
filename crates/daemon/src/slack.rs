@@ -2,14 +2,14 @@
 //! metadata-only message formatting, rate-limiting/deduplication, and 429
 //! `Retry-After` handling.
 
-use gnomcode_store::{SlackChannelRef, SlackMode, SlackSettings};
+use noyce_store::{SlackChannelRef, SlackMode, SlackSettings};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 
-/// Key name used in `gnomcode_platform::secrets`.
+/// Key name used in `noyce_platform::secrets`.
 pub const SLACK_SECRET_KEY: &str = "slack_credential";
 
 /// Default Slack Web API base URL.
@@ -146,7 +146,7 @@ pub enum SlackError {
     },
     /// Slack returned HTTP 429 with Retry-After.
     #[error(
-        "Slack rate-limited requests for {retry_after_secs}s. Gnomcode will pause Slack notifications until the cooldown ends."
+        "Slack rate-limited requests for {retry_after_secs}s. Noyce will pause Slack notifications until the cooldown ends."
     )]
     RateLimited {
         /// Seconds to wait from Slack's `Retry-After` header.
@@ -222,7 +222,7 @@ pub fn format_event_message(event: &SlackEvent) -> String {
     let project = escape_mrkdwn(&sanitize_field(&event.project_name, 60));
     let agent = escape_mrkdwn(&sanitize_field(&event.agent_name, 40));
     let mut parts = vec![format!(
-        "[Gnomcode] {project} - {agent} {}",
+        "[Noyce] {project} - {agent} {}",
         event.kind.label()
     )];
     if let Some(summary) = event.summary.as_deref() {
@@ -695,7 +695,7 @@ pub fn project_from_repo(repo: &str) -> (String, Option<String>) {
         .rsplit(['/', '\\'])
         .next()
         .filter(|n| !n.is_empty())
-        .unwrap_or("Gnomcode");
+        .unwrap_or("Noyce");
     (
         name.to_owned(),
         (!trimmed.is_empty()).then(|| trimmed.to_owned()),
@@ -703,9 +703,9 @@ pub fn project_from_repo(repo: &str) -> (String, Option<String>) {
 }
 
 /// Looks up the project (name, key) and agent for a session or conversation id.
-/// Falls back to a generic name when Gnomcode did not launch the session.
+/// Falls back to a generic name when Noyce did not launch the session.
 pub(crate) async fn session_project(
-    db: &Mutex<gnomcode_store::Database>,
+    db: &Mutex<noyce_store::Database>,
     id: &str,
 ) -> (String, Option<String>, Option<String>) {
     let launch = db.lock().await.conversation_launch(id).ok().flatten();
@@ -714,7 +714,7 @@ pub(crate) async fn session_project(
             let (name, key) = project_from_repo(&launch.repo);
             (name, key, Some(launch.agent))
         }
-        None => ("Gnomcode".to_owned(), None, None),
+        None => ("Noyce".to_owned(), None, None),
     }
 }
 
@@ -723,7 +723,7 @@ pub(crate) async fn session_project(
 /// Loads settings and the keychain secret, then sends through a process-wide
 /// notifier so dedupe and `Retry-After` cooldowns are shared. Failures are
 /// logged without secrets and never affect the caller.
-pub(crate) fn dispatch(db: std::sync::Arc<Mutex<gnomcode_store::Database>>, event: SlackEvent) {
+pub(crate) fn dispatch(db: std::sync::Arc<Mutex<noyce_store::Database>>, event: SlackEvent) {
     static NOTIFIER: std::sync::OnceLock<SlackNotifier> = std::sync::OnceLock::new();
     tokio::spawn(async move {
         let settings = match db.lock().await.get_slack_settings() {
@@ -733,13 +733,12 @@ pub(crate) fn dispatch(db: std::sync::Arc<Mutex<gnomcode_store::Database>>, even
         if !settings.enabled || !event.kind.is_enabled(&settings) {
             return;
         }
-        let secret = tokio::task::spawn_blocking(|| {
-            gnomcode_platform::secrets::load_secret(SLACK_SECRET_KEY)
-        })
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .flatten();
+        let secret =
+            tokio::task::spawn_blocking(|| noyce_platform::secrets::load_secret(SLACK_SECRET_KEY))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten();
         let Some(secret) = secret else { return };
         let notifier = NOTIFIER.get_or_init(SlackNotifier::default);
         if let Err(err) = notifier.notify(&settings, &secret, &event).await {
@@ -869,7 +868,7 @@ mod tests {
                     Json(serde_json::json!({
                         "ok": true,
                         "team": "Acme Eng",
-                        "user": "gnomcode-bot"
+                        "user": "noyce-bot"
                     }))
                 }),
             )
@@ -893,7 +892,7 @@ mod tests {
             .await
             .expect("auth.test");
         assert_eq!(info.workspace_name.as_deref(), Some("Acme Eng"));
-        assert_eq!(info.bot_user.as_deref(), Some("gnomcode-bot"));
+        assert_eq!(info.bot_user.as_deref(), Some("noyce-bot"));
 
         let channels = client
             .list_channels("xoxb-valid-token")
@@ -993,7 +992,7 @@ mod tests {
         };
         let ev = SlackEvent {
             kind: SlackEventKind::AgentErrored,
-            project_name: "gnomcode".to_owned(),
+            project_name: "noyce".to_owned(),
             project_key: None,
             agent_name: "Codex".to_owned(),
             summary: Some("Build failed".to_owned()),
@@ -1049,7 +1048,7 @@ mod tests {
     fn formats_short_metadata_only_messages() {
         let msg = format_event_message(&SlackEvent {
             kind: SlackEventKind::PrOpened,
-            project_name: "gnomcode".to_owned(),
+            project_name: "noyce".to_owned(),
             project_key: None,
             agent_name: "Claude Code".to_owned(),
             summary: Some("PR #520 ready for review".to_owned()),
@@ -1057,7 +1056,7 @@ mod tests {
         });
         assert_eq!(
             msg,
-            "[Gnomcode] gnomcode - Claude Code opened a PR | PR #520 ready for review | <https://github.com/org/repo/pull/520|Open link>"
+            "[Noyce] noyce - Claude Code opened a PR | PR #520 ready for review | <https://github.com/org/repo/pull/520|Open link>"
         );
     }
 

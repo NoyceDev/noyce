@@ -5,11 +5,11 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use chrono::Utc;
-use gnomcode_core::hibernation::{
+use noyce_core::hibernation::{
     HibernateCandidate, HibernateDecision, HibernatedSessionState, HibernationSettings,
     prepare_scrollback, select_resume_plan,
 };
-use gnomcode_store::Database;
+use noyce_store::Database;
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashMap;
@@ -132,7 +132,7 @@ pub(crate) async fn list_hibernated_handler(
 /// start a second agent on the same conversation.
 fn superseded(db: &Database, id: &str) -> bool {
     let sessions = db.list_active_sessions(usize::MAX).unwrap_or_default();
-    let hosted = gnomcode_pty::list_active_sessions();
+    let hosted = noyce_pty::list_active_sessions();
     let live = crate::remote::conversation_host(db, id, &sessions, &hosted)
         .ok()
         .flatten()
@@ -156,9 +156,9 @@ pub(crate) fn forget_hibernated(db: &Database, ids: &[&str]) {
 }
 
 /// Stops a hosted agent. An agent that is already gone counts as stopped.
-async fn stop_hosted(target: &str) -> Result<(), gnomcode_pty::Error> {
-    match gnomcode_pty::stop_session(target).await {
-        Ok(()) | Err(gnomcode_pty::Error::SessionNotFound(_)) => Ok(()),
+async fn stop_hosted(target: &str) -> Result<(), noyce_pty::Error> {
+    match noyce_pty::stop_session(target).await {
+        Ok(()) | Err(noyce_pty::Error::SessionNotFound(_)) => Ok(()),
         Err(err) => Err(err),
     }
 }
@@ -202,7 +202,7 @@ pub(crate) async fn hibernate_session_handler(
         }
 
         let sessions = db.list_active_sessions(usize::MAX).unwrap_or_default();
-        let hosted = gnomcode_pty::list_active_sessions();
+        let hosted = noyce_pty::list_active_sessions();
         let host = crate::remote::conversation_host(&db, &id, &sessions, &hosted)
             .ok()
             .flatten();
@@ -211,11 +211,11 @@ pub(crate) async fn hibernate_session_handler(
         let is_working = session.is_some_and(|s| {
             matches!(
                 s.state,
-                gnomcode_core::SessionState::Thinking | gnomcode_core::SessionState::Tool
+                noyce_core::SessionState::Thinking | noyce_core::SessionState::Tool
             )
         });
         let waiting_approval =
-            session.is_some_and(|s| s.state == gnomcode_core::SessionState::AwaitingApproval);
+            session.is_some_and(|s| s.state == noyce_core::SessionState::AwaitingApproval);
 
         let launch = db.conversation_launch(&id).ok().flatten();
         if host.is_none() && session.is_none() && launch.is_none() {
@@ -300,7 +300,7 @@ pub(crate) async fn hibernate_session_handler(
             StatusCode::CONFLICT,
             Json(json!({
                 "ok": false,
-                "message": "Could not hibernate this session because Gnomcode is not running it, so there is nothing to free. Only chats started in Gnomcode can hibernate; use Continue here to start a managed chat.",
+                "message": "Could not hibernate this session because Noyce is not running it, so there is nothing to free. Only chats started in Noyce can hibernate; use Continue here to start a managed chat.",
             })),
         )
             .into_response());
@@ -400,7 +400,7 @@ pub(crate) async fn wake_session_inner(
     }
     {
         let repo = std::path::Path::new(&saved.repo_path);
-        if gnomcode_pty::wsl::target(repo).is_none() && !repo.is_dir() {
+        if noyce_pty::wsl::target(repo).is_none() && !repo.is_dir() {
             return Err((
                 StatusCode::BAD_REQUEST,
                 format!(
@@ -422,15 +422,14 @@ pub(crate) async fn wake_session_inner(
             let native_id = saved
                 .native_id
                 .as_deref()
-                .and_then(gnomcode_core::hibernation::clean_native_id)
+                .and_then(noyce_core::hibernation::clean_native_id)
                 .filter(|_| !plan.fresh_start);
             match native_id {
                 Some(native_id) => {
-                    gnomcode_pty::resume_session(id, &saved.agent, repo, native_id).await
+                    noyce_pty::resume_session(id, &saved.agent, repo, native_id).await
                 }
                 None => {
-                    gnomcode_pty::launch_session(id, &saved.agent, repo, saved.model.as_deref())
-                        .await
+                    noyce_pty::launch_session(id, &saved.agent, repo, saved.model.as_deref()).await
                 }
             }
             .map(|_| ())
@@ -456,7 +455,7 @@ pub(crate) async fn wake_session_inner(
             return Err((
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!(
-                    "The agent started, but Gnomcode could not clear the hibernated mark ({msg}). Press Wake again or check disk space."
+                    "The agent started, but Noyce could not clear the hibernated mark ({msg}). Press Wake again or check disk space."
                 ),
             ));
         }
@@ -519,7 +518,7 @@ pub(crate) async fn reap_idle_sessions_once(db: &Arc<Mutex<Database>>) {
         }
         let hibernated = load_hibernated(&guard);
         let sessions = guard.list_active_sessions(usize::MAX).unwrap_or_default();
-        let hosted = gnomcode_pty::list_active_sessions();
+        let hosted = noyce_pty::list_active_sessions();
         let now = Utc::now();
 
         let mut list = Vec::new();
@@ -531,11 +530,11 @@ pub(crate) async fn reap_idle_sessions_once(db: &Arc<Mutex<Database>>) {
             let is_working = session.is_some_and(|s| {
                 matches!(
                     s.state,
-                    gnomcode_core::SessionState::Thinking | gnomcode_core::SessionState::Tool
+                    noyce_core::SessionState::Thinking | noyce_core::SessionState::Tool
                 )
             });
             let waiting_for_approval =
-                session.is_some_and(|s| s.state == gnomcode_core::SessionState::AwaitingApproval);
+                session.is_some_and(|s| s.state == noyce_core::SessionState::AwaitingApproval);
             let has_unsent_input = guard
                 .scheduled_messages(&root)
                 .map(|msgs| msgs.iter().any(|m| m.status == "pending"))
@@ -557,7 +556,7 @@ pub(crate) async fn reap_idle_sessions_once(db: &Arc<Mutex<Database>>) {
                 has_unsent_input,
                 idle_seconds,
             };
-            if gnomcode_core::hibernation::evaluate_idle_policy(&candidate, &settings)
+            if noyce_core::hibernation::evaluate_idle_policy(&candidate, &settings)
                 == HibernateDecision::Hibernate
             {
                 list.push((root, record));
@@ -724,10 +723,7 @@ mod tests {
         {
             let guard = db.lock().await;
             let mut map = HashMap::new();
-            map.insert(
-                "s2".to_owned(),
-                state("s2", "/definitely/not/here/gnomcode"),
-            );
+            map.insert("s2".to_owned(), state("s2", "/definitely/not/here/noyce"));
             save_hibernated(&guard, &map).expect("save");
         }
         let (status, text) = post(&app, "/api/v1/sessions/s2/wake", "").await;
@@ -784,13 +780,13 @@ mod tests {
     /// message woke a second agent under the old id that the chat could not see (2026-12-04).
     #[tokio::test]
     async fn a_chat_running_in_another_host_drops_its_stale_mark_instead_of_waking_again() {
-        const CHILD: &str = "GNOMCODE_STALE_HIBERNATION_TEST";
+        const CHILD: &str = "NOYCE_STALE_HIBERNATION_TEST";
         if std::env::var_os(CHILD).is_none() {
             let home = tempfile::tempdir().expect("isolated home");
             let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
                 .args(["--exact", "hibernation::tests::a_chat_running_in_another_host_drops_its_stale_mark_instead_of_waking_again", "--nocapture"])
                 .env(CHILD, "1")
-                .env("GNOMCODE_HOME", home.path())
+                .env("NOYCE_HOME", home.path())
                 .status()
                 .expect("isolated process");
             assert!(status.success());
@@ -799,7 +795,7 @@ mod tests {
         let (app, db) = test_app();
         let repo = tempfile::tempdir().expect("repo");
         let repo_path = repo.path().to_string_lossy().into_owned();
-        gnomcode_pty::save_session_record(&gnomcode_pty::SessionRecord {
+        noyce_pty::save_session_record(&noyce_pty::SessionRecord {
             session_id: "resume-1".into(),
             agent: "codex".into(),
             repo_path: repo_path.clone(),
@@ -840,11 +836,7 @@ mod tests {
         let left = load_hibernated(&*db.lock().await);
         assert!(!left.contains_key("chat-1"));
         assert!(left.contains_key("chat-2"), "other chats keep their mark");
-        assert_eq!(
-            gnomcode_pty::list_active_sessions().len(),
-            1,
-            "no second host"
-        );
+        assert_eq!(noyce_pty::list_active_sessions().len(), 1, "no second host");
     }
 
     #[tokio::test]

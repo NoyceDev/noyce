@@ -28,7 +28,7 @@ const SETTINGS_FILE: &str = "protocol-approvals.json";
 const MAX_PROMPT_BYTES: usize = 64 * 1024;
 
 fn settings_path() -> PathBuf {
-    gnomcode_platform::gnomcode_home().join(SETTINGS_FILE)
+    noyce_platform::noyce_home().join(SETTINGS_FILE)
 }
 
 /// The settings key for an agent that supports protocol mode.
@@ -231,7 +231,7 @@ pub async fn run_protocol_host(
         tokio::process::Command::from(std_command)
     } else {
         let mut command = tokio::process::Command::from(
-            gnomcode_platform::executables::background_agent_command(name),
+            noyce_platform::executables::background_agent_command(name),
         );
         command.arg(subcommand).current_dir(repo);
         command
@@ -494,7 +494,7 @@ where
     )
     .await;
     term.emit(&format!(
-        "[RUN] {} protocol session ready. Approvals appear in the Gnomcode console and phone.\r\n\r\n> ",
+        "[RUN] {} protocol session ready. Approvals appear in the Noyce console and phone.\r\n\r\n> ",
         if ctx.kind == Kind::Codex {
             "Codex"
         } else {
@@ -778,7 +778,7 @@ async fn answer_server_request<W: AsyncWrite + Unpin>(
     wire.send(&json!({
         "jsonrpc": "2.0",
         "id": id,
-        "error": {"code": -32601, "message": "unsupported by Gnomcode protocol host"},
+        "error": {"code": -32601, "message": "unsupported by Noyce protocol host"},
     }))
     .await
 }

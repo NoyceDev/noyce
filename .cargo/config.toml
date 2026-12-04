@@ -1,7 +1,7 @@
-# Cargo build configuration for Gnomcode.
+# Cargo build configuration for Noyce.
 # Strips local source paths and usernames from panic messages and debug strings (SPEC §6.8).
 
 [build]
 rustflags = [
-    "--remap-path-prefix", "crates=/gnomcode/crates",
+    "--remap-path-prefix", "crates=/noyce/crates",
 ]

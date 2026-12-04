@@ -1,6 +1,6 @@
 import {supabase} from './supabase';
 /**
- * Gnomcode notification service for desktop browsers and mobile Progressive Web Apps.
+ * Noyce notification service for desktop browsers and mobile Progressive Web Apps.
  * Supports Web Notification API, Service Worker showNotification, and optional Web Audio chime.
  */
 
@@ -50,7 +50,7 @@ export async function requestNotificationPermission(): Promise<boolean> {
     const permission = await window.Notification.requestPermission();
     return permission === 'granted';
   } catch (err) {
-    console.warn('[Gnomcode] Notification request error:', err);
+    console.warn('[Noyce] Notification request error:', err);
     return false;
   }
 }
@@ -86,13 +86,13 @@ export async function sendAppNotification(payload: NotificationPayload): Promise
   if (!isNotificationSupported()) return false;
   if (window.Notification.permission !== 'granted') return false;
 
-  const title = payload.title || 'Gnomcode';
-  const icon = payload.icon || '/icons/gnomcode-192.png';
+  const title = payload.title || 'Noyce';
+  const icon = payload.icon || '/icons/noyce-192.png';
   const options: NotificationOptions & { renotify?: boolean; vibrate?: number[] } = {
     body: payload.body || '',
     icon,
-    badge: '/icons/gnomcode-192.png',
-    tag: payload.tag || 'gnomcode-alert',
+    badge: '/icons/noyce-192.png',
+    tag: payload.tag || 'noyce-alert',
     data: payload.data || { url: '/console' },
     renotify: true
   };
@@ -114,7 +114,7 @@ export async function sendAppNotification(payload: NotificationPayload): Promise
         return true;
       }
     } catch (err) {
-      console.warn('[Gnomcode] ServiceWorker notification error, falling back to window.Notification:', err);
+      console.warn('[Noyce] ServiceWorker notification error, falling back to window.Notification:', err);
     }
   }
 
@@ -127,7 +127,7 @@ export async function sendAppNotification(payload: NotificationPayload): Promise
     };
     return true;
   } catch (err) {
-    console.warn('[Gnomcode] Desktop notification error:', err);
+    console.warn('[Noyce] Desktop notification error:', err);
     return false;
   }
 }
@@ -138,9 +138,9 @@ export async function triggerTestNotification(): Promise<boolean> {
   if (!granted) return false;
 
   return sendAppNotification({
-    title: 'Gnomcode Notifications Ready',
+    title: 'Noyce Notifications Ready',
     body: 'Alerts are configured for agent turns, approvals and completions on this device.',
-    tag: 'gnomcode-test',
+    tag: 'noyce-test',
     data: { url: '/console' }
   });
 }
@@ -157,12 +157,12 @@ export function registerPwaServiceWorker(): void {
         if (!installingWorker) return;
         installingWorker.addEventListener('statechange', () => {
           if (installingWorker.state === 'installed' && navigator.serviceWorker.controller) {
-            console.info('[Gnomcode] PWA updated in background.');
+            console.info('[Noyce] PWA updated in background.');
           }
         });
       });
     }).catch((err) => {
-      console.warn('[Gnomcode] Service worker registration failed:', err);
+      console.warn('[Noyce] Service worker registration failed:', err);
     });
   });
 }
@@ -197,7 +197,7 @@ function nativePush(): NativePush | undefined {
 }
 
 let nativeListeners = false;
-const NATIVE_PUSH_KEY = 'gnomcode-native-push';
+const NATIVE_PUSH_KEY = 'noyce-native-push';
 
 /** Android app: registers this phone with Firebase and saves its token to the account. */
 async function subscribeNativePush(push: NativePush): Promise<PushSubscriptionResult> {
@@ -233,7 +233,7 @@ export async function subscribeToPushServer(): Promise<PushSubscriptionResult> {
     const isIos = typeof navigator !== 'undefined' && /iPad|iPhone|iPod/.test(navigator.userAgent);
     const standalone = typeof window !== 'undefined' && (window.matchMedia?.('(display-mode: standalone)').matches || (navigator as { standalone?: boolean }).standalone === true);
     if (isIos && !standalone) {
-      return { ok: false, error: 'On iPhone/iPad, add Gnomcode to your Home Screen first to enable notifications.' };
+      return { ok: false, error: 'On iPhone/iPad, add Noyce to your Home Screen first to enable notifications.' };
     }
     return { ok: false, error: 'Push notifications are not supported on this browser.' };
   }

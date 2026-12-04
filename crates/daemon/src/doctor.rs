@@ -1,7 +1,7 @@
-//! Environment and runtime diagnostics for `gnomcode doctor` and `GET /api/v1/doctor`.
+//! Environment and runtime diagnostics for `noyce doctor` and `GET /api/v1/doctor`.
 
 use chrono::{DateTime, Utc};
-use gnomcode_store::Database;
+use noyce_store::Database;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -23,7 +23,7 @@ pub enum CheckStatus {
     Ok,
     /// Non-fatal issue or unconfigured optional capability.
     Warn,
-    /// Actionable failure; `gnomcode doctor` exits non-zero.
+    /// Actionable failure; `noyce doctor` exits non-zero.
     Fail,
 }
 
@@ -46,7 +46,7 @@ pub struct DoctorCheck {
     pub details: Option<serde_json::Value>,
 }
 
-/// Complete diagnostic report returned by `GET /api/v1/doctor` and `gnomcode doctor --json`.
+/// Complete diagnostic report returned by `GET /api/v1/doctor` and `noyce doctor --json`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DoctorReport {
     /// Worst status across all checks.
@@ -55,8 +55,8 @@ pub struct DoctorReport {
     pub ok: bool,
     /// UTC timestamp when diagnostics ran.
     pub checked_at: String,
-    /// Resolved Gnomcode data directory.
-    pub gnomcode_home: String,
+    /// Resolved Noyce data directory.
+    pub noyce_home: String,
     /// Resolved SQLite database path.
     pub db_path: String,
     /// Ordered list of diagnostic checks.
@@ -83,8 +83,8 @@ pub struct AgentCliStatus {
 
 /// Inputs for deterministic evaluation in tests and live execution.
 pub struct DoctorInputs<'a> {
-    /// Resolved `GNOMCODE_HOME` directory.
-    pub gnomcode_home: PathBuf,
+    /// Resolved `NOYCE_HOME` directory.
+    pub noyce_home: PathBuf,
     /// Resolved Claude configuration directory (`CLAUDE_CONFIG_DIR` or `~/.claude`).
     pub claude_config_dir: PathBuf,
     /// Target SQLite database path.
@@ -101,7 +101,7 @@ pub struct DoctorInputs<'a> {
     pub in_daemon: bool,
     /// Live daemon reachability override when running from CLI (`None` = absent/not running).
     pub daemon_reachable: Option<Result<String, String>>,
-    /// Whether keep-awake is enabled (`GNOMCODE_KEEP_AWAKE != "0"`).
+    /// Whether keep-awake is enabled (`NOYCE_KEEP_AWAKE != "0"`).
     pub keep_awake_enabled: bool,
     /// Whether the platform supports keep-awake.
     pub keep_awake_supported: bool,
@@ -128,19 +128,20 @@ pub fn classify_disk_bytes(bytes: u64) -> CheckStatus {
 /// Evaluates all doctor checks from `inputs`.
 #[must_use]
 pub fn evaluate(inputs: &DoctorInputs<'_>) -> DoctorReport {
-    let checks = vec![
+    let mut checks = vec![
         check_agent_clis(&inputs.agent_clis),
         check_claude_signin(&inputs.claude_config_dir, inputs.now),
         check_limit_sources(inputs),
         check_claude_integration(&inputs.claude_config_dir),
         check_daemon(inputs),
-        check_disk_space(&inputs.gnomcode_home, inputs.repo_dir.as_deref()),
+        check_disk_space(&inputs.noyce_home, inputs.repo_dir.as_deref()),
         check_keep_awake(
             inputs.keep_awake_enabled,
             inputs.keep_awake_supported,
             inputs.keep_awake_holds,
         ),
     ];
+    checks.extend(check_legacy_data_folder(&inputs.noyce_home));
     let status = checks
         .iter()
         .map(|c| c.status)
@@ -150,7 +151,7 @@ pub fn evaluate(inputs: &DoctorInputs<'_>) -> DoctorReport {
         status,
         ok: status != CheckStatus::Fail,
         checked_at: inputs.now.to_rfc3339(),
-        gnomcode_home: inputs.gnomcode_home.display().to_string(),
+        noyce_home: inputs.noyce_home.display().to_string(),
         db_path: inputs.db_path.display().to_string(),
         checks,
     }
@@ -216,7 +217,7 @@ fn check_agent_clis(clis: &[AgentCliStatus]) -> DoctorCheck {
 
 fn check_claude_signin(claude_dir: &Path, now: DateTime<Utc>) -> DoctorCheck {
     let creds_path = claude_dir.join(".credentials.json");
-    let Ok(chunk) = gnomcode_platform::read_from_offset(&creds_path, 0) else {
+    let Ok(chunk) = noyce_platform::read_from_offset(&creds_path, 0) else {
         return DoctorCheck {
             id: "claude_signin".into(),
             label: "Claude sign-in".into(),
@@ -325,7 +326,7 @@ fn check_limit_sources(inputs: &DoctorInputs<'_>) -> DoctorCheck {
             label: "Limit sources".into(),
             status: CheckStatus::Fail,
             summary: format!("Could not open database: {error}"),
-            fix: Some("Check GNOMCODE_HOME directory permissions and database integrity.".into()),
+            fix: Some("Check NOYCE_HOME directory permissions and database integrity.".into()),
             details: None,
         };
     }
@@ -333,11 +334,11 @@ fn check_limit_sources(inputs: &DoctorInputs<'_>) -> DoctorCheck {
         .db
         .and_then(|db| db.get_latest_quota_snapshots().ok())
         .unwrap_or_default();
-    let consent_path = inputs.gnomcode_home.join("vendor-limits.json");
+    let consent_path = inputs.noyce_home.join("vendor-limits.json");
     let claude_api = crate::vendor_limits::enabled_in(&consent_path, "claude");
     let claude_statusline = inputs
-        .gnomcode_home
-        .join(gnomcode_ingest::CLAUDE_LIMITS_FILE)
+        .noyce_home
+        .join(noyce_ingest::CLAUDE_LIMITS_FILE)
         .is_file();
     let antigravity_api = crate::vendor_limits::enabled_in(&consent_path, "antigravity");
 
@@ -421,9 +422,7 @@ fn check_limit_sources(inputs: &DoctorInputs<'_>) -> DoctorCheck {
             label: "Limit sources".into(),
             status: CheckStatus::Warn,
             summary: issues.join("; "),
-            fix: Some(
-                "Run `gnomcode limits check <provider>` or verify sign-in/running IDE.".into(),
-            ),
+            fix: Some("Run `noyce limits check <provider>` or verify sign-in/running IDE.".into()),
             details,
         };
     }
@@ -434,8 +433,7 @@ fn check_limit_sources(inputs: &DoctorInputs<'_>) -> DoctorCheck {
             status: CheckStatus::Warn,
             summary: "No opt-in limit sources enabled and no quota readings recorded".into(),
             fix: Some(
-                "Run `gnomcode limits enable claude` or `gnomcode limits enable antigravity`."
-                    .into(),
+                "Run `noyce limits enable claude` or `noyce limits enable antigravity`.".into(),
             ),
             details,
         };
@@ -447,7 +445,7 @@ fn check_limit_sources(inputs: &DoctorInputs<'_>) -> DoctorCheck {
             status: CheckStatus::Warn,
             summary: parts.join(" | "),
             fix: Some(
-                "Run `gnomcode limits check claude` or start the daemon to refresh limits.".into(),
+                "Run `noyce limits check claude` or start the daemon to refresh limits.".into(),
             ),
             details,
         };
@@ -470,7 +468,7 @@ pub(crate) fn check_claude_integration(claude_dir: &Path) -> DoctorCheck {
             label: "Claude integration".into(),
             status: CheckStatus::Warn,
             summary: "Claude settings.json not found; hook and status line not installed".into(),
-            fix: Some("Run `gnomcode integrate claude` to install hooks and status line.".into()),
+            fix: Some("Run `noyce integrate claude` to install hooks and status line.".into()),
             details: Some(serde_json::json!({
                 "hook_installed": false,
                 "status_line_installed": false,
@@ -494,7 +492,7 @@ pub(crate) fn check_claude_integration(claude_dir: &Path) -> DoctorCheck {
             status: CheckStatus::Fail,
             summary: "Claude settings.json contains invalid JSON".into(),
             fix: Some(
-                "Fix JSON syntax in Claude settings.json and re-run `gnomcode integrate claude`."
+                "Fix JSON syntax in Claude settings.json and re-run `noyce integrate claude`."
                     .into(),
             ),
             details: None,
@@ -507,7 +505,7 @@ pub(crate) fn check_claude_integration(claude_dir: &Path) -> DoctorCheck {
             status: CheckStatus::Fail,
             summary: "Claude settings.json must be a JSON object".into(),
             fix: Some(
-                "Fix Claude settings.json structure and re-run `gnomcode integrate claude`.".into(),
+                "Fix Claude settings.json structure and re-run `noyce integrate claude`.".into(),
             ),
             details: None,
         };
@@ -521,25 +519,18 @@ pub(crate) fn check_claude_integration(claude_dir: &Path) -> DoctorCheck {
                     .get("hooks")
                     .and_then(serde_json::Value::as_array)
                     .is_some_and(|handlers| {
-                        handlers.iter().any(|handler| {
-                            let cmd = handler
-                                .get("command")
-                                .and_then(serde_json::Value::as_str)
-                                .unwrap_or("");
-                            let is_gnomcode = Path::new(cmd)
-                                .file_name()
-                                .and_then(|name| name.to_str())
-                                .is_some_and(|name| ["gnomcode", "gnomcode.exe"].contains(&name));
-                            is_gnomcode && handler.get("args") == Some(&serde_json::json!(["hook"]))
-                        })
+                        handlers
+                            .iter()
+                            .any(noyce_core::integration::is_own_hook_handler)
                     })
             })
         });
     let status_line_cmd = settings
         .pointer("/statusLine/command")
         .and_then(serde_json::Value::as_str);
-    let status_line_installed =
-        status_line_cmd.is_some_and(|cmd| cmd.contains("gnomcode") && cmd.ends_with(" statusline"));
+    let status_line_installed = status_line_cmd.is_some_and(|cmd| {
+        noyce_core::integration::is_own_status_line(cmd) && cmd.ends_with(" statusline")
+    });
     let custom_status_line = status_line_cmd.is_some() && !status_line_installed;
     let details = Some(serde_json::json!({
         "hook_installed": hook_installed,
@@ -561,7 +552,7 @@ pub(crate) fn check_claude_integration(claude_dir: &Path) -> DoctorCheck {
             label: "Claude integration".into(),
             status: CheckStatus::Warn,
             summary: "Claude guardrail hook installed; custom status line preserved".into(),
-            fix: Some("Run `gnomcode limits enable claude` to read Claude limits without replacing your status line.".into()),
+            fix: Some("Run `noyce limits enable claude` to read Claude limits without replacing your status line.".into()),
             details,
         },
         (true, false) => DoctorCheck {
@@ -569,7 +560,7 @@ pub(crate) fn check_claude_integration(claude_dir: &Path) -> DoctorCheck {
             label: "Claude integration".into(),
             status: CheckStatus::Warn,
             summary: "Claude guardrail hook installed; limits status line missing".into(),
-            fix: Some("Run `gnomcode integrate claude` to install the limits status line.".into()),
+            fix: Some("Run `noyce integrate claude` to install the limits status line.".into()),
             details,
         },
         (false, true) => DoctorCheck {
@@ -577,7 +568,7 @@ pub(crate) fn check_claude_integration(claude_dir: &Path) -> DoctorCheck {
             label: "Claude integration".into(),
             status: CheckStatus::Warn,
             summary: "Claude limits status line installed; guardrail hook missing".into(),
-            fix: Some("Run `gnomcode integrate claude` to install the guardrail hook.".into()),
+            fix: Some("Run `noyce integrate claude` to install the guardrail hook.".into()),
             details,
         },
         (false, false) => DoctorCheck {
@@ -585,7 +576,7 @@ pub(crate) fn check_claude_integration(claude_dir: &Path) -> DoctorCheck {
             label: "Claude integration".into(),
             status: CheckStatus::Warn,
             summary: "Claude guardrail hook and status line not installed".into(),
-            fix: Some("Run `gnomcode integrate claude` to install them.".into()),
+            fix: Some("Run `noyce integrate claude` to install them.".into()),
             details,
         },
     }
@@ -624,7 +615,7 @@ fn check_daemon(inputs: &DoctorInputs<'_>) -> DoctorCheck {
             label: "Daemon".into(),
             status: CheckStatus::Fail,
             summary: reason.clone(),
-            fix: Some("Restart the daemon with `gnomcode daemon`.".into()),
+            fix: Some("Restart the daemon with `noyce daemon`.".into()),
             details: Some(serde_json::json!({ "reachable": false })),
         },
         None => DoctorCheck {
@@ -632,14 +623,14 @@ fn check_daemon(inputs: &DoctorInputs<'_>) -> DoctorCheck {
             label: "Daemon".into(),
             status: CheckStatus::Warn,
             summary: "Daemon is not running".into(),
-            fix: Some("Start the daemon with `gnomcode daemon`.".into()),
+            fix: Some("Start the daemon with `noyce daemon`.".into()),
             details: Some(serde_json::json!({ "reachable": false })),
         },
     }
 }
 
-fn check_disk_space(gnomcode_home: &Path, repo_dir: Option<&Path>) -> DoctorCheck {
-    let mut targets = vec![("gnomcode_home", gnomcode_home.to_path_buf())];
+fn check_disk_space(noyce_home: &Path, repo_dir: Option<&Path>) -> DoctorCheck {
+    let mut targets = vec![("noyce_home", noyce_home.to_path_buf())];
     if let Some(repo) = repo_dir {
         targets.push(("repo", repo.to_path_buf()));
     }
@@ -648,7 +639,7 @@ fn check_disk_space(gnomcode_home: &Path, repo_dir: Option<&Path>) -> DoctorChec
     let mut details_rows = Vec::new();
 
     for (name, path) in targets {
-        let free = gnomcode_platform::disk_free_bytes(&path);
+        let free = noyce_platform::disk_free_bytes(&path);
         match free {
             Some(bytes) => {
                 let status = classify_disk_bytes(bytes);
@@ -695,6 +686,27 @@ fn check_disk_space(gnomcode_home: &Path, repo_dir: Option<&Path>) -> DoctorChec
     }
 }
 
+/// Warns while data still lives in the pre-rename `.gnomcode` folder (the move failed or is pending).
+fn check_legacy_data_folder(home: &Path) -> Option<DoctorCheck> {
+    if home.file_name()? != noyce_platform::home_migration::LEGACY_DIR_NAME {
+        return None;
+    }
+    Some(DoctorCheck {
+        id: "data_folder".into(),
+        label: "Data folder".into(),
+        status: CheckStatus::Warn,
+        summary: format!(
+            "Data is still in the old Gnomcode folder {} because it could not be moved to .noyce yet",
+            home.display()
+        ),
+        fix: Some(
+            "Close every Noyce or Gnomcode window, tray icon and terminal session, then start Noyce again to finish the move. Nothing is lost meanwhile."
+                .into(),
+        ),
+        details: None,
+    })
+}
+
 fn check_keep_awake(enabled: bool, supported: bool, holds: Option<usize>) -> DoctorCheck {
     let details = Some(serde_json::json!({
         "enabled": enabled,
@@ -706,10 +718,9 @@ fn check_keep_awake(enabled: bool, supported: bool, holds: Option<usize>) -> Doc
             id: "keep_awake".into(),
             label: "Keep-awake".into(),
             status: CheckStatus::Warn,
-            summary: "Keep-awake disabled (GNOMCODE_KEEP_AWAKE=0)".into(),
+            summary: "Keep-awake disabled (NOYCE_KEEP_AWAKE=0)".into(),
             fix: Some(
-                "Unset GNOMCODE_KEEP_AWAKE to prevent sleep during active or scheduled work."
-                    .into(),
+                "Unset NOYCE_KEEP_AWAKE to prevent sleep during active or scheduled work.".into(),
             ),
             details,
         };
@@ -775,8 +786,7 @@ fn format_bytes(bytes: u64) -> String {
 }
 
 pub(crate) async fn probe_one_cli(agent: &'static str) -> AgentCliStatus {
-    let Some((program, args)) = gnomcode_platform::executables::resolve_agent_executable(agent)
-    else {
+    let Some((program, args)) = noyce_platform::executables::resolve_agent_executable(agent) else {
         return AgentCliStatus {
             agent: agent.to_owned(),
             detected: false,
@@ -790,9 +800,8 @@ pub(crate) async fn probe_one_cli(agent: &'static str) -> AgentCliStatus {
     } else {
         format!("{program} {}", args.join(" "))
     };
-    let mut command = tokio::process::Command::from(
-        gnomcode_platform::executables::background_agent_command(agent),
-    );
+    let mut command =
+        tokio::process::Command::from(noyce_platform::executables::background_agent_command(agent));
     command
         .arg("--version")
         .stdin(Stdio::null())
@@ -876,7 +885,7 @@ async fn probe_agent_clis() -> Vec<AgentCliStatus> {
 }
 
 fn keep_awake_enabled_env() -> bool {
-    std::env::var_os("GNOMCODE_KEEP_AWAKE").is_none_or(|v| v != "0")
+    noyce_core::env::var_os("KEEP_AWAKE").is_none_or(|v| v != "0")
 }
 
 /// Runs diagnostics from inside the daemon process.
@@ -893,7 +902,7 @@ pub async fn run_for_daemon(
     let keep_awake_holds = Some(crate::automation::keep_awake_holds());
     let db_guard = db.lock().await;
     let inputs = DoctorInputs {
-        gnomcode_home: gnomcode_platform::gnomcode_home(),
+        noyce_home: noyce_platform::noyce_home(),
         claude_config_dir: crate::vendor_limits::claude_config_dir(),
         db_path: db_path.to_path_buf(),
         repo_dir: repo_dir.or_else(|| std::env::current_dir().ok()),
@@ -903,7 +912,7 @@ pub async fn run_for_daemon(
         in_daemon: true,
         daemon_reachable: None,
         keep_awake_enabled: keep_awake_enabled_env(),
-        keep_awake_supported: gnomcode_platform::keepawake::is_supported(),
+        keep_awake_supported: noyce_platform::keepawake::is_supported(),
         keep_awake_holds,
         agent_clis,
         provider_issues,
@@ -988,7 +997,7 @@ async fn query_running_daemon(
 
 /// Runs diagnostics for the CLI, querying the running daemon when reachable.
 pub async fn run_for_cli(db_path: &Path, repo_dir: Option<PathBuf>) -> DoctorReport {
-    let home = gnomcode_platform::gnomcode_home();
+    let home = noyce_platform::noyce_home();
     let effective_repo = repo_dir.or_else(|| std::env::current_dir().ok());
     let (live_report, daemon_reachable) =
         query_running_daemon(&home, effective_repo.as_deref()).await;
@@ -1005,7 +1014,7 @@ pub async fn run_for_cli(db_path: &Path, repo_dir: Option<PathBuf>) -> DoctorRep
         (None, None)
     };
     let inputs = DoctorInputs {
-        gnomcode_home: home,
+        noyce_home: home,
         claude_config_dir: crate::vendor_limits::claude_config_dir(),
         db_path: db_path.to_path_buf(),
         repo_dir: effective_repo,
@@ -1015,7 +1024,7 @@ pub async fn run_for_cli(db_path: &Path, repo_dir: Option<PathBuf>) -> DoctorRep
         in_daemon: false,
         daemon_reachable,
         keep_awake_enabled: keep_awake_enabled_env(),
-        keep_awake_supported: gnomcode_platform::keepawake::is_supported(),
+        keep_awake_supported: noyce_platform::keepawake::is_supported(),
         keep_awake_holds: None,
         agent_clis,
         provider_issues: Vec::new(),
@@ -1026,11 +1035,11 @@ pub async fn run_for_cli(db_path: &Path, repo_dir: Option<PathBuf>) -> DoctorRep
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gnomcode_core::{QuotaSnapshot, QuotaWindow, TrustLevel};
+    use noyce_core::{QuotaSnapshot, QuotaWindow, TrustLevel};
 
     fn base_inputs<'a>(home: &Path, claude: &Path, db: Option<&'a Database>) -> DoctorInputs<'a> {
         DoctorInputs {
-            gnomcode_home: home.to_path_buf(),
+            noyce_home: home.to_path_buf(),
             claude_config_dir: claude.to_path_buf(),
             db_path: home.join("state.db"),
             repo_dir: Some(home.to_path_buf()),
@@ -1059,6 +1068,14 @@ mod tests {
             .iter()
             .find(|c| c.id == id)
             .expect("missing check")
+    }
+
+    #[test]
+    fn legacy_data_folder_is_flagged_only_when_in_use() {
+        assert!(check_legacy_data_folder(Path::new("/home/me/.noyce")).is_none());
+        let check = check_legacy_data_folder(Path::new("/home/me/.gnomcode")).unwrap();
+        assert_eq!(check.status, CheckStatus::Warn);
+        assert!(check.fix.unwrap().contains("start Noyce again"));
     }
 
     #[test]
@@ -1157,10 +1174,10 @@ mod tests {
             serde_json::json!({
                 "hooks": {
                     "PreToolUse": [{
-                        "hooks": [{"type": "command", "command": "gnomcode", "args": ["hook"]}]
+                        "hooks": [{"type": "command", "command": "noyce", "args": ["hook"]}]
                     }]
                 },
-                "statusLine": {"type": "command", "command": "\"/usr/bin/gnomcode\" statusline"}
+                "statusLine": {"type": "command", "command": "\"/usr/bin/noyce\" statusline"}
             })
             .to_string(),
         )
@@ -1200,7 +1217,7 @@ mod tests {
             observed_at: now - chrono::Duration::seconds(45),
             origin: String::new(),
         };
-        let cp = gnomcode_store::SourceCheckpoint {
+        let cp = noyce_store::SourceCheckpoint {
             file_path: "vendor:claude".into(),
             last_read_offset: 0,
             file_size: 0,

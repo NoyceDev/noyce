@@ -95,7 +95,7 @@ mod tests {
     use super::*;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
-    use gnomcode_store::Database;
+    use noyce_store::Database;
     use std::sync::Arc;
     use tokio::sync::Mutex;
     use tower::ServiceExt as _;
@@ -173,7 +173,7 @@ mod tests {
 
     #[tokio::test]
     async fn remote_pairing_status_and_revoke_endpoints() {
-        if std::env::var_os("GNOMCODE_TEST_ISOLATED_REMOTE").is_none() {
+        if std::env::var_os("NOYCE_TEST_ISOLATED_REMOTE").is_none() {
             let home = tempfile::tempdir().expect("isolated home");
             let output =
                 std::process::Command::new(std::env::current_exe().expect("test executable"))
@@ -181,8 +181,8 @@ mod tests {
                         "--exact",
                         "api::tests::remote_pairing_status_and_revoke_endpoints",
                     ])
-                    .env("GNOMCODE_HOME", home.path())
-                    .env("GNOMCODE_TEST_ISOLATED_REMOTE", "1")
+                    .env("NOYCE_HOME", home.path())
+                    .env("NOYCE_TEST_ISOLATED_REMOTE", "1")
                     .output()
                     .expect("isolated test");
             assert!(

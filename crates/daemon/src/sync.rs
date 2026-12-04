@@ -7,8 +7,8 @@
 //! - HMAC-SHA256 privacy-preserving project key generation (`SPEC §3.15.D`).
 
 use chrono::{DateTime, Utc};
-use gnomcode_store::Database;
 use hmac::{Hmac, KeyInit, Mac};
+use noyce_store::Database;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::Sha256;
@@ -113,7 +113,7 @@ pub fn hash_project_key(org_salt: &[u8], canonical_project_name: &str) -> String
     format!("proj_{hex}")
 }
 
-fn build_remote_snapshot(db: &Database) -> Result<Value, gnomcode_store::Error> {
+fn build_remote_snapshot(db: &Database) -> Result<Value, noyce_store::Error> {
     let today = db.generate_usage_report_timeline("today", None, None)?;
     let week = db.generate_usage_report_timeline("7d", None, None)?;
     let month = db.generate_usage_report_timeline("30d", None, None)?;
@@ -182,9 +182,7 @@ fn build_remote_snapshot(db: &Database) -> Result<Value, gnomcode_store::Error> 
 
 /// Quota for the synced snapshot: one reading per pool (the newest across origins, as before
 /// per-account limits) with the origin blanked, so no WSL distro name leaves this computer.
-fn synced_quota(
-    mut snapshots: Vec<gnomcode_core::QuotaSnapshot>,
-) -> Vec<gnomcode_core::QuotaSnapshot> {
+fn synced_quota(mut snapshots: Vec<noyce_core::QuotaSnapshot>) -> Vec<noyce_core::QuotaSnapshot> {
     snapshots.sort_by_key(|q| std::cmp::Reverse(q.observed_at));
     let mut seen = std::collections::HashSet::new();
     snapshots.retain(|q| seen.insert((q.provider.clone(), q.limit_id.clone(), q.window)));
@@ -315,7 +313,7 @@ async fn poll_devices(
     db: &Arc<Mutex<Database>>,
     remote: &crate::remote::RemoteManager,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let path = gnomcode_platform::gnomcode_home().join("session.json");
+    let path = noyce_platform::noyce_home().join("session.json");
     if let Some(auth) = read_cloud_auth(client, &path).await? {
         remote.devices.poll(client, &auth, db.clone()).await?;
         let devices = remote.devices.view().await;
@@ -333,7 +331,7 @@ async fn push_notifications(
     db: &Arc<Mutex<Database>>,
     auth: &CloudAuth,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let Some(brand) = gnomcode_core::branding::branding() else {
+    let Some(brand) = noyce_core::branding::branding() else {
         return Ok(());
     };
     push_notifications_to_url(client, db, auth, &brand.base_url).await
@@ -391,7 +389,7 @@ async fn push_snapshot(
     db: &Arc<Mutex<Database>>,
     remote: &crate::remote::RemoteManager,
 ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
-    let session_path = gnomcode_platform::gnomcode_home().join("session.json");
+    let session_path = noyce_platform::noyce_home().join("session.json");
     let Some(CloudAuth {
         user_id,
         access_token,
@@ -432,8 +430,8 @@ const USAGE_SYNC_BATCH: usize = 500;
 pub(crate) fn build_usage_sync_payloads(
     user_id: &str,
     desktop_id: &str,
-    sessions: &[gnomcode_store::CloudSessionMeta],
-    records: &[gnomcode_store::CloudUsageRecord],
+    sessions: &[noyce_store::CloudSessionMeta],
+    records: &[noyce_store::CloudUsageRecord],
 ) -> (Vec<Value>, Vec<Value>) {
     let session_rows = sessions
         .iter()
@@ -500,7 +498,7 @@ async fn push_usage_history_step(
         return Ok(false);
     }
 
-    let session_path = gnomcode_platform::gnomcode_home().join("session.json");
+    let session_path = noyce_platform::noyce_home().join("session.json");
     let Some(auth) = read_cloud_auth(client, &session_path).await? else {
         let mut status = USAGE_SYNC_STATUS.lock().await;
         status.state = "unpaired";
@@ -549,7 +547,7 @@ pub(crate) async fn push_usage_batches(
             let sessions = guard
                 .read_session_meta_batch(wm.last_session_event_at.as_deref(), USAGE_SYNC_BATCH)?;
             let records = guard.read_usage_sync_batch(wm.last_usage_rowid, USAGE_SYNC_BATCH)?;
-            Ok::<_, gnomcode_store::Error>((wm, sessions, records))
+            Ok::<_, noyce_store::Error>((wm, sessions, records))
         })
         .await??;
 
@@ -557,7 +555,7 @@ pub(crate) async fn push_usage_batches(
             break;
         }
 
-        let raw_records: Vec<gnomcode_store::CloudUsageRecord> =
+        let raw_records: Vec<noyce_store::CloudUsageRecord> =
             records.iter().map(|(_, r)| r.clone()).collect();
         let (session_rows, usage_rows) =
             build_usage_sync_payloads(&auth.user_id, desktop_id, &sessions, &raw_records);
@@ -629,7 +627,7 @@ pub(crate) async fn restore_usage_history(
         .timeout(Duration::from_secs(30))
         .build()
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let session_path = gnomcode_platform::gnomcode_home().join("session.json");
+    let session_path = noyce_platform::noyce_home().join("session.json");
     let auth = read_cloud_auth(&client, &session_path)
         .await
         .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?
@@ -641,7 +639,7 @@ pub(crate) async fn restore_usage_history(
     let mut sessions = Vec::new();
     let mut offset = 0usize;
     loop {
-        let page: Vec<gnomcode_store::CloudSessionMeta> = client
+        let page: Vec<noyce_store::CloudSessionMeta> = client
             .get(format!(
                 "{}/rest/v1/gnomcode_session_meta?user_id=eq.{}&select=session_id,agent,surface,model,project_name,started_at,last_event_at&order=started_at.asc&limit=1000&offset={offset}",
                 auth.base_url, auth.user_id
@@ -667,7 +665,7 @@ pub(crate) async fn restore_usage_history(
     let mut records = Vec::new();
     let mut offset = 0usize;
     loop {
-        let page: Vec<gnomcode_store::CloudUsageRecord> = client
+        let page: Vec<noyce_store::CloudUsageRecord> = client
             .get(format!(
                 "{}/rest/v1/gnomcode_usage_record?user_id=eq.{}&select=dedup_key,session_id,timestamp,model,input_tokens,output_tokens,reasoning_tokens,cache_read_tokens,cache_write_5m_tokens,cache_write_1h_tokens,context_tokens,context_window,cost_usd,cache_savings_usd,cost_basis,pricing_version&order=timestamp.asc&limit=1000&offset={offset}",
                 auth.base_url, auth.user_id
@@ -718,7 +716,7 @@ pub(crate) async fn delete_cloud_usage_history(
         .timeout(Duration::from_secs(30))
         .build()
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let session_path = gnomcode_platform::gnomcode_home().join("session.json");
+    let session_path = noyce_platform::noyce_home().join("session.json");
     let auth = read_cloud_auth(&client, &session_path)
         .await
         .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?
@@ -807,7 +805,7 @@ async fn credential_lock(path: &std::path::Path) -> Result<std::fs::File, std::i
     }
     let lock_path = path.with_extension("json.lock");
     for _ in 0..150 {
-        match gnomcode_platform::open_exclusive_lock(&lock_path) {
+        match noyce_platform::open_exclusive_lock(&lock_path) {
             Ok(file) => return Ok(file),
             Err(error)
                 if error.kind() == std::io::ErrorKind::WouldBlock
@@ -836,10 +834,7 @@ pub(crate) async fn save_cloud_session(
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let _guard = AUTH_REFRESH_LOCK.lock().await;
     let _file_guard = credential_lock(path).await?;
-    gnomcode_platform::write_private_file(
-        path,
-        &serde_json::to_vec(&stored_auth_session(session))?,
-    )?;
+    noyce_platform::write_private_file(path, &serde_json::to_vec(&stored_auth_session(session))?)?;
     Ok(())
 }
 
@@ -909,7 +904,7 @@ pub(crate) async fn read_cloud_auth(
                 .unwrap_or(3600);
             session["expires_at"] = json!(chrono::Utc::now().timestamp() + expires_in);
         }
-        gnomcode_platform::write_private_file(
+        noyce_platform::write_private_file(
             session_path,
             &serde_json::to_vec(&stored_auth_session(&session))?,
         )?;
@@ -967,10 +962,10 @@ pub(crate) async fn validate_session(
 }
 
 pub(crate) fn cloud_config() -> (String, String) {
-    let brand = gnomcode_core::branding::branding();
-    let url = std::env::var("GNOMCODE_SUPABASE_URL")
+    let brand = noyce_core::branding::branding();
+    let url = noyce_core::env::var("SUPABASE_URL")
         .unwrap_or_else(|_| brand.map(|b| b.supabase_url.clone()).unwrap_or_default());
-    let key = std::env::var("GNOMCODE_SUPABASE_KEY").unwrap_or_else(|_| {
+    let key = noyce_core::env::var("SUPABASE_KEY").unwrap_or_else(|_| {
         brand
             .map(|b| b.supabase_publishable_key.clone())
             .unwrap_or_default()
@@ -981,10 +976,8 @@ pub(crate) fn cloud_config() -> (String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gnomcode_core::{
-        AgentId, Project, Session, SessionState, Surface, TrustLevel, UsageRecord,
-    };
-    use gnomcode_store::SourceCheckpoint;
+    use noyce_core::{AgentId, Project, Session, SessionState, Surface, TrustLevel, UsageRecord};
+    use noyce_store::SourceCheckpoint;
 
     #[test]
     fn saved_credentials_exclude_oauth_provider_tokens() {
@@ -997,7 +990,7 @@ mod tests {
 
     #[test]
     fn project_key_hashing_is_deterministic_and_prefixes_proj() {
-        let salt = b"gnomcode-test-org-salt-123456";
+        let salt = b"noyce-test-org-salt-123456";
         let h1 = hash_project_key(salt, "github.com/mwahaj36/gnomcode");
         let h2 = hash_project_key(salt, "github.com/mwahaj36/gnomcode");
         let h3 = hash_project_key(salt, "github.com/other/project");
@@ -1011,8 +1004,8 @@ mod tests {
     #[test]
     fn remote_snapshot_reports_total_beyond_the_session_limit() {
         use chrono::Utc;
-        use gnomcode_core::{AgentId, Project, Session, SessionState, Surface};
-        use gnomcode_store::{Database, SourceCheckpoint};
+        use noyce_core::{AgentId, Project, Session, SessionState, Surface};
+        use noyce_store::{Database, SourceCheckpoint};
 
         let mut db = Database::open_in_memory().expect("database");
         let project = Project::from_origin(None, "/test/project", None);
@@ -1056,8 +1049,8 @@ mod tests {
     #[test]
     fn remote_snapshot_contains_no_local_project_path_or_pairing_token() {
         use chrono::Utc;
-        use gnomcode_core::{AgentId, Project, Session, SessionState, Surface};
-        use gnomcode_store::{Database, SourceCheckpoint};
+        use noyce_core::{AgentId, Project, Session, SessionState, Surface};
+        use noyce_store::{Database, SourceCheckpoint};
 
         let mut db = Database::open_in_memory().expect("database");
         let project = Project::from_origin(None, "/private/client/source", None);
@@ -1081,19 +1074,19 @@ mod tests {
             fingerprint: "test".to_owned(),
             last_ingested_at: Utc::now(),
         };
-        let quota = gnomcode_core::QuotaSnapshot {
+        let quota = noyce_core::QuotaSnapshot {
             provider: "codex".into(),
             limit_id: "pool".into(),
-            window: gnomcode_core::QuotaWindow::FiveHour,
+            window: noyce_core::QuotaWindow::FiveHour,
             used_pct: 10.0,
             resets_at: None,
             plan: None,
-            basis: gnomcode_core::TrustLevel::Exact,
+            basis: noyce_core::TrustLevel::Exact,
             observed_at: Utc::now(),
             origin: String::new(),
         };
         // A usage row, so the per-range project totals are not empty and their keys are checked.
-        let usage = gnomcode_core::UsageRecord {
+        let usage = noyce_core::UsageRecord {
             dedup_key: "codex:test:1".to_owned(),
             session_id: "codex:test".to_owned(),
             timestamp: Utc::now(),
@@ -1108,7 +1101,7 @@ mod tests {
             context_window: Some(200_000),
             cost_usd: 0.004,
             cache_savings_usd: 0.0,
-            cost_basis: gnomcode_core::TrustLevel::Exact,
+            cost_basis: noyce_core::TrustLevel::Exact,
             pricing_version: "v1".to_owned(),
         };
         db.commit_batch(&[project], &[session], &[usage], &[], &[quota], &checkpoint)
@@ -1373,9 +1366,9 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         let db = Database::open_in_memory().expect("db");
-        let payload = gnomcode_core::notifications::RedactedNotificationPayload {
-            event: gnomcode_core::notifications::NotificationEventKind::BudgetExceeded,
-            agent: "Gnomcode".to_owned(),
+        let payload = noyce_core::notifications::RedactedNotificationPayload {
+            event: noyce_core::notifications::NotificationEventKind::BudgetExceeded,
+            agent: "Noyce".to_owned(),
             session_title: "Secret repo title".to_owned(),
         };
         assert!(

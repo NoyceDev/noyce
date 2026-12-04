@@ -7,7 +7,7 @@
 //! permissions rather than `accept`.
 
 use crate::Error;
-use gnomcode_core::redact::redact_summary;
+use noyce_core::redact::redact_summary;
 use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
@@ -145,7 +145,7 @@ fn command_session_scope(params: &Value) -> Option<String> {
     }
     let scope = format!("{command} in {cwd}");
     (redact_summary("", &scope) == scope
-        && gnomcode_core::redact::redact_chat_content(&scope) == scope
+        && noyce_core::redact::redact_chat_content(&scope) == scope
         && !scope.chars().any(char::is_control))
     .then_some(scope)
 }
@@ -209,8 +209,8 @@ pub async fn send_initialize<W: AsyncWrite + Unpin>(writer: &mut W, id: u64) -> 
         "method": "initialize",
         "params": {
             "clientInfo": {
-                "name": "gnomcode",
-                "title": "Gnomcode",
+                "name": "noyce",
+                "title": "Noyce",
                 "version": env!("CARGO_PKG_VERSION"),
             },
             "capabilities": {

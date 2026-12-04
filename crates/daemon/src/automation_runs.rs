@@ -1,6 +1,6 @@
 //! Durable execution of approved recurring jobs and bot tasks.
 
-use gnomcode_store::Database;
+use noyce_store::Database;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{path::Path, sync::Arc};
@@ -197,7 +197,7 @@ async fn launch(db: &Arc<Mutex<Database>>, run: &AutomationRun) -> Result<(), St
     let cwd = isolated
         .as_ref()
         .map_or_else(|| repo.to_path_buf(), |record| record.cwd.clone().into());
-    let record = match gnomcode_pty::launch_session_with_env(
+    let record = match noyce_pty::launch_session_with_env(
         &run.session_id,
         &run.request.agent,
         &cwd,
@@ -227,7 +227,7 @@ async fn launch(db: &Arc<Mutex<Database>>, run: &AutomationRun) -> Result<(), St
             .and_then(|()| guard.rename_chat(&record.session_id, &run.request.name))
     };
     if let Err(error) = saved {
-        let _ = gnomcode_pty::stop_session(&record.session_id).await;
+        let _ = noyce_pty::stop_session(&record.session_id).await;
         return Err(error.to_string());
     }
     Ok(())
@@ -252,8 +252,8 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>) -> Result<(), String> {
         if run.status == RunStatus::AwaitingApproval {
             if let Some(id) = &run.approval_id {
                 match crate::approvals::global().state(id) {
-                    Some(gnomcode_core::approval::State::Allowed) => run.status = RunStatus::Queued,
-                    Some(gnomcode_core::approval::State::Pending) => continue,
+                    Some(noyce_core::approval::State::Allowed) => run.status = RunStatus::Queued,
+                    Some(noyce_core::approval::State::Pending) => continue,
                     _ => {
                         run.status = RunStatus::Failed;
                         run.error = Some("Approval expired, was denied, or was lost after restart. Create a new run to try again.".into());
@@ -303,9 +303,9 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>) -> Result<(), String> {
                 run.error = Some("Execution was interrupted. Inspect the linked terminal before retrying; the task was not replayed.".into());
             }
             RunStatus::Stopping => stop_owned(&mut run).await,
-            RunStatus::Running => match gnomcode_pty::load_session_record(&run.session_id) {
-                Ok(record) if gnomcode_pty::host_is_running(&run.session_id).unwrap_or(false) => {
-                    let busy = gnomcode_pty::turn_busy(&record).await;
+            RunStatus::Running => match noyce_pty::load_session_record(&run.session_id) {
+                Ok(record) if noyce_pty::host_is_running(&run.session_id).unwrap_or(false) => {
+                    let busy = noyce_pty::turn_busy(&record).await;
                     let (spent, fresh_idle) = {
                         let guard = db.lock().await;
                         let spent = record
@@ -318,7 +318,7 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>) -> Result<(), String> {
                             .iter()
                             .any(|session| {
                                 Some(session.id.as_str()) == record.native_id.as_deref()
-                                    && session.state == gnomcode_core::SessionState::Idle
+                                    && session.state == noyce_core::SessionState::Idle
                                     && run
                                         .submitted_at
                                         .as_deref()
@@ -354,8 +354,7 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>) -> Result<(), String> {
                         || matches!(
                             native_state,
                             Some(
-                                gnomcode_core::SessionState::Thinking
-                                    | gnomcode_core::SessionState::Tool
+                                noyce_core::SessionState::Thinking | noyce_core::SessionState::Tool
                             )
                         );
                     if working {
@@ -364,7 +363,7 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>) -> Result<(), String> {
                     if fresh_idle
                         || run.saw_busy
                             && (busy == Some(false)
-                                || native_state == Some(gnomcode_core::SessionState::Idle))
+                                || native_state == Some(noyce_core::SessionState::Idle))
                     {
                         run.status = RunStatus::Completed;
                     }
@@ -422,9 +421,9 @@ pub(crate) async fn serve(db: Arc<Mutex<Database>>) {
 }
 
 async fn stop_owned(run: &mut AutomationRun) {
-    let result = match gnomcode_pty::host_is_running(&run.session_id) {
+    let result = match noyce_pty::host_is_running(&run.session_id) {
         Ok(false) => Ok(()),
-        Ok(true) => gnomcode_pty::stop_session(&run.session_id).await,
+        Ok(true) => noyce_pty::stop_session(&run.session_id).await,
         Err(error) => Err(error),
     };
     match result {
@@ -476,12 +475,12 @@ mod tests {
 
     #[tokio::test]
     async fn hosted_worker_receives_prompt_once_and_reports_observed_completion() {
-        const CHILD: &str = "GNOMCODE_AUTOMATION_WORKER_TEST";
+        const CHILD: &str = "NOYCE_AUTOMATION_WORKER_TEST";
         if std::env::var_os(CHILD).is_none() {
             let home = tempfile::tempdir().expect("home");
             let result = std::process::Command::new(std::env::current_exe().expect("test binary"))
                 .args(["--exact", "automation_runs::tests::hosted_worker_receives_prompt_once_and_reports_observed_completion", "--nocapture"])
-                .env(CHILD, "1").env("GNOMCODE_HOME", home.path()).status().expect("isolated process");
+                .env(CHILD, "1").env("NOYCE_HOME", home.path()).status().expect("isolated process");
             assert!(result.success());
             return;
         }
@@ -527,7 +526,7 @@ mod tests {
         // The preceding launch step owns this real authenticated loopback host.
         run.status = RunStatus::WaitingForAgent;
         save_one(&*db.lock().await, &run).expect("save");
-        gnomcode_pty::save_session_record(&gnomcode_pty::SessionRecord {
+        noyce_pty::save_session_record(&noyce_pty::SessionRecord {
             session_id: run.session_id.clone(),
             agent: "codex".into(),
             repo_path: run.request.repo.clone(),
@@ -580,7 +579,7 @@ mod tests {
             stop["run"]["status"], "stopping",
             "failed stop must not claim the agent stopped"
         );
-        assert!(gnomcode_pty::session_file_path(&again.session_id).exists());
+        assert!(noyce_pty::session_file_path(&again.session_id).exists());
         server.abort();
     }
 

@@ -20,7 +20,7 @@ import {
 } from '../lib/app-lock';
 import { forgetAllDevices } from '../lib/remote-device';
 
-const APP_LOCK_EVENT = 'gnomcode-app-lock-change';
+const APP_LOCK_EVENT = 'noyce-app-lock-change';
 
 function notifyLockChanged() {
   if (typeof window !== 'undefined') window.dispatchEvent(new Event(APP_LOCK_EVENT));
@@ -133,7 +133,7 @@ export default function AppLockGate({ children }: { children: ReactNode }) {
     try {
       // Recovery must not be a bypass: remembered desktops are erased first, so the app can only be used after pairing again.
       await forgetAllDevices();
-      try { sessionStorage.removeItem('gnomcode-pairing-offer'); } catch {}
+      try { sessionStorage.removeItem('noyce-pairing-offer'); } catch {}
       clearAppLockState();
       setLockState(emptyAppLockState());
       setConfirmReset(false);
@@ -148,7 +148,7 @@ export default function AppLockGate({ children }: { children: ReactNode }) {
     <section className="sp-lock-screen" role="dialog" aria-modal="true" aria-labelledby="sp-lock-heading">
       <div className="sp-lock-card">
         <span className="sp-lock-badge">[LOCKED]</span>
-        <h1 id="sp-lock-heading">Unlock Gnomcode</h1>
+        <h1 id="sp-lock-heading">Unlock Noyce</h1>
         <p className="sp-lock-sub">
           {lockState.mode === 'passkey'
             ? 'Verify with your device passkey to view paired conversations.'

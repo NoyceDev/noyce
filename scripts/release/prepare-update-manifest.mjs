@@ -15,7 +15,7 @@ try {
   if (!/^wss:\/\/[^?#&]+\/relay$/.test(remoteRelayUrl)) throw new Error('branding.json remoteRelayUrl must be a clean wss://.../relay URL.');
   const repository = new URL(releasesRepository);
   if (repository.protocol !== 'https:' || repository.hostname !== 'github.com' || repository.username || repository.password || repository.search || repository.hash) throw new Error('Expected the approved HTTPS GitHub release repository.');
-  const name = 'Gnomcode-Setup.exe';
+  const name = 'Noyce-Setup.exe';
   const bytes = readFileSync(path.join(assetsDirectory, name));
   if (bytes.length < 2 || bytes.subarray(0, 2).toString() !== 'MZ') throw new Error('Expected a packaged Windows installer.');
   const sha256 = createHash('sha256').update(bytes).digest('hex');

@@ -13,7 +13,7 @@ struct Job {
 
 static JOBS: LazyLock<Mutex<HashMap<String, Job>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 const WAIT: Duration = Duration::from_secs(30);
-const UNAVAILABLE: &str = "The agent action expired because the browser did not respond in time. Open the target chat in Gnomcode Desktop and request the action again.";
+const UNAVAILABLE: &str = "The agent action expired because the browser did not respond in time. Open the target chat in Noyce Desktop and request the action again.";
 
 fn error(message: &str) -> Value {
     json!({ "type": "error", "message": message })
@@ -25,7 +25,7 @@ pub(crate) async fn handle(request: Value) -> Value {
         .filter(|id| !id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control))
     else {
         return error(
-            "Could not route the browser action because the session ID is missing or invalid. Supply the ID of the open Gnomcode chat.",
+            "Could not route the browser action because the session ID is missing or invalid. Supply the ID of the open Noyce chat.",
         );
     };
     let mut jobs = JOBS.lock().await;
@@ -132,7 +132,7 @@ fn allowed_url(value: &str) -> bool {
 pub(crate) async fn call_daemon(payload: Value) -> Value {
     let Some(endpoint) = Endpoint::from_daemon_info() else {
         return error(
-            "Could not reach the browser because Gnomcode is offline. Start Gnomcode Desktop and retry.",
+            "Could not reach the browser because Noyce is offline. Start Noyce Desktop and retry.",
         );
     };
     let Ok(client) = reqwest::Client::builder()
@@ -141,7 +141,7 @@ pub(crate) async fn call_daemon(payload: Value) -> Value {
         .build()
     else {
         return error(
-            "Could not contact the browser because the local HTTP client could not start. Restart Gnomcode and retry.",
+            "Could not contact the browser because the local HTTP client could not start. Restart Noyce and retry.",
         );
     };
     let response = client
@@ -157,6 +157,6 @@ pub(crate) async fn call_daemon(payload: Value) -> Value {
         return body;
     }
     error(
-        "Could not complete the browser action because the local daemon did not answer. Open Gnomcode Desktop and retry.",
+        "Could not complete the browser action because the local daemon did not answer. Open Noyce Desktop and retry.",
     )
 }

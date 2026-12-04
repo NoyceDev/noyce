@@ -2,9 +2,9 @@
 
 use chrono::{DateTime, Datelike, Utc};
 
-use gnomcode_core::rules::{GuardrailRule, ResumeQueueEntry};
+use noyce_core::rules::{GuardrailRule, ResumeQueueEntry};
 
-use gnomcode_core::{
+use noyce_core::{
     ActivityEvent, ActivityKind, AgentId, ChatEvent, ChatRole, Project, QuotaSnapshot, QuotaWindow,
     RoutingPolicy, Session, SessionState, Surface, TrustLevel, UsageRecord,
 };
@@ -97,7 +97,7 @@ fn mark_deleted<P: rusqlite::Params>(
     Ok(())
 }
 
-/// Managed SQLite database handle wrapped with Gnomcode schema & queries.
+/// Managed SQLite database handle wrapped with Noyce schema & queries.
 pub struct Database {
     conn: Connection,
 }

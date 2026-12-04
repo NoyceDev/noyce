@@ -38,7 +38,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
   const [error, setError] = useState('');
   const [target, setTarget] = useState<Target>({ distro: null, label: 'This computer' });
   const [browsing, setBrowsing] = useState(false);
-  const nativePicker = source.kind === 'local' && typeof window !== 'undefined' && Boolean((window as unknown as { gnomcodeDesktop?: { chooseWorkspace?: unknown } }).gnomcodeDesktop?.chooseWorkspace);
+  const nativePicker = source.kind === 'local' && typeof window !== 'undefined' && Boolean((window as unknown as { noyceDesktop?: { chooseWorkspace?: unknown } }).noyceDesktop?.chooseWorkspace);
   const useFolder = (path: string) => setFolder({ id: path, name: path.split(/[\\/]/).filter(Boolean).pop() || path, folder: path, archived: false });
 
   useEffect(() => {

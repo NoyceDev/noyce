@@ -1,5 +1,5 @@
 [package]
-name = "gnomcode-store"
+name = "noyce-store"
 description = "SQLite schema, migrations, queries and rollups."
 version.workspace = true
 edition.workspace = true
@@ -9,7 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-gnomcode-core = { workspace = true }
+noyce-core = { workspace = true }
 rusqlite = { workspace = true }
 thiserror = { workspace = true }
 chrono = { workspace = true }

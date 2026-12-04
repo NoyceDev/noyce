@@ -1,6 +1,6 @@
 use crate::worktree_session::WorktreeRecord;
-use gnomcode_platform::listening_ports;
-use gnomcode_store::WorktreePorts;
+use noyce_platform::listening_ports;
+use noyce_store::WorktreePorts;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -24,24 +24,24 @@ fn read(root: &Path, record: &WorktreeRecord) -> Value {
         .and_then(|mut ports| ports.allocate(&record.session_id))
     {
         Ok(range) => range,
-        Err(error @ gnomcode_store::Error::WorktreePortsExhausted) => {
+        Err(error @ noyce_store::Error::WorktreePortsExhausted) => {
             return json!({"type":"error","message":error.to_string()});
         }
         Err(_) => {
-            return json!({"type":"error","message":"Could not read the reserved port range because the local database is unavailable. Check that Gnomcode can write to its data folder, then refresh."});
+            return json!({"type":"error","message":"Could not read the reserved port range because the local database is unavailable. Check that Noyce can write to its data folder, then refresh."});
         }
     };
     let mut reply =
         json!({"type":"worktree_ports","range":range,"previews":[],"busy":[],"trust":"exact"});
-    let sessions = gnomcode_pty::list_active_sessions();
+    let sessions = noyce_pty::list_active_sessions();
     let mut roots = HashSet::new();
-    let mut has_wsl = gnomcode_platform::wsl::is_wsl_path(workspace);
+    let mut has_wsl = noyce_platform::wsl::is_wsl_path(workspace);
     for session in sessions {
         let cwd = Path::new(&session.repo_path);
-        if gnomcode_pty::worktree_lane(root, cwd).as_deref() != Some(record.session_id.as_str()) {
+        if noyce_pty::worktree_lane(root, cwd).as_deref() != Some(record.session_id.as_str()) {
             continue;
         }
-        if gnomcode_platform::wsl::is_wsl_path(cwd) {
+        if noyce_platform::wsl::is_wsl_path(cwd) {
             has_wsl = true;
         } else if session.child_pid != 0 {
             roots.insert(session.child_pid);

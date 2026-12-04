@@ -1,5 +1,5 @@
-export const APP_LOCK_STORAGE_KEY = 'gnomcode-pwa-lock-v1';
-export const APP_LOCK_SESSION_KEY = 'gnomcode-pwa-lock-session-v1';
+export const APP_LOCK_STORAGE_KEY = 'noyce-pwa-lock-v1';
+export const APP_LOCK_SESSION_KEY = 'noyce-pwa-lock-session-v1';
 export const MAX_LOCK_ATTEMPTS = 10;
 export const LOCKOUT_DURATION_MS = 10 * 60 * 1000;
 const PBKDF2_ITERATIONS = 210000;
@@ -106,8 +106,8 @@ export async function enrollPasskeyLock(options = {}) {
   const created = await navigator.credentials.create({
     publicKey: {
       challenge,
-      rp: { name: 'Gnomcode' },
-      user: { id: userId, name: options.label || 'gnomcode-device-lock', displayName: 'Gnomcode Device Lock' },
+      rp: { name: 'Noyce' },
+      user: { id: userId, name: options.label || 'noyce-device-lock', displayName: 'Noyce Device Lock' },
       pubKeyCredParams: [{ alg: -7, type: 'public-key' }, { alg: -257, type: 'public-key' }],
       authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'preferred' },
       timeout: 60000,

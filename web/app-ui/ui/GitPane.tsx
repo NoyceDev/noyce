@@ -106,7 +106,7 @@ export function GitPane({
 
   const draftFiles = useMemo(() => {
     if (!hasUnsavedFiles) return [] as string[];
-    const prefix = `gnomcode-file-draft:${chat.workspace || chat.id}:`;
+    const prefix = `noyce-file-draft:${chat.workspace || chat.id}:`;
     try { return Object.keys(localStorage).filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length)); } catch { return []; }
   }, [chat.workspace, chat.id, hasUnsavedFiles]);
   const draftNames = draftFiles.length > 5 ? `${draftFiles.slice(0, 5).join(', ')} and ${draftFiles.length - 5} more` : draftFiles.join(', ');
@@ -126,7 +126,7 @@ export function GitPane({
       setBranchDetails(Array.isArray(bRes.value.details) ? (bRes.value.details as GitBranchDetail[]) : []);
     } else {
       setBranches([]);
-      setError(`Could not load branches. ${bRes.reason instanceof Error ? bRes.reason.message : 'Gnomcode did not answer.'} Your files are unchanged. Check that this workspace is a Git repository and the desktop is online, then press Retry.`);
+      setError(`Could not load branches. ${bRes.reason instanceof Error ? bRes.reason.message : 'Noyce did not answer.'} Your files are unchanged. Check that this workspace is a Git repository and the desktop is online, then press Retry.`);
       setBranchesFailed(true);
     }
     if (sRes.status === 'fulfilled' && Array.isArray(sRes.value.stashes)) {
@@ -580,7 +580,7 @@ export function GitPane({
                           </button>
                           {(reason || unsupported || (!mine && pr.forge === 'github')) && (
                             <span id="git-approve-hint" className="small faint">
-                              {reason || (unsupported ? 'GitHub approvals cannot be removed from Gnomcode. Use Dismiss review on GitHub.' : 'On GitHub an approval cannot be undone from Gnomcode.')}
+                              {reason || (unsupported ? 'GitHub approvals cannot be removed from Noyce. Use Dismiss review on GitHub.' : 'On GitHub an approval cannot be undone from Noyce.')}
                             </span>
                           )}
                         </span>
@@ -672,7 +672,7 @@ export function GitPane({
                     <div className="git-stash-sub small faint">
                       {s.branch && <span className="mono">{s.branch}</span>}
                       {s.created_at && <span>{ago(s.created_at)}</span>}
-                      {s.gnomcode && <span className="badge">Gnomcode</span>}
+                      {s.noyce && <span className="badge">Noyce</span>}
                     </div>
                   </div>
                   <div className="row-actions">

@@ -1,6 +1,6 @@
 [package]
-name = "gnomcode"
-description = "Live mission control for AI coding agents: the gnomcode CLI."
+name = "noyce"
+description = "Live mission control for AI coding agents: the noyce CLI."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,21 +9,30 @@ repository.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "gnomcode"
+name = "noyce"
 path = "src/main.rs"
+
+[[bin]]
+name = "noyce-hook"
+path = "src/bin/noyce-hook.rs"
+
+# Deprecated Gnomcode-era entry points, kept for two releases after the rename.
+[[bin]]
+name = "gnomcode"
+path = "src/bin/gnomcode.rs"
 
 [[bin]]
 name = "gnomcode-hook"
 path = "src/bin/gnomcode-hook.rs"
 
 [dependencies]
-gnomcode-core = { workspace = true }
-gnomcode-adapters = { workspace = true }
-gnomcode-store = { workspace = true }
-gnomcode-platform = { workspace = true }
-gnomcode-ingest = { workspace = true }
-gnomcode-daemon = { workspace = true }
-gnomcode-pty = { workspace = true }
+noyce-core = { workspace = true }
+noyce-adapters = { workspace = true }
+noyce-store = { workspace = true }
+noyce-platform = { workspace = true }
+noyce-ingest = { workspace = true }
+noyce-daemon = { workspace = true }
+noyce-pty = { workspace = true }
 axum = { workspace = true }
 clap = { workspace = true }
 anyhow = { workspace = true }

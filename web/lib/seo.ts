@@ -8,7 +8,7 @@ export function pageMetadata(path: string, title: string, description: string, i
   return {
     title: { absolute: title }, description,
     alternates: { canonical: url },
-    openGraph: { title, description, url, siteName: "Gnomcode", type: "website", images },
+    openGraph: { title, description, url, siteName: "Noyce", type: "website", images },
     twitter: { card: "summary_large_image", title, description, images: images.map(image => image.url) },
     robots: { index, follow: index },
   };
@@ -16,7 +16,7 @@ export function pageMetadata(path: string, title: string, description: string, i
 
 export function appMetadata(path: string, title: string, description: string): Metadata {
   return {
-    title: { absolute: `${title} | Gnomcode` },
+    title: { absolute: `${title} | Noyce` },
     description,
     manifest: "/manifest.webmanifest",
     robots: {
@@ -32,7 +32,7 @@ export function appMetadata(path: string, title: string, description: string): M
     appleWebApp: {
       capable: true,
       statusBarStyle: "black-translucent",
-      title: "Gnomcode",
+      title: "Noyce",
     },
   };
 }
@@ -41,7 +41,7 @@ export function buildSoftwareAppJsonLd() {
   return {
     "@context": "https://schema.org",
     "@type": "SoftwareApplication",
-    "name": "Gnomcode",
+    "name": "Noyce",
     "operatingSystem": "Windows 10, Windows 11, macOS, Linux, Android 8+",
     "applicationCategory": "DeveloperApplication",
     "applicationSubCategory": "Agentic Development Environment",
@@ -53,7 +53,7 @@ export function buildSoftwareAppJsonLd() {
     "softwareHelp": `${branding.baseUrl}/docs`,
     "image": `${branding.baseUrl}/og-image.png`,
     "author": { "@type": "Person", "name": "Wahaj", "url": "https://github.com/mwahaj36" },
-    "sameAs": ["https://github.com/mwahaj36/gnomcode", "https://www.npmjs.com/package/gnomcode"],
+    "sameAs": ["https://github.com/mwahaj36/gnomcode", "https://www.npmjs.com/package/@noycedev/cli"],
     "description": "Open-source, local-first Agentic Development Environment for Claude Code, OpenAI Codex and Antigravity: parallel worktrees, Git and pull request review, limit handoffs and encrypted phone control.",
     "url": branding.baseUrl,
     "softwareVersion": packageInfo.version,
@@ -79,10 +79,10 @@ export function buildWebSiteJsonLd() {
   return {
     "@context": "https://schema.org",
     "@type": "WebSite",
-    "name": "Gnomcode",
+    "name": "Noyce",
     "url": branding.baseUrl,
     "description": "Open-source Agentic Development Environment for Claude Code, OpenAI Codex and Antigravity: parallel worktrees, pull request review, agent handoffs, usage and quota tracking, and phone control.",
-    "publisher": { "@type": "Organization", "name": "Gnomcode", "url": branding.baseUrl, "logo": `${branding.baseUrl}/icons/gnomcode-192.png`, "sameAs": ["https://github.com/mwahaj36/gnomcode"] }
+    "publisher": { "@type": "Organization", "name": "Noyce", "url": branding.baseUrl, "logo": `${branding.baseUrl}/icons/noyce-192.png`, "sameAs": ["https://github.com/mwahaj36/gnomcode"] }
   };
 }
 
@@ -122,10 +122,10 @@ export function buildOrganizationJsonLd() {
   return {
     "@context": "https://schema.org",
     "@type": "Organization",
-    "name": "Gnomcode",
+    "name": "Noyce",
     "url": branding.baseUrl,
-    "logo": `${branding.baseUrl}/icons/gnomcode-192.png`,
-    "sameAs": ["https://github.com/mwahaj36/gnomcode", "https://www.npmjs.com/package/gnomcode"]
+    "logo": `${branding.baseUrl}/icons/noyce-192.png`,
+    "sameAs": ["https://github.com/mwahaj36/gnomcode", "https://www.npmjs.com/package/@noycedev/cli"]
   };
 }
 

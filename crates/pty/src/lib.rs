@@ -99,7 +99,7 @@ pub fn launch_command(
         }
         "terminal" | "shell" => {
             return Ok({
-                let (executable, arguments) = gnomcode_platform::executables::terminal_shell();
+                let (executable, arguments) = noyce_platform::executables::terminal_shell();
                 LaunchCommand {
                     executable,
                     arguments,
@@ -141,7 +141,7 @@ fn launch_with_effort(
     Ok(launch)
 }
 
-/// Arguments that let `agent` read one chat's attachment folder (kept in Gnomcode's data folder,
+/// Arguments that let `agent` read one chat's attachment folder (kept in Noyce's data folder,
 /// outside the project) without a permission prompt. Claude Code and Antigravity (`agy --help`
 /// lists `--add-dir`) take it; Codex already reads outside its workspace and its `--add-dir`
 /// would grant writes, and other agents are not known to accept it (an unknown flag would stop
@@ -155,7 +155,7 @@ pub fn attachment_access_args(agent: &str, repo: &Path, dir: &Path) -> Vec<Strin
     // `automount.root` in wsl.conf is granted a `/mnt/...` path that does not exist there, so
     // the grant does nothing and the agent asks once before reading an attachment.
     let path = if wsl::target(repo).is_some() {
-        match gnomcode_platform::wsl::windows_to_wsl_path(&dir.to_string_lossy()) {
+        match noyce_platform::wsl::windows_to_wsl_path(&dir.to_string_lossy()) {
             Some(linux) => linux,
             None => return Vec::new(),
         }
@@ -181,7 +181,7 @@ pub fn set_attachment_folder_key(host: &str, key: &str) {
 fn set_attachment_folder_key_in(sessions: &Path, host: &str, key: &str) {
     let _ = fs::create_dir_all(sessions);
     let _ =
-        gnomcode_platform::write_private_file(&attachment_key_path(sessions, host), key.as_bytes());
+        noyce_platform::write_private_file(&attachment_key_path(sessions, host), key.as_bytes());
 }
 
 fn attachment_folder_key_in(sessions: &Path, host: &str) -> String {
@@ -201,8 +201,8 @@ fn with_attachment_access(
     agent: &str,
     repo: &Path,
 ) -> LaunchCommand {
-    let dir = gnomcode_platform::session_attachments_dir_in(
-        &gnomcode_platform::attachments_root(),
+    let dir = noyce_platform::session_attachments_dir_in(
+        &noyce_platform::attachments_root(),
         &attachment_folder_key_in(&sessions_dir(), session_id),
     );
     let args = attachment_access_args(agent, repo, &dir);
@@ -314,7 +314,7 @@ pub(crate) async fn record_native_id(session_id: &str, native_id: &str) {
 /// Directory where active session records are stored.
 #[must_use]
 pub fn sessions_dir() -> PathBuf {
-    gnomcode_platform::gnomcode_home().join("sessions")
+    noyce_platform::noyce_home().join("sessions")
 }
 
 /// Path to a specific session's JSON record file.
@@ -342,8 +342,7 @@ pub fn save_session_record(record: &SessionRecord) -> Result<(), Error> {
     fs::create_dir_all(&dir)?;
     let path = session_file_path(&record.session_id);
     let bytes = serde_json::to_vec_pretty(record)?;
-    gnomcode_platform::write_private_file(&path, &bytes)
-        .map_err(|e| Error::Process(e.to_string()))?;
+    noyce_platform::write_private_file(&path, &bytes).map_err(|e| Error::Process(e.to_string()))?;
     Ok(())
 }
 
@@ -383,7 +382,7 @@ fn remove_session_files(path: &Path) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExitReason {
-    /// Stop was requested through Gnomcode.
+    /// Stop was requested through Noyce.
     Stopped,
     /// The agent exited within [`INTERRUPT_WINDOW`] of a Ctrl+C or Interrupt.
     Interrupted,
@@ -396,14 +395,14 @@ pub enum ExitReason {
 /// How long after a Ctrl+C an agent exit counts as caused by it.
 pub const INTERRUPT_WINDOW: Duration = Duration::from_secs(15);
 
-/// Why and when a hosted agent ended; `resumed` is set once Gnomcode restarted it.
+/// Why and when a hosted agent ended; `resumed` is set once Noyce restarted it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExitInfo {
     /// Why the agent ended.
     pub reason: ExitReason,
     /// When the end was recorded (RFC 3339, UTC).
     pub at: String,
-    /// Whether Gnomcode restarted the agent automatically afterwards.
+    /// Whether Noyce restarted the agent automatically afterwards.
     #[serde(default)]
     pub resumed: bool,
     /// Why an automatic restart failed, when it did.
@@ -431,8 +430,7 @@ fn write_exit_info_in(dir: &Path, session_id: &str, info: &ExitInfo) {
         return;
     }
     if let Ok(bytes) = serde_json::to_vec(info) {
-        let _ =
-            gnomcode_platform::write_private_file(&dir.join(format!("{session_id}.exit")), &bytes);
+        let _ = noyce_platform::write_private_file(&dir.join(format!("{session_id}.exit")), &bytes);
     }
 }
 
@@ -493,7 +491,7 @@ fn take_lost_in(dir: &Path) -> Vec<SessionRecord> {
             continue;
         }
         if let Ok(bytes) = serde_json::to_vec(&exit_now(ExitReason::HostLost)) {
-            let _ = gnomcode_platform::write_private_file(
+            let _ = noyce_platform::write_private_file(
                 &dir.join(format!("{}.exit", record.session_id)),
                 &bytes,
             );
@@ -632,7 +630,7 @@ fn host_running_in(dir: &Path, session_id: &str) -> Result<bool, Error> {
 /// Checks whether a process ID is currently alive.
 #[must_use]
 pub fn is_pid_alive(pid: u32) -> bool {
-    gnomcode_platform::process_is_alive(pid)
+    noyce_platform::process_is_alive(pid)
 }
 
 /// Bounded in-memory terminal output buffer plus rendered VT100 screen.
@@ -690,7 +688,7 @@ impl Scrollback {
         sb.total_bytes = tail.len() as u64;
         sb.live_start = sb.total_bytes;
         sb.bytes.extend(tail.iter().copied());
-        if gnomcode_platform::write_private_file(&log_path, &tail).is_ok() {
+        if noyce_platform::write_private_file(&log_path, &tail).is_ok() {
             sb.log_file = fs::OpenOptions::new().append(true).open(&log_path).ok();
             sb.log_bytes = tail.len();
         }
@@ -705,7 +703,7 @@ impl Scrollback {
         }
         self.total_bytes = self.total_bytes.saturating_add(data.len() as u64);
         if let Some(message) =
-            gnomcode_core::quota::terminal_limit_message(&String::from_utf8_lossy(data))
+            noyce_core::quota::terminal_limit_message(&String::from_utf8_lossy(data))
         {
             self.limit_message = Some(message);
         }
@@ -967,7 +965,7 @@ pub async fn run_pty_host_with_env(
                 (wrapped.executable, wrapped.arguments)
             } else {
                 let (executable, mut arguments) =
-                    gnomcode_platform::executables::agent_command(&launch.executable);
+                    noyce_platform::executables::agent_command(&launch.executable);
                 arguments.extend(launch.arguments);
                 (executable, arguments)
             }
@@ -984,7 +982,7 @@ pub async fn run_pty_host_with_env(
             }
         }
         if matches!(agent, "claude" | "claude-code") {
-            for key in gnomcode_platform::executables::CLAUDE_PARENT_ENV_VARS {
+            for key in noyce_platform::executables::CLAUDE_PARENT_ENV_VARS {
                 command.env_remove(key);
             }
         }
@@ -1034,7 +1032,7 @@ pub async fn run_pty_host_with_env(
             command.env(key, value);
         }
         if matches!(agent, "claude" | "claude-code") {
-            for key in gnomcode_platform::executables::CLAUDE_PARENT_ENV_VARS {
+            for key in noyce_platform::executables::CLAUDE_PARENT_ENV_VARS {
                 command.env_remove(key);
             }
         }
@@ -1561,7 +1559,7 @@ fn last_ready(agent: &str, text: &str) -> Option<usize> {
 }
 
 /// True while the agent shows a startup, trust, login or choice screen, or has not yet
-/// shown its normal input prompt. Chat input must wait: Gnomcode never answers such a screen
+/// shown its normal input prompt. Chat input must wait: Noyce never answers such a screen
 /// by itself. The person answers in the terminal, or confirms folder trust with one explicit
 /// click ([`confirm_trust`]).
 ///
@@ -1676,8 +1674,10 @@ async fn host_input_handler(
     if body.is_empty() {
         return StatusCode::BAD_REQUEST;
     }
+    // A Gnomcode 1.x daemon still talking to this host sends the old header name.
     if let Some(request_id) = headers
-        .get("x-gnomcode-request-id")
+        .get("x-noyce-request-id")
+        .or_else(|| headers.get("x-gnomcode-request-id"))
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
         .filter(|id| !id.is_empty() && id.len() <= 128)
@@ -1919,7 +1919,7 @@ async fn host_confirm_model_switch_handler(
 }
 
 /// Answers the folder-trust question for one explicit click by the person; never on
-/// Gnomcode's initiative. Claude Code highlights "No, exit" first, so this moves the
+/// Noyce's initiative. Claude Code highlights "No, exit" first, so this moves the
 /// highlight and presses Enter only once the screen shows "yes" as the selected answer.
 async fn host_confirm_trust_handler(
     headers: HeaderMap,
@@ -1991,7 +1991,7 @@ async fn host_stop_handler(
         return StatusCode::UNAUTHORIZED;
     }
 
-    if gnomcode_platform::stop_owned_process(state.child_pid).is_err() {
+    if noyce_platform::stop_owned_process(state.child_pid).is_err() {
         return StatusCode::INTERNAL_SERVER_ERROR;
     }
     state.stopping.store(true, Ordering::Relaxed);
@@ -2180,7 +2180,7 @@ pub struct GenericLaunch {
     pub env: Vec<(String, String)>,
 }
 
-const GENERIC_LAUNCH_ENV: &str = "GNOMCODE_INTERNAL_GENERIC_LAUNCH";
+const GENERIC_LAUNCH_ENV: &str = "NOYCE_INTERNAL_GENERIC_LAUNCH";
 
 /// Starts a terminal-only agent using validated local launch metadata.
 ///
@@ -2581,7 +2581,10 @@ pub async fn send_input_with_id(
         .bearer_auth(&record.token)
         .body(input.to_vec());
     if let Some(id) = request_id.filter(|id| !id.is_empty()) {
-        req = req.header("x-gnomcode-request-id", id);
+        // Terminal hosts started by Gnomcode 1.x outlive the upgrade and read only the old name.
+        req = req
+            .header("x-noyce-request-id", id)
+            .header("x-gnomcode-request-id", id);
     }
     let response = req
         .send()
@@ -3085,7 +3088,7 @@ mod tests {
     fn claude_added_directory_question_blocks_chat_until_answered() {
         // As drawn at 80 columns: the default answer would end Claude if a message's Enter
         // reached it, so chat input waits and the chat shows that Claude is waiting.
-        let mut screen = b"\x1b[2J\x1b[H Adding a new directory:\r\n C:\\Users\\me\\.gnomcode\\attachments\\codex-1\r\n This session hasn't worked here before. Is this a directory you created or one\r\n you trust?\r\n > No, exit\r\n   Yes, add it\r\n Esc to exit \xc2\xb7 To add it, press \xe2\x86\x93 to Yes, then Enter".to_vec();
+        let mut screen = b"\x1b[2J\x1b[H Adding a new directory:\r\n C:\\Users\\me\\.noyce\\attachments\\codex-1\r\n This session hasn't worked here before. Is this a directory you created or one\r\n you trust?\r\n > No, exit\r\n   Yes, add it\r\n Esc to exit \xc2\xb7 To add it, press \xe2\x86\x93 to Yes, then Enter".to_vec();
         assert!(startup_needs_setup("claude-code", &screen));
         assert_eq!(blocker("claude-code", &screen), Some(SetupBlocker::Setup));
 
@@ -3713,9 +3716,9 @@ mod tests {
 
     #[tokio::test]
     async fn independent_session_host_serves_health_and_stops_cleanly() {
-        // Starts a real host: run it in a child process with its own Gnomcode home, so the host
-        // never shows up in, or leaves records in, the person's real Gnomcode.
-        if std::env::var_os("GNOMCODE_ISOLATED_HOME_TEST").is_none() {
+        // Starts a real host: run it in a child process with its own Noyce home, so the host
+        // never shows up in, or leaves records in, the person's real Noyce.
+        if std::env::var_os("NOYCE_ISOLATED_HOME_TEST").is_none() {
             let home = tempfile::tempdir().expect("isolated home");
             let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
                 .args([
@@ -3723,8 +3726,8 @@ mod tests {
                     "tests::independent_session_host_serves_health_and_stops_cleanly",
                     "--nocapture",
                 ])
-                .env("GNOMCODE_ISOLATED_HOME_TEST", "1")
-                .env("GNOMCODE_HOME", home.path())
+                .env("NOYCE_ISOLATED_HOME_TEST", "1")
+                .env("NOYCE_HOME", home.path())
                 .output()
                 .expect("isolated test process");
             let stdout = String::from_utf8_lossy(&output.stdout);
@@ -3802,7 +3805,7 @@ mod tests {
     /// narrow, tall screen that the viewer showed as overlapping, unreadable text (2026-12-04).
     #[tokio::test]
     async fn the_agent_draws_for_the_size_the_viewer_asked_for() {
-        if std::env::var_os("GNOMCODE_ISOLATED_HOME_TEST").is_none() {
+        if std::env::var_os("NOYCE_ISOLATED_HOME_TEST").is_none() {
             let home = tempfile::tempdir().expect("isolated home");
             let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
                 .args([
@@ -3810,8 +3813,8 @@ mod tests {
                     "tests::the_agent_draws_for_the_size_the_viewer_asked_for",
                     "--nocapture",
                 ])
-                .env("GNOMCODE_ISOLATED_HOME_TEST", "1")
-                .env("GNOMCODE_HOME", home.path())
+                .env("NOYCE_ISOLATED_HOME_TEST", "1")
+                .env("NOYCE_HOME", home.path())
                 .output()
                 .expect("isolated test process");
             let stdout = String::from_utf8_lossy(&output.stdout);
@@ -4139,10 +4142,10 @@ mod attachment_access_tests {
     #[test]
     fn wsl_agents_see_the_windows_folder_through_mnt() {
         let repo = Path::new(r"\\wsl.localhost\Ubuntu\home\me\proj");
-        let dir = Path::new(r"C:\Users\me\.gnomcode\attachments\host-1");
+        let dir = Path::new(r"C:\Users\me\.noyce\attachments\host-1");
         assert_eq!(
             attachment_access_args("claude", repo, dir),
-            ["--add-dir", "/mnt/c/Users/me/.gnomcode/attachments/host-1"]
+            ["--add-dir", "/mnt/c/Users/me/.noyce/attachments/host-1"]
         );
         assert!(attachment_access_args("claude", repo, Path::new("/srv/x")).is_empty());
     }

@@ -5,7 +5,7 @@ primary_target: "web/local-console/ConsoleShell.tsx"
 related_targets: ["web/app/page.tsx","web/components/RemoteCompanion.tsx"]
 ---
 
-# Surface brief: gnomcode application and site
+# Surface brief: noyce application and site
 
 Scope: local console (daemon), account web console, Remote PWA and marketing site. Console, Remote and account console are Operate; marketing is Persuade inside the same world. Owner brief 2026-11-25: replace the visual world, Inter, whole app including marketing, strong a11y and HCI. Owner unavailable for the decision round; direction taken from the roll as assigned and recorded here.
 

@@ -3,13 +3,13 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const version = require('./gnomcode/package.json').version;
+const version = require('./noyce/package.json').version;
 const artifacts = path.resolve(process.argv[2] || '.');
 const musl = process.platform === 'linux' && !process.report.getReport().header.glibcVersionRuntime;
 const target = `${process.platform}-${process.arch}${musl ? '-musl' : ''}`;
-const files = [`gnomcode-cli-${target}-${version}.tgz`, `gnomcode-${version}.tgz`].map(name => path.join(artifacts, name));
+const files = [`noycedev-cli-${target}-${version}.tgz`, `noycedev-cli-${version}.tgz`].map(name => path.join(artifacts, name));
 for (const file of files) if (!fs.statSync(file).isFile()) throw new Error(`Missing tarball: ${file}`);
-const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'gnomcode-packed-smoke-'));
+const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'noyce-packed-smoke-'));
 function run(command, args, env) {
   if (process.platform === 'win32' && command === 'npm') {
     args = [path.join(path.dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js'), ...args];
@@ -24,10 +24,10 @@ try {
   run('npm', ['install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund', ...files], process.env);
   const home = path.join(stage, 'home');
   fs.mkdirSync(home);
-  const env = { ...process.env, GNOMCODE_HOME: home, HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home,
-    CLAUDE_CONFIG_DIR: home, CODEX_HOME: home, GEMINI_HOME: home, GNOMCODE_DISABLE_WSL: '1' };
-  const launcher = path.join(stage, 'node_modules/gnomcode/bin/gnomcode.js');
-  if (run(process.execPath, [launcher, '--version'], env) !== `gnomcode ${version}`) throw new Error('Packed binary version mismatch');
+  const env = { ...process.env, NOYCE_HOME: home, HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home,
+    CLAUDE_CONFIG_DIR: home, CODEX_HOME: home, GEMINI_HOME: home, NOYCE_DISABLE_WSL: '1' };
+  const launcher = path.join(stage, 'node_modules/noyce/bin/noyce.js');
+  if (run(process.execPath, [launcher, '--version'], env) !== `noyce ${version}`) throw new Error('Packed binary version mismatch');
   run(process.execPath, [launcher, 'doctor'], env);
   run(process.execPath, [launcher, 'report'], env);
   console.log(`PASS: ${target} tarballs install offline and run version, doctor and report.`);

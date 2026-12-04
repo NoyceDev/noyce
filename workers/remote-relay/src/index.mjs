@@ -1,5 +1,5 @@
 /**
- * Zero-Knowledge E2EE Relay Worker for Gnomcode Remote Companion.
+ * Zero-Knowledge E2EE Relay Worker for Noyce Remote Companion.
  * Forwards sealed ciphertext frames between paired desktop and mobile peers.
  * Never inspects or stores message content.
  */

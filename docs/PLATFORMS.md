@@ -1,12 +1,12 @@
-# Platform Support Matrix (Gnomcode 1.1)
+# Platform Support Matrix (Noyce 1.1)
 
-This document records the exact verification status per operating system and architecture for Gnomcode 1.1. Marketing pages, download links, and release notes may only claim capabilities marked **Verified** below.
+This document records the exact verification status per operating system and architecture for Noyce 1.1. Marketing pages, download links, and release notes may only claim capabilities marked **Verified** below.
 
 Last updated: 2026-11-26.
 
 Current release evidence (v1.2.1): desktop/native packaging, packaged smoke and platform tests in run `45757249955`; Windows ARM64 and static-musl builds in `45757254066`; the Windows x64 installer, payload, updater and tray checks plus 204 console browser tests against the release binary ran locally. The npm win32-x64 tarballs were installed and smoke-tested locally; the all-target npm tarball smoke was last run for v1.1.0 (`44913532282`). These are CI/runtime checks, not physical desktop/provider acceptance. Older run numbers in the detailed sections below describe historical feature evidence.
 
-The [v1.2.1 release](https://github.com/mwahaj36/gnomcode/releases/tag/v1.2.1) includes manual downloads with SHA-256 manifests. Windows automatic updates install only installers whose Ed25519 signature matches the key built into Gnomcode; OS code signing and notarization remain separate.
+The [v1.2.1 release](https://github.com/mwahaj36/gnomcode/releases/tag/v1.2.1) includes manual downloads with SHA-256 manifests. Windows automatic updates install only installers whose Ed25519 signature matches the key built into Noyce; OS code signing and notarization remain separate.
 
 ## Summary
 
@@ -24,7 +24,7 @@ The [v1.2.1 release](https://github.com/mwahaj36/gnomcode/releases/tag/v1.2.1) i
 
 ### Verified
 - Rust workspace build, clippy (`-D warnings`), and unit/integration test suite (`cargo test --workspace`, CI run `43464307883` and local Windows runs).
-- Automated smoke check (`scripts/smoke/run-packaged-smoke.mjs`) against `gnomcode.exe`: daemon startup on a free loopback port with isolated `GNOMCODE_HOME`, `/api/v1/doctor`, `/api/v1/providers/overview` (`antigravity`, `claude-code`, `codex`), `/api/v1/sessions`, console HTML `/`, and `formatTrayMenu` template generation.
+- Automated smoke check (`scripts/smoke/run-packaged-smoke.mjs`) against `noyce.exe`: daemon startup on a free loopback port with isolated `NOYCE_HOME`, `/api/v1/doctor`, `/api/v1/providers/overview` (`antigravity`, `claude-code`, `codex`), `/api/v1/sessions`, console HTML `/`, and `formatTrayMenu` template generation.
 - `apps/desktop` lint, typecheck, and 44 unit/Electron tests, plus Playwright local console E2E (`console e2e (windows-latest)` in run `43464307883`).
 - Antigravity 2.0 app, Antigravity IDE 1.x, and `agy` CLI data/trajectory paths under `GEMINI_HOME` (default `~/.gemini`), plus Claude Code and Codex discovery (`docs/SPEC.md` §3.5).
 - Process termination via `taskkill /F /T`.
@@ -70,4 +70,4 @@ The [v1.2.1 release](https://github.com/mwahaj36/gnomcode/releases/tag/v1.2.1) i
 
 ### Known gaps
 - WSL 1 distros and distros without a `\wsl.localhost` share are unverified.
-- The Claude hook inside a distro requires `gnomcode integrate claude` run there; without it, sessions still ingest (fail open).
+- The Claude hook inside a distro requires `noyce integrate claude` run there; without it, sessions still ingest (fail open).

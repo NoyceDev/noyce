@@ -257,8 +257,8 @@ export function formatTrayMenu(
   now: Date,
   options: TrayFormatOptions = {},
 ): TrayItem[] {
-  const open = act('Open Gnomcode', { kind: 'open' });
-  const quit = act('Quit Gnomcode', { kind: 'quit' });
+  const open = act('Open Noyce', { kind: 'open' });
+  const quit = act('Quit Noyce', { kind: 'quit' });
   if (overview === null && sessions === null) return [disabled('Daemon unavailable'), SEPARATOR, open, SEPARATOR, quit];
 
   const providers = overview ?? [];
@@ -306,7 +306,7 @@ function tooltipPart(provider: TrayProvider): string | null {
 
 /** Tooltip with the tightest limit per provider; Windows allows at most 127 characters. */
 export function formatTrayTooltip(overview: TrayProvider[] | null): string {
-  if (overview === null) return 'Gnomcode: daemon unavailable';
-  const text = ['Gnomcode', ...overview.map(tooltipPart).filter((part): part is string => part !== null)].join(` ${MIDDLE_DOT} `);
+  if (overview === null) return 'Noyce: daemon unavailable';
+  const text = ['Noyce', ...overview.map(tooltipPart).filter((part): part is string => part !== null)].join(` ${MIDDLE_DOT} `);
   return plain(text, MAX_TOOLTIP);
 }

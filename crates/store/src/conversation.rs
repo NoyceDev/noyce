@@ -115,7 +115,7 @@ impl Database {
         rows.collect::<Result<Vec<_>, _>>().map_err(Error::from)
     }
 
-    /// Removes a conversation from Gnomcode's lists for good: every identity it has (the
+    /// Removes a conversation from Noyce's lists for good: every identity it has (the
     /// conversation, its hosts and its native sessions) is marked hidden. The agent's own
     /// history files are never touched.
     ///
@@ -147,7 +147,7 @@ impl Database {
         Ok(())
     }
 
-    /// Identities of every conversation the person deleted from Gnomcode.
+    /// Identities of every conversation the person deleted from Noyce.
     ///
     /// # Errors
     /// Returns an error if the markers cannot be read.
@@ -331,7 +331,7 @@ impl Database {
         Ok(ids)
     }
 
-    /// Marks bound sessions ended when their Gnomcode host is not in `live_hosts`, so a killed
+    /// Marks bound sessions ended when their Noyce host is not in `live_hosts`, so a killed
     /// host never leaves a thinking/tool/approval state behind. Returns the rows changed.
     ///
     /// `known_alive` holds hosts a fresh process check found running. Fail open: when any of
@@ -423,8 +423,8 @@ impl Database {
             WHERE s.title IS NOT NULL AND trim(s.title)<>''
             ORDER BY m.position,s.started_at,s.id LIMIT 1
         "#, [root], |row| row.get(0)).optional()?;
-        Ok(gnomcode_core::chat_title::clean_title(title.as_deref())
-            .map(|title| gnomcode_core::redact::redact_chat_content(&title)))
+        Ok(noyce_core::chat_title::clean_title(title.as_deref())
+            .map(|title| noyce_core::redact::redact_chat_content(&title)))
     }
 
     /// Reads the first retained user request across a continuous conversation, without a page cap.
@@ -448,7 +448,7 @@ impl Database {
         let rows = stmt.query_map([root], crate::chat::chat_event_from_row)?;
         for row in rows {
             let mut event = row?;
-            event.content = gnomcode_core::redact::clean_user_message(&event.content);
+            event.content = noyce_core::redact::clean_user_message(&event.content);
             if !event.content.trim().is_empty() {
                 return Ok(Some(event));
             }
@@ -456,7 +456,7 @@ impl Database {
         Ok(None)
     }
 
-    /// Deletes all Gnomcode-owned chat in a conversation, retaining routing metadata.
+    /// Deletes all Noyce-owned chat in a conversation, retaining routing metadata.
     ///
     /// # Errors
     /// Returns an error if deletion fails.

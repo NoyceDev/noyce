@@ -3,7 +3,7 @@
 //! Plans are persisted in `desktop_preferences` so restart/resume never duplicates already
 //! dispatched workers. Worker output is sanitized and tagged with explicit provenance.
 
-use gnomcode_store::Database;
+use noyce_store::Database;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -194,22 +194,22 @@ fn maybe_record_budget_notice(db: &Database, plan: &OrchestrationPlan) {
     }
     let (event, key, msg) = if plan.spent_usd >= budget {
         (
-            gnomcode_core::notifications::NotificationEventKind::BudgetExceeded,
+            noyce_core::notifications::NotificationEventKind::BudgetExceeded,
             format!("budget:exceeded:{}", plan.id),
             "Orchestration budget limit reached.".to_owned(),
         )
     } else if plan.spent_usd >= budget * 0.8 {
         (
-            gnomcode_core::notifications::NotificationEventKind::BudgetWarning,
+            noyce_core::notifications::NotificationEventKind::BudgetWarning,
             format!("budget:warning:{}", plan.id),
             "Orchestration budget is nearing its limit.".to_owned(),
         )
     } else {
         return;
     };
-    let payload = gnomcode_core::notifications::RedactedNotificationPayload {
+    let payload = noyce_core::notifications::RedactedNotificationPayload {
         event,
-        agent: "Gnomcode".to_owned(),
+        agent: "Noyce".to_owned(),
         session_title: String::new(),
     };
     let _ = db.automation_notice_with_push(&key, "", &msg, &payload);
@@ -331,8 +331,7 @@ async fn run_plan(db: &Arc<Mutex<Database>>, plan_id: &str, spawn_real: bool) ->
                 }
             };
             if let Err(err) =
-                gnomcode_pty::launch_session_with_env(&session_id, &agent, &cwd, None, None, &[])
-                    .await
+                noyce_pty::launch_session_with_env(&session_id, &agent, &cwd, None, None, &[]).await
             {
                 plan.workers[idx].status = WorkerStatus::Failed;
                 plan.workers[idx].error = Some(err.to_string());
@@ -504,7 +503,7 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                 (plan, live)
             };
             for sid in live_sessions {
-                let _ = gnomcode_pty::stop_session(&sid).await;
+                let _ = noyce_pty::stop_session(&sid).await;
             }
             plan.state = PlanState::Cancelled;
             for w in &mut plan.workers {

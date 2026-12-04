@@ -1,11 +1,11 @@
 //! Native desktop tray application controller and state (`SPEC §3.10`, `§4.5`).
 //!
 //! Provides tray menu actions, notification triggers, and window focus hooks
-//! for the Gnomcode tray icon across Windows, macOS, and Linux.
+//! for the Noyce tray icon across Windows, macOS, and Linux.
 
 pub mod focus;
 
-use gnomcode_store::Database;
+use noyce_store::Database;
 use std::sync::Arc;
 use thiserror::Error;
 use tokio::sync::Mutex;
@@ -15,7 +15,7 @@ use tokio::sync::Mutex;
 pub enum Error {
     /// Store query failure.
     #[error("store error: {0}")]
-    Store(#[from] gnomcode_store::Error),
+    Store(#[from] noyce_store::Error),
 }
 
 /// Compact badge summary for the system tray icon (`SPEC §3.10`).

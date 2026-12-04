@@ -208,7 +208,7 @@ export function Sidebar({ chats, projects, searchContent, width, view, chatId, o
       {confirm && (
         <Confirm
           title={`Delete ${confirm.chats.length} ${confirm.chats.length === 1 ? 'chat' : 'chats'} in ${confirm.project}?`}
-          body="Their messages are removed from Gnomcode. Your usage totals stay the same, and the agents keep their own history."
+          body="Their messages are removed from Noyce. Your usage totals stay the same, and the agents keep their own history."
           action="Delete chats"
           onCancel={() => setConfirm(null)}
           onConfirm={() => { onDeleteChats(confirm.chats); setConfirm(null); }}

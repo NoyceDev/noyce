@@ -9,8 +9,8 @@
 use crate::pr_loop::{CreatePrRequest, ForgeProvider, GitHubForge};
 use crate::worktree_session::{self as wt, WorktreeRecord};
 use chrono::{DateTime, Utc};
-use gnomcode_core::{QuotaSnapshot, QuotaWindow};
-use gnomcode_store::Database;
+use noyce_core::{QuotaSnapshot, QuotaWindow};
+use noyce_store::Database;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -24,9 +24,11 @@ use tokio::sync::Mutex;
 const WORKERS_KEY: &str = "agent_workers";
 const SETTINGS_KEY: &str = "agent_workers_settings";
 /// Where a worker finds its task and writes its report, relative to its worktree. The folder is
-/// already kept out of Git status by Gnomcode.
-const TASK_FILE: &str = ".gnomcode/worker/TASK.md";
-const REPORT_FILE: &str = ".gnomcode/worker/REPORT.md";
+/// already kept out of Git status by Noyce.
+const TASK_FILE: &str = ".noyce/worker/TASK.md";
+const REPORT_FILE: &str = ".noyce/worker/REPORT.md";
+/// Report path relative to the project folder, for the `.gnomcode` fallback of workers started before the rename.
+const REPORT_IN_PROJECT_DIR: &str = "worker/REPORT.md";
 const MAX_TASK_CHARS: usize = 4000;
 const CHECK_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
@@ -48,7 +50,7 @@ pub(crate) enum WorkerState {
     Finished,
     /// The agent ended without finishing, or could not be started or given its task.
     Failed,
-    /// Stopped from Gnomcode or from the chat.
+    /// Stopped from Noyce or from the chat.
     Stopped,
 }
 
@@ -117,7 +119,7 @@ pub(crate) struct Worker {
     pub(crate) finished_at: Option<String>,
     pub(crate) last_output_at: String,
     pub(crate) last_line: String,
-    /// Share of the provider's tightest limit used, when Gnomcode has a reading.
+    /// Share of the provider's tightest limit used, when Noyce has a reading.
     pub(crate) limit_used_pct: Option<f64>,
     pub(crate) report: Option<String>,
     pub(crate) error: Option<String>,
@@ -180,7 +182,7 @@ pub(crate) fn load_settings(db: &Database) -> Settings {
 pub(crate) fn save_settings(db: &Database, settings: &Settings) -> Result<(), String> {
     let raw = serde_json::to_string(settings).map_err(|e| e.to_string())?;
     db.conn_execute_pref(SETTINGS_KEY, &raw)
-        .map_err(|_| "Worker settings could not be saved because local storage did not respond. Restart Gnomcode and try again.".to_owned())
+        .map_err(|_| "Worker settings could not be saved because local storage did not respond. Restart Noyce and try again.".to_owned())
 }
 
 fn load_all(db: &Database) -> Vec<Worker> {
@@ -201,7 +203,7 @@ fn save_all(db: &Database, workers: &[Worker]) {
 
 // ---- limits ---------------------------------------------------------------------------------
 
-/// The key a launch agent's limits are stored under. Gnomcode's own agent ids match the stored
+/// The key a launch agent's limits are stored under. Noyce's own agent ids match the stored
 /// provider names except Claude's short launch alias.
 pub(crate) fn provider_for(agent: &str) -> String {
     if agent == "claude" {
@@ -259,7 +261,7 @@ pub(crate) enum LimitDecision {
     },
 }
 
-/// Decides from Gnomcode's recorded limits whether `agent` may start another worker.
+/// Decides from Noyce's recorded limits whether `agent` may start another worker.
 pub(crate) fn decide_limit(
     snapshots: &[QuotaSnapshot],
     agent: &str,
@@ -402,7 +404,7 @@ impl Host for LiveHost {
                 };
                 let response = crate::api::generic_cli::launch_with_db(self.db.clone(), launch)
                     .await
-                    .map_err(|_| "Gnomcode could not start the CLI agent because local storage failed. Restart Gnomcode and try again.".to_owned())?;
+                    .map_err(|_| "Noyce could not start the CLI agent because local storage failed. Restart Noyce and try again.".to_owned())?;
                 let ok = response.status().is_success();
                 let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
                     .await
@@ -473,12 +475,12 @@ impl Host for LiveHost {
 
 /// Reads a hosted session straight from the PTY host and the exit record.
 pub(crate) async fn probe_session(session_id: &str) -> Probe {
-    let record = gnomcode_pty::load_session_record(session_id).ok();
+    let record = noyce_pty::load_session_record(session_id).ok();
     let alive = record
         .as_ref()
-        .is_some_and(|r| gnomcode_pty::is_pid_alive(r.host_pid));
+        .is_some_and(|r| noyce_pty::is_pid_alive(r.host_pid));
     let (Some(record), true) = (record, alive) else {
-        let exit = gnomcode_pty::read_exit_info(session_id);
+        let exit = noyce_pty::read_exit_info(session_id);
         return Probe {
             alive: false,
             exit_code: exit
@@ -487,17 +489,17 @@ pub(crate) async fn probe_session(session_id: &str) -> Probe {
                 .and_then(|code| i32::try_from(code).ok()),
             stopped: exit
                 .as_ref()
-                .is_some_and(|e| e.reason == gnomcode_pty::ExitReason::Stopped),
+                .is_some_and(|e| e.reason == noyce_pty::ExitReason::Stopped),
             tail: Vec::new(),
             busy: None,
         };
     };
-    let screen = gnomcode_pty::terminal_output(&record, None, None, None)
+    let screen = noyce_pty::terminal_output(&record, None, None, None)
         .await
         .ok()
         .and_then(|value| value["screen"].as_str().map(str::to_owned))
         .unwrap_or_default();
-    let busy = gnomcode_pty::turn_busy(&record).await;
+    let busy = noyce_pty::turn_busy(&record).await;
     Probe {
         alive: true,
         exit_code: None,
@@ -509,9 +511,9 @@ pub(crate) async fn probe_session(session_id: &str) -> Probe {
 
 /// Stops the session through the PTY host and confirms the agent process is gone.
 pub(crate) async fn stop_session_fully(session_id: &str) -> Result<(), String> {
-    let record = gnomcode_pty::load_session_record(session_id).ok();
-    match gnomcode_pty::stop_session(session_id).await {
-        Ok(()) | Err(gnomcode_pty::Error::SessionNotFound(_)) => {}
+    let record = noyce_pty::load_session_record(session_id).ok();
+    match noyce_pty::stop_session(session_id).await {
+        Ok(()) | Err(noyce_pty::Error::SessionNotFound(_)) => {}
         Err(error) => {
             return Err(format!(
                 "The agent was not stopped: {error}. Its terminal host did not answer. Try Stop again, or close the worker's chat."
@@ -520,7 +522,7 @@ pub(crate) async fn stop_session_fully(session_id: &str) -> Result<(), String> {
     }
     if let Some(record) = record {
         for _ in 0..40 {
-            if !gnomcode_pty::is_pid_alive(record.child_pid) {
+            if !noyce_pty::is_pid_alive(record.child_pid) {
                 return Ok(());
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -617,14 +619,18 @@ fn first_line(text: &str, max: usize) -> String {
 }
 
 fn read_report(worktree: &WorktreeRecord) -> Option<String> {
-    let text = std::fs::read_to_string(Path::new(&worktree.cwd).join(REPORT_FILE)).ok()?;
-    let text = gnomcode_core::redact::redact_chat_content(text.trim());
+    let text = std::fs::read_to_string(crate::project_dir::read_path(
+        Path::new(&worktree.cwd),
+        REPORT_IN_PROJECT_DIR,
+    ))
+    .ok()?;
+    let text = noyce_core::redact::redact_chat_content(text.trim());
     (!text.is_empty()).then_some(text)
 }
 
 fn task_file(task: &str, worktree: &WorktreeRecord) -> String {
     format!(
-        "# Task from the lead chat\n\n{task}\n\n## Rules\n\n- Work only inside this folder. It is a git worktree on branch `{branch}`, cut from `{base}`.\n- Do not push, open pull requests or merge. Gnomcode runs the checks and opens the pull request after you finish.\n- When you are done, write a short final report to `{REPORT_FILE}`: what changed, what you checked, and anything left open.\n",
+        "# Task from the lead chat\n\n{task}\n\n## Rules\n\n- Work only inside this folder. It is a git worktree on branch `{branch}`, cut from `{base}`.\n- Do not push, open pull requests or merge. Noyce runs the checks and opens the pull request after you finish.\n- When you are done, write a short final report to `{REPORT_FILE}`: what changed, what you checked, and anything left open.\n",
         branch = worktree.branch,
         base = worktree.base_branch,
     )
@@ -885,7 +891,7 @@ impl Supervisor {
                 )),
                 (None, false, true) => Outcome::Stopped,
                 (None, false, false) => Outcome::Failed(
-                    "The agent's session ended without a report and without an exit code, so Gnomcode cannot tell if the work is complete. Open the worker's chat to check, then Retry or finish it by hand.".to_owned(),
+                    "The agent's session ended without a report and without an exit code, so Noyce cannot tell if the work is complete. Open the worker's chat to check, then Retry or finish it by hand.".to_owned(),
                 ),
             }
         } else if worker.state == WorkerState::Starting {
@@ -917,7 +923,7 @@ impl Supervisor {
                     w.report = Some(report.clone().unwrap_or_else(|| {
                         let tail: Vec<&str> = tail_text.lines().rev().take(30).collect();
                         let tail: Vec<&str> = tail.into_iter().rev().collect();
-                        gnomcode_core::redact::redact_chat_content(&tail.join("\n"))
+                        noyce_core::redact::redact_chat_content(&tail.join("\n"))
                     }));
                 }
                 Outcome::Failed(why) => {
@@ -1164,7 +1170,7 @@ impl Supervisor {
         let record = worker.worktree.clone();
         let title = first_line(&worker.task, 72);
         let body = format!(
-            "{}\n\nStarted as a worker of a lead chat in Gnomcode ({}).",
+            "{}\n\nStarted as a worker of a lead chat in Noyce ({}).",
             worker.report.clone().unwrap_or_else(|| worker.task.clone()),
             worker.agent_name
         );
@@ -1293,13 +1299,14 @@ enum Outcome {
 
 fn write_task_file(worktree: &WorktreeRecord, task: &str) -> std::io::Result<()> {
     let root = Path::new(&worktree.cwd);
+    crate::project_dir::migrate(root);
     let file = root.join(TASK_FILE);
     if let Some(parent) = file.parent() {
         std::fs::create_dir_all(parent)?;
     }
     std::fs::write(file, task_file(task, worktree))?;
     // Keeps the task and report out of the branch the pull request is made from.
-    let _ = crate::git_exclude::ensure_gnomcode_excluded(root);
+    let _ = crate::git_exclude::ensure_noyce_excluded(root);
     Ok(())
 }
 
@@ -1360,7 +1367,7 @@ async fn run_shell(command: &str, dir: &Path) -> Result<(bool, String), String> 
     );
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
     let keep = lines.len().saturating_sub(20);
-    let tail = gnomcode_core::redact::redact_chat_content(&lines[keep..].join("\n"));
+    let tail = noyce_core::redact::redact_chat_content(&lines[keep..].join("\n"));
     Ok((output.status.success(), tail))
 }
 
@@ -1408,7 +1415,7 @@ fn worker_json(worker: &Worker) -> Value {
         object.remove("seen_busy");
         object.insert(
             "worktree_path".into(),
-            json!(gnomcode_platform::workspaces::display_path(Path::new(
+            json!(noyce_platform::workspaces::display_path(Path::new(
                 &worker.worktree.path
             ))),
         );
@@ -1436,7 +1443,7 @@ fn start_reply(result: Result<Worker, StartError>, kind: &str) -> Value {
     }
 }
 
-/// Agents a worker can run: Gnomcode's agents and the saved CLI profiles, each with its limit
+/// Agents a worker can run: Noyce's agents and the saved CLI profiles, each with its limit
 /// reading and stop threshold so the picker can show why one is unavailable.
 fn agent_choices(db: &Database) -> Vec<Value> {
     let settings = load_settings(db);
@@ -1454,16 +1461,16 @@ fn agent_choices(db: &Database) -> Vec<Value> {
         }));
     };
     for agent in [
-        gnomcode_core::AgentId::ClaudeCode,
-        gnomcode_core::AgentId::Codex,
-        gnomcode_core::AgentId::Antigravity,
+        noyce_core::AgentId::ClaudeCode,
+        noyce_core::AgentId::Codex,
+        noyce_core::AgentId::Antigravity,
     ] {
         let id = agent.as_str();
         let binary = if id == "claude-code" { "claude" } else { id };
         push(
             id.to_owned(),
             agent_label(db, id),
-            gnomcode_platform::executables::executable_available(binary),
+            noyce_platform::executables::executable_available(binary),
         );
     }
     for row in db.generic_cli_profiles().unwrap_or_default() {

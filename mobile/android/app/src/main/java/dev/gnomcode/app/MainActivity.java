@@ -12,12 +12,15 @@ import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
     private static final int DEFAULT_BACKGROUND = 0xFF0D1015;
-    private static final String AUTH_PAGE = "https://gnomcode.vercel.app/auth";
+    private static final String AUTH_PAGE = "https://noyce.dev/auth";
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(WidgetBridgePlugin.class);
+        // Read before anything below writes it: "bars" only exists if an earlier build already ran.
+        boolean ranBefore = getSharedPreferences("bars", MODE_PRIVATE).contains("color");
         super.onCreate(savedInstanceState);
+        explainMoveOnce(ranBefore);
         // The last colors the page asked for, so a light theme does not start with dark bars.
         android.content.SharedPreferences saved = getSharedPreferences("bars", MODE_PRIVATE);
         int top = saved.getInt("color", DEFAULT_BACKGROUND);
@@ -25,6 +28,19 @@ public class MainActivity extends BridgeActivity {
         paintSystemBars(this, top, topDark, saved.getInt("navColor", top), saved.getBoolean("navDark", topDark));
         keepClearOfSystemBars();
         handleAuthReturn(getIntent());
+    }
+
+    /**
+     * Gnomcode builds loaded gnomcode.vercel.app; Noyce loads noyce.dev. Sign-in and the pairing key
+     * live in the old origin's storage and cannot move (the key is not exportable), so the first launch
+     * after the update opens the console once with ?moved=gnomcode and the page explains the re-pair.
+     */
+    private void explainMoveOnce(boolean ranBefore) {
+        android.content.SharedPreferences rename = getSharedPreferences("noyce_rename", MODE_PRIVATE);
+        if (rename.getBoolean("explained", false)) return;
+        rename.edit().putBoolean("explained", true).apply();
+        if (!ranBefore || bridge == null || bridge.getWebView() == null) return;
+        bridge.getWebView().loadUrl("https://noyce.dev/console?moved=gnomcode");
     }
 
     /** Bar areas show the window background; match it to the page and pick readable icons. */

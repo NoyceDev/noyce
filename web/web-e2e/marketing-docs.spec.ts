@@ -5,7 +5,7 @@ for (const width of [390, 1440]) {
   test(`marketing and docs remain readable at ${width}px ${theme}`, async ({ page }, info) => {
     test.setTimeout(180000);
     await page.setViewportSize({ width, height: 900 });
-    await page.addInitScript(theme=>localStorage.setItem('gnomcode-theme',theme),theme);
+    await page.addInitScript(theme=>localStorage.setItem('noyce-theme',theme),theme);
     for (const route of routes) {
       const response = await page.goto(route);
       expect(response?.status(), route).toBe(200);

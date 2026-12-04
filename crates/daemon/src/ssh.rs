@@ -1,6 +1,6 @@
 //! SSH workspaces and loopback-scoped port forwarding (`24-ssh`).
 
-use gnomcode_store::Database;
+use noyce_store::Database;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;

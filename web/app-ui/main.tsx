@@ -4,8 +4,26 @@ import { AccountSource } from './data/account';
 import { LocalSource } from './data/local';
 import { App } from './shell/App';
 
+// Gnomcode is now Noyce. Saved layout, theme and panel state lived under gnomcode-* keys; copy them to
+// the noyce-* names once so nobody loses their setup. The old keys stay, so an older build still reads them.
+function carryOverGnomcodeState(): void {
+  try {
+    const keys: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key?.startsWith('gnomcode')) keys.push(key);
+    }
+    for (const key of keys) {
+      const renamed = 'noyce' + key.slice('gnomcode'.length);
+      const value = localStorage.getItem(key);
+      if (value !== null && localStorage.getItem(renamed) === null) localStorage.setItem(renamed, value);
+    }
+  } catch { /* storage unavailable */ }
+}
+
 function mount(): void {
-  const root = document.getElementById('gnomcode-app');
+  carryOverGnomcodeState();
+  const root = document.getElementById('noyce-app');
   if (!root) return;
   // The page says which reader it needs: the desktop serves "local", the website "account".
   const source = root.dataset.source === 'account' ? new AccountSource() : new LocalSource();

@@ -33,7 +33,7 @@ export function explainServiceError(err: unknown, service: string, fallback: str
   const message = err instanceof Error ? err.message.trim() : typeof err === 'string' ? err.trim() : '';
   const status = statusOf(err, message);
   if (!status && /failed to fetch|networkerror|load failed/i.test(message)) {
-    return { text: 'Could not reach the Gnomcode background service. It may have stopped or restarted. Try again, or restart Gnomcode.', retryable: true };
+    return { text: 'Could not reach the Noyce background service. It may have stopped or restarted. Try again, or restart Noyce.', retryable: true };
   }
   if (!message) return { text: fallback, retryable: false };
   const bare = /^request failed \(\d{3}\)\.?$/i.test(message) || message.replace(/\.$/, '').toLowerCase() in BARE_STATUS;
@@ -41,8 +41,8 @@ export function explainServiceError(err: unknown, service: string, fallback: str
   if (!bare) return { text: message, retryable: code >= 500 };
   if (code === 401) return { text: `${service} did not accept the saved credentials. The token may have been revoked or expired. Paste a fresh token and save it again.`, retryable: false };
   if (code === 403) return { text: `${service} refused this request. The token is missing a permission it needs. Check the token's scopes, then try again.`, retryable: false };
-  if (code === 404) return { text: `${service} could not find what Gnomcode asked for. Gnomcode's background service may be out of date, or the address in these settings is wrong. Check the address, or restart Gnomcode.`, retryable: false };
+  if (code === 404) return { text: `${service} could not find what Noyce asked for. Noyce's background service may be out of date, or the address in these settings is wrong. Check the address, or restart Noyce.`, retryable: false };
   if (code === 429) return { text: `${service} is limiting requests because too many were sent in a short time. Wait a minute, then try again.`, retryable: true };
-  if (code >= 500) return { text: `${service} or Gnomcode's background service hit a problem (HTTP ${code}). This is usually temporary. Try again, and restart Gnomcode if it keeps happening.`, retryable: true };
+  if (code >= 500) return { text: `${service} or Noyce's background service hit a problem (HTTP ${code}). This is usually temporary. Try again, and restart Noyce if it keeps happening.`, retryable: true };
   return { text: fallback, retryable: false };
 }

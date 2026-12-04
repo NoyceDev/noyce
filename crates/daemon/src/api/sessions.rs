@@ -17,7 +17,7 @@ pub struct SessionQueryParams {
     pub status: Option<String>,
     /// Conversation metadata search, applied before pagination.
     pub search: Option<String>,
-    /// Managed Gnomcode conversations or imported view-only sessions.
+    /// Managed Noyce conversations or imported view-only sessions.
     pub source: Option<String>,
     /// Include child agent conversations (off by default).
     pub include_subagents: Option<bool>,
@@ -40,10 +40,10 @@ pub(super) async fn focus_session_handler(
     };
     let repo_path = target.repo_root.clone();
     let (focused, destination) = tokio::task::spawn_blocking(move || {
-        if target.pid.is_some_and(gnomcode_platform::bring_to_front) {
+        if target.pid.is_some_and(noyce_platform::bring_to_front) {
             return (true, "process");
         }
-        if gnomcode_platform::focus_agent_application(&target.agent, &target.surface) {
+        if noyce_platform::focus_agent_application(&target.agent, &target.surface) {
             return (true, "application");
         }
         (false, "unavailable")
@@ -71,7 +71,7 @@ pub struct LaunchSessionRequest {
     /// Run the agent in its own git worktree on a new branch (ADR 0051).
     #[serde(default)]
     pub worktree: bool,
-    /// Optional branch name for the worktree; defaults to `gnomcode/<session id>`.
+    /// Optional branch name for the worktree; defaults to `noyce/<session id>`.
     #[serde(default)]
     pub worktree_branch: Option<String>,
     /// Optional provider account profile identifier.
@@ -167,7 +167,7 @@ pub(super) async fn launch_session_handler(
             }
         }
     };
-    match gnomcode_pty::launch_session_with_env(
+    match noyce_pty::launch_session_with_env(
         &session_id,
         &payload.agent,
         &cwd,
@@ -210,16 +210,16 @@ pub(super) async fn launch_session_handler(
             if let Some(isolated) = &isolated {
                 crate::worktree_api::abort_launch(isolated).await;
             }
-            // An agent Gnomcode does not support, or a folder it cannot use, is the caller's
+            // An agent Noyce does not support, or a folder it cannot use, is the caller's
             // request being wrong, and the person is told which it is.
             let (status, message) = match error {
-                gnomcode_pty::Error::UnsupportedAgent(name) => (
+                noyce_pty::Error::UnsupportedAgent(name) => (
                     StatusCode::BAD_REQUEST,
                     format!(
-                        "Gnomcode 1.0 runs Claude Code, Codex and Antigravity. It cannot launch {name}."
+                        "Noyce 1.0 runs Claude Code, Codex and Antigravity. It cannot launch {name}."
                     ),
                 ),
-                gnomcode_pty::Error::SessionNotFound(_) => (
+                noyce_pty::Error::SessionNotFound(_) => (
                     StatusCode::BAD_REQUEST,
                     "That folder cannot be used for a session. Choose another one.".to_owned(),
                 ),
@@ -241,14 +241,14 @@ pub(super) async fn wsl_distros_handler(
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
     let distros = tokio::task::spawn_blocking(|| {
-        let running = gnomcode_platform::wsl::running_distros();
-        gnomcode_platform::wsl::registered_distros()
+        let running = noyce_platform::wsl::running_distros();
+        noyce_platform::wsl::registered_distros()
             .into_iter()
             .map(|name| {
                 let up = running.iter().any(|r| r.eq_ignore_ascii_case(&name));
                 // Only a running distro is read; a stopped one stays "unknown".
                 let states = if up {
-                    gnomcode_platform::wsl::claude_hook_states(&name)
+                    noyce_platform::wsl::claude_hook_states(&name)
                 } else {
                     Vec::new()
                 };
@@ -259,7 +259,7 @@ pub(super) async fn wsl_distros_handler(
                 } else {
                     "missing"
                 };
-                json!({"name": name, "label": gnomcode_core::wsl::distro_label(&name), "running": up, "claude_hook": hook})
+                json!({"name": name, "label": noyce_core::wsl::distro_label(&name), "running": up, "claude_hook": hook})
             })
             .collect::<Vec<Value>>()
     })
@@ -275,7 +275,7 @@ pub struct WslIntegrateRequest {
     pub distro: String,
 }
 
-/// "Integrate in WSL": runs `gnomcode integrate claude` (which backs up first) for every
+/// "Integrate in WSL": runs `noyce integrate claude` (which backs up first) for every
 /// `~/.claude` of a running distro that lacks the hook, writing the interop path of this
 /// binary. Never boots a distro; sessions keep working without the hook (fail open).
 pub(super) async fn wsl_integrate_handler(
@@ -288,13 +288,13 @@ pub(super) async fn wsl_integrate_handler(
     let result = tokio::task::spawn_blocking(move || {
         // The tag becomes a file name and a status-line argument; refuse a name that cannot be kept
         // apart rather than let this distro's limits land on the host's card.
-        if !gnomcode_core::wsl::valid_origin(&format!("wsl:{distro}")) {
-            return Err(format!("Gnomcode cannot keep Claude limits apart for \"{distro}\": a WSL distro name may use only letters, digits, dot, dash and underscore, up to 64 characters. Rename it with `wsl --export` and `wsl --import`, then set it up again."));
+        if !noyce_core::wsl::valid_origin(&format!("wsl:{distro}")) {
+            return Err(format!("Noyce cannot keep Claude limits apart for \"{distro}\": a WSL distro name may use only letters, digits, dot, dash and underscore, up to 64 characters. Rename it with `wsl --export` and `wsl --import`, then set it up again."));
         }
-        let exe = std::env::current_exe().map_err(|_| "Gnomcode path unavailable".to_owned())?;
-        let interop = gnomcode_platform::wsl::windows_to_wsl_path(&exe.to_string_lossy())
-            .ok_or_else(|| "Gnomcode is not on a drive WSL can reach".to_owned())?;
-        let states = gnomcode_platform::wsl::claude_hook_states(&distro);
+        let exe = std::env::current_exe().map_err(|_| "Noyce path unavailable".to_owned())?;
+        let interop = noyce_platform::wsl::windows_to_wsl_path(&exe.to_string_lossy())
+            .ok_or_else(|| "Noyce is not on a drive WSL can reach".to_owned())?;
+        let states = noyce_platform::wsl::claude_hook_states(&distro);
         if states.is_empty() {
             return Err(format!("{distro} is not running or has no Claude settings yet. Start Claude there once, then retry."));
         }
@@ -305,8 +305,8 @@ pub(super) async fn wsl_integrate_handler(
             command
                 .args(["integrate", "claude"])
                 .env("CLAUDE_CONFIG_DIR", &dir)
-                .env("GNOMCODE_HOOK_EXE", &interop)
-                .env("GNOMCODE_STATUS_ORIGIN", format!("wsl:{distro}"))
+                .env("NOYCE_HOOK_EXE", &interop)
+                .env("NOYCE_STATUS_ORIGIN", format!("wsl:{distro}"))
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped());
@@ -317,7 +317,7 @@ pub(super) async fn wsl_integrate_handler(
             }
             let output = command
                 .output()
-                .map_err(|_| format!("Gnomcode could not start its setup for {distro}. Restart Gnomcode, then try again."))?;
+                .map_err(|_| format!("Noyce could not start its setup for {distro}. Restart Noyce, then try again."))?;
             if !output.status.success() {
                 let why = String::from_utf8_lossy(&output.stderr);
                 let why = why.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or("").trim().trim_start_matches("Error: ");
@@ -329,7 +329,7 @@ pub(super) async fn wsl_integrate_handler(
             }
             // Hooks are in, but a status line of the person's own was kept, so limits cannot be read.
             if String::from_utf8_lossy(&output.stdout).contains("Limits status line skipped") {
-                return Err(format!("Hooks are set up in {distro}, but Claude Code there already uses its own status line, so Gnomcode cannot read its limits. Remove \"statusLine\" from {} in {distro}, then set it up again.", dir.join("settings.json").display()));
+                return Err(format!("Hooks are set up in {distro}, but Claude Code there already uses its own status line, so Noyce cannot read its limits. Remove \"statusLine\" from {} in {distro}, then set it up again.", dir.join("settings.json").display()));
             }
             done += 1;
         }
@@ -347,7 +347,7 @@ static WORKSPACE_TERMINAL_LAUNCH: tokio::sync::Mutex<()> = tokio::sync::Mutex::c
 
 /// The id prefix shared by every workspace shell of one chat and folder.
 async fn workspace_terminal_base(
-    db: &std::sync::Arc<tokio::sync::Mutex<gnomcode_store::Database>>,
+    db: &std::sync::Arc<tokio::sync::Mutex<noyce_store::Database>>,
     id: &str,
 ) -> Result<(String, String), (StatusCode, String)> {
     let repo = {
@@ -367,11 +367,11 @@ async fn workspace_terminal_base(
 
 /// The running workspace shells of a chat, oldest first.
 pub(crate) async fn list_workspace_terminals(
-    db: &std::sync::Arc<tokio::sync::Mutex<gnomcode_store::Database>>,
+    db: &std::sync::Arc<tokio::sync::Mutex<noyce_store::Database>>,
     id: &str,
-) -> Result<Vec<gnomcode_pty::SessionRecord>, (StatusCode, String)> {
+) -> Result<Vec<noyce_pty::SessionRecord>, (StatusCode, String)> {
     let (base, _) = workspace_terminal_base(db, id).await?;
-    let mut shells: Vec<_> = gnomcode_pty::list_active_sessions()
+    let mut shells: Vec<_> = noyce_pty::list_active_sessions()
         .into_iter()
         .filter(|record| {
             record.session_id == base || record.session_id.starts_with(&format!("{base}-"))
@@ -384,10 +384,10 @@ pub(crate) async fn list_workspace_terminals(
 /// Finds the chat's first workspace shell, or starts one; with `fresh`, always starts another.
 /// The desktop and Remote (`workspace_terminal`) share these shells.
 pub(crate) async fn ensure_workspace_terminal(
-    db: &std::sync::Arc<tokio::sync::Mutex<gnomcode_store::Database>>,
+    db: &std::sync::Arc<tokio::sync::Mutex<noyce_store::Database>>,
     id: &str,
     fresh: bool,
-) -> Result<gnomcode_pty::SessionRecord, (StatusCode, String)> {
+) -> Result<noyce_pty::SessionRecord, (StatusCode, String)> {
     let _launch = WORKSPACE_TERMINAL_LAUNCH.lock().await;
     let (base, repo) = workspace_terminal_base(db, id).await?;
     let running = list_workspace_terminals(db, id).await?;
@@ -395,7 +395,7 @@ pub(crate) async fn ensure_workspace_terminal(
         if let Some(first) = running.into_iter().next() {
             return Ok(first);
         }
-        return gnomcode_pty::launch_session(&base, "terminal", std::path::Path::new(&repo), None)
+        return noyce_pty::launch_session(&base, "terminal", std::path::Path::new(&repo), None)
             .await
             .map_err(|err| (StatusCode::BAD_GATEWAY, err.to_string()));
     }
@@ -410,7 +410,7 @@ pub(crate) async fn ensure_workspace_terminal(
         .chain((2..=9).map(|n| format!("{base}-{n}")))
         .find(|candidate| !taken.contains(candidate))
         .unwrap_or_else(|| format!("{base}-9"));
-    gnomcode_pty::launch_session(&next, "terminal", std::path::Path::new(&repo), None)
+    noyce_pty::launch_session(&next, "terminal", std::path::Path::new(&repo), None)
         .await
         .map_err(|err| (StatusCode::BAD_GATEWAY, err.to_string()))
 }
@@ -432,8 +432,8 @@ pub(super) async fn workspace_terminal_handler(
         .map_err(|(status, message)| (status, Json(json!({"ok": false, "message": message}))))
 }
 
-/// `DELETE /api/v1/sessions/{id}`: removes a conversation from Gnomcode. Stops the agent
-/// Gnomcode hosts for it, erases Gnomcode's own stored copy of the chat and its schedules,
+/// `DELETE /api/v1/sessions/{id}`: removes a conversation from Noyce. Stops the agent
+/// Noyce hosts for it, erases Noyce's own stored copy of the chat and its schedules,
 /// and hides the row for good. The agent's own history files are left untouched.
 pub(super) async fn delete_conversation_handler(
     headers: HeaderMap,
@@ -445,7 +445,7 @@ pub(super) async fn delete_conversation_handler(
     // again in between. A running agent is stopped first; nothing hosted is not an error here.
     let _control = crate::CONVERSATION_CONTROL.lock().await;
     stop_conversation_locked(&state, &id).await;
-    let hosted = gnomcode_pty::list_active_sessions();
+    let hosted = noyce_pty::list_active_sessions();
     let native = {
         let db = state.db.lock().await;
         let sessions = db.list_active_sessions(usize::MAX).unwrap_or_default();
@@ -464,7 +464,7 @@ pub(super) async fn delete_conversation_handler(
                     .strip_prefix(prefix)
                     .is_some_and(|rest| rest.starts_with('-'))
         }) {
-            let _ = gnomcode_pty::stop_session(&record.session_id).await;
+            let _ = noyce_pty::stop_session(&record.session_id).await;
         }
     }
     let attachment_ids = {
@@ -536,7 +536,7 @@ where
             Json(json!({
                 "ok": false,
                 "status": "busy",
-                "message": "The agent was not stopped because Gnomcode is still sending it a message or starting it. Wait a few seconds, then press Stop again.",
+                "message": "The agent was not stopped because Noyce is still sending it a message or starting it. Wait a few seconds, then press Stop again.",
             })),
         )
             .into_response()
@@ -552,7 +552,7 @@ async fn stop_conversation_locked(state: &AppState, id: &str) -> bool {
     let target_ids = {
         let db = state.db.lock().await;
         let sessions = db.list_active_sessions(usize::MAX).unwrap_or_default();
-        let hosted = gnomcode_pty::list_active_sessions();
+        let hosted = noyce_pty::list_active_sessions();
         let mut ids = Vec::new();
         if let Ok(Some(record)) = crate::remote::conversation_host(&db, &id, &sessions, &hosted) {
             ids.push(record.session_id.clone());
@@ -571,7 +571,7 @@ async fn stop_conversation_locked(state: &AppState, id: &str) -> bool {
     for target in &target_ids {
         // A standing approval grant ends with the session it was given to.
         crate::approvals::global().revoke(target);
-        if gnomcode_pty::stop_session(target).await.is_ok() {
+        if noyce_pty::stop_session(target).await.is_ok() {
             stopped_any = true;
         }
     }
@@ -583,7 +583,7 @@ pub(super) async fn list_hosted_sessions_handler(
     State(state): State<AppState>,
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
-    let hosted = gnomcode_pty::list_active_sessions();
+    let hosted = noyce_pty::list_active_sessions();
     let db = state.db.lock().await;
     let sessions = db.list_active_sessions(usize::MAX).unwrap_or_default();
     let bindings = crate::remote::session_bindings(&sessions, &hosted);
@@ -625,7 +625,7 @@ pub(super) async fn list_hosted_sessions_handler(
             let title = crate::conversation_title(&db, &root)
                 .or_else(|| {
                     native.and_then(|session| {
-                        gnomcode_core::chat_title::clean_title(session.title.as_deref())
+                        noyce_core::chat_title::clean_title(session.title.as_deref())
                     })
                 })
                 .unwrap_or_else(|| {
@@ -755,7 +755,7 @@ pub(super) async fn prompt_session_handler(
     let (exists, is_managed) = {
         let db = state.db.lock().await;
         let sessions = db.list_active_sessions(usize::MAX).unwrap_or_default();
-        let hosted = gnomcode_pty::list_active_sessions();
+        let hosted = noyce_pty::list_active_sessions();
         let exists = sessions.iter().any(|s| s.id == id)
             || crate::remote::conversation_host(&db, &id, &sessions, &hosted)
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
@@ -950,7 +950,7 @@ pub(super) async fn pty_stream_handler(
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_pty_auth(&headers, query.token.as_deref(), &state.bearer_token)?;
 
-    let hosted = gnomcode_pty::list_active_sessions();
+    let hosted = noyce_pty::list_active_sessions();
     let db = state.db.lock().await;
     let sessions = db.list_active_sessions(usize::MAX).unwrap_or_default();
     // This loopback, token-authenticated stream also serves the local workspace shell, which
@@ -1089,15 +1089,15 @@ pub(super) async fn list_sessions_handler(
         )
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
-    let host = gnomcode_platform::hostname();
+    let host = noyce_platform::hostname();
     for s in &mut sessions {
         s.title = crate::conversation_title(&db, &s.id)
-            .or_else(|| gnomcode_core::chat_title::clean_title(s.title.as_deref()));
+            .or_else(|| noyce_core::chat_title::clean_title(s.title.as_deref()));
         if s.device_name.is_none() {
             s.device_name = Some(host.clone());
         }
     }
-    // Each row says whether Gnomcode can send to it, by the same rule the phone's rows use. A
+    // Each row says whether Noyce can send to it, by the same rule the phone's rows use. A
     // conversation that moved to another agent is one chat: only its current member is listed.
     let sessions: Vec<serde_json::Value> = sessions
         .into_iter()
@@ -1210,7 +1210,7 @@ pub(super) async fn live_snapshot_handler(
         )
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
-    let host = gnomcode_platform::hostname();
+    let host = noyce_platform::hostname();
     for s in &mut sessions {
         if s.device_name.is_none() {
             s.device_name = Some(host.clone());
@@ -1274,7 +1274,7 @@ pub(super) async fn live_snapshot_handler(
     if user_profile.claude_plan_usd > 0.0 && claude_spend > 0.0 {
         let eff_plan = user_profile.claude_plan_usd * time_factor;
         combined_plan += eff_plan;
-        let roi = gnomcode_core::pricing::calculate_plan_roi(claude_spend, eff_plan);
+        let roi = noyce_core::pricing::calculate_plan_roi(claude_spend, eff_plan);
         roi_by_provider.push(json!({
             "provider": "Claude Code",
             "plan_usd": eff_plan,
@@ -1289,7 +1289,7 @@ pub(super) async fn live_snapshot_handler(
     if user_profile.openai_plan_usd > 0.0 && openai_spend > 0.0 {
         let eff_plan = user_profile.openai_plan_usd * time_factor;
         combined_plan += eff_plan;
-        let roi = gnomcode_core::pricing::calculate_plan_roi(openai_spend, eff_plan);
+        let roi = noyce_core::pricing::calculate_plan_roi(openai_spend, eff_plan);
         roi_by_provider.push(json!({
             "provider": "OpenAI Codex",
             "plan_usd": eff_plan,
@@ -1304,7 +1304,7 @@ pub(super) async fn live_snapshot_handler(
     if user_profile.google_plan_usd > 0.0 && google_spend > 0.0 {
         let eff_plan = user_profile.google_plan_usd * time_factor;
         combined_plan += eff_plan;
-        let roi = gnomcode_core::pricing::calculate_plan_roi(google_spend, eff_plan);
+        let roi = noyce_core::pricing::calculate_plan_roi(google_spend, eff_plan);
         roi_by_provider.push(json!({
             "provider": "Google Antigravity",
             "plan_usd": eff_plan,
@@ -1317,7 +1317,7 @@ pub(super) async fn live_snapshot_handler(
     }
 
     let combined_roi_calc =
-        gnomcode_core::pricing::calculate_plan_roi(report.total_cost_usd, combined_plan);
+        noyce_core::pricing::calculate_plan_roi(report.total_cost_usd, combined_plan);
     let combined_roi = json!({
         "provider": "All Plans (Combined)",
         "plan_usd": combined_plan,
@@ -1356,7 +1356,7 @@ mod tests {
     use super::*;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
-    use gnomcode_store::Database;
+    use noyce_store::Database;
     use std::sync::Arc;
     use tokio::sync::Mutex;
     use tower::ServiceExt as _;
@@ -1520,7 +1520,7 @@ mod tests {
 
     #[tokio::test]
     async fn unavailable_focus_returns_a_local_copy_path_without_claiming_success() {
-        use gnomcode_core::{AgentId, Project, Session, SessionState, Surface};
+        use noyce_core::{AgentId, Project, Session, SessionState, Surface};
         let mut db = Database::open_in_memory().expect("database");
         let project = Project::from_origin(None, "/workspace/focus-test", None);
         let session = Session {
@@ -1536,7 +1536,7 @@ mod tests {
             started_at: chrono::Utc::now(),
             last_event_at: chrono::Utc::now(),
         };
-        let checkpoint = gnomcode_store::SourceCheckpoint {
+        let checkpoint = noyce_store::SourceCheckpoint {
             file_path: "/fixture".to_owned(),
             last_read_offset: 0,
             file_size: 0,

@@ -23,7 +23,7 @@ import java.util.Locale;
 final class WidgetData {
     private static final String PREFS = "gnomcode_widgets";
     private static final String KEY = "snapshot";
-    static final int[] LEVELS = {0xFF1A1E29, 0xFF26306E, 0xFF3346B0, 0xFF5A6FE0, 0xFF9AA8FF};
+    static final int[] LEVELS = {0xFF1C1917, 0xFF4A0800, 0xFF730000, 0xFFB83300, 0xFFFF4D00};
 
     private WidgetData() {}
 
@@ -56,7 +56,7 @@ final class WidgetData {
 
     /** Age of the desktop's snapshot, e.g. "Updated 5m ago". */
     static String updatedLabel(JSONObject snap) {
-        if (snap == null) return "Open Gnomcode to sync";
+        if (snap == null) return "Open Noyce to sync";
         try {
             long ageMin = Math.max(0, (System.currentTimeMillis() - Instant.parse(snap.getString("generated_at")).toEpochMilli()) / 60_000);
             if (ageMin < 1) return "Updated just now";

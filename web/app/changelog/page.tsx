@@ -6,8 +6,8 @@ import { pageMetadata } from "../../lib/seo";
 
 export const metadata = pageMetadata(
   "/changelog",
-  "Gnomcode Changelog: What's New in Each Release",
-  "Gnomcode release notes: new features, fixes and platform changes in every version of the Agentic Development Environment.",
+  "Noyce Changelog: What's New in Each Release",
+  "Noyce release notes: new features, fixes and platform changes in every version of the Agentic Development Environment.",
 );
 
 type Release = { version: string; date: string; groups: Array<{ title: string; items: string[] }> };
@@ -38,11 +38,11 @@ export default function ChangelogPage() {
   const schema = {
     "@context": "https://schema.org",
     "@type": "ItemList",
-    "name": "Gnomcode release notes",
+    "name": "Noyce release notes",
     "itemListElement": releases.map((r, index) => ({
       "@type": "ListItem",
       "position": index + 1,
-      "name": `Gnomcode ${r.version}`,
+      "name": `Noyce ${r.version}`,
       "url": `${branding.baseUrl}/changelog#v${r.version}`,
     })),
   };
@@ -52,7 +52,7 @@ export default function ChangelogPage() {
       <article className="pm-prose">
         <header className="pm-doc-header">
           <h1>Changelog</h1>
-          <p>What changed in each Gnomcode release. Downloads and checksums for the current version are on the <Link href="/downloads">downloads page</Link>; every build is also on <a href="https://github.com/mwahaj36/gnomcode/releases">GitHub Releases</a>.</p>
+          <p>What changed in each Noyce release. Downloads and checksums for the current version are on the <Link href="/downloads">downloads page</Link>; every build is also on <a href="https://github.com/mwahaj36/gnomcode/releases">GitHub Releases</a>.</p>
         </header>
         {releases.length === 0 && <p>Release notes are on <a href="https://github.com/mwahaj36/gnomcode/releases">GitHub Releases</a>.</p>}
         {releases.map(r => (

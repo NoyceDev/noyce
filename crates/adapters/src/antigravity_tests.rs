@@ -3,7 +3,7 @@
 use super::antigravity::*;
 use crate::{FileCtx, SourceAdapter};
 use chrono::{DateTime, Utc};
-use gnomcode_core::{Project, Surface};
+use noyce_core::{Project, Surface};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -61,7 +61,7 @@ fn transcript(dir: &str, data_dir: &str, usage_from_trajectory: bool) -> crate::
         .parse(&ctx, &bytes)
 }
 
-fn sums(records: &[gnomcode_core::UsageRecord]) -> (u64, u64, u64) {
+fn sums(records: &[noyce_core::UsageRecord]) -> (u64, u64, u64) {
     records.iter().fold((0, 0, 0), |acc, r| {
         (
             acc.0 + r.input_tokens,
@@ -100,18 +100,18 @@ fn data_directory_decides_the_surface_and_cli_then_ide_own_shared_ids() {
         ("desktop_app", "Antigravity 2.0"),
     ] {
         assert_eq!(
-            gnomcode_core::surface_label("antigravity", surface),
+            noyce_core::surface_label("antigravity", surface),
             Some(label)
         );
     }
-    assert_eq!(gnomcode_core::surface_label("codex", "cli"), None);
-    assert_eq!(gnomcode_core::surface_label("claude-code", "cli"), None);
+    assert_eq!(noyce_core::surface_label("codex", "cli"), None);
+    assert_eq!(noyce_core::surface_label("claude-code", "cli"), None);
     assert_eq!(
-        gnomcode_core::surface_label("claude-code", "desktop_app"),
+        noyce_core::surface_label("claude-code", "desktop_app"),
         Some("Claude desktop app")
     );
     assert_eq!(
-        gnomcode_core::surface_label("codex", "desktop_app"),
+        noyce_core::surface_label("codex", "desktop_app"),
         Some("Codex desktop app")
     );
 }

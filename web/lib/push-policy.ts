@@ -4,7 +4,7 @@ const EVENT_LABELS:Record<string,string>={
   approval_waiting:'Needs approval',
   turn_finished:'Turn finished',
   limit_low:'Limit low',
-  limit_running_out:'Runs out soon. Open Gnomcode to continue in another agent',
+  limit_running_out:'Runs out soon. Open Noyce to continue in another agent',
   limit_reset:'Limit reset',
   session_stopped:'Agent stopped',
   needs_attention:'Needs attention',
@@ -40,8 +40,8 @@ export function parsePushNotificationRequest(value:unknown):ParsedPushRequest | 
   if(raw.event===undefined){
     return {
       event_id:raw.event_id,
-      title:'Gnomcode',
-      body:'An agent needs your attention or finished its turn. Open Gnomcode for details.',
+      title:'Noyce',
+      body:'An agent needs your attention or finished its turn. Open Noyce for details.',
       tag:raw.event_id,
       data:{url:targetUrl}
     };
@@ -54,7 +54,7 @@ export function parsePushNotificationRequest(value:unknown):ParsedPushRequest | 
   const body=`${prefix}${eventLabel}`;
   return {
     event_id:raw.event_id,
-    title:'Gnomcode',
+    title:'Noyce',
     body:body.slice(0,240),
     tag:raw.event_id,
     data:{url:targetUrl,event:raw.event}

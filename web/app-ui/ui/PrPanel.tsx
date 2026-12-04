@@ -22,7 +22,7 @@ type Props = {
   onToast: (message: string) => void;
 };
 
-const NO_WORKSPACE = 'Could not read the pull request: this chat has no project folder. Why: Gnomcode could not find where the chat runs. Recovery: reopen the chat from its project, or start a new chat in the project folder.';
+const NO_WORKSPACE = 'Could not read the pull request: this chat has no project folder. Why: Noyce could not find where the chat runs. Recovery: reopen the chat from its project, or start a new chat in the project folder.';
 
 export function PrLoopSection({ source, chat, onSendToAgent, onToast }: Props) {
   const [open, setOpen] = useState(false);

@@ -247,7 +247,7 @@ export function ActivityPane({
           <div className="activity-empty" role="status">
             <p className="activity-empty-title">Activity is not available on this connection.</p>
             <p className="activity-empty-sub">
-              This connection (phone link, account or demo) does not carry the activity feed, so an empty list would be misleading. Open Gnomcode on the computer that runs your agents to see activity across worktrees.
+              This connection (phone link, account or demo) does not carry the activity feed, so an empty list would be misleading. Open Noyce on the computer that runs your agents to see activity across worktrees.
             </p>
           </div>
         )}
@@ -257,7 +257,7 @@ export function ActivityPane({
             loading={loading && !feed}
             error={error}
             what="the activity feed"
-            recovery="Check that Gnomcode is running, then select Retry."
+            recovery="Check that Noyce is running, then select Retry."
             onRetry={() => void load(false)}
             skeleton={<SkRows n={6} />}
           />

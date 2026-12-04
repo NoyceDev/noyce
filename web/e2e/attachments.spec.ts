@@ -15,7 +15,7 @@ test('settings list attachments older builds left in a project and move them onl
   let project = '';
   const daemon = await startDaemon({ seedWith: async (home) => {
     project = path.join(home, 'photo-project');
-    const legacy = path.join(project, '.gnomcode', 'attachments');
+    const legacy = path.join(project, '.noyce', 'attachments');
     await mkdir(legacy, { recursive: true });
     await writeFile(path.join(legacy, 'a1b2c3-holiday.png'), Buffer.alloc(2048, 1));
     const logs = path.join(home, 'claude', 'projects', '-photo-project');
@@ -23,7 +23,7 @@ test('settings list attachments older builds left in a project and move them onl
     const sample = await readFile(path.resolve(__dirname, '../../fixtures/claude-code/v2.1/session_sample.jsonl'), 'utf8');
     await writeFile(path.join(logs, '11111111-1111-4111-8111-111111111111.jsonl'), sample.replaceAll('"/workspace/sample-project"', JSON.stringify(project)));
   } });
-  const legacyFile = path.join(project, '.gnomcode', 'attachments', 'a1b2c3-holiday.png');
+  const legacyFile = path.join(project, '.noyce', 'attachments', 'a1b2c3-holiday.png');
   try {
     // Wait until the daemon has read the fixture chat and knows its project folder.
     await expect.poll(async () => {
@@ -53,12 +53,12 @@ test('settings list attachments older builds left in a project and move them onl
 
     expect((await new AxeBuilder({ page }).include('.set-body').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze()).violations).toEqual([]);
 
-    await row.getByRole('button', { name: 'Move to Gnomcode' }).click();
+    await row.getByRole('button', { name: 'Move to Noyce' }).click();
     await expect(confirm).toContainText('still open them');
     await confirm.getByRole('button', { name: 'Move files' }).click();
     await expect(group.getByRole('status')).toHaveText('Moved 1 file from photo-project.');
     await expect(group).toContainText('No older attachments in your projects');
-    expect(await exists(path.join(project, '.gnomcode'))).toBe(false);
+    expect(await exists(path.join(project, '.noyce'))).toBe(false);
     const moved = path.join(daemon.home, 'attachments', 'from-project-folders');
     const kept = await readdir(moved, { recursive: true });
     expect(kept.some((name) => String(name).endsWith('a1b2c3-holiday.png'))).toBe(true);
@@ -68,13 +68,13 @@ test('settings list attachments older builds left in a project and move them onl
 });
 
 test('a failed move explains what went wrong and how to recover', async ({ page, openApp }) => {
-  await page.route('**/api/v1/attachments/project-folders', (route) => route.fulfill({ json: { folders: [{ path: 'C:\\work\\busy', bytes: 10, files: 1 }], data_folder: 'C:\\Users\\me\\.gnomcode\\attachments' } }));
+  await page.route('**/api/v1/attachments/project-folders', (route) => route.fulfill({ json: { folders: [{ path: 'C:\\work\\busy', bytes: 10, files: 1 }], data_folder: 'C:\\Users\\me\\.noyce\\attachments' } }));
   await page.route('**/api/v1/attachments/project-folders/move', (route) => route.fulfill({ status: 409, json: { ok: false, message: '1 of 1 files could not be changed. Another app may have them open. Close it, then try again.' } }));
   await openApp();
   await page.getByRole('navigation', { name: 'Projects and chats' }).getByRole('button', { name: 'Settings' }).click();
   const dialog = page.getByRole('dialog');
   await dialog.getByRole('button', { name: 'Advanced' }).click();
-  await dialog.getByRole('button', { name: 'Move to Gnomcode' }).click();
+  await dialog.getByRole('button', { name: 'Move to Noyce' }).click();
   await page.getByRole('alertdialog').getByRole('button', { name: 'Move files' }).click();
   await expect(dialog.getByRole('alert')).toHaveText('Could not move the attachments in busy: 1 of 1 files could not be changed. Another app may have them open. Close it, then try again.');
   await expect(dialog.getByRole('button', { name: 'Refresh list' })).toBeVisible();

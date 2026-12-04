@@ -28,10 +28,10 @@ pub(super) async fn permissions_post_handler(
     let summary = payload
         .summary
         .unwrap_or_else(|| format!("User {}d action", action));
-    let redacted_content = gnomcode_core::redact::redact_chat_content(&summary);
+    let redacted_content = noyce_core::redact::redact_chat_content(&summary);
 
     let db = state.db.lock().await;
-    let evt = gnomcode_core::ChatEvent {
+    let evt = noyce_core::ChatEvent {
         event_id: format!(
             "perm-{}-{}",
             id,
@@ -42,7 +42,7 @@ pub(super) async fn permissions_post_handler(
         ),
         session_id: id.clone(),
         turn_index: 0,
-        role: gnomcode_core::ChatRole::System,
+        role: noyce_core::ChatRole::System,
         content: redacted_content,
         tool_name: payload.tool_call_id,
         status: Some(action.clone()),
@@ -60,7 +60,7 @@ mod tests {
     use super::*;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
-    use gnomcode_store::Database;
+    use noyce_store::Database;
     use std::sync::Arc;
     use tokio::sync::Mutex;
     use tower::ServiceExt as _;

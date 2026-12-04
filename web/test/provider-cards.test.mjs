@@ -100,8 +100,8 @@ test('a source issue replaces the reset line in the summary and the affected met
 });
 
 test('an empty provider offers the enable command, or only the hint when there is none', () => {
-  const withCommand = renderProviderCard(card({ windows: [], state: 'unknown', headline_window: null, enable_hint: 'Limits are off for Claude Code.', enable_command: 'gnomcode limits enable claude' }));
-  assert.match(withCommand, /data-copy="gnomcode limits enable claude"/);
+  const withCommand = renderProviderCard(card({ windows: [], state: 'unknown', headline_window: null, enable_hint: 'Limits are off for Claude Code.', enable_command: 'noyce limits enable claude' }));
+  assert.match(withCommand, /data-copy="noyce limits enable claude"/);
   assert.match(withCommand, /Limits are off for Claude Code\./);
   assert.match(withCommand, /sp-chip--unknown">No data</);
   const without = renderProviderCard(card({ provider: 'codex', display_name: 'Codex', windows: [], state: 'unknown', enable_hint: 'Appears after your next Codex request.' }));
@@ -170,7 +170,7 @@ test('open state survives re-render and persists in localStorage, closed by defa
   const listener = element.listeners.find(entry => entry.type === 'toggle');
   assert.ok(listener?.capture, 'toggle does not bubble, so it is observed in the capture phase');
   listener.handler({ target: { dataset: { provider: 'claude-code' }, open: true, matches: () => true } });
-  assert.deepEqual(JSON.parse(store.get('gnomcode-provider-open')), { 'claude-code': true });
+  assert.deepEqual(JSON.parse(store.get('noyce-provider-open')), { 'claude-code': true });
   const reloaded = fakeElement();
   updateProviderCards(reloaded, list);
   assert.equal(reloaded.cards[0].open, true, 'a stored open card opens on the next page load');
@@ -195,7 +195,7 @@ test('No data stays for a window with no reading and a card with no windows', ()
 });
 
 test('the grid aligns cards to their own height', () => {
-  const css = readFileSync(new URL('../app/gnomcode-console.css', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('../app/noyce-console.css', import.meta.url), 'utf8');
   assert.match(css, /\.sp-card-grid \{[^}]*align-items: start;/);
 });
 

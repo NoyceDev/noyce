@@ -18,10 +18,10 @@ public static class CheckInstallerPayload {
         Assembly installer = Assembly.LoadFile(Path.GetFullPath(args[0]));
         if (installer.GetName().Version.ToString() != args[3]) throw new Exception("Installer assembly version mismatch");
         if (System.Diagnostics.FileVersionInfo.GetVersionInfo(args[0]).FileVersion != args[3]) throw new Exception("Installer file version mismatch");
-        Verify(installer, "gnomcode.exe", args[1]);
+        Verify(installer, "noyce.exe", args[1]);
         Verify(installer, "THIRD_PARTY_NOTICES.html", args[2]);
         if (args.Length == 5) Verify(installer, "LICENSE", args[4]);
-        foreach (string name in new [] { "gnomcode-hook.exe", "LICENSE", "tray.ps1", "run-tray.vbs", "open-console.vbs", "open-dashboard.vbs", "open-folder.ps1", "gnomcode.ico", "gnomcode-tray.ico", "gnomcode-mark.png" }) {
+        foreach (string name in new [] { "noyce-hook.exe", "gnomcode.exe", "gnomcode-hook.exe", "LICENSE", "tray.ps1", "run-tray.vbs", "open-console.vbs", "open-dashboard.vbs", "open-folder.ps1", "noyce.ico", "noyce-tray.ico", "noyce-mark.png" }) {
             using (Stream resource = installer.GetManifestResourceStream(name)) {
                 if (resource == null || resource.Length == 0) throw new Exception("Missing installer resource: " + name);
             }

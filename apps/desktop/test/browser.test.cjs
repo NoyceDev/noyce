@@ -7,8 +7,8 @@ const {
   sanitizeInspectedElement,
   clampBrowserBounds,
   EmbeddedBrowserController,
-} = require(process.env.GNOMCODE_DESKTOP_TEST_DIST
-  ? require('node:path').join(process.env.GNOMCODE_DESKTOP_TEST_DIST, 'browser.js')
+} = require(process.env.NOYCE_DESKTOP_TEST_DIST
+  ? require('node:path').join(process.env.NOYCE_DESKTOP_TEST_DIST, 'browser.js')
   : '../dist/browser.js');
 
 test('independent browser panes retain their views and can hide behind app dialogs', async () => {
@@ -151,8 +151,8 @@ test('target=_blank and window.open become tab events and unsafe ones are refuse
 });
 
 test('title, favicon and per-site zoom are reported and zoom shortcuts are remembered', async () => {
-  const { ZoomStore, JsonFile } = require(process.env.GNOMCODE_DESKTOP_TEST_DIST
-    ? require('node:path').join(process.env.GNOMCODE_DESKTOP_TEST_DIST, 'browser-profile.js') : '../dist/browser-profile.js');
+  const { ZoomStore, JsonFile } = require(process.env.NOYCE_DESKTOP_TEST_DIST
+    ? require('node:path').join(process.env.NOYCE_DESKTOP_TEST_DIST, 'browser-profile.js') : '../dist/browser-profile.js');
   const zoom = new ZoomStore(new JsonFile(null, () => ({})));
   const { controller, handlers, calls } = fakePage({ zoom });
   await controller.open('repo', 'http://localhost:3000', box);

@@ -85,7 +85,7 @@ export function ChatActions({ chat, source, onChanged, phoneItems }: {
       {error && <p role="alert">{error}</p>}
     </div>
     {confirming && <Confirm title={`Delete ${chat.title}?`}
-      body="This removes the chat from Gnomcode. The agent keeps its own history and your repository files stay in place."
+      body="This removes the chat from Noyce. The agent keeps its own history and your repository files stay in place."
       action="Delete chat" onCancel={() => { setConfirming(false); trigger.current?.focus(); }}
       onConfirm={() => { setConfirming(false); void apply('delete'); }} />}
   </details>;

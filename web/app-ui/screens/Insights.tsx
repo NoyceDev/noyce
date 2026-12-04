@@ -51,7 +51,7 @@ function Limits({ limits, error, onRetry }: { limits: ProviderLimits[] | null; e
 
 export function Insights({ source, limits, limitsError, onRetryLimits }: { source: Source; limits: ProviderLimits[] | null; limitsError?: string; onRetryLimits?: () => void }) {
   const [range, setRange] = useState<Range>(() => {
-    try { const v = localStorage.getItem('gnomcode-app-range'); return (RANGES.some(([r]) => r === v) ? v : '30d') as Range; } catch { return '30d'; }
+    try { const v = localStorage.getItem('noyce-app-range'); return (RANGES.some(([r]) => r === v) ? v : '30d') as Range; } catch { return '30d'; }
   });
   const [data, setData] = useState<Data | null>(null);
   const [error, setError] = useState('');
@@ -61,7 +61,7 @@ export function Insights({ source, limits, limitsError, onRetryLimits }: { sourc
   const shown = useMemo(() => (data ? heatSlice(data.days, span) : []), [data, span]);
 
   useEffect(() => {
-    try { localStorage.setItem('gnomcode-app-range', range); } catch { /* storage unavailable */ }
+    try { localStorage.setItem('noyce-app-range', range); } catch { /* storage unavailable */ }
     setData(null);
     setError('');
     let current = true;

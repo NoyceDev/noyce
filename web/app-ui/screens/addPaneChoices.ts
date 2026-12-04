@@ -4,8 +4,8 @@ import type { Chat } from '../data/source';
 /**
  * Chats the "Add pane" menu can offer. "Running" is the same signal as the green dot in the
  * sidebar (`isActive`: running, waiting, or active in the last 15 minutes); older idle chats are never listed.
- * `attachable` are hosted by Gnomcode (a live terminal exists); `outside` are running in another
- * app, which Gnomcode can watch but cannot attach a terminal to.
+ * `attachable` are hosted by Noyce (a live terminal exists); `outside` are running in another
+ * app, which Noyce can watch but cannot attach a terminal to.
  */
 export function addPaneChoices(chats: Chat[], currentId: string, now: number = Date.now()): { attachable: Chat[]; outside: Chat[] } {
   const running = chats

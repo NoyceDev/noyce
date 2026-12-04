@@ -1,18 +1,18 @@
 {
   "appId": "dev.gnomcode.app",
-  "appName": "Gnomcode",
+  "appName": "Noyce",
   "webDir": "www",
   "server": {
-    "url": "https://gnomcode.vercel.app/console",
+    "url": "https://noyce.dev/console",
     "androidScheme": "https",
     "allowNavigation": [
-      "gnomcode.vercel.app",
+      "noyce.dev",
       "*.supabase.co"
     ],
     "errorPath": "offline.html"
   },
   "android": {
-    "backgroundColor": "#0f1117",
+    "backgroundColor": "#050505",
     "adjustMarginsForEdgeToEdge": "disable"
   },
   "plugins": {

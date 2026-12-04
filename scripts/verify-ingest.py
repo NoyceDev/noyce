@@ -1,7 +1,7 @@
-"""Independent check: raw agent logs vs a Gnomcode database. Read-only on both.
+"""Independent check: raw agent logs vs a Noyce database. Read-only on both.
 
 Usage: python scripts/verify-ingest.py <state.db>
-  1. Ingest into a scratch DB:  gnomcode --db <tmp>/state.db status
+  1. Ingest into a scratch DB:  noyce --db <tmp>/state.db status
   2. Run this script against it. Every token class should print OK.
 Codex archives (*.jsonl.zst) need `pip install zstandard`; without it they are skipped.
 Set CLAUDE_ROOT to compare against a frozen copy of a live Claude config directory.

@@ -2,7 +2,7 @@
 //!
 //! Detects the forge from the `origin` remote URL (`github.com`, `gitlab.com`,
 //! `bitbucket.org`, or a configured self-hosted host), stores credentials in owner-private
-//! files (`gnomcode_platform::write_private_file`), and implements Bitbucket Cloud
+//! files (`noyce_platform::write_private_file`), and implements Bitbucket Cloud
 //! Pull Request listing, creation, status/Pipelines checks, comments, and merge.
 
 use crate::worktree_session::{PrCheckItem, PrReviewItem, PrSummary};
@@ -104,7 +104,7 @@ pub(crate) struct BitbucketTestResult {
 #[derive(Debug, Error)]
 pub(crate) enum ForgeError {
     #[error(
-        "Bitbucket credentials are not configured. Gnomcode needs your Atlassian email (or Bitbucket username) and a Bitbucket API token to access bitbucket.org. Open Gnomcode on your computer, go to Settings > Bitbucket, enter your credentials, and save."
+        "Bitbucket credentials are not configured. Noyce needs your Atlassian email (or Bitbucket username) and a Bitbucket API token to access bitbucket.org. Open Noyce on your computer, go to Settings > Bitbucket, enter your credentials, and save."
     )]
     BitbucketMissingCredentials,
 
@@ -147,12 +147,12 @@ pub(crate) enum ForgeError {
     ApprovalRefused(String),
 
     #[error(
-        "Could not save Bitbucket credentials locally. Check file permissions for your Gnomcode home directory and try again."
+        "Could not save Bitbucket credentials locally. Check file permissions for your Noyce home directory and try again."
     )]
     Persistence,
 
     #[error(
-        "GitLab token is not configured. Gnomcode needs a Personal Access Token to talk to {host}. Open Settings > GitLab, paste a token with the api scope, and save."
+        "GitLab token is not configured. Noyce needs a Personal Access Token to talk to {host}. Open Settings > GitLab, paste a token with the api scope, and save."
     )]
     GitlabMissingToken { host: String },
 
@@ -172,7 +172,7 @@ pub(crate) enum ForgeError {
     GitlabNotFound { project: String },
 
     #[error(
-        "GitLab already has a merge request for this branch (HTTP 409). Gnomcode cannot open a second one. Open the existing merge request from the dialog, or close it in GitLab and try again."
+        "GitLab already has a merge request for this branch (HTTP 409). Noyce cannot open a second one. Open the existing merge request from the dialog, or close it in GitLab and try again."
     )]
     GitlabMrAlreadyExists,
 
@@ -187,7 +187,7 @@ pub(crate) enum ForgeError {
     GitlabApi { status: u16, detail: String },
 
     #[error(
-        "Could not save GitLab credentials locally. Check file permissions for your Gnomcode home directory and try again."
+        "Could not save GitLab credentials locally. Check file permissions for your Noyce home directory and try again."
     )]
     GitlabPersistence,
 }
@@ -195,7 +195,7 @@ pub(crate) enum ForgeError {
 /// Path to the owner-private Bitbucket credential file.
 #[must_use]
 pub(crate) fn bitbucket_config_path() -> PathBuf {
-    gnomcode_platform::gnomcode_home().join("bitbucket-forge.json")
+    noyce_platform::noyce_home().join("bitbucket-forge.json")
 }
 
 /// Loads saved Bitbucket credentials from `path`, returning `None` if absent or incomplete.
@@ -257,7 +257,7 @@ pub(crate) fn save_bitbucket_config_at(
         token: trimmed_token.to_owned(),
     };
     let bytes = serde_json::to_vec(&cfg).map_err(|_| ForgeError::Persistence)?;
-    gnomcode_platform::write_private_file(path, &bytes).map_err(|_| ForgeError::Persistence)?;
+    noyce_platform::write_private_file(path, &bytes).map_err(|_| ForgeError::Persistence)?;
     Ok(BitbucketConfigStatus {
         configured: true,
         workspace: trimmed_workspace,
@@ -1299,7 +1299,7 @@ pub(crate) fn github_approval_error(output: &str) -> ForgeError {
 /// GitHub cannot withdraw an approval through `gh`, so say so instead of guessing.
 pub(crate) fn github_unapprove_unsupported() -> ForgeError {
     ForgeError::ApprovalRefused(
-        "GitHub does not let Gnomcode remove an approval. GitHub only supports dismissing a review, which needs repository admin rights. Open the pull request on GitHub and use Dismiss review there.".to_owned(),
+        "GitHub does not let Noyce remove an approval. GitHub only supports dismissing a review, which needs repository admin rights. Open the pull request on GitHub and use Dismiss review there.".to_owned(),
     )
 }
 
@@ -1392,7 +1392,7 @@ pub(crate) struct GitLabTestResult {
 /// Path to the owner-private GitLab credential file.
 #[must_use]
 pub(crate) fn config_path() -> PathBuf {
-    gnomcode_platform::gnomcode_home().join("gitlab-forge.json")
+    noyce_platform::noyce_home().join("gitlab-forge.json")
 }
 
 /// Normalizes a user-supplied GitLab host (strips trailing slashes; defaults to `gitlab.com`).
@@ -1510,8 +1510,7 @@ pub(crate) fn save_gitlab_config_at(
         token: token_to_save,
     };
     let bytes = serde_json::to_vec(&cfg).map_err(|_| ForgeError::GitlabPersistence)?;
-    gnomcode_platform::write_private_file(path, &bytes)
-        .map_err(|_| ForgeError::GitlabPersistence)?;
+    noyce_platform::write_private_file(path, &bytes).map_err(|_| ForgeError::GitlabPersistence)?;
     Ok(GitLabConfigStatus {
         configured: true,
         host: normalized_host,

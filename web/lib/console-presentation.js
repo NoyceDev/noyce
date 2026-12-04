@@ -406,7 +406,7 @@ const CHEVRON_RIGHT = '<svg class="sp-session-chevron" viewBox="0 0 24 24" aria-
 const shortAge = value => { const date = new Date(value); if (!Number.isFinite(date.getTime())) return ''; const age = Math.max(0, Math.floor((Date.now() - date.getTime()) / 1000)); return age < 60 ? 'now' : age < 3600 ? Math.floor(age / 60) + 'm' : age < 86400 ? Math.floor(age / 3600) + 'h' : Math.floor(age / 86400) + 'd'; };
 
 const SUBAGENT_ROWS_MAX = 5;
-export const SUBAGENT_PREF_KEY = 'gnomcode.includeSubagents';
+export const SUBAGENT_PREF_KEY = 'noyce.includeSubagents';
 // Display preference only: on by default so the collapsed group can expand; off leaves a count.
 export function subagentsIncluded() {
   try { return typeof localStorage === 'undefined' || localStorage.getItem(SUBAGENT_PREF_KEY) !== 'false'; } catch { return true; }
@@ -741,7 +741,7 @@ export function renderProviderSources(list) {
 
 export function updateProviderSources(element, list) { updateMarkup(element, renderProviderSources(list)); }
 
-const PROVIDER_OPEN_KEY = 'gnomcode-provider-open';
+const PROVIDER_OPEN_KEY = 'noyce-provider-open';
 function readProviderOpen() {
   try { const stored = JSON.parse(localStorage.getItem(PROVIDER_OPEN_KEY)); return stored && typeof stored === 'object' ? stored : {}; } catch (_) { return {}; }
 }
@@ -1150,7 +1150,7 @@ export function renderConversationLimits(limits = []) {
 
 export const MAX_QUICK_ACTIONS = 20;
 
-export const QUICK_ACTIONS_STORAGE_KEY = 'gnomcode-quick-actions-v1';
+export const QUICK_ACTIONS_STORAGE_KEY = 'noyce-quick-actions-v1';
 
 export const DEFAULT_QUICK_ACTIONS = Object.freeze([
   Object.freeze({ id: 'continue', label: 'Continue', prompt: 'Continue where you left off and complete the current step.', builtin: true }),

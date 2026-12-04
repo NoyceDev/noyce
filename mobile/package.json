@@ -1,8 +1,8 @@
 {
-  "name": "gnomcode-mobile",
+  "name": "noyce-mobile",
   "version": "1.5.0",
   "private": true,
-  "description": "Gnomcode Android app: Capacitor shell over the hosted Remote page, with home-screen widgets.",
+  "description": "Noyce Android app: Capacitor shell over the hosted Remote page, with home-screen widgets.",
   "license": "Apache-2.0",
   "scripts": {
     "sync": "cap sync android",

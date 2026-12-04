@@ -17,8 +17,8 @@ test('push notification request formats redacted event payload without chat cont
  assert.equal(typeof ctx.exports.parsePushNotificationRequest,'function');
  const generic=ctx.exports.parsePushNotificationRequest({event_id:'test-1',kind:'agent_event'});
  assert.equal(generic.tag,'test-1');
- assert.equal(generic.title,'Gnomcode');
- assert.equal(generic.body,'An agent needs your attention or finished its turn. Open Gnomcode for details.');
+ assert.equal(generic.title,'Noyce');
+ assert.equal(generic.body,'An agent needs your attention or finished its turn. Open Noyce for details.');
  const rich=ctx.exports.parsePushNotificationRequest({
   event_id:'approval:s1:123',
   kind:'agent_event',
@@ -26,7 +26,7 @@ test('push notification request formats redacted event payload without chat cont
   agent:'Claude Code',
   session_title:'Fix auth\nsecret chat content'
  });
- assert.equal(rich.title,'Gnomcode');
+ assert.equal(rich.title,'Noyce');
  assert.ok(rich.body.includes('Claude Code'));
  assert.ok(rich.body.includes('Needs approval'));
  assert.ok(!rich.body.includes('secret chat content'));
@@ -40,7 +40,7 @@ test('push notification request supports budget events and safe conversation dee
   event_id:'budget:plan1:80',
   kind:'agent_event',
   event:'budget_warning',
-  agent:'Gnomcode',
+  agent:'Noyce',
   conversation_id:'sess-42'
  });
  assert.ok(budget);

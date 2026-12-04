@@ -1,9 +1,9 @@
-//! Guardrails execution and the Resume Queue. Gnomcode is free: there is no licence.
+//! Guardrails execution and the Resume Queue. Noyce is free: there is no licence.
 
-use gnomcode_core::AgentId;
-use gnomcode_core::rules::{RuleAction, evaluate_guardrails};
-use gnomcode_platform::gnomcode_home;
-use gnomcode_store::Database;
+use noyce_core::AgentId;
+use noyce_core::rules::{RuleAction, evaluate_guardrails};
+use noyce_platform::noyce_home;
+use noyce_store::Database;
 
 use std::fs;
 use std::time::{Duration, SystemTime};
@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 /// Evaluates persisted rules after ingestion and records alerts.
 /// Claude hard stops are read by the fail-open PreToolUse hook.
 pub fn run_guardrails(db: &Database) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let block_path = gnomcode_home().join("blocked-sessions.json");
+    let block_path = noyce_home().join("blocked-sessions.json");
     let rules = db.list_rules()?;
     let sessions = db.list_active_sessions(500)?;
     let mut blocked = Vec::new();
@@ -60,29 +60,30 @@ pub fn run_context_relay(db: &Database) -> Result<(), Box<dyn std::error::Error 
 }
 
 /// Executes a Context Relay handoff:
-/// 1. Writes zero-knowledge .gnomcode/HANDOFF.md checkpoint in project directory.
+/// 1. Writes zero-knowledge .noyce/HANDOFF.md checkpoint in project directory.
 /// 2. Spawns fresh agent session in an interactive terminal window without permission escalation.
 pub fn execute_relay_handoff(
-    entry: &gnomcode_store::ContextRelayEntry,
+    entry: &noyce_store::ContextRelayEntry,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let repo_dir = std::path::Path::new(&entry.cwd);
-    let gnomcode_dir = repo_dir.join(".gnomcode");
-    let _ = std::fs::create_dir_all(&gnomcode_dir);
-    // Keep Gnomcode's own folder out of the project's Git status (local exclude, never committed).
-    if let Err(error) = crate::git_exclude::ensure_gnomcode_excluded(repo_dir) {
-        tracing::warn!(%error, "could not add .gnomcode/ to the repository's local exclude file");
+    crate::project_dir::migrate(repo_dir);
+    let noyce_dir = repo_dir.join(crate::project_dir::DIR);
+    let _ = std::fs::create_dir_all(&noyce_dir);
+    // Keep Noyce's own folder out of the project's Git status (local exclude, never committed).
+    if let Err(error) = crate::git_exclude::ensure_noyce_excluded(repo_dir) {
+        tracing::warn!(%error, "could not add .noyce/ to the repository's local exclude file");
     }
 
-    let handoff_path = gnomcode_dir.join("HANDOFF.md");
+    let handoff_path = noyce_dir.join("HANDOFF.md");
     let content = format!(
-        "# Gnomcode Context Relay Checkpoint\n\n\
+        "# Noyce Context Relay Checkpoint\n\n\
         - **Source Agent:** {}\n\
         - **Target Agent:** {}\n\
         - **Project:** {}\n\
         - **Saturation:** {}% context consumed (Safety reserve active)\n\
         - **Timestamp:** {}\n\n\
         ## Continuity Instructions for Fresh Session\n\
-        This workspace was handed off by Gnomcode Context Relay because the previous session reached the context saturation limit.\n\
+        This workspace was handed off by Noyce Context Relay because the previous session reached the context saturation limit.\n\
         1. Inspect modified workspace files and recent git status (`git status`).\n\
         2. Verify existing test suites (`cargo test` / `npm test`).\n\
         3. Continue the task from this clean context window without repeating saturated tokens.\n",
@@ -95,16 +96,16 @@ pub fn execute_relay_handoff(
     std::fs::write(&handoff_path, content)?;
 
     // Spawn the fresh target agent session in an interactive terminal or focus editor
-    if !gnomcode_platform::spawn_agent_in_terminal(&entry.target_agent, &entry.cwd) {
+    if !noyce_platform::spawn_agent_in_terminal(&entry.target_agent, &entry.cwd) {
         return Err("agent session could not launch".into());
     }
 
     let title = format!("[RELAY] Handoff Complete: {}", entry.target_agent);
     let body = format!(
-        "Checkpoint created in .gnomcode/HANDOFF.md for {}. Clean session initialized.",
+        "Checkpoint created in .noyce/HANDOFF.md for {}. Clean session initialized.",
         entry.project_name
     );
-    let _ = gnomcode_platform::send_desktop_notification(&title, &body);
+    let _ = noyce_platform::send_desktop_notification(&title, &body);
 
     Ok(())
 }
@@ -112,7 +113,7 @@ pub fn execute_relay_handoff(
 /// Checks whether a session is currently blocked by a guardrail rule.
 /// Used for 50ms loopback IPC query.
 pub fn is_session_blocked(session_id: &str) -> bool {
-    let block_path = gnomcode_home().join("blocked-sessions.json");
+    let block_path = noyce_home().join("blocked-sessions.json");
     let Ok(meta) = fs::metadata(&block_path) else {
         return false;
     };
@@ -139,7 +140,7 @@ mod remote_entitlement_tests {
     #[test]
     fn relay_handoff_does_not_claim_success_when_agent_cannot_launch() {
         let repo = tempfile::tempdir().expect("repo");
-        let entry = gnomcode_store::ContextRelayEntry {
+        let entry = noyce_store::ContextRelayEntry {
             id: "relay-test".to_owned(),
             session_id: "codex:test".to_owned(),
             source_agent: "codex".to_owned(),
@@ -156,9 +157,9 @@ mod remote_entitlement_tests {
 
     #[test]
     fn native_compaction_clears_pending_relays_without_erasing_history() {
-        let db = gnomcode_store::Database::open_in_memory().expect("db");
+        let db = noyce_store::Database::open_in_memory().expect("db");
         for agent in ["claude-code", "codex", "antigravity"] {
-            db.record_context_relay(&gnomcode_store::ContextRelayEntry {
+            db.record_context_relay(&noyce_store::ContextRelayEntry {
                 id: format!("relay-{agent}"),
                 session_id: format!("{agent}:test"),
                 source_agent: agent.into(),
@@ -180,24 +181,24 @@ mod remote_entitlement_tests {
 
     #[test]
     fn context_relay_skips_auto_compacting_ides_and_agents() {
-        let mut db = gnomcode_store::Database::open_in_memory().expect("db");
-        let project = gnomcode_core::Project::from_origin(None, "/tmp/test", None);
+        let mut db = noyce_store::Database::open_in_memory().expect("db");
+        let project = noyce_core::Project::from_origin(None, "/tmp/test", None);
 
         let now = chrono::Utc::now();
-        let ide_sess = gnomcode_core::Session {
+        let ide_sess = noyce_core::Session {
             id: "codex:ide-1".into(),
-            agent: gnomcode_core::AgentId::Codex,
-            surface: gnomcode_core::Surface::Ide,
+            agent: noyce_core::AgentId::Codex,
+            surface: noyce_core::Surface::Ide,
             project_id: project.id.clone(),
             parent_session_id: None,
             model: Some("gpt-6-luna".into()),
             title: None,
-            state: gnomcode_core::SessionState::Thinking,
+            state: noyce_core::SessionState::Thinking,
             pid: None,
             started_at: now,
             last_event_at: now,
         };
-        let ide_usage = gnomcode_core::UsageRecord {
+        let ide_usage = noyce_core::UsageRecord {
             dedup_key: "usage-ide-1".into(),
             session_id: ide_sess.id.clone(),
             timestamp: now,
@@ -212,24 +213,24 @@ mod remote_entitlement_tests {
             context_window: Some(100000),
             cost_usd: 0.1,
             cache_savings_usd: 0.0,
-            cost_basis: gnomcode_core::TrustLevel::Exact,
+            cost_basis: noyce_core::TrustLevel::Exact,
             pricing_version: "test".into(),
         };
 
-        let agy_sess = gnomcode_core::Session {
+        let agy_sess = noyce_core::Session {
             id: "antigravity:cli-1".into(),
-            agent: gnomcode_core::AgentId::Antigravity,
-            surface: gnomcode_core::Surface::Cli,
+            agent: noyce_core::AgentId::Antigravity,
+            surface: noyce_core::Surface::Cli,
             project_id: project.id.clone(),
             parent_session_id: None,
             model: Some("gemini-3.8-flash".into()),
             title: None,
-            state: gnomcode_core::SessionState::Thinking,
+            state: noyce_core::SessionState::Thinking,
             pid: None,
             started_at: now,
             last_event_at: now,
         };
-        let agy_usage = gnomcode_core::UsageRecord {
+        let agy_usage = noyce_core::UsageRecord {
             dedup_key: "usage-agy-1".into(),
             session_id: agy_sess.id.clone(),
             timestamp: now,
@@ -244,11 +245,11 @@ mod remote_entitlement_tests {
             context_window: Some(100000),
             cost_usd: 0.1,
             cache_savings_usd: 0.0,
-            cost_basis: gnomcode_core::TrustLevel::Exact,
+            cost_basis: noyce_core::TrustLevel::Exact,
             pricing_version: "test".into(),
         };
 
-        let cp = gnomcode_store::SourceCheckpoint {
+        let cp = noyce_store::SourceCheckpoint {
             file_path: "/tmp/log.jsonl".into(),
             last_read_offset: 0,
             file_size: 0,

@@ -1,13 +1,13 @@
 {
   "name": "gnomcode-remote-relay",
   "version": "0.9.0",
-  "description": "Zero-knowledge end-to-end encrypted relay for Gnomcode remote companion.",
+  "description": "Zero-knowledge end-to-end encrypted relay for Noyce remote companion.",
   "main": "src/index.mjs",
   "scripts": {
     "test": "node --test test/*.test.mjs"
   },
   "keywords": [
-    "gnomcode",
+    "noyce",
     "relay",
     "e2ee",
     "websocket"

@@ -3,9 +3,9 @@
 use std::process::Command;
 
 #[test]
-fn gnomcode_binary_shows_product_version() {
+fn noyce_binary_shows_product_version() {
     {
-        let binary = env!("CARGO_BIN_EXE_gnomcode");
+        let binary = env!("CARGO_BIN_EXE_noyce");
         let output = Command::new(binary)
             .arg("--version")
             .output()
@@ -13,19 +13,19 @@ fn gnomcode_binary_shows_product_version() {
         assert!(output.status.success());
         assert_eq!(
             String::from_utf8_lossy(&output.stdout).trim(),
-            format!("gnomcode {}", env!("CARGO_PKG_VERSION"))
+            format!("noyce {}", env!("CARGO_PKG_VERSION"))
         );
     }
 }
 
 #[test]
-fn gnomcode_cli_runs_offline_with_custom_home() {
+fn noyce_cli_runs_offline_with_custom_home() {
     let root = tempfile::tempdir().expect("root");
     {
-        let binary = env!("CARGO_BIN_EXE_gnomcode");
+        let binary = env!("CARGO_BIN_EXE_noyce");
         let output = Command::new(binary)
             .arg("doctor")
-            .env("GNOMCODE_HOME", root.path())
+            .env("NOYCE_HOME", root.path())
             .env("HOME", root.path())
             .env("USERPROFILE", root.path())
             .env("APPDATA", root.path())
@@ -46,9 +46,9 @@ fn gnomcode_cli_runs_offline_with_custom_home() {
 #[test]
 fn doctor_network_discloses_opt_in_remote_and_pricing_without_connecting() {
     let root = tempfile::tempdir().expect("root");
-    let output = Command::new(env!("CARGO_BIN_EXE_gnomcode"))
+    let output = Command::new(env!("CARGO_BIN_EXE_noyce"))
         .args(["doctor", "--network"])
-        .env("GNOMCODE_HOME", root.path())
+        .env("NOYCE_HOME", root.path())
         .env("HOME", root.path())
         .env("USERPROFILE", root.path())
         .env("APPDATA", root.path())
@@ -80,9 +80,9 @@ fn doctor_json_reports_all_checks_and_exits_nonzero_on_fail_without_leaking_toke
     )
     .expect("creds");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_gnomcode"))
+    let output = Command::new(env!("CARGO_BIN_EXE_noyce"))
         .args(["doctor", "--json"])
-        .env("GNOMCODE_HOME", root.path())
+        .env("NOYCE_HOME", root.path())
         .env("HOME", root.path())
         .env("USERPROFILE", root.path())
         .env("APPDATA", root.path())
@@ -121,9 +121,9 @@ fn doctor_json_reports_all_checks_and_exits_nonzero_on_fail_without_leaking_toke
         .to_string(),
     )
     .expect("creds");
-    let output = Command::new(env!("CARGO_BIN_EXE_gnomcode"))
+    let output = Command::new(env!("CARGO_BIN_EXE_noyce"))
         .args(["doctor", "--json"])
-        .env("GNOMCODE_HOME", root.path())
+        .env("NOYCE_HOME", root.path())
         .env("HOME", root.path())
         .env("USERPROFILE", root.path())
         .env("APPDATA", root.path())
@@ -150,9 +150,9 @@ fn statusline_records_only_limits_and_never_fails() {
     use std::io::Write as _;
     let home = tempfile::tempdir().expect("home");
     let run = |input: &str| {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_gnomcode"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_noyce"))
             .arg("statusline")
-            .env("GNOMCODE_HOME", home.path())
+            .env("NOYCE_HOME", home.path())
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .spawn()
@@ -187,7 +187,7 @@ fn integrate_keeps_a_custom_status_line_and_removes_only_its_own() {
     let config = tempfile::tempdir().expect("config");
     let settings = config.path().join("settings.json");
     let integrate = |remove: bool| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_gnomcode"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_noyce"));
         command
             .args(["integrate", "claude"])
             .env("CLAUDE_CONFIG_DIR", config.path());
@@ -221,13 +221,13 @@ fn integrate_tags_a_wsl_distro_and_keeps_the_first_backup() {
     let settings = config.path().join("settings.json");
     std::fs::write(&settings, r#"{"model":"mine"}"#).expect("original");
     let integrate = |origin: Option<&str>| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_gnomcode"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_noyce"));
         command
             .args(["integrate", "claude"])
             .env("CLAUDE_CONFIG_DIR", config.path())
-            .env_remove("GNOMCODE_STATUS_ORIGIN");
+            .env_remove("NOYCE_STATUS_ORIGIN");
         if let Some(origin) = origin {
-            command.env("GNOMCODE_STATUS_ORIGIN", origin);
+            command.env("NOYCE_STATUS_ORIGIN", origin);
         }
         command.output().expect("integrate")
     };
@@ -242,9 +242,9 @@ fn integrate_tags_a_wsl_distro_and_keeps_the_first_backup() {
             .is_some_and(|command| command.ends_with(" statusline --origin wsl:Ubuntu-24.04")),
         "{installed}"
     );
-    // The backup is still the person's own settings from before Gnomcode, not a later copy.
+    // The backup is still the person's own settings from before Noyce, not a later copy.
     let backup =
-        std::fs::read_to_string(config.path().join("settings.json.gnomcode.bak")).expect("backup");
+        std::fs::read_to_string(config.path().join("settings.json.noyce.bak")).expect("backup");
     assert_eq!(backup, r#"{"model":"mine"}"#);
 
     // A name that cannot be kept apart must fail, never fall back to the host's limits.

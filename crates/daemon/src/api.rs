@@ -13,9 +13,9 @@ use axum::{
     routing::{get, post},
 };
 
-use gnomcode_core::rules::GuardrailRule;
+use noyce_core::rules::GuardrailRule;
 
-use gnomcode_store::{Database, UserProfile};
+use noyce_store::{Database, UserProfile};
 
 use serde::{Deserialize, Serialize};
 
@@ -92,18 +92,18 @@ pub struct HealthResponse {
     pub timestamp: String,
 }
 
-const FAVICON_ICO: &[u8] = include_bytes!("../../../scripts/gnomcode.ico");
+const FAVICON_ICO: &[u8] = include_bytes!("../../../scripts/noyce.ico");
 
-const GNOMCODE_MARK_SVG: &str = include_str!("../../../web/public/gnomcode-mark.svg");
+const NOYCE_MARK_SVG: &str = include_str!("../../../web/public/noyce-mark.svg");
 
-/// Builds the axum router for Gnomcode local API and embedded console.
+/// Builds the axum router for Noyce local API and embedded console.
 pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/", get(app_ui::page_handler))
         .route("/console", get(app_ui::page_handler))
         .route("/favicon.ico", get(favicon_handler))
-        .route("/gnomcode.svg", get(svg_icon_handler))
-        .route("/gnomcode-mark.svg", get(svg_icon_handler))
+        .route("/noyce.svg", get(svg_icon_handler))
+        .route("/noyce-mark.svg", get(svg_icon_handler))
         .route("/theme-init.js", get(theme_init_handler))
         .route(
             "/vendor/xterm.js",
@@ -545,7 +545,7 @@ async fn mono_font_handler() -> impl IntoResponse {
 }
 
 async fn svg_icon_handler() -> impl IntoResponse {
-    ([(header::CONTENT_TYPE, "image/svg+xml")], GNOMCODE_MARK_SVG)
+    ([(header::CONTENT_TYPE, "image/svg+xml")], NOYCE_MARK_SVG)
 }
 
 pub(crate) fn validate_auth(headers: &HeaderMap, expected_token: &str) -> Result<(), StatusCode> {
@@ -605,7 +605,7 @@ mod tests {
     use super::*;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
-    use gnomcode_store::Database;
+    use noyce_store::Database;
     use std::sync::Arc;
     use tokio::sync::Mutex;
     use tower::ServiceExt as _;
@@ -648,9 +648,9 @@ mod tests {
             .await
             .expect("body");
         let html = std::str::from_utf8(&body).expect("UTF-8");
-        let branding = gnomcode_core::branding::branding().expect("branding");
+        let branding = noyce_core::branding::branding().expect("branding");
         assert!(html.contains(&format!("data-base-url=\"{}\"", branding.base_url)));
-        assert!(!html.contains("__GNOMCODE_BASE_URL__"));
+        assert!(!html.contains("__NOYCE_BASE_URL__"));
         assert!(!html.contains("<script>"));
         assert!(!html.contains(" onclick="));
         assert!(!html.contains(" onchange="));
@@ -667,7 +667,7 @@ mod tests {
         });
         for (path, content_type, marker) in [
             ("/", "text/html", "/app/app.js"),
-            ("/theme-init.js", "text/javascript", "gnomcode-theme"),
+            ("/theme-init.js", "text/javascript", "noyce-theme"),
             ("/app/app.js", "text/javascript", "createRoot"),
             ("/app/app.css", "text/css", "--canvas"),
         ] {
@@ -702,7 +702,7 @@ mod tests {
     #[test]
     fn embedded_app_page_mounts_the_shared_app() {
         let html = include_str!("app-ui.html");
-        assert!(html.contains("gnomcode-app"));
+        assert!(html.contains("noyce-app"));
     }
 
     #[tokio::test]

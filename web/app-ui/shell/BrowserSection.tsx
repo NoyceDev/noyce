@@ -19,7 +19,7 @@ interface DesktopBrowserBridge {
 
 function getBridge(): DesktopBrowserBridge | null {
   if (typeof window === 'undefined') return null;
-  const api = (window as unknown as { gnomcodeDesktop?: { browser?: DesktopBrowserBridge } }).gnomcodeDesktop;
+  const api = (window as unknown as { noyceDesktop?: { browser?: DesktopBrowserBridge } }).noyceDesktop;
   return api?.browser ?? null;
 }
 

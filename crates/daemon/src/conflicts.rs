@@ -7,7 +7,7 @@
 //! when that is not possible the committed state is used and the entry says so.
 
 use crate::worktree_session::{self as wt, WorktreeRecord};
-use gnomcode_store::Database;
+use noyce_store::Database;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -88,7 +88,9 @@ fn git_failure(stderr: &str) -> Explained {
         Explained {
             what: "Could not predict merge conflicts.".into(),
             why: "Your git is older than 2.38, which added `git merge-tree --write-tree`.".into(),
-            recovery: "Update git to 2.38 or newer. Gnomcode changes none of your files to run this check.".into(),
+            recovery:
+                "Update git to 2.38 or newer. Noyce changes none of your files to run this check."
+                    .into(),
         }
     } else {
         Explained {
@@ -117,9 +119,9 @@ async fn working_tree(dir: &Path) -> Option<String> {
     if !gitdir.ok || !index.ok {
         return None;
     }
-    let real = gnomcode_platform::executables::path_in_workspace(dir, &index.stdout);
+    let real = noyce_platform::executables::path_in_workspace(dir, &index.stdout);
     let temp =
-        Path::new(&gitdir.stdout).join(format!("gnomcode-conflict-index-{}", std::process::id()));
+        Path::new(&gitdir.stdout).join(format!("noyce-conflict-index-{}", std::process::id()));
     std::fs::copy(&real, &temp).ok()?;
     let temp_str = temp.to_string_lossy().into_owned();
     let env = [("GIT_INDEX_FILE", temp_str.as_str())];
@@ -165,9 +167,9 @@ async fn snapshot(record: &WorktreeRecord) -> Result<Snapshot, Explained> {
         Some(tree) => {
             let args = [
                 "-c",
-                "user.name=Gnomcode",
+                "user.name=Noyce",
                 "-c",
-                "user.email=gnomcode@localhost",
+                "user.email=noyce@localhost",
                 "-c",
                 "commit.gpgsign=false",
                 "commit-tree",
@@ -175,7 +177,7 @@ async fn snapshot(record: &WorktreeRecord) -> Result<Snapshot, Explained> {
                 "-p",
                 &head,
                 "-m",
-                "gnomcode conflict check",
+                "noyce conflict check",
             ];
             wt::run("git", dir, &args)
                 .await
@@ -192,7 +194,7 @@ async fn snapshot(record: &WorktreeRecord) -> Result<Snapshot, Explained> {
             key: head.clone(),
             commit: head,
             uncommitted: "not_included",
-            note: Some("Uncommitted changes are not included: Gnomcode could not snapshot them, so only committed work was checked.".into()),
+            note: Some("Uncommitted changes are not included: Noyce could not snapshot them, so only committed work was checked.".into()),
         },
     })
 }
@@ -443,7 +445,7 @@ pub(crate) fn agent_message(entry: &Entry, with_session: Option<&str>) -> Option
         return None;
     }
     let mut text = format!(
-        "Heads up from Gnomcode: your branch {} would conflict if merged.",
+        "Heads up from Noyce: your branch {} would conflict if merged.",
         clean_text(&entry.branch)
     );
     for c in collisions {
@@ -670,7 +672,7 @@ mod tests {
             .collect();
         let e = Entry {
             session_id: "s".into(),
-            branch: "gnomcode/s".into(),
+            branch: "noyce/s".into(),
             base_branch: "main".into(),
             uncommitted: "none".into(),
             uncommitted_note: None,
@@ -687,7 +689,7 @@ mod tests {
         };
         let text = agent_message(&e, None).expect("text");
         assert!(
-            text.contains("gnomcode/s")
+            text.contains("noyce/s")
                 && text.contains("f7.rs")
                 && !text.contains("f8.rs")
                 && text.contains("and 3 more")

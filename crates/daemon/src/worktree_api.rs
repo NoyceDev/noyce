@@ -11,7 +11,7 @@ use axum::Json;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use gnomcode_store::Database;
+use noyce_store::Database;
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::Arc;
@@ -418,7 +418,7 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                     crate::workspace_files::resolve_session_workspace(&db, id).ok()
                 };
                 workspace
-                    .and_then(|workspace| gnomcode_pty::worktree_lane(&root, &workspace))
+                    .and_then(|workspace| noyce_pty::worktree_lane(&root, &workspace))
                     .and_then(|lane| wt::load_record(&root, &lane))
             }
         };
@@ -839,7 +839,7 @@ pub(crate) fn fields(record: &WorktreeRecord) -> Value {
     json!({
         "worktree": true,
         "worktree_branch": record.branch,
-        "worktree_path": gnomcode_platform::workspaces::display_path(Path::new(&record.path)),
+        "worktree_path": noyce_platform::workspaces::display_path(Path::new(&record.path)),
     })
 }
 
@@ -915,7 +915,7 @@ mod tests {
         let merged = perform(&db, root.path(), "codex-9", Action::Merge, "gh", |_| false)
             .await
             .expect("merge");
-        assert!(merged.message.contains("Merged gnomcode/codex-9 into main"));
+        assert!(merged.message.contains("Merged noyce/codex-9 into main"));
         assert_eq!(
             merged.merged_commit,
             Some(sh(repo.path(), &["rev-parse", "HEAD"]))
@@ -1036,7 +1036,7 @@ mod tests {
             repo: "r".into(),
             path: "p".into(),
             cwd: "p".into(),
-            branch: "gnomcode/s".into(),
+            branch: "noyce/s".into(),
             base_branch: "main".into(),
             base_commit: "abc".into(),
             created_at: String::new(),
@@ -1045,7 +1045,7 @@ mod tests {
         };
         let fields = fields(&record);
         assert_eq!(fields["worktree"], true);
-        assert_eq!(fields["worktree_branch"], "gnomcode/s");
+        assert_eq!(fields["worktree_branch"], "noyce/s");
         assert_eq!(fields["worktree_path"], "p");
     }
 }

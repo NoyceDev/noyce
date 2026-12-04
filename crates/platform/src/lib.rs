@@ -3,13 +3,14 @@
 
 pub mod editor;
 pub mod executables;
+pub mod home_migration;
 pub mod keepawake;
 pub mod listening_ports;
 pub mod secrets;
 pub mod workspaces;
 pub mod wsl;
 
-use gnomcode_core::AgentId;
+use noyce_core::AgentId;
 use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -35,29 +36,53 @@ pub struct AgentRoot {
     pub exists: bool,
 }
 
-/// Resolves the data directory, preserving access to legacy local history.
+/// Resolves the data directory: an explicit override, else `~/.noyce`, falling back to an
+/// existing pre-rename `~/.gnomcode` (or older `~/.spawnt`) until it has been migrated.
 #[must_use]
-pub fn gnomcode_home() -> PathBuf {
-    ["GNOMCODE_HOME", "SPAWNT_HOME"]
-        .iter()
-        .filter_map(|key| env::var(key).ok())
-        .find(|value| !value.trim().is_empty())
-        .map(|value| PathBuf::from(value.trim()))
-        .unwrap_or_else(|| {
-            let home = user_home_dir();
-            let legacy = home.join(".spawnt");
-            if legacy.is_dir() {
-                legacy
-            } else {
-                home.join(".gnomcode")
-            }
-        })
+pub fn noyce_home() -> PathBuf {
+    home_override().unwrap_or_else(|| home_migration::default_home_in(&user_home_dir()))
 }
 
-/// Folder holding every chat attachment (`~/.gnomcode/attachments`), outside any project.
+/// Explicit data folder from `NOYCE_HOME` (or the deprecated `GNOMCODE_HOME`, or `SPAWNT_HOME`).
+#[must_use]
+pub fn home_override() -> Option<PathBuf> {
+    [
+        noyce_core::env::var("HOME").ok(),
+        env::var("SPAWNT_HOME").ok(),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|value| !value.trim().is_empty())
+    .map(|value| PathBuf::from(value.trim()))
+}
+
+/// Moves `~/.gnomcode` to `~/.noyce` once, unless the data folder is overridden.
+///
+/// # Errors
+/// See [`home_migration::migrate_home_in`]; on error the old folder stays in use.
+pub fn migrate_legacy_home()
+-> Result<home_migration::HomeMigration, home_migration::HomeMigrationError> {
+    if home_override().is_some() {
+        return Ok(home_migration::HomeMigration::NotNeeded);
+    }
+    home_migration::migrate_home_in(&user_home_dir())
+}
+
+/// Root of managed worktrees and their records. Worktrees made before the Noyce rename stay in
+/// `~/.gnomcode/worktrees` (git and the agents hold their absolute paths), so an upgraded install
+/// keeps using that folder; a fresh install uses `worktrees` in the data folder.
+#[must_use]
+pub fn worktrees_root() -> PathBuf {
+    if let Some(dir) = home_override() {
+        return dir.join(home_migration::WORKTREES);
+    }
+    home_migration::worktrees_root_in(&user_home_dir())
+}
+
+/// Folder holding every chat attachment (`~/.noyce/attachments`), outside any project.
 #[must_use]
 pub fn attachments_root() -> PathBuf {
-    gnomcode_home().join("attachments")
+    noyce_home().join("attachments")
 }
 
 /// One chat's attachment folder name: the session ID with anything but ASCII letters, digits,
@@ -110,10 +135,10 @@ mod attachment_folder_tests {
     }
 }
 
-/// Resolves the default SQLite database path (`~/.gnomcode/state.db`).
+/// Resolves the default SQLite database path (`~/.noyce/state.db`).
 #[must_use]
 pub fn default_db_path() -> PathBuf {
-    gnomcode_home().join("state.db")
+    noyce_home().join("state.db")
 }
 
 /// Lists modified and untracked repository paths for a handoff.
@@ -182,7 +207,7 @@ pub fn process_is_alive(pid: u32) -> bool {
         .is_some_and(|process| process.status() != sysinfo::ProcessStatus::Zombie)
 }
 
-/// Stops a process that was explicitly launched and owned by Gnomcode.
+/// Stops a process that was explicitly launched and owned by Noyce.
 ///
 /// # Errors
 /// Returns an error if the process cannot be stopped.
@@ -601,7 +626,7 @@ pub fn read_antigravity_fallback_model() -> Option<String> {
     None
 }
 
-/// Opens a file with shared read/write/delete permissions on Windows so Gnomcode
+/// Opens a file with shared read/write/delete permissions on Windows so Noyce
 /// never blocks an active agent from appending or rotating its log (`SPEC §3.12`).
 ///
 /// # Errors
@@ -673,7 +698,7 @@ pub fn attach_parent_console() {}
 
 #[cfg(target_os = "windows")]
 fn windows_focus_prelude() -> &'static str {
-    r#"$ErrorActionPreference='Stop'; Add-Type 'using System; using System.Runtime.InteropServices; public class GnomcodeFocus { [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h); [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h,int command); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); }'; $shell=New-Object -ComObject WScript.Shell; $focus={ param([int]$targetId) $window=Get-Process -Id $targetId -ErrorAction SilentlyContinue; if(!$window -or $window.MainWindowHandle -eq 0){return $false}; if([GnomcodeFocus]::IsIconic($window.MainWindowHandle)){[GnomcodeFocus]::ShowWindowAsync($window.MainWindowHandle,9)|Out-Null}; $null=$shell.AppActivate($targetId); [GnomcodeFocus]::SetForegroundWindow($window.MainWindowHandle)|Out-Null; return ([GnomcodeFocus]::GetForegroundWindow() -eq $window.MainWindowHandle) }; "#
+    r#"$ErrorActionPreference='Stop'; Add-Type 'using System; using System.Runtime.InteropServices; public class NoyceFocus { [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h); [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h,int command); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); }'; $shell=New-Object -ComObject WScript.Shell; $focus={ param([int]$targetId) $window=Get-Process -Id $targetId -ErrorAction SilentlyContinue; if(!$window -or $window.MainWindowHandle -eq 0){return $false}; if([NoyceFocus]::IsIconic($window.MainWindowHandle)){[NoyceFocus]::ShowWindowAsync($window.MainWindowHandle,9)|Out-Null}; $null=$shell.AppActivate($targetId); [NoyceFocus]::SetForegroundWindow($window.MainWindowHandle)|Out-Null; return ([NoyceFocus]::GetForegroundWindow() -eq $window.MainWindowHandle) }; "#
 }
 
 /// Dispatches a window focus request for a process ID across OS platforms (`SPEC §3.13`).
@@ -820,7 +845,7 @@ mod focus_target_tests {
     }
 }
 
-/// Maps an agent identifier to the `gnomcode launch` argument, or `None` when it cannot be launched
+/// Maps an agent identifier to the `noyce launch` argument, or `None` when it cannot be launched
 /// in a terminal. Claude Code, Codex and Antigravity (`agy`) are all relay-launchable targets.
 #[must_use]
 pub fn relay_launch_agent(agent: &str) -> Option<&'static str> {
@@ -860,15 +885,15 @@ pub fn send_desktop_notification(title: &str, body: &str) -> bool {
     #[cfg(target_os = "windows")]
     {
         // Only deliver through the installed shell if the desktop application is ALREADY RUNNING.
-        // Never spawn gnomcode-desktop.exe when it is closed, as that resurrects the desktop shell
+        // Never spawn noyce-desktop.exe when it is closed, as that resurrects the desktop shell
         // after the user has quit.
         let shell_running = {
             let mut system = sysinfo::System::new();
             system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
             system.processes().values().any(|p| {
                 let name = p.name().to_string_lossy();
-                name.eq_ignore_ascii_case("gnomcode-desktop.exe")
-                    || name.eq_ignore_ascii_case("gnomcode-desktop")
+                name.eq_ignore_ascii_case("noyce-desktop.exe")
+                    || name.eq_ignore_ascii_case("noyce-desktop")
             })
         };
 
@@ -879,8 +904,8 @@ pub fn send_desktop_notification(title: &str, body: &str) -> bool {
                     .take(4)
                     .flat_map(|base| {
                         [
-                            base.join("desktop").join("gnomcode-desktop.exe"),
-                            base.join("gnomcode-desktop.exe"),
+                            base.join("desktop").join("noyce-desktop.exe"),
+                            base.join("noyce-desktop.exe"),
                         ]
                     })
                     .find(|path| path.is_file())
@@ -889,7 +914,7 @@ pub fn send_desktop_notification(title: &str, body: &str) -> bool {
             use std::os::windows::process::CommandExt as _;
             return std::process::Command::new(shell)
                 .creation_flags(0x0800_0000)
-                .args(["--gnomcode-notification", body])
+                .args(["--noyce-notification", body])
                 .spawn()
                 .is_ok();
         }
@@ -936,7 +961,7 @@ mod tests {
 
     #[test]
     fn antigravity_cli_and_ide_roots_respect_gemini_home() {
-        const CHILD: &str = "GNOMCODE_TEST_AGY_ROOTS";
+        const CHILD: &str = "NOYCE_TEST_AGY_ROOTS";
         if let Some(root) = std::env::var_os(CHILD) {
             let root = std::path::PathBuf::from(root);
             let roots = super::discover_agent_roots();
@@ -944,7 +969,7 @@ mod tests {
                 assert!(
                     roots
                         .iter()
-                        .any(|entry| entry.agent == gnomcode_core::AgentId::Antigravity
+                        .any(|entry| entry.agent == noyce_core::AgentId::Antigravity
                             && entry.path == root.join(product).join("brain"))
                 );
             }
@@ -1203,7 +1228,7 @@ pub fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), Error> {
         .ok_or_else(|| io::Error::other("Missing parent directory"))?;
     fs::create_dir_all(parent)?;
     let pending = parent.join(format!(
-        ".gnomcode-private-{}-{}.tmp",
+        ".noyce-private-{}-{}.tmp",
         std::process::id(),
         NEXT_FILE.fetch_add(1, Ordering::Relaxed)
     ));
@@ -1244,8 +1269,8 @@ pub fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), Error> {
                     .is_ok_and(|out| out.status.success());
             if !fast_ok {
                 let output = std::process::Command::new("powershell.exe")
-                    .args(["-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop'; $acl=New-Object System.Security.AccessControl.FileSecurity; $sid=[System.Security.Principal.WindowsIdentity]::GetCurrent().User; $acl.SetOwner($sid); $acl.SetAccessRuleProtection($true,$false); $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sid,'FullControl','Allow'))); [IO.File]::SetAccessControl($env:GNOMCODE_PRIVATE_FILE,$acl)"])
-                    .env("GNOMCODE_PRIVATE_FILE", &pending)
+                    .args(["-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop'; $acl=New-Object System.Security.AccessControl.FileSecurity; $sid=[System.Security.Principal.WindowsIdentity]::GetCurrent().User; $acl.SetOwner($sid); $acl.SetAccessRuleProtection($true,$false); $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sid,'FullControl','Allow'))); [IO.File]::SetAccessControl($env:NOYCE_PRIVATE_FILE,$acl)"])
+                    .env("NOYCE_PRIVATE_FILE", &pending)
                     .creation_flags(CREATE_NO_WINDOW).output()?;
                 if !output.status.success() {
                     return Err(io::Error::other("Cannot restrict credential file access"));
@@ -1396,7 +1421,7 @@ mod file_lock {
 mod subscription_privacy_tests {
     #[test]
     fn claude_credentials_do_not_set_subscription_plan() {
-        if std::env::var_os("GNOMCODE_TEST_CREDENTIAL_CHILD").is_some() {
+        if std::env::var_os("NOYCE_TEST_CREDENTIAL_CHILD").is_some() {
             assert!(super::detect_local_subscriptions().anthropic.is_none());
             return;
         }
@@ -1411,7 +1436,7 @@ mod subscription_privacy_tests {
                 "subscription_privacy_tests::claude_credentials_do_not_set_subscription_plan",
                 "--exact",
             ])
-            .env("GNOMCODE_TEST_CREDENTIAL_CHILD", "1")
+            .env("NOYCE_TEST_CREDENTIAL_CHILD", "1")
             .env("CLAUDE_CONFIG_DIR", dir.path())
             .env("GEMINI_HOME", dir.path())
             .output()
@@ -1435,7 +1460,7 @@ mod private_file_tests {
         assert_eq!(std::fs::read_dir(dir.path()).expect("files").count(), 1);
         #[cfg(target_os = "windows")]
         {
-            let output = std::process::Command::new("powershell.exe").args(["-NoProfile","-NonInteractive","-Command", "$acl=[IO.File]::GetAccessControl($env:GNOMCODE_PRIVATE_FILE,[Security.AccessControl.AccessControlSections]::Access); $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User; $rules=@($acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])); if(!$acl.AreAccessRulesProtected -or $rules.Count -ne 1 -or $rules[0].IdentityReference.Value -ne $sid.Value){exit 1}; exit 0"]).env("GNOMCODE_PRIVATE_FILE",&path).output().expect("inspect private ACL");
+            let output = std::process::Command::new("powershell.exe").args(["-NoProfile","-NonInteractive","-Command", "$acl=[IO.File]::GetAccessControl($env:NOYCE_PRIVATE_FILE,[Security.AccessControl.AccessControlSections]::Access); $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User; $rules=@($acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])); if(!$acl.AreAccessRulesProtected -or $rules.Count -ne 1 -or $rules[0].IdentityReference.Value -ne $sid.Value){exit 1}; exit 0"]).env("NOYCE_PRIVATE_FILE",&path).output().expect("inspect private ACL");
             assert!(
                 output.status.success(),
                 "credentials must retain one owner-only protected access rule"
@@ -1470,11 +1495,11 @@ mod daemon_lock_tests {
 }
 
 #[cfg(test)]
-mod gnomcode_home_tests {
+mod noyce_home_tests {
     #[test]
-    fn honors_override_and_uses_gnomcode_default() {
-        if let Ok(expected) = std::env::var("GNOMCODE_TEST_EXPECTED_HOME") {
-            assert_eq!(super::gnomcode_home(), std::path::PathBuf::from(expected));
+    fn honors_override_and_uses_noyce_default() {
+        if let Ok(expected) = std::env::var("NOYCE_TEST_EXPECTED_HOME") {
+            assert_eq!(super::noyce_home(), std::path::PathBuf::from(expected));
             return;
         }
         let root = tempfile::tempdir().expect("home");
@@ -1496,27 +1521,28 @@ mod gnomcode_home_tests {
             } else if legacy_override {
                 root.path().join("legacy-custom")
             } else {
-                root.path().join(".gnomcode")
+                root.path().join(".noyce")
             };
             let mut child =
                 std::process::Command::new(std::env::current_exe().expect("test executable"));
             child
                 .args([
-                    "gnomcode_home_tests::honors_override_and_uses_gnomcode_default",
+                    "noyce_home_tests::honors_override_and_uses_noyce_default",
                     "--exact",
                 ])
-                .env("GNOMCODE_TEST_EXPECTED_HOME", &expected)
+                .env("NOYCE_TEST_EXPECTED_HOME", &expected)
                 .env("HOME", root.path())
                 .env("USERPROFILE", root.path())
+                .env_remove("NOYCE_HOME")
                 .env_remove("GNOMCODE_HOME")
                 .env_remove("SPAWNT_HOME");
             if legacy_override {
                 child.env("SPAWNT_HOME", root.path().join("legacy-custom"));
             }
             if custom {
-                child.env("GNOMCODE_HOME", &expected);
+                child.env("NOYCE_HOME", &expected);
             } else {
-                child.env_remove("GNOMCODE_HOME");
+                child.env_remove("NOYCE_HOME");
             }
             let output = child.output().expect("child test");
             assert!(
@@ -1567,8 +1593,8 @@ mod disk_space_tests {
 /// Returns the active default config root for `agent`, honoring provider env vars over home.
 #[must_use]
 pub fn default_profile_root(agent: &str) -> Option<PathBuf> {
-    let canonical = gnomcode_core::canonical_profile_agent(agent)?;
-    let env_key = gnomcode_core::provider_env_var(canonical)?;
+    let canonical = noyce_core::canonical_profile_agent(agent)?;
+    let env_key = noyce_core::provider_env_var(canonical)?;
     if let Ok(value) = env::var(env_key)
         && !value.trim().is_empty()
     {
@@ -1596,7 +1622,7 @@ pub fn validate_profile_root(
     config_root: &str,
     workspace: Option<&Path>,
 ) -> Result<String, String> {
-    if gnomcode_core::canonical_profile_agent(agent).is_none() {
+    if noyce_core::canonical_profile_agent(agent).is_none() {
         return Err(format!("Unsupported agent for profiles: {agent}"));
     }
     let trimmed = config_root.trim();
@@ -1611,9 +1637,9 @@ pub fn validate_profile_root(
     }
 
     if let Some((ws_distro, _)) =
-        workspace.and_then(|w| gnomcode_core::wsl::unc_to_linux(&w.to_string_lossy()))
+        workspace.and_then(|w| noyce_core::wsl::unc_to_linux(&w.to_string_lossy()))
     {
-        if let Some((root_distro, linux_path)) = gnomcode_core::wsl::unc_to_linux(trimmed) {
+        if let Some((root_distro, linux_path)) = noyce_core::wsl::unc_to_linux(trimmed) {
             if root_distro.eq_ignore_ascii_case(&ws_distro) {
                 return Ok(linux_path);
             }
@@ -1627,8 +1653,7 @@ pub fn validate_profile_root(
         return Err("Windows profile path cannot be used with a WSL workspace".to_owned());
     }
 
-    if gnomcode_core::wsl::distro_of(trimmed).is_some()
-        || (cfg!(windows) && trimmed.starts_with('/'))
+    if noyce_core::wsl::distro_of(trimmed).is_some() || (cfg!(windows) && trimmed.starts_with('/'))
     {
         return Err(
             "WSL or Linux profile path cannot be used with a native Windows workspace".to_owned(),
@@ -1647,17 +1672,16 @@ pub fn validate_profile_root(
 
 /// Probes CLI-owned sign-in state for `config_root` without reading credentials or modifying config.
 #[must_use]
-pub fn probe_profile_sign_in(agent: &str, config_root: &str) -> gnomcode_core::ProfileSignInState {
-    use gnomcode_core::ProfileSignInState;
-    let Some(canonical) = gnomcode_core::canonical_profile_agent(agent) else {
+pub fn probe_profile_sign_in(agent: &str, config_root: &str) -> noyce_core::ProfileSignInState {
+    use noyce_core::ProfileSignInState;
+    let Some(canonical) = noyce_core::canonical_profile_agent(agent) else {
         return ProfileSignInState::Unknown;
     };
     let trimmed = config_root.trim();
     if trimmed.is_empty() {
         return ProfileSignInState::Unavailable;
     }
-    if gnomcode_core::wsl::distro_of(trimmed).is_some()
-        || (cfg!(windows) && trimmed.starts_with('/'))
+    if noyce_core::wsl::distro_of(trimmed).is_some() || (cfg!(windows) && trimmed.starts_with('/'))
     {
         return ProfileSignInState::Unknown;
     }
@@ -1682,7 +1706,7 @@ pub fn probe_profile_sign_in(agent: &str, config_root: &str) -> gnomcode_core::P
 #[cfg(test)]
 mod profile_tests {
     use super::*;
-    use gnomcode_core::ProfileSignInState;
+    use noyce_core::ProfileSignInState;
 
     #[test]
     fn validates_existing_profiles_and_probes_sign_in_without_modifying_config() {
@@ -1753,7 +1777,7 @@ mod profile_tests {
     #[test]
     fn default_profile_root_honors_env_precedence() {
         let dir = tempfile::tempdir().expect("tempdir");
-        if std::env::var_os("GNOMCODE_TEST_PROFILE_PRECEDENCE").is_some() {
+        if std::env::var_os("NOYCE_TEST_PROFILE_PRECEDENCE").is_some() {
             let resolved = default_profile_root("codex").expect("codex root");
             assert_eq!(
                 resolved,
@@ -1767,7 +1791,7 @@ mod profile_tests {
                 "--exact",
                 "profile_tests::default_profile_root_honors_env_precedence",
             ])
-            .env("GNOMCODE_TEST_PROFILE_PRECEDENCE", "1")
+            .env("NOYCE_TEST_PROFILE_PRECEDENCE", "1")
             .env("HOME", dir.path())
             .env("USERPROFILE", dir.path())
             .env("CODEX_HOME", &custom)

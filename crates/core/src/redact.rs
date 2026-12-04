@@ -100,8 +100,8 @@ pub fn clean_user_message(text: &str) -> String {
     output
 }
 
-/// Wrapper Gnomcode puts around the prior conversation it hands to another agent. It is
-/// Gnomcode's own plumbing, so it never belongs in a chat bubble or a conversation title.
+/// Wrapper Noyce puts around the prior conversation it hands to another agent. It is
+/// Noyce's own plumbing, so it never belongs in a chat bubble or a conversation title.
 pub const RELAY_OPEN: &str = "<spawnt_context>";
 /// Closing tag of [`RELAY_OPEN`].
 pub const RELAY_CLOSE: &str = "</spawnt_context>";
@@ -316,7 +316,7 @@ fn truncate_summary(input: &str, max_chars: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    /// Gnomcode's own handoff wrapper once became the conversation's title.
+    /// Noyce's own handoff wrapper once became the conversation's title.
     #[test]
     fn the_handoff_wrapper_never_reaches_a_title_or_a_bubble() {
         let wrapped = "<spawnt_context>

@@ -102,7 +102,7 @@ export function SessionToolbar({
               onClick={() => {
                 source.desktop?.del(`sessions/${encodeURIComponent(chat.id)}/jira`)
                   .then(() => { setJiraLink(null); onToast(`Unlinked ${jiraLink.key}.`); })
-                  .catch(() => onToast('Could not unlink the Jira issue. Check that Gnomcode is still running, then try again.'));
+                  .catch(() => onToast('Could not unlink the Jira issue. Check that Noyce is still running, then try again.'));
               }}
             >
               <Icon name="close" size={12} />

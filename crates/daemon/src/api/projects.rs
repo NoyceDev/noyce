@@ -109,10 +109,10 @@ pub(super) async fn command_handler(
 }
 
 fn browser_library_error() -> Value {
-    json!({"type":"error","message":"Could not update or read browser history because the local store rejected the request. Check that Gnomcode is running and try again."})
+    json!({"type":"error","message":"Could not update or read browser history because the local store rejected the request. Check that Noyce is running and try again."})
 }
 
-fn browser_library(db: &gnomcode_store::Database, request: &Value) -> Value {
+fn browser_library(db: &noyce_store::Database, request: &Value) -> Value {
     let result = match request["action"].as_str() {
         Some("list") => db
             .browser_history(request["query"].as_str().unwrap_or_default().trim())
@@ -134,7 +134,7 @@ fn browser_library(db: &gnomcode_store::Database, request: &Value) -> Value {
         },
         Some("bookmark_save") => {
             let Ok(bookmark) =
-                serde_json::from_value::<gnomcode_store::Bookmark>(request["bookmark"].clone())
+                serde_json::from_value::<noyce_store::Bookmark>(request["bookmark"].clone())
             else {
                 return browser_library_error();
             };
@@ -151,7 +151,7 @@ fn browser_library(db: &gnomcode_store::Database, request: &Value) -> Value {
         }
         Some("record" | "update") => {
             let Ok(visit) =
-                serde_json::from_value::<gnomcode_store::BrowserVisit>(request["visit"].clone())
+                serde_json::from_value::<noyce_store::BrowserVisit>(request["visit"].clone())
             else {
                 return browser_library_error();
             };
@@ -177,7 +177,7 @@ mod tests {
     use super::*;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
-    use gnomcode_store::Database;
+    use noyce_store::Database;
     use serde_json::json;
     use std::sync::Arc;
     use tokio::sync::Mutex;

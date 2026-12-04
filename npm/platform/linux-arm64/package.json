@@ -1,5 +1,5 @@
 {
-  "name": "@gnomcode/cli-linux-arm64",
+  "name": "@noycedev/cli-linux-arm64",
   "version": "1.5.0",
   "license": "Apache-2.0",
   "os": [

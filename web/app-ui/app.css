@@ -180,9 +180,15 @@ body {
   -webkit-font-smoothing: antialiased;
   font-variant-numeric: tabular-nums;
 }
-#gnomcode-app { height: 100%; }
+#noyce-app { height: 100%; }
 /* On the website the app covers the page layout. */
 .gc-app-host { position: fixed; inset: 0; z-index: 30; background: var(--canvas); color: var(--text); font: 400 var(--t-body) / 1.45 var(--font); }
+.gc-moved-notice { position: fixed; z-index: 40; left: 12px; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); display: flex; align-items: center; gap: 12px; padding: 14px 16px; border-radius: 14px; background: var(--raised); color: var(--text); box-shadow: 0 0 0 1px var(--line-strong), 0 16px 40px rgb(0 0 0 / .35); font: 400 var(--t-body) / 1.45 var(--font); animation: gc-moved-in .35s cubic-bezier(.16, 1, .3, 1) both; }
+.gc-moved-notice p { margin: 0; flex: 1; color: var(--text-2); }
+.gc-moved-notice strong { color: var(--text); font-weight: 600; }
+.gc-moved-notice button { flex: none; min-height: 40px; padding: 0 16px; border: 0; border-radius: 999px; background: var(--accent); color: var(--on-accent); font: 600 var(--t-body) / 1 var(--font); cursor: pointer; }
+@keyframes gc-moved-in { from { opacity: 0; transform: translateY(8px); } }
+@media (prefers-reduced-motion: reduce) { .gc-moved-notice { animation: none; } }
 ::selection { background: color-mix(in srgb, var(--accent) 35%, transparent); }
 input, textarea { caret-color: var(--accent); }
 * { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }

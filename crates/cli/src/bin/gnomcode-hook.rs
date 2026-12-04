@@ -1,20 +1,14 @@
-//! Windowless launcher for agent hooks and the Claude status line.
+//! Deprecated `gnomcode-hook` launcher, kept for two releases after Gnomcode became Noyce.
 //!
-//! GUI agents (the Claude desktop app) start hook commands without hiding their window, so a
-//! console-subsystem `gnomcode.exe` flashes a terminal on every tool call. This shim is built
-//! for the Windows GUI subsystem: it owns no console, starts the sibling `gnomcode` binary with
-//! `CREATE_NO_WINDOW` and the inherited stdin/stdout/stderr pipes, and returns its exit code.
-//! It fails open: if the engine cannot start, it exits 0 so the agent is never blocked.
+//! Agent settings written by Gnomcode 1.x point here until Noyce rewrites them to
+//! `noyce-hook` on its next start. It behaves exactly like `noyce-hook`: no console,
+//! starts the sibling `noyce` binary, prints nothing of its own, and fails open.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 fn main() {
-    let engine = std::env::current_exe().ok().map(|exe| {
-        exe.with_file_name(if cfg!(windows) {
-            "gnomcode.exe"
-        } else {
-            "gnomcode"
-        })
-    });
+    let engine = std::env::current_exe()
+        .ok()
+        .map(|exe| exe.with_file_name(if cfg!(windows) { "noyce.exe" } else { "noyce" }));
     let Some(engine) = engine else {
         std::process::exit(0);
     };

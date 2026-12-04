@@ -54,7 +54,7 @@ fn default_actions() -> Vec<QuickAction> {
 }
 
 fn storage_path() -> PathBuf {
-    gnomcode_platform::gnomcode_home().join("quick-actions.json")
+    noyce_platform::noyce_home().join("quick-actions.json")
 }
 
 fn validate_action(action: &QuickAction) -> Result<QuickAction, &'static str> {
@@ -126,7 +126,7 @@ fn save_actions(actions: &[QuickAction]) -> Result<Vec<QuickAction>, &'static st
     }
     let encoded =
         serde_json::to_vec_pretty(&clean).map_err(|_| "Could not serialize quick actions")?;
-    gnomcode_platform::write_private_file(&path, &encoded)
+    noyce_platform::write_private_file(&path, &encoded)
         .map_err(|_| "Could not save quick actions")?;
     Ok(clean)
 }
@@ -191,7 +191,7 @@ mod tests {
 
     #[tokio::test]
     async fn quick_actions_roundtrip_and_reject_commands_or_unknown_fields() {
-        const CHILD: &str = "GNOMCODE_TEST_QUICK_ACTIONS_HOME";
+        const CHILD: &str = "NOYCE_TEST_QUICK_ACTIONS_HOME";
         if let Some(home) = std::env::var_os(CHILD) {
             let _ = home;
             let initial = remote_command(&json!({"type": "quick_actions"})).await;
@@ -234,7 +234,7 @@ mod tests {
                 "quick_actions::tests::quick_actions_roundtrip_and_reject_commands_or_unknown_fields",
             ])
             .env(CHILD, home.path())
-            .env("GNOMCODE_HOME", home.path())
+            .env("NOYCE_HOME", home.path())
             .status()
             .expect("isolated test");
         assert!(status.success());

@@ -5,7 +5,7 @@ use crate::slack::{
     SLACK_SECRET_KEY, SlackClient, SlackError, SlackEvent, SlackEventKind, format_event_message,
     is_valid_webhook_url, resolve_channel,
 };
-use gnomcode_store::{SlackChannelRef, SlackMode, SlackSettings};
+use noyce_store::{SlackChannelRef, SlackMode, SlackSettings};
 
 #[derive(Debug, serde::Serialize)]
 struct SlackSettingsResponse {
@@ -48,7 +48,7 @@ fn authorize(headers: &HeaderMap, state: &AppState) -> Result<(), ApiError> {
     validate_auth(headers, &state.bearer_token).map_err(|status| {
         api_error(
             status,
-            "Gnomcode could not verify this request, so Slack settings were not changed. Reload the app and try again.",
+            "Noyce could not verify this request, so Slack settings were not changed. Reload the app and try again.",
         )
     })
 }
@@ -57,7 +57,7 @@ fn secret_store_error(action: &str) -> ApiError {
     api_error(
         StatusCode::INTERNAL_SERVER_ERROR,
         &format!(
-            "Gnomcode could not {action} in your system secret store (Keychain, Credential Manager or Secret Service). Make sure it is available and unlocked, then try again."
+            "Noyce could not {action} in your system secret store (Keychain, Credential Manager or Secret Service). Make sure it is available and unlocked, then try again."
         ),
     )
 }
@@ -66,13 +66,13 @@ fn settings_store_error(action: &str) -> ApiError {
     api_error(
         StatusCode::INTERNAL_SERVER_ERROR,
         &format!(
-            "Gnomcode could not {action} its settings database. Check that the disk has free space and the Gnomcode data folder is writable, then try again."
+            "Noyce could not {action} its settings database. Check that the disk has free space and the Noyce data folder is writable, then try again."
         ),
     )
 }
 
 async fn load_stored_secret() -> Result<Option<String>, ApiError> {
-    tokio::task::spawn_blocking(|| gnomcode_platform::secrets::load_secret(SLACK_SECRET_KEY))
+    tokio::task::spawn_blocking(|| noyce_platform::secrets::load_secret(SLACK_SECRET_KEY))
         .await
         .map_err(|_| secret_store_error("read the saved Slack credential"))?
         .map_err(|_| secret_store_error("read the saved Slack credential"))
@@ -80,7 +80,7 @@ async fn load_stored_secret() -> Result<Option<String>, ApiError> {
 
 async fn save_stored_secret(value: String) -> Result<(), ApiError> {
     tokio::task::spawn_blocking(move || {
-        gnomcode_platform::secrets::save_secret(SLACK_SECRET_KEY, &value)
+        noyce_platform::secrets::save_secret(SLACK_SECRET_KEY, &value)
     })
     .await
     .map_err(|_| secret_store_error("save the Slack credential"))?
@@ -88,7 +88,7 @@ async fn save_stored_secret(value: String) -> Result<(), ApiError> {
 }
 
 async fn delete_stored_secret() -> Result<(), ApiError> {
-    tokio::task::spawn_blocking(|| gnomcode_platform::secrets::delete_secret(SLACK_SECRET_KEY))
+    tokio::task::spawn_blocking(|| noyce_platform::secrets::delete_secret(SLACK_SECRET_KEY))
         .await
         .map_err(|_| secret_store_error("remove the Slack credential"))?
         .map_err(|_| secret_store_error("remove the Slack credential"))
@@ -290,7 +290,7 @@ pub(super) async fn slack_test_message_handler(
         .or_else(|| resolve_channel(&settings, None));
     let text = format_event_message(&SlackEvent {
         kind: SlackEventKind::TestMessage,
-        project_name: "Gnomcode".to_owned(),
+        project_name: "Noyce".to_owned(),
         project_key: None,
         agent_name: "Settings".to_owned(),
         summary: Some("Slack notifications are connected.".to_owned()),

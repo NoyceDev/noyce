@@ -17,7 +17,7 @@ pub(super) async fn doctor_handler(
         .repo
         .map(std::path::PathBuf::from)
         .filter(|path| path.is_dir());
-    let db_path = gnomcode_platform::default_db_path();
+    let db_path = noyce_platform::default_db_path();
     let report = crate::doctor::run_for_daemon(&state.db, &db_path, repo).await;
     Ok(Json(report))
 }
@@ -55,7 +55,7 @@ mod tests {
     use super::*;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
-    use gnomcode_store::Database;
+    use noyce_store::Database;
     use std::sync::Arc;
     use tokio::sync::Mutex;
     use tower::ServiceExt as _;

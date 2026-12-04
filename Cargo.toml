@@ -8,19 +8,19 @@ edition = "2024"
 rust-version = "1.88"
 license-file = "LICENSE"
 repository = "https://github.com/mwahaj36/gnomcode"
-homepage = "https://gnomcode.vercel.app"
+homepage = "https://noyce.dev"
 authors = ["Wahaj <https://github.com/mwahaj36>"]
 publish = false
 
 [workspace.dependencies]
 # Internal crates
-gnomcode-core = { path = "crates/core" }
-gnomcode-adapters = { path = "crates/adapters" }
-gnomcode-ingest = { path = "crates/ingest" }
-gnomcode-store = { path = "crates/store" }
-gnomcode-pty = { path = "crates/pty" }
-gnomcode-platform = { path = "crates/platform" }
-gnomcode-daemon = { path = "crates/daemon" }
+noyce-core = { path = "crates/core" }
+noyce-adapters = { path = "crates/adapters" }
+noyce-ingest = { path = "crates/ingest" }
+noyce-store = { path = "crates/store" }
+noyce-pty = { path = "crates/pty" }
+noyce-platform = { path = "crates/platform" }
+noyce-daemon = { path = "crates/daemon" }
 # External dependencies (see AGENTS.md §5).
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

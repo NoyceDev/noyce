@@ -2,7 +2,7 @@
 
 use crate::{FileCtx, FileKind, ParsedBatch, SourceAdapter};
 use chrono::{DateTime, Utc};
-use gnomcode_core::{
+use noyce_core::{
     AgentId, ChatEvent, ChatRole, Project, Session, SessionState, Surface, TrustLevel, UsageRecord,
     redact::redact_chat_content,
 };

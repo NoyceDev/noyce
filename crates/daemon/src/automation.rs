@@ -1,4 +1,4 @@
-use gnomcode_store::Database;
+use noyce_store::Database;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -6,7 +6,7 @@ use tokio::sync::Mutex;
 // All new SQLite work runs off the async executor.
 async fn store<T: Send + 'static>(
     db: &Arc<Mutex<Database>>,
-    action: impl FnOnce(&Database) -> Result<T, gnomcode_store::Error> + Send + 'static,
+    action: impl FnOnce(&Database) -> Result<T, noyce_store::Error> + Send + 'static,
 ) -> Result<T, String> {
     let guard = db.clone().lock_owned().await;
     tokio::task::spawn_blocking(move || action(&guard))
@@ -69,8 +69,8 @@ async fn request_inner(db: &Arc<Mutex<Database>>, request: Value) -> Result<Valu
     }
     if kind == "routing" {
         if let Some(value) = request["policy"].as_str() {
-            let policy = gnomcode_core::RoutingPolicy::parse_policy(value)
-                .ok_or("Invalid routing policy")?;
+            let policy =
+                noyce_core::RoutingPolicy::parse_policy(value).ok_or("Invalid routing policy")?;
             let _control = crate::CONVERSATION_CONTROL.lock().await;
             store(db, move |db| db.save_routing_policy(policy)).await?;
         }
@@ -106,7 +106,7 @@ async fn request_inner(db: &Arc<Mutex<Database>>, request: Value) -> Result<Valu
     if kind == "schedule" || (kind == "resume_on_reset" && request["enabled"] != false) {
         let id = conversation.clone();
         if !store(db, move |db| Ok(db.conversation_launch(&id)?.is_some())).await? {
-            return Err("Imported provider sessions are view-only. Start a Gnomcode conversation to use automation.".into());
+            return Err("Imported provider sessions are view-only. Start a Noyce conversation to use automation.".into());
         }
     }
     if kind == "send_now" {
@@ -123,13 +123,13 @@ async fn request_inner(db: &Arc<Mutex<Database>>, request: Value) -> Result<Valu
                     .conversation_target(&id)?
                     .and_then(|(_, native, _)| native)
                     .unwrap_or(id.clone());
-                let target = db.get_session_focus_target(&native)?.ok_or_else(|| {
-                    gnomcode_store::Error::Migration("Missing conversation".into())
-                })?;
+                let target = db
+                    .get_session_focus_target(&native)?
+                    .ok_or_else(|| noyce_store::Error::Migration("Missing conversation".into()))?;
                 let agent = match target.agent.as_str() {
-                    "codex" => gnomcode_core::AgentId::Codex,
-                    "claude-code" => gnomcode_core::AgentId::ClaudeCode,
-                    _ => return Err(gnomcode_store::Error::Migration("Unsupported agent".into())),
+                    "codex" => noyce_core::AgentId::Codex,
+                    "claude-code" => noyce_core::AgentId::ClaudeCode,
+                    _ => return Err(noyce_store::Error::Migration("Unsupported agent".into())),
                 };
                 // Never guess a folder: without the session's own, there is nothing safe to resume in.
                 let Some(cwd) = target
@@ -140,9 +140,9 @@ async fn request_inner(db: &Arc<Mutex<Database>>, request: Value) -> Result<Valu
                     return Ok(false);
                 };
                 // The session's own account: a WSL distro can be signed in to another one.
-                let quotas = gnomcode_core::quota::prefer_origin(
+                let quotas = noyce_core::quota::prefer_origin(
                     &db.get_latest_quota_snapshots()?,
-                    &gnomcode_core::wsl::origin_of(&cwd),
+                    &noyce_core::wsl::origin_of(&cwd),
                 );
                 let now = chrono::Utc::now();
                 let limited: Vec<_> = quotas
@@ -151,7 +151,7 @@ async fn request_inner(db: &Arc<Mutex<Database>>, request: Value) -> Result<Valu
                         provider(&q.provider) == provider(&target.agent)
                             && q.used_pct >= 100.0
                             && q.used_pct.is_finite()
-                            && q.basis != gnomcode_core::TrustLevel::Unknown
+                            && q.basis != noyce_core::TrustLevel::Unknown
                             && q.observed_at <= now
                             && now - q.observed_at <= chrono::Duration::minutes(5)
                     })
@@ -164,7 +164,7 @@ async fn request_inner(db: &Arc<Mutex<Database>>, request: Value) -> Result<Valu
                     .filter_map(|q| q.resets_at)
                     .max()
                     .unwrap_or(now);
-                db.arm_resume_queue(&gnomcode_core::rules::ResumeQueueEntry {
+                db.arm_resume_queue(&noyce_core::rules::ResumeQueueEntry {
                     session_id: id,
                     agent,
                     cwd,
@@ -280,9 +280,7 @@ async fn request_inner(db: &Arc<Mutex<Database>>, request: Value) -> Result<Valu
         let known = db.conversation_launch(&conversation_copy)?.is_some()
             || db.get_session_focus_target(&conversation_copy)?.is_some();
         if !known {
-            return Err(gnomcode_store::Error::Migration(
-                "Missing conversation".into(),
-            ));
+            return Err(noyce_store::Error::Migration("Missing conversation".into()));
         }
         db.schedule_message(&id, &conversation_copy, &text, due)
     })
@@ -328,13 +326,11 @@ pub(crate) fn provider(agent: &str) -> &str {
 #[derive(Default, Clone)]
 pub(crate) struct Observations {
     quota_checkpoint: Arc<std::sync::Mutex<Option<Value>>>,
-    engine: Arc<std::sync::Mutex<gnomcode_core::notifications::NotificationEngine>>,
+    engine: Arc<std::sync::Mutex<noyce_core::notifications::NotificationEngine>>,
 }
 
 impl Observations {
-    fn engine(
-        &self,
-    ) -> std::sync::MutexGuard<'_, gnomcode_core::notifications::NotificationEngine> {
+    fn engine(&self) -> std::sync::MutexGuard<'_, noyce_core::notifications::NotificationEngine> {
         self.engine
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -348,7 +344,7 @@ pub(crate) fn shared_observations() -> Observations {
 
 /// Records a held native/protocol approval without ever using tool names or summaries in push data.
 pub(crate) async fn notify_held_approval(db: &Arc<Mutex<Database>>, agent: &str, id: &str) {
-    let Some(agent) = gnomcode_core::AgentId::parse(agent) else {
+    let Some(agent) = noyce_core::AgentId::parse(agent) else {
         return;
     };
     let id = id.to_owned();
@@ -357,7 +353,7 @@ pub(crate) async fn notify_held_approval(db: &Arc<Mutex<Database>>, agent: &str,
         let native = db
             .conversation_target(&lookup)?
             .and_then(|(_, native, _)| native);
-        let composite = gnomcode_core::Session::compose_id(agent, &lookup);
+        let composite = noyce_core::Session::compose_id(agent, &lookup);
         Ok(db.list_active_sessions(1000)?.into_iter().find(|session| {
             session.id == lookup
                 || session.id == composite
@@ -368,19 +364,19 @@ pub(crate) async fn notify_held_approval(db: &Arc<Mutex<Database>>, agent: &str,
     .ok()
     .flatten();
     let now = chrono::Utc::now();
-    let session = session.unwrap_or_else(|| gnomcode_core::Session {
+    let session = session.unwrap_or_else(|| noyce_core::Session {
         id: if id.starts_with(&format!("{}:", agent.as_str())) {
             id
         } else {
-            gnomcode_core::Session::compose_id(agent, &id)
+            noyce_core::Session::compose_id(agent, &id)
         },
         agent,
-        surface: gnomcode_core::Surface::Cli,
+        surface: noyce_core::Surface::Cli,
         project_id: String::new(),
         parent_session_id: None,
         model: None,
         title: None,
-        state: gnomcode_core::SessionState::AwaitingApproval,
+        state: noyce_core::SessionState::AwaitingApproval,
         pid: None,
         started_at: now,
         last_event_at: now,
@@ -395,7 +391,7 @@ pub(crate) async fn notify_held_approval(db: &Arc<Mutex<Database>>, agent: &str,
 pub(crate) async fn notify_approval_waiting_hook(
     db: &Arc<Mutex<Database>>,
     observations: &mut Observations,
-    session: &gnomcode_core::Session,
+    session: &noyce_core::Session,
 ) {
     let settings = store(db, Database::get_notification_settings)
         .await
@@ -421,10 +417,10 @@ pub(crate) async fn notify_approval_waiting_hook(
 /// Maps a notification decision to a Slack event kind. `NeedsAttention` is only
 /// raised when a session enters the error state, so it is reported as "errored".
 fn slack_kind(
-    event: gnomcode_core::notifications::NotificationEventKind,
+    event: noyce_core::notifications::NotificationEventKind,
 ) -> Option<crate::slack::SlackEventKind> {
     use crate::slack::SlackEventKind as K;
-    use gnomcode_core::notifications::NotificationEventKind as N;
+    use noyce_core::notifications::NotificationEventKind as N;
     match event {
         N::ApprovalWaiting => Some(K::AgentNeedsInput),
         N::TurnFinished | N::SessionStopped => Some(K::AgentFinished),
@@ -435,14 +431,14 @@ fn slack_kind(
 
 async fn record_batch_notice(
     db: &Arc<Mutex<Database>>,
-    batch: gnomcode_core::notifications::NotificationBatch,
+    batch: noyce_core::notifications::NotificationBatch,
 ) {
     let conversation = if batch.decisions.len() == 1 {
         batch.decisions[0].conversation_id.clone()
     } else {
         String::new()
     };
-    let push_payload = gnomcode_core::notifications::RedactedNotificationPayload {
+    let push_payload = noyce_core::notifications::RedactedNotificationPayload {
         event: batch.push_event,
         agent: batch.push_agent,
         session_title: batch.push_session_title,
@@ -480,9 +476,9 @@ async fn record_batch_notice(
 
 pub(crate) async fn notification_preferences(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
     if let Some(value) = request.get("settings") {
-        let Ok(settings) = serde_json::from_value::<
-            gnomcode_core::notifications::NotificationSettings,
-        >(value.clone()) else {
+        let Ok(settings) = serde_json::from_value::<noyce_core::notifications::NotificationSettings>(
+            value.clone(),
+        ) else {
             return json!({"type":"error","message":"Invalid notification preferences."});
         };
         if store(db, move |db| db.save_notification_settings(&settings))
@@ -558,35 +554,35 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>, previous: &mut Observations)
     if let Ok(messages) = store(db, Database::claim_automation_notices).await {
         for message in messages {
             tokio::task::spawn_blocking(move || {
-                let _ = gnomcode_platform::send_desktop_notification("Gnomcode", &message);
+                let _ = noyce_platform::send_desktop_notification("Noyce", &message);
             });
         }
     }
 }
 
-/// Ends sessions whose Gnomcode host process exited (SPEC 3.7). Fails open: a listing error, an
+/// Ends sessions whose Noyce host process exited (SPEC 3.7). Fails open: a listing error, an
 /// unreadable host record, a host the fresh process check still finds running, or a store error
 /// ends nothing.
 async fn end_exited_hosts(db: &Arc<Mutex<Database>>) {
-    if !gnomcode_pty::sessions_dir().is_dir() {
+    if !noyce_pty::sessions_dir().is_dir() {
         return;
     }
     // After a reboot every host is lost at once: restart a few per sweep, explain the rest.
     // Plain terminals have no conversation to resume; their exit reason is still recorded.
-    let lost = gnomcode_pty::take_lost_sessions()
+    let lost = noyce_pty::take_lost_sessions()
         .into_iter()
         .filter(|lost| lost.agent != "terminal");
     for (index, lost) in lost.enumerate() {
         auto_resume_lost(db, &lost.session_id, index < AUTO_RESUME_PER_SWEEP).await;
     }
-    let Ok(records) = gnomcode_pty::try_list_active_sessions() else {
+    let Ok(records) = noyce_pty::try_list_active_sessions() else {
         return;
     };
     let live = records
         .into_iter()
         .map(|record| record.session_id)
         .collect();
-    sweep_exited_hosts(db, live, |host| gnomcode_pty::host_is_running(host).ok()).await;
+    sweep_exited_hosts(db, live, |host| noyce_pty::host_is_running(host).ok()).await;
 }
 
 /// Ends bound sessions whose host is not in `live`, but only after `host_alive` (a fresh process
@@ -619,7 +615,7 @@ const AUTO_RESUME_PER_SWEEP: usize = 3;
 /// When each conversation was last restarted automatically (successful or not), kept on disk so
 /// a daemon restart cannot reset the crash-loop guard.
 fn auto_resume_log() -> std::path::PathBuf {
-    gnomcode_platform::gnomcode_home().join("auto-resume.json")
+    noyce_platform::noyce_home().join("auto-resume.json")
 }
 
 fn read_auto_resume_log(path: &std::path::Path) -> std::collections::BTreeMap<String, String> {
@@ -653,27 +649,26 @@ fn note_auto_resume(
     log.retain(|id, _| auto_resume_cooling(&previous, id, now));
     log.insert(conversation.to_owned(), now.to_rfc3339());
     if let Ok(bytes) = serde_json::to_vec(&log) {
-        let _ = gnomcode_platform::write_private_file(path, &bytes);
+        let _ = noyce_platform::write_private_file(path, &bytes);
     }
 }
 
 /// Restarts the conversation whose host vanished (app or daemon restart, host crash) through the
 /// same path as Resume, so no permission flag is ever added. Only the conversation's latest host
 /// is restarted; a deliberate stop, Ctrl+C or the agent's own exit never reaches here.
-/// `GNOMCODE_AUTO_RESUME=0` turns it off. The outcome is recorded so the chat can say what
+/// `NOYCE_AUTO_RESUME=0` turns it off. The outcome is recorded so the chat can say what
 /// happened.
 async fn auto_resume_lost(db: &Arc<Mutex<Database>>, host: &str, allowed: bool) {
-    let mut info = gnomcode_pty::read_exit_info(host).unwrap_or(gnomcode_pty::ExitInfo {
+    let mut info = noyce_pty::read_exit_info(host).unwrap_or(noyce_pty::ExitInfo {
         exit_code: None,
-        reason: gnomcode_pty::ExitReason::HostLost,
+        reason: noyce_pty::ExitReason::HostLost,
         at: chrono::Utc::now().to_rfc3339(),
         resumed: false,
         resume_error: None,
     });
-    if std::env::var_os("GNOMCODE_AUTO_RESUME").is_some_and(|v| v == "0") {
-        info.resume_error =
-            Some("Automatic restart is turned off (GNOMCODE_AUTO_RESUME=0).".into());
-        gnomcode_pty::write_exit_info(host, &info);
+    if noyce_core::env::var_os("AUTO_RESUME").is_some_and(|v| v == "0") {
+        info.resume_error = Some("Automatic restart is turned off (NOYCE_AUTO_RESUME=0).".into());
+        noyce_pty::write_exit_info(host, &info);
         return;
     }
     let lost = host.to_owned();
@@ -691,9 +686,9 @@ async fn auto_resume_lost(db: &Arc<Mutex<Database>>, host: &str, allowed: bool) 
         Ok(None) => return,
         Err(error) => {
             info.resume_error = Some(format!(
-                "Gnomcode could not look up this chat to restart it ({error}). Use Resume."
+                "Noyce could not look up this chat to restart it ({error}). Use Resume."
             ));
-            gnomcode_pty::write_exit_info(host, &info);
+            noyce_pty::write_exit_info(host, &info);
             return;
         }
     };
@@ -701,11 +696,11 @@ async fn auto_resume_lost(db: &Arc<Mutex<Database>>, host: &str, allowed: bool) 
     let now = chrono::Utc::now();
     if !allowed {
         info.resume_error = Some(format!(
-            "Several chats stopped at once; Gnomcode restarts at most {AUTO_RESUME_PER_SWEEP} automatically. Use Resume."
+            "Several chats stopped at once; Noyce restarts at most {AUTO_RESUME_PER_SWEEP} automatically. Use Resume."
         ));
     } else if auto_resume_cooling(&read_auto_resume_log(&log), &conversation, now) {
         info.resume_error = Some(
-            "It stopped again within 10 minutes of the last automatic restart, so Gnomcode did not restart it again.".into(),
+            "It stopped again within 10 minutes of the last automatic restart, so Noyce did not restart it again.".into(),
         );
     } else {
         // Counted before trying, so a restart that fails also waits out the cooldown.
@@ -720,7 +715,7 @@ async fn auto_resume_lost(db: &Arc<Mutex<Database>>, host: &str, allowed: bool) 
             }
         }
     }
-    gnomcode_pty::write_exit_info(host, &info);
+    noyce_pty::write_exit_info(host, &info);
 }
 
 static KEEP_AWAKE_HOLDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -731,17 +726,17 @@ pub(crate) fn keep_awake_holds() -> usize {
 }
 
 /// Holds one sleep inhibition while a hosted agent is busy or scheduled work is pending
-/// (SPEC 3.14.3). `GNOMCODE_KEEP_AWAKE=0` disables it; any lookup failure counts as no demand.
+/// (SPEC 3.14.3). `NOYCE_KEEP_AWAKE=0` disables it; any lookup failure counts as no demand.
 pub(crate) async fn sync_keep_awake(
     db: &Arc<Mutex<Database>>,
-    awake: &mut gnomcode_platform::keepawake::SleepInhibitor,
+    awake: &mut noyce_platform::keepawake::SleepInhibitor,
 ) {
-    use gnomcode_core::SessionState::{AwaitingApproval, Thinking, Tool};
-    let wanted = std::env::var_os("GNOMCODE_KEEP_AWAKE").is_none_or(|v| v != "0")
+    use noyce_core::SessionState::{AwaitingApproval, Thinking, Tool};
+    let wanted = noyce_core::env::var_os("KEEP_AWAKE").is_none_or(|v| v != "0")
         && store(db, |db| {
             let limit =
-                chrono::Duration::milliseconds(gnomcode_core::presence::APPROVAL_WAIT_LIMIT_MS);
-            let busy = !gnomcode_pty::list_active_sessions().is_empty()
+                chrono::Duration::milliseconds(noyce_core::presence::APPROVAL_WAIT_LIMIT_MS);
+            let busy = !noyce_pty::list_active_sessions().is_empty()
                 && db.list_active_sessions(1000)?.iter().any(|s| {
                     matches!(s.state, Thinking | Tool | AwaitingApproval)
                         && chrono::Utc::now() - s.last_event_at <= limit
@@ -784,7 +779,7 @@ async fn deliver_due(db: &Arc<Mutex<Database>>) {
     };
     // Everything waiting for one chat goes in together, in queue order, when the agent is free:
     // sent one by one, the first would start a turn and hold the rest back until it ended.
-    let mut batches: Vec<(String, Vec<gnomcode_store::ScheduledMessage>)> = Vec::new();
+    let mut batches: Vec<(String, Vec<noyce_store::ScheduledMessage>)> = Vec::new();
     for message in messages {
         match batches
             .iter_mut()
@@ -801,7 +796,7 @@ async fn deliver_due(db: &Arc<Mutex<Database>>) {
         let id = conversation.clone();
         let ready = store(db, move |db| {
             let sessions = db.list_active_sessions(1000)?;
-            let hosted = gnomcode_pty::list_active_sessions();
+            let hosted = noyce_pty::list_active_sessions();
             let native = crate::remote::active_conversation_id(db, &id, &sessions, &hosted)?;
             if let Some(attempt) = db.last_scheduled_attempt(&id)? {
                 let observed = sessions.iter().find(|s| s.id == native);
@@ -817,7 +812,7 @@ async fn deliver_due(db: &Arc<Mutex<Database>>) {
                     .saturating_sub(attempt);
                 // Give the agent time to react to the previous scheduled message before
                 // sending another, but never wait on it forever: a conversation whose
-                // transcript Gnomcode cannot observe would otherwise keep every later
+                // transcript Noyce cannot observe would otherwise keep every later
                 // message pending for good. Once the wait is over, the agent's own
                 // readiness decides, and a refusal returns the message to the queue.
                 if !restarted && !reacted && waited < REACTION_GRACE_MS {
@@ -906,17 +901,15 @@ async fn resume_due(db: &Arc<Mutex<Database>>) {
     let now = chrono::Utc::now();
     for entry in entries {
         // Judge the reset by the account the session runs on (Windows or its WSL distro).
-        let own = gnomcode_core::quota::prefer_origin(
-            &quotas,
-            &gnomcode_core::wsl::origin_of(&entry.cwd),
-        );
+        let own =
+            noyce_core::quota::prefer_origin(&quotas, &noyce_core::wsl::origin_of(&entry.cwd));
         let matching: Vec<_> = own
             .iter()
             .filter(|q| provider(&q.provider) == provider(entry.agent.as_str()))
             .collect();
         if matching.is_empty()
             || !matching.iter().all(|q| {
-                gnomcode_core::rules::is_resume_eligible(&entry, now, Some(q))
+                noyce_core::rules::is_resume_eligible(&entry, now, Some(q))
                     && now - q.observed_at <= chrono::Duration::minutes(5)
             })
         {
@@ -942,15 +935,15 @@ async fn resume_due(db: &Arc<Mutex<Database>>) {
                 db,
                 &state_id,
                 &sessions,
-                &gnomcode_pty::list_active_sessions(),
+                &noyce_pty::list_active_sessions(),
             )?;
             Ok(sessions.iter().any(|s| {
                 s.id == native
                     && matches!(
                         s.state,
-                        gnomcode_core::SessionState::Thinking
-                            | gnomcode_core::SessionState::Tool
-                            | gnomcode_core::SessionState::AwaitingApproval
+                        noyce_core::SessionState::Thinking
+                            | noyce_core::SessionState::Tool
+                            | noyce_core::SessionState::AwaitingApproval
                     )
             }))
         })
@@ -975,11 +968,11 @@ async fn resume_due(db: &Arc<Mutex<Database>>) {
                     db,
                     &id,
                     &sessions,
-                    &gnomcode_pty::list_active_sessions(),
+                    &noyce_pty::list_active_sessions(),
                 )?;
                 if let Some(s) = sessions
                     .iter()
-                    .find(|s| s.id == native && s.state == gnomcode_core::SessionState::Error)
+                    .find(|s| s.id == native && s.state == noyce_core::SessionState::Error)
                 {
                     db.automation_notice(
                         &format!("reset-ready:{}:{}", s.id, s.last_event_at.to_rfc3339()),
@@ -1001,9 +994,9 @@ fn automatic_switch_allowed(
     expected_selection: Option<&str>,
     source: &str,
     target: &str,
-) -> Result<bool, gnomcode_store::Error> {
+) -> Result<bool, noyce_store::Error> {
     let sessions = db.list_active_sessions(1000)?;
-    let hosted = gnomcode_pty::list_active_sessions();
+    let hosted = noyce_pty::list_active_sessions();
     if crate::remote::active_conversation_id(db, id, &sessions, &hosted)? != id {
         return Ok(false);
     }
@@ -1021,7 +1014,7 @@ fn automatic_switch_allowed(
 }
 
 async fn route_limited(db: &Arc<Mutex<Database>>) {
-    let normalize_quotas = |quotas: &mut Vec<gnomcode_core::QuotaSnapshot>| {
+    let normalize_quotas = |quotas: &mut Vec<noyce_core::QuotaSnapshot>| {
         for q in quotas.iter_mut() {
             let old = q.provider.clone();
             q.provider = provider(&old).to_owned();
@@ -1061,7 +1054,7 @@ async fn route_limited(db: &Arc<Mutex<Database>>) {
             },
         )
         .await;
-        if kind != "rate_limited" || policy == gnomcode_core::RoutingPolicy::AskFirst {
+        if kind != "rate_limited" || policy == noyce_core::RoutingPolicy::AskFirst {
             continue;
         }
         let key = format!("route:{event}");
@@ -1078,7 +1071,7 @@ async fn route_limited(db: &Arc<Mutex<Database>>) {
         let source_id = id.clone();
         let Ok(Some(source)) = store(db, move |db| {
             let sessions = db.list_active_sessions(1000)?;
-            let hosted = gnomcode_pty::list_active_sessions();
+            let hosted = noyce_pty::list_active_sessions();
             crate::remote::sync_conversation_bindings(db, &sessions, &hosted)?;
             let Some(record) =
                 crate::remote::conversation_host(db, &source_id, &sessions, &hosted)?
@@ -1095,7 +1088,7 @@ async fn route_limited(db: &Arc<Mutex<Database>>) {
             };
             if !matches!(
                 session.state,
-                gnomcode_core::SessionState::Error | gnomcode_core::SessionState::Idle
+                noyce_core::SessionState::Error | noyce_core::SessionState::Idle
             ) || chrono::DateTime::parse_from_rfc3339(&timestamp).is_ok_and(|time| {
                 time < session.started_at
                     || session.last_event_at.signed_duration_since(time)
@@ -1193,10 +1186,10 @@ async fn route_limited(db: &Arc<Mutex<Database>>) {
                         .iter()
                         .find(|q| {
                             q.provider == "antigravity"
-                                && (gnomcode_core::quota::model_matches_pool_name(
+                                && (noyce_core::quota::model_matches_pool_name(
                                     &display_name,
                                     &q.limit_id,
-                                ) || gnomcode_core::quota::model_matches_pool_name(
+                                ) || noyce_core::quota::model_matches_pool_name(
                                     &label,
                                     &q.limit_id,
                                 ))
@@ -1213,7 +1206,7 @@ async fn route_limited(db: &Arc<Mutex<Database>>) {
             .iter()
             .map(|(agent, label)| (agent.as_str(), label.as_str()))
             .collect();
-        let selected = gnomcode_core::routing::select_failover(
+        let selected = noyce_core::routing::select_failover(
             (provider(&source.0), &source.1),
             policy,
             &candidates,
@@ -1280,7 +1273,7 @@ mod tests {
     #[test]
     fn slack_events_map_from_decisions_without_title_text() {
         use crate::slack::SlackEventKind as K;
-        use gnomcode_core::notifications::NotificationEventKind as N;
+        use noyce_core::notifications::NotificationEventKind as N;
         assert_eq!(slack_kind(N::ApprovalWaiting), Some(K::AgentNeedsInput));
         assert_eq!(slack_kind(N::TurnFinished), Some(K::AgentFinished));
         assert_eq!(slack_kind(N::SessionStopped), Some(K::AgentFinished));
@@ -1330,7 +1323,7 @@ mod tests {
     use super::*;
     #[tokio::test]
     async fn approval_hint_shares_poll_dedup_redaction_and_disabled_preference() {
-        use gnomcode_core::{AgentId, Session, SessionState, Surface};
+        use noyce_core::{AgentId, Session, SessionState, Surface};
         let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
         let now = chrono::Utc::now();
         let session = Session {
@@ -1348,7 +1341,7 @@ mod tests {
         };
         db.lock()
             .await
-            .save_notification_settings(&gnomcode_core::notifications::NotificationSettings {
+            .save_notification_settings(&noyce_core::notifications::NotificationSettings {
                 managed_only: true,
                 ..Default::default()
             })
@@ -1416,7 +1409,7 @@ mod tests {
         );
         db.lock()
             .await
-            .save_notification_settings(&gnomcode_core::notifications::NotificationSettings {
+            .save_notification_settings(&noyce_core::notifications::NotificationSettings {
                 approval_waiting: false,
                 ..Default::default()
             })
@@ -1465,16 +1458,16 @@ mod tests {
 
     #[tokio::test]
     async fn send_now_delivers_after_protocol_interrupt_with_stale_running_transcript() {
-        const CHILD: &str = "GNOMCODE_SEND_NOW_TEST";
+        const CHILD: &str = "NOYCE_SEND_NOW_TEST";
         if std::env::var_os(CHILD).is_none() {
             let home = tempfile::tempdir().expect("isolated home");
             let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
                 .args(["--exact", "automation::tests::send_now_delivers_after_protocol_interrupt_with_stale_running_transcript", "--nocapture"])
-                .env(CHILD, "1").env("GNOMCODE_HOME", home.path()).status().expect("isolated process");
+                .env(CHILD, "1").env("NOYCE_HOME", home.path()).status().expect("isolated process");
             assert!(status.success());
             return;
         }
-        use gnomcode_core::{AgentId, Project, Session, SessionState, Surface};
+        use noyce_core::{AgentId, Project, Session, SessionState, Surface};
         use std::sync::atomic::{AtomicBool, Ordering};
         for agent in [AgentId::Codex, AgentId::ClaudeCode, AgentId::Antigravity] {
             for model in [None, Some("fixture-model")] {
@@ -1538,7 +1531,7 @@ mod tests {
                     started_at: now,
                     last_event_at: now,
                 };
-                gnomcode_pty::save_session_record(&gnomcode_pty::SessionRecord {
+                noyce_pty::save_session_record(&noyce_pty::SessionRecord {
                     session_id: host_id.clone(),
                     agent: agent.as_str().into(),
                     repo_path: repo.path().to_string_lossy().into_owned(),
@@ -1552,7 +1545,7 @@ mod tests {
                 })
                 .expect("host");
                 let mut database = Database::open_in_memory().expect("db");
-                let checkpoint = gnomcode_store::SourceCheckpoint {
+                let checkpoint = noyce_store::SourceCheckpoint {
                     file_path: "fixture".into(),
                     last_read_offset: 0,
                     file_size: 0,
@@ -1584,7 +1577,7 @@ mod tests {
                     )
                     .expect("launch");
                 database
-                    .set_feature_toggles(&gnomcode_core::FeatureToggles {
+                    .set_feature_toggles(&noyce_core::FeatureToggles {
                         scheduled_messages_enabled: true,
                         ..Default::default()
                     })
@@ -1722,16 +1715,16 @@ mod tests {
     }
     #[tokio::test]
     async fn scheduler_waits_for_idle_delivers_once_and_reconnects_after_reset() {
-        const CHILD: &str = "GNOMCODE_SCHEDULER_TEST";
+        const CHILD: &str = "NOYCE_SCHEDULER_TEST";
         if std::env::var_os(CHILD).is_none() {
             let root = tempfile::tempdir().expect("root");
             let status=std::process::Command::new(std::env::current_exe().expect("test binary"))
                 .args(["--exact","automation::tests::scheduler_waits_for_idle_delivers_once_and_reconnects_after_reset","--nocapture"])
-                .env(CHILD,"1").env("GNOMCODE_HOME",root.path()).status().expect("isolated test");
+                .env(CHILD,"1").env("NOYCE_HOME",root.path()).status().expect("isolated test");
             assert!(status.success());
             return;
         }
-        use gnomcode_core::{
+        use noyce_core::{
             AgentId, Project, QuotaSnapshot, QuotaWindow, Session, SessionState, Surface,
             TrustLevel,
         };
@@ -1773,7 +1766,7 @@ mod tests {
             started_at: now,
             last_event_at: now,
         };
-        gnomcode_pty::save_session_record(&gnomcode_pty::SessionRecord {
+        noyce_pty::save_session_record(&noyce_pty::SessionRecord {
             session_id: "test-host".into(),
             agent: "codex".into(),
             repo_path: repo.path().to_string_lossy().into_owned(),
@@ -1786,7 +1779,7 @@ mod tests {
             native_id: None,
         })
         .expect("host");
-        let checkpoint = gnomcode_store::SourceCheckpoint {
+        let checkpoint = noyce_store::SourceCheckpoint {
             file_path: "fixture".into(),
             last_read_offset: 0,
             file_size: 0,
@@ -1819,7 +1812,7 @@ mod tests {
             )
             .expect("saved selection");
         database
-            .save_routing_policy(gnomcode_core::RoutingPolicy::Automatic)
+            .save_routing_policy(noyce_core::RoutingPolicy::Automatic)
             .expect("automatic policy");
         assert!(
             automatic_switch_allowed(
@@ -1850,7 +1843,7 @@ mod tests {
             .expect("changed selection invalidates the pending automatic switch")
         );
         database
-            .set_feature_toggles(&gnomcode_core::FeatureToggles {
+            .set_feature_toggles(&noyce_core::FeatureToggles {
                 scheduled_messages_enabled: true,
                 ..Default::default()
             })
@@ -2037,7 +2030,7 @@ mod tests {
             .expect("bind");
         db.lock()
             .await
-            .set_feature_toggles(&gnomcode_core::FeatureToggles {
+            .set_feature_toggles(&noyce_core::FeatureToggles {
                 scheduled_messages_enabled: true,
                 ..Default::default()
             })
@@ -2057,7 +2050,7 @@ mod tests {
     #[tokio::test]
     async fn rejects_invalid_or_missing_conversation_before_saving() {
         let db = std::sync::Arc::new(tokio::sync::Mutex::new(
-            gnomcode_store::Database::open_in_memory().expect("db"),
+            noyce_store::Database::open_in_memory().expect("db"),
         ));
         let result=command(&db,serde_json::json!({"type":"schedule","session_id":"missing","id":"one","text":"hello","due_at":chrono::Utc::now().timestamp()+60})).await;
         assert_eq!(result["type"], "error");
@@ -2088,7 +2081,7 @@ mod tests {
         );
         db.lock()
             .await
-            .set_feature_toggles(&gnomcode_core::FeatureToggles {
+            .set_feature_toggles(&noyce_core::FeatureToggles {
                 scheduled_messages_enabled: false,
                 ..Default::default()
             })
@@ -2105,7 +2098,7 @@ mod tests {
     }
 
     async fn busy_hosted_database() -> Arc<Mutex<Database>> {
-        use gnomcode_core::{AgentId, Project, Session, SessionState, Surface};
+        use noyce_core::{AgentId, Project, Session, SessionState, Surface};
         let now = chrono::Utc::now();
         let project = Project::from_origin(None, "/sweep", None);
         let session = Session {
@@ -2121,7 +2114,7 @@ mod tests {
             started_at: now,
             last_event_at: now,
         };
-        let checkpoint = gnomcode_store::SourceCheckpoint {
+        let checkpoint = noyce_store::SourceCheckpoint {
             file_path: "sweep".into(),
             last_read_offset: 0,
             file_size: 0,

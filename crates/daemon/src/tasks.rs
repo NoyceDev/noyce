@@ -1,7 +1,7 @@
 //! GitHub and Linear task views with least-privilege reads, sanitization, stale cache, and
 //! idempotent task-to-worktree preview/creation (IDE Step 12).
 
-use gnomcode_store::Database;
+use noyce_store::Database;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -359,7 +359,7 @@ async fn fetch_github_tasks(
         } else {
             out.stderr
         };
-        let environment = gnomcode_core::wsl::distro_of(&workspace.to_string_lossy())
+        let environment = noyce_core::wsl::distro_of(&workspace.to_string_lossy())
             .map(|distro| format!(" inside WSL {distro}"))
             .unwrap_or_default();
         if msg.contains("dubious ownership") {

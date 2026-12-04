@@ -1,5 +1,5 @@
 ---
-name: gnomcode
+name: noyce
 description: Calm, conversation-first workspace for AI coding agents; datasheet precision for numbers.
 colors:
   ink-dark: "#8ea2ff"
@@ -69,13 +69,13 @@ controls:
   icon-only: "square, ghost, accessible name"
 ---
 
-# Design System: gnomcode
+# Design System: noyce
 
 ## Overview
 
 **Creative North Star: "Datasheet, conversation first."** Redesign of 2026-11-25. Owner brief: replace the visual world, use Inter, cover the whole app including marketing. Owner pin: simple and functional like the Claude app on a phone. The world comes from a component datasheet, where every number is a specification with its condition stated. It lends type, palette, density and one signature move; navigation and controls stay platform-standard.
 
-Gnomcode keeps its lowercase wordmark and solid triangle-and-square mark. Interface chrome is calm: graphite (dark) and paper (light) grounds, hairline rules, one ink-blue interactive colour and Inter throughout. Brand red is retired from the interface; the activity heat ramp follows the ink primary (owner decision 2026-11-25, recorded in the e2e suite).
+Noyce keeps its lowercase wordmark and solid triangle-and-square mark. Interface chrome is calm: graphite (dark) and paper (light) grounds, hairline rules, one ink-blue interactive colour and Inter throughout. Brand red is retired from the interface; the activity heat ramp follows the ink primary (owner decision 2026-11-25, recorded in the e2e suite).
 
 **Signature: the spec row.** Metrics read as an 11px uppercase column head, a tabular value, a smaller unit and a stated trust condition (Exact, Est, API, Unknown). Used for Usage totals, Home limits, the conversation header and the site's illustrative tour.
 
@@ -88,7 +88,7 @@ Gnomcode keeps its lowercase wordmark and solid triangle-and-square mark. Interf
 
 ## Colors
 
-`web/app/gnomcode-tokens.css` is the runtime source; the frontmatter records its values. Pairings meet WCAG 2.2 AA in both themes (text at least 4.5:1; ink on canvas above 7:1).
+`web/app/noyce-tokens.css` is the runtime source; the frontmatter records its values. Pairings meet WCAG 2.2 AA in both themes (text at least 4.5:1; ink on canvas above 7:1).
 
 ### Primary
 
@@ -145,7 +145,7 @@ Flat surfaces and hairlines provide the default depth; cards declare a border, n
 
 Controls use the 6px control radius; cards and popovers 10px; dialogs 14px; composers 14-16px; user bubbles 16px with a 6px tail corner. Segmented controls (theme, conversation filters) use a raised track with a surface thumb. Grid cells, dividers and reporting rows keep straight edges. Borders remain 1px.
 
-The canonical logo stays an unframed solid triangle-and-square mark in `currentColor`, from `web/public/gnomcode-mark.svg`. Platform icon geometry is unchanged.
+The canonical logo stays an unframed solid triangle-and-square mark in `currentColor`, from `web/public/noyce-mark.svg`. Platform icon geometry is unchanged.
 
 ## Components
 
@@ -173,7 +173,7 @@ Reporting uses hairline grids, divided rows and truthful unavailable states. Rep
 
 User prompts align right on a bordered neutral surface. Agent replies align left directly on the conversation surface, with metadata beneath the reply. Submission provides optimistic user and waiting feedback. Reconcile that feedback with recorded history without duplicating messages; failed delivery preserves the draft. Keep user prompts literal. Replies may render the supported safe Markdown subset, with headings, lists, links, code and tables fitting the bubble. Long code lines wrap without changing copied text; simple tables fit their width, while wide phone tables become labeled rows. Bubble content must not require sideways scrolling.
 
-The composer separates a scrollable editor region from its fixed model, attachment and Send toolbar. Text grows within the available editor region; the toolbar never joins that scrolling area. Short compact landscape windows preserve an editor region of at least 44px, reduce the field height and omit message-count-only status and keyboard-help copy when needed to retain input and Send. Focus is shown once, on the outer composer: its existing 1px border changes to the theme accent with no shadow. The inner textarea has no separate rectangular outline or shadow. Local and Remote composers share this treatment. The provider/model control belongs beside the composer, groups choices by provider and includes each provider's default model. Selecting a model requests the change immediately within the same visible conversation. Distinguish the request from agent-observed confirmation using centered status text and a centered timestamp, without side rules. Keep CLI commands, session IDs and generated continuation briefings out of ordinary chat. Preserve the title, history, selection and draft across provider switches. Saved supported chats offer Resume conversation on desktop and mobile; mobile requires the laptop and Gnomcode online. Conversation headers show compact remaining-limit readings with source details available on demand, refreshed with incoming observations; unknown and older readings remain explicit. Handoff also supports a workspace outside Git. Put secondary session actions in an anchored menu. Keep per-session drafts and delivery feedback independent of history updates, and preserve the reader's position when new messages arrive. The workspace path field includes a compact geometric folder control rather than a separate bulky button. A same-workspace xterm pane keeps interactive terminal controls beside the conversation; preserve its terminal rendering and keyboard behavior rather than presenting it as chat output.
+The composer separates a scrollable editor region from its fixed model, attachment and Send toolbar. Text grows within the available editor region; the toolbar never joins that scrolling area. Short compact landscape windows preserve an editor region of at least 44px, reduce the field height and omit message-count-only status and keyboard-help copy when needed to retain input and Send. Focus is shown once, on the outer composer: its existing 1px border changes to the theme accent with no shadow. The inner textarea has no separate rectangular outline or shadow. Local and Remote composers share this treatment. The provider/model control belongs beside the composer, groups choices by provider and includes each provider's default model. Selecting a model requests the change immediately within the same visible conversation. Distinguish the request from agent-observed confirmation using centered status text and a centered timestamp, without side rules. Keep CLI commands, session IDs and generated continuation briefings out of ordinary chat. Preserve the title, history, selection and draft across provider switches. Saved supported chats offer Resume conversation on desktop and mobile; mobile requires the laptop and Noyce online. Conversation headers show compact remaining-limit readings with source details available on demand, refreshed with incoming observations; unknown and older readings remain explicit. Handoff also supports a workspace outside Git. Put secondary session actions in an anchored menu. Keep per-session drafts and delivery feedback independent of history updates, and preserve the reader's position when new messages arrive. The workspace path field includes a compact geometric folder control rather than a separate bulky button. A same-workspace xterm pane keeps interactive terminal controls beside the conversation; preserve its terminal rendering and keyboard behavior rather than presenting it as chat output.
 
 ### Settings, pairing and feedback
 
@@ -181,7 +181,7 @@ Settings uses open sections and aligned action groups. Advanced settings use dis
 
 Devices is one account-wide screen. Before linking a native app through either sign-in or browser-account transfer, show the existing confirmation modal explaining that every current and future device signed into the account can access this native app's available conversations and supported controls. Cancel submits nothing. After confirmation, phones and browsers connect automatically without approval steps or code fields. Existing links require this new confirmation before broader access is enabled. Devices shows each native app's availability and can disable that host for every signed-in device. Re-enabling on native uses the same disclosure. Approval does not expire with updates or inactivity. Keep connection availability separate from account permission, preserve drafts during bounded recovery, and never expose credentials or proof material.
 
-Remote history without a live Gnomcode-controlled agent offers Resume conversation where supported, otherwise Read-only history and New conversation. Mobile chat uses direct conversation-list, new-chat and desktop-connection controls; no generic Actions menu. Desktop connection and model selection use separate labeled bottom sheets with close controls. Keep model selection beside the composer. During reconnection, retain visible chat and the draft, disable delivery, and offer Try again plus Dashboard/Profile navigation without requiring the user to forget their desktop. The desktop-folder dialog scrolls its directory list independently while Cancel and Use this folder remain in a fixed footer.
+Remote history without a live Noyce-controlled agent offers Resume conversation where supported, otherwise Read-only history and New conversation. Mobile chat uses direct conversation-list, new-chat and desktop-connection controls; no generic Actions menu. Desktop connection and model selection use separate labeled bottom sheets with close controls. Keep model selection beside the composer. During reconnection, retain visible chat and the draft, disable delivery, and offer Try again plus Dashboard/Profile navigation without requiring the user to forget their desktop. The desktop-folder dialog scrolls its directory list independently while Cancel and Use this folder remain in a fixed footer.
 
 Confirmation dialogs describe the action and consequence, focus Cancel initially, use an explicit action label and cancel on Escape. Ordinary feedback uses a dismissible app notice rather than a blocking browser alert.
 

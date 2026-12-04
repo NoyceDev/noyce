@@ -88,7 +88,7 @@ fn choices(agent: &str, source: &str, models: &Value) -> Vec<ModelChoice> {
                 } else {
                     id.into()
                 },
-                display_name: gnomcode_core::redact::redact_chat_content(label)
+                display_name: noyce_core::redact::redact_chat_content(label)
                     .chars()
                     .take(256)
                     .collect(),
@@ -104,9 +104,8 @@ async fn command_output(
     args: &[&str],
     cwd: &std::path::Path,
 ) -> Option<(bool, Vec<u8>)> {
-    let mut command = tokio::process::Command::from(
-        gnomcode_platform::executables::background_agent_command(agent),
-    );
+    let mut command =
+        tokio::process::Command::from(noyce_platform::executables::background_agent_command(agent));
     command
         .args(args)
         .current_dir(cwd)
@@ -147,7 +146,7 @@ fn antigravity_models(bytes: &[u8]) -> Vec<ModelChoice> {
 
 async fn claude_models(cwd: &std::path::Path) -> Option<Vec<ModelChoice>> {
     let mut command = tokio::process::Command::from(
-        gnomcode_platform::executables::background_agent_command("claude"),
+        noyce_platform::executables::background_agent_command("claude"),
     );
     command
         .args([
@@ -173,13 +172,13 @@ async fn claude_models(cwd: &std::path::Path) -> Option<Vec<ModelChoice>> {
         .kill_on_drop(true);
     let mut child = command.spawn().ok()?;
     let mut input = child.stdin.take()?;
-    input.write_all(b"{\"type\":\"control_request\",\"request_id\":\"gnomcode-models\",\"request\":{\"subtype\":\"initialize\",\"hooks\":{},\"agents\":{},\"skills\":[]}}\n").await.ok()?;
+    input.write_all(b"{\"type\":\"control_request\",\"request_id\":\"noyce-models\",\"request\":{\"subtype\":\"initialize\",\"hooks\":{},\"agents\":{},\"skills\":[]}}\n").await.ok()?;
     let mut output = BufReader::new(child.stdout.take()?.take(LIMIT));
     let mut line = String::new();
     while output.read_line(&mut line).await.ok()? > 0 {
         if let Ok(value) = serde_json::from_str::<Value>(&line) {
             let response = &value["response"];
-            if value["type"] == "control_response" && response["request_id"] == "gnomcode-models" {
+            if value["type"] == "control_response" && response["request_id"] == "noyce-models" {
                 if response["subtype"] != "success" || !response["response"]["models"].is_array() {
                     return None;
                 }
@@ -202,7 +201,7 @@ async fn claude_models(cwd: &std::path::Path) -> Option<Vec<ModelChoice>> {
 async fn discover_provider(agent: &str, name: &str) -> ProviderCatalog {
     let mut result = ProviderCatalog::new(agent, name);
     let executable = if agent == "antigravity" { "agy" } else { agent };
-    if !gnomcode_platform::executables::executable_available(executable) {
+    if !noyce_platform::executables::executable_available(executable) {
         return result;
     }
     result.status = "unknown".into();

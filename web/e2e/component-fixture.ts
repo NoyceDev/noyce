@@ -8,7 +8,7 @@ export async function componentFixture(entry: string) {
   const root = path.resolve(__dirname, '../..');
   const require = createRequire(path.join(root, 'web/package.json'));
   const { webpack } = require('next/dist/compiled/webpack/bundle5')();
-  const directory = await mkdtemp(path.join(tmpdir(), 'gnomcode-component-'));
+  const directory = await mkdtemp(path.join(tmpdir(), 'noyce-component-'));
   const compiler = webpack({
     mode: 'development', devtool: false, context: root,
     entry: path.resolve(__dirname, entry),

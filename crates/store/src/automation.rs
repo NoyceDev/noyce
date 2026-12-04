@@ -36,7 +36,7 @@ pub struct PendingPushNotice {
     /// Optional opaque conversation/session ID for deep-linking (never repo/transcript content).
     pub conversation_id: String,
     /// Redacted notification metadata (`event`, `agent`, `session_title`), if recorded.
-    pub payload: Option<gnomcode_core::notifications::RedactedNotificationPayload>,
+    pub payload: Option<noyce_core::notifications::RedactedNotificationPayload>,
 }
 
 impl Database {
@@ -49,7 +49,7 @@ impl Database {
         due: i64,
     ) -> Result<bool, Error> {
         let root = self.conversation_id(conversation)?;
-        let redacted = gnomcode_core::redact::redact_chat_content(text);
+        let redacted = noyce_core::redact::redact_chat_content(text);
         let existing: Option<(String, String, i64, String)> = self
             .conn
             .query_row(
@@ -183,7 +183,7 @@ impl Database {
         text: &str,
     ) -> Result<bool, Error> {
         let root = self.conversation_id(conversation)?;
-        let redacted = gnomcode_core::redact::redact_chat_content(text);
+        let redacted = noyce_core::redact::redact_chat_content(text);
         Ok(self.conn.execute(
             "UPDATE scheduled_message SET text=?3 WHERE id=?1 AND conversation_id=?2 AND status='pending'",
             params![id, root, redacted],
@@ -255,7 +255,7 @@ impl Database {
         id: &str,
         conversation: &str,
         message: &str,
-        payload: &gnomcode_core::notifications::RedactedNotificationPayload,
+        payload: &noyce_core::notifications::RedactedNotificationPayload,
     ) -> Result<bool, Error> {
         let encoded = serde_json::to_string(payload)?;
         Ok(self.conn.execute("INSERT OR IGNORE INTO automation_notice(id,conversation_id,message,created_at,push_payload) VALUES (?1,?2,?3,?4,?5)",params![id,self.conversation_id(conversation)?,message,Utc::now().timestamp(),encoded])? == 1)
@@ -284,11 +284,11 @@ impl Database {
     /// Returns [`Error`] on SQLite query failure.
     pub fn get_notification_settings(
         &self,
-    ) -> Result<gnomcode_core::notifications::NotificationSettings, Error> {
+    ) -> Result<noyce_core::notifications::NotificationSettings, Error> {
         let mut query = self.conn.prepare("SELECT approval_waiting, turn_finished, turn_finished_min_minutes, limit_low, limit_reset FROM notification_settings WHERE id = 1 LIMIT 1")?;
         let row = query
             .query_row([], |row| {
-                Ok(gnomcode_core::notifications::NotificationSettings {
+                Ok(noyce_core::notifications::NotificationSettings {
                     approval_waiting: row.get::<_, i64>(0)? != 0,
                     turn_finished: row.get::<_, i64>(1)? != 0,
                     turn_finished_min_minutes: row
@@ -334,7 +334,7 @@ impl Database {
     /// Returns [`Error`] on SQLite update failure.
     pub fn save_notification_settings(
         &self,
-        settings: &gnomcode_core::notifications::NotificationSettings,
+        settings: &noyce_core::notifications::NotificationSettings,
     ) -> Result<(), Error> {
         let s = settings.clone().sanitized();
         let tx = self.conn.unchecked_transaction()?;
@@ -387,10 +387,10 @@ impl Database {
                 let conversation_id: String = row.get(1)?;
                 let raw_payload: Option<String> = row.get(2)?;
                 let payload = raw_payload.and_then(|json| {
-                    serde_json::from_str::<
-                            gnomcode_core::notifications::RedactedNotificationPayload,
-                        >(&json)
-                        .ok()
+                    serde_json::from_str::<noyce_core::notifications::RedactedNotificationPayload>(
+                        &json,
+                    )
+                    .ok()
                 });
                 Ok(PendingPushNotice {
                     id,
@@ -489,7 +489,7 @@ mod tests {
         assert!(defaults.approval_waiting);
         assert_eq!(defaults.turn_finished_min_minutes, 2);
 
-        let updated = gnomcode_core::notifications::NotificationSettings {
+        let updated = noyce_core::notifications::NotificationSettings {
             approval_waiting: false,
             turn_finished: true,
             turn_finished_min_minutes: 5,
@@ -503,8 +503,8 @@ mod tests {
         db.save_notification_settings(&updated).expect("save");
         assert_eq!(db.get_notification_settings().expect("reload"), updated);
 
-        let payload = gnomcode_core::notifications::RedactedNotificationPayload {
-            event: gnomcode_core::notifications::NotificationEventKind::TurnFinished,
+        let payload = noyce_core::notifications::RedactedNotificationPayload {
+            event: noyce_core::notifications::NotificationEventKind::TurnFinished,
             agent: "Codex".into(),
             session_title: "Build suite".into(),
         };

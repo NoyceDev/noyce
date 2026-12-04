@@ -1,6 +1,6 @@
 use crate::Error;
-use gnomcode_platform::executables::physical_workspace_path;
-use gnomcode_store::WorktreePorts;
+use noyce_platform::executables::physical_workspace_path;
+use noyce_store::WorktreePorts;
 use std::path::{Component, Path};
 
 /// Returns the managed checkout ID for a workspace, including a checkout subfolder.
@@ -13,7 +13,7 @@ pub fn worktree_lane(root: &Path, workspace: &Path) -> Option<String> {
         .ok()
         .map(Path::to_owned)
         .or_else(|| {
-            if gnomcode_platform::wsl::is_wsl_path(workspace) {
+            if noyce_platform::wsl::is_wsl_path(workspace) {
                 return None;
             }
             Some(
@@ -44,24 +44,26 @@ pub fn worktree_lane(root: &Path, workspace: &Path) -> Option<String> {
 }
 
 pub(super) fn environment(workspace: &Path) -> Result<Vec<(String, String)>, Error> {
-    let root = gnomcode_platform::gnomcode_home().join("worktrees");
+    let root = noyce_platform::worktrees_root();
     let Some(lane) = worktree_lane(&root, workspace) else {
         return Ok(Vec::new());
     };
     let range = WorktreePorts::open(&root).and_then(|mut ports| ports.allocate(&lane)).map_err(|error| {
-        if matches!(error, gnomcode_store::Error::WorktreePortsExhausted) {
+        if matches!(error, noyce_store::Error::WorktreePortsExhausted) {
             Error::Process(error.to_string())
         } else {
-            Error::Process("Could not assign development ports because the local reservation database is unavailable. Check that Gnomcode can write to its data folder, then retry.".into())
+            Error::Process("Could not assign development ports because the local reservation database is unavailable. Check that Noyce can write to its data folder, then retry.".into())
         }
     })?;
-    Ok(vec![
-        ("PORT".into(), range.base.to_string()),
-        ("GNOMCODE_PORT_BASE".into(), range.base.to_string()),
-        ("GNOMCODE_PORT_END".into(), range.end.to_string()),
-        (
-            "GNOMCODE_PORT_RANGE".into(),
+    let mut vars = vec![("PORT".into(), range.base.to_string())];
+    // GNOMCODE_* copies keep project scripts written before the rename working.
+    for prefix in ["NOYCE", "GNOMCODE"] {
+        vars.push((format!("{prefix}_PORT_BASE"), range.base.to_string()));
+        vars.push((format!("{prefix}_PORT_END"), range.end.to_string()));
+        vars.push((
+            format!("{prefix}_PORT_RANGE"),
             format!("{}-{}", range.base, range.end),
-        ),
-    ])
+        ));
+    }
+    Ok(vars)
 }

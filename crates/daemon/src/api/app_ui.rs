@@ -10,8 +10,8 @@ pub(super) async fn page_handler() -> impl IntoResponse {
     (
         [(header::CONTENT_SECURITY_POLICY, CSP)],
         axum::response::Html(APP_HTML.replace(
-            "__GNOMCODE_BASE_URL__",
-            gnomcode_core::branding::branding().map_or("", |branding| branding.base_url.as_str()),
+            "__NOYCE_BASE_URL__",
+            noyce_core::branding::branding().map_or("", |branding| branding.base_url.as_str()),
         )),
     )
 }

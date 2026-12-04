@@ -119,7 +119,7 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira }: {
           {sections.map((s) => (
             <button key={s} type="button" className="nav-row" aria-current={s === section ? 'page' : undefined} onClick={() => setSection(s)}>{s}<Icon name="chevronRight" size={14} /></button>
           ))}
-          {source.kind === 'account' && <p className="set-desc set-nav-note">Agents, devices and advanced settings are changed in Gnomcode on your desktop.</p>}
+          {source.kind === 'account' && <p className="set-desc set-nav-note">Agents, devices and advanced settings are changed in Noyce on your desktop.</p>}
         </nav>
         {section && <div className="set-body">
           <div className="set-head">
@@ -134,7 +134,7 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira }: {
           {section === 'Plugins' && <PluginsPanel source={source} />}
           {section === 'Notifications' && <Notifications source={source} />}
           {['Security', 'Quick actions', 'Notifications', 'Plugins'].includes(section) || (section === 'Account' && source.account) ? null : !api && section !== 'Appearance' ? (
-            <p className="set-desc">Open Gnomcode on your desktop, or connect to it, to change this.</p>
+            <p className="set-desc">Open Noyce on your desktop, or connect to it, to change this.</p>
           ) : (
             <>
               {section === 'General' && api && <General api={api} />}
@@ -277,7 +277,7 @@ function AccountWeb({ source }: { source: Source }) {
   if (email === undefined) return <LoadingState loading what="account details" skeleton={<SkSettings rows={2} />} />;
   if (!email) return (
     <Group title="Sign in">
-      <div className="set-row"><div className="grow"><div>Not signed in</div><div className="set-desc">Sign in with the account you use in Gnomcode on your desktop.</div></div><a className="btn primary" href="/auth">Sign in</a></div>
+      <div className="set-row"><div className="grow"><div>Not signed in</div><div className="set-desc">Sign in with the account you use in Noyce on your desktop.</div></div><a className="btn primary" href="/auth">Sign in</a></div>
     </Group>
   );
   return (
@@ -324,7 +324,7 @@ function General({ api }: { api: DesktopApi }) {
   const hibernation = useSetting<{ enabled: boolean; idle_minutes: number }>(api, 'settings/hibernation');
   const [login, setLogin] = useState<boolean | null>(null);
   const [loginError, setLoginError] = useState('');
-  const bridge = (window as { gnomcodeDesktop?: { getLoginItem?: () => Promise<boolean>; setLoginItem?: (on: boolean) => Promise<boolean> } }).gnomcodeDesktop;
+  const bridge = (window as { noyceDesktop?: { getLoginItem?: () => Promise<boolean>; setLoginItem?: (on: boolean) => Promise<boolean> } }).noyceDesktop;
   const [loginReadError, setLoginReadError] = useState('');
   useEffect(() => { bridge?.getLoginItem?.().then(setLogin).catch((e: Error) => setLoginReadError(`Could not read the Open at login setting: ${reason(e, 'the system refused')}.`)); }, [bridge]);
   if (routing.value === null) return <LoadingState loading={!routing.error} error={routing.loadReason} what="general settings" onRetry={routing.reload} skeleton={<SkSettings rows={4} />} />;
@@ -402,7 +402,7 @@ function General({ api }: { api: DesktopApi }) {
       </Group>
       {(login !== null || loginReadError) && (
         <Group title="Desktop">
-          <Row title="Open at login" desc="Start Gnomcode when you sign in to this computer.">
+          <Row title="Open at login" desc="Start Noyce when you sign in to this computer.">
             <Switch label="Open at login" disabled={login === null} on={Boolean(login)} onChange={(on) => { setLoginError(''); bridge?.setLoginItem?.(on).then(setLogin).catch((e: Error) => setLoginError(`Could not change Open at login: ${reason(e, 'the system refused')}.`)); }} />
           </Row>
           {loginReadError && <p className="error small" role="alert">{loginReadError}</p>}
@@ -479,7 +479,7 @@ function WslDistros({ api }: { api: DesktopApi }) {
         <Row
           key={d.name}
           title={d.label}
-          desc={notes[d.name]?.text || (!d.running ? 'Not running. Start it (open a terminal in it), then set it up here.' : d.claude_hook === 'integrated' ? 'Claude Code limits and approvals from this distro reach Gnomcode.' : d.claude_hook === 'missing' ? 'Claude Code here is not set up, so its limits and approvals do not reach Gnomcode.' : 'No Claude Code settings found yet. Run Claude once in this distro, then set it up.')}
+          desc={notes[d.name]?.text || (!d.running ? 'Not running. Start it (open a terminal in it), then set it up here.' : d.claude_hook === 'integrated' ? 'Claude Code limits and approvals from this distro reach Noyce.' : d.claude_hook === 'missing' ? 'Claude Code here is not set up, so its limits and approvals do not reach Noyce.' : 'No Claude Code settings found yet. Run Claude once in this distro, then set it up.')}
         >
           {d.running && d.claude_hook !== 'integrated'
             ? <button type="button" className="btn outline" disabled={busy !== ''} onClick={() => void setUp(d.name)}>{busy === d.name ? 'Setting up...' : 'Set up'}</button>
@@ -561,8 +561,8 @@ function Notifications({ source }: { source: Source }) {
         {NOTIFY.map(([key, title, desc]) => (
           <Row key={key} title={title} desc={desc}><Switch label={title} on={Boolean(n.value?.[key])} onChange={(on) => set({ [key]: on })} /></Row>
         ))}
-        <Row title="Only chats started in Gnomcode" desc="Ignore chats you run directly in the agents' own apps.">
-          <Switch label="Only chats started in Gnomcode" on={Boolean(n.value?.managed_only)} onChange={(on) => set({ managed_only: on })} />
+        <Row title="Only chats started in Noyce" desc="Ignore chats you run directly in the agents' own apps.">
+          <Switch label="Only chats started in Noyce" on={Boolean(n.value?.managed_only)} onChange={(on) => set({ managed_only: on })} />
         </Row>
       </Group>
       {n.error && <p className="error" role="alert">{n.error}</p>}
@@ -693,7 +693,7 @@ function Account({ api }: { api: DesktopApi }) {
           <Row title="Back up usage history" desc="Restore your history on a new computer. Off by default.">
             <Switch label="Back up usage history" on={Boolean(features.value?.usage_history_sync_enabled)} onChange={(on) => setFeature('usage_history_sync_enabled', on)} />
           </Row>
-          <Row title="Keep this computer awake for your phone" desc="Stops the computer from sleeping while Gnomcode runs, so your phone can always reach it. Uses more battery on a laptop. Off by default.">
+          <Row title="Keep this computer awake for your phone" desc="Stops the computer from sleeping while Noyce runs, so your phone can always reach it. Uses more battery on a laptop. Off by default.">
             <Switch label="Keep this computer awake for your phone" on={Boolean(features.value?.keep_awake_for_remote)} onChange={(on) => setFeature('keep_awake_for_remote', on)} />
           </Row>
         </Group>
@@ -758,7 +758,7 @@ function Appearance() {
         <div className="set-row accent-row">
           <div className="grow">
             <div>Accent</div>
-            <div className="set-desc">Used for buttons, selection and highlights. Gnomcode adjusts it so text on it stays readable.</div>
+            <div className="set-desc">Used for buttons, selection and highlights. Noyce adjusts it so text on it stays readable.</div>
           </div>
         </div>
         <div className="accent-swatches" role="radiogroup" aria-label="Accent color">
@@ -821,7 +821,7 @@ function Advanced({ api }: { api: DesktopApi }) {
               const blob = await api.file('export?format=csv');
               const a = document.createElement('a');
               a.href = URL.createObjectURL(blob);
-              a.download = 'gnomcode-usage.csv';
+              a.download = 'noyce-usage.csv';
               a.click();
               URL.revokeObjectURL(a.href);
             } finally { setBusy(''); }
@@ -845,7 +845,7 @@ const fileCount = (n: number) => `${n} ${n === 1 ? 'file' : 'files'}`;
 
 /**
  * Where chat attachments live, and project folders that still hold attachments older builds
- * saved in `.gnomcode/attachments`. Nothing is moved or deleted without an explicit confirm.
+ * saved in `.noyce/attachments`. Nothing is moved or deleted without an explicit confirm.
  */
 function ChatAttachments({ api }: { api: DesktopApi }) {
   const [list, setList] = useState<{ folders: LegacyFolder[]; data_folder: string } | null>(null);
@@ -858,7 +858,7 @@ function ChatAttachments({ api }: { api: DesktopApi }) {
     setLoadError('');
     api.get<{ folders: LegacyFolder[]; data_folder: string }>('attachments/project-folders')
       .then(setList)
-      .catch((e: unknown) => setLoadError(`Could not check your project folders for older attachments: ${reason(e, 'the desktop did not answer')}. Check that Gnomcode is running, then select Retry.`));
+      .catch((e: unknown) => setLoadError(`Could not check your project folders for older attachments: ${reason(e, 'the desktop did not answer')}. Check that Noyce is running, then select Retry.`));
   }, [api]);
   useEffect(load, [load]);
   const run = async ({ kind, folder }: LegacyAction) => {
@@ -881,7 +881,7 @@ function ChatAttachments({ api }: { api: DesktopApi }) {
   const where = list?.data_folder ? ` (${list.data_folder})` : '';
   return (
     <Group title="Chat attachments">
-      <Row title="Kept outside your projects" desc={`Files you attach to a chat are saved in Gnomcode's own folder${where}, never in the project, so they cannot end up in a commit. They are deleted with their chat, or 30 days after you attach them.`} />
+      <Row title="Kept outside your projects" desc={`Files you attach to a chat are saved in Noyce's own folder${where}, never in the project, so they cannot end up in a commit. They are deleted with their chat, or 30 days after you attach them.`} />
       {!list && !loadError && <SkRows n={2} icon={false} />}
       {loadError && (
         <div className="set-row">
@@ -889,12 +889,12 @@ function ChatAttachments({ api }: { api: DesktopApi }) {
           <button type="button" className="btn outline" onClick={load}>Retry</button>
         </div>
       )}
-      {list && list.folders.length === 0 && <Row title="No older attachments in your projects" desc="Earlier versions of Gnomcode saved attachments in a project's .gnomcode/attachments folder. None of your projects have any left." />}
-      {list && list.folders.length > 0 && <Row title="Older attachments in your projects" desc="Earlier versions of Gnomcode saved attachments inside these project folders, in .gnomcode/attachments. Git may show them as new files. Move them to Gnomcode's folder, or delete them." />}
+      {list && list.folders.length === 0 && <Row title="No older attachments in your projects" desc="Earlier versions of Noyce saved attachments in a project's .noyce/attachments folder. None of your projects have any left." />}
+      {list && list.folders.length > 0 && <Row title="Older attachments in your projects" desc="Earlier versions of Noyce saved attachments inside these project folders, in .noyce/attachments. Git may show them as new files. Move them to Noyce's folder, or delete them." />}
       {list?.folders.map((f) => (
         <Row key={f.path} title={folderName(f.path)} desc={`${f.path} · ${fileCount(f.files)}, ${bytes(f.bytes)}`}>
           <div className="row-actions">
-            <button type="button" className="btn outline" disabled={Boolean(working)} onClick={() => setAsking({ kind: 'move', folder: f })}>{working === f.path ? 'Working...' : 'Move to Gnomcode'}</button>
+            <button type="button" className="btn outline" disabled={Boolean(working)} onClick={() => setAsking({ kind: 'move', folder: f })}>{working === f.path ? 'Working...' : 'Move to Noyce'}</button>
             <button type="button" className="btn outline danger" disabled={Boolean(working)} onClick={() => setAsking({ kind: 'delete', folder: f })}>Delete</button>
           </div>
         </Row>
@@ -910,7 +910,7 @@ function ChatAttachments({ api }: { api: DesktopApi }) {
         <Confirm
           tone="primary"
           title={`Move attachments out of ${folderName(asking.folder.path)}?`}
-          body={`${fileCount(asking.folder.files)} (${bytes(asking.folder.bytes)}) in ${asking.folder.path}, in .gnomcode/attachments, move to Gnomcode's own folder and leave the project. Chats that show them still open them. Like new attachments, they are deleted after 30 days.`}
+          body={`${fileCount(asking.folder.files)} (${bytes(asking.folder.bytes)}) in ${asking.folder.path}, in .noyce/attachments, move to Noyce's own folder and leave the project. Chats that show them still open them. Like new attachments, they are deleted after 30 days.`}
           action="Move files"
           onConfirm={() => run(asking)}
           onCancel={() => setAsking(null)}
@@ -918,7 +918,7 @@ function ChatAttachments({ api }: { api: DesktopApi }) {
       ) : (
         <Confirm
           title={`Delete attachments in ${folderName(asking.folder.path)}?`}
-          body={`${fileCount(asking.folder.files)} (${bytes(asking.folder.bytes)}) in ${asking.folder.path}, in .gnomcode/attachments, are deleted for good. Chats that showed them can no longer open them. This cannot be undone.`}
+          body={`${fileCount(asking.folder.files)} (${bytes(asking.folder.bytes)}) in ${asking.folder.path}, in .noyce/attachments, are deleted for good. Chats that showed them can no longer open them. This cannot be undone.`}
           action="Delete files"
           onConfirm={() => run(asking)}
           onCancel={() => setAsking(null)}
@@ -950,11 +950,11 @@ function Diagnostics({ api }: { api: DesktopApi }) {
 
 function About({ api }: { api: DesktopApi }) {
   const u = useSetting<{ state: string; current_version: string; available_version: string | null; auto_update_enabled: boolean }>(api, 'update/status');
-  const bridge = (window as { gnomcodeDesktop?: { restartToUpdate?: () => void } }).gnomcodeDesktop;
+  const bridge = (window as { noyceDesktop?: { restartToUpdate?: () => void } }).noyceDesktop;
   if (u.value === null) return <LoadingState loading={!u.error} error={u.loadReason} what="update status" onRetry={u.reload} skeleton={<SkSettings rows={2} />} />;
   return (
     <Group>
-      <Row title={`Gnomcode ${u.value?.current_version || ''}`} desc={u.value?.available_version ? `Version ${u.value.available_version} is ready.` : 'You have the latest version.'}>
+      <Row title={`Noyce ${u.value?.current_version || ''}`} desc={u.value?.available_version ? `Version ${u.value.available_version} is ready.` : 'You have the latest version.'}>
         {u.value?.available_version && bridge?.restartToUpdate ? (
           <button type="button" className="btn primary" onClick={() => bridge.restartToUpdate?.()}>Restart to update</button>
         ) : (
@@ -1592,7 +1592,7 @@ export function signInFailure(cause: unknown): string {
   const server = /^Request failed \((5\d\d)\)/.exec(raw);
   if (server) return `Could not sign in: the sign-in service returned an error (${server[1]}). This is a problem on the server, not with your email or password. Wait a minute, then try again.`;
   if (!raw || cause instanceof TypeError || /failed to fetch|networkerror|load failed|network request failed|aborted|timed? ?out|did not answer/i.test(raw)) {
-    return 'Could not sign in: Gnomcode could not reach the sign-in service. Your connection may be offline or blocked. Check your internet connection, then try again.';
+    return 'Could not sign in: Noyce could not reach the sign-in service. Your connection may be offline or blocked. Check your internet connection, then try again.';
   }
   return `Could not sign in: ${raw}. Check your email and password, or reset your password on the website, then try again.`;
 }

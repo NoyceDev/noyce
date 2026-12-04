@@ -44,19 +44,19 @@ test('collectSessionSources extracts and deduplicates session attachment paths',
   const sources = collectSessionSources([
     {
       role: 'user',
-      text: 'Check these\n\nAttached files:\n- .gnomcode/attachments/a1-notes.md\n- .gnomcode/attachments/b2-spec.pdf',
+      text: 'Check these\n\nAttached files:\n- .noyce/attachments/a1-notes.md\n- .noyce/attachments/b2-spec.pdf',
     },
     { role: 'assistant', text: 'Reviewed.' },
     {
       role: 'user',
-      text: 'Again\n\nAttached files:\n- .gnomcode/attachments/a1-notes.md\n- .gnomcode/attachments/c3-shot.png',
+      text: 'Again\n\nAttached files:\n- .noyce/attachments/a1-notes.md\n- .noyce/attachments/c3-shot.png',
     },
   ]);
 
   assert.deepEqual(sources, [
-    { path: '.gnomcode/attachments/a1-notes.md', name: 'a1-notes.md', kind: 'markdown' },
-    { path: '.gnomcode/attachments/b2-spec.pdf', name: 'b2-spec.pdf', kind: 'pdf' },
-    { path: '.gnomcode/attachments/c3-shot.png', name: 'c3-shot.png', kind: 'image' },
+    { path: '.noyce/attachments/a1-notes.md', name: 'a1-notes.md', kind: 'markdown' },
+    { path: '.noyce/attachments/b2-spec.pdf', name: 'b2-spec.pdf', kind: 'pdf' },
+    { path: '.noyce/attachments/c3-shot.png', name: 'c3-shot.png', kind: 'image' },
   ]);
 });
 
@@ -64,7 +64,7 @@ test('collectSessionSources names attachments kept in the data folder by their f
   const sources = collectSessionSources([
     {
       role: 'user',
-      text: 'Look\n\nAttached files:\n- C:\\Users\\me\\.gnomcode\\attachments\\host-1\\a1-shot.png\n- /mnt/c/Users/me/.gnomcode/attachments/host-1/b2-notes.md',
+      text: 'Look\n\nAttached files:\n- C:\\Users\\me\\.noyce\\attachments\\host-1\\a1-shot.png\n- /mnt/c/Users/me/.noyce/attachments/host-1/b2-notes.md',
     },
   ]);
   assert.deepEqual(sources.map((s) => s.name), ['a1-shot.png', 'b2-notes.md']);

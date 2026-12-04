@@ -798,176 +798,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "gnomcode"
-version = "1.5.0"
-dependencies = [
- "anyhow",
- "axum",
- "chrono",
- "clap",
- "futures-util",
- "gnomcode-adapters",
- "gnomcode-core",
- "gnomcode-daemon",
- "gnomcode-ingest",
- "gnomcode-platform",
- "gnomcode-pty",
- "gnomcode-store",
- "reqwest",
- "serde_json",
- "tempfile",
- "tokio",
- "tokio-tungstenite 0.30.0",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "gnomcode-adapters"
-version = "1.5.0"
-dependencies = [
- "chrono",
- "gnomcode-core",
- "insta",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tracing",
-]
-
-[[package]]
-name = "gnomcode-core"
-version = "1.5.0"
-dependencies = [
- "aes-gcm",
- "chrono",
- "ed25519-dalek",
- "hmac",
- "insta",
- "serde",
- "serde_json",
- "sha2",
- "thiserror 2.0.21",
- "x25519-dalek",
- "zeroize",
-]
-
-[[package]]
-name = "gnomcode-daemon"
-version = "1.5.0"
-dependencies = [
- "axum",
- "chrono",
- "futures-util",
- "getrandom 0.4.3",
- "gnomcode-adapters",
- "gnomcode-core",
- "gnomcode-ingest",
- "gnomcode-platform",
- "gnomcode-pty",
- "gnomcode-store",
- "hmac",
- "reqwest",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-tungstenite 0.30.0",
- "toml",
- "tower",
- "tracing",
-]
-
-[[package]]
-name = "gnomcode-ingest"
-version = "1.5.0"
-dependencies = [
- "chrono",
- "gnomcode-adapters",
- "gnomcode-core",
- "gnomcode-platform",
- "gnomcode-store",
- "notify",
- "rusqlite",
- "ruzstd",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "gnomcode-platform"
-version = "1.5.0"
-dependencies = [
- "gnomcode-core",
- "libc",
- "serde_json",
- "sysinfo",
- "tempfile",
- "thiserror 2.0.21",
- "tracing",
-]
-
-[[package]]
-name = "gnomcode-pty"
-version = "1.5.0"
-dependencies = [
- "axum",
- "chrono",
- "conpty-oxide",
- "getrandom 0.4.3",
- "gnomcode-core",
- "gnomcode-platform",
- "gnomcode-store",
- "portable-pty",
- "reqwest",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tower",
- "tracing",
- "vt100",
-]
-
-[[package]]
-name = "gnomcode-store"
-version = "1.5.0"
-dependencies = [
- "chrono",
- "gnomcode-core",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror 2.0.21",
- "tracing",
-]
-
-[[package]]
-name = "gnomcode-tray"
-version = "1.5.0"
-dependencies = [
- "gnomcode-core",
- "gnomcode-daemon",
- "gnomcode-platform",
- "gnomcode-store",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
-]
-
-[[package]]
 name = "hashbrown"
 version = "0.16.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1532,6 +1362,177 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "42b8cfee0e339a0337359f3c88165702ac6e600dc01c0cc9579a92d62b08477a"
 dependencies = [
  "bitflags 2.13.2",
+]
+
+[[package]]
+name = "noyce"
+version = "1.5.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "chrono",
+ "clap",
+ "futures-util",
+ "noyce-adapters",
+ "noyce-core",
+ "noyce-daemon",
+ "noyce-ingest",
+ "noyce-platform",
+ "noyce-pty",
+ "noyce-store",
+ "reqwest",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "noyce-adapters"
+version = "1.5.0"
+dependencies = [
+ "chrono",
+ "insta",
+ "noyce-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "noyce-core"
+version = "1.5.0"
+dependencies = [
+ "aes-gcm",
+ "chrono",
+ "ed25519-dalek",
+ "hmac",
+ "insta",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "tracing",
+ "x25519-dalek",
+ "zeroize",
+]
+
+[[package]]
+name = "noyce-daemon"
+version = "1.5.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "futures-util",
+ "getrandom 0.4.3",
+ "hmac",
+ "noyce-adapters",
+ "noyce-core",
+ "noyce-ingest",
+ "noyce-platform",
+ "noyce-pty",
+ "noyce-store",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "toml",
+ "tower",
+ "tracing",
+]
+
+[[package]]
+name = "noyce-ingest"
+version = "1.5.0"
+dependencies = [
+ "chrono",
+ "notify",
+ "noyce-adapters",
+ "noyce-core",
+ "noyce-platform",
+ "noyce-store",
+ "rusqlite",
+ "ruzstd",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "noyce-platform"
+version = "1.5.0"
+dependencies = [
+ "libc",
+ "noyce-core",
+ "serde_json",
+ "sysinfo",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "noyce-pty"
+version = "1.5.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "conpty-oxide",
+ "getrandom 0.4.3",
+ "noyce-core",
+ "noyce-platform",
+ "noyce-store",
+ "portable-pty",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tower",
+ "tracing",
+ "vt100",
+]
+
+[[package]]
+name = "noyce-store"
+version = "1.5.0"
+dependencies = [
+ "chrono",
+ "noyce-core",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "noyce-tray"
+version = "1.5.0"
+dependencies = [
+ "noyce-core",
+ "noyce-daemon",
+ "noyce-platform",
+ "noyce-store",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

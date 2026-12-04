@@ -142,7 +142,7 @@ mod os {
             // The inner loop ends by itself if the daemon dies without calling stop.
             command.args([
                 "--what=idle:sleep",
-                "--who=Gnomcode",
+                "--who=Noyce",
                 "--why=Agent work or scheduled message pending",
                 "--mode=block",
                 "sh",

@@ -109,7 +109,7 @@ pub struct NotificationSettings {
     pub needs_attention: bool,
     /// Notify when an orchestration or session budget nears or hits its limit.
     pub budget_alert: bool,
-    /// Restrict conversation alerts to Gnomcode-managed conversations; quota alerts stay separate.
+    /// Restrict conversation alerts to Noyce-managed conversations; quota alerts stay separate.
     pub managed_only: bool,
 }
 

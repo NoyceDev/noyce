@@ -22,7 +22,7 @@ public class TodayWidgetProvider extends AppWidgetProvider {
         JSONArray waiting = snap == null ? null : snap.optJSONArray("waiting");
         int n = waiting == null ? 0 : waiting.length();
         String cost = today == null ? "--" : WidgetData.money(today.optDouble("cost_usd", 0), today.optString("basis"));
-        String tokens = today == null ? (snap == null ? "Sign in to Gnomcode Remote" : "No usage yet today") : WidgetData.compact(today.optLong("tokens")) + " tokens";
+        String tokens = today == null ? (snap == null ? "Sign in to Noyce Remote" : "No usage yet today") : WidgetData.compact(today.optLong("tokens")) + " tokens";
         String agents = snap == null ? "" : n == 0 ? "All agents idle" : n == 1 ? "1 agent needs you" : n + " agents need you";
         for (int id : ids) {
             RemoteViews v = new RemoteViews(context.getPackageName(), R.layout.widget_today);

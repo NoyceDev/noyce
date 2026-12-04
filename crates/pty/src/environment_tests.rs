@@ -3,7 +3,7 @@
 #[tokio::test]
 async fn independent_agent_drops_parent_markers_but_preserves_provider_and_restrictions() {
     use super::*;
-    if std::env::var_os("GNOMCODE_TEST_AGENT_ENV_CHILD").is_none() {
+    if std::env::var_os("NOYCE_TEST_AGENT_ENV_CHILD").is_none() {
         let home = tempfile::tempdir().expect("isolated home");
         let binary = home
             .path()
@@ -31,7 +31,7 @@ async fn independent_agent_drops_parent_markers_but_preserves_provider_and_restr
         );
         let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
             .args(["--exact", "environment_tests::independent_agent_drops_parent_markers_but_preserves_provider_and_restrictions", "--nocapture"])
-            .env("GNOMCODE_TEST_AGENT_ENV_CHILD", &binary).env("GNOMCODE_HOME", home.path())
+            .env("NOYCE_TEST_AGENT_ENV_CHILD", &binary).env("NOYCE_HOME", home.path())
             .env("CLAUDECODE", "1").env("CLAUDE_CODE_SESSION_ID", "test-parent").env("CLAUDE_CODE_CHILD_SESSION", "1")
             .env("CLAUDE_CODE_USE_BEDROCK", "test-provider").env("CLAUDE_CODE_CHROME_MCP_ORG_DENIED", "test-denied")
             .output().expect("isolated test process");
@@ -43,7 +43,7 @@ async fn independent_agent_drops_parent_markers_but_preserves_provider_and_restr
         );
         return;
     }
-    let binary = std::env::var("GNOMCODE_TEST_AGENT_ENV_CHILD").expect("fixture executable");
+    let binary = std::env::var("NOYCE_TEST_AGENT_ENV_CHILD").expect("fixture executable");
     let workspace = tempfile::tempdir().expect("workspace");
     let report = workspace.path().join("environment.txt");
     let output = report.to_string_lossy().into_owned();

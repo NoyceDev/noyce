@@ -5,7 +5,7 @@ use axum::Json;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::IntoResponse;
-use gnomcode_store::{
+use noyce_store::{
     Database, NewProofAttachment, ProofAttachment, ProofKind, ProofReviewState, ProofSource,
 };
 use serde::Deserialize;
@@ -41,9 +41,9 @@ pub enum ProofError {
     Io(String),
     /// SQLite store failure.
     #[error(
-        "Could not save proof metadata because the local database returned an error ({0}). Retry in a moment or restart Gnomcode."
+        "Could not save proof metadata because the local database returned an error ({0}). Retry in a moment or restart Noyce."
     )]
-    Store(#[from] gnomcode_store::Error),
+    Store(#[from] noyce_store::Error),
 }
 
 impl ProofError {
@@ -57,12 +57,12 @@ impl ProofError {
     }
 }
 
-/// Resolves the root proof directory under `~/.gnomcode/proof` (never inside a user repo).
+/// Resolves the root proof directory under `~/.noyce/proof` (never inside a user repo).
 ///
 /// # Errors
-/// Returns [`ProofError::Io`] if the Gnomcode home directory cannot be resolved or created.
+/// Returns [`ProofError::Io`] if the Noyce home directory cannot be resolved or created.
 pub fn proof_root_dir() -> Result<PathBuf, ProofError> {
-    let home = gnomcode_platform::gnomcode_home();
+    let home = noyce_platform::noyce_home();
     let root = home.join("proof");
     fs::create_dir_all(&root).map_err(|e| {
         ProofError::Io(format!(
@@ -234,7 +234,7 @@ pub fn resolve_confined_proof_path(
             Component::Normal(_) => normal_count += 1,
             _ => {
                 return Err(ProofError::UnsafePath(
-                    "Blocked access to proof file because its path attempts to leave the Gnomcode proof folder. Re-attach the proof item and retry.".to_string(),
+                    "Blocked access to proof file because its path attempts to leave the Noyce proof folder. Re-attach the proof item and retry.".to_string(),
                 ));
             }
         }
@@ -252,12 +252,12 @@ pub fn resolve_confined_proof_path(
     let candidate = canonical_root.join(rel);
     let canonical_target = fs::canonicalize(&candidate).map_err(|_| {
         ProofError::NotFound(
-            "Proof file is missing from the local proof folder. It may have been deleted outside Gnomcode; re-attach the evidence and retry.".to_string(),
+            "Proof file is missing from the local proof folder. It may have been deleted outside Noyce; re-attach the evidence and retry.".to_string(),
         )
     })?;
     if !canonical_target.starts_with(&canonical_root) {
         return Err(ProofError::UnsafePath(
-            "Blocked access to proof file because a symlink points outside the Gnomcode proof folder. Attach a regular file instead.".to_string(),
+            "Blocked access to proof file because a symlink points outside the Noyce proof folder. Attach a regular file instead.".to_string(),
         ));
     }
     Ok(canonical_target)
@@ -377,7 +377,7 @@ pub fn attach_proof_from_bytes(
     let session_dir = root.join(&safe_session);
     fs::create_dir_all(&session_dir).map_err(|e| {
         ProofError::Io(format!(
-            "Could not create the session proof folder ({e}). Check permissions on ~/.gnomcode and retry."
+            "Could not create the session proof folder ({e}). Check permissions on ~/.noyce and retry."
         ))
     })?;
     let dest = session_dir.join(&stored_name);
@@ -418,7 +418,7 @@ pub fn read_proof_bytes(root: &Path, item: &ProofAttachment) -> Result<Vec<u8>, 
     let path = resolve_confined_proof_path(root, &item.relative_path)?;
     fs::read(&path).map_err(|e| {
         ProofError::Io(format!(
-            "Could not read proof file ({e}). Check permissions on ~/.gnomcode/proof and retry."
+            "Could not read proof file ({e}). Check permissions on ~/.noyce/proof and retry."
         ))
     })
 }
@@ -551,7 +551,7 @@ pub async fn add_handler(
         )
     } else {
         Err(ProofError::InvalidInput(
-            "Could not attach proof because no text output or image data was provided. Paste output or choose an image and retry. To attach a file from disk, use `gnomcode proof add --file`.".to_string(),
+            "Could not attach proof because no text output or image data was provided. Paste output or choose an image and retry. To attach a file from disk, use `noyce proof add --file`.".to_string(),
         ))
     };
     match result {

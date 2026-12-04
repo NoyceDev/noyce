@@ -37,7 +37,7 @@ export function renderHandoffEvalMarkup(report) {
   if (!report || !Array.isArray(report.cases) || report.cases.length === 0) {
     return (
       '<div class="sp-empty sp-eval-empty">' +
-      '<p>No handoff quality eval report is available. Run <code>gnomcode evals handoff</code> to create one.</p>' +
+      '<p>No handoff quality eval report is available. Run <code>noyce evals handoff</code> to create one.</p>' +
       '</div>'
     );
   }

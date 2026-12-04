@@ -16,7 +16,7 @@ pub(super) async fn update_status_handler(
     let mut snapshot = crate::update::shared_state().read().await.clone();
     snapshot.auto_update_enabled = enabled;
     if !enabled {
-        snapshot.state = gnomcode_core::update::UpdateStateKind::Disabled;
+        snapshot.state = noyce_core::update::UpdateStateKind::Disabled;
         snapshot.available_version = None;
         snapshot.downloaded_path = None;
         snapshot.sha256 = None;
@@ -48,12 +48,12 @@ pub(super) async fn update_settings_handler(
     let mut snapshot = crate::update::shared_state().write().await;
     snapshot.auto_update_enabled = enabled;
     if !enabled {
-        snapshot.state = gnomcode_core::update::UpdateStateKind::Disabled;
+        snapshot.state = noyce_core::update::UpdateStateKind::Disabled;
         snapshot.available_version = None;
         snapshot.downloaded_path = None;
         snapshot.sha256 = None;
-    } else if snapshot.state == gnomcode_core::update::UpdateStateKind::Disabled {
-        snapshot.state = gnomcode_core::update::UpdateStateKind::UpToDate;
+    } else if snapshot.state == noyce_core::update::UpdateStateKind::Disabled {
+        snapshot.state = noyce_core::update::UpdateStateKind::UpToDate;
     }
     Ok(Json(snapshot.clone()))
 }
@@ -63,7 +63,7 @@ mod tests {
     use super::*;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
-    use gnomcode_store::Database;
+    use noyce_store::Database;
     use std::sync::Arc;
     use tokio::sync::Mutex;
     use tower::ServiceExt as _;
@@ -109,12 +109,8 @@ mod tests {
         let body = axum::body::to_bytes(status_res.into_body(), 4096)
             .await
             .expect("bytes");
-        let parsed: gnomcode_core::update::UpdateStatus =
-            serde_json::from_slice(&body).expect("json");
+        let parsed: noyce_core::update::UpdateStatus = serde_json::from_slice(&body).expect("json");
         assert!(!parsed.auto_update_enabled);
-        assert_eq!(
-            parsed.state,
-            gnomcode_core::update::UpdateStateKind::Disabled
-        );
+        assert_eq!(parsed.state, noyce_core::update::UpdateStateKind::Disabled);
     }
 }

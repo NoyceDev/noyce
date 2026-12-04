@@ -31,12 +31,12 @@ export default function DocPage({
     ...(path ? { "mainEntityOfPage": { "@type": "WebPage", "@id": `${branding.baseUrl}${path}` } } : {}),
     "author": {
       "@type": "Organization",
-      "name": "Gnomcode",
+      "name": "Noyce",
       "url": branding.baseUrl,
     },
     "publisher": {
       "@type": "Organization",
-      "name": "Gnomcode",
+      "name": "Noyce",
       "url": branding.baseUrl,
     },
   };
@@ -49,7 +49,7 @@ export default function DocPage({
       />
       {path && <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(buildBreadcrumbJsonLd([{ name: "Gnomcode", path: "/" }, { name: "Documentation", path: "/docs" }, { name: title, path }])).replace(/</g, "\\u003c") }}
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(buildBreadcrumbJsonLd([{ name: "Noyce", path: "/" }, { name: "Documentation", path: "/docs" }, { name: title, path }])).replace(/</g, "\\u003c") }}
       />}
       <article className="pm-prose">
         <header className="pm-doc-header">

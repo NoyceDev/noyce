@@ -77,7 +77,7 @@ const desktop: DesktopApi = Object.freeze({
     openExternal: (url: string) => ipcRenderer.invoke('desktop:browser-external', url),
   }),
 });
-contextBridge.exposeInMainWorld('gnomcodeDesktop', desktop);
+contextBridge.exposeInMainWorld('noyceDesktop', desktop);
 
 window.addEventListener('DOMContentLoaded', () => {
   // The app's own title bar is the drag region; these classes let it make room for the

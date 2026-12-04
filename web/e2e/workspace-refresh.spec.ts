@@ -46,7 +46,7 @@ test('recurring task approval produces a real run and reports a launch failure h
   await openApp('#/automations');
   await page.getByRole('button', { name: 'Create a recurring task' }).click();
   await page.getByLabel('Schedule name').fill('Missing project check');
-  await page.getByLabel('Repository path').fill('Z:/gnomcode-missing-test-project');
+  await page.getByLabel('Repository path').fill('Z:/noyce-missing-test-project');
   await page.getByLabel('Maintenance prompt').fill('Run the project checks.');
   await page.getByRole('button', { name: 'Save recurring task', exact: true }).click();
   await page.getByRole('button', { name: 'Run now', exact: true }).click();
@@ -61,7 +61,7 @@ test('bot setup creates a distinct worker run and decline cancels it before laun
   await openApp('#/automations');
   await page.getByRole('button', { name: 'Explore event inbox' }).click();
   await page.getByLabel('Authorized repo or channel').fill('owner/test-project');
-  await page.getByLabel('Bot project folder').fill('Z:/gnomcode-missing-test-project');
+  await page.getByLabel('Bot project folder').fill('Z:/noyce-missing-test-project');
   await page.getByLabel('Bot task instructions').fill('Investigate the requested task and summarize your checks.');
   await page.getByRole('button', { name: 'Save bot worker', exact: true }).click();
   await expect(page.getByText(/Worker configured/)).toBeVisible();
@@ -560,8 +560,8 @@ for (const [label, viewport] of [['desktop', { width: 1280, height: 800 }], ['na
     await expect(menu.getByRole('button', { name: /Paused ten minutes/ })).toBeVisible();
     await expect(page.locator('.chat-row', { hasText: 'Paused ten minutes' }).locator('.dot.running')).toHaveCount(1);
     await expect(page.locator('.chat-row', { hasText: 'yeH' }).locator('.dot.running')).toHaveCount(0);
-    await expect(menu.getByText('Running outside Gnomcode')).toBeVisible();
-    await expect(menu.getByText(/Continue in Gnomcode to take it over/)).toBeVisible();
+    await expect(menu.getByText('Running outside Noyce')).toBeVisible();
+    await expect(menu.getByText(/Continue in Noyce to take it over/)).toBeVisible();
     await expect(menu.locator('.add-pane-outside')).toHaveCount(1);
     const box = (await menu.boundingBox())!;
     expect(box.x).toBeGreaterThanOrEqual(0);

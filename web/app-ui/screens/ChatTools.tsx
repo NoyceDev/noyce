@@ -302,7 +302,7 @@ export function TerminalPane({ source, chat, workspace = false, terminalId, labe
         {workspace
           ? 'Workspace shell · Independent from the agent process. Closing a tab ends that shell.'
           : !chat.managed && !chat.hostedId
-            ? 'External session · Raw agent terminal is unavailable here. Use Workspace terminal or Continue in Gnomcode.'
+            ? 'External session · Raw agent terminal is unavailable here. Use Workspace terminal or Continue in Noyce.'
             : 'Agent terminal · Hiding this pane keeps the agent running. Use Stop in chat to end it.'}
       </p>
       {workspace && !terminalId && shells && shells.length > 0 && (
@@ -410,7 +410,7 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, on
   const [diagnostics, setDiagnostics] = useState<MonacoDiagnostic[]>([]);
   const diagnosticRequest = useRef('');
   const [source_, setSource] = useState(false);
-  const draftKey = `gnomcode-file-draft:${chat.workspace || chat.id}:${preview.path}`;
+  const draftKey = `noyce-file-draft:${chat.workspace || chat.id}:${preview.path}`;
   useEffect(() => {
     let restored: { content?: unknown; revision?: unknown } | null = null;
     try { restored = JSON.parse(localStorage.getItem(draftKey) || 'null'); } catch { /* ignore damaged local recovery data */ }
@@ -624,7 +624,7 @@ export function ArtifactsSection({ source, chat, onOpen }: { source: Source; cha
         setItems(((r.artifacts as Reply[]) || []).filter((item) => item.status === 'referenced'));
         setFailed('');
       })
-      .catch((e: Error) => { if (current) setFailed(e.message || 'Gnomcode did not answer.'); });
+      .catch((e: Error) => { if (current) setFailed(e.message || 'Noyce did not answer.'); });
     return () => { current = false; };
   }, [source, chat.id, chat.lastAt, retry]);
   if (!failed && !items?.length) return null;
@@ -674,8 +674,8 @@ export function QueueSection({ source, chat }: { source: Source; chat: Chat }) {
   }, [source, chat.id]);
   useEffect(() => {
     const refresh = () => { void load(); };
-    window.addEventListener('gnomcode:queue-changed', refresh);
-    return () => window.removeEventListener('gnomcode:queue-changed', refresh);
+    window.addEventListener('noyce:queue-changed', refresh);
+    return () => window.removeEventListener('noyce:queue-changed', refresh);
   }, [load]);
   useEffect(() => {
     let active = true;
@@ -694,8 +694,8 @@ export function QueueSection({ source, chat }: { source: Source; chat: Chat }) {
         setError('Moved to the front, but the agent did not stop. It sends when the current turn ends; use Stop to end the turn now.');
       }
     }).catch((e: Error) => setError(
-      // A computer on an older Gnomcode does not know Send now yet.
-      req.type === 'send_now' && /unsupported/i.test(e.message) ? 'Update Gnomcode on your computer to use Send now.' : e.message,
+      // A computer on an older Noyce does not know Send now yet.
+      req.type === 'send_now' && /unsupported/i.test(e.message) ? 'Update Noyce on your computer to use Send now.' : e.message,
     ));
   };
   return (
@@ -760,8 +760,8 @@ export function ActionsSection({ source, chat, branch, onDone }: { source: Sourc
           <button type="button" className="ov-row" disabled={!!busy} onClick={() => run('resume', { type: 'resume_session', session_id: chat.id }, 'resume_session_ack', () => 'Resumed. The agent is picking up where it stopped.')}>
             <Icon name="send" /><span className="grow">{busy === 'resume' ? 'Resuming...' : 'Resume this chat'}</span>
           </button>
-          <button type="button" className="ov-row" disabled={!!busy} onClick={() => run('here', { type: 'continue_here', session_id: chat.id }, 'continue_here_ack', () => 'This chat now runs in Gnomcode, so you can reply from anywhere.')}>
-            <Icon name="computer" /><span className="grow">{busy === 'here' ? 'Moving...' : 'Continue in Gnomcode'}</span>
+          <button type="button" className="ov-row" disabled={!!busy} onClick={() => run('here', { type: 'continue_here', session_id: chat.id }, 'continue_here_ack', () => 'This chat now runs in Noyce, so you can reply from anywhere.')}>
+            <Icon name="computer" /><span className="grow">{busy === 'here' ? 'Moving...' : 'Continue in Noyce'}</span>
           </button>
         </>
       )}
@@ -822,7 +822,7 @@ export async function previewLocalFile(file: File): Promise<Preview> {
   return { path: file.name, name: file.name, kind, language, content: await file.text(), truncated: false, inRepo: false };
 }
 
-/** Saves files in Gnomcode's data folder on the desktop (never in the project) and returns the message to send. */
+/** Saves files in Noyce's data folder on the desktop (never in the project) and returns the message to send. */
 export async function withAttachments(source: Source, chatId: string, text: string, files: File[], signal?: AbortSignal): Promise<string> {
   if (files.length === 0) return text;
   const paths: string[] = [];
@@ -918,7 +918,7 @@ export function FolderBrowser({ source, start, onPick, onClose }: { source: Sour
   );
 }
 
-/** Splits "Attached files:" off a message sent from Gnomcode: the words, then the file paths. */
+/** Splits "Attached files:" off a message sent from Noyce: the words, then the file paths. */
 export function splitAttachments(text: string): { body: string; files: string[] } {
   const at = text.lastIndexOf('\n\nAttached files:\n');
   if (at < 0) return { body: text, files: [] };

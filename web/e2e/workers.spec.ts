@@ -7,7 +7,7 @@ const base = {
   provider: 'codex',
   last_output_at: new Date().toISOString(),
   limit_used_pct: 72,
-  worktree_path: 'C:/Users/me/.gnomcode/worktrees/wkr-1',
+  worktree_path: 'C:/Users/me/.noyce/worktrees/wkr-1',
   base_branch: 'main',
   report: null,
   error: null,

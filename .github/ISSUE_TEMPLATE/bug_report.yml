@@ -1,5 +1,5 @@
 name: Bug Report
-description: Report a bug, parsing error, or platform issue in Gnomcode
+description: Report a bug, parsing error, or platform issue in Noyce
 title: "[Bug]: "
 labels: ["bug"]
 body:
@@ -42,8 +42,8 @@ body:
   - type: textarea
     id: doctor
     attributes:
-      label: Output of `gnomcode doctor`
+      label: Output of `noyce doctor`
       render: shell
-      placeholder: Paste the output of `gnomcode doctor` here...
+      placeholder: Paste the output of `noyce doctor` here...
     validations:
       required: false

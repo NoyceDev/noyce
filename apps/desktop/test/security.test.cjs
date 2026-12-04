@@ -18,7 +18,7 @@ test('navigation cannot escape the selected loopback daemon', () => {
 
 test('daemon inherits its environment', () => {
   const { daemonEnvironment } = require('../dist/security.js');
-  assert.deepEqual(daemonEnvironment({ GNOMCODE_HOME: '/test/new', OTHER: 'kept' }), { GNOMCODE_HOME: '/test/new', OTHER: 'kept' });
+  assert.deepEqual(daemonEnvironment({ NOYCE_HOME: '/test/new', OTHER: 'kept' }), { NOYCE_HOME: '/test/new', OTHER: 'kept' });
 });
 
 test('tray status shows daemon-provided ongoing counts and handles malformed data', () => {
@@ -30,21 +30,21 @@ test('tray status shows daemon-provided ongoing counts and handles malformed dat
   assert.equal(trayTooltip({ ongoing_count: 2, awaiting_approval_count: 1 }), '2 ongoing sessions · 1 awaiting approval (estimated)');
   assert.equal(trayTooltip({ ongoing_count: 1, awaiting_approval_count: 0 }), '1 ongoing session (estimated)');
   for (const value of [null, {}, {ongoing_count: -1}, {ongoing_count: 1.5}, {ongoing_count: '3'}]) {
-    assert.equal(trayTooltip(value), 'Gnomcode: daemon unavailable');
+    assert.equal(trayTooltip(value), 'Noyce: daemon unavailable');
   }
 });
 
 test('tray count selects a numbered icon only for ongoing sessions', () => {
   const { trayBadgeName } = require('../dist/security.js');
-  assert.equal(trayBadgeName({ ongoing_count: 0 }), 'gnomcode-tray.ico');
-  assert.equal(trayBadgeName({ ongoing_count: 3 }), 'gnomcode-tray-3.png');
-  assert.equal(trayBadgeName({ ongoing_count: 27 }), 'gnomcode-tray-9plus.png');
-  assert.equal(trayBadgeName({ ongoing_count: '3' }), 'gnomcode-tray.ico');
+  assert.equal(trayBadgeName({ ongoing_count: 0 }), 'noyce-tray.ico');
+  assert.equal(trayBadgeName({ ongoing_count: 3 }), 'noyce-tray-3.png');
+  assert.equal(trayBadgeName({ ongoing_count: 27 }), 'noyce-tray-9plus.png');
+  assert.equal(trayBadgeName({ ongoing_count: '3' }), 'noyce-tray.ico');
 });
 
 test('renderer requests are limited to local daemon resources and local generated blobs', () => {
   const { isAllowedResource } = require('../dist/security.js');
-  assert.equal(isAllowedResource('http://127.0.0.1:41738/gnomcode-tokens.css', 41738), true);
+  assert.equal(isAllowedResource('http://127.0.0.1:41738/noyce-tokens.css', 41738), true);
   assert.equal(isAllowedResource('blob:http://127.0.0.1:41738/123', 41738), true);
   assert.equal(isAllowedResource('data:image/png;base64,AA==', 41738), true);
   for (const url of ['https://example.com/a', 'http://localhost:41738/', 'blob:https://example.com/id', 'file:///etc/passwd', 'javascript:alert(1)']) {
@@ -71,20 +71,20 @@ test('terminal resources allow only the daemon PTY WebSocket while navigation st
 
 test('external links open only approved product pages without embedded credentials or query data', () => {
   const { isAllowedExternalUrl } = require('../dist/security.js');
-  assert.equal(isAllowedExternalUrl('https://gnomcode.vercel.app/docs'), true);
+  assert.equal(isAllowedExternalUrl('https://noyce.dev/docs'), true);
   assert.equal(isAllowedExternalUrl('https://abc.supabase.co/auth/v1/authorize?provider=github&code_challenge=x'), true);
   assert.equal(isAllowedExternalUrl('https://abc.supabase.co/rest/v1/secrets?x=1'), false);
   assert.equal(isAllowedExternalUrl('https://evil.example/auth/v1/authorize?provider=github'), false);
-  assert.equal(isAllowedExternalUrl('https://gnomcode.vercel.app/pricing'), true);
-  for (const value of ['https://evil.example/', 'http://gnomcode.vercel.app/', 'https://user@gnomcode.vercel.app/', 'https://gnomcode.vercel.app/docs?token=secret', 'https://gnomcode.vercel.app:444/']) {
+  assert.equal(isAllowedExternalUrl('https://noyce.dev/pricing'), true);
+  for (const value of ['https://evil.example/', 'http://noyce.dev/', 'https://user@noyce.dev/', 'https://noyce.dev/docs?token=secret', 'https://noyce.dev:444/']) {
     assert.equal(isAllowedExternalUrl(value), false);
   }
 });
 
 test('external links do not carry arbitrary fragments', () => {
   const { isAllowedExternalUrl } = require('../dist/security.js');
-  assert.equal(isAllowedExternalUrl('https://gnomcode.vercel.app/docs#privacy'), true);
-  assert.equal(isAllowedExternalUrl('https://gnomcode.vercel.app/docs#secret'), false);
+  assert.equal(isAllowedExternalUrl('https://noyce.dev/docs#privacy'), true);
+  assert.equal(isAllowedExternalUrl('https://noyce.dev/docs#secret'), false);
 });
 
 test('desktop chrome uses themed native window controls on each platform', () => {
@@ -101,23 +101,23 @@ test('desktop chrome uses themed native window controls on each platform', () =>
 
 test('native notifications require explicit bounded arguments', () => {
   const { desktopNotification } = require('../dist/security.js');
-  assert.deepEqual(desktopNotification(['app','--gnomcode-notification','Response ready']),{title:'Gnomcode',body:'Response ready'});
-  assert.equal(desktopNotification(['app','--gnomcode-notification']),null);
-  assert.equal(desktopNotification(['app','--gnomcode-notification','x'.repeat(513)]),null);
+  assert.deepEqual(desktopNotification(['app','--noyce-notification','Response ready']),{title:'Noyce',body:'Response ready'});
+  assert.equal(desktopNotification(['app','--noyce-notification']),null);
+  assert.equal(desktopNotification(['app','--noyce-notification','x'.repeat(513)]),null);
   assert.equal(desktopNotification(['app','ordinary launch']),null);
 });
 
 test('workspace activation accepts only the local conversation route',()=>{
  const {workspaceLaunchHash}=require('../dist/security.js');
- assert.equal(workspaceLaunchHash(['app','--gnomcode-open-hash','#sessions?folder=C%3A%5Cproject']),'#sessions?folder=C%3A%5Cproject');
- for(const value of ['javascript:alert(1)','#auth','#sessions?token=secret','https://example.com'])assert.equal(workspaceLaunchHash(['app','--gnomcode-open-hash',value]),null);
+ assert.equal(workspaceLaunchHash(['app','--noyce-open-hash','#sessions?folder=C%3A%5Cproject']),'#sessions?folder=C%3A%5Cproject');
+ for(const value of ['javascript:alert(1)','#auth','#sessions?token=secret','https://example.com'])assert.equal(workspaceLaunchHash(['app','--noyce-open-hash',value]),null);
 });
 
 test('second-instance activation uses original arguments rather than Chromium reordered switches',()=>{
  const {activationArguments,desktopNotification}=require('../dist/security.js');
- const original=['app','--gnomcode-notification','Response ready'];
- const reordered=['app','--gnomcode-notification','--allow-file-access-from-files','Response ready'];
- assert.deepEqual(desktopNotification(activationArguments(reordered,{argv:original})),{title:'Gnomcode',body:'Response ready'});
+ const original=['app','--noyce-notification','Response ready'];
+ const reordered=['app','--noyce-notification','--allow-file-access-from-files','Response ready'];
+ assert.deepEqual(desktopNotification(activationArguments(reordered,{argv:original})),{title:'Noyce',body:'Response ready'});
  assert.deepEqual(activationArguments(original,{argv:[42]}),original);
 });
 

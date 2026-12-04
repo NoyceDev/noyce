@@ -17,14 +17,14 @@ pub(super) async fn quota_handler(
 #[derive(Clone, Serialize)]
 pub(crate) struct QuotaPoolView {
     #[serde(flatten)]
-    pub(crate) snapshot: gnomcode_core::QuotaSnapshot,
+    pub(crate) snapshot: noyce_core::QuotaSnapshot,
     pub(super) remaining_pct: Option<f64>,
     /// The recorded window has reset; its old reading no longer describes capacity.
     pub(super) reset_passed: bool,
     /// Display state derived in Rust; interfaces never recompute it.
-    pub(super) state: gnomcode_core::quota::QuotaState,
+    pub(super) state: noyce_core::quota::QuotaState,
     /// Usage pace for exact or API readings, when it can be computed honestly.
-    pub(super) pace: Option<gnomcode_core::quota::QuotaPace>,
+    pub(super) pace: Option<noyce_core::quota::QuotaPace>,
     /// The reading is older than the stale threshold and is shown as last seen.
     pub(super) stale: bool,
     /// Display label: the window label, prefixed by the pool name (middle dot separator)
@@ -41,7 +41,7 @@ pub(crate) struct QuotaPoolView {
 
 /// Quota views for the local API, annotated with why an opt-in live source has stopped updating.
 pub(crate) fn quota_views_with_issues(
-    snapshots: Vec<gnomcode_core::QuotaSnapshot>,
+    snapshots: Vec<noyce_core::QuotaSnapshot>,
 ) -> Vec<QuotaPoolView> {
     let mut views = quota_views(snapshots);
     for view in &mut views {
@@ -73,15 +73,15 @@ pub(super) fn pool_display_name(identifier: &str) -> String {
         .join(" ")
 }
 
-pub(crate) fn quota_views(snapshots: Vec<gnomcode_core::QuotaSnapshot>) -> Vec<QuotaPoolView> {
+pub(crate) fn quota_views(snapshots: Vec<noyce_core::QuotaSnapshot>) -> Vec<QuotaPoolView> {
     quota_views_at(snapshots, chrono::Utc::now())
 }
 
 pub(crate) fn quota_views_at(
-    snapshots: Vec<gnomcode_core::QuotaSnapshot>,
+    snapshots: Vec<noyce_core::QuotaSnapshot>,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Vec<QuotaPoolView> {
-    use gnomcode_core::quota;
+    use noyce_core::quota;
     // A source reports all of its provider's pools at once, so rows older than that source's
     // latest snapshot belong to renamed or regrouped pools and are superseded. Sources are
     // per origin: another origin's fresher reading never retires this one (it shows as stale).
@@ -119,9 +119,9 @@ pub(crate) fn quota_views_at(
     kept.into_iter()
         .map(|mut snapshot| {
             let window = match snapshot.window {
-                gnomcode_core::QuotaWindow::FiveHour => "Session",
-                gnomcode_core::QuotaWindow::Weekly => "Weekly",
-                gnomcode_core::QuotaWindow::Monthly => "Monthly",
+                noyce_core::QuotaWindow::FiveHour => "Session",
+                noyce_core::QuotaWindow::Weekly => "Weekly",
+                noyce_core::QuotaWindow::Monthly => "Monthly",
             };
             let pool = pools_by_provider
                 .get(&snapshot.provider)
@@ -155,7 +155,7 @@ pub(crate) fn quota_views_at(
 }
 
 pub(crate) fn conversation_quota(
-    snapshots: &[gnomcode_core::QuotaSnapshot],
+    snapshots: &[noyce_core::QuotaSnapshot],
     agent: &str,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Vec<Value> {
@@ -166,7 +166,7 @@ pub(crate) fn conversation_quota(
         .map(|snapshot| snapshot.limit_id.as_str())
         .collect();
     quota_views_at(snapshots.iter().filter(|snapshot|snapshot.provider==provider).cloned().collect(), now).into_iter().map(|pool| {
-        let window = match pool.snapshot.window {gnomcode_core::QuotaWindow::FiveHour=>"5h",gnomcode_core::QuotaWindow::Weekly=>"Weekly",gnomcode_core::QuotaWindow::Monthly=>"Monthly"};
+        let window = match pool.snapshot.window {noyce_core::QuotaWindow::FiveHour=>"5h",noyce_core::QuotaWindow::Weekly=>"Weekly",noyce_core::QuotaWindow::Monthly=>"Monthly"};
         let label = if pools.len()>1 {format!("{} {window}",pool.snapshot.limit_id.replace(['-','_']," "))}else{window.to_owned()};
         let expired = pool.reset_passed;
         let stale = expired || pool.stale;
@@ -174,18 +174,18 @@ pub(crate) fn conversation_quota(
     }).collect()
 }
 
-fn quota_window_rank(window: gnomcode_core::QuotaWindow) -> u8 {
+fn quota_window_rank(window: noyce_core::QuotaWindow) -> u8 {
     match window {
-        gnomcode_core::QuotaWindow::FiveHour => 0,
-        gnomcode_core::QuotaWindow::Weekly => 1,
-        gnomcode_core::QuotaWindow::Monthly => 2,
+        noyce_core::QuotaWindow::FiveHour => 0,
+        noyce_core::QuotaWindow::Weekly => 1,
+        noyce_core::QuotaWindow::Monthly => 2,
     }
 }
 
 /// Returns the single applicable short-window quota reading for a conversation's selected model
 /// pool without fabricating a `5h` window when none exists.
 pub(crate) fn conversation_headline_quota(
-    snapshots: &[gnomcode_core::QuotaSnapshot],
+    snapshots: &[noyce_core::QuotaSnapshot],
     pool_id: Option<&str>,
     agent: &str,
     now: chrono::DateTime<chrono::Utc>,
@@ -222,9 +222,9 @@ pub(crate) fn conversation_headline_quota(
     });
     let chosen = views.into_iter().next()?;
     let window = match chosen.snapshot.window {
-        gnomcode_core::QuotaWindow::FiveHour => "5h",
-        gnomcode_core::QuotaWindow::Weekly => "Weekly",
-        gnomcode_core::QuotaWindow::Monthly => "Monthly",
+        noyce_core::QuotaWindow::FiveHour => "5h",
+        noyce_core::QuotaWindow::Weekly => "Weekly",
+        noyce_core::QuotaWindow::Monthly => "Monthly",
     };
     let stale = chosen.reset_passed || chosen.stale;
     Some(json!({
@@ -249,13 +249,13 @@ pub(crate) fn conversation_headline_quota(
 pub(super) fn pool(
     provider: &str,
     limit_id: &str,
-    window: gnomcode_core::QuotaWindow,
+    window: noyce_core::QuotaWindow,
     used_pct: f64,
     resets_at: Option<chrono::DateTime<chrono::Utc>>,
-    basis: gnomcode_core::TrustLevel,
+    basis: noyce_core::TrustLevel,
     observed_at: chrono::DateTime<chrono::Utc>,
-) -> gnomcode_core::QuotaSnapshot {
-    gnomcode_core::QuotaSnapshot {
+) -> noyce_core::QuotaSnapshot {
+    noyce_core::QuotaSnapshot {
         provider: provider.into(),
         limit_id: limit_id.into(),
         window,
@@ -275,7 +275,7 @@ mod tests {
 
     #[test]
     fn an_older_origin_reading_with_a_future_reset_stays_visible_as_stale() {
-        use gnomcode_core::{QuotaWindow, TrustLevel};
+        use noyce_core::{QuotaWindow, TrustLevel};
         let now = chrono::Utc::now();
         let mut wsl = pool(
             "claude-code",
@@ -307,7 +307,7 @@ mod tests {
 
     #[test]
     fn quota_view_preserves_unknown_capacity() {
-        let mut quota: gnomcode_core::QuotaSnapshot = serde_json::from_value(json!({
+        let mut quota: noyce_core::QuotaSnapshot = serde_json::from_value(json!({
             "provider": "sample", "limit_id": "sample", "window": "weekly", "used_pct": 62.0,
             "resets_at": null, "plan": null, "basis": "estimated", "observed_at": "2026-10-28T00:00:00Z"
         })).expect("quota");
@@ -315,13 +315,13 @@ mod tests {
             quota_views(vec![quota.clone()])[0].remaining_pct,
             Some(38.0)
         );
-        quota.basis = gnomcode_core::TrustLevel::Unknown;
+        quota.basis = noyce_core::TrustLevel::Unknown;
         assert_eq!(quota_views(vec![quota])[0].remaining_pct, None);
     }
 
     #[test]
     fn label_prefixes_pool_when_provider_has_several() {
-        use gnomcode_core::{QuotaWindow, TrustLevel};
+        use noyce_core::{QuotaWindow, TrustLevel};
         let now = chrono::Utc::now();
         let reset = Some(now + chrono::Duration::days(3));
         let views = super::quota_views_at(
@@ -356,7 +356,7 @@ mod tests {
 
     #[test]
     fn label_plain_for_single_pool() {
-        use gnomcode_core::{QuotaWindow, TrustLevel};
+        use noyce_core::{QuotaWindow, TrustLevel};
         let now = chrono::Utc::now();
         let reset = Some(now + chrono::Duration::days(3));
         let views = super::quota_views_at(
@@ -397,7 +397,7 @@ mod tests {
 
     #[test]
     fn readable_pool_names_stay_verbatim_and_split_into_pool_and_window() {
-        use gnomcode_core::{QuotaWindow, TrustLevel};
+        use noyce_core::{QuotaWindow, TrustLevel};
         let now = chrono::Utc::now();
         let reset = Some(now + chrono::Duration::days(3));
         let views = super::quota_views_at(
@@ -458,8 +458,8 @@ mod tests {
 
     #[test]
     fn view_carries_state_and_pace() {
-        use gnomcode_core::quota::{PaceVerdict, QuotaState};
-        use gnomcode_core::{QuotaWindow, TrustLevel};
+        use noyce_core::quota::{PaceVerdict, QuotaState};
+        use noyce_core::{QuotaWindow, TrustLevel};
         let now = chrono::Utc::now();
         // Half of a weekly window elapsed with 80% used: ahead of pace, and low is not yet reached.
         let ahead = pool(
@@ -492,7 +492,7 @@ mod tests {
 
     #[test]
     fn quota_pools_say_why_their_live_source_is_stale() {
-        let quota: gnomcode_core::QuotaSnapshot = serde_json::from_value(json!({
+        let quota: noyce_core::QuotaSnapshot = serde_json::from_value(json!({
             "provider": "issue-test", "limit_id": "claude", "window": "weekly", "used_pct": 2.0,
             "resets_at": null, "plan": null, "basis": "exact", "observed_at": "2026-11-12T03:37:17Z"
         }))
@@ -509,14 +509,14 @@ mod tests {
     #[test]
     fn conversation_limits_follow_provider_observations_and_expire_after_reset() {
         let now = chrono::Utc::now();
-        let mut snapshot = gnomcode_core::QuotaSnapshot {
+        let mut snapshot = noyce_core::QuotaSnapshot {
             provider: "codex".into(),
             limit_id: "codex".into(),
-            window: gnomcode_core::QuotaWindow::FiveHour,
+            window: noyce_core::QuotaWindow::FiveHour,
             used_pct: 25.0,
             resets_at: Some(now + chrono::Duration::hours(1)),
             plan: None,
-            basis: gnomcode_core::TrustLevel::Exact,
+            basis: noyce_core::TrustLevel::Exact,
             observed_at: now,
             origin: String::new(),
         };
@@ -553,7 +553,7 @@ mod tests {
         assert_eq!(after_reset[0]["remaining_pct"], 100.0);
         assert_eq!(after_reset[0]["used_pct"], 0.0);
         assert_eq!(after_reset[0]["basis"], "estimated");
-        snapshot.basis = gnomcode_core::TrustLevel::Unknown;
+        snapshot.basis = noyce_core::TrustLevel::Unknown;
         assert!(super::conversation_quota(&[snapshot], "codex", now)[0]["remaining_pct"].is_null());
     }
 
@@ -563,10 +563,10 @@ mod tests {
         let mut stale_ahead = pool(
             "codex",
             "codex",
-            gnomcode_core::QuotaWindow::FiveHour,
+            noyce_core::QuotaWindow::FiveHour,
             99.0,
             Some(now + chrono::Duration::minutes(66)),
-            gnomcode_core::TrustLevel::Exact,
+            noyce_core::TrustLevel::Exact,
             now - chrono::Duration::hours(2),
         );
         let stale_views = super::quota_views_at(vec![stale_ahead.clone()], now);
@@ -593,28 +593,28 @@ mod tests {
             pool(
                 "antigravity",
                 "claude_gpt",
-                gnomcode_core::QuotaWindow::FiveHour,
+                noyce_core::QuotaWindow::FiveHour,
                 11.0,
                 Some(now + chrono::Duration::hours(4)),
-                gnomcode_core::TrustLevel::Exact,
+                noyce_core::TrustLevel::Exact,
                 now,
             ),
             pool(
                 "antigravity",
                 "claude_gpt",
-                gnomcode_core::QuotaWindow::Weekly,
+                noyce_core::QuotaWindow::Weekly,
                 3.0,
                 Some(now + chrono::Duration::days(5)),
-                gnomcode_core::TrustLevel::Exact,
+                noyce_core::TrustLevel::Exact,
                 now,
             ),
             pool(
                 "antigravity",
                 "gemini_argon",
-                gnomcode_core::QuotaWindow::Weekly,
+                noyce_core::QuotaWindow::Weekly,
                 0.0,
                 Some(now + chrono::Duration::days(6)),
-                gnomcode_core::TrustLevel::Exact,
+                noyce_core::TrustLevel::Exact,
                 now,
             ),
         ];

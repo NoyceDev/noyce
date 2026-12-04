@@ -24,7 +24,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         pass
     def do_GET(self):
         if self.corrupt and self.path.startswith('/SHA256SUMS-'):
-            payload = b'0' * 64 + f'  gnomcode-v{version}-{os_name}-{arch}.tar.gz\n'.encode()
+            payload = b'0' * 64 + f'  noyce-v{version}-{os_name}-{arch}.tar.gz\n'.encode()
             self.send_response(200)
             self.send_header('Content-Length', str(len(payload)))
             self.end_headers()
@@ -35,28 +35,28 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 try:
-    with tempfile.TemporaryDirectory(prefix='gnomcode-updater-check-') as temp:
+    with tempfile.TemporaryDirectory(prefix='noyce-updater-check-') as temp:
         stage = Path(temp)
         install_dir = stage / 'bin'
         install_dir.mkdir()
         script = stage / 'install.sh'
         script.write_text((root / 'scripts/install.sh').read_text().replace(
-            'https://gnomcode.vercel.app/downloads', f'http://127.0.0.1:{server.server_port}'))
-        env = dict(os.environ, GNOMCODE_INSTALL_DIR=str(install_dir), HOME=str(stage))
-        (stage / '.gnomcode').mkdir()
-        sentinel = stage / '.gnomcode/preserved-test'
+            'https://noyce.dev/downloads', f'http://127.0.0.1:{server.server_port}'))
+        env = dict(os.environ, NOYCE_INSTALL_DIR=str(install_dir), HOME=str(stage))
+        (stage / '.noyce').mkdir()
+        sentinel = stage / '.noyce/preserved-test'
         sentinel.write_text('existing-user-data')
         subprocess.run(['bash', str(script)], env=env, check=True, capture_output=True, timeout=30)
-        binary = install_dir / 'gnomcode'
-        assert subprocess.check_output([str(binary), '--version'], text=True).strip() == f'gnomcode {version}'
-        assert (install_dir / 'gnomcode-licenses/THIRD_PARTY_NOTICES.html').is_file()
+        binary = install_dir / 'noyce'
+        assert subprocess.check_output([str(binary), '--version'], text=True).strip() == f'noyce {version}'
+        assert (install_dir / 'noyce-licenses/THIRD_PARTY_NOTICES.html').is_file()
         before = hashlib.sha256(binary.read_bytes()).digest()
         Handler.corrupt = True
         rejected = subprocess.run(['bash', str(script)], env=env, capture_output=True, timeout=30)
         assert rejected.returncode != 0
         assert b'checksum verification failed' in rejected.stderr
         assert hashlib.sha256(binary.read_bytes()).digest() == before
-        assert not list(install_dir.glob('.gnomcode-update.*'))
+        assert not list(install_dir.glob('.noyce-update.*'))
         assert sentinel.read_text() == 'existing-user-data'
         print('PASS: verified Unix installation; corrupt manifest rejected; existing install preserved')
 finally:

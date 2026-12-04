@@ -32,9 +32,9 @@ const presets: { label: string; edge: DockEdge; ratio: number }[] = [
 function loadLayout(workspace: string, key: string): Layout {
   const layout = readLayout(localStorage.getItem(key));
   if (layout.version !== 1) return layout;
-  const dock = localStorage.getItem('gnomcode-tool-dock:' + workspace);
-  const split = localStorage.getItem('gnomcode-tool-split:' + workspace);
-  const order = localStorage.getItem('gnomcode-tool-order:' + workspace);
+  const dock = localStorage.getItem('noyce-tool-dock:' + workspace);
+  const split = localStorage.getItem('noyce-tool-split:' + workspace);
+  const order = localStorage.getItem('noyce-tool-order:' + workspace);
   if (dock === null && split === null && order === null) return layout;
   let parsed: unknown;
   try { parsed = JSON.parse(order ?? 'null'); } catch { /* use default ordering */ }
@@ -46,8 +46,8 @@ function loadLayout(workspace: string, key: string): Layout {
 }
 
 export function useWorkspaceLayout(workspace: string) {
-  const key = 'gnomcode-workspace-layout:' + workspace;
-  const presetsKey = 'gnomcode-workspace-presets:' + workspace;
+  const key = 'noyce-workspace-layout:' + workspace;
+  const presetsKey = 'noyce-workspace-presets:' + workspace;
   const [named, setNamed] = useState<ReturnType<typeof readNamedLayouts>>([]);
   const [saved, setSaved] = useState<Layout>(() => {
     try { return loadLayout(workspace, key); } catch { return defaultLayout; }
@@ -341,7 +341,7 @@ export function useSplitPanes(layout: LayoutControls, panes: WorkspacePane[], pr
   };
 }
 
-const paneDragType = 'application/x-gnomcode-workspace-pane';
+const paneDragType = 'application/x-noyce-workspace-pane';
 
 export function startPaneDrag(event: DragEvent, pane: WorkspacePane) {
   event.dataTransfer.setData(paneDragType, pane);

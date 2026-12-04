@@ -18,9 +18,9 @@ export interface Daemon {
 }
 
 function binaryPath(): string {
-  if (process.env.GNOMCODE_BINARY) return path.resolve(process.env.GNOMCODE_BINARY);
+  if (process.env.NOYCE_BINARY) return path.resolve(process.env.NOYCE_BINARY);
   const target = process.env.CARGO_TARGET_DIR ?? path.join(repoRoot, 'target');
-  return path.join(target, 'debug', process.platform === 'win32' ? 'gnomcode.exe' : 'gnomcode');
+  return path.join(target, 'debug', process.platform === 'win32' ? 'noyce.exe' : 'noyce');
 }
 
 async function freePort(): Promise<number> {
@@ -54,20 +54,20 @@ async function seed(home: string, desktopClaude: boolean): Promise<void> {
   );
 }
 
-/** Starts the real daemon on a free loopback port with an isolated `GNOMCODE_HOME` and fixture data. */
+/** Starts the real daemon on a free loopback port with an isolated `NOYCE_HOME` and fixture data. */
 export async function startDaemon(options: { seed?: boolean; desktopClaude?: boolean; seedWith?: (home: string) => Promise<void> } = {}): Promise<Daemon> {
-  const home = await mkdtemp(path.join(tmpdir(), 'gnomcode-e2e-'));
+  const home = await mkdtemp(path.join(tmpdir(), 'noyce-e2e-'));
   if (options.seedWith) await options.seedWith(home);
   else if (options.seed !== false) await seed(home, options.desktopClaude === true);
   const env = {
     ...process.env,
-    GNOMCODE_HOME: home,
+    NOYCE_HOME: home,
     HOME: home,
     USERPROFILE: home,
     CLAUDE_CONFIG_DIR: path.join(home, 'claude'),
     CODEX_HOME: path.join(home, 'codex'),
     // Never read this machine's WSL distros (ADR 0060); tests mock the picker.
-    GNOMCODE_DISABLE_WSL: '1',
+    NOYCE_DISABLE_WSL: '1',
   };
   const port = await freePort();
   const child: ChildProcess = spawn(binaryPath(), ['daemon', '--port', String(port)], {

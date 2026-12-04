@@ -1,11 +1,12 @@
 //! Local profiles for terminal-only coding agents.
 
 use super::*;
-use gnomcode_adapters::generic_cli::Profile;
-use gnomcode_pty::{GenericLaunch, LaunchCommand};
+use noyce_adapters::generic_cli::Profile;
+use noyce_pty::{GenericLaunch, LaunchCommand};
 use std::path::{Component, Path as FsPath, PathBuf};
 
-const STORE_ERROR: &str = "Could not access CLI profiles because local storage did not respond. Restart Gnomcode and retry.";
+const STORE_ERROR: &str =
+    "Could not access CLI profiles because local storage did not respond. Restart Noyce and retry.";
 
 fn message(status: StatusCode, text: &str) -> (StatusCode, Json<Value>) {
     (status, Json(json!({"message": text})))
@@ -30,7 +31,7 @@ fn command(program: &str, args: &[String]) -> Result<LaunchCommand, &'static str
             "The command or arguments are invalid or bypass permissions. Enter an executable and remove invalid arguments or bypass flags.",
         );
     }
-    let path = gnomcode_platform::executables::resolve_terminal_executable(program)
+    let path = noyce_platform::executables::resolve_terminal_executable(program)
         .ok_or("The command could not be found or is not executable. Install the CLI on PATH or enter the full executable path.")?;
     Ok(LaunchCommand {
         executable: path.to_string_lossy().into_owned(),
@@ -59,10 +60,12 @@ fn validate(profile: &Profile) -> Result<(), &'static str> {
         key.is_empty()
             || key.contains(['=', '\0'])
             || value.contains('\0')
-            || key.to_ascii_uppercase().starts_with("GNOMCODE_")
+            || ["NOYCE_", "GNOMCODE_"]
+                .iter()
+                .any(|prefix| key.to_ascii_uppercase().starts_with(prefix))
     }) {
         return Err(
-            "An environment override is invalid or reserved. Use a nonempty variable name without equals signs and remove reserved GNOMCODE variables.",
+            "An environment override is invalid or reserved. Use a nonempty variable name without equals signs and remove reserved NOYCE variables.",
         );
     }
     command(&profile.command, &profile.args)?;
@@ -84,9 +87,9 @@ pub(super) async fn get_profiles(
         .generic_cli_profiles()
         .map_err(|_| message(StatusCode::INTERNAL_SERVER_ERROR, STORE_ERROR))?;
     Ok(Json(
-        json!({"profiles": profiles, "presets": gnomcode_pty::discover_generic_clis().into_iter().map(|preset| {
+        json!({"profiles": profiles, "presets": noyce_pty::discover_generic_clis().into_iter().map(|preset| {
         json!({"id": preset.id, "name": preset.name, "binary": preset.binary,
-            "installed": gnomcode_platform::executables::resolve_terminal_executable(&preset.binary).is_some()})
+            "installed": noyce_platform::executables::resolve_terminal_executable(&preset.binary).is_some()})
     }).collect::<Vec<_>>()}),
     ))
 }
@@ -171,15 +174,15 @@ pub(super) async fn launch(
 
 /// The launch itself, needing only the database so lead-chat workers use the same path.
 pub(crate) async fn launch_with_db(
-    db: std::sync::Arc<tokio::sync::Mutex<gnomcode_store::Database>>,
+    db: std::sync::Arc<tokio::sync::Mutex<noyce_store::Database>>,
     request: super::LaunchSessionRequest,
 ) -> Result<axum::response::Response, StatusCode> {
-    use gnomcode_core::{
+    use noyce_core::{
         ActivityEvent, ActivityKind, AgentId, Project, Session, SessionState, Surface,
     };
     let repo = FsPath::new(&request.repo_path);
     let refuse = |text: &str| message(StatusCode::UNPROCESSABLE_ENTITY, text).into_response();
-    if !repo.is_absolute() || gnomcode_pty::wsl::target(repo).is_some() || !repo.is_dir() {
+    if !repo.is_absolute() || noyce_pty::wsl::target(repo).is_some() || !repo.is_dir() {
         return Ok(refuse(
             "The workspace folder is unavailable to the native CLI. Choose an existing folder on this computer.",
         ));
@@ -208,11 +211,11 @@ pub(crate) async fn launch_with_db(
     let workspace = isolated
         .as_ref()
         .map_or(repo, |tree| FsPath::new(&tree.cwd));
-    let title = gnomcode_core::redact::redact_chat_content(
+    let title = noyce_core::redact::redact_chat_content(
         format!("{} {}", profile.icon, profile.name).trim(),
     );
     let failure = match prepare(profile, workspace, resume) {
-        Ok(launch) => match gnomcode_pty::launch_generic_session(&id, workspace, &launch).await {
+        Ok(launch) => match noyce_pty::launch_generic_session(&id, workspace, &launch).await {
             Ok(record) => {
                 let workspace = workspace.to_string_lossy();
                 let project = Project::from_origin(None, &request.repo_path, None);
@@ -231,7 +234,7 @@ pub(crate) async fn launch_with_db(
                     started_at,
                     last_event_at: started_at,
                 };
-                let checkpoint = gnomcode_store::SourceCheckpoint {
+                let checkpoint = noyce_store::SourceCheckpoint {
                     file_path: id.clone(),
                     last_read_offset: 0,
                     file_size: 0,
@@ -262,11 +265,11 @@ pub(crate) async fn launch_with_db(
                     .and_then(|()| db.record_session_cwd(&id, &workspace))
                 };
                 if saved.is_err() {
-                    let stopped = gnomcode_pty::stop_session(&id).await.is_ok();
+                    let stopped = noyce_pty::stop_session(&id).await.is_ok();
                     if stopped && let Some(tree) = &isolated {
                         crate::worktree_api::abort_launch(tree).await;
                     }
-                    return Ok(message(StatusCode::INTERNAL_SERVER_ERROR, "The CLI session could not be saved because local storage failed. Restart Gnomcode and retry.").into_response());
+                    return Ok(message(StatusCode::INTERNAL_SERVER_ERROR, "The CLI session could not be saved because local storage failed. Restart Noyce and retry.").into_response());
                 }
                 let mut body = json!({"session_id": id});
                 if let (Some(tree), Some(fields)) = (&isolated, body.as_object_mut())
@@ -276,10 +279,10 @@ pub(crate) async fn launch_with_db(
                 }
                 tokio::spawn(async move {
                     let exit = loop {
-                        if let Some(exit) = gnomcode_pty::read_exit_info(&id) {
+                        if let Some(exit) = noyce_pty::read_exit_info(&id) {
                             break Some(exit);
                         }
-                        if !gnomcode_pty::is_pid_alive(record.host_pid) {
+                        if !noyce_pty::is_pid_alive(record.host_pid) {
                             break None;
                         }
                         tokio::time::sleep(std::time::Duration::from_millis(400)).await;
@@ -336,7 +339,7 @@ mod tests {
         assert_eq!(launch.command.arguments, profile.args);
         profile.directory = "../outside".into();
         assert!(validate(&profile).is_err());
-        assert!(command("gnomcode-missing-cli-fixture", &[]).is_err());
+        assert!(command("noyce-missing-cli-fixture", &[]).is_err());
         assert!(command(&profile.command, &["--yolo=true".into()]).is_err());
     }
 }

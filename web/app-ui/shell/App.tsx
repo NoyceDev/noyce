@@ -105,7 +105,7 @@ function ApprovalBar({ source, chats, activeChat, onOpen }: { source: Source; ch
   );
 }
 
-const NOTIFY_ASKED = 'gnomcode-notify-asked';
+const NOTIFY_ASKED = 'noyce-notify-asked';
 
 /** Asked once, right after a phone or browser first connects: alerts are the reason to carry it. */
 function NotifyPrompt() {
@@ -147,7 +147,7 @@ function NotifyPrompt() {
 
 const LINK_TEXT: Record<string, string> = {
   finding: 'Finding your desktop...',
-  approving: 'Waiting for your desktop to accept this device. Keep Gnomcode open on it.',
+  approving: 'Waiting for your desktop to accept this device. Keep Noyce open on it.',
   connecting: 'Connecting to your desktop...',
   offline: 'Your desktop is offline. Showing the last numbers it shared.',
   'no-desktop': 'No desktop is shared with this account yet. On your desktop, open Settings, Devices and phone.',
@@ -202,18 +202,18 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
   const [today, setToday] = useState<Today | null>(null);
   const [name, setName] = useState<string | null>(null);
   const [agent, setAgent] = useState('claude-code');
-  const [sidebarWidth, setSidebarWidth] = useStoredWidth('gnomcode-app-sidebar', 300, 220, 460);
-  const [activityWidth, setActivityWidth] = useStoredWidth('gnomcode-app-activity', 340, 260, 520);
+  const [sidebarWidth, setSidebarWidth] = useStoredWidth('noyce-app-sidebar', 300, 220, 460);
+  const [activityWidth, setActivityWidth] = useStoredWidth('noyce-app-activity', 340, 260, 520);
   const [activityOpen, setActivityOpen] = useState(false);
   // On a phone the sidebar and overview are full-screen sheets, closed until asked for.
   const phone = () => typeof matchMedia === 'function' && matchMedia('(max-width: 760px)').matches;
   const [sidebarOpen, setSidebarOpen] = useState(() => {
     if (phone()) return false;
-    try { return localStorage.getItem('gnomcode-app-sidebar-open') !== 'closed'; } catch { return true; }
+    try { return localStorage.getItem('noyce-app-sidebar-open') !== 'closed'; } catch { return true; }
   });
   useEffect(() => {
     if (phone()) return;
-    try { localStorage.setItem('gnomcode-app-sidebar-open', sidebarOpen ? 'open' : 'closed'); } catch { /* storage unavailable */ }
+    try { localStorage.setItem('noyce-app-sidebar-open', sidebarOpen ? 'open' : 'closed'); } catch { /* storage unavailable */ }
   }, [sidebarOpen]);
   const sidebarToggleRef = useRef<HTMLButtonElement>(null);
   const sidebarShellRef = useRef<HTMLDivElement>(null);
@@ -294,10 +294,10 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
   useEffect(() => { if (phone()) setSidebarOpen(false); }, [route.view, route.chatId]);
   const [panelOpen, setPanelOpen] = useState(() => {
     if (phone()) return false;
-    try { return localStorage.getItem('gnomcode-app-panel') !== 'closed'; } catch { return true; }
+    try { return localStorage.getItem('noyce-app-panel') !== 'closed'; } catch { return true; }
   });
   useEffect(() => {
-    try { localStorage.setItem('gnomcode-app-panel', panelOpen ? 'open' : 'closed'); } catch { /* storage unavailable */ }
+    try { localStorage.setItem('noyce-app-panel', panelOpen ? 'open' : 'closed'); } catch { /* storage unavailable */ }
   }, [panelOpen]);
 
   const searchContent = useCallback(async (query: string) => {
@@ -317,7 +317,7 @@ export function App({ source, embedded = false }: { source: Source; embedded?: b
     const sw = typeof navigator !== 'undefined' ? navigator.serviceWorker : undefined;
     if (!sw) return;
     const onMsg = (event: MessageEvent<{ type?: string; url?: string }>) => {
-      if (event.data?.type !== 'gnomcode:open-notification' || typeof event.data.url !== 'string') return;
+      if (event.data?.type !== 'noyce:open-notification' || typeof event.data.url !== 'string') return;
       const hashIdx = event.data.url.indexOf('#');
       if (hashIdx >= 0 && !embedded) {
         window.location.hash = event.data.url.slice(hashIdx);

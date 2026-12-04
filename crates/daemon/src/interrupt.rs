@@ -6,8 +6,8 @@ use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
 };
-use gnomcode_core::presence::{SessionPresence, classify_presence};
-use gnomcode_store::Database;
+use noyce_core::presence::{SessionPresence, classify_presence};
+use noyce_store::Database;
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
@@ -41,7 +41,7 @@ pub(crate) async fn command(db: &Arc<Mutex<Database>>, request: Value) -> Value 
     let Some(request_id) = request
         .get("request_id")
         .and_then(Value::as_str)
-        .filter(|id| gnomcode_core::approval::valid_id(id))
+        .filter(|id| noyce_core::approval::valid_id(id))
     else {
         return error("Missing or invalid request_id");
     };
@@ -63,7 +63,7 @@ pub(crate) async fn command(db: &Arc<Mutex<Database>>, request: Value) -> Value 
     let target = tokio::task::spawn_blocking(move || {
         let guard = database.blocking_lock();
         let sessions = guard.list_active_sessions(usize::MAX)?;
-        let hosted = gnomcode_pty::list_active_sessions();
+        let hosted = noyce_pty::list_active_sessions();
         let native =
             crate::remote::active_conversation_id(&guard, &requested_id, &sessions, &hosted)?;
         let host =
@@ -87,7 +87,7 @@ pub(crate) async fn command(db: &Arc<Mutex<Database>>, request: Value) -> Value 
                     .split_once(':')
                     .is_some_and(|(_, id)| approval.session_id == id)
         });
-        Ok::<_, gnomcode_store::Error>((host, running && !waiting))
+        Ok::<_, noyce_store::Error>((host, running && !waiting))
     })
     .await;
     let acknowledged = |sent: bool| json!({"type":"interrupt_ack", "session_id":id, "request_id":request_id, "sent":sent});
@@ -101,14 +101,14 @@ pub(crate) async fn command(db: &Arc<Mutex<Database>>, request: Value) -> Value 
             // A protocol host knows whether a turn is running and cancels it through the
             // agent's own protocol. A PTY host knows neither, so its turn is judged from the
             // transcript and ended with an Esc keystroke.
-            let busy = gnomcode_pty::turn_busy(&record).await;
+            let busy = noyce_pty::turn_busy(&record).await;
             // A question on screen (update menu, added-folder or trust screen) is not a turn,
             // and Esc would answer it: Claude's added-folder screen exits on Esc. Stop leaves it
             // alone and says what the agent waits for, so the chat can point at its terminal.
             let waiting = if busy == Some(true) {
                 None
             } else {
-                gnomcode_pty::setup_blocker(&record).await
+                noyce_pty::setup_blocker(&record).await
             };
             let not_running = || {
                 let mut reply = acknowledged(false);
@@ -118,20 +118,17 @@ pub(crate) async fn command(db: &Arc<Mutex<Database>>, request: Value) -> Value 
                 reply
             };
             match busy {
-                Some(true) => match gnomcode_pty::interrupt_turn(&record).await {
+                Some(true) => match noyce_pty::interrupt_turn(&record).await {
                     Ok(sent) => acknowledged(sent),
                     Err(_) => unconfirmed(),
                 },
                 None if transcript_says_running
                     && !matches!(
                         waiting,
-                        Some(
-                            gnomcode_pty::SetupBlocker::Setup
-                                | gnomcode_pty::SetupBlocker::TrustFolder
-                        )
+                        Some(noyce_pty::SetupBlocker::Setup | noyce_pty::SetupBlocker::TrustFolder)
                     ) =>
                 {
-                    match gnomcode_pty::send_input(&record, b"\x1b").await {
+                    match noyce_pty::send_input(&record, b"\x1b").await {
                         Ok(()) => acknowledged(true),
                         Err(_) => unconfirmed(),
                     }
@@ -175,12 +172,12 @@ mod tests {
 
     #[tokio::test]
     async fn interrupt_writes_one_escape_once_and_refuses_nonrunning_states() {
-        if std::env::var_os("GNOMCODE_TEST_INTERRUPT").is_none() {
+        if std::env::var_os("NOYCE_TEST_INTERRUPT").is_none() {
             let home = tempfile::tempdir().expect("isolated home");
             let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
                 .args(["--exact", "interrupt::tests::interrupt_writes_one_escape_once_and_refuses_nonrunning_states", "--nocapture"])
-                .env("GNOMCODE_TEST_INTERRUPT", "1")
-                .env("GNOMCODE_HOME", home.path())
+                .env("NOYCE_TEST_INTERRUPT", "1")
+                .env("NOYCE_HOME", home.path())
                 .output().expect("isolated process");
             assert!(
                 output.status.success(),
@@ -197,7 +194,7 @@ mod tests {
             http::{HeaderMap, StatusCode},
             routing::post,
         };
-        use gnomcode_core::{AgentId, Project, Session, SessionState, Surface};
+        use noyce_core::{AgentId, Project, Session, SessionState, Surface};
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -226,7 +223,7 @@ mod tests {
         let server = tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
         let repo = tempfile::tempdir().expect("workspace");
         let now = chrono::Utc::now();
-        let mut record = gnomcode_pty::SessionRecord {
+        let mut record = noyce_pty::SessionRecord {
             session_id: "interrupt-host".into(),
             agent: "codex".into(),
             repo_path: repo.path().to_string_lossy().into_owned(),
@@ -238,7 +235,7 @@ mod tests {
             started_at: (now - chrono::Duration::seconds(1)).to_rfc3339(),
             native_id: None,
         };
-        gnomcode_pty::save_session_record(&record).expect("host record");
+        noyce_pty::save_session_record(&record).expect("host record");
         let project = Project::from_origin(None, &record.repo_path, None);
         let mut session = Session {
             id: "codex:interrupt-native".into(),
@@ -253,7 +250,7 @@ mod tests {
             started_at: now,
             last_event_at: now,
         };
-        let checkpoint = gnomcode_store::SourceCheckpoint {
+        let checkpoint = noyce_store::SourceCheckpoint {
             file_path: "fixture".into(),
             last_read_offset: 0,
             file_size: 0,
@@ -261,7 +258,7 @@ mod tests {
             last_ingested_at: now,
         };
         let db = Arc::new(Mutex::new(
-            gnomcode_store::Database::open_in_memory().expect("database"),
+            noyce_store::Database::open_in_memory().expect("database"),
         ));
         db.lock()
             .await
@@ -359,7 +356,7 @@ mod tests {
             .commit_batch(&[], &[session], &[], &[], &[], &checkpoint)
             .expect("running tool");
         record.token = "fail-token".into();
-        gnomcode_pty::save_session_record(&record).expect("failing host");
+        noyce_pty::save_session_record(&record).expect("failing host");
         let failed_request =
             json!({"type":"interrupt", "session_id":record.session_id, "request_id":"failed-0001"});
         let failed = crate::remote::dispatch(&db, failed_request.clone()).await;
@@ -370,14 +367,14 @@ mod tests {
             rx.try_recv().is_err(),
             "ambiguous writes must not be retried"
         );
-        gnomcode_pty::remove_session_record(&record.session_id);
+        noyce_pty::remove_session_record(&record.session_id);
         server.abort();
     }
 
     #[tokio::test]
     async fn interrupt_rejects_missing_session_before_host_discovery() {
         let db = Arc::new(Mutex::new(
-            gnomcode_store::Database::open_in_memory().expect("database"),
+            noyce_store::Database::open_in_memory().expect("database"),
         ));
         let response =
             crate::remote::dispatch(&db, json!({"type":"interrupt", "request_id":"tap-1"})).await;
@@ -387,7 +384,7 @@ mod tests {
     #[tokio::test]
     async fn interrupt_requires_bounded_request_id() {
         let db = Arc::new(Mutex::new(
-            gnomcode_store::Database::open_in_memory().expect("database"),
+            noyce_store::Database::open_in_memory().expect("database"),
         ));
         for request_id in [
             json!(null),
@@ -413,7 +410,7 @@ mod tests {
         use tower::ServiceExt;
         let state = crate::api::AppState {
             db: Arc::new(Mutex::new(
-                gnomcode_store::Database::open_in_memory().expect("database"),
+                noyce_store::Database::open_in_memory().expect("database"),
             )),
             bearer_token: "local-token".into(),
             orchestrator: None,

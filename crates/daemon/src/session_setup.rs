@@ -2,7 +2,7 @@
 //! folder-trust question or another setup screen, and confirms folder trust for one explicit
 //! click from the console or a paired phone.
 //!
-//! Nothing here answers an agent on Gnomcode's own initiative, and nothing but the
+//! Nothing here answers an agent on Noyce's own initiative, and nothing but the
 //! folder-trust question can be answered from here: a login, key or update screen is only
 //! reported, so the person opens the agent terminal for it.
 
@@ -12,8 +12,8 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Json},
 };
-use gnomcode_pty::SetupBlocker;
-use gnomcode_store::Database;
+use noyce_pty::SetupBlocker;
+use noyce_store::Database;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -27,14 +27,14 @@ fn agent_name(agent: &str) -> &'static str {
     }
 }
 
-/// The live host that owns a conversation, if Gnomcode launched one for it.
-async fn host_of(db: &Arc<Mutex<Database>>, id: &str) -> Option<gnomcode_pty::SessionRecord> {
+/// The live host that owns a conversation, if Noyce launched one for it.
+async fn host_of(db: &Arc<Mutex<Database>>, id: &str) -> Option<noyce_pty::SessionRecord> {
     let database = Arc::clone(db);
     let id = id.to_owned();
     tokio::task::spawn_blocking(move || {
         let guard = database.blocking_lock();
         let sessions = guard.list_active_sessions(usize::MAX).ok()?;
-        let hosted = gnomcode_pty::list_active_sessions();
+        let hosted = noyce_pty::list_active_sessions();
         crate::remote::conversation_host(&guard, &id, &sessions, &hosted)
             .ok()?
             .cloned()
@@ -50,10 +50,10 @@ pub(crate) async fn status(db: &Arc<Mutex<Database>>, id: &str) -> Value {
     let Some(record) = host_of(db, id).await else {
         return json!({"type": "setup", "session_id": id, "blocker": null});
     };
-    let mut blocker = gnomcode_pty::setup_blocker(&record).await;
+    let mut blocker = noyce_pty::setup_blocker(&record).await;
     if blocker == Some(SetupBlocker::TrustFolder)
         && crate::approvals::project_trusted(db, id, &record.agent, "TrustFolder").await
-        && gnomcode_pty::confirm_trust(&record).await.unwrap_or(false)
+        && noyce_pty::confirm_trust(&record).await.unwrap_or(false)
     {
         blocker = None;
     }
@@ -63,9 +63,9 @@ pub(crate) async fn status(db: &Arc<Mutex<Database>>, id: &str) -> Value {
         "blocker": blocker,
         "agent": agent_name(&record.agent),
         "folder": record.repo_path,
-        "limit_message": gnomcode_pty::limit_message(&record).await,
+        "limit_message": noyce_pty::limit_message(&record).await,
         // Only a protocol host reports this; null means "ask the transcript", as before.
-        "busy": gnomcode_pty::turn_busy(&record).await,
+        "busy": noyce_pty::turn_busy(&record).await,
     })
 }
 
@@ -73,10 +73,10 @@ pub(crate) async fn status(db: &Arc<Mutex<Database>>, id: &str) -> Value {
 /// is no longer on the agent's screen; `Err` when the host cannot be reached.
 pub(crate) async fn trust_folder(db: &Arc<Mutex<Database>>, id: &str) -> Result<bool, ()> {
     let record = host_of(db, id).await.ok_or(())?;
-    if gnomcode_pty::setup_blocker(&record).await != Some(SetupBlocker::TrustFolder) {
+    if noyce_pty::setup_blocker(&record).await != Some(SetupBlocker::TrustFolder) {
         return Ok(false);
     }
-    let confirmed = gnomcode_pty::confirm_trust(&record).await.map_err(|_| ())?;
+    let confirmed = noyce_pty::confirm_trust(&record).await.map_err(|_| ())?;
     if confirmed {
         tracing::info!(agent = %record.agent, "folder trust confirmed by the user");
     }

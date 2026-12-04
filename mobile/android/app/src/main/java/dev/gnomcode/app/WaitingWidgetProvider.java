@@ -24,7 +24,7 @@ public class WaitingWidgetProvider extends AppWidgetProvider {
         String detail;
         if (snap == null) {
             headline = "Not synced";
-            detail = "Sign in to Gnomcode Remote";
+            detail = "Sign in to Noyce Remote";
         } else if (n == 0) {
             headline = "All agents idle";
             detail = "Nothing needs you";

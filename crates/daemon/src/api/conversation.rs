@@ -56,7 +56,7 @@ pub(crate) fn validate_search_params(
     to: Option<&str>,
     limit: Option<usize>,
     offset: Option<usize>,
-) -> Result<(String, gnomcode_store::ChatSearchFilters), String> {
+) -> Result<(String, noyce_store::ChatSearchFilters), String> {
     let query = raw_query.unwrap_or("").trim();
     if query.is_empty() {
         return Err("Enter at least one search term to search messages.".to_owned());
@@ -112,7 +112,7 @@ pub(crate) fn validate_search_params(
     let offset = offset.unwrap_or(0).min(MAX_SEARCH_OFFSET);
     Ok((
         query.to_owned(),
-        gnomcode_store::ChatSearchFilters {
+        noyce_store::ChatSearchFilters {
             project: project.map(str::to_owned),
             agent,
             from,
@@ -194,11 +194,8 @@ pub(super) async fn chat_get_handler(
     let db = state.db.lock().await;
     let sessions = db.list_active_sessions(usize::MAX).unwrap_or_default();
     let requested = id.clone();
-    let id = crate::remote::conversation_session_id(
-        &id,
-        &sessions,
-        &gnomcode_pty::list_active_sessions(),
-    );
+    let id =
+        crate::remote::conversation_session_id(&id, &sessions, &noyce_pty::list_active_sessions());
     match crate::remote::conversation_chat(
         &db,
         &requested,
@@ -208,8 +205,8 @@ pub(super) async fn chat_get_handler(
         query.before.as_deref(),
     ) {
         Ok(events) => {
-            let mut cleaned = gnomcode_adapters::codex::clean_stored_conversation(
-                gnomcode_adapters::antigravity::clean_stored_conversation(events),
+            let mut cleaned = noyce_adapters::codex::clean_stored_conversation(
+                noyce_adapters::antigravity::clean_stored_conversation(events),
             );
             rewrite_codex_image_refs(&db, &requested, &mut cleaned);
             Ok(Json(cleaned))
@@ -222,13 +219,13 @@ const IMAGE_PLACEHOLDER: &str = "[Image attachment: preview unavailable in impor
 const MAX_IMPORTED_IMAGE_BYTES: u64 = 5 * 1024 * 1024;
 
 fn rewrite_codex_image_refs(
-    db: &gnomcode_store::Database,
+    db: &noyce_store::Database,
     conversation_id: &str,
-    events: &mut [gnomcode_core::ChatEvent],
+    events: &mut [noyce_core::ChatEvent],
 ) {
     let encoded_conv = urlencoding_segment(conversation_id);
     for event in events {
-        if event.role != gnomcode_core::ChatRole::User
+        if event.role != noyce_core::ChatRole::User
             || !event.content.contains(IMAGE_PLACEHOLDER)
             || !event.session_id.starts_with("codex:")
         {
@@ -266,14 +263,14 @@ fn urlencoding_segment(raw: &str) -> String {
 }
 
 fn read_event_codex_image_tags(
-    db: &gnomcode_store::Database,
+    db: &noyce_store::Database,
     session_id: &str,
     turn_index: i64,
 ) -> Option<Vec<(String, String)>> {
     let raw_sid = session_id.strip_prefix("codex:")?;
     let rollout_path = db.find_codex_rollout_path(raw_sid).ok().flatten()?;
     let offset = u64::try_from(turn_index).ok()?;
-    let mut file = gnomcode_platform::open_shared_read(std::path::Path::new(&rollout_path)).ok()?;
+    let mut file = noyce_platform::open_shared_read(std::path::Path::new(&rollout_path)).ok()?;
     use std::io::{BufRead, Seek, SeekFrom};
     file.seek(SeekFrom::Start(offset)).ok()?;
     let mut line = String::new();
@@ -285,7 +282,7 @@ fn read_event_codex_image_tags(
         if part.get("type").and_then(Value::as_str) == Some("input_text")
             && let Some(text) = part.get("text").and_then(Value::as_str)
         {
-            let (_, found) = gnomcode_core::redact::strip_image_tags(text);
+            let (_, found) = noyce_core::redact::strip_image_tags(text);
             tags.extend(found);
         }
     }
@@ -311,7 +308,7 @@ fn is_allowed_imported_image_path(
     if !meta.is_file() || meta.len() > MAX_IMPORTED_IMAGE_BYTES {
         return None;
     }
-    let mut roots = vec![gnomcode_platform::gnomcode_home(), std::env::temp_dir()];
+    let mut roots = vec![noyce_platform::noyce_home(), std::env::temp_dir()];
     if let Ok(codex_home) = std::env::var("CODEX_HOME") {
         roots.push(std::path::PathBuf::from(codex_home));
     } else if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))
@@ -340,7 +337,7 @@ pub(super) async fn conversation_image_handler(
         let resolved_id = crate::remote::conversation_session_id(
             &id,
             &sessions,
-            &gnomcode_pty::list_active_sessions(),
+            &noyce_pty::list_active_sessions(),
         );
         let repo_root = sessions
             .iter()
@@ -376,7 +373,7 @@ pub(super) async fn conversation_image_handler(
         .map_err(|_| StatusCode::NOT_FOUND)?;
     let data_url = format!(
         "data:{mime};base64,{}",
-        gnomcode_core::file_preview::encode_base64(&bytes)
+        noyce_core::file_preview::encode_base64(&bytes)
     );
     Ok(Json(json!({
         "available": true,
@@ -397,7 +394,7 @@ pub(super) async fn chat_delete_handler(
     let _control = crate::CONVERSATION_CONTROL.lock().await;
     let db = state.db.lock().await;
     let sessions = db.list_active_sessions(usize::MAX).unwrap_or_default();
-    let hosted = gnomcode_pty::list_active_sessions();
+    let hosted = noyce_pty::list_active_sessions();
     let native = crate::remote::active_conversation_id(&db, &id, &sessions, &hosted)
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let host = sessions
@@ -426,7 +423,7 @@ pub(super) async fn list_conversations_handler(
         .list_active_sessions(usize::MAX)
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let mut rows =
-        crate::remote::conversation_sessions(&db, &sessions, &gnomcode_pty::list_active_sessions())
+        crate::remote::conversation_sessions(&db, &sessions, &noyce_pty::list_active_sessions())
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     crate::remote::nest_subagents(&mut rows);
     let page = crate::remote::conversation_page(
@@ -445,7 +442,7 @@ mod tests {
     use super::*;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
-    use gnomcode_store::Database;
+    use noyce_store::Database;
     use std::sync::Arc;
     use tokio::sync::Mutex;
     use tower::ServiceExt as _;
@@ -453,21 +450,21 @@ mod tests {
     #[tokio::test]
     async fn chat_endpoints_retrieve_and_hard_delete_history() {
         let db = Database::open_in_memory().expect("database");
-        let project = gnomcode_core::Project::from_origin(None, "C:\\repo", None);
-        let session = gnomcode_core::Session {
+        let project = noyce_core::Project::from_origin(None, "C:\\repo", None);
+        let session = noyce_core::Session {
             id: "chat-test-session".to_owned(),
-            agent: gnomcode_core::AgentId::ClaudeCode,
-            surface: gnomcode_core::Surface::Cli,
+            agent: noyce_core::AgentId::ClaudeCode,
+            surface: noyce_core::Surface::Cli,
             project_id: project.id.clone(),
             parent_session_id: None,
             model: Some("claude-3-5-sonnet".to_owned()),
             title: None,
-            state: gnomcode_core::SessionState::Idle,
+            state: noyce_core::SessionState::Idle,
             pid: Some(100),
             started_at: chrono::Utc::now(),
             last_event_at: chrono::Utc::now(),
         };
-        let cp = gnomcode_store::SourceCheckpoint {
+        let cp = noyce_store::SourceCheckpoint {
             file_path: "/path/to/c.jsonl".to_owned(),
             last_read_offset: 0,
             file_size: 0,
@@ -479,11 +476,11 @@ mod tests {
             .commit_batch(&[project], &[session], &[], &[], &[], &cp)
             .expect("commit");
 
-        let evt = gnomcode_core::ChatEvent {
+        let evt = noyce_core::ChatEvent {
             event_id: "evt-test-1".to_owned(),
             session_id: "chat-test-session".to_owned(),
             turn_index: 1,
-            role: gnomcode_core::ChatRole::User,
+            role: noyce_core::ChatRole::User,
             content: "Please inspect tests".to_owned(),
             tool_name: None,
             status: None,
@@ -517,7 +514,7 @@ mod tests {
         )
         .expect("json");
         assert_eq!(titles["sessions"][0]["title"], "Please inspect tests");
-        // Every row says whether Gnomcode can send to it. This observed chat has no host or
+        // Every row says whether Noyce can send to it. This observed chat has no host or
         // launch, so it is watch-only.
         assert_eq!(titles["sessions"][0]["managed"], false);
 
@@ -534,7 +531,7 @@ mod tests {
         let body = axum::body::to_bytes(res_get.into_body(), 16384)
             .await
             .expect("body");
-        let events: Vec<gnomcode_core::ChatEvent> = serde_json::from_slice(&body).expect("json");
+        let events: Vec<noyce_core::ChatEvent> = serde_json::from_slice(&body).expect("json");
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].content, "Please inspect tests");
 
@@ -563,7 +560,7 @@ mod tests {
         let body_after = axum::body::to_bytes(res_get_after.into_body(), 16384)
             .await
             .expect("body");
-        let events_after: Vec<gnomcode_core::ChatEvent> =
+        let events_after: Vec<noyce_core::ChatEvent> =
             serde_json::from_slice(&body_after).expect("json");
         assert!(events_after.is_empty());
     }
@@ -599,33 +596,32 @@ mod tests {
         std::fs::write(&rollout_path, format!("{line0_str}{line1}\n")).expect("write rollout");
 
         let mut db = Database::open_in_memory().expect("database");
-        let project =
-            gnomcode_core::Project::from_origin(None, &dir.path().to_string_lossy(), None);
-        let session = gnomcode_core::Session {
+        let project = noyce_core::Project::from_origin(None, &dir.path().to_string_lossy(), None);
+        let session = noyce_core::Session {
             id: "codex:img-test-raw".into(),
-            agent: gnomcode_core::AgentId::Codex,
+            agent: noyce_core::AgentId::Codex,
             project_id: project.id.clone(),
-            surface: gnomcode_core::Surface::Cli,
+            surface: noyce_core::Surface::Cli,
             title: None,
             model: None,
             parent_session_id: None,
-            state: gnomcode_core::SessionState::Idle,
+            state: noyce_core::SessionState::Idle,
             pid: None,
             started_at: chrono::Utc::now(),
             last_event_at: chrono::Utc::now(),
         };
-        let event = gnomcode_core::ChatEvent {
+        let event = noyce_core::ChatEvent {
             event_id: format!("codex:img-test-raw:{offset}"),
             session_id: "codex:img-test-raw".into(),
             turn_index: offset,
-            role: gnomcode_core::ChatRole::User,
+            role: noyce_core::ChatRole::User,
             content: "Inspect this\n\n[Image attachment: preview unavailable in imported history]"
                 .into(),
             tool_name: None,
             status: None,
             created_at: chrono::Utc::now(),
         };
-        let cp = gnomcode_store::SourceCheckpoint {
+        let cp = noyce_store::SourceCheckpoint {
             file_path: rollout_path.to_string_lossy().into_owned(),
             last_read_offset: 0,
             file_size: 10,
@@ -667,30 +663,30 @@ mod tests {
 
     #[tokio::test]
     async fn search_messages_endpoint_validates_filters_and_paginates() {
-        let mut db = gnomcode_store::Database::open_in_memory().expect("db");
-        let p1 = gnomcode_core::Project {
+        let mut db = noyce_store::Database::open_in_memory().expect("db");
+        let p1 = noyce_core::Project {
             id: "proj-alpha".into(),
             canonical_key: "alpha".into(),
             repo_root: "/repo/alpha".into(),
             name: "Alpha".into(),
             git_branch: Some("main".into()),
         };
-        let p2 = gnomcode_core::Project {
+        let p2 = noyce_core::Project {
             id: "proj-beta".into(),
             canonical_key: "beta".into(),
             repo_root: "/repo/beta".into(),
             name: "Beta".into(),
             git_branch: Some("main".into()),
         };
-        let s1 = gnomcode_core::Session {
+        let s1 = noyce_core::Session {
             id: "claude:s1".into(),
-            agent: gnomcode_core::AgentId::ClaudeCode,
-            surface: gnomcode_core::Surface::Cli,
+            agent: noyce_core::AgentId::ClaudeCode,
+            surface: noyce_core::Surface::Cli,
             project_id: "proj-alpha".into(),
             parent_session_id: None,
             model: Some("claude-sonnet-4".into()),
             title: Some("Fix webhook retries".into()),
-            state: gnomcode_core::SessionState::Idle,
+            state: noyce_core::SessionState::Idle,
             pid: None,
             started_at: chrono::DateTime::parse_from_rfc3339("2026-11-10T10:00:00Z")
                 .expect("ts")
@@ -699,15 +695,15 @@ mod tests {
                 .expect("ts")
                 .with_timezone(&chrono::Utc),
         };
-        let s2 = gnomcode_core::Session {
+        let s2 = noyce_core::Session {
             id: "codex:s2".into(),
-            agent: gnomcode_core::AgentId::Codex,
-            surface: gnomcode_core::Surface::Cli,
+            agent: noyce_core::AgentId::Codex,
+            surface: noyce_core::Surface::Cli,
             project_id: "proj-beta".into(),
             parent_session_id: None,
             model: Some("o3".into()),
             title: Some("Deploy worker".into()),
-            state: gnomcode_core::SessionState::Idle,
+            state: noyce_core::SessionState::Idle,
             pid: None,
             started_at: chrono::DateTime::parse_from_rfc3339("2026-11-12T10:00:00Z")
                 .expect("ts")
@@ -717,11 +713,11 @@ mod tests {
                 .with_timezone(&chrono::Utc),
         };
         let events = vec![
-            gnomcode_core::ChatEvent {
+            noyce_core::ChatEvent {
                 event_id: "evt-1".into(),
                 session_id: "claude:s1".into(),
                 turn_index: 1,
-                role: gnomcode_core::ChatRole::User,
+                role: noyce_core::ChatRole::User,
                 content: "Webhook delivery fails when signature header is missing".into(),
                 tool_name: None,
                 status: None,
@@ -729,11 +725,11 @@ mod tests {
                     .expect("ts")
                     .with_timezone(&chrono::Utc),
             },
-            gnomcode_core::ChatEvent {
+            noyce_core::ChatEvent {
                 event_id: "evt-2".into(),
                 session_id: "codex:s2".into(),
                 turn_index: 1,
-                role: gnomcode_core::ChatRole::Assistant,
+                role: noyce_core::ChatRole::Assistant,
                 content: "Added webhook backoff retry queue".into(),
                 tool_name: None,
                 status: None,
@@ -742,7 +738,7 @@ mod tests {
                     .with_timezone(&chrono::Utc),
             },
         ];
-        let cp = gnomcode_store::SourceCheckpoint {
+        let cp = noyce_store::SourceCheckpoint {
             file_path: "test-search.jsonl".into(),
             last_read_offset: 0,
             file_size: 10,

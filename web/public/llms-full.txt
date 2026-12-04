@@ -1,6 +1,6 @@
-# Gnomcode Technical Specification & Model Reference
+# Noyce Technical Specification & Model Reference
 
-Gnomcode is an open-source (Apache-2.0), local-first Agentic Development Environment for Claude Code, Codex and Antigravity. Release builds are available for Windows, macOS, Linux and Android (signed APK), and the CLI installs with `npm install -g gnomcode`.
+Noyce is an open-source (Apache-2.0), local-first Agentic Development Environment for Claude Code, Codex and Antigravity. Release builds are available for Windows, macOS, Linux and Android (signed APK), and the CLI installs with `npm install -g @noycedev/cli`.
 
 ## Current features (v1.5.0)
 - Workspace: instance-based panes, dockable Overview, saved layout presets in a grid of up to 9x9, and an embedded browser pane with a persistent profile.
@@ -18,7 +18,7 @@ Gnomcode is an open-source (Apache-2.0), local-first Agentic Development Environ
 ## Architectural Principles & Invariants
 1. Local-First & Privacy: Redacted conversation history is stored strictly on the local machine in SQLite. Unencrypted chat content is never sent to cloud sync. Unrelated file contents and tool outputs are filtered prior to persistence.
 2. Read-Only by Default: Only explicit user commands modify agent configuration; backups are created automatically.
-3. Fail-Open: Hooks and integrations timeout within 50 ms and never block developer agent workflows if Gnomcode is unreachable.
+3. Fail-Open: Hooks and integrations timeout within 50 ms and never block developer agent workflows if Noyce is unreachable.
 4. Zero Telemetry: No analytics or user tracking. Only opt-in pricing refreshes, opt-out update manifest checks, and opt-in encrypted remote pairing exist.
 5. Loopback Security: The local daemon binds strictly to 127.0.0.1 with bearer token authorization and Host/Origin validation.
 6. Declared Trust Levels: All numerical metrics state their accuracy: `exact`, `estimated`, `api`, or `unknown`.
@@ -26,7 +26,7 @@ Gnomcode is an open-source (Apache-2.0), local-first Agentic Development Environ
 
 ## Model Handoff Architecture
 When switching models mid-task (e.g. from Claude Code to Codex, or Codex to Antigravity):
-1. Gnomcode inspects git diffs and untracked files in the active workspace.
+1. Noyce inspects git diffs and untracked files in the active workspace.
 2. It extracts recent prompt objectives and conversation milestones from the local redaction store.
 3. It packages this state into a compact briefing prompt.
 4. It launches the target agent CLI with the compiled handoff.
@@ -40,11 +40,11 @@ When switching models mid-task (e.g. from Claude Code to Codex, or Codex to Anti
 
 ## URL Routes
 - Marketing & Docs:
-  - https://gnomcode.vercel.app/ (Landing page)
-  - https://gnomcode.vercel.app/downloads (Binaries and packages)
-  - https://gnomcode.vercel.app/changelog (Release notes)
-  - https://gnomcode.vercel.app/docs (Documentation root)
-  - https://gnomcode.vercel.app/privacy (Privacy policy)
-  - https://gnomcode.vercel.app/terms (Terms of service)
+  - https://noyce.dev/ (Landing page)
+  - https://noyce.dev/downloads (Binaries and packages)
+  - https://noyce.dev/changelog (Release notes)
+  - https://noyce.dev/docs (Documentation root)
+  - https://noyce.dev/privacy (Privacy policy)
+  - https://noyce.dev/terms (Terms of service)
 - App (PWA):
-  - https://gnomcode.vercel.app/console (the app: chats, approvals, limits, usage, settings and pairing; the old /remote, /app and /settings links redirect here)
+  - https://noyce.dev/console (the app: chats, approvals, limits, usage, settings and pairing; the old /remote, /app and /settings links redirect here)

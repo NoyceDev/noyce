@@ -1,12 +1,12 @@
 //! "Continue here" for imported provider sessions (roadmap F2, ADR 0053).
 //!
-//! An imported session was started outside Gnomcode. Continuing it reopens the same native
+//! An imported session was started outside Noyce. Continuing it reopens the same native
 //! conversation through the agent's own resume command, in the working folder the session
-//! recorded, hosted in a Gnomcode terminal. No permission-skipping flag is ever passed: the
-//! command comes from `gnomcode_pty::resume_session`, which only adds `resume <id>` /
+//! recorded, hosted in a Noyce terminal. No permission-skipping flag is ever passed: the
+//! command comes from `noyce_pty::resume_session`, which only adds `resume <id>` /
 //! `--resume <id>`.
 
-use gnomcode_store::Database;
+use noyce_store::Database;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use thiserror::Error;
@@ -20,21 +20,21 @@ pub(crate) enum ContinueHereError {
     NotFound,
     /// The agent has no supported native resume command.
     // Kept for agent names stored by older builds.
-    #[error("{0} sessions cannot be resumed from Gnomcode yet. Start a new conversation instead.")]
+    #[error("{0} sessions cannot be resumed from Noyce yet. Start a new conversation instead.")]
     UnsupportedAgent(String),
     /// The session was started on a non-CLI surface (e.g. Antigravity 2.0 IDE or desktop app).
     #[error(
-        "Sessions started in {0} cannot be resumed from Gnomcode. Start a new conversation here instead."
+        "Sessions started in {0} cannot be resumed from Noyce. Start a new conversation here instead."
     )]
     UnsupportedSurface(String),
     /// The session never recorded a working folder, or the folder is gone.
     #[error(
-        "This session has no recorded working folder on this computer, so Gnomcode cannot resume it safely. Start a new conversation in the project instead."
+        "This session has no recorded working folder on this computer, so Noyce cannot resume it safely. Start a new conversation in the project instead."
     )]
     NoFolder,
     /// The native resume id is missing or not shaped like the agent's ids.
     #[error(
-        "This session has no usable native resume id, so Gnomcode cannot resume it. Start a new conversation instead."
+        "This session has no usable native resume id, so Noyce cannot resume it. Start a new conversation instead."
     )]
     NoResumeId,
     /// The store could not be read or written.
@@ -87,7 +87,7 @@ pub(crate) fn plan(db: &Database, id: &str) -> Result<ResumePlan, ContinueHereEr
         return Err(ContinueHereError::UnsupportedAgent(target.agent));
     }
     if target.surface != "cli" {
-        let label = gnomcode_core::surface_label(&target.agent, &target.surface)
+        let label = noyce_core::surface_label(&target.agent, &target.surface)
             .unwrap_or(&target.surface)
             .to_owned();
         return Err(ContinueHereError::UnsupportedSurface(label));
@@ -100,7 +100,7 @@ pub(crate) fn plan(db: &Database, id: &str) -> Result<ResumePlan, ContinueHereEr
         .ok_or(ContinueHereError::NoFolder)?;
     let native_id = id
         .strip_prefix(&format!("{}:", target.agent))
-        .filter(|raw| gnomcode_pty::resume_command(&target.agent, &folder, raw).is_ok())
+        .filter(|raw| noyce_pty::resume_command(&target.agent, &folder, raw).is_ok())
         .ok_or(ContinueHereError::NoResumeId)?
         .to_owned();
     Ok(ResumePlan {
@@ -153,8 +153,8 @@ pub(crate) async fn continue_here(
         .await
         .conversation_id(id)
         .map_err(|_| ContinueHereError::Store)?;
-    gnomcode_pty::set_attachment_folder_key(&host, &conversation);
-    let record = gnomcode_pty::resume_session(&host, &plan.agent, &plan.folder, &plan.native_id)
+    noyce_pty::set_attachment_folder_key(&host, &conversation);
+    let record = noyce_pty::resume_session(&host, &plan.agent, &plan.folder, &plan.native_id)
         .await
         .map_err(|_| ContinueHereError::Launch)?;
     adopt(&*db.lock().await, id, &record.session_id, &plan)?;
@@ -200,7 +200,7 @@ pub(crate) async fn post_handler(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gnomcode_core::{AgentId, Project, Session, SessionState, Surface};
+    use noyce_core::{AgentId, Project, Session, SessionState, Surface};
     use std::path::Path;
 
     fn db_with_session(id: &str, agent: AgentId, cwd: Option<&Path>) -> Database {
@@ -220,7 +220,7 @@ mod tests {
             started_at: now,
             last_event_at: now,
         };
-        let checkpoint = gnomcode_store::SourceCheckpoint {
+        let checkpoint = noyce_store::SourceCheckpoint {
             file_path: "fixture".into(),
             last_read_offset: 0,
             file_size: 0,
@@ -257,7 +257,7 @@ mod tests {
             plan(&db, "codex:abc"),
             Err(ContinueHereError::NoFolder)
         ));
-        let gone = std::env::temp_dir().join("gnomcode-continue-here-missing-folder");
+        let gone = std::env::temp_dir().join("noyce-continue-here-missing-folder");
         let db = db_with_session("codex:abc", AgentId::Codex, Some(&gone));
         assert!(matches!(
             plan(&db, "codex:abc"),
@@ -293,14 +293,14 @@ mod tests {
         let db = db_with_session("antigravity:x1", AgentId::Antigravity, Some(folder.path()));
         let plan = plan(&db, "antigravity:x1").expect("plan");
         assert_eq!(plan.native_id, "x1");
-        let command = gnomcode_pty::resume_command("antigravity", folder.path(), &plan.native_id)
-            .expect("cmd");
+        let command =
+            noyce_pty::resume_command("antigravity", folder.path(), &plan.native_id).expect("cmd");
         assert!(command.arguments.join(" ").ends_with("--mode plan"));
     }
 
     #[test]
     fn plan_rejects_non_cli_external_surfaces() {
-        use gnomcode_core::{AgentId, Project, Session, SessionState, Surface};
+        use noyce_core::{AgentId, Project, Session, SessionState, Surface};
         let folder = tempfile::tempdir().expect("folder");
         let project = Project::from_origin(None, &folder.path().to_string_lossy(), None);
         let now = chrono::Utc::now();
@@ -317,7 +317,7 @@ mod tests {
             started_at: now,
             last_event_at: now,
         };
-        let checkpoint = gnomcode_store::SourceCheckpoint {
+        let checkpoint = noyce_store::SourceCheckpoint {
             file_path: "fixture".into(),
             last_read_offset: 0,
             file_size: 0,
@@ -360,7 +360,7 @@ mod tests {
     fn resume_command_never_carries_permission_skipping_flags() {
         let folder = tempfile::tempdir().expect("folder");
         for agent in ["codex", "claude-code", "antigravity"] {
-            let command = gnomcode_pty::resume_command(agent, folder.path(), "abc").expect("cmd");
+            let command = noyce_pty::resume_command(agent, folder.path(), "abc").expect("cmd");
             let all = command.arguments.join(" ");
             assert!(
                 !all.contains("dangerously") && !all.contains("yolo"),

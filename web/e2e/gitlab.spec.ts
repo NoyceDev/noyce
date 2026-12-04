@@ -171,7 +171,7 @@ test('GitLab settings explains a bare 404 instead of showing it raw', async ({ p
   await page.getByRole('button', { name: /Settings/i }).first().click();
   await page.getByRole('button', { name: 'GitLab', exact: true }).click();
   await page.getByRole('button', { name: 'Test connection' }).click();
-  await expect(page.getByRole('alert')).toContainText('GitLab could not find what Gnomcode asked for');
+  await expect(page.getByRole('alert')).toContainText('GitLab could not find what Noyce asked for');
 });
 
 test('gitlab: Approve explains a refusal, then shows Approved by you', async ({ page, openApp }) => {

@@ -3,8 +3,8 @@
 # -Quick: skips Rust entirely when the branch changes no .rs or Cargo files; otherwise fmt, plus
 # clippy and tests only for -RustPackages. E2E runs only the -E2ESpecs spec files.
 # CI on the integration branch runs everything.
-# Parallel worktrees each claim one of three build lanes (..\gnomcode-build\lane-N, override
-# with GNOMCODE_CHECK_LANES). The binary under test is copied out of the lane, so parallel
+# Parallel worktrees each claim one of three build lanes (..\noyce-build\lane-N, override
+# with NOYCE_CHECK_LANES). The binary under test is copied out of the lane, so parallel
 # checks never test each other's builds.
 param(
   [switch]$SkipE2E,
@@ -14,9 +14,9 @@ param(
   [string[]]$E2ESpecs = @()
 )
 $ErrorActionPreference = 'Continue'
-# Local e2e is opt-in (GNOMCODE_LOCAL_E2E=1): CI on next runs the full e2e suite, and a local
+# Local e2e is opt-in (NOYCE_LOCAL_E2E=1): CI on next runs the full e2e suite, and a local
 # full app build costs 15+ minutes when many worktrees check at once.
-if (-not $env:GNOMCODE_LOCAL_E2E) { $SkipE2E = $true }
+if (-not $env:NOYCE_LOCAL_E2E) { $SkipE2E = $true }
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 $failed = @()
@@ -24,8 +24,8 @@ $failed = @()
 # Build lanes: cargo lets one build use a target dir at a time, so parallel checks from
 # several worktrees each take the first free lane instead of queueing on one folder.
 # A lane is claimed for the whole run; a lane whose owner process is gone is reclaimed.
-$laneRoot = if ($env:GNOMCODE_CHECK_LANES) { $env:GNOMCODE_CHECK_LANES } else { Join-Path (Split-Path $root -Parent) 'gnomcode-build' }
-$laneCount = if ($env:GNOMCODE_CHECK_LANE_COUNT) { [int]$env:GNOMCODE_CHECK_LANE_COUNT } else { 6 }
+$laneRoot = if ($env:NOYCE_CHECK_LANES) { $env:NOYCE_CHECK_LANES } else { Join-Path (Split-Path $root -Parent) 'noyce-build' }
+$laneCount = if ($env:NOYCE_CHECK_LANE_COUNT) { [int]$env:NOYCE_CHECK_LANE_COUNT } else { 6 }
 $laneLock = $null
 while (-not $laneLock) {
   foreach ($i in 1..$laneCount) {
@@ -47,11 +47,11 @@ while (-not $laneLock) {
 }
 Write-Host "==> build lane: $env:CARGO_TARGET_DIR"
 # Lanes are shared by worktrees. Cargo decides freshness of workspace crates by file times, so a
-# lane last used by another worktree can reuse that worktree's gnomcode-* builds. When the lane
+# lane last used by another worktree can reuse that worktree's noyce-* builds. When the lane
 # changes worktree, drop only the workspace crates' fingerprints; dependencies stay cached.
 $ownerFile = Join-Path $env:CARGO_TARGET_DIR '.worktree'
 if ((Get-Content $ownerFile -ErrorAction SilentlyContinue) -ne $root) {
-  Get-ChildItem (Join-Path $env:CARGO_TARGET_DIR 'debug\.fingerprint') -Directory -Filter 'gnomcode*' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+  Get-ChildItem (Join-Path $env:CARGO_TARGET_DIR 'debug\.fingerprint') -Directory -Filter 'noyce*' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
   Set-Content -Path $ownerFile -Value $root
 }
 # Check builds need no debugger info or incremental cache (useless across worktrees):
@@ -102,21 +102,21 @@ Step 'desktop tests' { Push-Location apps/desktop; npm test 2>&1 | Select-Object
 
 if (-not $SkipE2E) {
   $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'target' }
-  $lock = Join-Path $target '.gnomcode-e2e-build.lock'
+  $lock = Join-Path $target '.noyce-e2e-build.lock'
   New-Item -ItemType Directory -Force -Path $target | Out-Null
   while ($true) {
     try { New-Item -ItemType Directory -Path $lock -ErrorAction Stop | Out-Null; break } catch { Start-Sleep -Seconds 5 }
   }
-  $binary = Join-Path $root 'target-e2e\gnomcode.exe'
+  $binary = Join-Path $root 'target-e2e\noyce.exe'
   try {
     Step 'embed console' { node scripts/build-local-console.mjs | Select-Object -Last 1 }
-    Step 'build gnomcode' { cargo build -p gnomcode 2>$null }
+    Step 'build noyce' { cargo build -p noyce 2>$null }
     New-Item -ItemType Directory -Force -Path (Split-Path $binary) | Out-Null
-    Copy-Item (Join-Path $target 'debug\gnomcode.exe') $binary -Force
+    Copy-Item (Join-Path $target 'debug\noyce.exe') $binary -Force
   } finally {
     Remove-Item $lock -Force -Recurse -ErrorAction SilentlyContinue
   }
-  $env:GNOMCODE_BINARY = $binary
+  $env:NOYCE_BINARY = $binary
   $out = Join-Path $root 'web\test-results'
   Step 'e2e' {
     Push-Location web

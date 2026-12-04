@@ -69,7 +69,7 @@ impl HibernationSettings {
 /// Snapshot of a session's activity used to evaluate idle hibernation eligibility.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HibernateCandidate {
-    /// True if Gnomcode launched/manages this session's PTY process.
+    /// True if Noyce launched/manages this session's PTY process.
     pub is_managed: bool,
     /// True if the session is already hibernated.
     pub already_hibernated: bool,
@@ -90,7 +90,7 @@ pub enum SkipReason {
     Disabled,
     /// Session is already hibernated.
     AlreadyHibernated,
-    /// External/observed session is read-only and never stopped by Gnomcode.
+    /// External/observed session is read-only and never stopped by Noyce.
     NotManaged,
     /// Agent is actively working on a turn.
     Working,

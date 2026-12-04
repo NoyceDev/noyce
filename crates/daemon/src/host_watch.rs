@@ -5,8 +5,8 @@
 //! Each host already judges its own screen (`/health` reports `setup`); this only asks every few
 //! seconds and remembers the answer. Nothing here answers a question.
 
-use gnomcode_pty::SetupBlocker;
-use gnomcode_store::Database;
+use noyce_pty::SetupBlocker;
+use noyce_store::Database;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
@@ -59,12 +59,12 @@ pub(crate) async fn poll(db: &Arc<Mutex<Database>>) {
         }
         state.last = Some(Instant::now());
     }
-    let hosts = gnomcode_pty::list_active_sessions();
+    let hosts = noyce_pty::list_active_sessions();
     // Asked together, so a slow host never holds up queued delivery in the same tick.
     let answers = futures_util::future::join_all(
         hosts
             .iter()
-            .map(|record| tokio::time::timeout(HOST_TIMEOUT, gnomcode_pty::setup_blocker(record))),
+            .map(|record| tokio::time::timeout(HOST_TIMEOUT, noyce_pty::setup_blocker(record))),
     )
     .await;
     let previous = watch()

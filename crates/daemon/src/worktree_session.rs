@@ -1,8 +1,8 @@
 //! Git worktree per session: create, merge, discard and open a pull request (roadmap F1, ADR 0051).
 //!
-//! A worktree session runs its agent in a separate checkout under the Gnomcode data folder
+//! A worktree session runs its agent in a separate checkout under the Noyce data folder
 //! (`<home>/worktrees`, never the system temp folder), on its own branch. Everything here runs
-//! `git` (and optionally `gh`) with fixed arguments and paths taken from Gnomcode's own records,
+//! `git` (and optionally `gh`) with fixed arguments and paths taken from Noyce's own records,
 //! never from request text. Nothing forces, rebases or switches the user's branch: a merge
 //! happens only when the user asks for it, only into the branch the worktree was cut from, and
 //! only when that branch is already checked out and clean in the original repository.
@@ -41,7 +41,7 @@ pub(crate) enum WorktreeError {
     NotFound,
     #[error("Stop this session first: its agent is still using the worktree.")]
     InUse,
-    #[error("Check out \"{base}\" in {repo} first. Gnomcode never switches your branch for you.")]
+    #[error("Check out \"{base}\" in {repo} first. Noyce never switches your branch for you.")]
     BaseNotCheckedOut { base: String, repo: String },
     #[error(
         "{repo} has uncommitted changes to tracked files. Commit or stash them, then try again."
@@ -85,7 +85,7 @@ impl WorktreeError {
     }
 }
 
-/// What Gnomcode remembers about one worktree session.
+/// What Noyce remembers about one worktree session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct WorktreeRecord {
     pub(crate) session_id: String,
@@ -124,7 +124,7 @@ pub(crate) struct WorktreeStatus {
 
 /// Where managed worktrees and their records live.
 pub(crate) fn managed_root() -> PathBuf {
-    gnomcode_platform::gnomcode_home().join("worktrees")
+    noyce_platform::worktrees_root()
 }
 
 fn record_path(root: &Path, session_id: &str) -> PathBuf {
@@ -163,7 +163,7 @@ async fn remove_record(root: &Path, session_id: &str) -> Result<(), WorktreeErro
             && error.kind() != std::io::ErrorKind::NotFound
         {
             return Err(WorktreeError::Io(format!(
-                "Could not remove the worktree record: {error}. Check Gnomcode's data folder permissions and use Recover."
+                "Could not remove the worktree record: {error}. Check Noyce's data folder permissions and use Recover."
             )));
         }
     }
@@ -174,7 +174,7 @@ async fn settle_ports(root: &Path, lane: &str, allocate: bool) -> Result<(), Wor
     let root = root.to_owned();
     let lane = lane.to_owned();
     let result = tokio::task::spawn_blocking(move || {
-        let mut ports = gnomcode_store::WorktreePorts::open(&root)?;
+        let mut ports = noyce_store::WorktreePorts::open(&root)?;
         if allocate {
             ports.allocate(&lane).map(|_| ())
         } else {
@@ -184,8 +184,8 @@ async fn settle_ports(root: &Path, lane: &str, allocate: bool) -> Result<(), Wor
     .await;
     match result {
         Ok(Ok(())) => Ok(()),
-        Ok(Err(error @ gnomcode_store::Error::WorktreePortsExhausted)) => Err(WorktreeError::Io(error.to_string())),
-        _ => Err(WorktreeError::Io("Could not update development ports because the local reservation database is unavailable. Check that Gnomcode can write to its data folder, then retry.".into())),
+        Ok(Err(error @ noyce_store::Error::WorktreePortsExhausted)) => Err(WorktreeError::Io(error.to_string())),
+        _ => Err(WorktreeError::Io("Could not update development ports because the local reservation database is unavailable. Check that Noyce can write to its data folder, then retry.".into())),
     }
 }
 
@@ -203,7 +203,7 @@ pub(crate) fn record_index(root: &Path) -> HashMap<String, WorktreeRecord> {
 }
 
 fn same_or_inside(path: &Path, parent: &Path) -> bool {
-    let path = gnomcode_platform::executables::physical_workspace_path(path);
+    let path = noyce_platform::executables::physical_workspace_path(path);
     let path = path.canonicalize().unwrap_or(path);
     let parent = parent
         .canonicalize()
@@ -213,7 +213,7 @@ fn same_or_inside(path: &Path, parent: &Path) -> bool {
 
 /// True when any live hosted agent is running inside this worktree.
 pub(crate) fn in_use(record: &WorktreeRecord) -> bool {
-    gnomcode_pty::list_active_sessions()
+    noyce_pty::list_active_sessions()
         .iter()
         .any(|session| same_or_inside(Path::new(&session.repo_path), Path::new(&record.path)))
 }
@@ -244,7 +244,7 @@ pub(crate) async fn run_env(
     args: &[&str],
     envs: &[(&str, &str)],
 ) -> Result<Output, WorktreeError> {
-    let native = gnomcode_platform::executables::workspace_command(program, dir, args)
+    let native = noyce_platform::executables::workspace_command(program, dir, args)
         .map_err(|error| WorktreeError::Io(error.to_string()))?;
     let mut command = tokio::process::Command::from(native);
     command
@@ -292,7 +292,7 @@ async fn git(dir: &Path, args: &[&str]) -> Result<String, WorktreeError> {
     if out.ok {
         if args == ["rev-parse", "--show-toplevel"] {
             return Ok(
-                gnomcode_platform::executables::path_in_workspace(dir, &out.stdout)
+                noyce_platform::executables::path_in_workspace(dir, &out.stdout)
                     .to_string_lossy()
                     .into_owned(),
             );
@@ -350,7 +350,7 @@ pub(crate) async fn create(
             }
             name.to_owned()
         }
-        None => format!("gnomcode/{session_id}"),
+        None => format!("noyce/{session_id}"),
     };
     if git_succeeds(
         &top,
@@ -370,7 +370,7 @@ pub(crate) async fn create(
         .map_or_else(|| "repo".into(), |name| name.to_string_lossy().into_owned());
     let checkout = root.join("checkouts").join(session_id).join(name);
     let checkout =
-        gnomcode_platform::executables::path_in_workspace(repo_path, &checkout.to_string_lossy());
+        noyce_platform::executables::path_in_workspace(repo_path, &checkout.to_string_lossy());
     std::fs::create_dir_all(checkout.parent().unwrap_or(root))
         .map_err(|error| WorktreeError::Io(error.to_string()))?;
     git(
@@ -431,14 +431,14 @@ async fn remove_worktree(
     let path = Path::new(&record.path);
     // Only ever delete inside the managed checkouts folder, even if a record file is edited.
     let managed = root.join("checkouts");
-    if !gnomcode_platform::executables::physical_workspace_path(path).starts_with(&managed)
+    if !noyce_platform::executables::physical_workspace_path(path).starts_with(&managed)
         || path
             .components()
             .any(|part| matches!(part, std::path::Component::ParentDir))
         || record.branch == record.base_branch
     {
         return Err(WorktreeError::Io(
-            "this worktree record points outside the Gnomcode worktree folder".into(),
+            "this worktree record points outside the Noyce worktree folder".into(),
         ));
     }
     let _ = run(
@@ -483,7 +483,7 @@ pub(crate) async fn commit_all(record: &WorktreeRecord) -> Result<bool, Worktree
             "commit",
             "-q",
             "-m",
-            &format!("Gnomcode: save session work on {}", record.branch),
+            &format!("Noyce: save session work on {}", record.branch),
         ],
     )
     .await
@@ -546,7 +546,7 @@ pub(crate) async fn merge(root: &Path, record: &WorktreeRecord) -> Result<Merged
             repo: record.repo.clone(),
         });
     }
-    let message = format!("Merge {} from a Gnomcode worktree session", record.branch);
+    let message = format!("Merge {} from a Noyce worktree session", record.branch);
     let merged = run(
         "git",
         repo,
@@ -734,7 +734,7 @@ pub(crate) async fn git_sync(workspace: &Path) -> Result<String, WorktreeError> 
     };
     if ahead > 0 && behind > 0 {
         return Err(WorktreeError::Git(format!(
-            "{branch} and {upstream} have diverged ({ahead} to push, {behind} to pull). Merge or rebase it in a terminal; Gnomcode does not choose for you."
+            "{branch} and {upstream} have diverged ({ahead} to push, {behind} to pull). Merge or rebase it in a terminal; Noyce does not choose for you."
         )));
     }
     if behind > 0 {
@@ -787,7 +787,7 @@ async fn tracked_upstream(top: &Path, branch: &str) -> Result<(String, String), 
     }
     if remote.is_empty() || remote.starts_with('-') || !merge.starts_with("refs/heads/") {
         return Err(WorktreeError::Git(format!(
-            "{branch} tracks an upstream Gnomcode cannot read ({remote} {merge}). Set it again with git branch --set-upstream-to in a terminal, then sync."
+            "{branch} tracks an upstream Noyce cannot read ({remote} {merge}). Set it again with git branch --set-upstream-to in a terminal, then sync."
         )));
     }
     Ok((remote, merge))
@@ -981,7 +981,7 @@ pub(crate) struct GitStashEntry {
     pub(crate) message: String,
     pub(crate) branch: String,
     pub(crate) created_at: String,
-    pub(crate) gnomcode: bool,
+    pub(crate) noyce: bool,
 }
 
 fn parse_stash_subject(subject: &str) -> (String, String) {
@@ -1027,14 +1027,14 @@ pub(crate) async fn git_stashes(workspace: &Path) -> Result<Vec<GitStashEntry>, 
             continue;
         }
         let (branch, message) = parse_stash_subject(subject);
-        let gnomcode = message.starts_with("Gnomcode ");
+        let noyce = message.starts_with("Noyce ");
         entries.push(GitStashEntry {
             reference: reference.to_owned(),
             sha: sha.to_owned(),
             message,
             branch,
             created_at: created_at.to_owned(),
-            gnomcode,
+            noyce,
         });
     }
     Ok(entries)
@@ -1177,10 +1177,10 @@ pub(crate) async fn git_commit_diff(workspace: &Path, sha: &str) -> Result<Strin
 }
 
 async fn require_idle_checkout(top: &Path) -> Result<(), WorktreeError> {
-    let hosts = match gnomcode_pty::try_list_active_sessions() {
+    let hosts = match noyce_pty::try_list_active_sessions() {
         Ok(hosts) => hosts,
         // No sessions folder yet (no agent has run on this machine): nothing can hold the checkout.
-        Err(gnomcode_pty::Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+        Err(noyce_pty::Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
             Vec::new()
         }
         Err(error) => return Err(WorktreeError::Io(error.to_string())),
@@ -1199,7 +1199,7 @@ async fn stash_changes(workspace: &Path) -> Result<Option<String>, WorktreeError
         return Ok(None);
     }
     let label = format!(
-        "Gnomcode branch picker {}",
+        "Noyce branch picker {}",
         chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
     );
     git(workspace, &["stash", "push", "--include-untracked", "-m", &label])
@@ -1864,7 +1864,7 @@ pub(crate) async fn git_merge_pr(
 
     if status.forge == crate::forge::ForgeKind::Gitlab {
         return Err(WorktreeError::PullRequest(
-            "Merging from Gnomcode is supported for GitHub and Bitbucket Cloud only, and this remote is GitLab. Merge the pull request on your forge's website instead.".into(),
+            "Merging from Noyce is supported for GitHub and Bitbucket Cloud only, and this remote is GitLab. Merge the pull request on your forge's website instead.".into(),
         ));
     }
 
@@ -2198,7 +2198,7 @@ mod tests {
             repo: victim.path().to_string_lossy().into_owned(),
             path: victim.path().to_string_lossy().into_owned(),
             cwd: victim.path().to_string_lossy().into_owned(),
-            branch: "gnomcode/s1".into(),
+            branch: "noyce/s1".into(),
             base_branch: "main".into(),
             base_commit: "0".repeat(40),
             created_at: String::new(),
@@ -2227,7 +2227,7 @@ mod tests {
         let record = create(root.path(), repo.path(), "claude-1", None)
             .await
             .expect("create");
-        assert_eq!(record.branch, "gnomcode/claude-1");
+        assert_eq!(record.branch, "noyce/claude-1");
         assert_eq!(record.base_branch, "main");
         assert_eq!(record.base_commit, sh(repo.path(), &["rev-parse", "HEAD"]));
         let path = PathBuf::from(&record.path);
@@ -2348,7 +2348,7 @@ mod tests {
         let record = create(root.path(), repo.path(), "codex-2", None)
             .await
             .expect("create");
-        let mut ports = gnomcode_store::WorktreePorts::open(root.path()).expect("port store");
+        let mut ports = noyce_store::WorktreePorts::open(root.path()).expect("port store");
         let range = ports.allocate(&record.session_id).expect("worktree range");
         let merged = merge(root.path(), &record).await.expect("merge");
         assert!(merged.commit.is_none());
@@ -2495,7 +2495,7 @@ mod tests {
         let tools = tempfile::tempdir().expect("tools");
         // gh missing or signed out: clear error, nothing pushed, nothing committed.
         assert!(matches!(
-            open_pr(&record, "gnomcode-no-such-gh-binary").await,
+            open_pr(&record, "noyce-no-such-gh-binary").await,
             Err(WorktreeError::GhUnavailable)
         ));
         let signed_out = fake_gh(tools.path(), false);
@@ -2702,7 +2702,7 @@ mod tests {
         ) {
             return;
         }
-        assert!(!gnomcode_pty::sessions_dir().exists());
+        assert!(!noyce_pty::sessions_dir().exists());
         let repo = repo();
         sh(repo.path(), &["branch", "feat/fresh"]);
         let branch = git_switch_branch(repo.path(), "feat/fresh", false, false)
@@ -3071,7 +3071,7 @@ mod tests {
         let list = git_stashes(repo.path()).await.expect("list");
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].reference, "stash@{0}");
-        assert!(list[0].gnomcode);
+        assert!(list[0].noyce);
         assert_eq!(list[0].branch, "main");
 
         // Create a conflicting change on a.txt
@@ -3130,7 +3130,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn git_stash_conflict_recovery_is_not_destructive_and_user_stashes_are_not_gnomcode() {
+    async fn git_stash_conflict_recovery_is_not_destructive_and_user_stashes_are_not_noyce() {
         let repo = repo();
         std::fs::write(repo.path().join("a.txt"), "stashed version\n").expect("a");
         stash_changes(repo.path())
@@ -3154,14 +3154,14 @@ mod tests {
         std::fs::write(repo.path().join("b.txt"), "x\n").expect("b");
         sh(
             repo.path(),
-            &["stash", "push", "-u", "-m", "notes about Gnomcode usage"],
+            &["stash", "push", "-u", "-m", "notes about Noyce usage"],
         );
         let list = git_stashes(repo.path()).await.expect("list");
         let user = list
             .iter()
             .find(|s| s.message.contains("notes about"))
             .expect("user stash");
-        assert!(!user.gnomcode);
+        assert!(!user.noyce);
     }
 
     #[tokio::test]

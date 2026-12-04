@@ -7,7 +7,7 @@ const isDev = process.env.NODE_ENV !== "production";
 /** What the app and website may load. Inline scripts are needed by Next.js and the theme bootstrap. */
 function contentSecurityPolicy(secure: boolean): string {
   const supabase = "https://*.supabase.co wss://*.supabase.co";
-  const relay = "wss://gnomcode-remote-relay.fly.dev";
+  const relay = "wss://relay.noyce.dev";
   return [
     "default-src 'self'",
     `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ""}`,
@@ -30,6 +30,7 @@ function contentSecurityPolicy(secure: boolean): string {
 
 /** The signed-in app and its helpers are not for search results or caches. */
 const PRIVATE = /^\/(console|auth|demo|api)(\/|$)/;
+
 
 export function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;

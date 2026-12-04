@@ -3,32 +3,32 @@ export const faqGroups = [
     "title": "Getting started",
     "questions": [
       {
-        "question": "Do I need a Gnomcode account?",
-        "answer": "No account is needed for local features. Optional account metadata sync and Remote discovery use a Gnomcode account; your agents keep separate vendor accounts."
+        "question": "Do I need a Noyce account?",
+        "answer": "No account is needed for local features. Optional account metadata sync and Remote discovery use a Noyce account; your agents keep separate vendor accounts."
       },
       {
-        "question": "Is Gnomcode open source?",
-        "answer": "Yes. Gnomcode is open source under the Apache-2.0 license, with no Gnomcode account or telemetry required. You still use your own Claude Code, Codex or Antigravity subscription or API access."
+        "question": "Is Noyce open source?",
+        "answer": "Yes. Noyce is open source under the Apache-2.0 license, with no Noyce account or telemetry required. You still use your own Claude Code, Codex or Antigravity subscription or API access."
       },
       {
-        "question": "Does Gnomcode work offline?",
-        "answer": "Local reporting, inspection and orchestration do not require Gnomcode cloud services. Official agent inference may still require the vendor network; disable update checks and leave optional services off to avoid Gnomcode network traffic."
+        "question": "Does Noyce work offline?",
+        "answer": "Local reporting, inspection and orchestration do not require Noyce cloud services. Official agent inference may still require the vendor network; disable update checks and leave optional services off to avoid Noyce network traffic."
       },
       {
         "question": "Which operating systems are supported?",
-        "answer": "Windows (x64 installer and ZIP, plus an ARM64 CLI), macOS (Apple Silicon and Intel) and Linux (x86_64, arm64 and x86_64 musl archives, plus a .deb and desktop ZIP for x64), and Android 8 or later for the phone app. The CLI also installs on Windows, macOS and Linux with npm install -g gnomcode. On Windows, Gnomcode also discovers sessions inside WSL distros and can launch agents there."
+        "answer": "Windows (x64 installer and ZIP, plus an ARM64 CLI), macOS (Apple Silicon and Intel) and Linux (x86_64, arm64 and x86_64 musl archives, plus a .deb and desktop ZIP for x64), and Android 8 or later for the phone app. The CLI also installs on Windows, macOS and Linux with npm install -g @noycedev/cli. On Windows, Noyce also discovers sessions inside WSL distros and can launch agents there."
       },
       {
-        "question": "How do I update Gnomcode?",
-        "answer": "On Windows, Gnomcode checks for updates unless you turn checks off, and installs only an installer whose Ed25519 signature matches the key built into your copy. You can also run the latest installer or the PowerShell install command again. On macOS and Linux, run the install script again or download the new archive. With npm, run npm install -g gnomcode@latest. Your sessions and settings are kept."
+        "question": "How do I update Noyce?",
+        "answer": "On Windows, Noyce checks for updates unless you turn checks off, and installs only an installer whose Ed25519 signature matches the key built into your copy. You can also run the latest installer or the PowerShell install command again. On macOS and Linux, run the install script again or download the new archive. With npm, run npm install -g @noycedev/cli@latest. Your sessions and settings are kept."
       },
       {
-        "question": "How do I uninstall Gnomcode?",
-        "answer": "On Windows, open Settings, Installed apps, and uninstall gnomcode; the uninstaller removes the files it installed, its shortcuts and Explorer entries, and keeps files it did not create. For an npm install, run npm uninstall -g gnomcode. Local history stays in your Gnomcode data folder until you delete it."
+        "question": "How do I uninstall Noyce?",
+        "answer": "On Windows, open Settings, Installed apps, and uninstall noyce; the uninstaller removes the files it installed, its shortcuts and Explorer entries, and keeps files it did not create. For an npm install, run npm uninstall -g noyce. Local history stays in your Noyce data folder until you delete it."
       },
       {
         "question": "Do I install agent CLIs separately?",
-        "answer": "Yes. Install and authenticate the official CLI you want to launch, then let Gnomcode discover it on PATH. Gnomcode does not supply provider subscriptions or credentials."
+        "answer": "Yes. Install and authenticate the official CLI you want to launch, then let Noyce discover it on PATH. Noyce does not supply provider subscriptions or credentials."
       }
     ]
   },
@@ -36,12 +36,12 @@ export const faqGroups = [
     "title": "Supported agents",
     "questions": [
       {
-        "question": "Which agents does Gnomcode observe?",
+        "question": "Which agents does Noyce observe?",
         "answer": "Claude Code, Codex and Antigravity are built in, with structured chat, history and limits. Other coding CLIs can run as terminal agents. Available token, model and quota fields vary by source."
       },
       {
-        "question": "Does Gnomcode support Gemini CLI, Cursor, Aider, Cline or Teams?",
-        "answer": "Gemini CLI, Aider and Cline run as terminal agents: they start in their own worktree with a raw terminal, but have no structured usage, limits, resume or handoff. They show as presets when installed. Cursor is not an agent integration, though Gnomcode can open files in Cursor as an editor. There is no Teams product. Antigravity uses Google's Gemini models and has full support."
+        "question": "Does Noyce support Gemini CLI, Cursor, Aider, Cline or Teams?",
+        "answer": "Gemini CLI, Aider and Cline run as terminal agents: they start in their own worktree with a raw terminal, but have no structured usage, limits, resume or handoff. They show as presets when installed. Cursor is not an agent integration, though Noyce can open files in Cursor as an editor. There is no Teams product. Antigravity uses Google's Gemini models and has full support."
       },
       {
         "question": "Will more agents be added?",
@@ -87,7 +87,7 @@ export const faqGroups = [
       },
       {
         "question": "Can I approve permission prompts from my phone?",
-        "answer": "Yes, for all three agents. Claude Code: the optional hook from gnomcode integrate claude forwards a one-line summary of the prompt. Codex and Antigravity: turn on protocol mode first with gnomcode protocol-approvals enable codex (or antigravity); it is off by default and applies to new launches. Timeouts and errors leave the decision to the agent's own dialog, and nothing is ever allowed by default."
+        "answer": "Yes, for all three agents. Claude Code: the optional hook from noyce integrate claude forwards a one-line summary of the prompt. Codex and Antigravity: turn on protocol mode first with noyce protocol-approvals enable codex (or antigravity); it is off by default and applies to new launches. Timeouts and errors leave the decision to the agent's own dialog, and nothing is ever allowed by default."
       },
       {
         "question": "What can I not do remotely?",
@@ -107,8 +107,8 @@ export const faqGroups = [
         "answer": "Usage costs are estimated API-equivalent amounts, not a bill. Your agent provider determines its own subscription or usage charges."
       },
       {
-        "question": "Does Gnomcode read my agent API keys?",
-        "answer": "It does not read official agent subscription tokens for launch or model discovery. Optional Gnomcode account authentication uses its own separate credentials; avoid typing secrets into conversations because redaction is not perfect."
+        "question": "Does Noyce read my agent API keys?",
+        "answer": "It does not read official agent subscription tokens for launch or model discovery. Optional Noyce account authentication uses its own separate credentials; avoid typing secrets into conversations because redaction is not perfect."
       },
       {
         "question": "What data leaves my machine?",
@@ -116,7 +116,7 @@ export const faqGroups = [
       },
       {
         "question": "Can I delete local history?",
-        "answer": "Session deletion removes Gnomcode chat rows without modifying agent logs. A complete store reset requires stopping Gnomcode and handling state.db, sidecars and backups; preserved agent logs can be ingested again."
+        "answer": "Session deletion removes Noyce chat rows without modifying agent logs. A complete store reset requires stopping Noyce and handling state.db, sidecars and backups; preserved agent logs can be ingested again."
       }
     ]
   },
@@ -125,11 +125,11 @@ export const faqGroups = [
     "questions": [
       {
         "question": "Why is my agent not detected?",
-        "answer": "Start the official agent and run gnomcode doctor. Check its supported log location, home overrides and PATH, then restart Gnomcode after a CLI installation."
+        "answer": "Start the official agent and run noyce doctor. Check its supported log location, home overrides and PATH, then restart Noyce after a CLI installation."
       },
       {
         "question": "Why is my quota unknown?",
-        "answer": "Not every agent records a reliable quota window. Gnomcode leaves missing data unknown; inspect your official CLI or provider usage page rather than treating unknown as zero."
+        "answer": "Not every agent records a reliable quota window. Noyce leaves missing data unknown; inspect your official CLI or provider usage page rather than treating unknown as zero."
       },
       {
         "question": "Why will the companion not connect?",

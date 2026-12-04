@@ -6,7 +6,7 @@ use axum::Json;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
-use gnomcode_store::Database;
+use noyce_store::Database;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -63,7 +63,7 @@ fn referenced_workspace_files(
     session_id: &str,
     workspace: &Path,
 ) -> Result<Vec<ReferencedFile>, &'static str> {
-    let roots = gnomcode_platform::agent_document_roots();
+    let roots = noyce_platform::agent_document_roots();
     referenced_files_with_roots(db, session_id, workspace, &roots)
 }
 
@@ -86,10 +86,10 @@ fn referenced_files_with_roots(
         .filter_map(|path| path.canonicalize().ok())
         .collect();
     for event in events {
-        if event.role != gnomcode_core::ChatRole::Assistant {
+        if event.role != noyce_core::ChatRole::Assistant {
             continue;
         }
-        for raw in gnomcode_core::file_preview::linked_file_paths(&event.content) {
+        for raw in noyce_core::file_preview::linked_file_paths(&event.content) {
             let candidate = if raw.starts_with("file:") {
                 let Ok(url) = reqwest::Url::parse(&raw) else {
                     continue;
@@ -153,7 +153,7 @@ fn preview_references(paths: Vec<ReferencedFile>) -> Vec<ArtifactItem> {
             title: Path::new(&path)
                 .file_name()
                 .map_or_else(|| path.clone(), |name| name.to_string_lossy().into_owned()),
-            language: gnomcode_core::file_preview::classify(&path, b"").language,
+            language: noyce_core::file_preview::classify(&path, b"").language,
             path,
             kind,
             mime_type,
@@ -233,7 +233,7 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gnomcode_core::{AgentId, Project, Session, SessionState, Surface};
+    use noyce_core::{AgentId, Project, Session, SessionState, Surface};
 
     fn seeded_db_with_session(session_id: &str, repo: &Path) -> Arc<Mutex<Database>> {
         let mut db = Database::open_in_memory().expect("in-memory db");
@@ -252,7 +252,7 @@ mod tests {
             started_at: now,
             last_event_at: now,
         };
-        let checkpoint = gnomcode_store::SourceCheckpoint {
+        let checkpoint = noyce_store::SourceCheckpoint {
             file_path: "fixture".into(),
             last_read_offset: 0,
             file_size: 0,
@@ -285,11 +285,11 @@ mod tests {
             let db = seeded_db_with_session(&id, repo.path());
             let guard = db.blocking_lock();
             guard
-                .insert_chat_event(&gnomcode_core::ChatEvent {
+                .insert_chat_event(&noyce_core::ChatEvent {
                     event_id: format!("{provider}-document"),
                     session_id: id.clone(),
                     turn_index: 1,
-                    role: gnomcode_core::ChatRole::Assistant,
+                    role: noyce_core::ChatRole::Assistant,
                     content: format!(
                         "[Handoff](localdocs/handoff.md) [Plan]({plan_url}) [outside]({})",
                         outside.path().display()
@@ -343,11 +343,11 @@ mod tests {
         let db = seeded_db_with_session("codex:artifacts-test", repo.path());
         db.lock()
             .await
-            .insert_chat_event(&gnomcode_core::ChatEvent {
+            .insert_chat_event(&noyce_core::ChatEvent {
                 event_id: "report-link".into(),
                 session_id: "codex:artifacts-test".into(),
                 turn_index: 1,
-                role: gnomcode_core::ChatRole::Assistant,
+                role: noyce_core::ChatRole::Assistant,
                 content: "[Report](report.html)".into(),
                 tool_name: None,
                 status: None,

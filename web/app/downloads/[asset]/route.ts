@@ -2,13 +2,13 @@ import packageInfo from '../../../package.json';
 import branding from '../../../branding.json';
 const { version } = packageInfo;
 const assets = new Set([
-  'Gnomcode-Setup.exe', 'gnomcode.exe', 'LICENSE', 'THIRD_PARTY_NOTICES.html',
-  `Gnomcode-v${version}-windows-x64.zip`, `Gnomcode-v${version}-windows-arm64-cli.zip`,
-  `Gnomcode-darwin-arm64-${version}.zip`, `Gnomcode-darwin-x64-${version}.zip`,
-  `Gnomcode-linux-x64-${version}.zip`, `gnomcode-desktop_${version}_amd64.deb`,
-  `gnomcode-v${version}-darwin-aarch64.tar.gz`, `gnomcode-v${version}-darwin-x86_64.tar.gz`,
-  `gnomcode-v${version}-linux-aarch64.tar.gz`, `gnomcode-v${version}-linux-x86_64.tar.gz`,
-  `gnomcode-v${version}-linux-x86_64-musl.tar.gz`, `gnomcode-android-${version}.apk`, `SHA256SUMS-v${version}.txt`, 'SHA256SUMS',
+  'Noyce-Setup.exe', 'noyce.exe', 'LICENSE', 'THIRD_PARTY_NOTICES.html',
+  `Noyce-v${version}-windows-x64.zip`, `Noyce-v${version}-windows-arm64-cli.zip`,
+  `Noyce-darwin-arm64-${version}.zip`, `Noyce-darwin-x64-${version}.zip`,
+  `Noyce-linux-x64-${version}.zip`, `noyce-desktop_${version}_amd64.deb`,
+  `noyce-v${version}-darwin-aarch64.tar.gz`, `noyce-v${version}-darwin-x86_64.tar.gz`,
+  `noyce-v${version}-linux-aarch64.tar.gz`, `noyce-v${version}-linux-x86_64.tar.gz`,
+  `noyce-v${version}-linux-x86_64-musl.tar.gz`, `noyce-android-${version}.apk`, `SHA256SUMS-v${version}.txt`, 'SHA256SUMS',
 ]);
 export async function GET(_request: Request, { params }: { params: Promise<{ asset: string }> }) {
   const { asset } = await params;

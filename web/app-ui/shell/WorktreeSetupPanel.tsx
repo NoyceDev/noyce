@@ -157,7 +157,7 @@ export function WorktreeSetupPanel({
       void fetchStatus();
       setActionError(
         e instanceof Error
-          ? `${e.message} Your choice may not have reached Gnomcode. Check the status below, then try again or skip setup.`
+          ? `${e.message} Your choice may not have reached Noyce. Check the status below, then try again or skip setup.`
           : 'Could not send your setup choice. Check the status below, then try again or skip setup.',
       );
     } finally {
@@ -213,7 +213,7 @@ export function WorktreeSetupPanel({
                 )}
               </div>
               <p className="wt-setup-desc">
-                This repository defines a worktree recipe. Review every file and command below before running it. If the recipe changes later, Gnomcode will ask again.
+                This repository defines a worktree recipe. Review every file and command below before running it. If the recipe changes later, Noyce will ask again.
               </p>
 
               {setup.copy.length > 0 && (

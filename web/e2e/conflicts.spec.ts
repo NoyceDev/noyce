@@ -2,12 +2,12 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from './fixtures';
 
 const entry = {
-  session_id: 'wt-a', branch: 'gnomcode/wt-a', base_branch: 'main', uncommitted: 'not_included',
-  uncommitted_note: 'Uncommitted changes are not included: Gnomcode could not snapshot them, so only committed work was checked.',
+  session_id: 'wt-a', branch: 'noyce/wt-a', base_branch: 'main', uncommitted: 'not_included',
+  uncommitted_note: 'Uncommitted changes are not included: Noyce could not snapshot them, so only committed work was checked.',
   status: 'conflicts', conflict_files: 2,
   collisions: [
-    { with: 'base', session_id: null, branch: 'main', files: [{ path: 'src/lib.rs', kind: 'content' }, { path: 'README.md', kind: 'add/add' }], hint: 'In the worktree, run `git rebase main` (or `git merge main`) and resolve the listed files. gnomcode/wt-a stays untouched until you do.' },
-    { with: 'worktree', session_id: 'wt-b', branch: 'gnomcode/wt-b', files: [{ path: 'src/lib.rs', kind: 'content' }], hint: 'Merge one of gnomcode/wt-a and gnomcode/wt-b first, then run `git rebase <base>` on the other so its conflicts are resolved once, against the merged result.' },
+    { with: 'base', session_id: null, branch: 'main', files: [{ path: 'src/lib.rs', kind: 'content' }, { path: 'README.md', kind: 'add/add' }], hint: 'In the worktree, run `git rebase main` (or `git merge main`) and resolve the listed files. noyce/wt-a stays untouched until you do.' },
+    { with: 'worktree', session_id: 'wt-b', branch: 'noyce/wt-b', files: [{ path: 'src/lib.rs', kind: 'content' }], hint: 'Merge one of noyce/wt-a and noyce/wt-b first, then run `git rebase <base>` on the other so its conflicts are resolved once, against the merged result.' },
   ],
   error: null,
 };
@@ -28,7 +28,7 @@ for (const [name, size] of [['desktop', { width: 1280, height: 800 }], ['phone',
         return route.fulfill({ json: { type: 'conflict_notify_ack', status: 'queued', message: 'x' } });
       }
       if (body.type === 'session_changes') {
-        return route.fulfill({ json: { type: 'session_changes', branch: 'gnomcode/wt-a', diff: '', files: [] } });
+        return route.fulfill({ json: { type: 'session_changes', branch: 'noyce/wt-a', diff: '', files: [] } });
       }
       return route.continue();
     });
@@ -59,7 +59,7 @@ for (const [name, size] of [['desktop', { width: 1280, height: 800 }], ['phone',
     await expect(overview.getByText('src/lib.rs')).toBeVisible();
     await expect(overview.getByText('Both changed the same lines').first()).toBeVisible();
     await expect(overview.getByText('Both added this file')).toBeVisible();
-    await expect(overview.getByRole('button', { name: 'gnomcode/wt-b' }).first()).toBeVisible();
+    await expect(overview.getByRole('button', { name: 'noyce/wt-b' }).first()).toBeVisible();
     await expect(overview.getByText('Uncommitted changes are not included', { exact: false })).toBeVisible();
     await expect(overview.getByText('git rebase main', { exact: false })).toBeVisible();
     expect(await overview.getByRole('button', { name: 'Tell the agent' }).first().evaluate((el) => getComputedStyle(el).cursor)).toBe('pointer');

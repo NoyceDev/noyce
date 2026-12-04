@@ -4,8 +4,8 @@
 // Preconditions (maintainer-only, key-gated, NOT automated here — see
 // docs/release-signing.md): the Windows installer has already been built and
 // signed, i.e. web/public/downloads/ already contains a signed
-// latest.json plus Gnomcode-Setup.exe, gnomcode.exe and
-// Gnomcode-v{version}-windows-x64.zip for the version in web/package.json,
+// latest.json plus Noyce-Setup.exe, noyce.exe and
+// Noyce-v{version}-windows-x64.zip for the version in web/package.json,
 // and `git status` is clean on `main` with that version already merged
 // (the "chore(release): vX.Y.Z" commit, tagged vX.Y.Z — see the cut-release
 // skill's version-bump + package-release.ps1 + sign-update-manifest.mjs
@@ -20,7 +20,7 @@
 //   2. Downloads every artifact, extracts the raw binaries, and assembles
 //      all 7 npm/platform/* packages (binary + LICENSE + THIRD_PARTY_NOTICES).
 //   3. Rebuilds the two supplementary assets that have no dedicated script
-//      (Gnomcode-vX.Y.Z-windows-arm64-cli.zip, gnomcode-vX.Y.Z-linux-x86_64-musl.tar.gz),
+//      (Noyce-vX.Y.Z-windows-arm64-cli.zip, noyce-vX.Y.Z-linux-x86_64-musl.tar.gz),
 //      matching scripts/package-artifacts.py's archive shape by hand.
 //   4. Stages every asset into web/public/downloads, regenerates SHA256SUMS
 //      and SHA256SUMS-vX.Y.Z.txt over the complete set, and runs the repo's
@@ -31,8 +31,9 @@
 //   6. Creates the GitHub release (tag vX.Y.Z, the matching CHANGELOG.md
 //      section as notes, all assets attached).
 //   7. Deploys the website to production (`vercel deploy --prod`).
-//   8. Publishes every npm package (platform packages first, the `gnomcode`
-//      shim last) unless --no-publish is passed. npm's own web/2FA publish
+//   8. Publishes every npm package (platform packages first, the `@noycedev/cli`
+//      launcher last) unless --no-publish is passed, then deprecates the
+//      Gnomcode-era packages (`gnomcode`, `@gnomcode/cli-*`) with a pointer to it. npm's own web/2FA publish
 //      approval, when the account requires it, is NOT something this script
 //      can click through — it waits, same as a human running the command
 //      would, and the person must approve it in their browser.
@@ -90,11 +91,11 @@ log('setup', `targeting v${version}`);
 
 // --- Precondition: the signed Windows installer set must already exist ---
 const downloads = path.join(root, 'web/public/downloads');
-for (const name of ['latest.json', 'Gnomcode-Setup.exe', 'gnomcode.exe', `Gnomcode-v${version}-windows-x64.zip`]) {
+for (const name of ['latest.json', 'Noyce-Setup.exe', 'noyce.exe', `Noyce-v${version}-windows-x64.zip`]) {
   if (!existsSync(path.join(downloads, name))) {
     throw new Error(
       `${name} is missing from web/public/downloads. Build and sign the Windows installer first ` +
-      '(bump-version.mjs, package-release.ps1 with GNOMCODE_UPDATE_PUBLIC_KEY, then ' +
+      '(bump-version.mjs, package-release.ps1 with NOYCE_UPDATE_PUBLIC_KEY, then ' +
       'prepare-update-manifest.mjs + sign-update-manifest.mjs with the maintainer-held private key). ' +
       'This script never touches that key and will not proceed without its output.',
     );
@@ -178,67 +179,67 @@ if (!dryRun) {
   const extracted = path.join(stage, 'extract');
   mkdirSync(extracted, { recursive: true });
   const nativeTargets = {
-    'native-aarch64-apple-darwin': ['darwin-arm64', `gnomcode-v${version}-darwin-aarch64.tar.gz`],
-    'native-x86_64-apple-darwin': ['darwin-x64', `gnomcode-v${version}-darwin-x86_64.tar.gz`],
-    'native-aarch64-unknown-linux-gnu': ['linux-arm64', `gnomcode-v${version}-linux-aarch64.tar.gz`],
-    'native-x86_64-unknown-linux-gnu': ['linux-x64', `gnomcode-v${version}-linux-x86_64.tar.gz`],
+    'native-aarch64-apple-darwin': ['darwin-arm64', `noyce-v${version}-darwin-aarch64.tar.gz`],
+    'native-x86_64-apple-darwin': ['darwin-x64', `noyce-v${version}-darwin-x86_64.tar.gz`],
+    'native-aarch64-unknown-linux-gnu': ['linux-arm64', `noyce-v${version}-linux-aarch64.tar.gz`],
+    'native-x86_64-unknown-linux-gnu': ['linux-x64', `noyce-v${version}-linux-x86_64.tar.gz`],
   };
   const platformBins = {}; // platform -> local binary path
   for (const [artifactDir, [platform, tarName]] of Object.entries(nativeTargets)) {
     const dest = path.join(extracted, platform);
     mkdirSync(dest, { recursive: true });
     run(TAR, [...TAR_LOCAL, '-xzf', path.join(artifacts, artifactDir, tarName), '-C', dest]);
-    platformBins[platform] = path.join(dest, 'gnomcode');
+    platformBins[platform] = path.join(dest, 'noyce');
   }
-  platformBins['win32-arm64'] = path.join(artifacts, 'npm-extra-win32-arm64', 'gnomcode.exe');
-  platformBins['linux-x64-musl'] = path.join(artifacts, 'npm-extra-linux-x64-musl', 'gnomcode');
-  platformBins['win32-x64'] = path.join(downloads, 'gnomcode.exe'); // already built locally alongside the installer
+  platformBins['win32-arm64'] = path.join(artifacts, 'npm-extra-win32-arm64', 'noyce.exe');
+  platformBins['linux-x64-musl'] = path.join(artifacts, 'npm-extra-linux-x64-musl', 'noyce');
+  platformBins['win32-x64'] = path.join(downloads, 'noyce.exe'); // already built locally alongside the installer
 
   for (const [platform, binaryPath] of Object.entries(platformBins)) {
     const pkgDir = path.join(root, 'npm/platform', platform);
-    const binName = platform.startsWith('win32-') ? 'gnomcode.exe' : 'gnomcode';
+    const binName = platform.startsWith('win32-') ? 'noyce.exe' : 'noyce';
     mkdirSync(path.join(pkgDir, 'bin'), { recursive: true });
     cpSync(binaryPath, path.join(pkgDir, 'bin', binName));
     if (!platform.startsWith('win32-')) chmodSync(path.join(pkgDir, 'bin', binName), 0o755);
     cpSync(path.join(root, 'LICENSE'), path.join(pkgDir, 'LICENSE'));
     cpSync(path.join(downloads, 'THIRD_PARTY_NOTICES.html'), path.join(pkgDir, 'THIRD_PARTY_NOTICES.html'));
   }
-  cpSync(path.join(root, 'LICENSE'), path.join(root, 'npm/gnomcode/LICENSE'));
-  cpSync(path.join(downloads, 'THIRD_PARTY_NOTICES.html'), path.join(root, 'npm/gnomcode/THIRD_PARTY_NOTICES.html'));
+  cpSync(path.join(root, 'LICENSE'), path.join(root, 'npm/noyce/LICENSE'));
+  cpSync(path.join(downloads, 'THIRD_PARTY_NOTICES.html'), path.join(root, 'npm/noyce/THIRD_PARTY_NOTICES.html'));
   log('assemble', 'all 7 npm/platform/* packages populated');
 
   // --- Step 3: supplementary assets with no dedicated script ---
   // Windows ARM64 CLI-only zip.
   const armZipStage = path.join(stage, 'arm64-zip');
   mkdirSync(armZipStage, { recursive: true });
-  cpSync(platformBins['win32-arm64'], path.join(armZipStage, 'gnomcode.exe'));
+  cpSync(platformBins['win32-arm64'], path.join(armZipStage, 'noyce.exe'));
   cpSync(path.join(root, 'LICENSE'), path.join(armZipStage, 'LICENSE'));
   cpSync(path.join(downloads, 'THIRD_PARTY_NOTICES.html'), path.join(armZipStage, 'THIRD_PARTY_NOTICES.html'));
-  const armZipDest = path.join(final, `Gnomcode-v${version}-windows-arm64-cli.zip`);
+  const armZipDest = path.join(final, `Noyce-v${version}-windows-arm64-cli.zip`);
   if (process.platform === 'win32') {
     run('powershell', ['-NoProfile', '-Command', `Compress-Archive -Path '${path.join(armZipStage, '*')}' -DestinationPath '${armZipDest}' -Force`]);
   } else {
-    run('zip', ['-X', '-q', '-j', armZipDest, path.join(armZipStage, 'gnomcode.exe'), path.join(armZipStage, 'LICENSE'), path.join(armZipStage, 'THIRD_PARTY_NOTICES.html')]);
+    run('zip', ['-X', '-q', '-j', armZipDest, path.join(armZipStage, 'noyce.exe'), path.join(armZipStage, 'LICENSE'), path.join(armZipStage, 'THIRD_PARTY_NOTICES.html')]);
   }
 
   // Standalone linux-x86_64-musl CLI tarball, matching package-artifacts.py's shape by hand
   // (that script has no musl-specific flag; see its linux_x86_64 branch for the reference shape).
   const muslStage = path.join(stage, 'musl-tar');
   mkdirSync(path.join(muslStage, 'fonts'), { recursive: true });
-  cpSync(platformBins['linux-x64-musl'], path.join(muslStage, 'gnomcode'));
-  chmodSync(path.join(muslStage, 'gnomcode'), 0o755);
+  cpSync(platformBins['linux-x64-musl'], path.join(muslStage, 'noyce'));
+  chmodSync(path.join(muslStage, 'noyce'), 0o755);
   cpSync(path.join(root, 'LICENSE'), path.join(muslStage, 'LICENSE'));
   cpSync(path.join(downloads, 'THIRD_PARTY_NOTICES.html'), path.join(muslStage, 'THIRD_PARTY_NOTICES.html'));
   cpSync(path.join(root, 'web/public/fonts'), path.join(muslStage, 'fonts'), { recursive: true });
-  cpSync(path.join(root, 'web/public/icons/gnomcode-256.png'), path.join(muslStage, 'gnomcode.png'));
-  const launcherPath = path.join(muslStage, 'Open gnomcode.command');
-  writeFileSync(launcherPath, '#!/bin/sh\ncd "$(dirname "$0")" || exit 1\nexec ./gnomcode console\n');
+  cpSync(path.join(root, 'web/public/icons/noyce-256.png'), path.join(muslStage, 'noyce.png'));
+  const launcherPath = path.join(muslStage, 'Open noyce.command');
+  writeFileSync(launcherPath, '#!/bin/sh\ncd "$(dirname "$0")" || exit 1\nexec ./noyce console\n');
   chmodSync(launcherPath, 0o755);
-  const muslTarPath = path.join(final, `gnomcode-v${version}-linux-x86_64-musl.tar`);
+  const muslTarPath = path.join(final, `noyce-v${version}-linux-x86_64-musl.tar`);
   const muslTarGz = `${muslTarPath}.gz`;
-  run(TAR, [...TAR_LOCAL, '--owner=0', '--group=0', '--mode=755', '-cf', muslTarPath, 'gnomcode', 'Open gnomcode.command'], { cwd: muslStage });
+  run(TAR, [...TAR_LOCAL, '--owner=0', '--group=0', '--mode=755', '-cf', muslTarPath, 'noyce', 'Open noyce.command'], { cwd: muslStage });
   run(TAR, [...TAR_LOCAL, '--owner=0', '--group=0', '--mode=755', '--no-recursion', '-rf', muslTarPath, 'fonts'], { cwd: muslStage });
-  run(TAR, [...TAR_LOCAL, '--owner=0', '--group=0', '--mode=644', '-rf', muslTarPath, 'LICENSE', 'THIRD_PARTY_NOTICES.html', 'gnomcode.png',
+  run(TAR, [...TAR_LOCAL, '--owner=0', '--group=0', '--mode=644', '-rf', muslTarPath, 'LICENSE', 'THIRD_PARTY_NOTICES.html', 'noyce.png',
     ...readdirSync(path.join(muslStage, 'fonts')).map((name) => `fonts/${name}`)], { cwd: muslStage });
   run('gzip', ['-f', muslTarPath]);
   if (!existsSync(muslTarGz)) throw new Error('musl tarball was not produced');
@@ -247,11 +248,11 @@ if (!dryRun) {
   // --- Step 4: stage everything, checksums, gates ---
   const desktopArtifactDirs = {
     'desktop-ubuntu-22.04-x64': [
-      ['deb/x64', `gnomcode-desktop_${version}_amd64.deb`],
-      ['zip/linux/x64', `Gnomcode-linux-x64-${version}.zip`],
+      ['deb/x64', `noyce-desktop_${version}_amd64.deb`],
+      ['zip/linux/x64', `Noyce-linux-x64-${version}.zip`],
     ],
-    'desktop-macos-15-intel-x64': [['zip/darwin/x64', `Gnomcode-darwin-x64-${version}.zip`]],
-    'desktop-macos-15-arm64': [['zip/darwin/arm64', `Gnomcode-darwin-arm64-${version}.zip`]],
+    'desktop-macos-15-intel-x64': [['zip/darwin/x64', `Noyce-darwin-x64-${version}.zip`]],
+    'desktop-macos-15-arm64': [['zip/darwin/arm64', `Noyce-darwin-arm64-${version}.zip`]],
   };
   for (const [artifactName, entries] of Object.entries(desktopArtifactDirs)) {
     for (const [subpath, fileName] of entries) {
@@ -261,11 +262,11 @@ if (!dryRun) {
   for (const [artifactDir, [, tarName]] of Object.entries(nativeTargets)) {
     cpSync(path.join(artifacts, artifactDir, tarName), path.join(final, tarName));
   }
-  for (const name of ['latest.json', 'LICENSE', 'THIRD_PARTY_NOTICES.html', 'Gnomcode-Setup.exe', 'gnomcode.exe', `Gnomcode-v${version}-windows-x64.zip`]) {
+  for (const name of ['latest.json', 'LICENSE', 'THIRD_PARTY_NOTICES.html', 'Noyce-Setup.exe', 'noyce.exe', `Noyce-v${version}-windows-x64.zip`]) {
     cpSync(path.join(downloads, name), path.join(final, name));
   }
   mkdirSync(path.join(stage, 'npm-tarballs'), { recursive: true });
-  for (const dir of ['gnomcode', ...readdirSync(path.join(root, 'npm/platform')).map((p) => `platform/${p}`)]) {
+  for (const dir of ['noyce', ...readdirSync(path.join(root, 'npm/platform')).map((p) => `platform/${p}`)]) {
     run('npm', ['pack', '--silent', '--pack-destination', path.join(stage, 'npm-tarballs'), `./${dir}`], { cwd: path.join(root, 'npm') });
   }
   for (const name of readdirSync(path.join(stage, 'npm-tarballs'))) cpSync(path.join(stage, 'npm-tarballs', name), path.join(final, name));
@@ -314,8 +315,8 @@ if (!dryRun) {
     ? ['-NoProfile', '-Command', `(Get-Content CHANGELOG.md -Raw) -replace '(?s).*?## ${version}[^\\n]*\\n(.*?)\\n## .*', '$1'`]
     : ['-n', `/## ${version}/,/## /p`], { cwd: root, encoding: 'utf8' }).trim();
   const notesPath = path.join(stage, 'notes.md');
-  writeFileSync(notesPath, changelogSection || `Gnomcode v${version}`);
-  run('gh', ['release', 'create', `v${version}`, '--title', `Gnomcode v${version}`, '--notes-file', notesPath,
+  writeFileSync(notesPath, changelogSection || `Noyce v${version}`);
+  run('gh', ['release', 'create', `v${version}`, '--title', `Noyce v${version}`, '--notes-file', notesPath,
     '--target', tagCommit, ...readdirSync(final).map((name) => path.join(final, name))], { mutates: true });
   log('release', `GitHub release v${version} created with ${readdirSync(final).length} assets`);
 
@@ -326,7 +327,7 @@ if (!dryRun) {
   // --- Step 8: npm publish ---
   if (!skipPublish) {
     const npmDir = path.join(root, 'npm');
-    for (const dir of readdirSync(path.join(npmDir, 'platform')).map((p) => `platform/${p}`).concat(['gnomcode'])) {
+    for (const dir of readdirSync(path.join(npmDir, 'platform')).map((p) => `platform/${p}`).concat(['noyce'])) {
       const name = JSON.parse(readFileSync(path.join(npmDir, dir, 'package.json'), 'utf8')).name;
       let current = '0.0.0';
       try { current = execFileSync('npm', ['view', name, 'version'], { encoding: 'utf8', shell: process.platform === 'win32' }).trim(); } catch { /* unpublished */ }
@@ -335,6 +336,24 @@ if (!dryRun) {
       execFileSync('npm', ['publish', `./${dir}`, '--access', 'public'], { cwd: npmDir, stdio: 'inherit', shell: process.platform === 'win32' });
     }
     log('publish', 'all npm packages published');
+    // Gnomcode is now Noyce: point the Gnomcode-era packages at the new one. Only after the new
+    // launcher is live at this version, so the pointer never names a package that is not there yet.
+    const launcher = JSON.parse(readFileSync(path.join(npmDir, 'noyce', 'package.json'), 'utf8')).name;
+    let live = '';
+    try { live = execFileSync('npm', ['view', launcher, 'version'], { encoding: 'utf8', shell: process.platform === 'win32' }).trim(); } catch { /* not visible yet */ }
+    if (live !== version) {
+      log('deprecate', `${launcher}@${version} is not visible on npm yet; re-run later to deprecate the Gnomcode packages`);
+    } else {
+      const notice = `Gnomcode is now Noyce. Install the new package instead: npm install -g ${launcher}`;
+      const legacy = ['gnomcode', ...readdirSync(path.join(npmDir, 'platform')).map((target) => `@gnomcode/cli-${target}`)];
+      for (const name of legacy) {
+        let current = '';
+        try { current = execFileSync('npm', ['view', name, 'deprecated'], { encoding: 'utf8', shell: process.platform === 'win32' }).trim(); } catch { log('deprecate', `${name} not found on npm, skipping`); continue; }
+        if (current) { log('deprecate', `${name} already deprecated, skipping`); continue; }
+        log('deprecate', `deprecating ${name} (approve in your browser if npm asks)`);
+        execFileSync('npm', ['deprecate', name, notice], { stdio: 'inherit', shell: process.platform === 'win32' });
+      }
+    }
   } else {
     log('publish', 'skipped (--no-publish)');
   }

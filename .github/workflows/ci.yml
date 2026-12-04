@@ -104,9 +104,9 @@ jobs:
       - name: Embedded key rejects runtime override
         run: |
           set -euo pipefail
-          exe=$(GNOMCODE_UPDATE_PUBLIC_KEY=d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a             cargo test -p gnomcode-daemon --lib --no-run --message-format=json             | python3 -c 'import json,sys; print([m["executable"] for m in map(json.loads, filter(lambda l: l.startswith("{"), sys.stdin)) if m.get("executable") and m["target"]["name"] == "gnomcode_daemon"][-1])')
-          env -u GNOMCODE_UPDATE_PUBLIC_KEY "$exe" embedded_key_requires_signature_despite_runtime_override --ignored --nocapture
-          GNOMCODE_UPDATE_PUBLIC_KEY=0000000000000000000000000000000000000000000000000000000000000000             "$exe" embedded_key_requires_signature_despite_runtime_override --ignored --nocapture
+          exe=$(NOYCE_UPDATE_PUBLIC_KEY=d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a             cargo test -p noyce-daemon --lib --no-run --message-format=json             | python3 -c 'import json,sys; print([m["executable"] for m in map(json.loads, filter(lambda l: l.startswith("{"), sys.stdin)) if m.get("executable") and m["target"]["name"] == "noyce_daemon"][-1])')
+          env -u NOYCE_UPDATE_PUBLIC_KEY "$exe" embedded_key_requires_signature_despite_runtime_override --ignored --nocapture
+          NOYCE_UPDATE_PUBLIC_KEY=0000000000000000000000000000000000000000000000000000000000000000             "$exe" embedded_key_requires_signature_despite_runtime_override --ignored --nocapture
 
   msrv:
     needs: changes
@@ -145,10 +145,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Run handoff evals
         env:
-          GNOMCODE_HOME: ${{ runner.temp }}/gnomcode-home
+          NOYCE_HOME: ${{ runner.temp }}/noyce-home
         run: |
-          cargo run -q -p gnomcode --bin gnomcode -- evals handoff --no-save | tee "$RUNNER_TEMP/handoff-evals.txt"
-          cargo run -q -p gnomcode --bin gnomcode -- evals handoff --no-save --json > "$RUNNER_TEMP/handoff-evals.json"
+          cargo run -q -p noyce --bin noyce -- evals handoff --no-save | tee "$RUNNER_TEMP/handoff-evals.txt"
+          cargo run -q -p noyce --bin noyce -- evals handoff --no-save --json > "$RUNNER_TEMP/handoff-evals.json"
           { echo '### Handoff quality evals (estimated, synthetic cases)'; echo '```'; cat "$RUNNER_TEMP/handoff-evals.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
@@ -176,27 +176,27 @@ jobs:
             argument: darwin-aarch64
     runs-on: ${{ matrix.os }}
     env:
-      GNOMCODE_UPDATE_PUBLIC_KEY: ${{ vars.GNOMCODE_UPDATE_PUBLIC_KEY }}
+      NOYCE_UPDATE_PUBLIC_KEY: ${{ vars.GNOMCODE_UPDATE_PUBLIC_KEY }}
     steps:
       - uses: actions/checkout@v7
       - name: Require release verification key
         shell: bash
-        run: '[[ "$GNOMCODE_UPDATE_PUBLIC_KEY" =~ ^[0-9a-fA-F]{64}$ ]]'
+        run: '[[ "$NOYCE_UPDATE_PUBLIC_KEY" =~ ^[0-9a-fA-F]{64}$ ]]'
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-      - run: cargo build --locked --release -p gnomcode
-      - run: ./target/release/gnomcode --version
-      - run: python scripts/package-artifacts.py --${{ matrix.argument }} target/release/gnomcode
+      - run: cargo build --locked --release -p noyce
+      - run: ./target/release/noyce --version
+      - run: python scripts/package-artifacts.py --${{ matrix.argument }} target/release/noyce
       - run: python scripts/check-unix-installer.py
       - name: Stage current target only
         shell: bash
         run: |
-          version=$(./target/release/gnomcode --version | cut -d ' ' -f 2)
+          version=$(./target/release/noyce --version | cut -d ' ' -f 2)
           mkdir -p target/release-assets
-          cp web/public/downloads/gnomcode-v${version}-*.tar.gz target/release-assets/
+          cp web/public/downloads/noyce-v${version}-*.tar.gz target/release-assets/
       - uses: actions/upload-artifact@v7
         with:
           name: native-${{ matrix.target }}
@@ -231,7 +231,7 @@ jobs:
           npx next start -p 43915 &
           for i in $(seq 1 30); do curl -sf -o /dev/null http://127.0.0.1:43915/ && break; sleep 2; done
           npm run test:seo
-          GNOMCODE_WEB_BASE_URL=http://127.0.0.1:43915 npx playwright test -c playwright.web.config.ts
+          NOYCE_WEB_BASE_URL=http://127.0.0.1:43915 npx playwright test -c playwright.web.config.ts
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
@@ -258,7 +258,7 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - name: Build the daemon
-        run: cargo build -p gnomcode
+        run: cargo build -p noyce
       - name: Install web dependencies
         working-directory: web
         run: npm ci
@@ -314,7 +314,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
-      - run: npm test --prefix npm/gnomcode
+      - run: npm test --prefix npm/noyce
       - run: node scripts/sync-branding.mjs --check
 
   package-desktop:
@@ -335,12 +335,12 @@ jobs:
             targets: "@electron-forge/maker-zip"
     runs-on: ${{ matrix.os }}
     env:
-      GNOMCODE_UPDATE_PUBLIC_KEY: ${{ vars.GNOMCODE_UPDATE_PUBLIC_KEY }}
+      NOYCE_UPDATE_PUBLIC_KEY: ${{ vars.GNOMCODE_UPDATE_PUBLIC_KEY }}
     steps:
       - uses: actions/checkout@v7
       - name: Require release verification key
         shell: bash
-        run: '[[ "$GNOMCODE_UPDATE_PUBLIC_KEY" =~ ^[0-9a-fA-F]{64}$ ]]'
+        run: '[[ "$NOYCE_UPDATE_PUBLIC_KEY" =~ ^[0-9a-fA-F]{64}$ ]]'
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@cargo-about
@@ -350,13 +350,13 @@ jobs:
           cache: npm
           cache-dependency-path: apps/desktop/package-lock.json
       - name: Build daemon binary
-        run: cargo build --locked --release -p gnomcode
+        run: cargo build --locked --release -p noyce
       - name: Stage desktop release inputs
         shell: bash
         run: |
           mkdir -p apps/desktop/staging/bin
-          cp target/release/gnomcode apps/desktop/staging/bin/gnomcode
-          chmod +x apps/desktop/staging/bin/gnomcode
+          cp target/release/noyce apps/desktop/staging/bin/noyce
+          chmod +x apps/desktop/staging/bin/noyce
           cp LICENSE apps/desktop/staging/LICENSE
           if ! cargo about --version >/dev/null 2>&1; then
             cargo install cargo-about --locked --features cli
@@ -408,5 +408,5 @@ jobs:
         shell: bash
         run: |
           tar -xzf dist-smoke/*.tar.gz -C dist-smoke
-          chmod +x dist-smoke/gnomcode
-          node scripts/smoke/run-packaged-smoke.mjs --binary dist-smoke/gnomcode
+          chmod +x dist-smoke/noyce
+          node scripts/smoke/run-packaged-smoke.mjs --binary dist-smoke/noyce

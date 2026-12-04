@@ -1,12 +1,12 @@
 ---
 name: cut-release
 description: >-
-  End-to-end automated release procedure for Gnomcode: lockstep version bumping across
+  End-to-end automated release procedure for Noyce: lockstep version bumping across
   all crates, web app, npm shims, installers, and download portals, followed by binary
   compilation, packaging, and tagging.
 ---
 
-# Cut a Gnomcode Release
+# Cut a Noyce Release
 
 Follow this runbook when cutting any release (`docs/SPEC.md` §6).
 
@@ -14,7 +14,7 @@ Follow this runbook when cutting any release (`docs/SPEC.md` §6).
 
 ## Automated Version Synchronization
 
-Gnomcode maintains synchronized versions across 8 files in the repository. Instead of manual editing, run the automated version bumper:
+Noyce maintains synchronized versions across 8 files in the repository. Instead of manual editing, run the automated version bumper:
 
 ```sh
 # Explicit version:
@@ -33,8 +33,8 @@ node .agents/skills/cut-release/scripts/bump-version.mjs major
 | `scripts/Setup.cs` | `AssemblyVersion("X.Y.Z.0")`, `AssemblyFileVersion`, GUI badge `vX.Y.Z`, Windows Add/Remove Programs `DisplayVersion` |
 | `web/package.json` | `"version": "X.Y.Z"` |
 | `npm/package.json` | `"version": "X.Y.Z"` |
-| `npm/gnomcode/package.json` | `"version": "X.Y.Z"` |
-| `scripts/install.ps1` | `Gnomcode-vX.Y.Z-windows-$Arch.zip` download URL and installation completion banner |
+| `npm/noyce/package.json` | `"version": "X.Y.Z"` |
+| `scripts/install.ps1` | `Noyce-vX.Y.Z-windows-$Arch.zip` download URL and installation completion banner |
 | `web/public/downloads/install.ps1` | Direct mirror of `scripts/install.ps1` |
 | `web/app/downloads/page.tsx` | UI badge `Production Release • vX.Y.Z` and zip download href |
 | `mobile/package.json` | `"version": "X.Y.Z"`; the Android app's `versionName` and `versionCode` (`major*10000+minor*100+patch`) derive from it |
@@ -46,7 +46,7 @@ node .agents/skills/cut-release/scripts/bump-version.mjs major
 
 To compile release binaries, build the standalone installer with uninstaller, package the release zip, and verify the web build:
 
-The script refuses to build unless `GNOMCODE_UPDATE_PUBLIC_KEY` is set to the 64-hex release public key (see `docs/release-signing.md`).
+The script refuses to build unless `NOYCE_UPDATE_PUBLIC_KEY` is set to the 64-hex release public key (see `docs/release-signing.md`).
 
 Requires Python 3 for the existing cross-platform archive/checksum packager. `CARGO_TARGET_DIR` is honored when locating and embedding the Rust executable.
 
@@ -60,10 +60,10 @@ npm run --prefix web release-pack
 ```
 
 This runs:
-1. `cargo.exe build -p gnomcode --release` (native 64-bit binary).
-2. Copies `target/release/gnomcode.exe` -> `web/public/downloads/gnomcode.exe`.
-3. `csc.exe` compiles `scripts/Setup.cs` -> `web/public/downloads/Gnomcode-Setup.exe` with embedded payload, 0.65x icon, and Windows Add or Remove Programs registration.
-4. `Compress-Archive` generates `web/public/downloads/Gnomcode-vX.Y.Z-windows-x64.zip`.
+1. `cargo.exe build -p noyce --release` (native 64-bit binary).
+2. Copies `target/release/noyce.exe` -> `web/public/downloads/noyce.exe`.
+3. `csc.exe` compiles `scripts/Setup.cs` -> `web/public/downloads/Noyce-Setup.exe` with embedded payload, 0.65x icon, and Windows Add or Remove Programs registration.
+4. `Compress-Archive` generates `web/public/downloads/Noyce-vX.Y.Z-windows-x64.zip`.
 5. `npm run build --prefix web` rebuilds Next.js static assets with the updated download routes.
 
 ---
@@ -94,30 +94,30 @@ This runs:
    # once CI is green:
    gh pr merge --squash --delete-branch=false
    git checkout main && git pull --ff-only origin main
-   git tag -a vX.Y.Z -m "Gnomcode vX.Y.Z"
+   git tag -a vX.Y.Z -m "Noyce vX.Y.Z"
    git push origin vX.Y.Z
    ```
 
 5. **Post-Release Verification (Windows)**:
-   - Smoke-test installer: `web/public/downloads/Gnomcode-Setup.exe`.
-   - Verify Windows Settings -> "Installed apps" displays `Gnomcode Mission Control vX.Y.Z`.
-   - Test `Gnomcode-Uninstall.exe` cleanly purges services, registry entries, and shortcuts.
+   - Smoke-test installer: `web/public/downloads/Noyce-Setup.exe`.
+   - Verify Windows Settings -> "Installed apps" displays `Noyce Mission Control vX.Y.Z`.
+   - Test `Noyce-Uninstall.exe` cleanly purges services, registry entries, and shortcuts.
 
 6. **Finish the cross-platform release** (macOS/Linux binaries, npm packages, GitHub release, website, npm publish — everything that needs no secret, only an authenticated `gh`/`npm`/`vercel`):
    ```sh
    node scripts/release/finish-cross-platform-release.mjs
    ```
-   Run this only after step 4's merge and tag are on `main` and step 5's Windows smoke test passes. It refuses to run unless `web/public/downloads/` already holds a *signed* `latest.json` and the matching Windows installer set — it never touches the private signing key itself. It triggers `ci.yml` (`package=true`) and `npm-release-build.yml` on GitHub Actions, waits for both (15-30 min), downloads every platform's binaries, assembles all 7 `npm/platform/*` packages plus the two supplementary assets those workflows don't produce (`Gnomcode-vX.Y.Z-windows-arm64-cli.zip`, `gnomcode-vX.Y.Z-linux-x86_64-musl.tar.gz`), regenerates `SHA256SUMS`/`SHA256SUMS-vX.Y.Z.txt` over the complete set, runs the repo's own release gates (`check-release-versions.mjs --artifacts`, `npm/check-release.cjs`, `npm/smoke-release.cjs`) and aborts on any failure, opens and merges the checksums PR, creates the GitHub release with every asset, deploys the website (`vercel deploy --prod`), and publishes all 8 npm packages (platform packages first, `gnomcode` shim last). Pass `--dry-run` to validate preconditions only, or `--no-publish` to stop before `npm publish` (e.g. to review the GitHub release and website first). It is safe to re-run after a partial failure: every step checks what already exists before acting.
+   Run this only after step 4's merge and tag are on `main` and step 5's Windows smoke test passes. It refuses to run unless `web/public/downloads/` already holds a *signed* `latest.json` and the matching Windows installer set — it never touches the private signing key itself. It triggers `ci.yml` (`package=true`) and `npm-release-build.yml` on GitHub Actions, waits for both (15-30 min), downloads every platform's binaries, assembles all 7 `npm/platform/*` packages plus the two supplementary assets those workflows don't produce (`Noyce-vX.Y.Z-windows-arm64-cli.zip`, `noyce-vX.Y.Z-linux-x86_64-musl.tar.gz`), regenerates `SHA256SUMS`/`SHA256SUMS-vX.Y.Z.txt` over the complete set, runs the repo's own release gates (`check-release-versions.mjs --artifacts`, `npm/check-release.cjs`, `npm/smoke-release.cjs`) and aborts on any failure, opens and merges the checksums PR, creates the GitHub release with every asset, deploys the website (`vercel deploy --prod`), and publishes all 8 npm packages (platform packages first, `noyce` shim last). Pass `--dry-run` to validate preconditions only, or `--no-publish` to stop before `npm publish` (e.g. to review the GitHub release and website first). It is safe to re-run after a partial failure: every step checks what already exists before acting.
    npm's own web/2FA publish approval (when the account requires it) cannot be clicked through by a script or an agent — it waits on each `npm publish`, same as it would for a person, and a human must approve it in their browser.
 
 7. **Android app (ADR 0066)**: build the signed APK and attach it to the GitHub release.
    ```sh
    cd mobile && npm ci
    # JAVA_HOME = JDK 21, ANDROID_HOME = Android SDK (platform 36),
-   # GNOMCODE_ANDROID_SIGNING = signing properties file outside the repo,
-   # GNOMCODE_GOOGLE_SERVICES = google-services.json outside the repo (optional until push ships)
+   # NOYCE_ANDROID_SIGNING = signing properties file outside the repo,
+   # NOYCE_GOOGLE_SERVICES = google-services.json outside the repo (optional until push ships)
    node scripts/build-apk.mjs
-   gh release upload vX.Y.Z dist/gnomcode-android-X.Y.Z.apk
+   gh release upload vX.Y.Z dist/noyce-android-X.Y.Z.apk
    ```
    The APK loads the hosted `/remote` page, so web-only changes reach the app after the website deploy without a new APK; ship a new APK when anything under `mobile/` changes, and with every release so versions stay aligned. Before uploading, install it on a phone (`adb install -r`), open it, sign in, and add the Activity, Limits and Agents widgets to confirm they fill and show "Updated ... ago". Never commit the keystore, its properties file or `google-services.json`. Losing the keystore means users must uninstall to update, so back it up.
 

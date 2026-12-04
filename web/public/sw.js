@@ -1,13 +1,13 @@
-// Gnomcode Progressive Web App Service Worker
-const CACHE_NAME = 'gnomcode-pwa-v2';
+// Noyce Progressive Web App Service Worker
+const CACHE_NAME = 'noyce-pwa-v2';
 const PRECACHE_ASSETS = [
   '/',
   '/console',
   '/offline.html',
   '/manifest.webmanifest',
-  '/gnomcode-mark.svg',
-  '/icons/gnomcode-192.png',
-  '/icons/gnomcode-512.png',
+  '/noyce-mark.svg',
+  '/icons/noyce-192.png',
+  '/icons/noyce-512.png',
   '/fonts/inter-variable.woff2',
   '/fonts/jetbrains-mono.woff2'
 ];
@@ -84,7 +84,7 @@ self.addEventListener('fetch', (event) => {
           const cached = await caches.match(request);
           if (cached) return cached;
           const offline = await caches.match('/offline.html');
-          return offline || new Response('Offline - Gnomcode is unavailable without network', {
+          return offline || new Response('Offline - Noyce is unavailable without network', {
             status: 503,
             headers: { 'Content-Type': 'text/plain' }
           });
@@ -110,7 +110,7 @@ self.addEventListener('fetch', (event) => {
 
 // Push notification received
 self.addEventListener('push', (event) => {
-  let data = { title: 'Gnomcode Notification', body: 'New agent event or prompt update.', tag: 'gnomcode-event' };
+  let data = { title: 'Noyce Notification', body: 'New agent event or prompt update.', tag: 'noyce-event' };
   try {
     if (event.data) {
       data = event.data.json();
@@ -121,12 +121,12 @@ self.addEventListener('push', (event) => {
     }
   }
 
-  const title = data.title || 'Gnomcode';
+  const title = data.title || 'Noyce';
   const options = {
     body: data.body || '',
-    icon: data.icon || '/icons/gnomcode-192.png',
-    badge: data.badge || '/icons/gnomcode-192.png',
-    tag: data.tag || 'gnomcode-alert',
+    icon: data.icon || '/icons/noyce-192.png',
+    badge: data.badge || '/icons/noyce-192.png',
+    tag: data.tag || 'noyce-alert',
     renotify: true,
     data: data.data || { url: '/console' },
     vibrate: [150, 50, 150]
@@ -144,7 +144,7 @@ self.addEventListener('notificationclick', (event) => {
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (clientList) => {
       for (const client of clientList) {
         if (client.url.includes('/console') && 'focus' in client) {
-          client.postMessage({ type: 'gnomcode:open-notification', url: targetUrl });
+          client.postMessage({ type: 'noyce:open-notification', url: targetUrl });
           if ('navigate' in client && targetUrl !== '/console') {
             try { await client.navigate(targetUrl); } catch { /* postMessage handles hash route */ }
           }

@@ -1,7 +1,7 @@
 //! Antigravity session titles stay on the first prompt across incremental ingests.
 
-use gnomcode_adapters::{FileCtx, SourceAdapter, antigravity::AntigravityAdapter};
-use gnomcode_store::{Database, SourceCheckpoint};
+use noyce_adapters::{FileCtx, SourceAdapter, antigravity::AntigravityAdapter};
+use noyce_store::{Database, SourceCheckpoint};
 use std::path::PathBuf;
 
 const CONVERSATION: &str = "00000000-0000-4000-8000-000000000001";

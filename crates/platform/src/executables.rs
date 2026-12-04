@@ -11,7 +11,7 @@ pub fn wsl_workspace_argv(
     dir: &Path,
     args: &[&str],
 ) -> std::io::Result<Option<(String, Vec<String>)>> {
-    let Some((distro, linux)) = gnomcode_core::wsl::unc_to_linux(&dir.to_string_lossy()) else {
+    let Some((distro, linux)) = noyce_core::wsl::unc_to_linux(&dir.to_string_lossy()) else {
         return Ok(None);
     };
     if distro.starts_with('-')
@@ -44,7 +44,7 @@ pub fn wsl_workspace_argv(
     argv.push(program.into());
     for arg in args {
         let translated = if program == "git" && args.contains(&"worktree") {
-            if let Some((target, path)) = gnomcode_core::wsl::unc_to_linux(arg) {
+            if let Some((target, path)) = noyce_core::wsl::unc_to_linux(arg) {
                 if !target.eq_ignore_ascii_case(&distro) {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::InvalidInput,
@@ -81,7 +81,7 @@ pub fn workspace_command(
     {
         use std::os::windows::process::CommandExt as _;
         if let Some((executable, argv)) = wsl_workspace_argv(program, dir, args)? {
-            let distro = gnomcode_core::wsl::distro_of(&dir.to_string_lossy())
+            let distro = noyce_core::wsl::distro_of(&dir.to_string_lossy())
                 .unwrap_or_default()
                 .to_owned();
             if !crate::wsl::running_distros()
@@ -113,9 +113,9 @@ pub fn workspace_command(
 /// Spells a command output or managed checkout path in its repository's environment.
 #[must_use]
 pub fn path_in_workspace(workspace: &Path, path: &str) -> std::path::PathBuf {
-    if let Some(distro) = gnomcode_core::wsl::distro_of(&workspace.to_string_lossy()) {
+    if let Some(distro) = noyce_core::wsl::distro_of(&workspace.to_string_lossy()) {
         let linux = crate::wsl::windows_to_wsl_path(path).unwrap_or_else(|| path.to_owned());
-        if let Some(unc) = gnomcode_core::wsl::linux_to_unc(distro, &linux) {
+        if let Some(unc) = noyce_core::wsl::linux_to_unc(distro, &linux) {
             return unc.into();
         }
     }
@@ -125,7 +125,7 @@ pub fn path_in_workspace(workspace: &Path, path: &str) -> std::path::PathBuf {
 /// Resolves the Windows spelling of a WSL-mounted Windows path for ownership checks.
 #[must_use]
 pub fn physical_workspace_path(path: &Path) -> std::path::PathBuf {
-    if let Some((_, linux)) = gnomcode_core::wsl::unc_to_linux(&path.to_string_lossy())
+    if let Some((_, linux)) = noyce_core::wsl::unc_to_linux(&path.to_string_lossy())
         && let Some(rest) = linux.strip_prefix("/mnt/")
         && rest.as_bytes().get(1) == Some(&b'/')
         && rest.as_bytes()[0].is_ascii_alphabetic()
@@ -607,7 +607,7 @@ mod tests {
 
     #[test]
     fn agy_standard_install_works_without_path_entry() {
-        const CHILD: &str = "GNOMCODE_TEST_AGY_INSTALL";
+        const CHILD: &str = "NOYCE_TEST_AGY_INSTALL";
         if let Some(root) = std::env::var_os(CHILD) {
             let root = std::path::PathBuf::from(root);
             let expected = if cfg!(windows) {
@@ -620,7 +620,7 @@ mod tests {
                 agent_command("agy"),
                 (expected.to_string_lossy().into_owned(), vec![])
             );
-            assert!(!executable_available("missing-gnomcode-test-executable"));
+            assert!(!executable_available("missing-noyce-test-executable"));
             return;
         }
         let root = tempfile::tempdir().expect("install root");
@@ -654,7 +654,7 @@ mod tests {
 
     #[test]
     fn claude_bundled_with_desktop_app_is_found_without_path_entry() {
-        const CHILD: &str = "GNOMCODE_TEST_CLAUDE_BUNDLE";
+        const CHILD: &str = "NOYCE_TEST_CLAUDE_BUNDLE";
         if let Some(root) = std::env::var_os(CHILD) {
             let expected = std::path::PathBuf::from(root)
                 .join("Claude-Data")
@@ -700,7 +700,7 @@ mod tests {
 
     #[test]
     fn claude_bundled_with_packaged_desktop_app_is_found() {
-        const CHILD: &str = "GNOMCODE_TEST_CLAUDE_PACKAGE";
+        const CHILD: &str = "NOYCE_TEST_CLAUDE_PACKAGE";
         let build = |root: &Path| {
             root.join("Packages")
                 .join("Claude_pzs8sxrjxfjjc")
@@ -750,7 +750,7 @@ mod tests {
         ));
         assert!(!executable_in(
             current.parent().expect("parent"),
-            "missing-gnomcode-test-executable"
+            "missing-noyce-test-executable"
         ));
     }
 
@@ -777,11 +777,11 @@ mod tests {
 
     #[test]
     fn resolve_agent_executable_returns_none_when_missing_and_path_when_present() {
-        assert!(resolve_agent_executable("missing-gnomcode-test-executable").is_none());
+        assert!(resolve_agent_executable("missing-noyce-test-executable").is_none());
         let current = std::env::current_exe().expect("test executable");
         let dir = current.parent().expect("parent");
         let stem = current.file_stem().expect("stem").to_string_lossy();
-        const CHILD: &str = "GNOMCODE_TEST_RESOLVE_EXE";
+        const CHILD: &str = "NOYCE_TEST_RESOLVE_EXE";
         if let Some(target) = std::env::var_os(CHILD) {
             let target = target.to_string_lossy();
             let resolved = resolve_agent_executable(&target).expect("resolved");
@@ -807,7 +807,7 @@ mod tests {
 
     #[test]
     fn codex_standard_install_works_without_path_entry() {
-        const CHILD: &str = "GNOMCODE_TEST_CODEX_INSTALL";
+        const CHILD: &str = "NOYCE_TEST_CODEX_INSTALL";
         if let Some(root) = std::env::var_os(CHILD) {
             let root = std::path::PathBuf::from(root);
             let expected = root.join(".local").join("bin").join(if cfg!(windows) {
@@ -856,7 +856,7 @@ mod tests {
 
     #[test]
     fn claude_standard_install_works_without_path_entry() {
-        const CHILD: &str = "GNOMCODE_TEST_CLAUDE_STD_INSTALL";
+        const CHILD: &str = "NOYCE_TEST_CLAUDE_STD_INSTALL";
         if let Some(root) = std::env::var_os(CHILD) {
             let root = std::path::PathBuf::from(root);
             let expected = root.join(".npm-global").join("bin").join(if cfg!(windows) {
@@ -907,7 +907,7 @@ mod tests {
     #[test]
     fn agy_gemini_bin_install_works_without_path_entry() {
         use std::os::unix::fs::PermissionsExt;
-        const CHILD: &str = "GNOMCODE_TEST_AGY_GEMINI_BIN";
+        const CHILD: &str = "NOYCE_TEST_AGY_GEMINI_BIN";
         if let Some(root) = std::env::var_os(CHILD) {
             let expected = std::path::PathBuf::from(root)
                 .join(".gemini")

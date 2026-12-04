@@ -1,13 +1,11 @@
 //! Provider account profile management and launch environment resolution (`SPEC` / IDE Step 11).
 //!
 //! Profiles store only labels and validated config-root references (`CLAUDE_CONFIG_DIR`,
-//! `CODEX_HOME`, `GEMINI_HOME`, `OPENCODE_HOME`). Gnomcode never stores credentials or
+//! `CODEX_HOME`, `GEMINI_HOME`, `OPENCODE_HOME`). Noyce never stores credentials or
 //! modifies provider-owned config files.
 
-use gnomcode_core::{
-    ProfileSignInState, ProviderProfile, canonical_profile_agent, provider_env_var,
-};
-use gnomcode_store::Database;
+use noyce_core::{ProfileSignInState, ProviderProfile, canonical_profile_agent, provider_env_var};
+use noyce_store::Database;
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::Arc;
@@ -46,14 +44,14 @@ pub(crate) fn resolve_profile_env(
         ));
     }
     let resolved_root =
-        gnomcode_platform::validate_profile_root(&profile.agent, &profile.config_root, Some(repo))?;
+        noyce_platform::validate_profile_root(&profile.agent, &profile.config_root, Some(repo))?;
     let env_var = provider_env_var(&profile.agent)
         .ok_or_else(|| format!("No environment override defined for {}", profile.agent))?;
     Ok((Some(profile.id), vec![(env_var.to_owned(), resolved_root)]))
 }
 
 fn serialize_profile(profile: &ProviderProfile) -> Value {
-    let sign_in = gnomcode_platform::probe_profile_sign_in(&profile.agent, &profile.config_root);
+    let sign_in = noyce_platform::probe_profile_sign_in(&profile.agent, &profile.config_root);
     let status = match sign_in {
         ProfileSignInState::Unavailable => "unavailable",
         _ => "ready",
@@ -73,9 +71,9 @@ fn default_roots_json() -> Vec<Value> {
     ["claude-code", "codex", "antigravity", "opencode"]
         .into_iter()
         .filter_map(|agent| {
-            let root = gnomcode_platform::default_profile_root(agent)?;
+            let root = noyce_platform::default_profile_root(agent)?;
             let root_str = root.to_string_lossy().into_owned();
-            let sign_in = gnomcode_platform::probe_profile_sign_in(agent, &root_str);
+            let sign_in = noyce_platform::probe_profile_sign_in(agent, &root_str);
             Some(json!({
                 "agent": agent,
                 "config_root": root_str,
@@ -97,10 +95,10 @@ fn validate_save_root(agent: &str, config_root: &str) -> Result<String, String> 
     {
         return Err("Profile config root cannot contain '..' segments".to_owned());
     }
-    if gnomcode_core::wsl::unc_to_linux(trimmed).is_some() || trimmed.starts_with('/') {
+    if noyce_core::wsl::unc_to_linux(trimmed).is_some() || trimmed.starts_with('/') {
         return Ok(trimmed.to_owned());
     }
-    gnomcode_platform::validate_profile_root(agent, trimmed, None)
+    noyce_platform::validate_profile_root(agent, trimmed, None)
 }
 
 fn make_profile_id(label: &str) -> String {

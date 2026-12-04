@@ -9,13 +9,13 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use chrono::Utc;
-use gnomcode_core::update::{
+use noyce_core::update::{
     UPDATE_CHECK_INTERVAL_SECS, UpdateManifest, UpdateStateKind, UpdateStatus,
     is_allowed_release_url, is_newer_version, platform_target, safe_asset_filename,
     verify_ed25519_hex, verify_sha256_hex,
 };
-use gnomcode_platform::gnomcode_home;
-use gnomcode_store::Database;
+use noyce_platform::noyce_home;
+use noyce_store::Database;
 use tokio::sync::{Mutex, RwLock};
 use tokio::task::JoinHandle;
 
@@ -52,7 +52,7 @@ pub fn spawn(db: Arc<Mutex<Database>>) -> JoinHandle<()> {
         loop {
             ticker.tick().await;
             let enabled = is_update_enabled(&db).await;
-            let updates_dir = gnomcode_home().join("updates");
+            let updates_dir = noyce_home().join("updates");
             let manifest_override = manifest_override_from_env();
             let mut next = check_and_stage_update(
                 &client,
@@ -79,7 +79,7 @@ pub(crate) async fn check_now(db: &Arc<Mutex<Database>>) -> UpdateStatus {
     else {
         return state.read().await.clone();
     };
-    let updates_dir = gnomcode_home().join("updates");
+    let updates_dir = noyce_home().join("updates");
     let manifest_override = manifest_override_from_env();
     let next = check_and_stage_update(
         &client,
@@ -97,7 +97,7 @@ pub(crate) async fn check_now(db: &Arc<Mutex<Database>>) -> UpdateStatus {
 /// Reads the test-only manifest override, honouring it only for loopback hosts so the
 /// release flow can never be redirected to an arbitrary origin (AGENTS.md invariant 4).
 fn manifest_override_from_env() -> Option<String> {
-    let raw = std::env::var("GNOMCODE_UPDATE_MANIFEST_URL").ok()?;
+    let raw = noyce_core::env::var("UPDATE_MANIFEST_URL").ok()?;
     loopback_url(&raw).map(str::to_owned)
 }
 
@@ -116,7 +116,7 @@ fn loopback_url(raw: &str) -> Option<&str> {
 }
 
 pub(crate) async fn is_update_enabled(db: &Arc<Mutex<Database>>) -> bool {
-    if std::env::var("GNOMCODE_AUTO_UPDATE").as_deref() == Ok("0") {
+    if noyce_core::env::var("AUTO_UPDATE").as_deref() == Ok("0") {
         return false;
     }
     let db = Arc::clone(db);
@@ -128,7 +128,7 @@ pub(crate) async fn is_update_enabled(db: &Arc<Mutex<Database>>) -> bool {
 }
 
 fn default_manifest_url() -> Option<String> {
-    gnomcode_core::branding::branding().map(|b| format!("{}/downloads/latest.json", b.base_url))
+    noyce_core::branding::branding().map(|b| format!("{}/downloads/latest.json", b.base_url))
 }
 
 async fn check_and_stage_update(
@@ -293,10 +293,11 @@ fn verify_downloaded_bytes(bytes: &[u8], sha256: &str, signature: Option<&str>) 
     }
     // An embedded key cannot be removed or replaced by the runtime environment.
     // Preserve malformed embedded values so verification fails closed for installation.
-    let pub_key = option_env!("GNOMCODE_UPDATE_PUBLIC_KEY")
+    let pub_key = option_env!("NOYCE_UPDATE_PUBLIC_KEY")
+        .or(option_env!("GNOMCODE_UPDATE_PUBLIC_KEY"))
         .map(str::to_owned)
         .or_else(|| {
-            std::env::var("GNOMCODE_UPDATE_PUBLIC_KEY")
+            noyce_core::env::var("UPDATE_PUBLIC_KEY")
                 .ok()
                 .filter(|k| !k.trim().is_empty())
         });
@@ -319,7 +320,7 @@ fn url_is_trusted(url: &str, manifest_override: Option<&str>) -> bool {
     {
         return !url.contains('@') && !url.contains("..");
     }
-    let Some(brand) = gnomcode_core::branding::branding() else {
+    let Some(brand) = noyce_core::branding::branding() else {
         return false;
     };
     let downloads = format!("{}/downloads", brand.base_url);
@@ -375,10 +376,10 @@ mod tests {
 
     // RFC 8032 test vector 1: public key and signature only, no private key.
     #[test]
-    #[ignore = "requires GNOMCODE_UPDATE_PUBLIC_KEY at build time; see docs/release-signing.md"]
+    #[ignore = "requires NOYCE_UPDATE_PUBLIC_KEY at build time; see docs/release-signing.md"]
     fn embedded_key_requires_signature_despite_runtime_override() {
         let public_key = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
-        assert_eq!(option_env!("GNOMCODE_UPDATE_PUBLIC_KEY"), Some(public_key));
+        assert_eq!(option_env!("NOYCE_UPDATE_PUBLIC_KEY"), Some(public_key));
         let sha = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
         let signature = concat!(
             "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155",
@@ -421,7 +422,7 @@ mod tests {
                 "/good.json",
                 get(move || {
                     let sha = valid_sha_clone.clone();
-                    let url = format!("{base_clone}/Gnomcode-Setup.exe");
+                    let url = format!("{base_clone}/Noyce-Setup.exe");
                     async move {
                         axum::Json(json!({
                             "version": "9.9.9",
@@ -435,7 +436,7 @@ mod tests {
             .route(
                 "/bad.json",
                 get({
-                    let url = format!("{base}/Gnomcode-Setup.exe");
+                    let url = format!("{base}/Noyce-Setup.exe");
                     move || async move {
                         axum::Json(json!({
                             "version": "9.9.9",
@@ -447,7 +448,7 @@ mod tests {
                 }),
             )
             .route(
-                "/Gnomcode-Setup.exe",
+                "/Noyce-Setup.exe",
                 get(|| async { installer_bytes.as_slice() }),
             );
 
@@ -491,7 +492,7 @@ mod tests {
             "0.9.4",
         )
         .await;
-        if option_env!("GNOMCODE_UPDATE_PUBLIC_KEY").is_some() {
+        if option_env!("NOYCE_UPDATE_PUBLIC_KEY").is_some() {
             // A release key embedded at build time requires a signature this unsigned
             // fixture cannot carry; the embedded-key regression covers that path.
             assert_eq!(ready.state, UpdateStateKind::Error);

@@ -23,7 +23,7 @@ export default function ThemeControl({ className = "" }: { className?: string })
     };
     sync();
     const onStorage = (event: StorageEvent) => {
-      if (event.key === null || event.key === "gnomcode-theme") sync();
+      if (event.key === null || event.key === "noyce-theme") sync();
     };
     window.addEventListener("storage", onStorage);
     window.addEventListener("focus", sync);

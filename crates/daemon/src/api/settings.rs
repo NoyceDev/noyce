@@ -41,7 +41,7 @@ pub(super) async fn notification_settings_get_handler(
 pub(super) async fn notification_settings_post_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
-    Json(settings): Json<gnomcode_core::notifications::NotificationSettings>,
+    Json(settings): Json<noyce_core::notifications::NotificationSettings>,
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
     let settings = settings.sanitized();
@@ -216,7 +216,7 @@ mod tests {
     use super::*;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
-    use gnomcode_store::Database;
+    use noyce_store::Database;
     use std::sync::Arc;
     use tokio::sync::Mutex;
     use tower::ServiceExt as _;
@@ -264,7 +264,7 @@ mod tests {
         let bytes = axum::body::to_bytes(get_res.into_body(), 4096)
             .await
             .expect("body");
-        let parsed: gnomcode_core::notifications::NotificationSettings =
+        let parsed: noyce_core::notifications::NotificationSettings =
             serde_json::from_slice(&bytes).expect("json");
         assert!(!parsed.approval_waiting);
         assert!(parsed.turn_finished);

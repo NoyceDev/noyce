@@ -16,7 +16,7 @@ test('a setup step that never answers fails after its limit instead of holding t
 
 test('a failed setup says what went wrong and what to do, instead of one generic line', () => {
   // An outdated desktop used to show "could not reach the directory" every 15 seconds for good.
-  assert.match(setupFailureReason(new Error(DESKTOP_TOO_OLD), true), /Update Gnomcode on your computer/);
+  assert.match(setupFailureReason(new Error(DESKTOP_TOO_OLD), true), /Update Noyce on your computer/);
   assert.match(setupFailureReason(new Error(PAIRING_GONE), true), /approve it again/);
   assert.match(setupFailureReason(new Error(SETUP_TIMEOUT), true), /took too long on this device.*Retrying/);
   assert.match(setupFailureReason(new Error('Directory unavailable'), true), /Retrying/);

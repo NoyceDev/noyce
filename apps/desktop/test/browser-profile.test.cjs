@@ -3,11 +3,11 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const dist = (name) => require(process.env.GNOMCODE_DESKTOP_TEST_DIST
-  ? path.join(process.env.GNOMCODE_DESKTOP_TEST_DIST, name) : `../dist/${name}`);
+const dist = (name) => require(process.env.NOYCE_DESKTOP_TEST_DIST
+  ? path.join(process.env.NOYCE_DESKTOP_TEST_DIST, name) : `../dist/${name}`);
 const { ZoomStore, PermissionStore, CookieClock, DownloadList, JsonFile, stepZoom, shortcutFor, contextMenuItems, siteKey, BROWSER_PARTITION } = dist('browser-profile.js');
 
-const tempFile = (name) => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gnomcode-profile-')), name);
+const tempFile = (name) => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'noyce-profile-')), name);
 
 test('the profile is one persistent partition shared by every tab', () => {
   assert.equal(BROWSER_PARTITION, 'persist:gnomcode-browser');

@@ -29,7 +29,7 @@ test('slowLoadingMessage gives a calm plain-English notice with optional reason'
 test('loadErrorMessage states what went wrong, why, and how to recover without double punctuation', () => {
   assert.equal(
     loadErrorMessage('insights', 'the desktop did not answer.'),
-    'Could not load insights: the desktop did not answer. Check that Gnomcode is running, then retry.',
+    'Could not load insights: the desktop did not answer. Check that Noyce is running, then retry.',
   );
   assert.equal(
     loadErrorMessage('limits', '', 'Try again in a moment.'),

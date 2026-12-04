@@ -90,7 +90,7 @@ export function ProofSection({
       onSummaryChange?.(res.summary);
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Unknown error';
-      setError(`Could not load proof attachments (${msg}). Check that Gnomcode is running and retry.`);
+      setError(`Could not load proof attachments (${msg}). Check that Noyce is running and retry.`);
     } finally {
       setLoading(false);
     }
@@ -353,7 +353,7 @@ export function ProofSection({
         <div className="proof-empty">Loading proof...</div>
       ) : items.length === 0 ? (
         <div className="proof-empty">
-          No proof attached yet. Agents can run <code>gnomcode proof add</code> or you can attach a screenshot or test output here.
+          No proof attached yet. Agents can run <code>noyce proof add</code> or you can attach a screenshot or test output here.
         </div>
       ) : (
         <div className="proof-list" role="list">

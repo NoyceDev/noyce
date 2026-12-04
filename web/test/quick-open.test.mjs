@@ -15,8 +15,8 @@ test('buildPaletteItems filters commands on > prefix and ranks tabs/panes/files/
     mode: 'quick-open',
     tabs: [{ path: 'src/reset.ts', name: 'reset.ts', activate: () => {} }],
     panes: [{ id: 'chat', title: 'Chat', activate: () => {} }],
-    workspaces: [{ id: 'ws-1', name: 'gnomcode', activate: () => {} }],
-    chats: [{ id: 'c-1', title: 'Fix reset', project: 'gnomcode', lastAt: '2026-12-01T10:00:00Z', activate: () => {} }],
+    workspaces: [{ id: 'ws-1', name: 'noyce', activate: () => {} }],
+    chats: [{ id: 'c-1', title: 'Fix reset', project: 'noyce', lastAt: '2026-12-01T10:00:00Z', activate: () => {} }],
     files: [{ path: 'src/reset.ts', name: 'reset.ts', activate: () => {} }],
     commands: [
       { id: 'reset-layout', title: 'Reset layout', detail: 'Layout', activate: () => {} },
@@ -32,7 +32,7 @@ test('buildPaletteItems filters commands on > prefix and ranks tabs/panes/files/
     tabs: [{ path: 'src/Chat.tsx', name: 'Chat.tsx', activate: () => {} }],
     panes: [{ id: 'chat', title: 'Chat', activate: () => {} }],
     workspaces: [{ id: 'ws-1', name: 'chat-app', activate: () => {} }],
-    chats: [{ id: 'c-1', title: 'Chat bug', project: 'gnomcode', lastAt: '2026-12-01T10:00:00Z', activate: () => {} }],
+    chats: [{ id: 'c-1', title: 'Chat bug', project: 'noyce', lastAt: '2026-12-01T10:00:00Z', activate: () => {} }],
     files: [{ path: 'src/ChatTools.tsx', name: 'ChatTools.tsx', activate: () => {} }],
     commands: [{ id: 'new-chat', title: 'New chat', detail: 'Navigation', activate: () => {} }],
   });

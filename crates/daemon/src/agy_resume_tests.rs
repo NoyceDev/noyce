@@ -2,7 +2,7 @@
 
 #[test]
 fn saved_antigravity_native_conversation_advertises_resume() {
-    use gnomcode_core::{AgentId, Project, Session, SessionState, Surface};
+    use noyce_core::{AgentId, Project, Session, SessionState, Surface};
     let repo = tempfile::tempdir().expect("workspace");
     let root = repo.path().to_string_lossy();
     let project = Project::from_origin(None, &root, None);
@@ -20,14 +20,14 @@ fn saved_antigravity_native_conversation_advertises_resume() {
         started_at: now,
         last_event_at: now,
     };
-    let checkpoint = gnomcode_store::SourceCheckpoint {
+    let checkpoint = noyce_store::SourceCheckpoint {
         file_path: "fixture".into(),
         last_read_offset: 0,
         file_size: 0,
         fingerprint: "fixture".into(),
         last_ingested_at: now,
     };
-    let mut db = gnomcode_store::Database::open_in_memory().expect("database");
+    let mut db = noyce_store::Database::open_in_memory().expect("database");
     db.commit_batch(
         &[project],
         std::slice::from_ref(&session),

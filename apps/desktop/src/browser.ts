@@ -98,7 +98,7 @@ export function sanitizeInspectedElement(raw: unknown): InspectedElement | null 
 }
 
 const DESIGN_MODE_ENABLE_SCRIPT = `(() => {
-  if (window.__gnomcodeDesignMode) return true;
+  if (window.__noyceDesignMode) return true;
   const state = { enabled: true, last: null };
   const cssPath = (el) => {
     const parts = [];
@@ -133,7 +133,7 @@ const DESIGN_MODE_ENABLE_SCRIPT = `(() => {
     };
   };
   document.addEventListener('click', onClick, true);
-  window.__gnomcodeDesignMode = { state, dispose: () => document.removeEventListener('click', onClick, true) };
+  window.__noyceDesignMode = { state, dispose: () => document.removeEventListener('click', onClick, true) };
   return true;
 })();`;
 
@@ -365,13 +365,13 @@ export class EmbeddedBrowserController {
       await this.view.webContents.executeJavaScript(DESIGN_MODE_ENABLE_SCRIPT);
       return true;
     }
-    await this.view.webContents.executeJavaScript('if (window.__gnomcodeDesignMode) { window.__gnomcodeDesignMode.dispose(); delete window.__gnomcodeDesignMode; } false;');
+    await this.view.webContents.executeJavaScript('if (window.__noyceDesignMode) { window.__noyceDesignMode.dispose(); delete window.__noyceDesignMode; } false;');
     return false;
   }
 
   async inspectLast(includeScreenshot: boolean): Promise<InspectedElement | null> {
     if (!this.view) throw new Error('Embedded browser is not open');
-    const raw = await this.view.webContents.executeJavaScript('window.__gnomcodeDesignMode?.state?.last ?? null');
+    const raw = await this.view.webContents.executeJavaScript('window.__noyceDesignMode?.state?.last ?? null');
     const element = sanitizeInspectedElement(raw);
     if (!element) return null;
     if (includeScreenshot) {

@@ -25,7 +25,7 @@ export function ConflictsSection({ source, chat, changes, onOpenFile, onOpenChat
     if (refresh) setChecking(true);
     return source.command({ type: 'conflicts', ...(refresh ? { refresh: true } : {}) }, 'conflicts', refresh ? 60000 : 15000)
       .then((r) => { setFailed(''); setEntry(entryForChat(entriesOf(r), chat)); })
-      .catch((e: Error) => setFailed(e.message || 'Gnomcode did not answer.'))
+      .catch((e: Error) => setFailed(e.message || 'Noyce did not answer.'))
       .finally(() => setChecking(false));
   }, [source, chat.id, chat.hostedId]);
   useEffect(() => { setEntry(null); void load(); }, [load]);
@@ -65,7 +65,7 @@ export function ConflictsSection({ source, chat, changes, onOpenFile, onOpenChat
             <div className="cf-explain" role="alert">
               <strong>Could not check for conflicts.</strong>
               <span>{failed}</span>
-              <span className="faint">Gnomcode reads git in the background and changes no files. Make sure the desktop app is running, then press Check again.</span>
+              <span className="faint">Noyce reads git in the background and changes no files. Make sure the desktop app is running, then press Check again.</span>
             </div>
           )}
           {entry?.error && (

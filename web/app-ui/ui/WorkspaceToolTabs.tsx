@@ -68,7 +68,7 @@ export function WorkspaceToolControls({ dock, split, multiple, onDock, onSplit, 
     <summary ref={trigger} className="icon-btn" aria-label="Tool layout" title="Tool layout" draggable
       onDragStart={(event: DragEvent) => {
         if (control.current) control.current.open = false;
-        event.dataTransfer.setData('application/x-gnomcode-tool-dock', 'tools');
+        event.dataTransfer.setData('application/x-noyce-tool-dock', 'tools');
         event.dataTransfer.effectAllowed = 'move';
         onDragDock(true);
       }} onDragEnd={() => onDragDock(false)}><Icon name="layout" size={16} /></summary>

@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 const { chromium } = createRequire(import.meta.url)('playwright');
 const site = process.argv[2];
 if (!site) throw Error('Usage: check-mobile-console.mjs <local-site>');
-const browser = await chromium.launch({executablePath:process.env.GNOMCODE_TEST_BROWSER,headless:true});
+const browser = await chromium.launch({executablePath:process.env.NOYCE_TEST_BROWSER,headless:true});
 const failures=[];
 try {
   const page=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true});

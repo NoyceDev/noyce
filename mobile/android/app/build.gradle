@@ -6,9 +6,9 @@ def appVersion = new JsonSlurper().parse(file('../../package.json')).version
 def versionParts = appVersion.tokenize('.').collect { it.toInteger() }
 def appVersionCode = versionParts[0] * 10000 + versionParts[1] * 100 + versionParts[2]
 
-// Release signing comes from a properties file outside the repo (GNOMCODE_ANDROID_SIGNING).
+// Release signing comes from a properties file outside the repo (NOYCE_ANDROID_SIGNING).
 def signingProps = new Properties()
-def signingPath = System.getenv('GNOMCODE_ANDROID_SIGNING')
+def signingPath = System.getenv('NOYCE_ANDROID_SIGNING')
 if (signingPath && file(signingPath).exists()) {
     file(signingPath).withInputStream { signingProps.load(it) }
 }

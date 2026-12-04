@@ -1,6 +1,6 @@
 # Code of Conduct
 
-We want Gnomcode to be a respectful, harassment-free project for everyone.
+We want Noyce to be a respectful, harassment-free project for everyone.
 
 Expected: be kind, assume good intent, give and accept constructive feedback, focus on the work.
 

@@ -1,6 +1,6 @@
 //! Opt-in Playwright MCP preset for owned project previews and mobile-web QA (IDE Step 17).
 
-use gnomcode_store::Database;
+use noyce_store::Database;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -79,13 +79,13 @@ fn remove_config(db: &Database) -> Result<(), String> {
 
 /// Checks whether a Playwright browser cache is present on this machine (or overridden for tests).
 pub(crate) fn browser_install_status() -> (bool, &'static str) {
-    if std::env::var_os("GNOMCODE_TEST_NO_PLAYWRIGHT_BROWSERS").is_some() {
+    if std::env::var_os("NOYCE_TEST_NO_PLAYWRIGHT_BROWSERS").is_some() {
         return (
             false,
             "Playwright Chromium is not installed. Run `npx playwright install chromium` in your workspace.",
         );
     }
-    let home = gnomcode_platform::user_home_dir();
+    let home = noyce_platform::user_home_dir();
     let cache_candidates = [
         home.join("AppData").join("Local").join("ms-playwright"),
         home.join(".cache").join("ms-playwright"),

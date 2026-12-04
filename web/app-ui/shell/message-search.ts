@@ -85,9 +85,9 @@ export function formatSearchError(err: unknown): string {
     return detail;
   }
   if (detail) {
-    return `Could not search messages: ${detail}. Check that Gnomcode is running, then try again.`;
+    return `Could not search messages: ${detail}. Check that Noyce is running, then try again.`;
   }
-  return 'Could not search messages because the local daemon did not respond. Check that Gnomcode is running, then try again.';
+  return 'Could not search messages because the local daemon did not respond. Check that Noyce is running, then try again.';
 }
 
 /** One plain-text snippet per chat for the sidebar filter (no highlight tags). */

@@ -1,31 +1,20 @@
-//! Claude Code hook entries written by `gnomcode integrate claude` (ADR 0032).
+//! Claude Code hook entries written by `noyce integrate claude` (ADR 0032).
 //!
-//! Gnomcode only ever adds or removes its own handlers. Other handlers, including ones in
+//! Noyce only ever adds or removes its own handlers. Other handlers, including ones in
 //! the same matcher group, are left exactly as they were.
 
 use anyhow::{Context, Result};
-use gnomcode_core::approval::HOOK_TIMEOUT_SECS;
+use noyce_core::approval::HOOK_TIMEOUT_SECS;
+use noyce_core::integration;
 use serde_json::{Value, json};
 
-/// Events Gnomcode registers a handler for.
+/// Events Noyce registers a handler for.
 const EVENTS: [&str; 3] = ["PreToolUse", "PermissionRequest", "Notification"];
 
-fn is_gnomcode_handler(handler: &Value, exe: &str) -> bool {
+fn is_noyce_handler(handler: &Value, exe: &str) -> bool {
     let command = handler.get("command").and_then(Value::as_str).unwrap_or("");
-    let ours = command == exe
-        || std::path::Path::new(command)
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| {
-                [
-                    "gnomcode",
-                    "gnomcode.exe",
-                    "gnomcode-hook",
-                    "gnomcode-hook.exe",
-                ]
-                .contains(&name)
-            });
-    ours && handler.get("args") == Some(&json!(["hook"]))
+    integration::is_own_hook_handler(handler)
+        || (command == exe && handler.get("args") == Some(&json!(["hook"])))
 }
 
 fn entry(matcher: Option<&str>, exe: &str, timeout: u64) -> Value {
@@ -36,7 +25,7 @@ fn entry(matcher: Option<&str>, exe: &str, timeout: u64) -> Value {
     group
 }
 
-/// Adds (or, with `remove`, removes) Gnomcode's hook handlers in Claude `settings`.
+/// Adds (or, with `remove`, removes) Noyce's hook handlers in Claude `settings`.
 ///
 /// `approvals` controls the `PermissionRequest` and `Notification` handlers; the
 /// `PreToolUse` guardrail handler is always managed. Idempotent.
@@ -56,7 +45,7 @@ pub(crate) fn apply_hooks(
                 .with_context(|| format!("Claude {event} hooks must be an array"))?;
             for group in groups.iter_mut() {
                 if let Some(handlers) = group.get_mut("hooks").and_then(Value::as_array_mut) {
-                    handlers.retain(|handler| !is_gnomcode_handler(handler, exe));
+                    handlers.retain(|handler| !is_noyce_handler(handler, exe));
                 }
             }
             groups.retain(|group| {
@@ -99,7 +88,7 @@ pub(crate) fn apply_hooks(
                 .push(group);
         }
     }
-    // Drop event arrays that Gnomcode emptied; never touch ones it did not.
+    // Drop event arrays that Noyce emptied; never touch ones it did not.
     if let Some(hooks) = settings.get_mut("hooks").and_then(Value::as_object_mut) {
         for event in EVENTS {
             if hooks
@@ -114,17 +103,30 @@ pub(crate) fn apply_hooks(
     Ok(())
 }
 
-/// Adds or removes Gnomcode's `mcpServers.gnomcode` entry without touching other servers.
+/// Adds or removes Noyce's `mcpServers.noyce` entry without touching other servers.
+/// A Gnomcode-era `mcpServers.gnomcode` entry that runs our own program is replaced or removed.
 ///
 /// # Errors
 /// When `mcpServers` has an unexpected non-object shape.
 pub(crate) fn apply_mcp_server(settings: &mut Value, exe: &str, remove: bool) -> Result<()> {
+    if let Some(servers) = settings
+        .get_mut("mcpServers")
+        .and_then(Value::as_object_mut)
+        && servers
+            .get(integration::LEGACY_MCP_KEY)
+            .and_then(|server| server.get("command"))
+            .and_then(Value::as_str)
+            .and_then(integration::own_program_name)
+            .is_some()
+    {
+        servers.remove(integration::LEGACY_MCP_KEY);
+    }
     if remove {
         if let Some(servers) = settings
             .get_mut("mcpServers")
             .and_then(Value::as_object_mut)
         {
-            servers.remove("gnomcode");
+            servers.remove(integration::MCP_KEY);
             if servers.is_empty() {
                 settings
                     .as_object_mut()
@@ -140,7 +142,7 @@ pub(crate) fn apply_mcp_server(settings: &mut Value, exe: &str, remove: bool) ->
         .as_object_mut()
         .context("Claude mcpServers must be an object")?;
     servers.insert(
-        "gnomcode".to_owned(),
+        integration::MCP_KEY.to_owned(),
         json!({
             "command": exe,
             "args": ["mcp-server"],
@@ -153,14 +155,14 @@ pub(crate) fn apply_mcp_server(settings: &mut Value, exe: &str, remove: bool) ->
 mod tests {
     use super::*;
 
-    const EXE: &str = "C:/tools/gnomcode.exe";
+    const EXE: &str = "C:/tools/noyce.exe";
 
-    fn gnomcode_count(settings: &Value, event: &str) -> usize {
+    fn noyce_count(settings: &Value, event: &str) -> usize {
         settings["hooks"][event].as_array().map_or(0, |groups| {
             groups
                 .iter()
                 .flat_map(|g| g["hooks"].as_array().cloned().unwrap_or_default())
-                .filter(|h| is_gnomcode_handler(h, EXE))
+                .filter(|h| is_noyce_handler(h, EXE))
                 .count()
         })
     }
@@ -171,7 +173,7 @@ mod tests {
         apply_hooks(&mut settings, EXE, false, true).unwrap();
         apply_hooks(&mut settings, EXE, false, true).unwrap();
         for event in EVENTS {
-            assert_eq!(gnomcode_count(&settings, event), 1, "{event}");
+            assert_eq!(noyce_count(&settings, event), 1, "{event}");
         }
         let perm = &settings["hooks"]["PermissionRequest"][0]["hooks"][0];
         assert_eq!(perm["timeout"], HOOK_TIMEOUT_SECS);
@@ -196,8 +198,8 @@ mod tests {
             settings["hooks"]["PermissionRequest"][0]["hooks"][0]["command"],
             "mine.sh"
         );
-        assert_eq!(gnomcode_count(&settings, "PermissionRequest"), 1);
-        // The user's handler that shared a group with an older Gnomcode handler survives.
+        assert_eq!(noyce_count(&settings, "PermissionRequest"), 1);
+        // The user's handler that shared a group with an older Noyce handler survives.
         assert_eq!(
             settings["hooks"]["Notification"][0]["hooks"][0]["command"],
             "notify.sh"
@@ -220,7 +222,7 @@ mod tests {
         );
         assert_eq!(settings["theme"], "dark");
         for event in EVENTS {
-            assert_eq!(gnomcode_count(&settings, event), 0);
+            assert_eq!(noyce_count(&settings, event), 0);
         }
         assert!(settings["hooks"].get("PreToolUse").is_none());
     }
@@ -239,9 +241,9 @@ mod tests {
         let mut settings = json!({});
         apply_hooks(&mut settings, EXE, false, true).unwrap();
         apply_hooks(&mut settings, EXE, false, false).unwrap();
-        assert_eq!(gnomcode_count(&settings, "PreToolUse"), 1);
-        assert_eq!(gnomcode_count(&settings, "PermissionRequest"), 0);
-        assert_eq!(gnomcode_count(&settings, "Notification"), 0);
+        assert_eq!(noyce_count(&settings, "PreToolUse"), 1);
+        assert_eq!(noyce_count(&settings, "PermissionRequest"), 0);
+        assert_eq!(noyce_count(&settings, "Notification"), 0);
     }
 
     #[test]
@@ -256,7 +258,7 @@ mod tests {
         let mut settings = original.clone();
         apply_mcp_server(&mut settings, EXE, false).unwrap();
         assert_eq!(
-            settings["mcpServers"]["gnomcode"]["args"],
+            settings["mcpServers"]["noyce"]["args"],
             json!(["mcp-server"])
         );
         assert_eq!(

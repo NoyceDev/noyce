@@ -352,7 +352,7 @@ pub struct DatabaseStats {
 }
 
 impl Database {
-    /// Aggregates usage report grouped by project, agent, and model for `gnomcode report`.
+    /// Aggregates usage report grouped by project, agent, and model for `noyce report`.
     ///
     /// # Errors
     /// Returns [`Error`] if query execution fails.
@@ -735,7 +735,7 @@ impl Database {
         let mut agent_models: BTreeMap<&'static str, BTreeMap<String, ModelReport>> =
             BTreeMap::new();
         for item in raw_items {
-            let agent_label = gnomcode_core::pricing::format_agent_display(&item.agent);
+            let agent_label = noyce_core::pricing::format_agent_display(&item.agent);
             let models_map = agent_models.entry(agent_label).or_default();
             let entry = models_map
                 .entry(item.model.clone())
@@ -890,7 +890,7 @@ pub(crate) fn heatmap_db(timestamps: &[&str]) -> Database {
     let mut db = Database::open_in_memory().expect("in-memory db");
     let project = Project::from_origin(
         Some("https://github.com/mwahaj36/gnomcode"),
-        "/workspace/gnomcode",
+        "/workspace/noyce",
         Some("main"),
     );
     let session = Session {
@@ -947,9 +947,7 @@ mod tests {
     use super::*;
     use super::{Database, SourceCheckpoint};
     use chrono::Utc;
-    use gnomcode_core::{
-        AgentId, Project, Session, SessionState, Surface, TrustLevel, UsageRecord,
-    };
+    use noyce_core::{AgentId, Project, Session, SessionState, Surface, TrustLevel, UsageRecord};
 
     #[test]
     fn all_time_activity_groups_by_span_without_losing_totals() {
@@ -1029,7 +1027,7 @@ mod tests {
         let mut db = Database::open_in_memory().expect("in-memory db");
         let p = Project::from_origin(
             Some("https://github.com/mwahaj36/gnomcode"),
-            "/workspace/gnomcode",
+            "/workspace/noyce",
             Some("main"),
         );
         let s = Session {

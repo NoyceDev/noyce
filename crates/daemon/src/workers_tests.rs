@@ -4,7 +4,7 @@
 use super::*;
 use crate::pr_loop::{CreatedPr, ForgeFuture, ForgeKind, PrCheck, PrDetails, PrLoopError};
 use chrono::Duration as ChronoDuration;
-use gnomcode_core::TrustLevel;
+use noyce_core::TrustLevel;
 use std::path::PathBuf;
 use std::sync::Mutex as StdMutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -95,12 +95,11 @@ impl Host for ScriptHost {
                 } else {
                     ("sh", vec!["-c", script.as_str()])
                 };
-                let _ =
-                    gnomcode_pty::run_pty_host(&id, "claude", &cwd, None, Some((program, &args)))
-                        .await;
+                let _ = noyce_pty::run_pty_host(&id, "claude", &cwd, None, Some((program, &args)))
+                    .await;
             });
             for _ in 0..100 {
-                if gnomcode_pty::load_session_record(&session_id).is_ok() {
+                if noyce_pty::load_session_record(&session_id).is_ok() {
                     return Ok(Launched {
                         session_id,
                         worktree,
@@ -118,8 +117,8 @@ impl Host for ScriptHost {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
             self.prompts.lock().expect("prompts").push(text.to_owned());
-            if let Ok(record) = gnomcode_pty::load_session_record(session_id) {
-                let _ = gnomcode_pty::send_input(&record, b"\r").await;
+            if let Ok(record) = noyce_pty::load_session_record(session_id) {
+                let _ = noyce_pty::send_input(&record, b"\r").await;
             }
             Ok(())
         })
@@ -176,15 +175,15 @@ impl ForgeProvider for FakeForge {
 }
 
 #[cfg(windows)]
-const FINISH_AND_EXIT: &str = "ping -n 2 127.0.0.1 >nul & echo working & mkdir .gnomcode\\worker & echo All-done> .gnomcode\\worker\\REPORT.md & echo feature> feature.txt & echo finished-line";
+const FINISH_AND_EXIT: &str = "ping -n 2 127.0.0.1 >nul & echo working & mkdir .noyce\\worker & echo All-done> .noyce\\worker\\REPORT.md & echo feature> feature.txt & echo finished-line";
 #[cfg(not(windows))]
-const FINISH_AND_EXIT: &str = "sleep 1; echo working; mkdir -p .gnomcode/worker; echo All-done > .gnomcode/worker/REPORT.md; echo feature > feature.txt; echo finished-line";
+const FINISH_AND_EXIT: &str = "sleep 1; echo working; mkdir -p .noyce/worker; echo All-done > .noyce/worker/REPORT.md; echo feature > feature.txt; echo finished-line";
 
 #[cfg(windows)]
-const REPORT_THEN_LINGER: &str = "echo working & mkdir .gnomcode\\worker & echo All-done> .gnomcode\\worker\\REPORT.md & ping -n 60 127.0.0.1 >nul";
+const REPORT_THEN_LINGER: &str = "echo working & mkdir .noyce\\worker & echo All-done> .noyce\\worker\\REPORT.md & ping -n 60 127.0.0.1 >nul";
 #[cfg(not(windows))]
 const REPORT_THEN_LINGER: &str =
-    "echo working; mkdir -p .gnomcode/worker; echo All-done > .gnomcode/worker/REPORT.md; sleep 60";
+    "echo working; mkdir -p .noyce/worker; echo All-done > .noyce/worker/REPORT.md; sleep 60";
 
 #[cfg(windows)]
 const HELLO_THEN_SILENT: &str = "echo hello-from-worker & ping -n 60 127.0.0.1 >nul";
@@ -303,11 +302,11 @@ async fn worker_gets_worktree_task_file_launch_and_finish_is_detected() {
     let tree = PathBuf::from(&worker.worktree.path);
     assert!(tree.join(".git").exists(), "a git worktree was created");
     assert_ne!(tree, rig.repo);
-    let task = std::fs::read_to_string(tree.join(".gnomcode/worker/TASK.md")).expect("task file");
+    let task = std::fs::read_to_string(tree.join(".noyce/worker/TASK.md")).expect("task file");
     assert!(task.contains("Add a feature file"));
-    assert!(task.contains(".gnomcode/worker/REPORT.md"));
+    assert!(task.contains(".noyce/worker/REPORT.md"));
     // The PTY host is a real session the normal chat path can see.
-    assert!(gnomcode_pty::load_session_record(&worker.session_id).is_ok());
+    assert!(noyce_pty::load_session_record(&worker.session_id).is_ok());
     assert_eq!(rig.host.launches.load(Ordering::SeqCst), 1);
 
     let done = rig
@@ -366,12 +365,12 @@ async fn silent_worker_is_flagged_stalled_and_stop_really_ends_the_pty() {
         .await;
     assert!(stalled.last_line.contains("hello-from-worker"));
 
-    let record = gnomcode_pty::load_session_record(&worker.session_id).expect("record");
-    assert!(gnomcode_pty::is_pid_alive(record.child_pid));
+    let record = noyce_pty::load_session_record(&worker.session_id).expect("record");
+    assert!(noyce_pty::is_pid_alive(record.child_pid));
     let stopped = rig.supervisor.stop(&worker.id).await.expect("stop");
     assert_eq!(stopped.state, WorkerState::Stopped);
     assert!(
-        !gnomcode_pty::is_pid_alive(record.child_pid),
+        !noyce_pty::is_pid_alive(record.child_pid),
         "the agent process is gone"
     );
     assert!(!probe_session(&worker.session_id).await.alive);
@@ -429,7 +428,7 @@ async fn start_is_refused_past_the_stop_threshold_and_launches_nothing() {
     let rig = rig(HELLO_THEN_SILENT, 300);
     {
         let mut db = rig.supervisor.db.lock().await;
-        let checkpoint = gnomcode_store::SourceCheckpoint {
+        let checkpoint = noyce_store::SourceCheckpoint {
             file_path: "q".into(),
             last_read_offset: 0,
             file_size: 0,

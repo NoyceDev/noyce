@@ -1,7 +1,7 @@
 //! Worktree setup recipe execution, consent persistence, and progress tracking.
 
 use crate::worktree_session::WorktreeRecord;
-use gnomcode_core::worktree_recipe::{
+use noyce_core::worktree_recipe::{
     WorktreeRecipe, consent_hash, merge_recipes, parse_worktreeinclude, parse_yaml,
     validate_relative_path,
 };
@@ -163,7 +163,7 @@ pub(crate) fn load_state(root: &Path, session_id: &str) -> Option<WorktreeSetupS
         state.phase = SetupPhase::Failed;
         state.failure = Some(SetupFailure {
             what: "Worktree setup was interrupted".to_owned(),
-            why: "Gnomcode closed or restarted while setup was running.".to_owned(),
+            why: "Noyce closed or restarted while setup was running.".to_owned(),
             recovery: "Select Retry. Steps that already finished are kept and setup resumes at the step that was interrupted.".to_owned(),
             needs_overwrite: false,
         });
@@ -180,7 +180,7 @@ pub(crate) fn save_state(root: &Path, state: &WorktreeSetupState) -> Result<(), 
         std::fs::create_dir_all(parent).map_err(|e| SetupFailure {
             what: "Could not save worktree setup state".to_owned(),
             why: e.to_string(),
-            recovery: "Check disk permissions for your Gnomcode data folder and retry.".to_owned(),
+            recovery: "Check disk permissions for your Noyce data folder and retry.".to_owned(),
             needs_overwrite: false,
         })?;
     }
@@ -226,7 +226,7 @@ pub(crate) fn save_consent(root: &Path, repo: &Path, hash: &str) -> Result<(), S
         std::fs::create_dir_all(parent).map_err(|e| SetupFailure {
             what: "Could not save recipe consent".to_owned(),
             why: e.to_string(),
-            recovery: "Check permissions for your Gnomcode data folder and try again.".to_owned(),
+            recovery: "Check permissions for your Noyce data folder and try again.".to_owned(),
             needs_overwrite: false,
         })?;
     }
@@ -244,23 +244,25 @@ pub(crate) fn save_consent(root: &Path, repo: &Path, hash: &str) -> Result<(), S
     })
 }
 
-/// Loads `.gnomcode/worktree.yaml` and/or `.worktreeinclude` from `repo_root`.
+/// Loads `.noyce/worktree.yaml` (or Gnomcode's `.gnomcode/worktree.yaml`) and/or
+/// `.worktreeinclude` from `repo_root`.
 pub(crate) fn load_recipe(repo_root: &Path) -> Result<Option<WorktreeRecipe>, SetupFailure> {
-    let yaml_path = repo_root.join(".gnomcode").join("worktree.yaml");
+    crate::project_dir::migrate(repo_root);
+    let yaml_path = crate::project_dir::read_path(repo_root, "worktree.yaml");
     let include_path = repo_root.join(".worktreeinclude");
 
     let yaml = if yaml_path.is_file() {
         let content = std::fs::read_to_string(&yaml_path).map_err(|e| SetupFailure {
-            what: "Could not read .gnomcode/worktree.yaml".to_owned(),
+            what: "Could not read .noyce/worktree.yaml".to_owned(),
             why: e.to_string(),
-            recovery: "Check file permissions on .gnomcode/worktree.yaml and retry.".to_owned(),
+            recovery: "Check file permissions on .noyce/worktree.yaml and retry.".to_owned(),
             needs_overwrite: false,
         })?;
         Some(parse_yaml(&content).map_err(|e| SetupFailure {
-            what: "Invalid .gnomcode/worktree.yaml".to_owned(),
+            what: "Invalid .noyce/worktree.yaml".to_owned(),
             why: e.to_string(),
             recovery:
-                "Fix the syntax or path in .gnomcode/worktree.yaml, then select Retry.".to_owned(),
+                "Fix the syntax or path in .noyce/worktree.yaml, then select Retry.".to_owned(),
             needs_overwrite: false,
         })?)
     } else {
@@ -603,7 +605,7 @@ async fn run_setup_command(worktree_root: &Path, cmd: &str) -> Result<(), SetupF
             what: format!("Setup command timed out: {cmd}"),
             why: "The command did not finish within 5 minutes.".to_owned(),
             recovery:
-                "Run the command manually in the worktree terminal or simplify .gnomcode/worktree.yaml, then select Retry."
+                "Run the command manually in the worktree terminal or simplify .noyce/worktree.yaml, then select Retry."
                     .to_owned(),
             needs_overwrite: false,
         })?
@@ -641,7 +643,7 @@ async fn run_setup_command(worktree_root: &Path, cmd: &str) -> Result<(), SetupF
         what: format!("Setup command failed: {cmd}"),
         why: last_line,
         recovery:
-            "Fix the error in the worktree or update .gnomcode/worktree.yaml, then select Retry."
+            "Fix the error in the worktree or update .noyce/worktree.yaml, then select Retry."
                 .to_owned(),
         needs_overwrite: false,
     })
@@ -984,7 +986,7 @@ mod tests {
             repo: repo.to_string_lossy().into_owned(),
             path: wt.to_string_lossy().into_owned(),
             cwd: wt.to_string_lossy().into_owned(),
-            branch: "gnomcode/test".to_owned(),
+            branch: "noyce/test".to_owned(),
             base_branch: "main".to_owned(),
             base_commit: "0123456789abcdef".to_owned(),
             created_at: now_rfc3339(),
@@ -1044,11 +1046,11 @@ mod tests {
         let root = dir.path().join("managed");
         let repo = dir.path().join("repo");
         let wt = dir.path().join("wt");
-        std::fs::create_dir_all(repo.join(".gnomcode")).expect("gnomcode dir");
+        std::fs::create_dir_all(repo.join(".noyce")).expect("noyce dir");
         std::fs::create_dir_all(&wt).expect("wt");
         std::fs::write(repo.join(".env"), "FOO=1\n").expect("env");
         std::fs::write(
-            repo.join(".gnomcode").join("worktree.yaml"),
+            repo.join(".noyce").join("worktree.yaml"),
             "copy:\n  - .env\nsetup:\n  - echo setup-ok\ntabs:\n  - terminal\n",
         )
         .expect("recipe");
@@ -1067,7 +1069,7 @@ mod tests {
 
         // Changing the recipe changes the hash and invalidates consent
         std::fs::write(
-            repo.join(".gnomcode").join("worktree.yaml"),
+            repo.join(".noyce").join("worktree.yaml"),
             "copy:\n  - .env\nsetup:\n  - echo setup-changed\n",
         )
         .expect("updated recipe");
@@ -1101,11 +1103,11 @@ mod tests {
         let root = dir.path().join("managed");
         let repo = dir.path().join("repo");
         let wt = dir.path().join("wt");
-        std::fs::create_dir_all(repo.join(".gnomcode")).expect("gnomcode dir");
+        std::fs::create_dir_all(repo.join(".noyce")).expect("noyce dir");
         std::fs::create_dir_all(&wt).expect("wt");
         std::fs::write(repo.join(".env"), "FOO=1\n").expect("env");
         std::fs::write(
-            repo.join(".gnomcode").join("worktree.yaml"),
+            repo.join(".noyce").join("worktree.yaml"),
             format!("copy:\n  - .env\nsetup:\n  - {setup_cmd}\n"),
         )
         .expect("recipe");

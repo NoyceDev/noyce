@@ -18,7 +18,7 @@ const AGENTS: [string, string][] = [['', 'Any agent'], ['claude-code', 'Claude C
 export function Automations({ source }: { source: Source }) {
   const api = source.desktop;
   if (!api) {
-    return <main className="panel page"><div className="page-inner"><h1>Automations</h1><p className="set-desc">Open Gnomcode on your computer to manage spending rules and resume automations.</p></div></main>;
+    return <main className="panel page"><div className="page-inner"><h1>Automations</h1><p className="set-desc">Open Noyce on your computer to manage spending rules and resume automations.</p></div></main>;
   }
   return <AutomationsBody api={api} source={source} />;
 }
@@ -214,7 +214,7 @@ function AutomationsBody({ api, source }: { api: DesktopApi; source: Source }) {
             loading={jobs === null}
             error={jobsFailed ? 'the desktop did not answer' : ''}
             what="recurring tasks"
-            recovery="Your saved tasks have not been removed. Check that Gnomcode is running, then retry."
+            recovery="Your saved tasks have not been removed. Check that Noyce is running, then retry."
             onRetry={load}
             skeleton={<SkRows n={3} icon={false} />}
           />

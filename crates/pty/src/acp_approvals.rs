@@ -6,7 +6,7 @@
 //! an allow option.
 
 use crate::Error;
-use gnomcode_core::redact::redact_summary;
+use noyce_core::redact::redact_summary;
 use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
@@ -135,7 +135,7 @@ pub async fn send_initialize<W: AsyncWrite + Unpin>(writer: &mut W, id: u64) -> 
             "protocolVersion": 1,
             "clientCapabilities": {},
             "clientInfo": {
-                "name": "gnomcode",
+                "name": "noyce",
                 "version": env!("CARGO_PKG_VERSION"),
             }
         }

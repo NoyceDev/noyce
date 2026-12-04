@@ -8,7 +8,7 @@ use std::path::Path;
 /// `(distro, linux folder)` when the workspace lives in a WSL distro.
 #[must_use]
 pub fn target(repo: &Path) -> Option<(String, String)> {
-    gnomcode_core::wsl::unc_to_linux(&repo.to_string_lossy())
+    noyce_core::wsl::unc_to_linux(&repo.to_string_lossy())
 }
 
 fn valid_distro(distro: &str) -> bool {

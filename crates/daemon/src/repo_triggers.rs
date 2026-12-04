@@ -2,7 +2,7 @@
 
 use crate::approvals::Approvals;
 use chrono::{DateTime, Duration, Utc};
-use gnomcode_store::Database;
+use noyce_store::Database;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Mutex as AsyncMutex;
@@ -324,7 +324,7 @@ pub(crate) async fn remote_command_with(
                     id,
                     "scheduled_prompt",
                     &format!("{job_name}: {summary}"),
-                    gnomcode_core::approval::HOLD_SECS,
+                    noyce_core::approval::HOLD_SECS,
                 )
                 .ok();
             let run = match crate::automation_runs::enqueue(

@@ -15,31 +15,31 @@ pub(crate) enum Refusal {
 
 /// Returns `Some("Starting <distro>...")` when this launch boots a stopped distro.
 pub(crate) async fn preflight(agent: &str, repo: &Path) -> Result<Option<String>, Refusal> {
-    let Some((distro, _)) = gnomcode_pty::wsl::target(repo) else {
+    let Some((distro, _)) = noyce_pty::wsl::target(repo) else {
         return if repo.is_dir() {
             Ok(None)
         } else {
             Err(Refusal::BadFolder)
         };
     };
-    let Ok(inner) = gnomcode_pty::launch_command(agent, repo, None) else {
+    let Ok(inner) = noyce_pty::launch_command(agent, repo, None) else {
         return Err(Refusal::BadFolder);
     };
     let probe =
-        gnomcode_pty::wsl::probe(&distro, &inner.executable).map_err(|_| Refusal::BadFolder)?;
+        noyce_pty::wsl::probe(&distro, &inner.executable).map_err(|_| Refusal::BadFolder)?;
     let exe = inner.executable.clone();
     tokio::task::spawn_blocking(move || {
-        let running = gnomcode_platform::wsl::running_distros()
+        let running = noyce_platform::wsl::running_distros()
             .iter()
             .any(|d| d.eq_ignore_ascii_case(&distro));
         // Explicit launch: this call may start the distro (allowed by ADR 0060).
         let output = run_hidden(&probe.executable, &probe.arguments);
-        if !output.is_some_and(|out| gnomcode_pty::wsl::probe_found(&out)) {
-            return Err(Refusal::Missing(gnomcode_pty::wsl::install_hint(
+        if !output.is_some_and(|out| noyce_pty::wsl::probe_found(&out)) {
+            return Err(Refusal::Missing(noyce_pty::wsl::install_hint(
                 &exe, &distro,
             )));
         }
-        Ok((!running).then(|| gnomcode_pty::wsl::starting_message(&distro)))
+        Ok((!running).then(|| noyce_pty::wsl::starting_message(&distro)))
     })
     .await
     .map_err(|_| Refusal::BadFolder)?
@@ -62,10 +62,10 @@ pub(crate) fn annotate(body: &mut Value, repo: &Path, starting: Option<String>) 
     let Some(fields) = body.as_object_mut() else {
         return;
     };
-    if let Some((distro, _)) = gnomcode_pty::wsl::target(repo) {
+    if let Some((distro, _)) = noyce_pty::wsl::target(repo) {
         fields.insert(
             "wsl_distro".into(),
-            gnomcode_core::wsl::distro_label(&distro).into(),
+            noyce_core::wsl::distro_label(&distro).into(),
         );
     }
     if let Some(message) = starting {

@@ -16,16 +16,16 @@ test('parses Windows Registry Run and StartupApproved output cleanly', () => {
   const sampleRun = [
     '',
     'HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run',
-    '    Gnomcode    REG_SZ    "C:\\Users\\Ada\\AppData\\Local\\Gnomcode\\desktop\\gnomcode-desktop.exe" --background',
+    '    Gnomcode    REG_SZ    "C:\\Users\\Ada\\AppData\\Local\\Noyce\\desktop\\noyce-desktop.exe" --background',
     '',
   ].join('\r\n');
   assert.equal(
     parseWindowsRegQueryValue(sampleRun),
-    '"C:\\Users\\Ada\\AppData\\Local\\Gnomcode\\desktop\\gnomcode-desktop.exe" --background',
+    '"C:\\Users\\Ada\\AppData\\Local\\Noyce\\desktop\\noyce-desktop.exe" --background',
   );
   assert.equal(
-    windowsAutostartCommand('C:\\App\\gnomcode-desktop.exe'),
-    '"C:\\App\\gnomcode-desktop.exe" --background',
+    windowsAutostartCommand('C:\\App\\noyce-desktop.exe'),
+    '"C:\\App\\noyce-desktop.exe" --background',
   );
 
   const disabledApproved = '    Gnomcode    REG_BINARY    0300000012345678\r\n';
@@ -36,7 +36,7 @@ test('parses Windows Registry Run and StartupApproved output cleanly', () => {
 
 test('manages Linux desktop autostart files cleanly inside XDG_CONFIG_HOME', () => {
   const { getLoginItemEnabled, setLoginItemEnabled } = require('../dist/autostart');
-  const root = mkdtempSync(path.join(tmpdir(), 'gnomcode-autostart-'));
+  const root = mkdtempSync(path.join(tmpdir(), 'noyce-autostart-'));
   try {
     const env = { XDG_CONFIG_HOME: root };
     const noopAdapter = {
@@ -45,13 +45,13 @@ test('manages Linux desktop autostart files cleanly inside XDG_CONFIG_HOME', () 
     };
     assert.equal(getLoginItemEnabled(noopAdapter, 'linux', env, root), false);
     assert.equal(
-      setLoginItemEnabled(true, noopAdapter, '/opt/gnomcode/gnomcode-desktop', 'linux', env, root),
+      setLoginItemEnabled(true, noopAdapter, '/opt/noyce/noyce-desktop', 'linux', env, root),
       true,
     );
     const entry = readFileSync(path.join(root, 'autostart', 'gnomcode.desktop'), 'utf8');
-    assert.match(entry, /Exec="\/opt\/gnomcode\/gnomcode-desktop" --background/);
+    assert.match(entry, /Exec="\/opt\/noyce\/noyce-desktop" --background/);
     assert.equal(
-      setLoginItemEnabled(false, noopAdapter, '/opt/gnomcode/gnomcode-desktop', 'linux', env, root),
+      setLoginItemEnabled(false, noopAdapter, '/opt/noyce/noyce-desktop', 'linux', env, root),
       false,
     );
   } finally {

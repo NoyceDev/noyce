@@ -1,6 +1,6 @@
-@import "./gnomcode-tokens.css";
+@import "./noyce-tokens.css";
 
-/* Tailwind's reset sits in the lowest layer so the layered console styles in gnomcode-console.css
+/* Tailwind's reset sits in the lowest layer so the layered console styles in noyce-console.css
    (button padding, borders, fonts) win over it; unlayered CSS beats every layer regardless of specificity. */
 @layer tailwind-base, console-components;
 @layer tailwind-base {
@@ -23,7 +23,7 @@ body {
 .sp-site-header { position: sticky; top: 0; z-index: 100; height: 64px; margin-top: var(--nav-top, 0px); margin-left: var(--nav-inset, 0px); margin-right: var(--nav-inset, 0px); background: var(--sp-surface); border: 1px solid var(--sp-border); border-radius: var(--nav-radius, 0px); transition: margin .18s cubic-bezier(.16,1,.3,1), border-radius .18s cubic-bezier(.16,1,.3,1); }
 .sp-site-nav { width: min(1200px, calc(100% - 48px)); height: 100%; margin: auto; display: flex; align-items: center; gap: 24px; }
 .sp-site-brand { display: inline-flex; align-items: center; gap: 10px; color: var(--sp-text); font-size: 19px; font-weight: 600; text-decoration: none; white-space: nowrap; }
-.sp-brand-mark { display: inline-block; flex: none; width: 24px; height: 24px; background: currentColor; -webkit-mask: url("/gnomcode-mark.svg") center / contain no-repeat; mask: url("/gnomcode-mark.svg") center / contain no-repeat; }
+.sp-brand-mark { display: inline-block; flex: none; width: 24px; height: 24px; background: currentColor; -webkit-mask: url("/noyce-mark.svg") center / contain no-repeat; mask: url("/noyce-mark.svg") center / contain no-repeat; }
 .sp-site-divider { color: var(--sp-text-3); font-size: 20px; }
 .sp-site-links, .sp-site-actions { display: flex; align-items: center; gap: 22px; }
 .sp-site-links a, .sp-site-login, .sp-site-download { color: var(--sp-text-2); font: 600 11px/16px var(--sp-font-mono); letter-spacing: .04em; text-decoration: none; text-transform: uppercase; }
@@ -330,7 +330,7 @@ body {
 @media(max-width:760px){.sp-site-login,.sp-site-actions .sp-nav-theme,.sp-site-actions > .sp-theme-control.sp-nav-theme{display:none}.sp-site-links .sp-mobile-theme{display:inline-flex;align-self:flex-start}.sp-site-menu{flex:0 0 44px}.sp-site-download{padding-inline:14px}.sp-site-actions{gap:8px}}
 
 /* The rail opens above embedded Remote. On phones Remote stops short of the tab bar (see
-   gnomcode-console.css), so the console keeps its four-tab navigation there as the app does,
+   noyce-console.css), so the console keeps its four-tab navigation there as the app does,
    rather than hiding it behind Remote's own toolbar. */
 .sp-web-app .sp-console-workspace>.sp-console-nav{z-index:45}
 

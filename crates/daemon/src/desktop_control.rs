@@ -133,7 +133,7 @@ pub(crate) async fn remote_command(request: &Value) -> Value {
     match kind {
         "desktop_qa_windows" => {
             let cap = platform_capability();
-            let raw_windows = gnomcode_platform::list_candidate_windows();
+            let raw_windows = noyce_platform::list_candidate_windows();
             let windows: Vec<DesktopWindowInfo> = raw_windows
                 .into_iter()
                 .enumerate()

@@ -33,15 +33,15 @@ if args.windows_exe:
     for path in (args.windows_exe, args.windows_setup):
         if path.read_bytes()[:2] != b'MZ':
             raise SystemExit(f'Not a Windows executable: {path}')
-    for source, name in [(args.windows_exe, 'gnomcode.exe'), (args.windows_setup, 'Gnomcode-Setup.exe')]:
+    for source, name in [(args.windows_exe, 'noyce.exe'), (args.windows_setup, 'Noyce-Setup.exe')]:
         if source.resolve() != (out / name).resolve():
             shutil.copyfile(source, out / name)
         assets.append(out / name)
-    archive = out / f'Gnomcode-v{version}-windows-x64.zip'
+    archive = out / f'Noyce-v{version}-windows-x64.zip'
     with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as bundle:
-        for name in ('gnomcode.exe', 'Gnomcode-Setup.exe', 'LICENSE', 'THIRD_PARTY_NOTICES.html'):
+        for name in ('noyce.exe', 'Noyce-Setup.exe', 'LICENSE', 'THIRD_PARTY_NOTICES.html'):
             bundle.write(out / name, name)
-        for name in ('gnomcode.ico', 'gnomcode-tray.ico', 'tray.ps1', 'run-tray.vbs', 'open-console.vbs', 'open-dashboard.vbs', 'open-folder.ps1'):
+        for name in ('noyce.ico', 'noyce-tray.ico', 'tray.ps1', 'run-tray.vbs', 'open-console.vbs', 'open-dashboard.vbs', 'open-folder.ps1'):
             bundle.write(root / 'scripts' / name, name)
     assets.append(archive)
 for os_name, arch, source in [
@@ -57,36 +57,36 @@ for os_name, arch, source in [
         valid = header[:4] == b'\xcf\xfa\xed\xfe' and int.from_bytes(header[4:8], 'little') == (0x1000007 if arch == 'x86_64' else 0x100000c)
     if not valid:
         raise SystemExit(f'Not a matching {os_name} {arch} executable: {source}')
-    archive = out / f'gnomcode-v{version}-{os_name}-{arch}.tar.gz'
-    with tempfile.TemporaryDirectory(prefix='gnomcode-package-') as temp:
+    archive = out / f'noyce-v{version}-{os_name}-{arch}.tar.gz'
+    with tempfile.TemporaryDirectory(prefix='noyce-package-') as temp:
         stage = Path(temp)
-        shutil.copyfile(source, stage / 'gnomcode')
-        (stage / 'gnomcode').chmod(0o755)
+        shutil.copyfile(source, stage / 'noyce')
+        (stage / 'noyce').chmod(0o755)
         shutil.copyfile(root / 'LICENSE', stage / 'LICENSE')
         shutil.copyfile(notices, stage / 'THIRD_PARTY_NOTICES.html')
         shutil.copytree(root / 'web/public/fonts', stage / 'fonts')
-        shutil.copyfile(root / 'web/public/icons/gnomcode-256.png', stage / 'gnomcode.png')
-        launcher = stage / 'Open gnomcode.command'
-        launcher.write_text('#!/bin/sh\ncd "$(dirname "$0")" || exit 1\nexec ./gnomcode console\n')
+        shutil.copyfile(root / 'web/public/icons/noyce-256.png', stage / 'noyce.png')
+        launcher = stage / 'Open noyce.command'
+        launcher.write_text('#!/bin/sh\ncd "$(dirname "$0")" || exit 1\nexec ./noyce console\n')
         launcher.chmod(0o755)
         if os_name == 'darwin':
-            contents = stage / 'gnomcode.app/Contents'
+            contents = stage / 'noyce.app/Contents'
             (contents / 'MacOS').mkdir(parents=True)
             (contents / 'Resources').mkdir()
-            shutil.copyfile(stage / 'gnomcode', contents / 'MacOS/gnomcode')
-            (contents / 'MacOS/gnomcode').chmod(0o755)
-            entry = contents / 'MacOS/gnomcode'
-            entry.write_text('#!/bin/sh\nexec "$(dirname "$0")/gnomcode" console\n')
+            shutil.copyfile(stage / 'noyce', contents / 'MacOS/noyce')
+            (contents / 'MacOS/noyce').chmod(0o755)
+            entry = contents / 'MacOS/noyce'
+            entry.write_text('#!/bin/sh\nexec "$(dirname "$0")/noyce" console\n')
             entry.chmod(0o755)
-            shutil.copyfile(root / 'web/public/icons/gnomcode.icns', contents / 'Resources/gnomcode.icns')
+            shutil.copyfile(root / 'web/public/icons/noyce.icns', contents / 'Resources/noyce.icns')
             (contents / 'Info.plist').write_bytes(plistlib.dumps({
-                'CFBundleName':'gnomcode', 'CFBundleDisplayName':'gnomcode', 'CFBundleIdentifier':'app.gnomcode.console',
-                'CFBundleExecutable':'gnomcode', 'CFBundlePackageType':'APPL', 'CFBundleIconFile':'gnomcode.icns',
+                'CFBundleName':'noyce', 'CFBundleDisplayName':'noyce', 'CFBundleIdentifier':'app.gnomcode.console',
+                'CFBundleExecutable':'noyce', 'CFBundlePackageType':'APPL', 'CFBundleIconFile':'noyce.icns',
                 'CFBundleShortVersionString':version, 'CFBundleVersion':version, 'LSMinimumSystemVersion':'12.0',
             }))
         def archive_mode(info):
             if info.isfile():
-                info.mode = 0o755 if info.name.endswith(('/MacOS/gnomcode', '/gnomcode', '.command')) or info.name == 'gnomcode' else 0o644
+                info.mode = 0o755 if info.name.endswith(('/MacOS/noyce', '/noyce', '.command')) or info.name == 'noyce' else 0o644
             return info
         with tarfile.open(archive, 'w:gz') as bundle:
             for entry in sorted(stage.iterdir()):
@@ -95,7 +95,7 @@ for os_name, arch, source in [
 if not assets:
     raise SystemExit('No built binaries supplied')
 # Preserve checksums from other targets built in the same release.
-assets = list({path.name: path for path in [*assets, *out.glob(f'gnomcode-v{version}-*.tar.gz'), *out.glob(f'Gnomcode-v{version}-*.zip')]}.values())
+assets = list({path.name: path for path in [*assets, *out.glob(f'noyce-v{version}-*.tar.gz'), *out.glob(f'Noyce-v{version}-*.zip')]}.values())
 manifest = ''.join(f'{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n' for path in sorted(assets))
 (out / f'SHA256SUMS-v{version}.txt').write_bytes(manifest.encode('utf-8'))
 (out / 'SHA256SUMS').write_bytes(manifest.encode('utf-8'))

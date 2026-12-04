@@ -1,9 +1,9 @@
 //! End-to-end Antigravity ingestion across the CLI, IDE and 2.0-app data directories.
 
 use super::{ingest_files, scan_log_files};
-use gnomcode_core::AgentId;
-use gnomcode_platform::AgentRoot;
-use gnomcode_store::Database;
+use noyce_core::AgentId;
+use noyce_platform::AgentRoot;
+use noyce_store::Database;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -102,7 +102,7 @@ fn pass(db: &mut Database, roots: &[AgentRoot]) {
 
 #[test]
 fn every_surface_is_ingested_once_and_a_migrated_copy_is_not_counted_again() {
-    const CHILD: &str = "GNOMCODE_TEST_AGY_SURFACES";
+    const CHILD: &str = "NOYCE_TEST_AGY_SURFACES";
     if std::env::var_os(CHILD).is_none() {
         let root = tempfile::tempdir().expect("root");
         let status = std::process::Command::new(std::env::current_exe().expect("test binary"))

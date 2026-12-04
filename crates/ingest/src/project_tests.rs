@@ -2,8 +2,8 @@
 
 use super::{Project, reproject_all};
 use chrono::Utc;
-use gnomcode_core::{AgentId, Session, SessionState, Surface};
-use gnomcode_store::{Database, SourceCheckpoint};
+use noyce_core::{AgentId, Session, SessionState, Surface};
+use noyce_store::{Database, SourceCheckpoint};
 use std::collections::BTreeMap;
 
 /// Stores `(stored key, folder)` projects the way earlier versions did, one session each, then
@@ -117,7 +117,7 @@ fn sessions_in_a_repository_keep_their_subfolder_and_fall_back_to_the_repository
 #[test]
 fn new_batches_record_the_sessions_own_folder_even_when_the_project_merges_folders() {
     use super::{record_cwds, resolve_batch_projects};
-    use gnomcode_adapters::{FileCtx, SourceAdapter, codex::CodexAdapter};
+    use noyce_adapters::{FileCtx, SourceAdapter, codex::CodexAdapter};
     let mut db = Database::open_in_memory().expect("db");
     let folders = [
         "C:\\Users\\W\\Documents\\Codex\\2026-10-21\\bas",
@@ -254,7 +254,7 @@ fn a_remote_keyed_project_keeps_its_key_when_the_folder_is_gone() {
 #[test]
 fn wsl_logs_map_linux_folders_to_the_distro_share() {
     use super::{map_wsl_projects, resolve_batch_projects};
-    use gnomcode_adapters::{FileCtx, SourceAdapter, codex::CodexAdapter};
+    use noyce_adapters::{FileCtx, SourceAdapter, codex::CodexAdapter};
     let meta = serde_json::json!({"type":"session_meta","timestamp":"2026-11-02T00:00:00Z","payload":{"id":"w1","cwd":"/home/wahaj/proj"}});
     let log = format!("{meta}\n");
     let mut batch = CodexAdapter::new().parse(&FileCtx::default(), log.as_bytes());
@@ -263,7 +263,7 @@ fn wsl_logs_map_linux_folders_to_the_distro_share() {
     let project = &batch.projects[0];
     assert_eq!(project.name, "proj");
     assert_eq!(
-        gnomcode_core::wsl::distro_of(&project.repo_root),
+        noyce_core::wsl::distro_of(&project.repo_root),
         Some("Ubuntu-22.04")
     );
     assert_eq!(batch.sessions[0].project_id, project.id);
@@ -277,8 +277,8 @@ fn wsl_logs_map_linux_folders_to_the_distro_share() {
 fn wsl_logs_tag_quota_snapshots_with_their_distro() {
     use super::map_wsl_projects;
     use chrono::Utc;
-    use gnomcode_adapters::ParsedBatch;
-    use gnomcode_core::{QuotaSnapshot, QuotaWindow, TrustLevel};
+    use noyce_adapters::ParsedBatch;
+    use noyce_core::{QuotaSnapshot, QuotaWindow, TrustLevel};
     let mut batch = ParsedBatch::default();
     batch.quota_snapshots.push(QuotaSnapshot {
         provider: "codex".into(),

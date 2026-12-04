@@ -1,0 +1,27 @@
+{
+  "_comment": "Scoop manifest for Noyce — https://noyce.dev. PRE-RELEASE STUB. Do not submit to any bucket until a real signed release exists with verified checksums and the releases repository is made public.",
+  "_hosting": "https://github.com/mwahaj36/scoop-bucket",
+  "_install_future": "scoop bucket add noyce https://github.com/mwahaj36/scoop-bucket && scoop install noyce",
+  "version": "PLACEHOLDER",
+  "description": "Mission control for AI coding agents",
+  "homepage": "https://noyce.dev",
+  "license": "BUSL-1.1",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/mwahaj36/gnomcode-releases/releases/download/vPLACEHOLDER/Noyce-vPLACEHOLDER-windows-x64.zip",
+      "hash": "PLACEHOLDER_SHA256_WIN32_X64",
+      "extract_dir": "."
+    }
+  },
+  "bin": "noyce.exe",
+  "checkver": {
+    "github": "https://github.com/mwahaj36/gnomcode-releases"
+  },
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/mwahaj36/gnomcode-releases/releases/download/v$version/Noyce-v$version-windows-x64.zip"
+      }
+    }
+  }
+}

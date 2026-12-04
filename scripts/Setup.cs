@@ -12,9 +12,9 @@ using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: AssemblyTitle("gnomcode Setup")]
-[assembly: AssemblyProduct("gnomcode")]
-[assembly: AssemblyCompany("gnomcode")]
+[assembly: AssemblyTitle("Noyce Setup")]
+[assembly: AssemblyProduct("Noyce")]
+[assembly: AssemblyCompany("Noyce")]
 [assembly: AssemblyVersion("1.5.0.0")]
 [assembly: AssemblyFileVersion("1.5.0.0")]
 
@@ -73,17 +73,19 @@ public class SetupForm : Form
         this.BackColor = Color.FromArgb(7, 7, 8); // #070708
         this.ForeColor = Color.FromArgb(246, 247, 248); // #f6f7f8
         this.DoubleBuffered = true;
-        this.Text = "gnomcode Setup";
+        this.Text = "Noyce Setup";
         this.Font = new Font("Segoe UI", 9);
-        using (Stream icon = Assembly.GetExecutingAssembly().GetManifestResourceStream("gnomcode.ico")) {
+        using (Stream icon = Assembly.GetExecutingAssembly().GetManifestResourceStream("noyce.ico")) {
             if (icon != null) using (var embedded = new Icon(icon)) this.Icon = (Icon)embedded.Clone();
         }
 
+        // Install folder, registry keys and the autostart and Explorer entries keep their Gnomcode-era names,
+        // so upgrading from Gnomcode replaces the existing installation in place instead of adding a second one.
         installDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Gnomcode");
         using (RegistryKey key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\Gnomcode")) {
             if (key != null) installDir = key.GetValue("InstallLocation", installDir).ToString();
         }
-        exeDest = Path.Combine(installDir, "gnomcode.exe");
+        exeDest = Path.Combine(installDir, "noyce.exe");
 
         // Draggable form
         this.MouseDown += (s, e) => {
@@ -95,7 +97,7 @@ public class SetupForm : Form
 
         // Title
         lblTitle = new Label();
-        lblTitle.Text = "gnomcode";
+        lblTitle.Text = "Noyce";
         lblTitle.Font = new Font("Segoe UI", 15, FontStyle.Bold);
         lblTitle.ForeColor = Color.White;
         lblTitle.Location = new Point(88, 38);
@@ -112,7 +114,7 @@ public class SetupForm : Form
 
         // Status
         lblStatus = new Label();
-        lblStatus.Text = "Choose where to install gnomcode for your Windows account.";
+        lblStatus.Text = "Choose where to install Noyce for your Windows account.";
         lblStatus.Font = new Font("Segoe UI", 9.0f, FontStyle.Regular);
         lblStatus.ForeColor = Color.FromArgb(169, 180, 194);
         lblStatus.Location = new Point(36, 105);
@@ -141,12 +143,12 @@ public class SetupForm : Form
         installPath = new TextBox { Name = "installPath", Text = installDir, Location = new Point(36, 170), Size = new Size(382, 26), BackColor = SystemColors.Window, ForeColor = SystemColors.WindowText };
         Controls.Add(installPath);
         browseButton = new Button { Text = "Browse...", Location = new Point(428, 168), Size = new Size(96, 30) };
-        browseButton.Click += (s, e) => { using (var dialog = new FolderBrowserDialog { Description = "Choose a dedicated gnomcode installation folder", SelectedPath = installPath.Text }) { if (dialog.ShowDialog(this) == DialogResult.OK) installPath.Text = dialog.SelectedPath; } };
+        browseButton.Click += (s, e) => { using (var dialog = new FolderBrowserDialog { Description = "Choose a dedicated Noyce installation folder", SelectedPath = installPath.Text }) { if (dialog.ShowDialog(this) == DialogResult.OK) installPath.Text = dialog.SelectedPath; } };
         Controls.Add(browseButton);
         desktopShortcut = AddOption("desktopShortcut", "Create a desktop shortcut", 216, true);
         startMenuShortcut = AddOption("startMenuShortcut", "Add to the Start menu", 248, true);
-        startAtLogin = AddOption("startAtLogin", "Start gnomcode when I sign in to Windows", 280, InstallerIntegration.IsAutostartEnabled(Registry.CurrentUser));
-        explorerMenu = AddOption("explorerMenu", "Add Open with Gnomcode to Explorer folders", 312, true);
+        startAtLogin = AddOption("startAtLogin", "Start Noyce when I sign in to Windows", 280, InstallerIntegration.IsAutostartEnabled(Registry.CurrentUser));
+        explorerMenu = AddOption("explorerMenu", "Add Open with Noyce to Explorer folders", 312, true);
         Controls.Add(new Label { Text = "Windows 11: available under Show more options.", Location = new Point(58, 341), AutoSize = true });
         installButton = new Button { Name = "installButton", Text = "Install", Location = new Point(324, 398), Size = new Size(96, 32) };
         installButton.Click += (s, e) => BeginInstall();
@@ -176,7 +178,7 @@ public class SetupForm : Form
         try {
             installDir = Path.GetFullPath(installPath.Text.Trim());
             InstallerIntegration.ValidateInstallDirectory(installDir);
-            exeDest = Path.Combine(installDir, "gnomcode.exe");
+            exeDest = Path.Combine(installDir, "noyce.exe");
             foreach (Control control in new Control[] { installPath, browseButton, desktopShortcut, startMenuShortcut, startAtLogin, explorerMenu, installButton, cancelButton }) control.Enabled = false;
             ControlBox = false;
             timer.Start();
@@ -194,8 +196,8 @@ public class SetupForm : Form
             g.DrawRectangle(p, 0, 0, this.Width - 1, this.Height - 1);
         }
 
-        // Draw the solid triangle-and-square gnomcode mark.
-        using (Stream mark = Assembly.GetExecutingAssembly().GetManifestResourceStream("gnomcode-mark.png")) {
+        // Draw the solid triangle-and-square Noyce mark.
+        using (Stream mark = Assembly.GetExecutingAssembly().GetManifestResourceStream("noyce-mark.png")) {
             if (mark != null) using (Image image = Image.FromStream(mark)) g.DrawImage(image, 36, 34, 42, 42);
         }
     }
@@ -213,11 +215,11 @@ public class SetupForm : Form
                 string desktopDir = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
                 string startMenuPrograms = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"Microsoft\Windows\Start Menu\Programs");
                 lblStatus.Refresh();
-                InstallerIntegration.StopGnomcodeProcesses(installDir, InstallerIntegration.FindSquirrelInstallDir(Registry.CurrentUser, localAppData));
+                InstallerIntegration.StopNoyceProcesses(installDir, InstallerIntegration.FindSquirrelInstallDir(Registry.CurrentUser, localAppData));
                 InstallerIntegration.UninstallLegacySquirrel(Registry.CurrentUser, localAppData, desktopDir, startMenuPrograms, legacyLeftovers);
                 Directory.CreateDirectory(installDir);
             } else if (step == 4) {
-                lblStatus.Text = "Installing gnomcode engine...";
+                lblStatus.Text = "Installing Noyce engine...";
                 progressBar.Value = 45;
                 ExtractEmbeddedFiles();
             } else if (step == 6) {
@@ -234,17 +236,17 @@ public class SetupForm : Form
                 ConfigureAutostart();
                 InstallerIntegration.ConfigureExplorer(Registry.CurrentUser, installDir, explorerMenu.Checked);
             } else if (step == 12) {
-                lblStatus.Text = "Launching gnomcode...";
+                lblStatus.Text = "Launching Noyce...";
                 progressBar.Value = 100;
             } else if (step == 14) {
                 timer.Stop();
-                if (legacyLeftovers.Count > 0 && Environment.GetEnvironmentVariable("GNOMCODE_SETUP_NO_LAUNCH") != "1") {
-                    MessageBox.Show(this, "Gnomcode is installed, but the older version could not be fully removed.\n\nWhat is left: " +
+                if (legacyLeftovers.Count > 0 && Environment.GetEnvironmentVariable("NOYCE_SETUP_NO_LAUNCH") != "1") {
+                    MessageBox.Show(this, "Noyce is installed, but the older version could not be fully removed.\n\nWhat is left: " +
                         string.Join("; ", legacyLeftovers.ToArray()) +
-                        "\n\nWhy: those files or entries were locked or protected.\n\nHow to recover: close any open Gnomcode windows, then remove the older entry from Settings > Apps > Installed apps, or restart Windows and run Setup again.",
-                        "gnomcode Setup", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        "\n\nWhy: those files or entries were locked or protected.\n\nHow to recover: close any open Noyce windows, then remove the older entry from Settings > Apps > Installed apps, or restart Windows and run Setup again.",
+                        "Noyce Setup", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 }
-                if (Environment.GetEnvironmentVariable("GNOMCODE_SETUP_NO_LAUNCH") != "1") LaunchGnomcode();
+                if (Environment.GetEnvironmentVariable("NOYCE_SETUP_NO_LAUNCH") != "1") LaunchNoyce();
                 this.Close();
             }
         } catch (Exception ex) {
@@ -253,9 +255,9 @@ public class SetupForm : Form
             lblStatus.Text = "Installation failed. Close setup and try again.";
             ControlBox = true;
             cancelButton.Enabled = true;
-            string recovery = "Gnomcode could not finish installing.\n\nReason: " + ex.Message +
-                "\n\nHow to recover: Close any open Gnomcode windows or terminal sessions, wait a few seconds, and run Gnomcode Setup again. If files are still locked, restart Windows and re-run setup.";
-            MessageBox.Show(this, recovery, "gnomcode Setup", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            string recovery = "Noyce could not finish installing.\n\nReason: " + ex.Message +
+                "\n\nHow to recover: Close any open Noyce windows or terminal sessions, wait a few seconds, and run Noyce Setup again. If files are still locked, restart Windows and re-run setup.";
+            MessageBox.Show(this, recovery, "Noyce Setup", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 
@@ -279,26 +281,27 @@ public class SetupForm : Form
             }
         }
 
-        // Copy setup binary itself as Gnomcode-Uninstall.exe
+        // Copy setup binary itself as Noyce-Uninstall.exe
         string currentExe = Process.GetCurrentProcess().MainModule.FileName;
-        string uninstallerDest = Path.Combine(installDir, "Gnomcode-Uninstall.exe");
+        string uninstallerDest = Path.Combine(installDir, "Noyce-Uninstall.exe");
         File.Copy(currentExe, uninstallerDest, true);
+        try { File.Delete(Path.Combine(installDir, "Gnomcode-Uninstall.exe")); } catch {}
     }
 
     private void RegisterUninstallEntry()
     {
 
         using(RegistryKey appId=Registry.CurrentUser.CreateSubKey(@"Software\Classes\AppUserModelId\app.gnomcode.desktop")) {
-            appId.SetValue("DisplayName","Gnomcode");
-            appId.SetValue("IconUri",Path.Combine(installDir,"gnomcode.ico"));
+            appId.SetValue("DisplayName","Noyce");
+            appId.SetValue("IconUri",Path.Combine(installDir,"noyce.ico"));
         }
         using (RegistryKey key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\Gnomcode")) {
             if (key != null) {
-                string uninstallExe = Path.Combine(installDir, "Gnomcode-Uninstall.exe");
-                string ico = Path.Combine(installDir, "gnomcode.ico");
-                key.SetValue("DisplayName", "gnomcode");
+                string uninstallExe = Path.Combine(installDir, "Noyce-Uninstall.exe");
+                string ico = Path.Combine(installDir, "noyce.ico");
+                key.SetValue("DisplayName", "Noyce");
                 key.SetValue("DisplayVersion", "1.5.0");
-                key.SetValue("Publisher", "gnomcode");
+                key.SetValue("Publisher", "Noyce");
                 key.SetValue("DisplayIcon", ico + ",0");
                 key.SetValue("InstallLocation", installDir);
                 key.SetValue("UninstallString", "\"" + uninstallExe + "\" --uninstall");
@@ -306,8 +309,8 @@ public class SetupForm : Form
                 key.SetValue("EstimatedSize", 16500, RegistryValueKind.DWord);
                 key.SetValue("NoModify", 1, RegistryValueKind.DWord);
                 key.SetValue("NoRepair", 1, RegistryValueKind.DWord);
-                key.SetValue("URLInfoAbout", "https://gnomcode.vercel.app");
-                key.SetValue("HelpLink", "https://gnomcode.vercel.app/docs");
+                key.SetValue("URLInfoAbout", "https://noyce.dev");
+                key.SetValue("HelpLink", "https://noyce.dev/docs");
             }
         }
     }
@@ -317,7 +320,7 @@ public class SetupForm : Form
         Type shellType = Type.GetTypeFromProgID("WScript.Shell");
         dynamic shell = Activator.CreateInstance(shellType);
         string vbs = Path.Combine(installDir, "open-console.vbs");
-        string ico = Path.Combine(installDir, "gnomcode.ico");
+        string ico = Path.Combine(installDir, "noyce.ico");
 
         // Replace legacy shortcuts without changing the installation or data directory.
         foreach (string folder in new string[] { Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"Microsoft\Windows\Start Menu\Programs") }) {
@@ -326,26 +329,26 @@ public class SetupForm : Form
 
         // Desktop shortcut
         string desktopDir = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
-        string desktopLnk = Path.Combine(desktopDir, "gnomcode.lnk");
+        string desktopLnk = Path.Combine(desktopDir, "Noyce.lnk");
         if (desktopShortcut.Checked) {
             dynamic scDesktop = shell.CreateShortcut(desktopLnk);
-            scDesktop.TargetPath = Path.Combine(installDir,"desktop","gnomcode-desktop.exe");
+            scDesktop.TargetPath = Path.Combine(installDir,"desktop","noyce-desktop.exe");
             scDesktop.Arguments = "";
             scDesktop.IconLocation = ico + ",0";
-            scDesktop.Description = "gnomcode";
+            scDesktop.Description = "Noyce";
             scDesktop.WorkingDirectory = installDir;
             scDesktop.Save();
         }
 
         // Start Menu shortcut
         string startMenuDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"Microsoft\Windows\Start Menu\Programs");
-        string startLnk = Path.Combine(startMenuDir, "gnomcode.lnk");
+        string startLnk = Path.Combine(startMenuDir, "Noyce.lnk");
         if (startMenuShortcut.Checked) {
             dynamic scStart = shell.CreateShortcut(startLnk);
-            scStart.TargetPath = Path.Combine(installDir,"desktop","gnomcode-desktop.exe");
+            scStart.TargetPath = Path.Combine(installDir,"desktop","noyce-desktop.exe");
             scStart.Arguments = "";
             scStart.IconLocation = ico + ",0";
-            scStart.Description = "gnomcode";
+            scStart.Description = "Noyce";
             scStart.WorkingDirectory = installDir;
             scStart.Save();
         }
@@ -362,13 +365,13 @@ public class SetupForm : Form
         InstallerIntegration.ConfigureAutostart(Registry.CurrentUser, installDir, startAtLogin.Checked);
     }
 
-    private void LaunchGnomcode()
+    private void LaunchNoyce()
     {
         try {
             string runTray = Path.Combine(installDir, "run-tray.vbs");
             string openConsole = Path.Combine(installDir, "open-console.vbs");
 
-            string desktop=Path.Combine(installDir,"desktop","gnomcode-desktop.exe");
+            string desktop=Path.Combine(installDir,"desktop","noyce-desktop.exe");
             if(File.Exists(desktop)) {
                 Process.Start(new ProcessStartInfo {FileName=desktop,UseShellExecute=false,CreateNoWindow=true});
                 return;
@@ -422,15 +425,15 @@ public static class InstallerIntegration
     public static void ValidateInstallDirectory(string installDir) {
         if (installDir.StartsWith(@"\\") || installDir == Path.GetPathRoot(installDir)) throw new IOException("Choose a dedicated folder on a local drive.");
         if (!Directory.Exists(installDir) || Directory.GetFiles(installDir, "*", SearchOption.AllDirectories).Length == 0) return;
-        bool native = File.Exists(Path.Combine(installDir, "gnomcode.exe")) &&
-            (File.Exists(Path.Combine(installDir, "Gnomcode-Uninstall.exe")) || File.Exists(Path.Combine(installDir, "open-console.vbs")));
+        bool native = (File.Exists(Path.Combine(installDir, "noyce.exe")) || File.Exists(Path.Combine(installDir, "gnomcode.exe"))) &&
+            (File.Exists(Path.Combine(installDir, "Noyce-Uninstall.exe")) || File.Exists(Path.Combine(installDir, "Gnomcode-Uninstall.exe")) || File.Exists(Path.Combine(installDir, "open-console.vbs")));
         bool desktop = File.Exists(Path.Combine(installDir, "gnomcode-desktop.exe")) && File.Exists(Path.Combine(installDir, "Update.exe"));
         // An uninstall keeps files it did not write, which can leave only stale files under desktop\ (the folder
         // this installer owns and replaces). Treat that residue as a previous installation instead of blocking the default path.
         string owned = Path.Combine(installDir, "desktop") + Path.DirectorySeparatorChar;
         bool residue = Array.TrueForAll(Directory.GetFiles(installDir, "*", SearchOption.AllDirectories),
             f => f.StartsWith(owned, StringComparison.OrdinalIgnoreCase));
-        if (!native && !desktop && !residue) throw new IOException("Choose an empty folder or an existing gnomcode installation.");
+        if (!native && !desktop && !residue) throw new IOException("Choose an empty folder or an existing Noyce installation.");
     }
 
     private static void PruneEmptyAncestors(string startDir, string stopDir) {
@@ -480,13 +483,13 @@ public static class InstallerIntegration
         string displayName = (sub.GetValue("DisplayName") as string) ?? "";
         bool isSquirrel = uninstallStr.IndexOf("Update.exe", StringComparison.OrdinalIgnoreCase) >= 0
             || quietStr.IndexOf("Update.exe", StringComparison.OrdinalIgnoreCase) >= 0;
-        bool isGnomcode = subName.IndexOf("gnomcode", StringComparison.OrdinalIgnoreCase) >= 0
+        bool isNoyce = subName.IndexOf("gnomcode", StringComparison.OrdinalIgnoreCase) >= 0
             || displayName.IndexOf("gnomcode", StringComparison.OrdinalIgnoreCase) >= 0;
-        if (!isGnomcode && matchInstallLocation) {
+        if (!isNoyce && matchInstallLocation) {
             string installLoc = (sub.GetValue("InstallLocation") as string) ?? "";
-            isGnomcode = installLoc.IndexOf("gnomcode", StringComparison.OrdinalIgnoreCase) >= 0;
+            isNoyce = installLoc.IndexOf("gnomcode", StringComparison.OrdinalIgnoreCase) >= 0;
         }
-        return isSquirrel && isGnomcode;
+        return isSquirrel && isNoyce;
     }
 
     public static string FindSquirrelInstallDir(RegistryKey user, string localAppData) {
@@ -578,7 +581,7 @@ public static class InstallerIntegration
         string squirrelDir = FindSquirrelInstallDir(user, localAppData);
         if (string.IsNullOrEmpty(squirrelDir)) return false;
 
-        StopGnomcodeProcesses(squirrelDir, squirrelDir);
+        StopNoyceProcesses(squirrelDir, squirrelDir);
 
         string updateExe = Path.Combine(squirrelDir, "Update.exe");
         if (File.Exists(updateExe)) {
@@ -597,7 +600,7 @@ public static class InstallerIntegration
             }
         }
 
-        // Remove Squirrel uninstall registry entries so Windows does not show two Gnomcode entries.
+        // Remove Squirrel uninstall registry entries so Windows does not show two Noyce entries.
         using (RegistryKey uninstallRoot = user.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall", true)) {
             if (uninstallRoot != null) {
                 var toRemove = new List<string>();
@@ -615,7 +618,7 @@ public static class InstallerIntegration
 
         RemoveLegacySquirrelShortcuts(squirrelDir, desktopDir, startMenuProgramsDir, leftovers);
 
-        // Clean up Squirrel-owned files and app-* folders; never touch ~/.gnomcode or unrelated files.
+        // Clean up Squirrel-owned files and app-* folders; never touch ~/.noyce, ~/.gnomcode or unrelated files.
         foreach (string file in new[] { "Update.exe", "SquirrelSetup.log", "gnomcode-desktop.exe" }) {
             string p = Path.Combine(squirrelDir, file);
             try { if (File.Exists(p)) File.Delete(p); }
@@ -635,7 +638,7 @@ public static class InstallerIntegration
         return true;
     }
 
-    public static void StopGnomcodeProcesses(string installDir, string squirrelDir) {
+    public static void StopNoyceProcesses(string installDir, string squirrelDir) {
         var roots = new List<string>();
         if (!string.IsNullOrEmpty(installDir)) {
             roots.Add(Path.GetFullPath(installDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar);
@@ -649,7 +652,9 @@ public static class InstallerIntegration
             try {
                 if (process.Id == selfPid) continue;
                 string name = process.ProcessName;
-                if (!String.Equals(name, "gnomcode-desktop", StringComparison.OrdinalIgnoreCase)
+                if (!String.Equals(name, "noyce-desktop", StringComparison.OrdinalIgnoreCase)
+                    && !String.Equals(name, "noyce", StringComparison.OrdinalIgnoreCase)
+                    && !String.Equals(name, "gnomcode-desktop", StringComparison.OrdinalIgnoreCase)
                     && !String.Equals(name, "gnomcode", StringComparison.OrdinalIgnoreCase)
                     && !String.Equals(name, "Update", StringComparison.OrdinalIgnoreCase)) {
                     continue;
@@ -669,7 +674,7 @@ public static class InstallerIntegration
         string tray = Path.Combine(installDir, "tray.ps1").Replace("'", "''");
         string profile = Path.Combine(installDir, "AppProfile").Replace("'", "''");
         string installRoot = (Path.GetFullPath(installDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar).Replace("'", "''");
-        string script = "Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and ((($_.Name -eq 'powershell.exe' -or $_.Name -eq 'pwsh.exe') -and $_.CommandLine.IndexOf('" + tray + "', [StringComparison]::OrdinalIgnoreCase) -ge 0) -or (($_.Name -eq 'msedge.exe' -or $_.Name -eq 'chrome.exe') -and $_.CommandLine.IndexOf('" + profile + "', [StringComparison]::OrdinalIgnoreCase) -ge 0) -or ($_.Name -eq 'gnomcode.exe' -and $_.ExecutablePath -and $_.ExecutablePath.StartsWith('" + installRoot + "', [StringComparison]::OrdinalIgnoreCase) -and $_.CommandLine.IndexOf('pty-host', [StringComparison]::OrdinalIgnoreCase) -ge 0)) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }";
+        string script = "Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and ((($_.Name -eq 'powershell.exe' -or $_.Name -eq 'pwsh.exe') -and $_.CommandLine.IndexOf('" + tray + "', [StringComparison]::OrdinalIgnoreCase) -ge 0) -or (($_.Name -eq 'msedge.exe' -or $_.Name -eq 'chrome.exe') -and $_.CommandLine.IndexOf('" + profile + "', [StringComparison]::OrdinalIgnoreCase) -ge 0) -or (($_.Name -eq 'noyce.exe' -or $_.Name -eq 'gnomcode.exe') -and $_.ExecutablePath -and $_.ExecutablePath.StartsWith('" + installRoot + "', [StringComparison]::OrdinalIgnoreCase) -and $_.CommandLine.IndexOf('pty-host', [StringComparison]::OrdinalIgnoreCase) -ge 0)) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }";
         using (Process cleanup = Process.Start(new ProcessStartInfo {
             FileName = "powershell.exe", Arguments = "-NoProfile -EncodedCommand " + Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(script)),
             UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden
@@ -677,7 +682,7 @@ public static class InstallerIntegration
     }
 
     public static string AutostartCommand(string installDir) {
-        string desktop = Path.Combine(installDir, "desktop", "gnomcode-desktop.exe");
+        string desktop = Path.Combine(installDir, "desktop", "noyce-desktop.exe");
         if (File.Exists(desktop)) {
             return "\"" + desktop + "\" --background";
         }
@@ -716,8 +721,8 @@ public static class InstallerIntegration
             string path = @"Software\Classes\" + target;
             if (!enabled) { user.DeleteSubKeyTree(path, false); continue; }
             using (RegistryKey key = user.CreateSubKey(path)) {
-                key.SetValue("", "Open with Gnomcode");
-                key.SetValue("Icon", "\"" + Path.Combine(installDir, "gnomcode.ico") + "\"");
+                key.SetValue("", "Open with Noyce");
+                key.SetValue("Icon", "\"" + Path.Combine(installDir, "noyce.ico") + "\"");
                 using (RegistryKey command = key.CreateSubKey("command")) {
                     string powershell = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe");
                     command.SetValue("", "\"" + powershell + "\" -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"" + Path.Combine(installDir, "open-folder.ps1") + "\" -Folder \"" + (target.Contains("Background") ? "%V" : "%1") + "\\.\"");
@@ -753,7 +758,7 @@ public class UninstallForm : Form
         this.BackColor = Color.FromArgb(7, 7, 8); // #070708
         this.ForeColor = Color.FromArgb(246, 247, 248); // #f6f7f8
         this.DoubleBuffered = true;
-        this.Text = "gnomcode";
+        this.Text = "Noyce";
 
         this.MouseDown += (s, e) => {
             if (e.Button == MouseButtons.Left) {
@@ -763,7 +768,7 @@ public class UninstallForm : Form
         };
 
         lblTitle = new Label();
-        lblTitle.Text = "Uninstall gnomcode";
+        lblTitle.Text = "Uninstall Noyce";
         lblTitle.Font = new Font("Segoe UI", 14, FontStyle.Bold);
         lblTitle.ForeColor = Color.White;
         lblTitle.Location = new Point(88, 38);
@@ -810,7 +815,7 @@ public class UninstallForm : Form
             g.DrawRectangle(p, 0, 0, this.Width - 1, this.Height - 1);
         }
 
-        using (Stream mark = Assembly.GetExecutingAssembly().GetManifestResourceStream("gnomcode-mark.png")) {
+        using (Stream mark = Assembly.GetExecutingAssembly().GetManifestResourceStream("noyce-mark.png")) {
             if (mark != null) using (Image image = Image.FromStream(mark)) g.DrawImage(image, 36, 34, 42, 42);
         }
     }
@@ -819,10 +824,10 @@ public class UninstallForm : Form
     {
         step++;
         if (step == 2) {
-            lblStatus.Text = "Stopping gnomcode processes...";
+            lblStatus.Text = "Stopping Noyce processes...";
             progressBar.Value = 25;
-            KillGnomcodeProcesses();
-            ClearGnomcodeOwnedCredentialsAndUiState();
+            KillNoyceProcesses();
+            ClearNoyceOwnedCredentialsAndUiState();
         } else if (step == 4) {
             lblStatus.Text = "Removing autostart and environment settings...";
             progressBar.Value = 50;
@@ -842,27 +847,28 @@ public class UninstallForm : Form
         } else if (step == 12) {
             timer.Stop();
             if (!isQuiet) {
-                MessageBox.Show("gnomcode was successfully uninstalled from your computer.", "gnomcode Uninstall", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show("Noyce was successfully uninstalled from your computer.", "Noyce Uninstall", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             this.Close();
         }
     }
 
-    private void KillGnomcodeProcesses()
+    private void KillNoyceProcesses()
     {
         try {
-            InstallerIntegration.StopGnomcodeProcesses(installDir, null);
+            InstallerIntegration.StopNoyceProcesses(installDir, null);
         } catch {}
     }
 
-    private void ClearGnomcodeOwnedCredentialsAndUiState()
+    private void ClearNoyceOwnedCredentialsAndUiState()
     {
-        // Clear only Gnomcode-owned auth/pairing/session state and Electron UI partition
+        // Clear only Noyce-owned auth/pairing/session state and Electron UI partition
         // so a reinstall starts with fresh onboarding instead of silently reconnecting.
         // Never touch state.db, config.toml, or provider histories (~/.claude, ~/.codex, etc.).
         try {
             string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             string[] dataRoots = new string[] {
+                Path.Combine(userProfile, ".noyce"),
                 Path.Combine(userProfile, ".gnomcode"),
                 Path.Combine(userProfile, ".spawnt")
             };
@@ -920,11 +926,12 @@ public class UninstallForm : Form
     private void RemoveShortcuts()
     {
         try {
-            string desktopLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "gnomcode.lnk");
-            if (File.Exists(desktopLnk)) File.Delete(desktopLnk);
-
-            string startLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"Microsoft\Windows\Start Menu\Programs\gnomcode.lnk");
-            if (File.Exists(startLnk)) File.Delete(startLnk);
+            foreach (string name in new[] { "Noyce.lnk", "Gnomcode.lnk" }) {
+                string desktopLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), name);
+                if (File.Exists(desktopLnk)) File.Delete(desktopLnk);
+                string startLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"Microsoft\Windows\Start Menu\Programs", name);
+                if (File.Exists(startLnk)) File.Delete(startLnk);
+            }
         } catch {}
     }
 
@@ -942,7 +949,7 @@ public class UninstallForm : Form
         try {
             // Remove only shipped files; never recursively delete a user-selected directory.
             string currentExe = Path.GetFullPath(Assembly.GetExecutingAssembly().Location);
-            if (!String.Equals(Path.GetFileName(currentExe), "Gnomcode-Uninstall.exe", StringComparison.OrdinalIgnoreCase)) return;
+            if (!String.Equals(Path.GetFileName(currentExe), "Noyce-Uninstall.exe", StringComparison.OrdinalIgnoreCase)) return;
             InstallerIntegration.RemovePayloadFiles(Assembly.GetExecutingAssembly(), installDir);
             string cleanup = "Start-Sleep -Seconds 2; Remove-Item -LiteralPath '" + currentExe.Replace("'", "''") + "' -Force; if (-not (Get-ChildItem -LiteralPath '" + installDir.Replace("'", "''") + "' -Force)) { Remove-Item -LiteralPath '" + installDir.Replace("'", "''") + "' }";
             Process.Start(new ProcessStartInfo {
@@ -985,15 +992,15 @@ public class Program
         }
 
         if (isUninstall) {
-            if (!String.Equals(Path.GetFileName(exeName), "Gnomcode-Uninstall.exe", StringComparison.OrdinalIgnoreCase)) {
-                MessageBox.Show("Use Installed apps in Windows Settings to uninstall gnomcode.", "gnomcode Setup", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            if (!String.Equals(Path.GetFileName(exeName), "Noyce-Uninstall.exe", StringComparison.OrdinalIgnoreCase)) {
+                MessageBox.Show("Use Installed apps in Windows Settings to uninstall Noyce.", "Noyce Setup", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 Environment.ExitCode = 1;
                 return;
             }
             if (!isQuiet) {
                 DialogResult dr = MessageBox.Show(
-                    "Are you sure you want to completely remove gnomcode from your computer?",
-                    "gnomcode Uninstall",
+                    "Are you sure you want to completely remove Noyce from your computer?",
+                    "Noyce Uninstall",
                     MessageBoxButtons.YesNo,
                     MessageBoxIcon.Question
                 );

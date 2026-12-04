@@ -76,21 +76,21 @@ pub(super) async fn installed_agents_handler(
         json!({
             "id": "claude",
             "name": "Claude Code",
-            "installed": gnomcode_platform::executables::executable_available("claude"),
+            "installed": noyce_platform::executables::executable_available("claude"),
             "install_command": "npm install -g @anthropic-ai/claude-code",
             "login_command": "claude auth login"
         }),
         json!({
             "id": "codex",
             "name": "OpenAI Codex",
-            "installed": gnomcode_platform::executables::executable_available("codex"),
+            "installed": noyce_platform::executables::executable_available("codex"),
             "install_command": "npm install -g @openai/codex",
             "login_command": "codex login"
         }),
         json!({
             "id": "antigravity",
             "name": "Google Antigravity",
-            "installed": gnomcode_platform::executables::executable_available("antigravity"),
+            "installed": noyce_platform::executables::executable_available("antigravity"),
             "install_command": "Install Antigravity from antigravity.google",
             "login_command": "agy"
         }),
@@ -144,7 +144,7 @@ pub(super) fn codex_models_from_cache(
             {
                 return None;
             }
-            let pricing = gnomcode_core::pricing::all_model_pricings()
+            let pricing = noyce_core::pricing::all_model_pricings()
                 .iter()
                 .find(|price| price.family.eq_ignore_ascii_case(model));
             Some(ModelCatalogItem {
@@ -177,12 +177,12 @@ pub(super) fn codex_models_from_cache(
 #[must_use]
 pub fn available_models() -> Vec<ModelCatalogItem> {
     use std::io::Read as _;
-    if !gnomcode_platform::executables::executable_available("codex") {
+    if !noyce_platform::executables::executable_available("codex") {
         return Vec::new();
     }
-    let cache = gnomcode_platform::discover_agent_roots()
+    let cache = noyce_platform::discover_agent_roots()
         .into_iter()
-        .find(|root| root.agent == gnomcode_core::AgentId::Codex)
+        .find(|root| root.agent == noyce_core::AgentId::Codex)
         .and_then(|root| {
             root.path
                 .parent()
@@ -191,7 +191,7 @@ pub fn available_models() -> Vec<ModelCatalogItem> {
     let Some(path) = cache else {
         return Vec::new();
     };
-    let Ok(file) = gnomcode_platform::open_shared_read(&path) else {
+    let Ok(file) = noyce_platform::open_shared_read(&path) else {
         return Vec::new();
     };
     let mut bytes = Vec::new();
@@ -261,7 +261,7 @@ pub(super) async fn routing_policy_get_handler(
     let db = state.db.lock().await;
     let policy = db
         .get_routing_policy()
-        .unwrap_or(gnomcode_core::RoutingPolicy::AskFirst);
+        .unwrap_or(noyce_core::RoutingPolicy::AskFirst);
     let order = db.get_fallback_order().unwrap_or_default();
     let models = db.get_fallback_models().unwrap_or_default();
     let suggestion = query
@@ -276,19 +276,19 @@ pub(super) async fn routing_policy_get_handler(
 /// Where a chat on `current` should switch to: the first agent in the user's fallback order
 /// with enough left, and the model the user picked for that agent (none means its default).
 pub(crate) fn switch_target(
-    db: &gnomcode_store::Database,
+    db: &noyce_store::Database,
     current: &str,
 ) -> (Option<String>, Option<String>) {
     let order = db.get_fallback_order().unwrap_or_default();
     let now = chrono::Utc::now();
     let mut left: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
     for snap in db.get_latest_quota_snapshots().unwrap_or_default() {
-        if let Some(pct) = gnomcode_core::quota::remaining_pct(&snap, now) {
+        if let Some(pct) = noyce_core::quota::remaining_pct(&snap, now) {
             let entry = left.entry(snap.provider.clone()).or_insert(pct);
             *entry = entry.min(pct);
         }
     }
-    let agent = gnomcode_core::quota::suggest_fallback(current, &order, &left);
+    let agent = noyce_core::quota::suggest_fallback(current, &order, &left);
     let model = agent
         .as_ref()
         .and_then(|a| db.get_fallback_models().ok()?.get(a).cloned());
@@ -307,7 +307,7 @@ pub struct UpdateRoutingPolicyRequest {
 }
 
 /// Turns the opt-in vendor limits reading on or off for `claude` or `antigravity`
-/// (what `gnomcode limits enable <provider>` does). Off by default (invariant 4).
+/// (what `noyce limits enable <provider>` does). Off by default (invariant 4).
 pub(super) async fn limits_toggle_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
@@ -340,7 +340,7 @@ pub(super) async fn routing_policy_post_handler(
     Json(payload): Json<UpdateRoutingPolicyRequest>,
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
-    let Some(policy) = gnomcode_core::RoutingPolicy::parse_policy(&payload.policy) else {
+    let Some(policy) = noyce_core::RoutingPolicy::parse_policy(&payload.policy) else {
         return Err(StatusCode::BAD_REQUEST);
     };
 
@@ -378,7 +378,7 @@ mod tests {
     use super::*;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
-    use gnomcode_store::Database;
+    use noyce_store::Database;
     use std::sync::Arc;
     use tokio::sync::Mutex;
     use tower::ServiceExt as _;

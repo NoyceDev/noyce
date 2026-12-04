@@ -123,7 +123,7 @@ pub struct ProofAttachment {
     pub kind: ProofKind,
     /// Human-readable title or filename.
     pub title: String,
-    /// Path relative to the Gnomcode proof root (`<safe-session-id>/<file>`).
+    /// Path relative to the Noyce proof root (`<safe-session-id>/<file>`).
     pub relative_path: String,
     /// MIME type of the stored artifact.
     pub mime_type: String,
@@ -152,7 +152,7 @@ pub struct NewProofAttachment {
     pub kind: ProofKind,
     /// Human-readable title.
     pub title: String,
-    /// Path relative to the Gnomcode proof root.
+    /// Path relative to the Noyce proof root.
     pub relative_path: String,
     /// MIME type.
     pub mime_type: String,
@@ -204,7 +204,7 @@ fn clean_note(note: Option<&str>) -> Option<String> {
     if raw.is_empty() {
         return None;
     }
-    Some(gnomcode_core::redact::redact_chat_content(raw))
+    Some(noyce_core::redact::redact_chat_content(raw))
 }
 
 impl Database {
@@ -214,7 +214,7 @@ impl Database {
     /// Returns [`Error`] if the SQLite insert fails.
     pub fn insert_proof(&self, item: &NewProofAttachment) -> Result<ProofAttachment, Error> {
         let now = Utc::now().to_rfc3339();
-        let title = gnomcode_core::redact::redact_chat_content(item.title.trim());
+        let title = noyce_core::redact::redact_chat_content(item.title.trim());
         let review_note = clean_note(item.note.as_deref());
         let byte_size = i64::try_from(item.byte_size).unwrap_or(i64::MAX);
         self.conn.execute(

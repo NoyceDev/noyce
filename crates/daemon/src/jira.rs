@@ -1,6 +1,6 @@
 //! Jira Cloud integration (Plan item 11, ADR 0067).
 //!
-//! Stores the API token exclusively via `gnomcode_platform::write_private_file`
+//! Stores the API token exclusively via `noyce_platform::write_private_file`
 //! (never in SQLite prefs, never logged, never returned over HTTP).
 
 use axum::{
@@ -8,7 +8,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Json},
 };
-use gnomcode_store::Database;
+use noyce_store::Database;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -111,7 +111,7 @@ pub struct JiraTransition {
     pub to_status: Option<String>,
 }
 
-/// Jira issue linked to a Gnomcode session or conversation.
+/// Jira issue linked to a Noyce session or conversation.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct JiraSessionLink {
     /// Issue key, e.g. `ENG-42`.
@@ -242,7 +242,7 @@ impl JiraError {
             code: "jira_storage_error",
             status: StatusCode::INTERNAL_SERVER_ERROR,
             message: format!(
-                "Could not save or read Jira settings ({detail}). Check that Gnomcode's data folder is writable and try again."
+                "Could not save or read Jira settings ({detail}). Check that Noyce's data folder is writable and try again."
             ),
         }
     }
@@ -424,7 +424,7 @@ pub fn build_adf_comment(text: &str) -> Value {
 }
 
 fn default_credentials_path() -> PathBuf {
-    gnomcode_platform::gnomcode_home().join(CREDENTIALS_FILE)
+    noyce_platform::noyce_home().join(CREDENTIALS_FILE)
 }
 
 fn read_secret_at(path: &StdPath) -> Result<Option<String>, JiraError> {
@@ -449,7 +449,7 @@ fn write_secret_at(path: &StdPath, token: &str) -> Result<(), JiraError> {
         api_token: token.trim().to_owned(),
     };
     let bytes = serde_json::to_vec(&payload).map_err(|err| JiraError::storage(&err.to_string()))?;
-    gnomcode_platform::write_private_file(path, &bytes)
+    noyce_platform::write_private_file(path, &bytes)
         .map_err(|err| JiraError::storage(&err.to_string()))
 }
 
@@ -875,16 +875,16 @@ async fn notify_pr_event_at(
 
     let comment = match (event, pr_url) {
         (PrEvent::Opened, Some(url)) => {
-            format!("Pull request opened from Gnomcode (branch {branch}): {url}")
+            format!("Pull request opened from Noyce (branch {branch}): {url}")
         }
         (PrEvent::Opened, None) => {
-            format!("Pull request opened from Gnomcode (branch {branch}).")
+            format!("Pull request opened from Noyce (branch {branch}).")
         }
         (PrEvent::Merged, Some(url)) => {
-            format!("Worktree branch {branch} merged from Gnomcode: {url}")
+            format!("Worktree branch {branch} merged from Noyce: {url}")
         }
         (PrEvent::Merged, None) => {
-            format!("Worktree branch {branch} merged from Gnomcode.")
+            format!("Worktree branch {branch} merged from Noyce.")
         }
     };
 

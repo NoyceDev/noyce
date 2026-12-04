@@ -76,7 +76,7 @@ test('stash drop asks first, names the stash, and explains a failure; Remote sec
   await page.route('**/api/v1/command', async (route) => {
     const body = route.request().postDataJSON();
     if (body.type === 'git_stashes') {
-      return route.fulfill({ json: { type: 'git_stashes', stashes: [{ reference: 'stash@{0}', sha: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678', message: 'wip checkout form', branch: 'main', created_at: new Date(Date.now() - 3_600_000).toISOString(), gnomcode: false }] } });
+      return route.fulfill({ json: { type: 'git_stashes', stashes: [{ reference: 'stash@{0}', sha: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678', message: 'wip checkout form', branch: 'main', created_at: new Date(Date.now() - 3_600_000).toISOString(), noyce: false }] } });
     }
     if (body.type === 'git_stash_drop') {
       return route.fulfill({ json: { type: 'error', message: 'Could not drop stash@{0}. Another Git process is running; wait for it to finish, then try again.' } });

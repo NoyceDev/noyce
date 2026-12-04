@@ -1,7 +1,7 @@
 //! Unified cross-worktree activity feed API (`SPEC` Plan item 9, ADR 0060).
 
 use super::*;
-use gnomcode_store::{ActivityFeedRow, ActivitySessionRow};
+use noyce_store::{ActivityFeedRow, ActivitySessionRow};
 use std::collections::{BTreeSet, HashMap};
 
 /// Query parameters for `GET /api/v1/activity/feed`.
@@ -141,7 +141,7 @@ fn history_from_events(
             session_title: title.clone(),
             worktree: worktree.clone(),
             project: row.project_name.clone(),
-            summary: gnomcode_core::redact::redact_chat_content(&summary),
+            summary: noyce_core::redact::redact_chat_content(&summary),
             files_changed: None,
             target: target.to_owned(),
             needs_attention: false,
@@ -295,7 +295,7 @@ fn ts_millis(ts: &str) -> i64 {
 pub(crate) fn build_activity_feed(
     events: &[ActivityFeedRow],
     sessions: &[ActivitySessionRow],
-    approvals: &[gnomcode_core::approval::Approval],
+    approvals: &[noyce_core::approval::Approval],
     worktrees: &HashMap<String, crate::worktree_session::WorktreeRecord>,
     query: &ActivityFeedQuery,
 ) -> ActivityFeedResponse {
@@ -318,7 +318,7 @@ pub(crate) fn build_activity_feed(
             .filter(|t| !t.trim().is_empty())
             .unwrap_or_else(|| project.clone());
         let worktree = worktree_label(&a.session_id, &project, worktrees);
-        let summary = gnomcode_core::redact::redact_chat_content(&a.summary);
+        let summary = noyce_core::redact::redact_chat_content(&a.summary);
         let what = if summary.trim().is_empty() {
             format!("{} requested approval for {}", title, a.tool)
         } else {
@@ -496,8 +496,8 @@ mod tests {
         }
     }
 
-    fn sample_approval(id: &str, session: &str) -> gnomcode_core::approval::Approval {
-        gnomcode_core::approval::Approval {
+    fn sample_approval(id: &str, session: &str) -> noyce_core::approval::Approval {
+        noyce_core::approval::Approval {
             id: id.to_owned(),
             agent: "claude-code".to_owned(),
             session_id: session.to_owned(),
@@ -506,7 +506,7 @@ mod tests {
             native_session_scope: None,
             created_at: 1_796_000_000,
             expires_at: 1_796_000_300,
-            state: gnomcode_core::approval::State::Pending,
+            state: noyce_core::approval::State::Pending,
             decided_by: None,
         }
     }
@@ -514,7 +514,7 @@ mod tests {
     fn feed(
         events: &[ActivityFeedRow],
         sessions: &[ActivitySessionRow],
-        approvals: &[gnomcode_core::approval::Approval],
+        approvals: &[noyce_core::approval::Approval],
         q: ActivityFeedQuery,
     ) -> ActivityFeedResponse {
         build_activity_feed(events, sessions, approvals, &HashMap::new(), &q)

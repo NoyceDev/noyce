@@ -5,7 +5,7 @@ const { createHash } = require('node:crypto');
 function inspectReleaseInputs(staging, appVersion, workspaceVersion, platform, releaseBinary) {
   const errors = [];
   if (appVersion !== workspaceVersion) errors.push('Desktop version does not match the Rust workspace.');
-  const binary = platform === 'win32' ? 'gnomcode.exe' : 'gnomcode';
+  const binary = platform === 'win32' ? 'noyce.exe' : 'noyce';
   for (const name of ['LICENSE', 'THIRD_PARTY_NOTICES.html', 'DESKTOP_THIRD_PARTY_NOTICES.html', 'ELECTRON_LICENSE.txt', 'CHROMIUM_LICENSES.html', path.join('bin', binary)]) {
     try {
       const stat = fs.statSync(path.join(staging, name));
@@ -28,8 +28,8 @@ if (require.main === module) {
   const manifest = require('./package.json');
   const cargo = fs.readFileSync(path.join(__dirname, '../../Cargo.toml'), 'utf8');
   const workspaceVersion = cargo.match(/\[workspace\.package\][\s\S]*?\nversion\s*=\s*"([^"]+)"/)?.[1];
-  const binary = process.platform === 'win32' ? 'gnomcode.exe' : 'gnomcode';
-  const releaseBinary = process.env.GNOMCODE_BINARY || path.join(process.env.CARGO_TARGET_DIR || path.resolve(__dirname, '../../target'), 'release', binary);
+  const binary = process.platform === 'win32' ? 'noyce.exe' : 'noyce';
+  const releaseBinary = process.env.NOYCE_BINARY || path.join(process.env.CARGO_TARGET_DIR || path.resolve(__dirname, '../../target'), 'release', binary);
   const errors = inspectReleaseInputs(path.join(__dirname, 'staging'), manifest.version, workspaceVersion, process.platform, releaseBinary);
   if (errors.length) { console.error(errors.join('\n')); process.exitCode = 1; }
 }

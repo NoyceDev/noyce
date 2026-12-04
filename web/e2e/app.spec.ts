@@ -34,7 +34,7 @@ test('a file preview reads as one block of code, not a rounded strip per line', 
 
 test('on a phone, Send later opens as a titled sheet with a close button, like the other menus', async ({ page, openApp }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  // The fixture chats are imported (watch-only); mark them as Gnomcode chats so the reply box shows.
+  // The fixture chats are imported (watch-only); mark them as Noyce chats so the reply box shows.
   await page.route(/\/api\/v1\/sessions\?page=1/, async (route) => {
     const response = await route.fetch();
     const body = await response.json();
@@ -159,7 +159,7 @@ test('on a desktop the chat header keeps its controls and the chat menu stays a 
   await page.locator('.chat-row').first().click();
   const bar = page.locator('.titlebar');
   await expect(bar.getByRole('button', { name: 'Search', exact: true })).toBeVisible();
-  await expect(bar.getByRole('img', { name: 'Gnomcode' })).toBeVisible();
+  await expect(bar.getByRole('img', { name: 'Noyce' })).toBeVisible();
   await bar.locator('.chat-actions > summary').click();
   const menu = bar.getByLabel('Chat actions', { exact: true });
   await expect(menu.getByRole('button', { name: 'Rename', exact: true })).toBeVisible();
@@ -271,7 +271,7 @@ for (const size of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) 
     test(`axe finds no serious issues at ${size.width}px in ${theme} mode`, async ({ page, openApp }) => {
       test.setTimeout(120_000);
       await page.setViewportSize(size);
-      await page.addInitScript((mode) => localStorage.setItem('gnomcode-theme', mode), theme);
+      await page.addInitScript((mode) => localStorage.setItem('noyce-theme', mode), theme);
       for (const hash of ['', '#/insights', '#/automations', '#settings']) {
         await openApp(hash);
         await page.waitForTimeout(400);
@@ -374,7 +374,7 @@ test('a chat says why its agent ended and offers Resume; an automatic restart is
     if (body.type === 'resume_session') { resumed = body; exit = null; return route.fulfill({ json: { type: 'resume_session_ack', session_id: body.session_id } }); }
     return route.continue();
   });
-  // Only chats Gnomcode runs have a host that can end; mark the listed ones as such, not working.
+  // Only chats Noyce runs have a host that can end; mark the listed ones as such, not working.
   await page.route('**/api/v1/sessions?page=1*', async (route) => {
     const response = await route.fetch();
     const json = await response.json();
@@ -392,7 +392,7 @@ test('a chat says why its agent ended and offers Resume; an automatic restart is
 
   exit = { reason: 'host_lost', at: '2026-12-02T11:00:00Z', resumed: true };
   const restarted = page.locator('.notice', { hasText: 'restarted it automatically' });
-  await expect(restarted).toContainText('its Gnomcode host closed', { timeout: 10000 });
+  await expect(restarted).toContainText('its Noyce host closed', { timeout: 10000 });
   await restarted.getByRole('button', { name: 'Dismiss' }).click();
   await expect(restarted).toHaveCount(0);
   await page.waitForTimeout(5500);
@@ -1728,9 +1728,9 @@ test('sources: validation, isolated markdown/pdf/image previews before send, can
     if (body.type === 'upload_attachment') {
       uploadedCount += 1;
       await new Promise<void>((resolve) => { uploadGate = resolve; });
-      return route.fulfill({ json: { type: 'attachment_ack', workspace_path: `C:\\Users\\me\\.gnomcode\\attachments\\chat\\${body.filename}` } });
+      return route.fulfill({ json: { type: 'attachment_ack', workspace_path: `C:\\Users\\me\\.noyce\\attachments\\chat\\${body.filename}` } });
     }
-    if (body.type === 'repo_file' && body.path === 'C:\\Users\\me\\.gnomcode\\attachments\\chat\\notes.md') {
+    if (body.type === 'repo_file' && body.path === 'C:\\Users\\me\\.noyce\\attachments\\chat\\notes.md') {
       return route.fulfill({ status: 403, json: { error: 'Remote device access was revoked.' } });
     }
     return route.continue();
@@ -1802,13 +1802,13 @@ test('worktrees: isolate toggle on Home and archive/recover actions in Overview 
   await page.route('**/api/v1/command', async (route) => {
     const body = route.request().postDataJSON();
     if (body.type === 'session_changes') {
-      return route.fulfill({ json: { type: 'session_changes', branch: 'gnomcode/wt-demo', files: [] } });
+      return route.fulfill({ json: { type: 'session_changes', branch: 'noyce/wt-demo', files: [] } });
     }
     if (body.type === 'worktree_archive') {
-      return route.fulfill({ json: { type: 'worktree_action_ack', ok: true, message: 'Archived worktree gnomcode/wt-demo.' } });
+      return route.fulfill({ json: { type: 'worktree_action_ack', ok: true, message: 'Archived worktree noyce/wt-demo.' } });
     }
     if (body.type === 'worktree_recover') {
-      return route.fulfill({ json: { type: 'worktree_action_ack', ok: true, message: 'Recovered worktree on branch gnomcode/wt-demo.' } });
+      return route.fulfill({ json: { type: 'worktree_action_ack', ok: true, message: 'Recovered worktree on branch noyce/wt-demo.' } });
     }
     return route.continue();
   });
@@ -1821,13 +1821,13 @@ test('worktrees: isolate toggle on Home and archive/recover actions in Overview 
 
   await page.locator('.chat-row').first().click();
   const overview = page.getByRole('complementary', { name: 'Overview' });
-  await expect(overview.getByText('gnomcode/wt-demo').first()).toBeVisible();
+  await expect(overview.getByText('noyce/wt-demo').first()).toBeVisible();
   await expect(overview.getByRole('button', { name: 'Archive worktree' })).toBeVisible();
   await expect(overview.getByRole('button', { name: 'Recover worktree' })).toBeVisible();
   await page.screenshot({ path: 'C:/Users/Wahaj/.gemini/antigravity/brain/7c9dbb16-648e-4576-8ee6-5302e04efb04/ide-05-worktrees.png' });
 
   await overview.getByRole('button', { name: 'Archive worktree' }).click();
-  await expect(page.getByText('Archived worktree gnomcode/wt-demo.')).toBeVisible();
+  await expect(page.getByText('Archived worktree noyce/wt-demo.')).toBeVisible();
 
   const axe = await new AxeBuilder({ page }).include('.overview').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
   expect(axe.violations).toEqual([]);
@@ -2452,7 +2452,7 @@ test('embedded browser: remote design mode outside desktop, and design mode insp
   await expect(overview.getByText(/Session stopped \(revoked\)/)).toBeVisible();
 
   await page.addInitScript(() => {
-    (window as unknown as Record<string, unknown>).gnomcodeDesktop = {
+    (window as unknown as Record<string, unknown>).noyceDesktop = {
       browser: {
         open: async ({ url }: { url: string }) => ({ url, partition: 'persist:gnomcode-browser-test' }),
         navigate: async (url: string) => url,
@@ -2545,7 +2545,7 @@ test('android device: defaults to emulator, runs logs, and passes axe', async ({
   await overview.getByRole('button', { name: /Devices/i }).click();
   await expect(overview.getByRole('combobox', { name: 'Android device' })).toContainText('emulator-5554');
   await overview.getByRole('button', { name: 'Logs', exact: true }).click();
-  await expect(overview.getByText(/Displayed dev\.gnomcode\.app/)).toBeVisible();
+  await expect(overview.getByText(/Displayed dev\.noyce\.app/)).toBeVisible();
 
   const axe = await new AxeBuilder({ page }).include('.overview').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
   expect(axe.violations).toEqual([]);
@@ -2703,7 +2703,7 @@ test('mcp gateway: preview registration against real daemon and axe pass', async
   await overview.getByRole('button', { name: /Devices/i }).click();
   await overview.getByRole('button', { name: 'MCP', exact: true }).click();
   await overview.getByRole('button', { name: 'Preview registration' }).click();
-  await expect(overview.getByText(/gnomcode integrate claude --mcp/)).toBeVisible();
+  await expect(overview.getByText(/noyce integrate claude --mcp/)).toBeVisible();
 
   const axe = await new AxeBuilder({ page }).include('.overview').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
   expect(axe.violations).toEqual([]);

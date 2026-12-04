@@ -12,12 +12,12 @@ test('failed and user-dismissed notifications release their references',()=>{
 
 test('notification registration repairs only a shortcut targeting this app',()=>{
  const {repairNotificationShortcut}=require('../dist/notifications');let written;
- const links={readShortcutLink:()=>({target:'C:\\App\\Gnomcode.exe'}),writeShortcutLink:(...args)=>{written=args;return true}};
- assert.equal(repairNotificationShortcut('app.lnk','C:\\App\\Gnomcode.exe',links),true);
- assert.deepEqual(written,['app.lnk','update',{target:'C:\\App\\Gnomcode.exe',appUserModelId:'app.gnomcode.desktop'}]);
+ const links={readShortcutLink:()=>({target:'C:\\App\\Noyce.exe'}),writeShortcutLink:(...args)=>{written=args;return true}};
+ assert.equal(repairNotificationShortcut('app.lnk','C:\\App\\Noyce.exe',links),true);
+ assert.deepEqual(written,['app.lnk','update',{target:'C:\\App\\Noyce.exe',appUserModelId:'app.gnomcode.desktop'}]);
  written=null;
- assert.equal(repairNotificationShortcut('app.lnk','C:\\App\\Gnomcode.exe',links,'C:\\App\\icon.ico'),true);
- assert.deepEqual(written,['app.lnk','update',{target:'C:\\App\\Gnomcode.exe',appUserModelId:'app.gnomcode.desktop',icon:'C:\\App\\icon.ico'}]);
+ assert.equal(repairNotificationShortcut('app.lnk','C:\\App\\Noyce.exe',links,'C:\\App\\icon.ico'),true);
+ assert.deepEqual(written,['app.lnk','update',{target:'C:\\App\\Noyce.exe',appUserModelId:'app.gnomcode.desktop',icon:'C:\\App\\icon.ico'}]);
  written=null;links.readShortcutLink=()=>({target:'C:\\Other\\App.exe'});
- assert.equal(repairNotificationShortcut('app.lnk','C:\\App\\Gnomcode.exe',links),false);assert.equal(written,null);
+ assert.equal(repairNotificationShortcut('app.lnk','C:\\App\\Noyce.exe',links),false);assert.equal(written,null);
 });

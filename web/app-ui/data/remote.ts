@@ -35,7 +35,7 @@ export function within<T>(promise: Promise<T>, ms: number): Promise<T> {
   return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
 }
 
-const ACTIVE_HOST_KEY = 'gnomcode-active-host';
+const ACTIVE_HOST_KEY = 'noyce-active-host';
 // Matches the Devices list. The heartbeat is every 5 s but stamped by the desktop's own clock, so
 // this is only a hint: it never stops a phone that is already approved from trying the relay.
 const ONLINE_WINDOW_MS = 3 * 60 * 1000;
@@ -47,8 +47,8 @@ const ONLINE_WINDOW_MS = 3 * 60 * 1000;
 export function setupFailureReason(error: unknown, online: boolean): string {
   if (!online) return 'This device is offline. It reconnects on its own once it is back online.';
   const message = error instanceof Error ? error.message : '';
-  if (message === DESKTOP_TOO_OLD) return 'Gnomcode on your computer is older than this app. Update Gnomcode on your computer; this phone connects once it is updated.';
-  if (message === PAIRING_GONE) return 'This phone\'s saved pairing with your desktop was removed, so it will ask your desktop to approve it again. Accept the prompt in Gnomcode on your computer.';
+  if (message === DESKTOP_TOO_OLD) return 'Noyce on your computer is older than this app. Update Noyce on your computer; this phone connects once it is updated.';
+  if (message === PAIRING_GONE) return 'This phone\'s saved pairing with your desktop was removed, so it will ask your desktop to approve it again. Accept the prompt in Noyce on your computer.';
   if (message === SETUP_TIMEOUT) return 'Setting up the link took too long on this device. Retrying in 15 seconds.';
   return 'Could not reach the account directory or the relay. Retrying in 15 seconds.';
 }
@@ -263,7 +263,7 @@ export class RemoteLink {
       const found = await this.findOffer(session.user.id, epoch);
       if (epoch !== this.epoch) return;
       if (found === 'pending') {
-        this.reason = 'Your desktop has not approved this phone yet. Open Gnomcode on it and accept, then it connects on its own.';
+        this.reason = 'Your desktop has not approved this phone yet. Open Noyce on it and accept, then it connects on its own.';
         this.set('offline');
         this.retry = setTimeout(() => void this.connect(), 5000);
         return;
@@ -272,7 +272,7 @@ export class RemoteLink {
         const host = this.hosts.find((h) => h.id === this.desktopId);
         const seen = host?.lastSeenAt ? ` It was last seen ${ago(host.lastSeenAt)} ago.` : '';
         this.reason = found === 'away'
-          ? `${this.desktopName} is not online.${seen} Open Gnomcode on it and check it is signed in to your account (Settings, Account); this connects on its own once it is back.`
+          ? `${this.desktopName} is not online.${seen} Open Noyce on it and check it is signed in to your account (Settings, Account); this connects on its own once it is back.`
           : `Remote is turned off on ${this.desktopName}. Turn it on there in Settings, Devices and phone.`;
         this.set('offline');
         this.retry = setTimeout(() => void this.connect(), 15000);
@@ -341,7 +341,7 @@ export class RemoteLink {
         this.reason = removed ? 'This phone was removed from your desktop. It will ask your desktop to approve it again; accept the prompt there.'
           : event.reason === 'Peer disconnected' ? 'Your desktop went away. It may be asleep or closed.'
           : navigator.onLine === false ? 'This device is offline.'
-          : unanswered ? 'Your desktop did not answer. Wake it and make sure Gnomcode is open; this retries on its own.'
+          : unanswered ? 'Your desktop did not answer. Wake it and make sure Noyce is open; this retries on its own.'
           : !opened ? 'Another device may already be connected to your desktop, or the relay is unreachable.'
           : 'The connection dropped. Reconnecting on its own.';
         this.set('offline');

@@ -119,7 +119,7 @@ export function changesFromStatus(status: string): Change[] {
 
 /** The Electron bridge, when running in the desktop app. */
 function bridge(): { chooseWorkspace?: () => Promise<string | null> } | undefined {
-  return (window as unknown as { gnomcodeDesktop?: { chooseWorkspace?: () => Promise<string | null> } }).gnomcodeDesktop;
+  return (window as unknown as { noyceDesktop?: { chooseWorkspace?: () => Promise<string | null> } }).noyceDesktop;
 }
 
 export type RawSession = {
@@ -296,7 +296,7 @@ export class LocalSource implements Source {
     ]);
     // Subagents are listed under their parent chat, never as chats of their own.
     const chats = (data.sessions || []).map(chatFromRow);
-    // A chat Gnomcode just started has no history yet; list it so it opens right away
+    // A chat Noyce just started has no history yet; list it so it opens right away
     // (the same rule the Remote session list uses).
     for (const h of hosted.sessions || []) {
       const existing = chats.find((chat) => chat.id === h.session_id);
@@ -482,7 +482,7 @@ export class LocalSource implements Source {
   async command(request: Record<string, unknown>, reply: string, timeoutMs?: number): Promise<Reply> {
     const answer = await send<Reply>('/api/v1/command', 'POST', request, timeoutMs);
     if (answer.type === 'error') throw new Error(typeof answer.message === 'string' ? answer.message : 'Your desktop refused that.');
-    if (answer.type !== reply) throw new Error('Your desktop answered unexpectedly. Update Gnomcode.');
+    if (answer.type !== reply) throw new Error('Your desktop answered unexpectedly. Update Noyce.');
     return answer;
   }
 

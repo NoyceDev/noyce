@@ -7,18 +7,23 @@ pub(super) async fn supabase_config_handler(
     State(state): State<AppState>,
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
-    let mut url = std::env::var("GNOMCODE_SUPABASE_URL").unwrap_or_default();
-    let mut key = std::env::var("GNOMCODE_SUPABASE_KEY").unwrap_or_default();
+    let mut url = noyce_core::env::var("SUPABASE_URL").unwrap_or_default();
+    let mut key = noyce_core::env::var("SUPABASE_KEY").unwrap_or_default();
 
     if url.is_empty() || key.is_empty() {
-        let home = gnomcode_platform::user_home_dir();
-        let env_file = home.join(".gnomcode").join("supabase.env");
+        let env_file = noyce_platform::noyce_home().join("supabase.env");
         if let Ok(content) = std::fs::read_to_string(env_file) {
             for line in content.lines() {
                 let trimmed = line.trim();
-                if let Some(rest) = trimmed.strip_prefix("GNOMCODE_SUPABASE_URL=") {
+                let Some(entry) = trimmed
+                    .strip_prefix("NOYCE_")
+                    .or_else(|| trimmed.strip_prefix("GNOMCODE_"))
+                else {
+                    continue;
+                };
+                if let Some(rest) = entry.strip_prefix("SUPABASE_URL=") {
                     url = rest.trim().to_owned();
-                } else if let Some(rest) = trimmed.strip_prefix("GNOMCODE_SUPABASE_KEY=") {
+                } else if let Some(rest) = entry.strip_prefix("SUPABASE_KEY=") {
                     key = rest.trim().to_owned();
                 }
             }
@@ -35,7 +40,7 @@ pub(super) async fn supabase_config_handler(
 }
 
 pub(super) fn session_file_path() -> std::path::PathBuf {
-    gnomcode_platform::gnomcode_home().join("session.json")
+    noyce_platform::noyce_home().join("session.json")
 }
 
 pub(super) async fn auth_session_get_handler(
@@ -199,7 +204,7 @@ fn https_client() -> Result<reqwest::Client, StatusCode> {
 /// RFC 7636 S256 code challenge: unpadded base64url of SHA-256(verifier).
 pub(crate) fn pkce_challenge(verifier: &str) -> String {
     use sha2::Digest;
-    gnomcode_core::file_preview::encode_base64(&sha2::Sha256::digest(verifier.as_bytes()))
+    noyce_core::file_preview::encode_base64(&sha2::Sha256::digest(verifier.as_bytes()))
         .replace('+', "-")
         .replace('/', "_")
         .trim_end_matches('=')
@@ -254,16 +259,16 @@ fn callback_page(ok: bool) -> axum::response::Html<String> {
     let (title, body) = if ok {
         (
             "Signed in",
-            "Gnomcode is connected to your account. You can close this tab and return to the app.",
+            "Noyce is connected to your account. You can close this tab and return to the app.",
         )
     } else {
         (
             "Sign-in did not finish",
-            "Start sign-in again from Gnomcode. The link works once and expires after 10 minutes.",
+            "Start sign-in again from Noyce. The link works once and expires after 10 minutes.",
         )
     };
     axum::response::Html(format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Gnomcode</title><style>body{{margin:0;min-height:100vh;display:grid;place-items:center;background:#0f1117;color:#e6e8ee;font:16px system-ui,sans-serif;text-align:center;padding:16px}}p{{color:#9aa1b2}}</style></head><body><main><h1>{title}</h1><p>{body}</p></main></body></html>"
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Noyce</title><style>body{{margin:0;min-height:100vh;display:grid;place-items:center;background:#0f1117;color:#e6e8ee;font:16px system-ui,sans-serif;text-align:center;padding:16px}}p{{color:#9aa1b2}}</style></head><body><main><h1>{title}</h1><p>{body}</p></main></body></html>"
     ))
 }
 

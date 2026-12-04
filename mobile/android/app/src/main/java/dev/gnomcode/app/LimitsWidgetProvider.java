@@ -49,7 +49,7 @@ public class LimitsWidgetProvider extends AppWidgetProvider {
                 v.setTextViewText(row[3], String.format(Locale.US, "%d%% left%s%s", left, reset.isEmpty() ? "" : " · " + reset, exact ? "" : " · EST"));
             }
             v.setViewVisibility(R.id.empty, count == 0 ? View.VISIBLE : View.GONE);
-            v.setTextViewText(R.id.empty, snap == null ? "Sign in to Gnomcode Remote" : "No limits in the last snapshot");
+            v.setTextViewText(R.id.empty, snap == null ? "Sign in to Noyce Remote" : "No limits in the last snapshot");
             v.setTextViewText(R.id.updated, WidgetData.updatedLabel(snap));
             v.setOnClickPendingIntent(R.id.root, WidgetData.openApp(context));
             mgr.updateAppWidget(id, v);

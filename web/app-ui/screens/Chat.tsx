@@ -221,7 +221,7 @@ function ClampedBubble({ text }: { text: string }) {
   );
 }
 
-/** Your message, with files attached in Gnomcode shown under it. */
+/** Your message, with files attached in Noyce shown under it. */
 function UserMessage({ source, chat, m, onOpen }: { source: Source; chat: ChatT; m: Message; onOpen: (p: Preview) => void }) {
   const { body, files, images } = useMemo(() => {
     const split = splitAttachments(m.text);
@@ -265,12 +265,12 @@ type AgentExit = { reason: 'stopped' | 'interrupted' | 'exited' | 'host_lost'; a
 /** Says why the chat's agent ended, in plain words, so a stopped chat never looks broken. */
 export function describeExit(exit: AgentExit): string {
   const why = {
-    stopped: 'The agent was stopped from Gnomcode.',
+    stopped: 'The agent was stopped from Noyce.',
     interrupted: 'The agent ended after Ctrl+C or Interrupt.',
     exited: 'The agent ended on its own (it may have been closed with /exit or crashed).',
-    host_lost: 'The agent stopped unexpectedly because its Gnomcode host closed (an app or daemon restart, or a crash).',
+    host_lost: 'The agent stopped unexpectedly because its Noyce host closed (an app or daemon restart, or a crash).',
   }[exit.reason] ?? 'The agent ended.';
-  if (exit.resumed) return `${why} Gnomcode restarted it automatically.`;
+  if (exit.resumed) return `${why} Noyce restarted it automatically.`;
   if (exit.resume_error) return `${why} ${exit.resume_error}`;
   return `${why} Resume to continue where it stopped.`;
 }
@@ -279,7 +279,7 @@ export function describeExit(exit: AgentExit): string {
 function AgentEnded({ source, chat, onResumed, onError }: { source: Source; chat: ChatT; onResumed: () => void; onError: (e: string) => void }) {
   const [exit, setExit] = useState<AgentExit | null>(null);
   const [busy, setBusy] = useState(false);
-  const dismissKey = `gnomcode-exit-seen:${chat.id}`;
+  const dismissKey = `noyce-exit-seen:${chat.id}`;
   const [seen, setSeen] = useState<string | null>(() => { try { return sessionStorage.getItem(dismissKey); } catch { return null; } });
   useEffect(() => {
     let alive = true;
@@ -315,7 +315,7 @@ function AgentEnded({ source, chat, onResumed, onError }: { source: Source; chat
 /** Shown while the agent works, so a quiet chat never looks stuck. */
 function Working({ source, chat, messages }: { source: Source; chat: ChatT; messages: Message[] }) {
   // What the agent's terminal shows it doing right now (Rust reads the screen); the newest
-  // tool step from its history is the fallback for agents not running in Gnomcode.
+  // tool step from its history is the fallback for agents not running in Noyce.
   const [live, setLive] = useState<string | null>(null);
   useEffect(() => {
     let alive = true;
@@ -367,7 +367,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
   // What you just sent shows at once, until the agent's own history has it.
   const [pending, setPending] = useState<Message[]>([]);
   useEffect(() => {
-    try { sessionStorage.removeItem(`gnomcode-pending:${chat.id}`); } catch { /* unavailable storage */ }
+    try { sessionStorage.removeItem(`noyce-pending:${chat.id}`); } catch { /* unavailable storage */ }
   }, [chat.id]);
   // When you last sent: the chat shows the agent working until its first sign of a reply.
   const [sentAt, setSentAt] = useState<number | null>(null);
@@ -459,7 +459,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
       .then((reply) => { if (typeof reply.terminal_id !== 'string') throw new Error('No terminal was returned.'); attachTerminal(reply.terminal_id, chat, true); })
       .catch((e: Error) => setError(e.message));
   };
-  const resourceKey = `gnomcode-workspace-resources:${chat.id}`;
+  const resourceKey = `noyce-workspace-resources:${chat.id}`;
   const [restoringResources, setRestoringResources] = useState(true);
   useEffect(() => {
     let alive = true;
@@ -524,8 +524,8 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
   const [stashCount, setStashCount] = useState(0);
   const [replacePickerOpen, setReplacePickerOpen] = useState(false);
   const mention = useMemo(() => mentionFiles(source, chat.id), [source, chat.id]);
-  const [diffWidth, setDiffWidth] = useStoredWidth('gnomcode-app-diff-width', 560, 320, 1100);
-  const [toolHeight, setToolHeight] = useStoredWidth('gnomcode-app-tool-height', 280, 150, 1000);
+  const [diffWidth, setDiffWidth] = useStoredWidth('noyce-app-diff-width', 560, 320, 1100);
+  const [toolHeight, setToolHeight] = useStoredWidth('noyce-app-tool-height', 280, 150, 1000);
   const toolIsVertical = toolDock === 'left' || toolDock === 'right';
   const panes: WorkspacePane[] = ['chat'];
   if (panelOpen) panes.push('overview');
@@ -867,9 +867,9 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
               {paneChoices.attachable.map((item) => { const label = `${item.title || item.project} · ${item.agent}`; return <button key={item.id} type="button" className="btn add-pane-item" title={label} aria-label={label} onClick={() => attachTerminal(item.hostedId || item.id, item, false)}><span className="add-pane-label">{label}</span>{item.state === 'waiting' && <span className="add-pane-tag">Waiting</span>}</button>; })}
               {paneChoices.attachable.length === 0 && <span className="add-pane-empty">No agents are running right now.</span>}
               {paneChoices.outside.length > 0 && <>
-                <span className="add-pane-heading">Running outside Gnomcode</span>
-                <p className="add-pane-note">Started in another app, so Gnomcode can watch these but cannot attach a terminal. Open one and choose Continue in Gnomcode to take it over.</p>
-                {paneChoices.outside.map((item) => { const label = `${item.title || item.project} · ${item.agent}`; return <span key={item.id} className="add-pane-item add-pane-outside" title={label} aria-label={`${label}, running outside Gnomcode`}><span className="add-pane-label">{label}</span></span>; })}
+                <span className="add-pane-heading">Running outside Noyce</span>
+                <p className="add-pane-note">Started in another app, so Noyce can watch these but cannot attach a terminal. Open one and choose Continue in Noyce to take it over.</p>
+                {paneChoices.outside.map((item) => { const label = `${item.title || item.project} · ${item.agent}`; return <span key={item.id} className="add-pane-item add-pane-outside" title={label} aria-label={`${label}, running outside Noyce`}><span className="add-pane-label">{label}</span></span>; })}
               </>}
             </div>
           </details>
@@ -1052,8 +1052,8 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
           ) : watchOnly ? (
             <div className="watch-bar" role="status">
               <Icon name="external" size={16} />
-              <span className="grow">This chat runs in {chat.surface || 'another app'}. You can watch it here; to reply from Gnomcode, continue it here.</span>
-              <button type="button" className="btn primary" onClick={() => act(() => source.command({ type: 'continue_here', session_id: chat.id }, 'continue_here_ack', 90000).then(() => undefined))}>Continue in Gnomcode</button>
+              <span className="grow">This chat runs in {chat.surface || 'another app'}. You can watch it here; to reply from Noyce, continue it here.</span>
+              <button type="button" className="btn primary" onClick={() => act(() => source.command({ type: 'continue_here', session_id: chat.id }, 'continue_here_ack', 90000).then(() => undefined))}>Continue in Noyce</button>
             </div>
           ) : (
           <Composer
@@ -1093,7 +1093,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
                     setPending((list) => list.filter((p) => p.id !== local.id));
                     setSentAt(null);
                     setToast('Queued for the next turn.');
-                    window.dispatchEvent(new Event('gnomcode:queue-changed'));
+                    window.dispatchEvent(new Event('noyce:queue-changed'));
                   }
                 } catch (e) {
                   setPending((list) => list.filter((p) => p.id !== local.id));
@@ -1168,7 +1168,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
               const receipt = await source.sendWithReceipt(chat.id, feedback, id);
               if (receipt.status === 'queued') {
                 setToast('Review comments queued for the next turn.');
-                window.dispatchEvent(new Event('gnomcode:queue-changed'));
+                window.dispatchEvent(new Event('noyce:queue-changed'));
               }
             } else {
               await source.send(chat.id, feedback);
@@ -1207,7 +1207,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
           onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; }}
           onDrop={(event) => {
             event.preventDefault();
-            if (event.dataTransfer.getData('application/x-gnomcode-tool-dock') === 'tools') layout.setTools({ dock: edge });
+            if (event.dataTransfer.getData('application/x-noyce-tool-dock') === 'tools') layout.setTools({ dock: edge });
             setDragToolDock(false);
           }}>{edge}</div>)}
       </div>}
@@ -1294,7 +1294,7 @@ function Overview({ source, chat, messages, refreshKey = 0, position, layout, on
       })
       .catch((e: Error) => {
         setPreviewUrl(null);
-        setChangesError(e.message || 'Gnomcode did not answer.');
+        setChangesError(e.message || 'Noyce did not answer.');
         setChanges((c) => c ?? []);
         void source.command({ type: 'worktree_status', session_id: chat.id }, 'worktree_status', 10000)
           .then((ws) => {

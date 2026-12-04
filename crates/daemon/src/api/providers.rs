@@ -7,7 +7,7 @@ use super::*;
 pub(crate) struct ProviderCost {
     today_usd: f64,
     last_30_days_usd: f64,
-    basis: gnomcode_core::TrustLevel,
+    basis: noyce_core::TrustLevel,
 }
 
 /// One provider card on the Limits view: windows, state and, when empty, how to turn them on.
@@ -19,7 +19,7 @@ pub(crate) struct ProviderOverview {
     /// First non-empty plan among the provider's windows.
     plan: Option<String>,
     /// Worst window by severity; unknown when there are no windows.
-    state: gnomcode_core::quota::QuotaState,
+    state: noyce_core::quota::QuotaState,
     /// Sorted: session, weekly, monthly, then label.
     windows: Vec<QuotaPoolView>,
     /// Index into `windows` of the tightest window: highest severity, ties by lowest
@@ -77,12 +77,12 @@ fn wsl_root_has_logs(root: &std::path::Path) -> bool {
 /// Distro labels whose running share holds logs for `slug` (ADR 0060). Cached discovery.
 fn wsl_sources(slug: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for root in gnomcode_platform::wsl::discover_wsl_roots() {
+    for root in noyce_platform::wsl::discover_wsl_roots() {
         if !root.exists || root.agent.as_str() != slug || !wsl_root_has_logs(&root.path) {
             continue;
         }
-        if let Some(distro) = gnomcode_core::wsl::distro_of(&root.path.to_string_lossy()) {
-            let label = gnomcode_core::wsl::distro_label(distro);
+        if let Some(distro) = noyce_core::wsl::distro_of(&root.path.to_string_lossy()) {
+            let label = noyce_core::wsl::distro_label(distro);
             if !out.contains(&label) {
                 out.push(label);
             }
@@ -97,11 +97,11 @@ pub(super) const CORE_PROVIDERS: [&str; 3] = ["claude-code", "codex", "antigravi
 /// ("Claude Code", "OpenAI Codex"), so spend is keyed on `ModelReport.agent`, the same
 /// slug quota snapshots use for `provider`.
 pub(super) fn provider_costs(
-    today: &gnomcode_store::TimelineReport,
-    last_30_days: &gnomcode_store::TimelineReport,
+    today: &noyce_store::TimelineReport,
+    last_30_days: &noyce_store::TimelineReport,
 ) -> std::collections::HashMap<String, ProviderCost> {
     use std::collections::HashMap;
-    fn per_agent(report: &gnomcode_store::TimelineReport) -> HashMap<String, (f64, u64)> {
+    fn per_agent(report: &noyce_store::TimelineReport) -> HashMap<String, (f64, u64)> {
         let mut sums: HashMap<String, (f64, u64)> = HashMap::new();
         for model in report.providers.iter().flat_map(|p| &p.models) {
             let entry = sums.entry(model.agent.to_lowercase()).or_default();
@@ -117,9 +117,9 @@ pub(super) fn provider_costs(
         .map(|(agent, (month_usd, unpriced))| {
             let today_usd = today.get(&agent).map_or(0.0, |(spend, _)| *spend);
             let basis = if unpriced > 0 {
-                gnomcode_core::TrustLevel::Unknown
+                noyce_core::TrustLevel::Unknown
             } else {
-                gnomcode_core::TrustLevel::Estimated
+                noyce_core::TrustLevel::Estimated
             };
             (
                 agent,
@@ -140,7 +140,7 @@ pub(super) fn provider_empty_state(
     claude_statusline: bool,
     antigravity_api: bool,
 ) -> (String, String, Option<String>) {
-    let enable = |name: &str| Some(format!("gnomcode limits enable {name}"));
+    let enable = |name: &str| Some(format!("noyce limits enable {name}"));
     match slug {
         "claude-code" if claude_api || claude_statusline => (
             "Claude Code".into(),
@@ -181,8 +181,8 @@ pub(super) fn provider_display_name(slug: &str) -> String {
 }
 
 fn claude_statusline_enabled() -> bool {
-    if gnomcode_platform::gnomcode_home()
-        .join(gnomcode_ingest::CLAUDE_LIMITS_FILE)
+    if noyce_platform::noyce_home()
+        .join(noyce_ingest::CLAUDE_LIMITS_FILE)
         .is_file()
     {
         return true;
@@ -197,7 +197,9 @@ fn claude_statusline_enabled() -> bool {
     settings
         .pointer("/statusLine/command")
         .and_then(serde_json::Value::as_str)
-        .is_some_and(|cmd| cmd.contains("gnomcode") && cmd.ends_with(" statusline"))
+        .is_some_and(|cmd| {
+            noyce_core::integration::is_own_status_line(cmd) && cmd.ends_with(" statusline")
+        })
 }
 
 /// Builds overviews from already-derived quota views: one card per provider, or one per signed-in
@@ -285,7 +287,7 @@ pub(super) fn provider_overviews_with(
     antigravity_api: bool,
     resolve: &dyn Fn(&str, &str) -> crate::accounts::Account,
 ) -> Vec<ProviderOverview> {
-    use gnomcode_core::TrustLevel;
+    use noyce_core::TrustLevel;
     let mut by_provider: std::collections::BTreeMap<String, Vec<QuotaPoolView>> =
         std::collections::BTreeMap::new();
     for provider in CORE_PROVIDERS {
@@ -374,8 +376,8 @@ fn is_multi_pool(windows: &[QuotaPoolView]) -> bool {
 /// Provider card state: for multi-pool providers, `Exhausted` only when all pools are exhausted
 /// and `Low` when at least one pool is exhausted while another still has capacity; otherwise
 /// highest window severity.
-pub(super) fn provider_state(windows: &[QuotaPoolView]) -> gnomcode_core::quota::QuotaState {
-    use gnomcode_core::quota::QuotaState;
+pub(super) fn provider_state(windows: &[QuotaPoolView]) -> noyce_core::quota::QuotaState {
+    use noyce_core::quota::QuotaState;
     if windows.is_empty() {
         return QuotaState::Unknown;
     }
@@ -403,7 +405,7 @@ pub(super) fn provider_state(windows: &[QuotaPoolView]) -> gnomcode_core::quota:
 /// session) leads, since it is the one that stops work first; otherwise ties go to the lowest
 /// remaining percentage.
 pub(super) fn headline_window(windows: &[QuotaPoolView]) -> Option<usize> {
-    use gnomcode_core::quota::QuotaState;
+    use noyce_core::quota::QuotaState;
     let skip_exhausted = is_multi_pool(windows)
         && windows
             .iter()
@@ -427,11 +429,11 @@ pub(super) fn headline_window(windows: &[QuotaPoolView]) -> Option<usize> {
         .map(|(index, _)| index)
 }
 
-pub(super) fn window_rank(window: gnomcode_core::QuotaWindow) -> u8 {
+pub(super) fn window_rank(window: noyce_core::QuotaWindow) -> u8 {
     match window {
-        gnomcode_core::QuotaWindow::FiveHour => 0,
-        gnomcode_core::QuotaWindow::Weekly => 1,
-        gnomcode_core::QuotaWindow::Monthly => 2,
+        noyce_core::QuotaWindow::FiveHour => 0,
+        noyce_core::QuotaWindow::Weekly => 1,
+        noyce_core::QuotaWindow::Monthly => 2,
     }
 }
 
@@ -442,9 +444,9 @@ pub(super) fn window_rank(window: gnomcode_core::QuotaWindow) -> u8 {
 /// # Errors
 /// Returns an error when the usage tables cannot be read.
 pub(crate) fn provider_usage_overviews(
-    db: &gnomcode_store::Database,
+    db: &noyce_store::Database,
     now: chrono::DateTime<chrono::Utc>,
-) -> Result<Vec<ProviderOverview>, gnomcode_store::Error> {
+) -> Result<Vec<ProviderOverview>, noyce_store::Error> {
     let quota = db.get_latest_quota_snapshots()?;
     let today = db.generate_usage_report_timeline("today", None, None)?;
     let last_30_days = db.generate_usage_report_timeline("30d", None, None)?;
@@ -464,7 +466,7 @@ pub(super) async fn providers_overview_handler(
     validate_auth(&headers, &state.bearer_token)?;
     let (quota, today, last_30_days) = tokio::task::spawn_blocking(move || {
         let db = state.db.blocking_lock();
-        Ok::<_, gnomcode_store::Error>((
+        Ok::<_, noyce_store::Error>((
             db.get_latest_quota_snapshots()?,
             db.generate_usage_report_timeline("today", None, None)?,
             db.generate_usage_report_timeline("30d", None, None)?,
@@ -494,14 +496,14 @@ mod tests {
     use super::*;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
-    use gnomcode_store::Database;
+    use noyce_store::Database;
     use serde_json::json;
     use std::sync::Arc;
     use tokio::sync::Mutex;
     use tower::ServiceExt as _;
 
     fn overviews(
-        snapshots: Vec<gnomcode_core::QuotaSnapshot>,
+        snapshots: Vec<noyce_core::QuotaSnapshot>,
         now: chrono::DateTime<chrono::Utc>,
         claude_api: bool,
         antigravity_api: bool,
@@ -517,7 +519,7 @@ mod tests {
 
     #[test]
     fn overview_cards_carry_the_source_issue() {
-        let quota: gnomcode_core::QuotaSnapshot = serde_json::from_value(json!({
+        let quota: noyce_core::QuotaSnapshot = serde_json::from_value(json!({
             "provider": "overview-issue-test", "limit_id": "claude", "window": "weekly", "used_pct": 2.0,
             "resets_at": null, "plan": null, "basis": "exact", "observed_at": "2026-11-12T03:37:17Z"
         })).expect("quota");
@@ -550,7 +552,7 @@ mod tests {
         assert!(list.iter().all(|o| o.windows.is_empty()));
         assert!(
             list.iter()
-                .all(|o| o.state == gnomcode_core::quota::QuotaState::Unknown)
+                .all(|o| o.state == noyce_core::quota::QuotaState::Unknown)
         );
         assert!(
             list.iter()
@@ -563,19 +565,19 @@ mod tests {
         );
         assert_eq!(
             list[0].enable_command.as_deref(),
-            Some("gnomcode limits enable claude")
+            Some("noyce limits enable claude")
         );
         assert_eq!(list[0].source_label, "Off");
         assert_eq!(list[1].enable_command, None);
         assert_eq!(list[1].source_label, "Local logs");
         assert_eq!(
             list[2].enable_command.as_deref(),
-            Some("gnomcode limits enable antigravity")
+            Some("noyce limits enable antigravity")
         );
     }
 
     fn origin_pool(origin: &str, used: f64, now: chrono::DateTime<chrono::Utc>) -> QuotaPoolView {
-        use gnomcode_core::{QuotaWindow, TrustLevel};
+        use noyce_core::{QuotaWindow, TrustLevel};
         let mut snap = pool(
             "codex",
             "codex",
@@ -653,8 +655,8 @@ mod tests {
 
     #[test]
     fn overview_state_is_worst_window() {
-        use gnomcode_core::quota::QuotaState;
-        use gnomcode_core::{QuotaWindow, TrustLevel};
+        use noyce_core::quota::QuotaState;
+        use noyce_core::{QuotaWindow, TrustLevel};
         let now = chrono::Utc::now();
         let reset = Some(now + chrono::Duration::days(3));
         let list = overviews(
@@ -714,7 +716,7 @@ mod tests {
 
     #[test]
     fn overview_headline_window_is_tightest_by_severity_then_remaining() {
-        use gnomcode_core::{QuotaWindow, TrustLevel};
+        use noyce_core::{QuotaWindow, TrustLevel};
         let now = chrono::Utc::now();
         let reset = Some(now + chrono::Duration::days(3));
         let at = |list: &[super::ProviderOverview]| list[1].headline_window;
@@ -862,7 +864,7 @@ mod tests {
 
     #[test]
     fn overview_windows_sorted_session_first() {
-        use gnomcode_core::{QuotaWindow, TrustLevel};
+        use noyce_core::{QuotaWindow, TrustLevel};
         let now = chrono::Utc::now();
         let reset = Some(now + chrono::Duration::days(3));
         let list = overviews(
@@ -929,7 +931,7 @@ mod tests {
         let mut month = db
             .generate_usage_report_timeline("30d", None, None)
             .expect("report");
-        let model = |agent: &str, cost: f64, unpriced: u64| gnomcode_store::ModelReport {
+        let model = |agent: &str, cost: f64, unpriced: u64| noyce_store::ModelReport {
             priced_turns: 1,
             unpriced_turns: unpriced,
             model: "m".into(),
@@ -941,7 +943,7 @@ mod tests {
             cache_savings_usd: 0.0,
             turn_count: 1,
         };
-        let provider = |label: &str, models| gnomcode_store::ProviderReport {
+        let provider = |label: &str, models| noyce_store::ProviderReport {
             priced_turns: 1,
             unpriced_turns: 0,
             provider: label.into(),
@@ -961,10 +963,10 @@ mod tests {
         let claude = costs.get("claude-code").expect("claude cost");
         assert_eq!(claude.today_usd, 1.5);
         assert_eq!(claude.last_30_days_usd, 12.0);
-        assert_eq!(claude.basis, gnomcode_core::TrustLevel::Estimated);
+        assert_eq!(claude.basis, noyce_core::TrustLevel::Estimated);
         let codex = costs.get("codex").expect("codex cost");
         assert_eq!(codex.today_usd, 0.0);
-        assert_eq!(codex.basis, gnomcode_core::TrustLevel::Unknown);
+        assert_eq!(codex.basis, noyce_core::TrustLevel::Unknown);
         assert!(!costs.contains_key("antigravity"), "no spend means no cost");
         let list = super::provider_overviews(Vec::new(), costs, false, false, false);
         assert!(list[0].cost.is_some() && list[1].cost.is_some() && list[2].cost.is_none());
@@ -990,7 +992,7 @@ mod tests {
 
     #[test]
     fn multi_pool_provider_is_low_when_capacity_remains_and_exhausted_only_when_all_out() {
-        use gnomcode_core::{QuotaSnapshot, QuotaWindow, TrustLevel};
+        use noyce_core::{QuotaSnapshot, QuotaWindow, TrustLevel};
         let now = chrono::Utc::now();
         let make_pool = |pool: &str, used_pct: f64| {
             super::super::quota::quota_views_at(
@@ -1022,7 +1024,7 @@ mod tests {
             .iter()
             .find(|c| c.provider == "antigravity")
             .expect("antigravity");
-        assert_eq!(ag_mixed.state, gnomcode_core::quota::QuotaState::Low);
+        assert_eq!(ag_mixed.state, noyce_core::quota::QuotaState::Low);
         assert_eq!(ag_mixed.headline_window, Some(1));
 
         let all_out = vec![
@@ -1040,7 +1042,7 @@ mod tests {
             .iter()
             .find(|c| c.provider == "antigravity")
             .expect("antigravity");
-        assert_eq!(ag_out.state, gnomcode_core::quota::QuotaState::Exhausted);
+        assert_eq!(ag_out.state, noyce_core::quota::QuotaState::Exhausted);
     }
 
     #[test]

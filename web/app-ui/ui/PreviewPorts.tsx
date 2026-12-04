@@ -50,7 +50,7 @@ function PortSheet({ source, sessionId, close, onOpenPane }: {
   const [error, setError] = useState('');
   const [clipboard, setClipboard] = useState('');
   const local = source.kind === 'local';
-  const desktop = (window as unknown as { gnomcodeDesktop?: { browser?: { open?: unknown } } }).gnomcodeDesktop;
+  const desktop = (window as unknown as { noyceDesktop?: { browser?: { open?: unknown } } }).noyceDesktop;
   const embedded = local && Boolean(desktop?.browser?.open);
 
   useEffect(() => {
@@ -64,7 +64,7 @@ function PortSheet({ source, sessionId, close, onOpenPane }: {
     void source.command({ type: 'worktree_ports', session_id: sessionId }, 'worktree_ports', 10000)
       .then((reply) => {
         if (!Array.isArray(reply.previews) || !Array.isArray(reply.busy) || reply.range === undefined) {
-          throw new Error('The desktop returned an incomplete port list. Update Gnomcode and refresh.');
+          throw new Error('The desktop returned an incomplete port list. Update Noyce and refresh.');
         }
         if (active) setResult(reply as PortReply);
       })

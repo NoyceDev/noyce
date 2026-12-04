@@ -1,8 +1,8 @@
-//! Bounded, allowlisted chat attachments, kept in Gnomcode's own data folder
-//! (`<GNOMCODE_HOME>/attachments/<chat>/`), never inside a project (ADR 0041, amended).
+//! Bounded, allowlisted chat attachments, kept in Noyce's own data folder
+//! (`<NOYCE_HOME>/attachments/<chat>/`), never inside a project (ADR 0041, amended).
 //!
 //! The prompt names each file by its absolute path; Claude Code and Antigravity get the chat's
-//! folder through `--add-dir` when Gnomcode launches them (`gnomcode_pty::attachment_access_args`).
+//! folder through `--add-dir` when Noyce launches them (`noyce_pty::attachment_access_args`).
 //! Folders go when their chat is deleted and files are pruned 30 days after they were added.
 //! Attachments older builds left in `<project>/.gnomcode/attachments/` are only listed; the owner
 //! moves or deletes them from Settings.
@@ -13,7 +13,7 @@ use axum::Json;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
-use gnomcode_store::Database;
+use noyce_store::Database;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -77,7 +77,7 @@ impl UploadError {
             }
             Self::TooLarge(msg) => msg,
             Self::Io => {
-                "Could not save the attachment in Gnomcode's data folder. Check that the disk has free space, then attach the file again"
+                "Could not save the attachment in Noyce's data folder. Check that the disk has free space, then attach the file again"
             }
         }
     }
@@ -201,8 +201,8 @@ struct Staged {
 }
 
 /// The attachment folder for `chat_id`: the chat's durable conversation id, so one chat keeps
-/// one folder whichever host or native session runs it. Every host Gnomcode starts for the chat
-/// is told this key (`gnomcode_pty::set_attachment_folder_key`) and grants that folder.
+/// one folder whichever host or native session runs it. Every host Noyce starts for the chat
+/// is told this key (`noyce_pty::set_attachment_folder_key`) and grants that folder.
 fn folder_key(db: &Database, chat_id: &str) -> String {
     db.conversation_id(chat_id)
         .unwrap_or_else(|_| chat_id.to_owned())
@@ -211,8 +211,8 @@ fn folder_key(db: &Database, chat_id: &str) -> String {
 /// The spelling of `path` the agent working in `workspace` can open: `/mnt/<drive>/...` for an
 /// agent inside WSL, the native path otherwise.
 fn agent_path(path: &Path, workspace: &Path) -> String {
-    if gnomcode_pty::wsl::target(workspace).is_some()
-        && let Some(linux) = gnomcode_platform::wsl::windows_to_wsl_path(&path.to_string_lossy())
+    if noyce_pty::wsl::target(workspace).is_some()
+        && let Some(linux) = noyce_platform::wsl::windows_to_wsl_path(&path.to_string_lossy())
     {
         return linux;
     }
@@ -237,13 +237,13 @@ fn stage_attachment(
         return Err(UploadError::BadRequest("Attachment size mismatch"));
     }
 
-    let dir = gnomcode_platform::session_attachments_dir_in(root, folder);
+    let dir = noyce_platform::session_attachments_dir_in(root, folder);
     std::fs::create_dir_all(&dir).map_err(|_| UploadError::Io)?;
     let canonical_root = root.canonicalize().map_err(|_| UploadError::Io)?;
     let canonical_dir = dir.canonicalize().map_err(|_| UploadError::Io)?;
     if !canonical_dir.starts_with(&canonical_root) || canonical_dir == canonical_root {
         return Err(UploadError::BadRequest(
-            "Attachment folder escapes Gnomcode's data folder",
+            "Attachment folder escapes Noyce's data folder",
         ));
     }
 
@@ -297,7 +297,7 @@ async fn upload(
     .map_err(|err| err.message().to_owned())
 }
 
-/// Stages an uploaded attachment in Gnomcode's data folder for a session.
+/// Stages an uploaded attachment in Noyce's data folder for a session.
 pub(crate) async fn post_handler(
     headers: HeaderMap,
     AxumPath(session_id): AxumPath<String>,
@@ -311,7 +311,7 @@ pub(crate) async fn post_handler(
             resolve_session_workspace(&db, &session_id).map_err(|_| StatusCode::NOT_FOUND)?;
         (workspace, folder_key(&db, &session_id))
     };
-    let root = gnomcode_platform::attachments_root();
+    let root = noyce_platform::attachments_root();
     let staged = tokio::task::spawn_blocking(move || {
         stage_attachment(
             &root,
@@ -337,7 +337,7 @@ pub(crate) async fn post_handler(
 
 /// Handles E2EE Remote `upload_attachment` requests.
 pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
-    remote_command_in(db, gnomcode_platform::attachments_root(), request).await
+    remote_command_in(db, noyce_platform::attachments_root(), request).await
 }
 
 async fn remote_command_in(db: &Arc<Mutex<Database>>, root: PathBuf, request: &Value) -> Value {
@@ -404,7 +404,7 @@ pub(crate) fn remove_chat_attachments(root: &Path, ids: &[&str]) -> usize {
         if id.trim().is_empty() {
             continue;
         }
-        let dir = gnomcode_platform::session_attachments_dir_in(root, id);
+        let dir = noyce_platform::session_attachments_dir_in(root, id);
         if !real_dir(&dir)
             || dir
                 .canonicalize()
@@ -430,11 +430,11 @@ pub(crate) fn chat_attachment_ids(db: &Database, id: &str, native: &str) -> Vec<
     ids
 }
 
-/// [`remove_chat_attachments`] in Gnomcode's data folder, off the async runtime.
+/// [`remove_chat_attachments`] in Noyce's data folder, off the async runtime.
 pub(crate) async fn remove_chat_attachments_everywhere(ids: Vec<String>) {
     let _ = tokio::task::spawn_blocking(move || {
         let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
-        remove_chat_attachments(&gnomcode_platform::attachments_root(), &ids)
+        remove_chat_attachments(&noyce_platform::attachments_root(), &ids)
     })
     .await;
 }
@@ -490,7 +490,7 @@ pub(crate) async fn prune_if_due() {
     }
     let _ = tokio::task::spawn_blocking(|| {
         prune_attachments(
-            &gnomcode_platform::attachments_root(),
+            &noyce_platform::attachments_root(),
             MAX_AGE,
             SystemTime::now(),
         )
@@ -548,12 +548,12 @@ fn moved_dir(root: &Path, workspace: &Path) -> PathBuf {
     let hash: String = digest.iter().take(6).map(|b| format!("{b:02x}")).collect();
     let name = workspace
         .file_name()
-        .map(|n| gnomcode_platform::attachment_folder_name(&n.to_string_lossy()))
+        .map(|n| noyce_platform::attachment_folder_name(&n.to_string_lossy()))
         .unwrap_or_else(|| "project".to_owned());
     root.join(MOVED_FOLDER).join(format!("{name}-{hash}"))
 }
 
-/// A project folder that still holds attachments from older Gnomcode builds.
+/// A project folder that still holds attachments from Gnomcode builds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct LegacyFolder {
     /// The project folder.
@@ -566,9 +566,9 @@ pub(crate) struct LegacyFolder {
 
 /// `<workspace>/.gnomcode/attachments` when it is a real folder inside the workspace.
 fn legacy_dir(workspace: &Path) -> Option<PathBuf> {
-    let gnomcode = workspace.join(LEGACY_DIR[0]);
-    let dir = gnomcode.join(LEGACY_DIR[1]);
-    if !real_dir(&gnomcode) || !real_dir(&dir) {
+    let noyce = workspace.join(LEGACY_DIR[0]);
+    let dir = noyce.join(LEGACY_DIR[1]);
+    if !real_dir(&noyce) || !real_dir(&dir) {
         return None;
     }
     let canonical_workspace = workspace.canonicalize().ok()?;
@@ -597,7 +597,7 @@ const MAX_LEGACY_CANDIDATES: usize = 500;
 
 /// False for a folder inside a WSL distro that is not running: looking there would boot it.
 fn worth_scanning(candidate: &str, running: &[String]) -> bool {
-    gnomcode_core::wsl::distro_of(candidate)
+    noyce_core::wsl::distro_of(candidate)
         .is_none_or(|distro| running.iter().any(|name| name.eq_ignore_ascii_case(distro)))
 }
 
@@ -642,9 +642,9 @@ pub(crate) struct LegacyOutcome {
 
 /// Removes `<workspace>/.gnomcode/attachments` and then `.gnomcode` when each is empty.
 fn remove_if_empty(workspace: &Path) {
-    let gnomcode = workspace.join(LEGACY_DIR[0]);
-    let _ = std::fs::remove_dir(gnomcode.join(LEGACY_DIR[1]));
-    let _ = std::fs::remove_dir(gnomcode);
+    let noyce = workspace.join(LEGACY_DIR[0]);
+    let _ = std::fs::remove_dir(noyce.join(LEGACY_DIR[1]));
+    let _ = std::fs::remove_dir(noyce);
 }
 
 fn legacy_counts(dir: &Path) -> (Vec<(PathBuf, u64)>, u64) {
@@ -658,14 +658,14 @@ fn legacy_counts(dir: &Path) -> (Vec<(PathBuf, u64)>, u64) {
     (files, skipped)
 }
 
-/// Moves the plain files of `<workspace>/.gnomcode/attachments` into Gnomcode's data folder.
+/// Moves the plain files of `<workspace>/.gnomcode/attachments` into Noyce's data folder.
 /// Moved files count from now for the 30-day prune.
 pub(crate) fn move_legacy(root: &Path, workspace: &Path) -> Result<LegacyOutcome, String> {
     let dir = legacy_dir(workspace).ok_or_else(no_legacy_message)?;
     let dest = moved_dir(root, workspace);
     std::fs::create_dir_all(&dest).map_err(|err| {
         format!(
-            "Could not create {} ({err}). Check that the disk has free space and that Gnomcode's data folder is writable, then try again.",
+            "Could not create {} ({err}). Check that the disk has free space and that Noyce's data folder is writable, then try again.",
             dest.display()
         )
     })?;
@@ -762,9 +762,9 @@ pub(crate) async fn legacy_list_handler(
     let folders = tokio::task::spawn_blocking(move || {
         let running = if candidates
             .iter()
-            .any(|candidate| gnomcode_core::wsl::distro_of(candidate).is_some())
+            .any(|candidate| noyce_core::wsl::distro_of(candidate).is_some())
         {
-            gnomcode_platform::wsl::running_distros()
+            noyce_platform::wsl::running_distros()
         } else {
             Vec::new()
         };
@@ -774,7 +774,7 @@ pub(crate) async fn legacy_list_handler(
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(json!({
         "folders": folders,
-        "data_folder": gnomcode_platform::attachments_root().display().to_string(),
+        "data_folder": noyce_platform::attachments_root().display().to_string(),
     })))
 }
 
@@ -789,7 +789,7 @@ async fn legacy_action(
         return (
             StatusCode::BAD_REQUEST,
             Json(
-                json!({"ok": false, "message": "That folder is not one of your Gnomcode projects, so nothing was changed. Refresh the list and try again."}),
+                json!({"ok": false, "message": "That folder is not one of your Noyce projects, so nothing was changed. Refresh the list and try again."}),
             ),
         );
     }
@@ -812,7 +812,7 @@ async fn legacy_action(
         Err(_) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(
-                json!({"ok": false, "message": "Gnomcode stopped while changing the files. Refresh the list to see what is left, then try again."}),
+                json!({"ok": false, "message": "Noyce stopped while changing the files. Refresh the list to see what is left, then try again."}),
             ),
         ),
     }
@@ -826,7 +826,7 @@ pub(crate) async fn legacy_move_handler(
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
     Ok(legacy_action(&state, body.path, |workspace| {
-        move_legacy(&gnomcode_platform::attachments_root(), workspace)
+        move_legacy(&noyce_platform::attachments_root(), workspace)
     })
     .await)
 }
@@ -844,7 +844,7 @@ pub(crate) async fn legacy_delete_handler(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gnomcode_core::{AgentId, Project, Session, SessionState, Surface};
+    use noyce_core::{AgentId, Project, Session, SessionState, Surface};
 
     fn seeded_db_with_session(session_id: &str, repo: &Path) -> Arc<Mutex<Database>> {
         let mut db = Database::open_in_memory().expect("in-memory db");
@@ -863,7 +863,7 @@ mod tests {
             started_at: now,
             last_event_at: now,
         };
-        let checkpoint = gnomcode_store::SourceCheckpoint {
+        let checkpoint = noyce_store::SourceCheckpoint {
             file_path: "fixture".into(),
             last_read_offset: 0,
             file_size: 0,
@@ -939,7 +939,7 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(&saved).expect("saved"), "hello");
         assert!(
-            !repo.path().join(".gnomcode").exists(),
+            !repo.path().join(".noyce").exists(),
             "nothing is written inside the project"
         );
 
@@ -975,7 +975,7 @@ mod tests {
                 PathBuf::from(ack["workspace_path"].as_str().expect("path"))
             }
         };
-        // Attached before any Gnomcode host runs the chat.
+        // Attached before any Noyce host runs the chat.
         let before_launch = upload("codex:root-native").await;
         {
             let guard = db.lock().await;
@@ -993,7 +993,7 @@ mod tests {
         let folder = before_launch.parent().expect("folder").to_path_buf();
         assert_eq!(
             folder,
-            home.path().join(gnomcode_platform::attachment_folder_name(
+            home.path().join(noyce_platform::attachment_folder_name(
                 &db.lock().await.conversation_id("host-b").expect("root")
             ))
         );
@@ -1013,11 +1013,8 @@ mod tests {
     fn a_wsl_agent_gets_the_mnt_spelling() {
         let wsl = Path::new(r"\\wsl.localhost\Ubuntu\home\me\proj");
         assert_eq!(
-            agent_path(
-                Path::new(r"C:\Users\me\.gnomcode\attachments\h\a-x.png"),
-                wsl
-            ),
-            "/mnt/c/Users/me/.gnomcode/attachments/h/a-x.png"
+            agent_path(Path::new(r"C:\Users\me\.noyce\attachments\h\a-x.png"), wsl),
+            "/mnt/c/Users/me/.noyce/attachments/h/a-x.png"
         );
         let native = Path::new("/home/me/proj");
         assert_eq!(

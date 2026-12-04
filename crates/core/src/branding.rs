@@ -14,11 +14,11 @@ pub struct Branding {
     pub source_repository: String,
     /// Binary releases repository URL.
     pub releases_repository: String,
-    /// Default WebSocket relay URL for paired Remote (overridable via `GNOMCODE_REMOTE_RELAY_URL`).
+    /// Default WebSocket relay URL for paired Remote (overridable via `NOYCE_REMOTE_RELAY_URL`).
     pub remote_relay_url: String,
-    /// Default Supabase project URL for optional account sync (overridable via `GNOMCODE_SUPABASE_URL`).
+    /// Default Supabase project URL for optional account sync (overridable via `NOYCE_SUPABASE_URL`).
     pub supabase_url: String,
-    /// Supabase publishable (anon) key for optional account sync (overridable via `GNOMCODE_SUPABASE_KEY`).
+    /// Supabase publishable (anon) key for optional account sync (overridable via `NOYCE_SUPABASE_KEY`).
     pub supabase_publishable_key: String,
 }
 
@@ -34,7 +34,7 @@ mod tests {
     #[test]
     fn bundled_branding_is_valid_and_uses_an_https_origin() {
         let branding = super::branding().expect("valid bundled branding");
-        assert_eq!(branding.product_name, "Gnomcode");
+        assert_eq!(branding.product_name, "Noyce");
         assert!(branding.base_url.starts_with("https://"));
         assert!(!branding.base_url.ends_with('/'));
         assert!(branding.remote_relay_url.starts_with("wss://"));

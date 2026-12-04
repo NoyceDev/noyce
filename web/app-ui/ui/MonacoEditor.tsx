@@ -18,7 +18,7 @@ function prepareMonaco(): void {
   if (prepared) return;
   prepared = true;
   const style = document.createElement('style');
-  style.dataset.gnomcodeMonaco = '';
+  style.dataset.noyceMonaco = '';
   style.textContent = editorCss;
   document.head.appendChild(style);
   (globalThis as typeof globalThis & { MonacoEnvironment?: { getWorker: () => Worker } }).MonacoEnvironment = {
@@ -89,7 +89,7 @@ export function MonacoEditor({ value, language, path, readOnly, diagnostics = []
     if (!model) return;
     const monaco = monacoRuntime;
     if (!monaco) return;
-    monaco.editor.setModelMarkers(model, 'gnomcode-lsp', diagnostics.map((item) => ({
+    monaco.editor.setModelMarkers(model, 'noyce-lsp', diagnostics.map((item) => ({
       startLineNumber: (item.range?.start?.line ?? 0) + 1,
       startColumn: (item.range?.start?.character ?? 0) + 1,
       endLineNumber: (item.range?.end?.line ?? item.range?.start?.line ?? 0) + 1,

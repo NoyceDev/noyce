@@ -4,7 +4,7 @@ import packageInfo from "../../package.json";
 import { PlatformDownloads } from "./PlatformDownloads";
 import branding from "../../branding.json";
 
-export const metadata = pageMetadata("/downloads", `Download Gnomcode v${packageInfo.version}`, "Download Gnomcode for Windows, macOS, Linux and Android: desktop app, CLI archives, .deb and the Android APK, with SHA-256 checksums for every file.");
+export const metadata = pageMetadata("/downloads", `Download Noyce v${packageInfo.version}`, "Download Noyce for Windows, macOS, Linux and Android: desktop app, CLI archives, .deb and the Android APK, with SHA-256 checksums for every file.");
 
 export default function DownloadsPage() {
   return (
@@ -25,7 +25,7 @@ export default function DownloadsPage() {
       <section className="sp-download-help" aria-label="Release verification">
         <div>
           <h2>Verify the release</h2>
-          <p>Check the versioned SHA-256 manifest and release notes before installing. Windows installers are unsigned and macOS apps are unnotarized. Windows automatic updates install only installers whose Ed25519 signature matches the key built into Gnomcode.</p>
+          <p>Check the versioned SHA-256 manifest and release notes before installing. Windows installers are unsigned and macOS apps are unnotarized. Windows automatic updates install only installers whose Ed25519 signature matches the key built into Noyce.</p>
         </div>
         <Link href="/docs/getting-started">Read installation guide <span aria-hidden="true">→</span></Link>
       </section>

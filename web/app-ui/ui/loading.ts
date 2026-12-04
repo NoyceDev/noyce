@@ -20,6 +20,6 @@ export function slowLoadingMessage(what?: string, hint?: string): string {
 export function loadErrorMessage(what: string, reason?: string, recovery?: string): string {
   const target = what.trim() || 'this view';
   const why = (reason || 'the desktop did not answer').trim().replace(/[.!?]+$/, '');
-  const next = endSentence(recovery ?? 'Check that Gnomcode is running, then retry.');
+  const next = endSentence(recovery ?? 'Check that Noyce is running, then retry.');
   return `Could not load ${target}: ${why}. ${next}`.trim();
 }

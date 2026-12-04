@@ -140,7 +140,7 @@ pub(crate) async fn remote_command(request: &Value) -> Value {
             let viewport = parse_viewport(request.get("viewport"));
             let session = RemoteDesignSession {
                 session_id: session_id.clone(),
-                host_device: gnomcode_platform::hostname(),
+                host_device: noyce_platform::hostname(),
                 approved_origin: origin,
                 current_url: url,
                 viewport,

@@ -2,7 +2,7 @@ export type ThemeMode = "system" | "light" | "dark";
 
 export function readThemeMode(): ThemeMode {
   try {
-    const stored = localStorage.getItem("gnomcode-theme");
+    const stored = localStorage.getItem("noyce-theme");
     return stored === "light" || stored === "dark" ? stored : "system";
   } catch {
     return "system";
@@ -14,8 +14,8 @@ export function applyThemeMode(mode: ThemeMode) {
   else document.documentElement.dataset.theme = mode;
 
   try {
-    if (mode === "system") localStorage.removeItem("gnomcode-theme");
-    else localStorage.setItem("gnomcode-theme", mode);
+    if (mode === "system") localStorage.removeItem("noyce-theme");
+    else localStorage.setItem("noyce-theme", mode);
   } catch {
     // Keep the current page theme even if browser storage is unavailable.
   }
@@ -76,7 +76,7 @@ export function nextThemeMode(mode: ThemeMode): ThemeMode {
 export type Contrast = "standard" | "high";
 
 export function readContrast(): Contrast {
-  try { return localStorage.getItem("gnomcode-contrast") === "high" ? "high" : "standard"; } catch { return "standard"; }
+  try { return localStorage.getItem("noyce-contrast") === "high" ? "high" : "standard"; } catch { return "standard"; }
 }
 
 /** High contrast is its own choice, kept for light and dark alike. */
@@ -84,15 +84,15 @@ export function applyContrast(contrast: Contrast) {
   if (contrast === "high") document.documentElement.dataset.contrast = "high";
   else delete document.documentElement.dataset.contrast;
   try {
-    if (contrast === "high") localStorage.setItem("gnomcode-contrast", "high");
-    else localStorage.removeItem("gnomcode-contrast");
+    if (contrast === "high") localStorage.setItem("noyce-contrast", "high");
+    else localStorage.removeItem("noyce-contrast");
   } catch { /* storage unavailable */ }
   applyAccent(readAccent());
   syncNativeBars();
 }
 
 export function readAccent(): string | null {
-  try { const v = localStorage.getItem("gnomcode-accent"); return v && /^#[0-9a-f]{6}$/i.test(v) ? v : null; } catch { return null; }
+  try { const v = localStorage.getItem("noyce-accent"); return v && /^#[0-9a-f]{6}$/i.test(v) ? v : null; } catch { return null; }
 }
 
 type Rgb = [number, number, number];
@@ -120,7 +120,7 @@ function isDark(): boolean {
 export function applyAccent(hex: string | null) {
   const root = document.documentElement.style;
   try {
-    if (hex) localStorage.setItem("gnomcode-accent", hex); else localStorage.removeItem("gnomcode-accent");
+    if (hex) localStorage.setItem("noyce-accent", hex); else localStorage.removeItem("noyce-accent");
   } catch { /* storage unavailable */ }
   const derived = ["--accent", "--on-accent", "--selected", "--accent-tint", "--canvas", "--panel", "--raised", "--hover", "--line", "--line-strong", "--code-bg"];
   derived.forEach((p) => root.removeProperty(p));

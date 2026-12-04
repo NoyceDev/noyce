@@ -1,6 +1,6 @@
 {
-  "name": "Gnomcode — The Agentic Development Environment for AI Coding Agents",
-  "short_name": "Gnomcode",
+  "name": "Noyce — The Agentic Development Environment for AI Coding Agents",
+  "short_name": "Noyce",
   "description": "Open-source Agentic Development Environment. Run Claude Code, Codex and Antigravity in parallel worktrees, review diffs and pull requests, and approve from your phone.",
   "start_url": "/console?source=pwa",
   "scope": "/",
@@ -12,48 +12,48 @@
   "categories": ["developer", "productivity", "utilities"],
   "icons": [
     {
-      "src": "/icons/gnomcode-192.png",
+      "src": "/icons/noyce-192.png",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/icons/gnomcode-maskable-192.png",
+      "src": "/icons/noyce-maskable-192.png",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "maskable"
     },
     {
-      "src": "/icons/gnomcode-384.png",
+      "src": "/icons/noyce-384.png",
       "sizes": "384x384",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/icons/gnomcode-512.png",
+      "src": "/icons/noyce-512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/icons/gnomcode-maskable-512.png",
+      "src": "/icons/noyce-maskable-512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"
     },
     {
-      "src": "/gnomcode-mark.svg",
+      "src": "/noyce-mark.svg",
       "sizes": "any",
       "type": "image/svg+xml"
     }
   ],
   "shortcuts": [
     {
-      "name": "Open Gnomcode",
+      "name": "Open Noyce",
       "short_name": "Open",
       "description": "Chats, approvals, limits and usage from your phone or browser",
       "url": "/console?source=pwa-shortcut",
-      "icons": [{ "src": "/icons/gnomcode-192.png", "sizes": "192x192" }]
+      "icons": [{ "src": "/icons/noyce-192.png", "sizes": "192x192" }]
     }
   ]
 }

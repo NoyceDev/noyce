@@ -1,10 +1,10 @@
 # Release update signing
 
-The Rust daemon owns update trust. Set `GNOMCODE_UPDATE_PUBLIC_KEY` to the release Ed25519 public key as 64 hexadecimal characters **before compiling Rust**, including before running the existing Windows package-release.ps1 workflow. `option_env!` embeds the value in the daemon. Cargo tracks changes to this compiler environment input. Confirm the resulting binary, not only the build shell, in the smoke checklist.
+The Rust daemon owns update trust. Set `NOYCE_UPDATE_PUBLIC_KEY` to the release Ed25519 public key as 64 hexadecimal characters **before compiling Rust**, including before running the existing Windows package-release.ps1 workflow. `option_env!` embeds the value in the daemon. Cargo tracks changes to this compiler environment input. Confirm the resulting binary, not only the build shell, in the smoke checklist.
 
 An embedded key always wins over the runtime environment. Unsetting, replacing or blanking the runtime variable cannot disable the embedded requirement. An empty or malformed embedded value refuses every installer; the application and existing agents remain usable. With no embedded key, the existing optional runtime-key behavior remains for development compatibility. A release build must embed the reviewed public key. No production key is supplied by this change.
 
-`.agents/skills/cut-release/scripts/package-release.ps1` fails closed: it throws before compiling unless `GNOMCODE_UPDATE_PUBLIC_KEY` is exactly 64 hexadecimal characters. Development builds do not use this script and are unaffected. The CI job `embedded-key` compiles the daemon tests with the RFC 8032 test public key and runs the ignored embedded-key regression with the variable unset and then set to a different value.
+`.agents/skills/cut-release/scripts/package-release.ps1` fails closed: it throws before compiling unless `NOYCE_UPDATE_PUBLIC_KEY` is exactly 64 hexadecimal characters. Development builds do not use this script and are unaffected. The CI job `embedded-key` compiles the daemon tests with the RFC 8032 test public key and runs the ignored embedded-key regression with the variable unset and then set to a different value.
 
 ## Key custody
 
@@ -12,10 +12,10 @@ Wahaj supplies an existing Ed25519 signing key through an approved secret manage
 
 For signing, supply exactly one source in the secure release process:
 
-- `GNOMCODE_UPDATE_PRIVATE_KEY_FILE`: absolute path to the owner-provided unencrypted PEM, materialized only for signing with restrictive access; securely remove that temporary material through the secret manager afterward.
-- `GNOMCODE_UPDATE_PRIVATE_KEY`: PEM injected directly by the secret manager into the signing subprocess environment. Do not type it into shell history. Prefer the file source when environment inheritance or process inspection is a concern.
+- `NOYCE_UPDATE_PRIVATE_KEY_FILE`: absolute path to the owner-provided unencrypted PEM, materialized only for signing with restrictive access; securely remove that temporary material through the secret manager afterward.
+- `NOYCE_UPDATE_PRIVATE_KEY`: PEM injected directly by the secret manager into the signing subprocess environment. Do not type it into shell history. Prefer the file source when environment inheritance or process inspection is a concern.
 
-Do not pass a private-key variable to the Rust/Electron build. Clear it after the signing subprocess exits. The signer never prints key material and accepts only Ed25519. Its derived public key must match `GNOMCODE_UPDATE_PUBLIC_KEY` from the release build.
+Do not pass a private-key variable to the Rust/Electron build. Clear it after the signing subprocess exits. The signer never prints key material and accepts only Ed25519. Its derived public key must match `NOYCE_UPDATE_PUBLIC_KEY` from the release build.
 
 ## Offline signing procedure
 
@@ -41,4 +41,4 @@ If the old private key is lost or compromised, stop publication and obtain an in
 
 `node --test scripts/release/sign-update-manifest.test.mjs` checks that absent/conflicting sources cannot alter the manifest or print a supplied sentinel. A valid owner-key signing roundtrip remains a release-time check; no private test key is generated or committed.
 
-For the Rust embedded-key regression, compile daemon library tests with `GNOMCODE_UPDATE_PUBLIC_KEY=d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a` (RFC 8032 test vector public key only), using `cargo test -p gnomcode-daemon --lib --no-run --message-format=json`. Find the `gnomcode_daemon` test executable in Cargo's compiler-artifact output. Unset the variable **before running that executable**, then run it with `embedded_key_requires_signature_despite_runtime_override --ignored --nocapture`. Repeat with a different runtime public value. Both runs must reject unsigned, invalid-signature and tampered bytes while accepting the RFC signature. No private key is needed. Do not ship that test public key. Rebuild the actual candidate with Wahaj's reviewed public key afterward.
+For the Rust embedded-key regression, compile daemon library tests with `NOYCE_UPDATE_PUBLIC_KEY=d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a` (RFC 8032 test vector public key only), using `cargo test -p noyce-daemon --lib --no-run --message-format=json`. Find the `noyce_daemon` test executable in Cargo's compiler-artifact output. Unset the variable **before running that executable**, then run it with `embedded_key_requires_signature_despite_runtime_override --ignored --nocapture`. Repeat with a different runtime public value. Both runs must reject unsigned, invalid-signature and tampered bytes while accepting the RFC signature. No private key is needed. Do not ship that test public key. Rebuild the actual candidate with Wahaj's reviewed public key afterward.

@@ -7,13 +7,13 @@
 
 use crate::Error;
 use chrono::{DateTime, Utc};
-use gnomcode_adapters::antigravity::{
+use noyce_adapters::antigravity::{
     GENERATION_KEY_PREFIX, generation_usage, owner_surface, parse_generation,
     parse_step_response_time, surface_of_path,
 };
-use gnomcode_core::{AgentId, Session, Surface};
-use gnomcode_platform::AgentRoot;
-use gnomcode_store::{Database, SourceCheckpoint, read_trajectory, trajectory_max_generation};
+use noyce_core::{AgentId, Session, Surface};
+use noyce_platform::AgentRoot;
+use noyce_store::{Database, SourceCheckpoint, read_trajectory, trajectory_max_generation};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
