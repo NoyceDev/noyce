@@ -57,8 +57,10 @@ export function ChatActions({ chat, source, onChanged, phoneItems }: {
       onClick={() => { setError(''); setRenaming(false); }}>
       <Icon name="more" size={16} />
     </summary>
-    {/* On a phone the menu is a sheet: a dimmed backdrop closes it, a titled head names it. */}
-    <div className="menu-backdrop sheet-only" aria-hidden="true" onPointerDown={close} />
+    {/* On a phone the menu is a sheet: a dimmed backdrop closes it, a titled head names it. It closes
+        on click, after the press: hiding the pressed backdrop and moving focus during pointerdown
+        crashed current Chromium (Playwright 1.64 build 1248), the engine family the apps embed. */}
+    <div className="menu-backdrop sheet-only" aria-hidden="true" onClick={close} />
     <div className="menu folder-popup" role="group" aria-label="Chat actions">
       <div className="label menu-head sheet-only"><span className="grow">Chat actions</span><button type="button" className="menu-close" aria-label="Close menu" onClick={close}><Icon name="close" size={16} /></button></div>
       {!renaming && phoneItems && <div className="sheet-only">{phoneItems(close)}<hr /></div>}

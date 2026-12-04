@@ -1,38 +1,84 @@
 import path from 'node:path';
+import type { Page } from '@playwright/test';
 import { test, expect } from './fixtures';
+
+async function prepareBrowser(page: Page, width = 1440) {
+  await page.setViewportSize({ width, height: 844 });
+  await page.route('**/app/app.js', (route) => route.fulfill({
+    path: path.resolve(__dirname, '../../crates/daemon/src/app-ui.js'), contentType: 'text/javascript',
+  }));
+  await page.route('**/app/app.css', (route) => route.fulfill({
+    path: path.resolve(__dirname, '../app-ui/app.css'), contentType: 'text/css',
+  }));
+  await page.route('**/api/v1/command', (route) => {
+    if (route.request().postDataJSON().type === 'session_changes') {
+      return route.fulfill({ json: { type: 'session_changes', diff: '', preview_url: 'http://localhost:3021/' } });
+    }
+    return route.continue();
+  });
+  // Exercise the real daemon/renderer handshake using a stand-in for Electron IPC.
+  await page.addInitScript(() => {
+    const tabs = new Map<string, string>();
+    const visible = new Map<string, boolean>();
+    (window as unknown as { __browserVisible: Map<string, boolean> }).__browserVisible = visible;
+    Object.defineProperty(window, 'gnomcodeDesktop', { value: { browser: {
+      open: async ({ paneId, url }: { paneId: string; url: string }) => { tabs.set(paneId, url); visible.set(paneId, false); },
+      navigate: async (url: string, paneId: string) => { tabs.set(paneId, url); return url; },
+      setBounds: async () => {},
+      setVisible: async (show: boolean, paneId: string) => { visible.set(paneId, show); },
+      history: async () => {},
+      state: async (paneId: string) => ({
+        url: tabs.get(paneId) || '', loading: false, canGoBack: false, canGoForward: false,
+      }),
+      close: async (paneId: string) => { tabs.delete(paneId); visible.delete(paneId); },
+    } } });
+  });
+}
+
+const browserShown = (page: Page) => page.evaluate(() =>
+  [...(window as unknown as { __browserVisible: Map<string, boolean> }).__browserVisible.values()].some(Boolean));
+
+for (const orientation of ['horizontal', 'vertical'] as const) {
+  test(`drag-closing a ${orientation} pane does not hide reopened browser pages`, async ({ page, openApp }) => {
+    await prepareBrowser(page);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await openApp();
+    await page.locator('.chat-row').first().click();
+    const open = page.getByRole('button', { name: /Open worktree preview/ });
+    const pane = page.getByRole('region', { name: 'Browser preview' });
+    await open.click();
+    await expect.poll(() => browserShown(page)).toBe(true);
+    if (orientation === 'vertical') {
+      const chat = page.locator('[data-pane="chat"]');
+      const rect = (await chat.boundingBox())!;
+      await pane.locator('.pane-drag-handle').dragTo(chat, { targetPosition: { x: rect.width - 4, y: rect.height / 2 } });
+    }
+    const divider = page.locator(`.split-pane-divider[aria-orientation="${orientation}"]`);
+    const browserDivider = divider.and(page.getByRole('separator', { name: / and Browser / })).first();
+    const box = (await browserDivider.boundingBox())!;
+    const workspace = page.locator('.chat-workspace');
+    const area = (await workspace.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await expect(workspace).toHaveAttribute('data-resizing', 'true');
+    await expect.poll(() => browserShown(page)).toBe(false);
+    await page.mouse.move(orientation === 'vertical' ? area.x + area.width - 2 : box.x + box.width / 2,
+      orientation === 'horizontal' ? area.y + area.height - 2 : box.y + box.height / 2, { steps: 5 });
+    await page.mouse.up();
+    await expect(pane).toHaveCount(0);
+    await expect(workspace).not.toHaveAttribute('data-resizing', 'true');
+    await open.click();
+    await expect(pane.getByRole('textbox', { name: 'Address or search' })).toHaveValue('http://localhost:3021/');
+    // Restore room for page content after the last narrow row size was saved.
+    await page.locator('.split-pane-divider[aria-orientation="horizontal"]').first().press('Home');
+    await expect.poll(() => browserShown(page)).toBe(true);
+  });
+}
 
 for (const width of [1440, 390]) {
   test(`browser tabs and agent requests at ${width}px`, async ({ page, openApp, daemon }) => {
     const phone = width === 390;
-    await page.setViewportSize({ width, height: 844 });
-    await page.route('**/app/app.js', (route) => route.fulfill({
-      path: path.resolve(__dirname, '../../crates/daemon/src/app-ui.js'), contentType: 'text/javascript',
-    }));
-    await page.route('**/app/app.css', (route) => route.fulfill({
-      path: path.resolve(__dirname, '../app-ui/app.css'), contentType: 'text/css',
-    }));
-    await page.route('**/api/v1/command', (route) => {
-      if (route.request().postDataJSON().type === 'session_changes') {
-        return route.fulfill({ json: { type: 'session_changes', diff: '', preview_url: 'http://localhost:3021/' } });
-      }
-      return route.continue();
-    });
-    // Exercise the real daemon/renderer handshake using a stand-in for Electron IPC.
-    await page.addInitScript(() => {
-      const tabs = new Map<string, string>();
-      Object.defineProperty(window, 'gnomcodeDesktop', { value: { browser: {
-        open: async ({ paneId, url }: { paneId: string; url: string }) => { tabs.set(paneId, url); },
-        navigate: async (url: string, paneId: string) => { tabs.set(paneId, url); return url; },
-        setBounds: async () => {},
-        setVisible: async () => {},
-        history: async () => {},
-        state: async (paneId: string) => ({
-          url: tabs.get(paneId) || '', loading: false, canGoBack: false, canGoForward: false,
-        }),
-        close: async (paneId: string) => { tabs.delete(paneId); },
-      } } });
-    });
-
+    await prepareBrowser(page, width);
     await openApp();
     if (phone) await page.getByRole('button', { name: 'Chats', exact: true }).click();
     const poll = page.waitForRequest((request) => request.method() === 'POST'
@@ -49,6 +95,7 @@ for (const width of [1440, 390]) {
     if (phone) await page.getByRole('button', { name: 'Show overview', exact: true }).click();
     await page.getByRole('button', { name: /Open worktree preview/ }).click();
     await expect(address).toHaveValue('http://localhost:3021/');
+    await expect.poll(() => browserShown(page)).toBe(true);
 
     const stopped = requestOpen('http://localhost:4175/declined');
     await expect(pane.getByText(/Agent requests.*declined/)).toBeVisible();

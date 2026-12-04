@@ -27,6 +27,7 @@ import { JiraPicker } from './JiraPicker';
 import { ChatActions } from '../ui/ChatActions';
 import { hostSwitchRows } from '../data/host-selection';
 import { useWorkspaceLayout } from '../ui/WorkspaceLayout';
+import { useDismissMenus } from '../ui/dismiss';
 
 type Route = { view: 'home' | 'chat' | 'insights' | 'automations' | 'compare'; chatId: string | null };
 
@@ -157,6 +158,7 @@ const LINK_TEXT: Record<string, string> = {
  * website's landing page.
  */
 export function App({ source, embedded = false }: { source: Source; embedded?: boolean }) {
+  useDismissMenus();
   const [link, setLink] = useState(source.connection?.state ?? 'ready');
   const [hostSnap, setHostSnap] = useState(() => ({
     name: source.connection?.desktopName || '',

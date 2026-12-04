@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { clickedDialogBackdrop } from './dismiss';
 import type { Change, ProofSummary, Source } from '../data/source';
 import {
   buildSideBySideRows,
@@ -288,7 +289,8 @@ export function DiffView({
         </li>)}
       </ul>}
       {draftAnchor && createPortal(
-        <dialog ref={editor} className="modal flow-sheet review-comment-sheet" aria-labelledby="review-comment-title" onCancel={(e) => { e.preventDefault(); if (!saving) cancelDraft(); }}>
+        <dialog ref={editor} className="modal flow-sheet review-comment-sheet" aria-labelledby="review-comment-title" onCancel={(e) => { e.preventDefault(); if (!saving) cancelDraft(); }}
+          onClick={(event) => { if (!saving && clickedDialogBackdrop(event)) cancelDraft(); }}>
           <header className="modal-head"><h2 id="review-comment-title">{editing ? 'Edit review comment' : 'Add review comment'}</h2></header>
           <form className="st-subpanel diff-comment-form" onSubmit={(e) => { e.preventDefault(); void saveComment(); }}>
             <p className="small">{editing?.file ?? change.file} · {draftAnchor.side} {draftAnchor.line}{draftAnchor.endLine ? '–' + draftAnchor.endLine : ''}</p>

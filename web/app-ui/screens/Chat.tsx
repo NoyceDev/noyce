@@ -12,7 +12,7 @@ import { ago, stamp, when, reason } from '../ui/format';
 import { Icon } from '../ui/Icon';
 import { Confirm } from '../ui/Confirm';
 import { CopyButton, copyText } from '../ui/Copy';
-import { useRefreshOnReturn } from '../ui/live';
+import { useRefreshOnReturn, useTransientNotice } from '../ui/live';
 import { LoadingState, SkChat, SkInline } from '../ui/Skeleton';
 import { Resizer, useStoredWidth } from '../ui/Resizer';
 import { WorkspaceToolControls, WorkspaceToolTabs } from '../ui/WorkspaceToolTabs';
@@ -500,7 +500,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
   const setup = hostSetup?.nativeTerminal && !hostSetup.blocker && chat.state === 'waiting' && approvals.length === 0
     ? { ...hostSetup, blocker: 'setup' as const }
     : hostSetup;
-  const [toast, setToast] = useState('');
+  const [toast, setToast, toastFading] = useTransientNotice();
   const [gitPaneOpen, setGitPaneOpen] = useState(false);
   // The Git pane needs branch and origin info even when the Overview is not mounted (phone), so it is
   // read here whenever the pane is open instead of only inside Overview.
@@ -989,7 +989,7 @@ export function Chat({ source, chat, limits, onOpenChat, panelOpen, onOpenPanel,
                 <button type="button" className="btn" onClick={() => act(() => source.command({ type: 'resume_on_reset', session_id: chat.id, enabled: true }, 'resume_on_reset_ack').then(() => setToast('Will continue when the limit resets.')))}>Resume when it resets</button>
               </div>
             )}
-            {toast && <p className="notice" role="status"><span className="grow">{toast}</span></p>}
+            {toast && <p className="notice transient-notice" data-fading={toastFading || undefined} role="status"><span className="grow">{toast}</span></p>}
           </div>
         </div>
 

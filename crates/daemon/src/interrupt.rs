@@ -101,19 +101,42 @@ pub(crate) async fn command(db: &Arc<Mutex<Database>>, request: Value) -> Value 
             // A protocol host knows whether a turn is running and cancels it through the
             // agent's own protocol. A PTY host knows neither, so its turn is judged from the
             // transcript and ended with an Esc keystroke.
-            match gnomcode_pty::turn_busy(&record).await {
+            let busy = gnomcode_pty::turn_busy(&record).await;
+            // A question on screen (update menu, added-folder or trust screen) is not a turn,
+            // and Esc would answer it: Claude's added-folder screen exits on Esc. Stop leaves it
+            // alone and says what the agent waits for, so the chat can point at its terminal.
+            let waiting = if busy == Some(true) {
+                None
+            } else {
+                gnomcode_pty::setup_blocker(&record).await
+            };
+            let not_running = || {
+                let mut reply = acknowledged(false);
+                if let Some(blocker) = waiting {
+                    reply["waiting"] = json!(blocker);
+                }
+                reply
+            };
+            match busy {
                 Some(true) => match gnomcode_pty::interrupt_turn(&record).await {
                     Ok(sent) => acknowledged(sent),
                     Err(_) => unconfirmed(),
                 },
-                Some(false) => acknowledged(false),
-                None if transcript_says_running => {
+                None if transcript_says_running
+                    && !matches!(
+                        waiting,
+                        Some(
+                            gnomcode_pty::SetupBlocker::Setup
+                                | gnomcode_pty::SetupBlocker::TrustFolder
+                        )
+                    ) =>
+                {
                     match gnomcode_pty::send_input(&record, b"\x1b").await {
                         Ok(()) => acknowledged(true),
                         Err(_) => unconfirmed(),
                     }
                 }
-                None => acknowledged(false),
+                _ => not_running(),
             }
         }
         Ok(Ok((None, _))) => acknowledged(false),

@@ -164,6 +164,9 @@ test('terminal follows latest output after input, output and pane repositioning'
 });
 
 test('queued prompts use the delivery queue and cancellation leaves no duplicate bubble', async ({ page, openApp }) => {
+  await page.clock.install();
+  await page.route('**/app/app.js', (route) => route.fulfill({ path: path.resolve(__dirname, '../../crates/daemon/src/app-ui.js'), contentType: 'text/javascript' }));
+  await page.route('**/app/app.css', (route) => route.fulfill({ path: path.resolve(__dirname, '../app-ui/app.css'), contentType: 'text/css' }));
   await page.route(/\/api\/v1\/sessions\?/, async (route) => {
     const response = await route.fetch();
     const body = await response.json();
@@ -198,6 +201,11 @@ test('queued prompts use the delivery queue and cancellation leaves no duplicate
   }).toPass({ timeout: 15_000 });
   await send.click();
   const item = page.locator('.overview .ov-queued');
+  await expect(item).toContainText('queued follow-up');
+  const notice = page.getByText('Queued for the next turn.', { exact: true });
+  await expect(notice).toBeVisible();
+  await page.clock.fastForward(6000);
+  await expect(notice).toHaveCount(0);
   await expect(item).toContainText('queued follow-up');
   await item.getByRole('button', { name: 'Remove', exact: true }).click();
   await expect(item).toHaveCount(0);

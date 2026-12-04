@@ -550,6 +550,7 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>, previous: &mut Observations)
         record_batch_notice(db, batch).await;
     }
     end_exited_hosts(db).await;
+    crate::host_watch::poll(db).await;
     deliver_due(db).await;
     route_limited(db).await;
     resume_due(db).await;
@@ -823,23 +824,15 @@ async fn deliver_due(db: &Arc<Mutex<Database>>) {
                     return Ok(false);
                 }
             }
-            Ok(!sessions.iter().any(|s| {
-                s.id == native
-                    && matches!(
-                        s.state,
-                        gnomcode_core::SessionState::Thinking
-                            | gnomcode_core::SessionState::Tool
-                            | gnomcode_core::SessionState::AwaitingApproval
-                    )
-                    || (s.id == native
-                        && s.state == gnomcode_core::SessionState::Error
-                        && !db
-                            .quota_reset_ready(&s.id, s.last_event_at)
-                            .unwrap_or(false))
-            }))
+            Ok(true)
         })
         .await;
-        if !matches!(ready, Ok(true)) {
+        if !matches!(ready, Ok(true))
+            || !matches!(
+                crate::conversation_accepts_prompt(db, &conversation).await,
+                Ok(true)
+            )
+        {
             continue;
         }
         let mut claimed = Vec::new();
@@ -1468,6 +1461,183 @@ mod tests {
             db.lock().await.scheduled_messages("chat").expect("list")[0].due_at,
             later + 600
         );
+    }
+
+    #[tokio::test]
+    async fn send_now_delivers_after_protocol_interrupt_with_stale_running_transcript() {
+        const CHILD: &str = "GNOMCODE_SEND_NOW_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let home = tempfile::tempdir().expect("isolated home");
+            let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args(["--exact", "automation::tests::send_now_delivers_after_protocol_interrupt_with_stale_running_transcript", "--nocapture"])
+                .env(CHILD, "1").env("GNOMCODE_HOME", home.path()).status().expect("isolated process");
+            assert!(status.success());
+            return;
+        }
+        use gnomcode_core::{AgentId, Project, Session, SessionState, Surface};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        for agent in [AgentId::Codex, AgentId::ClaudeCode, AgentId::Antigravity] {
+            for model in [None, Some("fixture-model")] {
+                let busy = Arc::new(AtomicBool::new(true));
+                let inputs = Arc::new(Mutex::new(Vec::<u8>::new()));
+                let health_busy = Arc::clone(&busy);
+                let stop_busy = Arc::clone(&busy);
+                let captured = Arc::clone(&inputs);
+                let app = axum::Router::new()
+                    .route(
+                        "/health",
+                        axum::routing::get(move || {
+                            let busy = Arc::clone(&health_busy);
+                            async move { axum::Json(json!({"busy":busy.load(Ordering::SeqCst)})) }
+                        }),
+                    )
+                    .route(
+                        "/interrupt",
+                        axum::routing::post(move || {
+                            let busy = Arc::clone(&stop_busy);
+                            async move {
+                                busy.store(false, Ordering::SeqCst);
+                                axum::http::StatusCode::OK
+                            }
+                        }),
+                    )
+                    .route(
+                        "/input",
+                        axum::routing::post(
+                            move |headers: axum::http::HeaderMap, body: axum::body::Bytes| {
+                                let captured = Arc::clone(&captured);
+                                async move {
+                                    assert_eq!(headers["authorization"], "Bearer fixture");
+                                    captured.lock().await.extend_from_slice(&body);
+                                    axum::http::StatusCode::OK
+                                }
+                            },
+                        ),
+                    );
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                    .await
+                    .expect("listener");
+                let port = listener.local_addr().expect("address").port();
+                let server = tokio::spawn(async move {
+                    axum::serve(listener, app).await.expect("server");
+                });
+                let repo = tempfile::tempdir().expect("repo");
+                let now = chrono::Utc::now();
+                let host_id = format!("send-now-{}-{}", agent.as_str(), port);
+                let project = Project::from_origin(None, &repo.path().to_string_lossy(), None);
+                let session = Session {
+                    id: format!("{}:fixture-{port}", agent.as_str()),
+                    agent,
+                    surface: Surface::Cli,
+                    project_id: project.id.clone(),
+                    parent_session_id: None,
+                    model: model.map(str::to_owned),
+                    title: None,
+                    state: SessionState::Thinking,
+                    pid: Some(std::process::id()),
+                    started_at: now,
+                    last_event_at: now,
+                };
+                gnomcode_pty::save_session_record(&gnomcode_pty::SessionRecord {
+                    session_id: host_id.clone(),
+                    agent: agent.as_str().into(),
+                    repo_path: repo.path().to_string_lossy().into_owned(),
+                    model: model.map(str::to_owned),
+                    host_pid: std::process::id(),
+                    child_pid: std::process::id(),
+                    port,
+                    token: "fixture".into(),
+                    started_at: now.to_rfc3339(),
+                    native_id: None,
+                })
+                .expect("host");
+                let mut database = Database::open_in_memory().expect("db");
+                let checkpoint = gnomcode_store::SourceCheckpoint {
+                    file_path: "fixture".into(),
+                    last_read_offset: 0,
+                    file_size: 0,
+                    fingerprint: "fixture".into(),
+                    last_ingested_at: now,
+                };
+                database
+                    .commit_batch(
+                        &[project],
+                        std::slice::from_ref(&session),
+                        &[],
+                        &[],
+                        &[],
+                        &checkpoint,
+                    )
+                    .expect("session");
+                database
+                    .record_session_cwd(&session.id, &repo.path().to_string_lossy())
+                    .expect("cwd");
+                database
+                    .bind_conversation_host(&host_id, &session.id)
+                    .expect("bind");
+                database
+                    .save_conversation_launch(
+                        &host_id,
+                        agent.as_str(),
+                        &repo.path().to_string_lossy(),
+                        model,
+                    )
+                    .expect("launch");
+                database
+                    .set_feature_toggles(&gnomcode_core::FeatureToggles {
+                        scheduled_messages_enabled: true,
+                        ..Default::default()
+                    })
+                    .expect("enable queue");
+                database
+                    .schedule_message("queued", &host_id, "send this now", now.timestamp())
+                    .expect("queue");
+                let db = Arc::new(Mutex::new(database));
+                deliver_due(&db).await;
+                assert!(
+                    inputs.lock().await.is_empty(),
+                    "running agents receive no queued input"
+                );
+                let reply = command(
+                    &db,
+                    json!({"type":"send_now","session_id":host_id,"id":"queued"}),
+                )
+                .await;
+                assert_eq!(reply["interrupted"], true, "{} {model:?}", agent.as_str());
+                deliver_due(&db).await;
+                assert!(
+                    !inputs.lock().await.is_empty(),
+                    "{} {model:?}: stopped live protocol overrides stale transcript",
+                    agent.as_str()
+                );
+                assert_eq!(
+                    db.lock()
+                        .await
+                        .scheduled_messages(&host_id)
+                        .expect("messages")[0]
+                        .status,
+                    "delivered"
+                );
+                let delivered = inputs.lock().await.clone();
+                deliver_due(&db).await;
+                assert_eq!(*inputs.lock().await, delivered, "never delivers twice");
+                for state in [SessionState::AwaitingApproval, SessionState::Error] {
+                    let mut blocked_session = session.clone();
+                    blocked_session.state = state;
+                    db.lock()
+                        .await
+                        .commit_batch(&[], &[blocked_session], &[], &[], &[], &checkpoint)
+                        .expect("blocked session");
+                    assert!(
+                        !crate::conversation_accepts_prompt(&db, &host_id)
+                            .await
+                            .expect("readiness"),
+                        "live idle never bypasses approvals or unresolved errors"
+                    );
+                }
+                server.abort();
+            }
+        }
     }
 
     #[tokio::test]

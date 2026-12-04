@@ -1896,6 +1896,8 @@ pub(crate) fn record_model_change(
         .conversation_target(source)?
         .and_then(|(_, native, _)| native);
     db.disarm_resume_queue(source)?;
+    // The switch starts the chat in a new host, so a hibernated mark from before is stale.
+    crate::hibernation::forget_hibernated(db, &[db.conversation_id(source)?.as_str()]);
     let same_host = db
         .conversation_target(source)?
         .is_some_and(|(host, _, _)| host == target.session_id);
@@ -2283,11 +2285,10 @@ fn external_surface(surface: &str) -> bool {
     matches!(surface, "desktop_app" | "ide")
 }
 
-/// Whether a chat can take messages from Gnomcode: it is hosted or was launched by Gnomcode, and
-/// does not run in another app (desktop app or IDE), which Gnomcode can only watch. The phone
-/// rows and the desktop list share this rule.
+/// A live owned host is authoritative; launch history alone cannot claim an external session.
+/// The phone rows and the desktop list share this rule.
 pub(crate) fn chat_is_managed(hosted: bool, launched: bool, surface: &str) -> bool {
-    (hosted || launched) && !external_surface(surface)
+    hosted || (launched && !external_surface(surface))
 }
 
 /// Gives subagents with no recorded name the first line of the task their parent gave them,
@@ -2493,6 +2494,15 @@ pub(crate) fn conversation_sessions(
                 row["turn_started_at"] = json!(turn);
             }
             row["live"] = json!(live);
+        }
+        // A question in the agent's terminal (a permission, update or trust screen) needs the
+        // person even when the transcript still says working, or has no session yet.
+        if host.is_some_and(|record| crate::host_watch::waiting(&record.session_id).is_some()) {
+            row["live"] = json!(gnomcode_core::presence::LiveStatus {
+                state: gnomcode_core::presence::LiveState::WaitingForYou,
+                basis: gnomcode_core::TrustLevel::Exact,
+                step: String::new(),
+            });
         }
         let can_continue_here =
             !managed && observed.is_some_and(|s| crate::continue_here::plan(db, &s.id).is_ok());
@@ -2853,11 +2863,25 @@ mod tests {
     }
 
     #[test]
+    fn a_live_owned_host_wins_over_a_transcript_desktop_or_ide_label() {
+        for surface in ["desktop_app", "ide"] {
+            assert!(
+                chat_is_managed(true, true, surface),
+                "live host owns {surface}"
+            );
+            assert!(
+                !chat_is_managed(false, true, surface),
+                "launch history alone never owns {surface}"
+            );
+        }
+    }
+
+    #[test]
     fn managed_chats_are_owned_by_gnomcode_and_not_running_in_another_app() {
         assert!(!chat_is_managed(false, false, "cli"));
         assert!(chat_is_managed(true, false, "cli"));
         assert!(chat_is_managed(false, true, "cli"));
-        assert!(!chat_is_managed(true, true, "desktop_app"));
+        assert!(!chat_is_managed(false, true, "desktop_app"));
         assert!(!chat_is_managed(false, true, "ide"));
     }
 

@@ -289,6 +289,11 @@ fn quota(provider: &str, used: f64, window: QuotaWindow, resets_in_hours: i64) -
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn worker_gets_worktree_task_file_launch_and_finish_is_detected() {
+    if !crate::isolated_home(
+        "workers::tests::worker_gets_worktree_task_file_launch_and_finish_is_detected",
+    ) {
+        return;
+    }
     let rig = rig(FINISH_AND_EXIT, 300);
     let worker = rig.start().await;
 
@@ -329,6 +334,11 @@ async fn worker_gets_worktree_task_file_launch_and_finish_is_detected() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn worker_that_writes_its_report_and_goes_quiet_is_finished_while_alive() {
+    if !crate::isolated_home(
+        "workers::tests::worker_that_writes_its_report_and_goes_quiet_is_finished_while_alive",
+    ) {
+        return;
+    }
     let rig = rig(REPORT_THEN_LINGER, 400);
     let worker = rig.start().await;
     let done = rig
@@ -343,6 +353,11 @@ async fn worker_that_writes_its_report_and_goes_quiet_is_finished_while_alive() 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn silent_worker_is_flagged_stalled_and_stop_really_ends_the_pty() {
+    if !crate::isolated_home(
+        "workers::tests::silent_worker_is_flagged_stalled_and_stop_really_ends_the_pty",
+    ) {
+        return;
+    }
     let rig = rig(HELLO_THEN_SILENT, 60_000);
     rig.settings(|s| s.stall_minutes = 0.02).await;
     let worker = rig.start().await;
@@ -364,6 +379,11 @@ async fn silent_worker_is_flagged_stalled_and_stop_really_ends_the_pty() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn worker_that_ends_without_a_report_fails_with_a_recovery() {
+    if !crate::isolated_home(
+        "workers::tests::worker_that_ends_without_a_report_fails_with_a_recovery",
+    ) {
+        return;
+    }
     let rig = rig(CRASH, 300);
     let worker = rig.start().await;
     let failed = rig
@@ -376,6 +396,11 @@ async fn worker_that_ends_without_a_report_fails_with_a_recovery() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn claude_on_its_first_run_screen_fails_fast_as_not_signed_in() {
+    if !crate::isolated_home(
+        "workers::tests::claude_on_its_first_run_screen_fails_fast_as_not_signed_in",
+    ) {
+        return;
+    }
     let rig = rig(FIRST_RUN, 300);
     rig.host.refuse_task.store(true, Ordering::SeqCst);
     let worker = rig.start().await;
@@ -396,6 +421,11 @@ async fn claude_on_its_first_run_screen_fails_fast_as_not_signed_in() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn start_is_refused_past_the_stop_threshold_and_launches_nothing() {
+    if !crate::isolated_home(
+        "workers::tests::start_is_refused_past_the_stop_threshold_and_launches_nothing",
+    ) {
+        return;
+    }
     let rig = rig(HELLO_THEN_SILENT, 300);
     {
         let mut db = rig.supervisor.db.lock().await;
@@ -496,6 +526,11 @@ fn limit_decision_uses_data_only_and_ignores_reset_readings() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn finished_worker_runs_checks_then_pr_then_merges_only_on_click() {
+    if !crate::isolated_home(
+        "workers::tests::finished_worker_runs_checks_then_pr_then_merges_only_on_click",
+    ) {
+        return;
+    }
     let rig = rig(FINISH_AND_EXIT, 300);
     rig.settings(|s| s.checks_command = "exit 0".into()).await;
     let worker = rig.start().await;
@@ -550,6 +585,11 @@ async fn finished_worker_runs_checks_then_pr_then_merges_only_on_click() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn failing_checks_block_the_pull_request_with_an_explanation() {
+    if !crate::isolated_home(
+        "workers::tests::failing_checks_block_the_pull_request_with_an_explanation",
+    ) {
+        return;
+    }
     let rig = rig(FINISH_AND_EXIT, 300);
     rig.settings(|s| s.checks_command = "exit 1".into()).await;
     let worker = rig.start().await;
@@ -571,6 +611,11 @@ async fn failing_checks_block_the_pull_request_with_an_explanation() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn auto_merge_lead_goes_through_the_whole_pipeline_without_clicks() {
+    if !crate::isolated_home(
+        "workers::tests::auto_merge_lead_goes_through_the_whole_pipeline_without_clicks",
+    ) {
+        return;
+    }
     let rig = rig(FINISH_AND_EXIT, 300);
     rig.settings(|s| {
         s.checks_command = "exit 0".into();
@@ -588,6 +633,9 @@ async fn auto_merge_lead_goes_through_the_whole_pipeline_without_clicks() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn invalid_requests_say_what_to_fix() {
+    if !crate::isolated_home("workers::tests::invalid_requests_say_what_to_fix") {
+        return;
+    }
     let rig = rig(HELLO_THEN_SILENT, 300);
     let err = rig
         .supervisor

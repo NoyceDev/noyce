@@ -363,6 +363,10 @@ a.btn { text-decoration: none; cursor: pointer; }
 .composer { container-type: inline-size; }
 @container (max-width: 460px) { .model-btn > .ellipsis > .sub { display: none; } }
 @container (max-width: 340px) { .model-btn > .sub { display: none; } }
+@container (max-width: 460px) {
+  .composer .bar { flex-wrap: wrap; }
+  .composer .bar > .model-btn[aria-haspopup='menu'] { flex: 1 1 calc(100% - 56px); }
+}
 .model-btn { height: 34px; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text); min-width: 0; }
 .model-btn:hover { background: var(--hover); }
 .model-btn .sub { color: var(--faint); }
@@ -728,6 +732,9 @@ a.btn { text-decoration: none; cursor: pointer; }
 /* A terminal sized by another, wider viewer scrolls sideways instead of wrapping into a mess. */
 .term-host { flex: 1; min-height: 0; padding: 4px; color: var(--text); background: var(--panel); overflow: auto; }
 .term-host .xterm { height: 100%; }
+.transient-notice { transition: opacity 500ms ease-out; }
+.transient-notice[data-fading] { opacity: 0; }
+@media (prefers-reduced-motion: reduce) { .transient-notice { transition: none; } }
 /* Keys a phone keyboard lacks, above the keyboard on touch screens only. */
 .term-keys { display: none; }
 @media (pointer: coarse) {
@@ -756,10 +763,11 @@ a.btn { text-decoration: none; cursor: pointer; }
 .btn.sm { height: var(--control-height); padding: 0 8px; font-size: var(--t-small); }
 .attachments { list-style: none; margin: 0 0 4px; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
 .attachment { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-width: 0; height: 30px; padding: 0 4px 0 10px; border: 1px solid var(--line); border-radius: var(--r-sm); color: var(--text-2); font-size: var(--t-small); }
-.attachment .attach-preview { display: inline-flex; align-items: center; gap: 6px; min-width: 0; height: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.attachment .attach-preview { display: inline-flex; align-items: center; gap: 6px; min-width: 0; flex: 1; overflow: hidden; height: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.attachment .ellipsis { min-width: 0; flex: 1; }
 .attachment .attach-preview:hover { color: var(--text); }
 .attachment .attach-thumb { width: 18px; height: 18px; object-fit: cover; border-radius: 3px; flex-shrink: 0; }
-.attachment .icon-btn { width: 24px; height: 24px; }
+.attachment .icon-btn { width: 24px; height: 24px; flex-shrink: 0; }
 .composer[data-dragging="true"] { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent); position: relative; }
 .composer-drop { padding: 6px 10px; border-radius: var(--r-sm); background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); font-size: var(--t-small); font-weight: 500; text-align: center; }
 .composer-file-error { margin: 2px 0 4px; font-size: var(--t-small); }

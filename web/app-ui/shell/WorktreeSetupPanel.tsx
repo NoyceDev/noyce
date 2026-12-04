@@ -195,7 +195,7 @@ export function WorktreeSetupPanel({
   const consentDialog =
     consentOpen
       ? createPortal(
-          <div className="modal-backdrop" role="presentation">
+          <div className="modal-backdrop" role="presentation" onPointerDown={(event) => { if (event.target === event.currentTarget && !busy) setDeferred(true); }}>
             <div
               ref={dialogRef}
               className="modal wt-setup-modal"

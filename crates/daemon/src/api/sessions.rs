@@ -646,6 +646,9 @@ pub(super) async fn list_hosted_sessions_handler(
                 "child_pid": r.child_pid,
                 // The agent's own chat once it exists, so a list shows one row, not two.
                 "native_id": native.map(|session| session.id.clone()),
+                // A question in the agent's terminal, so a new chat with no history yet shows
+                // as needing you rather than working.
+                "waiting": crate::host_watch::waiting(&r.session_id),
             })
         })
         .collect();
