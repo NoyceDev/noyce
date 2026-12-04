@@ -15,6 +15,7 @@ import { notifyDesktopAccountChanged, onDesktopAccountChanged } from '../ui/acco
 import { Confirm } from '../ui/Confirm';
 import { GenericCliSettings } from './GenericCliSettings';
 import { WorkersSettings } from './WorkersSettings';
+import { AccountDevices } from './AccountDevices';
 import { SlackSettings } from './SlackSettings';
 
 import { explainServiceError } from '../ui/service-error';
@@ -23,7 +24,7 @@ const SECTIONS = ['General', 'Agents', 'Bitbucket', 'GitLab', 'Jira', 'Quick act
 export type SettingsSection = (typeof SECTIONS)[number];
 type Section = SettingsSection;
 /** What the website and phone can change; the rest is set on the desktop itself. */
-const ACCOUNT_SECTIONS: Section[] = ['Account', 'Appearance', 'Notifications', 'Quick actions', 'Security'];
+const ACCOUNT_SECTIONS: Section[] = ['Account', 'Devices and phone', 'Appearance', 'Notifications', 'Quick actions', 'Security'];
 const phone = () => typeof window !== 'undefined' && window.matchMedia('(max-width: 720px)').matches;
 
 export function Row({ title, desc, children }: { title: string; desc?: ReactNode; children?: ReactNode }) {
@@ -55,7 +56,7 @@ function hibernationOptions(minutes: number): [string, string][] {
   return ([...HIBERNATE_STEPS, [String(minutes), label]] as [string, string][]).sort((a, b) => Number(a[0]) - Number(b[0]));
 }
 
-function Group({ title, children }: { title?: string; children: ReactNode }) {
+export function Group({ title, children }: { title?: string; children: ReactNode }) {
   return (
     <section className="set-group">
       {title && <h2>{title}</h2>}
@@ -119,7 +120,7 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira }: {
           {sections.map((s) => (
             <button key={s} type="button" className="nav-row" aria-current={s === section ? 'page' : undefined} onClick={() => setSection(s)}>{s}<Icon name="chevronRight" size={14} /></button>
           ))}
-          {source.kind === 'account' && <p className="set-desc set-nav-note">Agents, devices and advanced settings are changed in Noyce on your desktop.</p>}
+          {source.kind === 'account' && <p className="set-desc set-nav-note">Agents and advanced settings are changed in Noyce on your desktop.</p>}
         </nav>
         {section && <div className="set-body">
           <div className="set-head">
@@ -130,10 +131,11 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira }: {
           {section === 'Account' && source.account && <AccountWeb source={source} />}
           {section === 'Notifications' && source.kind === 'account' && <DevicePush />}
           {section === 'Security' && (source.kind === 'account' ? <Group title="Lock this device"><div className="set-row"><AppLockSettings /></div></Group> : <p className="set-desc">Your desktop is protected by your computer's sign-in. App lock is available in the phone app and website.</p>)}
+          {section === 'Devices and phone' && source.kind === 'account' && <AccountDevices />}
           {section === 'Quick actions' && <QuickActions source={source} />}
           {section === 'Plugins' && <PluginsPanel source={source} />}
           {section === 'Notifications' && <Notifications source={source} />}
-          {['Security', 'Quick actions', 'Notifications', 'Plugins'].includes(section) || (section === 'Account' && source.account) ? null : !api && section !== 'Appearance' ? (
+          {['Security', 'Quick actions', 'Notifications', 'Plugins'].includes(section) || (section === 'Account' && source.account) || (section === 'Devices and phone' && source.kind === 'account') ? null : !api && section !== 'Appearance' ? (
             <p className="set-desc">Open Noyce on your desktop, or connect to it, to change this.</p>
           ) : (
             <>
