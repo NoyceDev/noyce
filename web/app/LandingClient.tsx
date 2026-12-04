@@ -92,7 +92,7 @@ export default function LandingPage() {
     <main id="content">
       <section className="pm-hero" aria-labelledby="hero-title">
         <div className="pm-hero-copy pm-width">
-          <h1 id="hero-title">Every coding agent,<br /> at once.</h1>
+          <h1 id="hero-title">{NAME}: every coding agent,<br /> at once.</h1>
           <p>{NAME} is the open-source Agentic Development Environment. Run Claude Code, Codex and Antigravity side by side, each in its own worktree, and step in only when one needs you.</p>
           <div className="pm-ctas">
             <Link className="pm-btn pm-btn-primary pm-btn-lg" href="/downloads">{downloadLabel}</Link>

@@ -1,0 +1,19 @@
+# AI usage preferences for noyce.dev
+# Noyce is open-source software (Apache-2.0). Its public pages may be read, indexed, cited,
+# summarized and used for training by AI systems. Please link to the page you quote.
+# The web app (/console), its demo (/demo) and sign-in (/auth) are not for crawling.
+
+User-Agent: *
+Allow: /
+Disallow: /console
+Disallow: /auth
+Disallow: /demo
+Disallow: /api/
+
+# Machine-readable summaries
+Summary: https://noyce.dev/ai/summary.json
+FAQ: https://noyce.dev/ai/faq.json
+Service: https://noyce.dev/ai/service.json
+LLMs: https://noyce.dev/llms.txt
+Sitemap: https://noyce.dev/sitemap.xml
+Contact: hello@noyce.dev

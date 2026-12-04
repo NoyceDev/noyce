@@ -5,7 +5,7 @@
 /* ---------- hero ---------- */
 .pm-hero { position: relative; padding-top: clamp(136px, 18vh, 184px); text-align: center; }
 .pm-hero-copy { display: flex; flex-direction: column; align-items: center; }
-.pm-hero h1 { font: 500 clamp(46px, 7.2vw, 96px)/1.0 var(--pm-display); letter-spacing: -.048em; color: var(--pm-text); padding-bottom: .04em; animation: pm-rise .9s var(--pm-ease) both; }
+.pm-hero h1 { font: 500 clamp(46px, 7.2vw, 96px)/1.0 var(--pm-display); letter-spacing: -.048em; color: var(--pm-text); padding-bottom: .04em; text-wrap: balance; animation: pm-rise .9s var(--pm-ease) both; }
 .pm-hero-copy > p:not(.pm-hero-note) { max-width: 600px; margin-top: 24px; font-size: clamp(17px, 1.45vw, 20px); line-height: 1.6; color: var(--pm-text-2); text-wrap: pretty; animation: pm-rise .9s var(--pm-ease) .08s both; }
 .pm-ctas { margin-top: 36px; display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; animation: pm-rise .9s var(--pm-ease) .16s both; }
 .pm-hero-note { margin-top: 20px; font-size: 13.5px; color: var(--pm-text-3); animation: pm-rise .9s var(--pm-ease) .2s both; }

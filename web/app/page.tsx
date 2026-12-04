@@ -5,7 +5,7 @@ import { landingFaq } from "../lib/landing-faq";
 export const metadata = pageMetadata(
   "",
   "Noyce: The Open-Source Agentic Development Environment",
-  "Open-source Agentic Development Environment for Claude Code, Codex & Antigravity with worktrees, Monaco, Git and PR review, QA, and phone control."
+  "Open-source desktop app for Claude Code, Codex and Antigravity: parallel worktrees, Git and PR review, limit handoffs and phone control."
 );
 
 const softwareApp = buildSoftwareAppJsonLd();
