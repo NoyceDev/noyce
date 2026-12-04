@@ -87,8 +87,8 @@ export default function Page() {
           connection logs.
         </p>
         <p>
-          A device you pair stays trusted until you sign out on it or remove it in Settings. The encryption has
-          not had an independent security review yet.
+          A device you pair stays trusted until you sign out on it, remove it in Settings, or it does not
+          connect for 90 days. The encryption has not had an independent security review yet.
         </p>
       </section>
 

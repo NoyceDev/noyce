@@ -159,6 +159,8 @@ impl RemoteManager {
         })
         .await
         .map_err(|_| RemoteError::Persistence)??;
+        // Trust idle past the window is not reused: the device has to be approved again.
+        let saved = saved.filter(|record| record.valid(chrono::Utc::now().timestamp()));
         let trusted = saved.is_some();
         let identity = if let Some(saved) = saved {
             saved
@@ -241,7 +243,16 @@ impl RemoteManager {
         })
         .await
         .map_err(|_| RemoteError::Persistence)?;
-        if let Some(record) = record.filter(|record| record.valid(chrono::Utc::now().timestamp())) {
+        if record
+            .as_ref()
+            .is_some_and(|record| !record.valid(chrono::Utc::now().timestamp()))
+        {
+            // A pairing that has not connected within the trust window is forgotten.
+            let _gate = self.persistence.lock().await;
+            clear_trust_at(self.trust_path()).await?;
+            return Ok(());
+        }
+        if let Some(record) = record {
             if !valid_relay(&record.relay) || record.room.len() != 32 {
                 return Err(RemoteError::NotConfigured);
             }
@@ -436,6 +447,14 @@ impl Room {
             }
         }
     }
+    /// Notes that the paired device connected, so its trust does not lapse while it is in use.
+    async fn device_connected(&self) {
+        self.activity().await;
+        if let Some(controller) = self.controller.upgrade() {
+            controller.device_connected(&self.id).await;
+        }
+    }
+
     async fn status(&self) -> PairingStatus {
         let trusted = self.trusted.lock().await;
         let trusted = trusted
@@ -544,7 +563,7 @@ fn valid_relay(value: &str) -> bool {
         && !value.contains(['?', '#', '&'])
 }
 
-async fn clear_trust_at(path: std::path::PathBuf) -> Result<(), RemoteError> {
+pub(crate) async fn clear_trust_at(path: std::path::PathBuf) -> Result<(), RemoteError> {
     tokio::task::spawn_blocking(move || match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -651,6 +670,7 @@ async fn run_connection(
                     room.local_confirmed.store(true,Ordering::Release);
                     room.phone_confirmed.store(true,Ordering::Release);
                     if room.establish_trust().await.is_err(){break;}
+                    room.device_connected().await;
                     continue;
                 }
                 if value.get("type").and_then(Value::as_str)==Some("resume") {
@@ -658,6 +678,7 @@ async fn run_connection(
                     if !trusted.as_ref().is_some_and(|trust|trust.valid(chrono::Utc::now().timestamp()) && trust.verify(&resume_context,value.get("proof").and_then(Value::as_str).unwrap_or(""))) {drop(trusted);let _=room.outgoing.send(json!({"type":"resume_rejected"})).await;continue;}
                     drop(trusted);
                     room.local_confirmed.store(true,Ordering::Release);room.phone_confirmed.store(true,Ordering::Release);room.discovery_changed.notify_one();
+                    room.device_connected().await;
                     let _=room.outgoing.send(json!({"type":"resumed"})).await;continue;
                 }
                 if !(room.local_confirmed.load(Ordering::Acquire)
@@ -4447,5 +4468,33 @@ mod retired_relay_tests {
         current.save_at(&path).unwrap();
         assert!(drop_retired_relay(&path, current).is_some());
         assert!(path.exists());
+    }
+}
+
+#[cfg(test)]
+mod idle_trust_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn restore_forgets_a_pairing_idle_for_ninety_days() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("remote-device.json");
+        DeviceTrust {
+            room: "a".repeat(32),
+            relay: "wss://relay.noyce.dev/relay".into(),
+            private: [1; 32],
+            secret: [2; 32],
+            last_activity: chrono::Utc::now().timestamp()
+                - crate::remote_trust::TRUST_IDLE_SECONDS
+                - 60,
+        }
+        .save_at(&path)
+        .expect("save");
+        let manager =
+            RemoteManager::for_device(path.clone(), String::new(), std::sync::Weak::new());
+        let db = Arc::new(Mutex::new(Database::open_in_memory().expect("database")));
+        manager.restore(db).await.expect("restore");
+        assert!(!path.exists(), "idle trust is deleted, not restored");
+        assert!(!manager.status().await.enabled);
     }
 }

@@ -2,8 +2,8 @@ use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
-#[cfg(test)]
-const IDLE_SECONDS: i64 = 7 * 24 * 60 * 60;
+/// A paired phone or browser that has not connected for 90 days loses its trust.
+pub(crate) const TRUST_IDLE_SECONDS: i64 = 90 * 24 * 60 * 60;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct DeviceTrust {
@@ -17,6 +17,7 @@ pub(crate) struct DeviceTrust {
 impl DeviceTrust {
     pub(crate) fn valid(&self, now: i64) -> bool {
         self.last_activity <= now.saturating_add(300)
+            && now.saturating_sub(self.last_activity) <= TRUST_IDLE_SECONDS
     }
 
     pub(crate) fn verify(&self, context: &str, proof: &str) -> bool {
@@ -65,7 +66,7 @@ fn decode(value: &str) -> Result<Vec<u8>, ()> {
 mod tests {
     use super::*;
     #[test]
-    fn trust_survives_inactivity_and_proof_binds_challenge() {
+    fn trust_expires_after_ninety_idle_days_and_proof_binds_challenge() {
         let mut trust = DeviceTrust {
             room: "room".into(),
             relay: "relay".into(),
@@ -73,11 +74,16 @@ mod tests {
             secret: [2; 32],
             last_activity: 100,
         };
-        assert!(trust.valid(100 + IDLE_SECONDS - 1));
-        assert!(trust.valid(100 + IDLE_SECONDS));
-        assert!(trust.valid(100 + 365 * 24 * 60 * 60));
+        assert!(trust.valid(100 + 7 * 24 * 60 * 60));
+        assert!(trust.valid(100 + TRUST_IDLE_SECONDS));
+        assert!(!trust.valid(100 + TRUST_IDLE_SECONDS + 1));
+        assert!(!trust.valid(100 + 365 * 24 * 60 * 60));
         trust.last_activity += 60;
-        assert!(trust.valid(100 + IDLE_SECONDS));
+        assert!(trust.valid(100 + TRUST_IDLE_SECONDS + 1));
+        assert!(
+            !trust.valid(trust.last_activity - 301),
+            "a clock far behind is not trusted"
+        );
         let mut mac = Hmac::<Sha256>::new_from_slice(&trust.secret).expect("mac");
         mac.update(b"room:challenge:phone");
         let proof = hex(&mac.finalize().into_bytes());
