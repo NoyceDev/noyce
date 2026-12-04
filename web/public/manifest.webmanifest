@@ -1,7 +1,7 @@
 {
-  "name": "Gnomcode — The Runtime for AI Coding Agents",
+  "name": "Gnomcode — The Agentic Development Environment for AI Coding Agents",
   "short_name": "Gnomcode",
-  "description": "Launch, switch, and remotely control AI coding agents. Work across Claude Code, Codex and Antigravity from desktop or phone.",
+  "description": "Open-source Agentic Development Environment. Run Claude Code, Codex and Antigravity in parallel worktrees, review diffs and pull requests, and approve from your phone.",
   "start_url": "/console?source=pwa",
   "scope": "/",
   "display": "standalone",
@@ -49,24 +49,10 @@
   ],
   "shortcuts": [
     {
-      "name": "Remote Companion",
-      "short_name": "Remote",
-      "description": "Prompt and monitor agents from your phone or browser",
-      "url": "/remote?source=pwa-shortcut",
-      "icons": [{ "src": "/icons/gnomcode-192.png", "sizes": "192x192" }]
-    },
-    {
-      "name": "Console & Activity",
-      "short_name": "Console",
-      "description": "View live sessions, spend, and quota pools",
+      "name": "Open Gnomcode",
+      "short_name": "Open",
+      "description": "Chats, approvals, limits and usage from your phone or browser",
       "url": "/console?source=pwa-shortcut",
-      "icons": [{ "src": "/icons/gnomcode-192.png", "sizes": "192x192" }]
-    },
-    {
-      "name": "Settings",
-      "short_name": "Settings",
-      "description": "Manage paired devices, notifications, and theme",
-      "url": "/settings?source=pwa-shortcut",
       "icons": [{ "src": "/icons/gnomcode-192.png", "sizes": "192x192" }]
     }
   ]

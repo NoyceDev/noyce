@@ -13,7 +13,7 @@ export default function DownloadsPage() {
       <header className="sp-downloads-header">
         <div>
           <h1>Download gnomcode</h1>
-          <p>Launch and switch supported AI coding agents in one local workspace. Release builds are available for Windows, macOS, Linux and Android.</p>
+          <p>Run, review and switch supported AI coding agents in one local workspace. Release builds are available for Windows, macOS, Linux and Android.</p>
         </div>
         <span className="sp-download-release">Gnomcode v{packageInfo.version}</span>
       </header>

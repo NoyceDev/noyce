@@ -2,7 +2,7 @@
 
 **The open-source Agentic Development Environment.**
 
-Gnomcode ADE is an open-source, local-first Agentic Development Environment for [Claude Code](https://claude.com/product/claude-code), [Codex](https://openai.com/codex/), [Antigravity](https://antigravity.google/), and generic CLIs. Run agents in parallel across isolated Git worktrees, edit in Monaco, review diffs, orchestrate DAG workers, test web/mobile/desktop surfaces, and approve from your phone over an end-to-end encrypted connection. It runs on your own computer, needs no account to start, and has no telemetry.
+Gnomcode ADE is an open-source, local-first Agentic Development Environment for [Claude Code](https://claude.com/product/claude-code), [Codex](https://openai.com/codex/), [Antigravity](https://antigravity.google/), and generic CLIs. Run agents in parallel across isolated Git worktrees, edit in Monaco, review diffs, open pull requests and run the review loop on GitHub, GitLab and Bitbucket, orchestrate DAG workers, test web/mobile/desktop surfaces, and approve from your phone over an end-to-end encrypted connection. It runs on your own computer, needs no account to start, and has no telemetry.
 
 <p align="center">
   <a href="https://gnomcode.vercel.app">Website</a> &middot;
@@ -26,12 +26,13 @@ Gnomcode ADE is an open-source, local-first Agentic Development Environment for 
 
 ## What you can do
 
-- **3x3 Bento Workspace & Monaco IDE.** Dock Overview, Files, Changes, Terminal, and Preview panes in a 3x3 bento grid. Edit in Monaco with diagnostics, jump via Quick Open, and review inline or side-by-side diffs with line comments and PR actions.
+- **9x9 Bento Workspace & Monaco IDE.** Dock Overview, Files, Changes, Git, Terminal, and Browser panes in a grid of up to nine rows and nine columns, and save layout presets. Edit in Monaco with diagnostics, jump via Quick Open, and review inline or side-by-side diffs with line comments sent to the agent.
 - **Parallel Git Worktrees & Limit Handoffs.** Isolate every agent in its own Git worktree, compare replies side by side, and hand off seamlessly when a usage limit runs out with a compact briefing of goal and changed files.
-- **Tasks, DAG Orchestration & Scriptable CLI.** Pull GitHub and Linear tasks, fan out parallel DAG worker plans with quota stops and provenance, and automate workflows via `gnomcode ctl`.
+- **Git, Pull Requests & Review Loop.** Stage, stash, commit, push and open pull requests from the Git pane. Follow checks, apply review fixes, watch CI, and approve, mark ready or convert to draft on GitHub, GitLab and Bitbucket.
+- **Tasks, Workers & Scriptable CLI.** Pull GitHub, Linear and Jira tasks, run outside agents as workers from the lead chat, fan out parallel DAG worker plans with quota stops and provenance, and script Gnomcode with `gnomcode worktree`, `session`, `worker`, `schedule`, `target` and `browser`.
 - **Multi-Surface QA & Design Mode.** Inspect live UI in embedded Browser or Remote Design Mode, run Playwright presets, drive Android ADB and macOS iOS Simulator, and run window-scoped Desktop QA with emergency stop.
 - **Remote Hosts, SSH, Cloud & MCP.** Approve from your phone with push alerts, enroll headless hosts (`gnomcode host`), forward SSH workspace ports, provision cloud worktrees, and connect stdio MCP server, scoped gateway (`integrate --mcp`), and TOML plugins.
-- **Automations, Bots & Local Dictation.** Run durable scheduled prompts, enable GitHub/Linear/Slack bot inboxes with write approval and redacted Markdown memory, and dictate locally with press-to-talk (no remote audio transfers).
+- **Automations, Bots & Local Dictation.** Run durable scheduled prompts, enable GitHub/Linear/Slack bot inboxes with write approval and redacted Markdown memory, get Slack notifications for agent events, follow a unified activity feed across worktrees, and dictate locally with press-to-talk (no remote audio transfers).
 
 ---
 
@@ -55,7 +56,7 @@ npm install -g gnomcode
 curl -fsSL https://gnomcode.vercel.app/downloads/install.sh | bash
 ```
 
-Desktop ZIPs are available for macOS Intel/Apple Silicon and Linux x64, with a Debian/Ubuntu `.deb` installer. On Alpine/musl, use npm or the static musl archive; the shell installer currently targets glibc Linux. CLI tarball archives (`darwin-aarch64`, `darwin-x86_64`, `linux-x86_64`, `linux-aarch64`, `linux-x86_64-musl`) and `SHA256SUMS` are also published on the [Releases page](https://github.com/mwahaj36/gnomcode/releases) and [Downloads](https://gnomcode.vercel.app/downloads).
+Desktop ZIPs are available for macOS Intel/Apple Silicon and Linux x64, with a Debian/Ubuntu `.deb` installer. On Alpine/musl, use npm or the static musl archive; the shell installer currently targets glibc Linux. The npm package `gnomcode` installs one of seven platform packages (Windows x64 and arm64, macOS x64 and arm64, Linux x64, arm64 and x64 musl). CLI tarball archives (`darwin-aarch64`, `darwin-x86_64`, `linux-x86_64`, `linux-aarch64`, `linux-x86_64-musl`) and `SHA256SUMS` are also published on the [Releases page](https://github.com/mwahaj36/gnomcode/releases) and [Downloads](https://gnomcode.vercel.app/downloads).
 
 ### Windows
 
@@ -88,7 +89,8 @@ irm https://gnomcode.vercel.app/downloads/install.ps1 | iex
 | `gnomcode launch <agent> --repo <path>` | Launch `claude-code`, `codex`, or `antigravity` under a managed PTY |
 | `gnomcode doctor` | Verify installed CLIs, log directories, and network rules (`--network`) |
 | `gnomcode integrate <agent>` | Install optional fail-open hooks (`--remove` to revert cleanly) |
-| `gnomcode remote` | Pair a phone or remote browser over the E2E-encrypted relay |
+| `gnomcode host` | Enroll or revoke a headless host for E2E-encrypted Remote access |
+| `gnomcode status` / `gnomcode report` | Show live sessions, or a usage and quota report |
 
 ---
 
@@ -106,7 +108,7 @@ What works in practice depends on your installed CLI version, authentication sta
 
 | Platform | Distribution | Status |
 | :--- | :--- | :--- |
-| **Windows x64** | Setup `.exe`, portable ZIP, `install.ps1`, npm | Verified locally & in CI (unsigned installer) |
+| **Windows x64** | `Gnomcode-Setup.exe`, ZIP, `install.ps1`, npm | Verified locally & in CI (unsigned installer) |
 | **Windows ARM64** | CLI ZIP, npm | Static-runtime CLI; native ARM64 packed-install smoke tested |
 | **macOS (arm64, x64)** | Desktop ZIP, CLI `.tar.gz`, `install.sh`, npm | Built & smoke-tested in CI; unnotarized (Gatekeeper) |
 | **Linux (x64, arm64)** | x64 desktop ZIP/DEB; CLI `.tar.gz`, `install.sh`, npm | Built & smoke-tested in CI; live DE tray/Wayland unverified |

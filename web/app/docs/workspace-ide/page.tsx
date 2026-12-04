@@ -4,7 +4,7 @@ import { pageMetadata } from "../../../lib/seo";
 export const metadata = pageMetadata(
   "/docs/workspace-ide",
   "Workspace IDE, Editor, Worktrees & Diff Review | Gnomcode",
-  "Use Gnomcode's 9x9 bento workspace grid, Monaco editor, Quick Open, isolated Git worktrees, inline and side-by-side diff review, PR toolbar, terminal continuity, and provider profiles."
+  "Use Gnomcode's 9x9 bento workspace grid, Monaco editor, Quick Open, isolated Git worktrees, the Git pane, GitHub, GitLab and Bitbucket pull request review loop, inline and side-by-side diff review, embedded browser, and provider profiles."
 );
 
 export default function Page() {
@@ -12,11 +12,11 @@ export default function Page() {
     <DocPage
       path="/docs/workspace-ide"
       title="Workspace IDE, Editor, Worktrees & Diff Review"
-      answer="Gnomcode combines multi-agent chat with a full local workspace: a dockable 9x9 bento grid, Monaco code editor with local diagnostics, Quick Open and command palette, isolated Git worktrees, inline and side-by-side diff review with line comments, Git and PR actions, terminal continuity, generic CLI discovery, and per-provider account profiles."
+      answer="Gnomcode combines multi-agent chat with a full local workspace: a dockable 9x9 bento grid, Monaco code editor with local diagnostics, Quick Open and command palette, isolated Git worktrees, inline and side-by-side diff review with line comments, a Git pane with a pull request review loop, an embedded browser pane, terminal continuity, generic CLI agents, and per-provider account profiles."
     >
       <section>
         <h2>9x9 Bento Workspace Grid &amp; Docking</h2>
-        <p>Dock independent Overview, file editor, diff, workspace shell, hosted agent terminal, and browser preview panes in a logical grid of up to nine rows and nine columns. Terminal tabs can be dragged out into separate blocks without restarting their processes. Column ratios and row heights resize independently. Collapse the sidebar explicitly and save named workspace presets that persist across reloads.</p>
+        <p>Dock independent Overview, file editor, diff, workspace shell, hosted agent terminal, and browser preview panes in a logical grid of up to nine rows and nine columns. Terminal tabs can be dragged out into separate blocks without restarting their processes. Column ratios and row heights resize independently. Collapse the sidebar explicitly and save named workspace presets that persist across reloads. The Overview pane docks like any other pane, and a unified activity feed shows what every agent did across worktrees.</p>
       </section>
       <section>
         <h2>Monaco Editor, Quick Open &amp; Sources</h2>
@@ -27,8 +27,9 @@ export default function Page() {
         <p>Toggle worktree isolation when launching a chat so parallel agents never edit the same checkout. Archive, recover, merge, or discard worktrees from Overview. Inspect Changes in inline or side-by-side diff view, leave anchored line comments, detect stale hunks after edits, and send structured review feedback back to the agent.</p>
       </section>
       <section>
-        <h2>Git &amp; PR Toolbar, Terminal Continuity &amp; Profiles</h2>
-        <p>Commit, switch branches with dirty-tree guards, push, and open draft PRs with structured CI and review status directly from the session toolbar. Reattach dropped terminal streams with scrollback restore and idempotent input deduplication. Discover generic CLIs such as OpenCode alongside Claude Code, Codex, and Antigravity, and manage separate provider account profiles without mixing CLI homes.</p>
+        <h2>Git Pane, Pull Request Loop, Browser, Terminal Continuity &amp; Profiles</h2>
+        <p>The dockable Git pane stages, stashes, commits and pushes, and has a branch picker with dirty-tree guards. It warns about conflicts across worktrees before they happen, and gives each worktree its own dev port and preview link. Open a pull request and follow its checks, apply review fixes, watch CI, and use approve, remove approval, mark ready and convert to draft on GitHub, GitLab and Bitbucket. Stacked pull requests and draft state are supported.</p>
+        <p>The browser pane keeps a persistent profile with history, bookmarks, downloads, find and zoom. Reattach dropped terminal streams with scrollback restore and idempotent input deduplication. Run a generic CLI agent alongside Claude Code, Codex, and Antigravity, with per-repo setup recipes that ask for your consent first, and manage separate provider account profiles without mixing CLI homes.</p>
       </section>
     </DocPage>
   );

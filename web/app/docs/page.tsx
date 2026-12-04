@@ -62,7 +62,7 @@ export default function DocsPage() {
               gnomcode Documentation
             </h1>
             <p>
-              Gnomcode is an open source app for Claude Code, Codex and Antigravity. Chat with all three in one place, switch with a handoff when a limit runs out, search every chat, compare two agents, and approve from your phone over an encrypted connection.
+              Gnomcode is an open source Agentic Development Environment for Claude Code, Codex and Antigravity. Chat with all three in one place, switch with a handoff when a limit runs out, search every chat, compare two agents, and approve from your phone over an encrypted connection.
             </p>
           </header>
 
@@ -90,27 +90,27 @@ export default function DocsPage() {
               Agentic IDE features
             </h2>
             <p className="text-muted text-sm leading-relaxed mb-6">
-              Beyond multi-agent chat and quota handoffs, Gnomcode includes a full local-first workspace, multi-surface QA, remote hosts, MCP extensibility, durable automations, bot inboxes, and local dictation.
+              Beyond multi-agent chat and quota handoffs, Gnomcode includes a full local-first workspace, a Git pane and pull request review loop, multi-surface QA, remote hosts, MCP extensibility, durable automations, bot inboxes, and local dictation.
             </p>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4 font-mono text-xs">
               <div className="bg-card border border-border rounded-lg p-5">
                 <div className="font-bold text-foreground text-sm mb-2">Workspace IDE</div>
                 <p className="text-muted leading-relaxed mb-3">
-                  9x9 bento workspace grid, Monaco editor with diagnostics, Quick Open, isolated Git worktrees, inline/split diff review with line comments, Git/PR toolbar, terminal continuity, generic CLI discovery, and provider profiles.
+                  9x9 bento workspace grid with saved presets, Monaco editor with diagnostics, Quick Open, isolated Git worktrees, a Git pane, GitHub/GitLab/Bitbucket pull request loop, inline/split diff review with line comments, embedded browser, terminal continuity, generic CLI agents, and provider profiles.
                 </p>
                 <Link href="/docs/workspace-ide" className="text-accent underline">Read Workspace IDE guide</Link>
               </div>
               <div className="bg-card border border-border rounded-lg p-5">
                 <div className="font-bold text-foreground text-sm mb-2">Orchestration &amp; QA</div>
                 <p className="text-muted leading-relaxed mb-3">
-                  GitHub/Linear tasks, DAG worker orchestration with quota stops, scriptable CLI (gnomcode ctl), embedded Browser &amp; Remote Design Mode, Playwright presets, Android ADB, macOS iOS Simulator, and window-scoped Desktop QA.
+                  GitHub/Linear/Jira tasks, outside agents as workers, DAG worker orchestration with quota stops, scriptable CLI verbs (gnomcode worker, session, schedule), embedded Browser &amp; Remote Design Mode, Playwright presets, Android ADB, macOS iOS Simulator, and window-scoped Desktop QA.
                 </p>
                 <Link href="/docs/orchestration-and-qa" className="text-accent underline">Read Orchestration &amp; QA guide</Link>
               </div>
               <div className="bg-card border border-border rounded-lg p-5">
                 <div className="font-bold text-foreground text-sm mb-2">Remote, MCP, Plugins &amp; Bots</div>
                 <p className="text-muted leading-relaxed mb-3">
-                  Push alerts, multi-host mobile companion, headless host CLI, SSH workspaces &amp; tunnels, cloud worktree sandboxes, stdio MCP server &amp; gateway, TOML plugins, scheduled automations, bot inboxes with redacted Markdown memory, and local dictation.
+                  Push alerts, multi-host mobile companion, headless host CLI, SSH workspaces &amp; tunnels, cloud worktree sandboxes, stdio MCP server &amp; gateway, TOML plugins, scheduled automations, bot inboxes with redacted Markdown memory, Slack notifications, and local dictation.
                 </p>
                 <Link href="/docs/remote-and-extensibility" className="text-accent underline">Read Remote &amp; Extensibility guide</Link>
               </div>

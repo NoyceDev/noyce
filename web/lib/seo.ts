@@ -44,7 +44,7 @@ export function buildSoftwareAppJsonLd() {
     "name": "Gnomcode",
     "operatingSystem": "Windows 10, Windows 11, macOS, Linux, Android 8+",
     "applicationCategory": "DeveloperApplication",
-    "applicationSubCategory": "AI coding agent manager",
+    "applicationSubCategory": "Agentic Development Environment",
     "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
     "license": "https://www.apache.org/licenses/LICENSE-2.0",
     "isAccessibleForFree": true,
@@ -54,7 +54,7 @@ export function buildSoftwareAppJsonLd() {
     "image": `${branding.baseUrl}/og-image.png`,
     "author": { "@type": "Person", "name": "Wahaj", "url": "https://github.com/mwahaj36" },
     "sameAs": ["https://github.com/mwahaj36/gnomcode", "https://www.npmjs.com/package/gnomcode"],
-    "description": "Local-first runtime, model handoff orchestrator, and encrypted remote control for AI coding agents including Claude Code, OpenAI Codex and Antigravity.",
+    "description": "Open-source, local-first Agentic Development Environment for Claude Code, OpenAI Codex and Antigravity: parallel worktrees, Git and pull request review, limit handoffs and encrypted phone control.",
     "url": branding.baseUrl,
     "softwareVersion": packageInfo.version,
     "releaseNotes": `${branding.baseUrl}/changelog`,
@@ -67,6 +67,9 @@ export function buildSoftwareAppJsonLd() {
       "Run two agents on the same request in separate worktrees and keep the better result",
       "Search every chat across all three agents locally",
       "Track tokens, estimated cost and quota with declared trust levels",
+      "Dockable workspace with Monaco editor, Git pane, saved layouts and an embedded browser",
+      "Open pull requests and run the review loop on GitHub, GitLab and Bitbucket",
+      "Pull tasks from GitHub, Linear and Jira and run outside agents as workers",
       "Local-first with no telemetry and fail-open hooks"
     ]
   };
@@ -78,7 +81,7 @@ export function buildWebSiteJsonLd() {
     "@type": "WebSite",
     "name": "Gnomcode",
     "url": branding.baseUrl,
-    "description": "Open source local runtime for Claude Code, OpenAI Codex and Antigravity: switch agents with a handoff, track usage and quota, and control sessions from your phone.",
+    "description": "Open-source Agentic Development Environment for Claude Code, OpenAI Codex and Antigravity: parallel worktrees, pull request review, agent handoffs, usage and quota tracking, and phone control.",
     "publisher": { "@type": "Organization", "name": "Gnomcode", "url": branding.baseUrl, "logo": `${branding.baseUrl}/icons/gnomcode-192.png`, "sameAs": ["https://github.com/mwahaj36/gnomcode"] }
   };
 }

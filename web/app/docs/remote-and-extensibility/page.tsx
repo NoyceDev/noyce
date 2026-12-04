@@ -28,7 +28,7 @@ export default function Page() {
       </section>
       <section>
         <h2>Scheduled Automations, Bots, Bot Memory &amp; Local Dictation</h2>
-        <p>Create durable interval or repo-trigger maintenance schedules with deduplication and capped catch-up. Enable opt-in GitHub, Linear, and Slack bot inboxes on your own host where external writes require explicit approval. Store owner-editable bot instructions and redacted local Markdown memory with provenance, diff preview, export, and optimistic concurrency so untrusted task text can never rewrite instructions or elevate permissions. Dictate prompts with local-only press-to-talk speech models, editable composer insertion, and explicit terminal confirmation without remote audio transfers.</p>
+        <p>Create durable interval or repo-trigger maintenance schedules with deduplication and capped catch-up. Enable opt-in GitHub, Linear, and Slack bot inboxes on your own host where external writes require explicit approval. Slack can also notify you of agent events. Store owner-editable bot instructions and redacted local Markdown memory with provenance, diff preview, export, and optimistic concurrency so untrusted task text can never rewrite instructions or elevate permissions. Dictate prompts with local-only press-to-talk speech models, editable composer insertion, and explicit terminal confirmation without remote audio transfers.</p>
       </section>
     </DocPage>
   );

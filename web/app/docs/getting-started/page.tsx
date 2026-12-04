@@ -1,6 +1,6 @@
 import DocPage from "../../../components/DocPage";
 import { pageMetadata, buildHowToJsonLd } from "../../../lib/seo";
-const howTo = buildHowToJsonLd("How to install Gnomcode", "Install the Gnomcode runtime for Claude Code, Codex and Antigravity on Windows, macOS or Linux.", [
+const howTo = buildHowToJsonLd("How to install Gnomcode", "Install Gnomcode for Claude Code, Codex and Antigravity on Windows, macOS or Linux.", [
   { name: "Install Gnomcode", text: "On Windows run irm https://gnomcode.vercel.app/downloads/install.ps1 | iex in PowerShell. On macOS or Linux run curl -fsSL https://gnomcode.vercel.app/downloads/install.sh | bash. With Node.js on any platform run npm install -g gnomcode." },
   { name: "Install an agent CLI", text: "Install and sign in to Claude Code, OpenAI Codex or Antigravity with its official CLI." },
   { name: "Open the app", text: "Run gnomcode console, choose a workspace folder and an installed agent, then launch." },

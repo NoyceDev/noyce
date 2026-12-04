@@ -18,11 +18,11 @@ class Gnomcode < Formula
 
   on_macos do
     on_intel do
-      url "https://github.com/mwahaj36/spawnt-releases/releases/download/v#{version}/gnomcode-v#{version}-darwin-x86_64.tar.gz"
+      url "https://github.com/mwahaj36/gnomcode/releases/download/v#{version}/gnomcode-v#{version}-darwin-x86_64.tar.gz"
       sha256 "PLACEHOLDER_SHA256_DARWIN_X86_64"
     end
     on_arm do
-      url "https://github.com/mwahaj36/spawnt-releases/releases/download/v#{version}/gnomcode-v#{version}-darwin-aarch64.tar.gz"
+      url "https://github.com/mwahaj36/gnomcode/releases/download/v#{version}/gnomcode-v#{version}-darwin-aarch64.tar.gz"
       sha256 "PLACEHOLDER_SHA256_DARWIN_AARCH64"
     end
   end
