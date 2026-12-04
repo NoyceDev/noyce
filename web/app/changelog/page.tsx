@@ -47,17 +47,17 @@ export default function ChangelogPage() {
     })),
   };
   return (
-    <div className="sp-console-shell sp-docs-page sp-guide-page mx-auto px-6 font-sans">
+    <div className="pm-page pm-doc pm-changelog pm-width">
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(schema).replace(/</g, "\\u003c") }} />
-      <article className="sp-docs-article">
-        <header className="sp-docs-header">
+      <article className="pm-prose">
+        <header className="pm-doc-header">
           <h1>Changelog</h1>
           <p>What changed in each Gnomcode release. Downloads and checksums for the current version are on the <Link href="/downloads">downloads page</Link>; every build is also on <a href="https://github.com/mwahaj36/gnomcode/releases">GitHub Releases</a>.</p>
         </header>
         {releases.length === 0 && <p>Release notes are on <a href="https://github.com/mwahaj36/gnomcode/releases">GitHub Releases</a>.</p>}
         {releases.map(r => (
           <section key={r.version} id={`v${r.version}`}>
-            <h2>{r.version}{r.date && <> <time dateTime={r.date}>{r.date}</time></>}</h2>
+            <h2><span className="pm-version">{r.version}</span>{r.date && <time dateTime={r.date}>{r.date}</time>}</h2>
             {r.groups.map((g, i) => (
               <div key={i}>
                 {g.title && <h3>{g.title}</h3>}

@@ -37,11 +37,11 @@ export const faqGroups = [
     "questions": [
       {
         "question": "Which agents does Gnomcode observe?",
-        "answer": "Gnomcode supports exactly Claude Code, Codex and Antigravity. Available token, model and quota fields vary by source."
+        "answer": "Claude Code, Codex and Antigravity are built in, with structured chat, history and limits. Other coding CLIs can run as terminal agents. Available token, model and quota fields vary by source."
       },
       {
         "question": "Does Gnomcode support Gemini CLI, Cursor, Aider, Cline or Teams?",
-        "answer": "No. Gemini CLI, Cursor, Aider and Cline are not supported, and there is no Teams product. Antigravity uses Google's Gemini models and is supported. History from removed agents stays on disk and is not shown as a supported agent."
+        "answer": "Gemini CLI, Aider and Cline run as terminal agents: they start in their own worktree with a raw terminal, but have no structured usage, limits, resume or handoff. They show as presets when installed. Cursor is not an agent integration, though Gnomcode can open files in Cursor as an editor. There is no Teams product. Antigravity uses Google's Gemini models and has full support."
       },
       {
         "question": "Will more agents be added?",

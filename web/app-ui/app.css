@@ -15,12 +15,6 @@
   font-weight: 400;
   font-display: swap;
 }
-@font-face {
-  font-family: 'Departure Mono';
-  src: url('/fonts/departure-mono.woff2') format('woff2');
-  font-weight: 400;
-  font-display: swap;
-}
 
 :root {
   /* Height of the top bar; on a phone it grows by the status-bar inset (viewport-fit=cover). */
@@ -52,7 +46,6 @@
   --shadow: 0 16px 40px rgba(0, 0, 0, 0.6);
   --font: 'Inter', system-ui, sans-serif;
   --mono: 'JetBrains Mono', ui-monospace, monospace;
-  --display: 'Departure Mono', 'JetBrains Mono', ui-monospace, monospace;
   --t-small: 13px;
   --t-body: 14.5px;
   --t-read: 15.5px;
@@ -916,8 +909,6 @@ a.btn { text-decoration: none; cursor: pointer; }
 :is(.btn, .icon-btn, .swatch):not(:disabled):active { transform: scale(0.97); }
 .btn.primary:not(:disabled):hover { box-shadow: 0 6px 18px -8px color-mix(in srgb, var(--accent) 70%, transparent); }
 :is(.btn, .icon-btn, .nav-row, .chat-row):focus-visible { outline: 2px solid var(--attention); outline-offset: 2px; }
-.home h1, .signin-screen h1 { font-family: var(--display); font-weight: 400; letter-spacing: 0; }
-.home h1 { font-size: calc(var(--t-display) + 2px); }
 
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 

@@ -17,12 +17,12 @@ export function CopyCommand({ command }: { command: string }) {
   }
 
   return (
-    <div className={`sp-copy-command${feedback.startsWith("Copy failed") ? " is-error" : ""}`}>
+    <div className={`pm-copy${feedback.startsWith("Copy failed") ? " is-error" : ""}`}>
       <code>{command}</code>
       <button type="button" onClick={copyCommand} aria-label={feedback === "Copied" ? "Command copied" : `Copy command: ${command}`} title={feedback === "Copied" ? "Copied" : "Copy command"}>
         <span className="sp-copy-icon" dangerouslySetInnerHTML={{ __html: feedback === "Copied" ? CHECK_ICON_SVG : COPY_ICON_SVG }} />
       </button>
-      <span className="sp-copy-command-status" role="status" aria-live="polite">{feedback}</span>
+      <span className="pm-copy-status" role="status" aria-live="polite">{feedback}</span>
     </div>
   );
 }

@@ -2,6 +2,7 @@ import { pageMetadata, buildSoftwareAppJsonLd } from "../../lib/seo";
 import Link from "next/link";
 import packageInfo from "../../package.json";
 import { PlatformDownloads } from "./PlatformDownloads";
+import branding from "../../branding.json";
 
 export const metadata = pageMetadata("/downloads", `Download Gnomcode v${packageInfo.version}`, "Download Gnomcode for Windows, macOS, Linux and Android: desktop app, CLI archives, .deb and the Android APK, with SHA-256 checksums for every file.");
 
@@ -9,13 +10,13 @@ export default function DownloadsPage() {
   return (
     <>
     <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(buildSoftwareAppJsonLd()).replace(/</g, "\\u003c") }} />
-    <div className="sp-console-shell sp-downloads-page mx-auto max-w-7xl px-6 py-16 font-sans">
+    <div className="pm-page pm-downloads-page pm-width">
       <header className="sp-downloads-header">
         <div>
-          <h1>Download gnomcode</h1>
+          <h1>Download {branding.productName}</h1>
           <p>Run, review and switch supported AI coding agents in one local workspace. Release builds are available for Windows, macOS, Linux and Android.</p>
         </div>
-        <span className="sp-download-release">Gnomcode v{packageInfo.version}</span>
+        <span className="sp-download-release">Version {packageInfo.version}</span>
       </header>
 
       <PlatformDownloads />

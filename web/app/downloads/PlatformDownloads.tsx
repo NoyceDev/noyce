@@ -49,7 +49,7 @@ const platforms = [
     actions: [
       {label: "Download Android app (APK)", href: `/downloads/gnomcode-android-${version}.apk`, detail: "Install the APK; allow installs from your browser when asked"},
     ] as DownloadAction[], command: null,
-    note: "Signed APK distributed outside the Play Store. Pair it with Gnomcode on your desktop after signing in.",
+    note: "Signed APK distributed outside the Play Store. Pair it with the desktop app after signing in.",
   },
 ] as const;
 
@@ -92,8 +92,8 @@ export function PlatformDownloads() {
   }
 
   return (
-    <section className="sp-platform-picker" aria-label="Choose your platform">
-      <div className="sp-platform-tabs" role="tablist" aria-label="Operating system">
+    <section className="pm-picker" aria-label="Choose your platform">
+      <div className="pm-picker-tabs" role="tablist" aria-label="Operating system">
         {platforms.map((platform, index) => (
           <button
             key={platform.id}
@@ -111,24 +111,24 @@ export function PlatformDownloads() {
           </button>
         ))}
       </div>
-      <article className="sp-platform-panel" id="platform-panel" role="tabpanel" aria-labelledby={`platform-tab-${active.id}`}>
+      <article className="pm-picker-panel" id="platform-panel" role="tabpanel" aria-labelledby={`platform-tab-${active.id}`}>
         <header>
           <h2>{active.name}</h2>
-          <span className={active.actions.length ? "sp-platform-state" : "sp-platform-state sp-platform-pending"}>{active.availability}</span>
+          <span className={active.actions.length ? "pm-picker-state" : "pm-picker-state is-pending"}>{active.availability}</span>
         </header>
-        <p className="sp-platform-detail">{active.detail}</p>
-        <p className="sp-platform-body">{active.body}</p>
-        {active.command && <div className="sp-install-command"><span>Quick install</span><CopyCommand command={active.command} /></div>}
+        <p className="pm-picker-detail">{active.detail}</p>
+        <p className="pm-picker-body">{active.body}</p>
+        {active.command && <div className="pm-install"><span>Quick install</span><CopyCommand command={active.command} /></div>}
         {active.actions.length ? (
-          <div className="sp-download-actions">
+          <div className="pm-dl-list">
             {active.actions.map((action, index) => (
-              <a className={index === 0 ? "sp-download-action sp-download-primary" : "sp-download-action"} href={action.href} key={action.href}>
+              <a className={index === 0 ? "pm-dl is-primary" : "pm-dl"} href={action.href} key={action.href}>
                 <span>{action.label}</span><small>{action.detail}</small>
               </a>
             ))}
           </div>
-        ) : <p className="sp-download-unavailable">Choose your installation path in the <a href="/docs/getting-started">getting started guide</a>.</p>}
-        <p className="sp-platform-note">{active.note} <a href={`/downloads/SHA256SUMS-v${version}.txt`}>SHA-256 checksums</a></p>
+        ) : <p className="pm-dl-none">Choose your installation path in the <a href="/docs/getting-started">getting started guide</a>.</p>}
+        <p className="pm-picker-note">{active.note} <a href={`/downloads/SHA256SUMS-v${version}.txt`}>SHA-256 checksums</a></p>
       </article>
     </section>
   );

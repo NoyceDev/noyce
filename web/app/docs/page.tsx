@@ -34,7 +34,7 @@ export default function DocsPage() {
   ];
 
   return (
-    <div className="sp-console-shell sp-docs-page mx-auto max-w-7xl font-sans">
+    <div className="pm-page pm-docs pm-width">
       <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: JSON.stringify(docsJsonLd) }}
@@ -53,21 +53,21 @@ export default function DocsPage() {
                 </a>
               ))}
             </nav>
-            <Link href="/downloads" className="sp-docs-download-link">Get gnomcode <span aria-hidden="true">→</span></Link>
+            <Link href="/downloads" className="sp-docs-download-link">Get {branding.productName} <span aria-hidden="true">→</span></Link>
         </aside>
 
-        <article className="sp-docs-article">
+        <article className="sp-docs-article pm-prose">
           <header className="sp-docs-header">
             <h1>
-              gnomcode Documentation
+              {branding.productName} documentation
             </h1>
             <p>
-              Gnomcode is an open source Agentic Development Environment for Claude Code, Codex and Antigravity. Chat with all three in one place, switch with a handoff when a limit runs out, search every chat, compare two agents, and approve from your phone over an encrypted connection.
+              Gnomcode is an open source Agentic Development Environment for Claude Code, Codex and Antigravity, plus other coding CLIs as terminal agents. Chat with all three in one place, give each its own Git worktree, switch with a handoff when a limit runs out, search every chat, compare two agents, and approve from your phone over an encrypted connection.
             </p>
           </header>
 
           {/* Section 1: Quickstart */}
-          <section id="guides"><h2>Gnomcode guides</h2><p>Choose a workflow, then check capability and release details.</p><ul className="sp-guide-related"><li><Link href="/docs/getting-started">Getting started</Link></li><li><Link href="/docs/model-switching">Model switching</Link></li><li><Link href="/docs/remote-access">Remote access</Link></li><li><Link href="/docs/supported-agents">Supported agents</Link></li><li><Link href="/docs/quota-and-cost">Quota and cost</Link></li><li><Link href="/docs/model-pricing">Model pricing</Link></li><li><Link href="/docs/automate-multiple-agents">Automate multiple agents</Link></li><li><Link href="/docs/prompt-from-phone">Prompt from phone</Link></li><li><Link href="/docs/faq">FAQ</Link></li><li><Link href="/docs/quota-limits-explained">Quota limits explained</Link></li><li><Link href="/docs/privacy">Privacy</Link></li><li><Link href="/docs/claude-code-vs-codex">Claude Code vs Codex</Link></li><li><Link href="/docs/switch-when-limit-reached">When a limit runs out</Link></li><li><Link href="/docs/approve-from-phone">Approve from your phone</Link></li><li><Link href="/docs/search-ai-coding-history">Search your chats</Link></li><li><Link href="/docs/compare-ai-coding-agents">Compare agents</Link></li><li><Link href="/docs/android-app">Android app</Link></li><li><Link href="/docs/workspace-ide">Workspace IDE &amp; diff review</Link></li><li><Link href="/docs/orchestration-and-qa">Orchestration &amp; device QA</Link></li><li><Link href="/docs/remote-and-extensibility">Remote, MCP, plugins &amp; bots</Link></li></ul></section>
+          <section id="guides"><h2>Guides</h2><p>Choose a workflow, then check capability and release details.</p><ul className="sp-guide-related"><li><Link href="/docs/getting-started">Getting started</Link></li><li><Link href="/docs/model-switching">Model switching</Link></li><li><Link href="/docs/remote-access">Remote access</Link></li><li><Link href="/docs/supported-agents">Supported agents</Link></li><li><Link href="/docs/quota-and-cost">Quota and cost</Link></li><li><Link href="/docs/model-pricing">Model pricing</Link></li><li><Link href="/docs/automate-multiple-agents">Automate multiple agents</Link></li><li><Link href="/docs/prompt-from-phone">Prompt from phone</Link></li><li><Link href="/docs/faq">FAQ</Link></li><li><Link href="/docs/quota-limits-explained">Quota limits explained</Link></li><li><Link href="/docs/privacy">Privacy</Link></li><li><Link href="/docs/claude-code-vs-codex">Claude Code vs Codex</Link></li><li><Link href="/docs/switch-when-limit-reached">When a limit runs out</Link></li><li><Link href="/docs/approve-from-phone">Approve from your phone</Link></li><li><Link href="/docs/search-ai-coding-history">Search your chats</Link></li><li><Link href="/docs/compare-ai-coding-agents">Compare agents</Link></li><li><Link href="/docs/android-app">Android app</Link></li><li><Link href="/docs/workspace-ide">Workspace IDE &amp; diff review</Link></li><li><Link href="/docs/orchestration-and-qa">Orchestration &amp; device QA</Link></li><li><Link href="/docs/remote-and-extensibility">Remote, MCP, plugins &amp; bots</Link></li></ul></section>
           <section id="quickstart" className="mb-14 scroll-mt-24">
             <h2>
               Quickstart
@@ -90,7 +90,7 @@ export default function DocsPage() {
               Agentic IDE features
             </h2>
             <p className="text-muted text-sm leading-relaxed mb-6">
-              Beyond multi-agent chat and quota handoffs, Gnomcode includes a full local-first workspace, a Git pane and pull request review loop, multi-surface QA, remote hosts, MCP extensibility, durable automations, bot inboxes, and local dictation.
+              Beyond multi-agent chat and quota handoffs, Gnomcode includes a full local-first workspace, a Git pane and pull request review loop, an embedded browser, remote hosts, MCP extensibility, durable automations and bot inboxes.
             </p>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4 font-mono text-xs">
               <div className="bg-card border border-border rounded-lg p-5">
@@ -103,14 +103,14 @@ export default function DocsPage() {
               <div className="bg-card border border-border rounded-lg p-5">
                 <div className="font-bold text-foreground text-sm mb-2">Orchestration &amp; QA</div>
                 <p className="text-muted leading-relaxed mb-3">
-                  GitHub/Linear/Jira tasks, outside agents as workers, DAG worker orchestration with quota stops, scriptable CLI verbs (gnomcode worker, session, schedule), embedded Browser &amp; Remote Design Mode, Playwright presets, Android ADB, macOS iOS Simulator, and window-scoped Desktop QA.
+                  GitHub/Linear/Jira tasks, outside agents as workers, DAG worker orchestration with quota stops, scriptable CLI verbs (gnomcode worker, session, schedule), and the embedded Browser pane.
                 </p>
                 <Link href="/docs/orchestration-and-qa" className="text-accent underline">Read Orchestration &amp; QA guide</Link>
               </div>
               <div className="bg-card border border-border rounded-lg p-5">
                 <div className="font-bold text-foreground text-sm mb-2">Remote, MCP, Plugins &amp; Bots</div>
                 <p className="text-muted leading-relaxed mb-3">
-                  Push alerts, multi-host mobile companion, headless host CLI, SSH workspaces &amp; tunnels, cloud worktree sandboxes, stdio MCP server &amp; gateway, TOML plugins, scheduled automations, bot inboxes with redacted Markdown memory, Slack notifications, and local dictation.
+                  Push alerts, multi-host mobile companion, headless host CLI, SSH workspaces &amp; tunnels, stdio MCP server &amp; gateway, TOML plugins, scheduled automations, bot inboxes with redacted Markdown memory, and Slack notifications.
                 </p>
                 <Link href="/docs/remote-and-extensibility" className="text-accent underline">Read Remote &amp; Extensibility guide</Link>
               </div>
@@ -123,7 +123,7 @@ export default function DocsPage() {
               Supported agents & adapters
             </h2>
             <p className="text-muted text-sm leading-relaxed mb-6">
-              gnomcode supports exactly Claude Code, OpenAI Codex and Google Antigravity. It reads their local activity files and needs no configuration in the agent for observation.
+              gnomcode has full support for Claude Code, OpenAI Codex and Google Antigravity. Other coding CLIs run as terminal agents with a raw terminal and no usage tracking. It reads their local activity files and needs no configuration in the agent for observation.
             </p>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 font-mono text-xs">

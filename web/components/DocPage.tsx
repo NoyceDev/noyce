@@ -42,7 +42,7 @@ export default function DocPage({
   };
 
   return (
-    <div className="sp-console-shell sp-docs-page sp-guide-page mx-auto px-6 font-sans">
+    <div className="pm-page pm-doc pm-width">
       <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: JSON.stringify(schema).replace(/</g, "\\u003c") }}
@@ -51,16 +51,16 @@ export default function DocPage({
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: JSON.stringify(buildBreadcrumbJsonLd([{ name: "Gnomcode", path: "/" }, { name: "Documentation", path: "/docs" }, { name: title, path }])).replace(/</g, "\\u003c") }}
       />}
-      <article className="sp-docs-article">
-        <header className="sp-docs-header">
+      <article className="pm-prose">
+        <header className="pm-doc-header">
           <Link href="/docs">Documentation</Link>
           <h1>{title}</h1>
           {updated ? <p>Last updated October 29, 2026</p> : <p>Last updated <time dateTime={SITE_UPDATED}>December 3, 2026</time></p>}
         </header>
-        <p className="sp-guide-answer">{answer}</p>
+        <p className="pm-doc-lede">{answer}</p>
         {children}
         <section>
-          <h2>Try Gnomcode</h2>
+          <h2>Try {branding.productName}</h2>
           <p>
             Download it for Windows, macOS, Linux or Android, open a project and start an agent.
           </p>
@@ -70,7 +70,7 @@ export default function DocPage({
         </section>
         <section>
           <h2>Related guides</h2>
-          <nav className="sp-guide-related" aria-label="Related guides">
+          <nav className="pm-related" aria-label="Related guides">
             <Link href="/docs/getting-started">Getting started</Link>
             <Link href="/docs/supported-agents">Supported agents</Link>
             <Link href="/docs/model-switching">Model switching</Link>
