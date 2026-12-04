@@ -33,14 +33,14 @@ app.whenReady().then(async () => {
   const opened = [];
   handleLinks(window.webContents, port, url => opened.push(url));
   const click = href => window.webContents.executeJavaScript(`new Promise(resolve=>{const a=document.createElement('a');a.href=${JSON.stringify(href)};document.body.appendChild(a);a.click();setTimeout(()=>resolve(location.href),300);})`);
-  const stay = await click('https://github.com/mwahaj36/gnomcode/releases/tag/v1.3.4');
+  const stay = await click('https://github.com/NoyceDev/noyce/releases/tag/v1.3.4');
   await click('file:///C:/Windows/System32/cmd.exe');
   await click('ms-msdt:/id');
   // A link to another address on the daemon itself (a file name in a chat) must not replace the app page.
   const here = await window.webContents.executeJavaScript('location.href');
   const after = await click('/AGENTS.md');
   if (after !== here) throw new Error('A same-origin link replaced the app page: ' + after);
-  if (opened.length !== 1 || opened[0] !== 'https://github.com/mwahaj36/gnomcode/releases/tag/v1.3.4') throw new Error('Link handling opened: ' + JSON.stringify(opened));
+  if (opened.length !== 1 || opened[0] !== 'https://github.com/NoyceDev/noyce/releases/tag/v1.3.4') throw new Error('Link handling opened: ' + JSON.stringify(opened));
   if (!stay.startsWith(`http://127.0.0.1:${port}`)) throw new Error('The window left the daemon page: ' + stay);
   console.log('PASS: real Electron opens a clicked web link in the system browser and refuses files and custom protocols');
   // Saving a file you are looking at is a download the shell must not block (blob address, download attribute).

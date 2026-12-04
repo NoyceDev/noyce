@@ -32,7 +32,7 @@ try {
       // so check the redirect target instead of following it; other links must load.
       const response = await page.request.get(base + href, { maxRedirects: href.startsWith('/downloads/') ? 0 : 20 });
       const location = response.headers()['location'] || '';
-      const releaseRedirect = href.startsWith('/downloads/') && response.status() >= 300 && response.status() < 400 && location.startsWith('https://github.com/mwahaj36/gnomcode/releases/download/v');
+      const releaseRedirect = href.startsWith('/downloads/') && response.status() >= 300 && response.status() < 400 && location.startsWith('https://github.com/NoyceDev/noyce/releases/download/v');
       assert.ok(response.ok() || releaseRedirect, `broken link: ${route} -> ${href}`);
     }
   }

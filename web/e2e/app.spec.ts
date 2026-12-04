@@ -2753,7 +2753,7 @@ test('bots: enable connector inbox against real daemon and axe pass', async ({ p
   await page.getByRole('button', { name: 'Automations' }).click();
   await page.getByRole('button', { name: 'Explore event inbox' }).click();
   await expect(page.getByRole('heading', { name: 'Event inbox' })).toBeVisible();
-  await page.getByLabel('Authorized repo or channel').fill('mwahaj36/gnomcode');
+  await page.getByLabel('Authorized repo or channel').fill('NoyceDev/noyce');
   await page.getByLabel('Bot project folder').fill('/repo');
   await page.getByLabel('Bot task instructions').fill('Investigate issues');
   await page.getByRole('button', { name: 'Save bot worker' }).click();

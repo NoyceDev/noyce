@@ -20,4 +20,4 @@ Noyce needs no account to start and has no telemetry. It is licensed under the A
 
 - Website and downloads: https://noyce.dev
 - Documentation: https://noyce.dev/docs
-- Source: https://github.com/mwahaj36/gnomcode
+- Source: https://github.com/NoyceDev/noyce

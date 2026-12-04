@@ -14,7 +14,7 @@ test('current desktop and CLI release downloads resolve to exact versioned asset
   for (const name of ['Noyce-Setup.exe', `Noyce-v${version}-windows-x64.zip`, `Noyce-darwin-arm64-${version}.zip`, `Noyce-darwin-x64-${version}.zip`, `Noyce-linux-x64-${version}.zip`, `noyce-desktop_${version}_amd64.deb`, `noyce-v${version}-linux-aarch64.tar.gz`, `noyce-v${version}-linux-x86_64-musl.tar.gz`, `Noyce-v${version}-windows-arm64-cli.zip`, `SHA256SUMS-v${version}.txt`]) {
     const response = await get(name);
     assert.equal(response.status, 302, name);
-    assert.equal(response.headers.get('location'), `https://github.com/mwahaj36/gnomcode/releases/download/v${version}/${name}`);
+    assert.equal(response.headers.get('location'), `https://github.com/NoyceDev/noyce/releases/download/v${version}/${name}`);
   }
 });
 test('unknown versions and paths cannot become arbitrary redirects', async () => {

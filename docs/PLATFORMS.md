@@ -6,7 +6,7 @@ Last updated: 2026-11-26.
 
 Current release evidence (v1.2.1): desktop/native packaging, packaged smoke and platform tests in run `45757249955`; Windows ARM64 and static-musl builds in `45757254066`; the Windows x64 installer, payload, updater and tray checks plus 204 console browser tests against the release binary ran locally. The npm win32-x64 tarballs were installed and smoke-tested locally; the all-target npm tarball smoke was last run for v1.1.0 (`44913532282`). These are CI/runtime checks, not physical desktop/provider acceptance. Older run numbers in the detailed sections below describe historical feature evidence.
 
-The [v1.2.1 release](https://github.com/mwahaj36/gnomcode/releases/tag/v1.2.1) includes manual downloads with SHA-256 manifests. Windows automatic updates install only installers whose Ed25519 signature matches the key built into Noyce; OS code signing and notarization remain separate.
+The [v1.2.1 release](https://github.com/NoyceDev/noyce/releases/tag/v1.2.1) includes manual downloads with SHA-256 manifests. Windows automatic updates install only installers whose Ed25519 signature matches the key built into Noyce; OS code signing and notarization remain separate.
 
 ## Summary
 

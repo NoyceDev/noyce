@@ -8,12 +8,12 @@ Noyce ADE is an open-source, local-first Agentic Development Environment for [Cl
   <a href="https://noyce.dev">Website</a> &middot;
   <a href="https://noyce.dev/downloads">Downloads</a> &middot;
   <a href="https://noyce.dev/docs">Documentation</a> &middot;
-  <a href="https://github.com/mwahaj36/gnomcode/releases">Releases</a>
+  <a href="https://github.com/NoyceDev/noyce/releases">Releases</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/mwahaj36/gnomcode/actions/workflows/ci.yml"><img src="https://github.com/mwahaj36/gnomcode/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://github.com/mwahaj36/gnomcode/releases"><img src="https://img.shields.io/github/v/release/mwahaj36/gnomcode" alt="GitHub Release"></a>
+  <a href="https://github.com/NoyceDev/noyce/actions/workflows/ci.yml"><img src="https://github.com/NoyceDev/noyce/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/NoyceDev/noyce/releases"><img src="https://img.shields.io/github/v/release/NoyceDev/noyce" alt="GitHub Release"></a>
   <a href="https://www.npmjs.com/package/@noycedev/cli"><img src="https://img.shields.io/npm/v/@noycedev/cli?label=npm" alt="npm version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache-2.0"></a>
 </p>
@@ -38,11 +38,11 @@ Noyce ADE is an open-source, local-first Agentic Development Environment for [Cl
 
 ## Install
 
-Download the app for your platform from [Downloads](https://noyce.dev/downloads) or the [latest release](https://github.com/mwahaj36/gnomcode/releases/latest); see the [changelog](https://noyce.dev/changelog) for what changed. Windows installers are unsigned and macOS apps are unnotarized; Windows automatic updates verify an Ed25519-signed manifest before installing.
+Download the app for your platform from [Downloads](https://noyce.dev/downloads) or the [latest release](https://github.com/NoyceDev/noyce/releases/latest); see the [changelog](https://noyce.dev/changelog) for what changed. Windows installers are unsigned and macOS apps are unnotarized; Windows automatic updates verify an Ed25519-signed manifest before installing.
 
 ### Android
 
-Download the signed APK from [Downloads](https://noyce.dev/downloads) or the [latest release](https://github.com/mwahaj36/gnomcode/releases/latest) (Android 8 or later), allow installs from your browser when asked, sign in with the same account as your desktop and approve the new device once there. Each release publishes a SHA-256 checksum for the APK. See [Noyce for Android](https://noyce.dev/docs/android-app).
+Download the signed APK from [Downloads](https://noyce.dev/downloads) or the [latest release](https://github.com/NoyceDev/noyce/releases/latest) (Android 8 or later), allow installs from your browser when asked, sign in with the same account as your desktop and approve the new device once there. Each release publishes a SHA-256 checksum for the APK. See [Noyce for Android](https://noyce.dev/docs/android-app).
 
 ### npm (Windows, macOS, Linux)
 
@@ -56,11 +56,11 @@ npm install -g @noycedev/cli
 curl -fsSL https://noyce.dev/downloads/install.sh | bash
 ```
 
-Desktop ZIPs are available for macOS Intel/Apple Silicon and Linux x64, with a Debian/Ubuntu `.deb` installer. On Alpine/musl, use npm or the static musl archive; the shell installer currently targets glibc Linux. The npm package `noyce` installs one of seven platform packages (Windows x64 and arm64, macOS x64 and arm64, Linux x64, arm64 and x64 musl). CLI tarball archives (`darwin-aarch64`, `darwin-x86_64`, `linux-x86_64`, `linux-aarch64`, `linux-x86_64-musl`) and `SHA256SUMS` are also published on the [Releases page](https://github.com/mwahaj36/gnomcode/releases) and [Downloads](https://noyce.dev/downloads).
+Desktop ZIPs are available for macOS Intel/Apple Silicon and Linux x64, with a Debian/Ubuntu `.deb` installer. On Alpine/musl, use npm or the static musl archive; the shell installer currently targets glibc Linux. The npm package `noyce` installs one of seven platform packages (Windows x64 and arm64, macOS x64 and arm64, Linux x64, arm64 and x64 musl). CLI tarball archives (`darwin-aarch64`, `darwin-x86_64`, `linux-x86_64`, `linux-aarch64`, `linux-x86_64-musl`) and `SHA256SUMS` are also published on the [Releases page](https://github.com/NoyceDev/noyce/releases) and [Downloads](https://noyce.dev/downloads).
 
 ### Windows
 
-Download `Noyce-Setup.exe` or the `Noyce-v<version>-windows-x64.zip` archive from [Releases](https://github.com/mwahaj36/gnomcode/releases) or [Downloads](https://noyce.dev/downloads), or run:
+Download `Noyce-Setup.exe` or the `Noyce-v<version>-windows-x64.zip` archive from [Releases](https://github.com/NoyceDev/noyce/releases) or [Downloads](https://noyce.dev/downloads), or run:
 
 ```powershell
 irm https://noyce.dev/downloads/install.ps1 | iex

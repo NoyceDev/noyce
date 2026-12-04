@@ -7,15 +7,15 @@
 #   4. winget validation pipeline passes.
 #
 # Manifest format: https://github.com/microsoft/winget-pkgs/blob/master/doc/manifest/schema/1.6.0/
-# Future path: manifests/m/mwahaj36/noyce/PLACEHOLDER/
+# Future path: manifests/n/NoyceDev/Noyce/PLACEHOLDER/
 
-PackageIdentifier: mwahaj36.noyce
+PackageIdentifier: NoyceDev.Noyce
 PackageVersion: PLACEHOLDER
 PackageName: Noyce
 Publisher: Wahaj
 PublisherUrl: https://noyce.dev
 License: Apache-2.0
-LicenseUrl: https://github.com/mwahaj36/gnomcode/blob/main/LICENSE
+LicenseUrl: https://github.com/NoyceDev/noyce/blob/main/LICENSE
 ShortDescription: Open-source Agentic Development Environment for AI coding agents
 Description: |
   Noyce is an open-source Agentic Development Environment for Claude Code,
@@ -25,7 +25,7 @@ Description: |
 Installers:
   - Architecture: x64
     InstallerType: exe
-    InstallerUrl: https://github.com/mwahaj36/gnomcode/releases/download/vPLACEHOLDER/Noyce-Setup.exe
+    InstallerUrl: https://github.com/NoyceDev/noyce/releases/download/vPLACEHOLDER/Noyce-Setup.exe
     InstallerSha256: PLACEHOLDER_SHA256_WIN32_SETUP
     InstallerSwitches:
       Silent: /SILENT

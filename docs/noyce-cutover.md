@@ -52,8 +52,14 @@ The steps below need the owner's accounts, so no script or agent runs them. Do t
 - The Windows install folder `%LOCALAPPDATA%\Gnomcode`, the `Uninstall\Gnomcode` registry key, the
   `Gnomcode` Run value and the Explorer menu keys. An upgrade replaces the installation in place.
 - The Supabase tables `gnomcode_*`, the Electron partitions `persist:gnomcode-*`, the desktop
-  AppUserModelId `app.gnomcode.desktop`, the Fly app name `gnomcode-remote-relay`, and the GitHub
-  repository `mwahaj36/gnomcode` (a transfer is a separate decision).
+  AppUserModelId `app.gnomcode.desktop` and the Fly app name `gnomcode-remote-relay`.
+
+## GitHub repository
+
+Done on 2026-12-04: `mwahaj36/gnomcode` was transferred to the NoyceDev organization and renamed
+`NoyceDev/noyce`. GitHub redirects the old address, git remotes and release download links, so 1.x
+builds that still point there keep working. Do not create a new repository named
+`mwahaj36/gnomcode`: that would break the redirect.
 
 ## Naming
 

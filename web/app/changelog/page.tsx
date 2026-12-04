@@ -28,9 +28,9 @@ export default function ChangelogPage() {
       <article className="pm-prose">
         <header className="pm-doc-header">
           <h1>Changelog</h1>
-          <p>What changed in each Noyce release. Downloads and checksums for the current version are on the <Link href="/downloads">downloads page</Link>; every build is also on <a href="https://github.com/mwahaj36/gnomcode/releases">GitHub Releases</a>.</p>
+          <p>What changed in each Noyce release. Downloads and checksums for the current version are on the <Link href="/downloads">downloads page</Link>; every build is also on <a href="https://github.com/NoyceDev/noyce/releases">GitHub Releases</a>.</p>
         </header>
-        {releases.length === 0 && <p>Release notes are on <a href="https://github.com/mwahaj36/gnomcode/releases">GitHub Releases</a>.</p>}
+        {releases.length === 0 && <p>Release notes are on <a href="https://github.com/NoyceDev/noyce/releases">GitHub Releases</a>.</p>}
         {releases.map(r => (
           <section key={r.version} id={`v${r.version}`}>
             <h2><span className="pm-version">{r.version}</span>{r.date && <time dateTime={r.date}>{r.date}</time>}</h2>

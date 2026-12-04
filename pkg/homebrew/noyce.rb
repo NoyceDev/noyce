@@ -7,8 +7,8 @@
 #   3. macOS builds are verified on both x86_64 and arm64 hardware.
 #   4. Release inputs use the Apache-2.0 LICENSE.
 #
-# Hosting: https://github.com/mwahaj36/homebrew-tap
-# Install (future): brew install mwahaj36/tap/noyce
+# Hosting: https://github.com/NoyceDev/homebrew-tap
+# Install (future): brew install noycedev/tap/noyce
 
 class Noyce < Formula
   desc "Mission control for AI coding agents"
@@ -18,11 +18,11 @@ class Noyce < Formula
 
   on_macos do
     on_intel do
-      url "https://github.com/mwahaj36/gnomcode/releases/download/v#{version}/noyce-v#{version}-darwin-x86_64.tar.gz"
+      url "https://github.com/NoyceDev/noyce/releases/download/v#{version}/noyce-v#{version}-darwin-x86_64.tar.gz"
       sha256 "PLACEHOLDER_SHA256_DARWIN_X86_64"
     end
     on_arm do
-      url "https://github.com/mwahaj36/gnomcode/releases/download/v#{version}/noyce-v#{version}-darwin-aarch64.tar.gz"
+      url "https://github.com/NoyceDev/noyce/releases/download/v#{version}/noyce-v#{version}-darwin-aarch64.tar.gz"
       sha256 "PLACEHOLDER_SHA256_DARWIN_AARCH64"
     end
   end
