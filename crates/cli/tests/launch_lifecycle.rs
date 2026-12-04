@@ -40,6 +40,28 @@ fn launch_command_rejects_unsafe_permission_escalation_flags() {
 
 #[tokio::test]
 async fn fail_open_agent_process_survives_independent_lifecycle() {
+    // Starts a real host: run it in a child process with its own Gnomcode home, so the host
+    // never shows up in, or leaves records in, the person's real Gnomcode.
+    if std::env::var_os("GNOMCODE_ISOLATED_HOME_TEST").is_none() {
+        let home = tempfile::tempdir().expect("isolated home");
+        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                "fail_open_agent_process_survives_independent_lifecycle",
+                "--nocapture",
+            ])
+            .env("GNOMCODE_ISOLATED_HOME_TEST", "1")
+            .env("GNOMCODE_HOME", home.path())
+            .output()
+            .expect("isolated test process");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
     let dir = tempfile::tempdir().expect("dir");
     let session_id = format!("failopen-{}", std::process::id());
 

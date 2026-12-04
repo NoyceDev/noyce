@@ -127,6 +127,22 @@ pub(crate) async fn list_hibernated_handler(
     Ok(Json(json!({ "sessions": sessions })))
 }
 
+/// True when the chat already has a live host: it was brought back another way (a queued
+/// message, a model switch), so its hibernated mark is stale and is dropped. Waking it would
+/// start a second agent on the same conversation.
+fn superseded(db: &Database, id: &str) -> bool {
+    let sessions = db.list_active_sessions(usize::MAX).unwrap_or_default();
+    let hosted = gnomcode_pty::list_active_sessions();
+    let live = crate::remote::conversation_host(db, id, &sessions, &hosted)
+        .ok()
+        .flatten()
+        .is_some();
+    if live {
+        forget_hibernated(db, &[id]);
+    }
+    live
+}
+
 /// Drops hibernation entries for deleted chats so stale badges never reappear.
 pub(crate) fn forget_hibernated(db: &Database, ids: &[&str]) {
     let mut map = load_hibernated(db);
@@ -348,9 +364,15 @@ pub(crate) async fn wake_session_inner(
     db: &Arc<Mutex<Database>>,
     id: &str,
 ) -> Result<(bool, Option<String>, String), (StatusCode, String)> {
-    let saved = {
+    let (saved, live, routed_elsewhere) = {
         let db = db.lock().await;
-        load_hibernated(&db).get(id).cloned()
+        let saved = load_hibernated(&db).get(id).cloned();
+        let routed_elsewhere = db
+            .conversation_target(id)
+            .ok()
+            .flatten()
+            .is_some_and(|(host, _, _)| host != id);
+        (saved, superseded(&db, id), routed_elsewhere)
     };
     let Some(saved) = saved else {
         return Err((
@@ -359,6 +381,9 @@ pub(crate) async fn wake_session_inner(
                 .to_owned(),
         ));
     };
+    if live {
+        return Ok((false, None, saved.scrollback));
+    }
 
     let plan = select_resume_plan(
         &saved.agent,
@@ -385,18 +410,31 @@ pub(crate) async fn wake_session_inner(
             ));
         }
 
-        let spawn_result = if !plan.fresh_start {
-            if let Some(native_id) = saved
+        // The chat moved on to another host (resumed or switched) after it was hibernated: start
+        // it through the conversation, so the new host is the one the chat talks to. Waking the
+        // old host id here would run a second agent the chat cannot see.
+        let spawn_result = if routed_elsewhere {
+            crate::ensure_conversation_running(db, id)
+                .await
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        } else {
+            let native_id = saved
                 .native_id
                 .as_deref()
                 .and_then(gnomcode_core::hibernation::clean_native_id)
-            {
-                gnomcode_pty::resume_session(id, &saved.agent, repo, native_id).await
-            } else {
-                gnomcode_pty::launch_session(id, &saved.agent, repo, saved.model.as_deref()).await
+                .filter(|_| !plan.fresh_start);
+            match native_id {
+                Some(native_id) => {
+                    gnomcode_pty::resume_session(id, &saved.agent, repo, native_id).await
+                }
+                None => {
+                    gnomcode_pty::launch_session(id, &saved.agent, repo, saved.model.as_deref())
+                        .await
+                }
             }
-        } else {
-            gnomcode_pty::launch_session(id, &saved.agent, repo, saved.model.as_deref()).await
+            .map(|_| ())
+            .map_err(|error| error.to_string())
         };
 
         if let Err(err) = spawn_result {
@@ -433,7 +471,10 @@ pub(crate) async fn wake_for_prompt(
     db: &Arc<Mutex<Database>>,
     id: &str,
 ) -> Result<Option<Option<String>>, (StatusCode, String)> {
-    let hibernated = load_hibernated(&*db.lock().await).contains_key(id);
+    let hibernated = {
+        let guard = db.lock().await;
+        load_hibernated(&guard).contains_key(id) && !superseded(&guard, id)
+    };
     if !hibernated {
         return Ok(None);
     }
@@ -737,6 +778,73 @@ mod tests {
         let left = load_hibernated(&guard);
         assert!(!left.contains_key("a"));
         assert!(left.contains_key("b"));
+    }
+
+    /// A hibernated chat later resumed by a queued message kept its mark, and the next typed
+    /// message woke a second agent under the old id that the chat could not see (2026-12-04).
+    #[tokio::test]
+    async fn a_chat_running_in_another_host_drops_its_stale_mark_instead_of_waking_again() {
+        const CHILD: &str = "GNOMCODE_STALE_HIBERNATION_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let home = tempfile::tempdir().expect("isolated home");
+            let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args(["--exact", "hibernation::tests::a_chat_running_in_another_host_drops_its_stale_mark_instead_of_waking_again", "--nocapture"])
+                .env(CHILD, "1")
+                .env("GNOMCODE_HOME", home.path())
+                .status()
+                .expect("isolated process");
+            assert!(status.success());
+            return;
+        }
+        let (app, db) = test_app();
+        let repo = tempfile::tempdir().expect("repo");
+        let repo_path = repo.path().to_string_lossy().into_owned();
+        gnomcode_pty::save_session_record(&gnomcode_pty::SessionRecord {
+            session_id: "resume-1".into(),
+            agent: "codex".into(),
+            repo_path: repo_path.clone(),
+            model: None,
+            host_pid: std::process::id(),
+            child_pid: std::process::id(),
+            port: 1,
+            token: "fixture".into(),
+            started_at: Utc::now().to_rfc3339(),
+            native_id: Some("codex:native-1".into()),
+        })
+        .expect("live host record");
+        {
+            let guard = db.lock().await;
+            guard
+                .reattach_conversation("chat-1", "resume-1", Some("codex:native-1"))
+                .expect("member");
+            guard
+                .save_conversation_launch("resume-1", "codex", &repo_path, None)
+                .expect("launch");
+            let mut map = HashMap::new();
+            map.insert("chat-1".to_owned(), state("chat-1", &repo_path));
+            map.insert("chat-2".to_owned(), state("chat-2", &repo_path));
+            save_hibernated(&guard, &map).expect("save");
+        }
+        assert!(matches!(wake_for_prompt(&db, "chat-1").await, Ok(None)));
+        assert!(!load_hibernated(&*db.lock().await).contains_key("chat-1"));
+
+        // The Wake button agrees: nothing new starts and the badge goes.
+        {
+            let guard = db.lock().await;
+            let mut map = load_hibernated(&guard);
+            map.insert("chat-1".to_owned(), state("chat-1", &repo_path));
+            save_hibernated(&guard, &map).expect("save");
+        }
+        let (status, _) = post(&app, "/api/v1/sessions/chat-1/wake", "").await;
+        assert_eq!(status, StatusCode::OK);
+        let left = load_hibernated(&*db.lock().await);
+        assert!(!left.contains_key("chat-1"));
+        assert!(left.contains_key("chat-2"), "other chats keep their mark");
+        assert_eq!(
+            gnomcode_pty::list_active_sessions().len(),
+            1,
+            "no second host"
+        );
     }
 
     #[tokio::test]

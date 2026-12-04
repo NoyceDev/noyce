@@ -657,13 +657,13 @@ impl std::fmt::Debug for Scrollback {
 }
 
 impl Scrollback {
-    /// Creates a scrollback buffer with a given byte limit and default 24x160 screen.
+    /// Creates a scrollback buffer with a given byte limit and the native PTY's 24x80 screen.
     #[must_use]
     pub fn new(capacity: usize) -> Self {
         Self {
             capacity,
             bytes: VecDeque::new(),
-            parser: vt100::Parser::new(24, 160, 0),
+            parser: vt100::Parser::new(24, 80, 0),
             limit_message: None,
             total_bytes: 0,
             live_start: 0,
@@ -1359,10 +1359,10 @@ async fn host_screen_handler(
             .lock()
             .is_ok_and(|output| output.parser.screen().size() != (rows, cols));
         if changed {
-            (state.resize)(rows, cols);
             if let Ok(mut output) = state.scrollback.lock() {
                 output.resize(rows, cols);
             }
+            (state.resize)(cols, rows);
         }
     }
     let screen = match state.scrollback.lock() {
@@ -1534,6 +1534,10 @@ fn setup_marks(agent: &str) -> (&'static [&'static str], &'static [&'static str]
                 // Mid-session cache-rebuild confirmation dialog (seen live, Claude Code v2.1.325).
                 "switch model?",
                 "yes, switch to",
+                // Access to an --add-dir folder, such as a chat's attachments after a switch
+                // (seen live 2026-12-04). "No, exit" is the default, so a stray Enter ends Claude.
+                "is this a directory you created or one you trust",
+                "yes, add it",
             ],
             &["? for shortcuts"],
             true,
@@ -2811,6 +2815,8 @@ mod tests {
 
     #[tokio::test]
     async fn terminal_screen_is_authenticated_and_protocol_output_is_visible() {
+        let native_size = Arc::new(Mutex::new(None));
+        let resized_native = Arc::clone(&native_size);
         let (input_tx, _input_rx) = std::sync::mpsc::channel();
         let (output_tx, _) = broadcast::channel(8);
         let mut output = Scrollback::new(1024);
@@ -2831,7 +2837,9 @@ mod tests {
             output_tx,
             input_tx,
             stopping: Arc::new(AtomicBool::new(false)),
-            resize: Arc::new(|_, _| {}),
+            resize: Arc::new(move |cols, rows| {
+                *resized_native.lock().expect("native size") = Some((cols, rows));
+            }),
             turn: None,
             recent_input_ids: Arc::new(Mutex::new(std::collections::VecDeque::new())),
             last_ctrl_c: Arc::new(Mutex::new(None)),
@@ -2894,6 +2902,11 @@ mod tests {
         assert_eq!(
             (sized["cols"].as_u64(), sized["rows"].as_u64()),
             (Some(60), Some(20))
+        );
+        assert_eq!(
+            *native_size.lock().expect("native size"),
+            Some((60, 20)),
+            "native PTY and viewer must use the same columns and rows"
         );
     }
 
@@ -3066,6 +3079,19 @@ mod tests {
         screen.extend_from_slice(b"\x1b[2J\x1b[H? for shortcuts");
         assert!(!startup_needs_setup("codex", &screen));
         assert_eq!(blocker("codex", &screen), None);
+    }
+
+    #[test]
+    fn claude_added_directory_question_blocks_chat_until_answered() {
+        // As drawn at 80 columns: the default answer would end Claude if a message's Enter
+        // reached it, so chat input waits and the chat shows that Claude is waiting.
+        let mut screen = b"\x1b[2J\x1b[H Adding a new directory:\r\n C:\\Users\\me\\.gnomcode\\attachments\\codex-1\r\n This session hasn't worked here before. Is this a directory you created or one\r\n you trust?\r\n > No, exit\r\n   Yes, add it\r\n Esc to exit \xc2\xb7 To add it, press \xe2\x86\x93 to Yes, then Enter".to_vec();
+        assert!(startup_needs_setup("claude-code", &screen));
+        assert_eq!(blocker("claude-code", &screen), Some(SetupBlocker::Setup));
+
+        screen.extend_from_slice(b"\x1b[2J\x1b[H\xe2\x9d\xaf \r\n? for shortcuts");
+        assert!(!startup_needs_setup("claude-code", &screen));
+        assert_eq!(blocker("claude-code", &screen), None);
     }
 
     #[test]
@@ -3687,6 +3713,28 @@ mod tests {
 
     #[tokio::test]
     async fn independent_session_host_serves_health_and_stops_cleanly() {
+        // Starts a real host: run it in a child process with its own Gnomcode home, so the host
+        // never shows up in, or leaves records in, the person's real Gnomcode.
+        if std::env::var_os("GNOMCODE_ISOLATED_HOME_TEST").is_none() {
+            let home = tempfile::tempdir().expect("isolated home");
+            let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args([
+                    "--exact",
+                    "tests::independent_session_host_serves_health_and_stops_cleanly",
+                    "--nocapture",
+                ])
+                .env("GNOMCODE_ISOLATED_HOME_TEST", "1")
+                .env("GNOMCODE_HOME", home.path())
+                .output()
+                .expect("isolated test process");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let session_id = format!("test-session-{}", std::process::id());
 
@@ -3749,6 +3797,102 @@ mod tests {
         assert!(load_session_record(&session_id).is_err());
     }
 
+    /// The viewer asks for 100 columns by 30 rows; the agent itself must then see 100 by 30.
+    /// The host once resized the real PTY to 30 columns by 100 rows, so agents drew for a
+    /// narrow, tall screen that the viewer showed as overlapping, unreadable text (2026-12-04).
+    #[tokio::test]
+    async fn the_agent_draws_for_the_size_the_viewer_asked_for() {
+        if std::env::var_os("GNOMCODE_ISOLATED_HOME_TEST").is_none() {
+            let home = tempfile::tempdir().expect("isolated home");
+            let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args([
+                    "--exact",
+                    "tests::the_agent_draws_for_the_size_the_viewer_asked_for",
+                    "--nocapture",
+                ])
+                .env("GNOMCODE_ISOLATED_HOME_TEST", "1")
+                .env("GNOMCODE_HOME", home.path())
+                .output()
+                .expect("isolated test process");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let dir = tempfile::tempdir().expect("repo");
+        let session_id = format!("size-session-{}", std::process::id());
+        // Reports the terminal size the program itself sees, after the viewer had time to size it.
+        #[cfg(windows)]
+        let override_cmd = Some((
+            "cmd.exe",
+            &[
+                "/c",
+                "ping -n 4 127.0.0.1 >nul & mode con & ping -n 30 127.0.0.1 >nul",
+            ][..],
+        ));
+        #[cfg(not(windows))]
+        let override_cmd = Some((
+            "sh",
+            &["-c", "sleep 3; echo size $(stty size); sleep 30"][..],
+        ));
+        let (s_id, repo) = (session_id.clone(), dir.path().to_path_buf());
+        let host = tokio::spawn(async move {
+            let _ = run_pty_host(&s_id, "claude", &repo, None, override_cmd).await;
+        });
+        let mut record = None;
+        for _ in 0..50 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if let Ok(found) = load_session_record(&session_id) {
+                record = Some(found);
+                break;
+            }
+        }
+        let record = record.expect("session record");
+        let sized = terminal_output(&record, None, Some(100), Some(30))
+            .await
+            .expect("resize");
+        assert_eq!(
+            (sized["cols"].as_u64(), sized["rows"].as_u64()),
+            (Some(100), Some(30))
+        );
+        let mut screen = String::new();
+        for _ in 0..100 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let output = terminal_output(&record, None, None, None)
+                .await
+                .expect("screen");
+            screen = output["screen"].as_str().unwrap_or_default().to_lowercase();
+            if screen.contains("columns") || screen.contains("size ") {
+                break;
+            }
+        }
+        stop_session(&session_id).await.expect("stop");
+        let _ = host.await;
+        let words: Vec<&str> = screen.split_whitespace().collect();
+        #[cfg(windows)]
+        {
+            let after = |label: &str| {
+                words
+                    .iter()
+                    .position(|w| *w == label)
+                    .and_then(|at| words.get(at + 1).copied())
+            };
+            assert_eq!(
+                (after("columns:"), after("lines:")),
+                (Some("100"), Some("30")),
+                "{screen}"
+            );
+        }
+        #[cfg(not(windows))]
+        {
+            let at = words.iter().position(|w| *w == "size").expect("size line");
+            assert_eq!(&words[at + 1..at + 3], ["30", "100"], "{screen}");
+        }
+    }
+
     #[test]
     fn vt100_screen_overwrites_stale_footer_in_place_without_clear() {
         let mut frame = b"\x1b[1;1H> \r\n\x1b[2;1H? for shortcuts".to_vec();
@@ -3756,6 +3900,19 @@ mod tests {
         // Overwrite row 2 in place without \x1b[2J
         frame.extend_from_slice(b"\x1b[2;1H\x1b[2Kloading");
         assert!(!codex_prompt_ready(&frame));
+    }
+
+    #[test]
+    fn unseen_terminal_wraps_at_the_native_pty_width() {
+        let mut screen = Scrollback::new(SCROLLBACK_BYTES);
+        screen.append(b"\x1b[1;79HABCD");
+        let rows = screen.screen_rows();
+        assert_eq!(rows[0].trim(), "AB");
+        assert_eq!(
+            rows[1].trim(),
+            "CD",
+            "the initial native PTY is 80 columns, before any viewer resizes it"
+        );
     }
 
     #[test]
@@ -3805,6 +3962,8 @@ mod tests {
         let (input_tx, input_rx) = std::sync::mpsc::channel();
         let (output_tx, _) = broadcast::channel(8);
         let mut scrollback = Scrollback::new(SCROLLBACK_BYTES);
+        // The fixture was drawn for a wide terminal; a host's screen always has its PTY's size.
+        scrollback.resize(24, 160);
         scrollback.append(CLAUDE_READY);
         let state = Arc::new(HostState {
             protocol: false,
@@ -3857,10 +4016,12 @@ mod tests {
                 .await
             }
         });
-        let sent = tokio::task::spawn_blocking(move || input_rx.recv())
-            .await
-            .expect("join")
-            .expect("recv");
+        // A composer that does not show the prompt must fail the test, not hang it.
+        let sent =
+            tokio::task::spawn_blocking(move || input_rx.recv_timeout(Duration::from_secs(10)))
+                .await
+                .expect("join")
+                .expect("Enter was not sent: the composer did not show the prompt");
         assert_eq!(sent.bytes, b"\r");
         if let Some(ack) = sent.written {
             let _ = ack.send(true);

@@ -27,6 +27,7 @@ pub(crate) mod forge;
 mod git_exclude;
 pub mod handoff_eval;
 pub mod hibernation;
+mod host_watch;
 mod interrupt;
 mod ios_sim;
 pub mod jira;
@@ -186,6 +187,31 @@ pub fn agent_for_model(model: &str, requested_agent: Option<&str>) -> Option<&'s
         Some("codex") if inferred == "codex" => Some(inferred),
         _ => None,
     }
+}
+
+/// Runs the named test again in a child process whose Gnomcode home is a temporary folder, so
+/// agent hosts it starts never appear in, or leave records in, the person's real Gnomcode.
+/// True in that child, where the test body runs; the parent only checks that the child passed.
+#[cfg(test)]
+pub(crate) fn isolated_home(test: &str) -> bool {
+    const CHILD: &str = "GNOMCODE_ISOLATED_HOME_TEST";
+    if std::env::var_os(CHILD).is_some() {
+        return true;
+    }
+    let home = tempfile::tempdir().expect("isolated home");
+    let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args(["--exact", test, "--nocapture"])
+        .env(CHILD, "1")
+        .env("GNOMCODE_HOME", home.path())
+        .output()
+        .expect("isolated test process");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    false
 }
 
 #[cfg(test)]
@@ -643,6 +669,9 @@ pub(crate) async fn ensure_conversation_running(
     let guard = db.lock().await;
     guard.reattach_conversation(id, &host, native.as_deref())?;
     guard.save_conversation_launch(&host, &agent, &repo, model.as_deref())?;
+    // The chat is awake again in a new host: a hibernated mark left from before would later
+    // wake a second agent on the same conversation.
+    hibernation::forget_hibernated(&guard, &[guard.conversation_id(id)?.as_str()]);
     if let Some(pid) = bound_profile_id.as_deref() {
         guard.save_conversation_profile(&host, pid)?;
     }
@@ -658,12 +687,64 @@ pub(crate) async fn deliver_conversation_prompt(
     deliver_conversation_prompt_locked(db, id, text).await
 }
 
+/// Checks live turn state when the host supports it, retaining transcript-only safety gates.
+pub(crate) async fn conversation_accepts_prompt(
+    db: &Arc<Mutex<Database>>,
+    id: &str,
+) -> Result<bool, HandoffError> {
+    let database = Arc::clone(db);
+    let conversation = id.to_owned();
+    let (host, transcript_ready, blocked) = tokio::task::spawn_blocking(move || {
+        let guard = database.blocking_lock();
+        let sessions = guard.list_active_sessions(usize::MAX)?;
+        let hosted = gnomcode_pty::list_active_sessions();
+        let native = remote::active_conversation_id(&guard, &conversation, &sessions, &hosted)?;
+        let host = remote::conversation_host(&guard, &conversation, &sessions, &hosted)?.cloned();
+        let observed = sessions.iter().find(|session| session.id == native);
+        let blocked = observed.is_some_and(|session| {
+            session.state == gnomcode_core::SessionState::AwaitingApproval
+                || (session.state == gnomcode_core::SessionState::Error
+                    && !guard
+                        .quota_reset_ready(&session.id, session.last_event_at)
+                        .unwrap_or(false))
+        }) || approvals::global().pending().iter().any(|approval| {
+            approval.session_id == native
+                || native
+                    .split_once(':')
+                    .is_some_and(|(_, id)| approval.session_id == id)
+        });
+        let transcript_ready = observed.is_none_or(|session| {
+            session.state == gnomcode_core::SessionState::Idle
+                || (session.state == gnomcode_core::SessionState::Error && !blocked)
+                || host.as_ref().is_some_and(|host| {
+                    chrono::DateTime::parse_from_rfc3339(&host.started_at)
+                        .is_ok_and(|started| session.last_event_at < started)
+                })
+        });
+        Ok::<_, gnomcode_store::Error>((host, transcript_ready, blocked))
+    })
+    .await
+    .map_err(|_| HandoffError::Launch("Prompt readiness worker stopped".into()))??;
+    if blocked {
+        return Ok(false);
+    }
+    Ok(match host {
+        Some(host) => gnomcode_pty::turn_busy(&host)
+            .await
+            .map_or(transcript_ready, |busy| !busy),
+        None => transcript_ready,
+    })
+}
+
 pub(crate) async fn deliver_conversation_prompt_locked(
     db: &Arc<Mutex<Database>>,
     id: &str,
     text: &str,
 ) -> Result<(), HandoffError> {
     let _ = ensure_conversation_running(db, id).await?;
+    if !conversation_accepts_prompt(db, id).await? {
+        return Err(HandoffError::Busy);
+    }
     let database = Arc::clone(db);
     let conversation = id.to_owned();
     let message = text.to_owned();
@@ -678,21 +759,6 @@ pub(crate) async fn deliver_conversation_prompt_locked(
                 .ok_or(HandoffError::MissingSession)?
                 .clone();
             let native = remote::active_conversation_id(&guard, id, &sessions, &hosted)?;
-            if sessions
-                .iter()
-                .find(|session| session.id == native)
-                .is_some_and(|session| {
-                    session.state != gnomcode_core::SessionState::Idle
-                        && !(session.state == gnomcode_core::SessionState::Error
-                            && guard
-                                .quota_reset_ready(&session.id, session.last_event_at)
-                                .unwrap_or(false))
-                        && chrono::DateTime::parse_from_rfc3339(&record.started_at)
-                            .is_ok_and(|started| session.last_event_at >= started)
-                })
-            {
-                return Err(HandoffError::Busy);
-            }
             let needs_context = guard
                 .conversation_target(id)?
                 .is_some_and(|(_, _, pending)| pending);
