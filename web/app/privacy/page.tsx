@@ -101,7 +101,7 @@ export default function Page() {
           your device&apos;s push service: Google Firebase Cloud Messaging on Android, or the push service of your
           browser (Google, Apple, Mozilla or Microsoft). The message never contains chat text, tool output or file
           paths; its link includes the conversation&apos;s identifier. Delivery records are deleted after a day.
-          Turn notifications off in Settings to remove the push address.
+          Turn notifications off in Settings, or sign out on that device, to remove its push address.
         </p>
       </section>
 

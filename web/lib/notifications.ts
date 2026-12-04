@@ -188,6 +188,7 @@ export interface PushSubscriptionResult {
 type NativePush = {
   requestPermissions(): Promise<{ receive: string }>;
   register(): Promise<void>;
+  unregister?(): Promise<void>;
   addListener(event: string, handler: (value: { value?: string; error?: string; notification?: { data?: { url?: string } } }) => void): Promise<unknown>;
 };
 
@@ -198,17 +199,25 @@ function nativePush(): NativePush | undefined {
 
 let nativeListeners = false;
 const NATIVE_PUSH_KEY = 'noyce-native-push';
+/** This phone's Firebase token, kept so signing out can remove it from the account. */
+const NATIVE_TOKEN_KEY = 'noyce-native-push-token';
+
+/** Registers with Firebase and resolves this phone's token (the same token each time). */
+function nativeToken(push: NativePush, timeoutMs: number): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Notification setup timed out. Try again.')), timeoutMs);
+    void push.addListener('registration', (value) => { clearTimeout(timer); if (value.value) resolve(value.value); });
+    void push.addListener('registrationError', (value) => { clearTimeout(timer); reject(new Error(value.error || 'Notification setup failed.')); });
+    void push.register();
+  });
+}
 
 /** Android app: registers this phone with Firebase and saves its token to the account. */
 async function subscribeNativePush(push: NativePush): Promise<PushSubscriptionResult> {
   const { receive } = await push.requestPermissions();
   if (receive !== 'granted') return { ok: false, error: 'Notification permission was denied.' };
-  const token = await new Promise<string>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('Notification setup timed out. Try again.')), 15000);
-    void push.addListener('registration', (value) => { clearTimeout(timer); if (value.value) resolve(value.value); });
-    void push.addListener('registrationError', (value) => { clearTimeout(timer); reject(new Error(value.error || 'Notification setup failed.')); });
-    void push.register();
-  });
+  const token = await nativeToken(push, 15000);
+  try { localStorage.setItem(NATIVE_TOKEN_KEY, token); } catch { /* storage unavailable */ }
   if (!nativeListeners) {
     nativeListeners = true;
     void push.addListener('pushNotificationActionPerformed', (action) => {
@@ -299,18 +308,48 @@ export async function triggerServerPushTest(): Promise<{ ok: boolean; message: s
   }
 }
 
-/** Revokes only this browser's destination; signing out must not affect other devices. */
-export async function disableDeviceNotifications():Promise<boolean>{
+/** Deletes one push address from the account. Without a session there is nothing to authorize it. */
+async function removeAddress(destination: unknown, timeoutMs: number): Promise<boolean> {
+  const {data:{session}}=await supabase.auth.getSession();
+  if(!session)return true;
+  const response=await fetch('/api/push/subscription',{method:'DELETE',signal:AbortSignal.timeout(timeoutMs),headers:{'Content-Type':'application/json',Authorization:`Bearer ${session.access_token}`},body:JSON.stringify(destination)});
+  return response.ok;
+}
+
+/**
+ * Revokes only this device's destination (browser push or the Android app); other devices keep theirs.
+ * With localOnly the account copy is left alone, for when the account itself is already deleted.
+ */
+export async function disableDeviceNotifications({timeoutMs=10000,localOnly=false}:{timeoutMs?:number;localOnly?:boolean}={}):Promise<boolean>{
   try {
+    const push=nativePush();
+    if(push){
+      let token:string|null=null;
+      try{token=localStorage.getItem(NATIVE_TOKEN_KEY);}catch{/* storage unavailable */}
+      // Phones that enabled notifications before the token was kept: ask Firebase for it again.
+      if(!token && getNotificationPermission()==='granted')token=await nativeToken(push,timeoutMs);
+      if(token && !localOnly && !(await removeAddress({fcm_token:token},timeoutMs)))return false;
+      await push.unregister?.();
+      try{localStorage.removeItem(NATIVE_TOKEN_KEY);localStorage.removeItem(NATIVE_PUSH_KEY);}catch{/* storage unavailable */}
+      return true;
+    }
     if(!('serviceWorker' in navigator))return true;
     const registration=await navigator.serviceWorker.getRegistration();
     const subscription=await registration?.pushManager.getSubscription();
     if(!subscription)return true;
-    const {data:{session}}=await supabase.auth.getSession();
-    if(session){
-      const response=await fetch('/api/push/subscription',{method:'DELETE',signal:AbortSignal.timeout(10000),headers:{'Content-Type':'application/json',Authorization:`Bearer ${session.access_token}`},body:JSON.stringify(subscription)});
-      if(!response.ok)return false;
-    }
+    if(!localOnly && !(await removeAddress(subscription,timeoutMs)))return false;
     return await subscription.unsubscribe();
   }catch{return false;}
+}
+
+/**
+ * Signing out: removes this device's push address while the session can still authorize it.
+ * Never throws and gives up after timeoutMs, so a slow or failed removal never blocks signing out.
+ */
+export function removeDevicePushBeforeSignOut(timeoutMs=3000):Promise<boolean>{
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  return Promise.race([
+    disableDeviceNotifications({timeoutMs}),
+    new Promise<boolean>((resolve)=>{timer=setTimeout(()=>resolve(false),timeoutMs);}),
+  ]).finally(()=>clearTimeout(timer));
 }
