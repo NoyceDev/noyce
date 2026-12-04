@@ -1,0 +1,18 @@
+{
+  "extraKnownMarketplaces": {
+    "agricidaniel-claude-seo": {
+      "source": { "source": "github", "repo": "AgriciDaniel/claude-seo", "ref": "b209a0976b2bf5b1363c537c2505a53c2680316f" }
+    },
+    "geoready": {
+      "source": { "source": "github", "repo": "Auriti-Labs/geo-optimizer-skill", "ref": "8c1d632874c256a4dcfc2d3f0fdf83e13d22808f" }
+    },
+    "openseo": {
+      "source": { "source": "github", "repo": "duckduckdeploy/openseo", "ref": "12b525400539f980668d088ff7154236a2376e88" }
+    }
+  },
+  "enabledPlugins": {
+    "claude-seo@agricidaniel-claude-seo": true,
+    "geo-optimizer@geoready": true,
+    "openseo@openseo": true
+  }
+}

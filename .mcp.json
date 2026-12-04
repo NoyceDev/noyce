@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "search-console": {
+      "command": "uvx",
+      "args": ["mcp-search-console==0.4.2"],
+      "env": {
+        "GSC_CREDENTIALS_PATH": "${GSC_CREDENTIALS_PATH:-}",
+        "GSC_OAUTH_CLIENT_SECRETS_FILE": "${GSC_OAUTH_CLIENT_SECRETS_FILE:-}",
+        "GSC_DATA_STATE": "all"
+      }
+    }
+  }
+}

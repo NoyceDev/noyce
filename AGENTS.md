@@ -104,5 +104,10 @@ Maintain an up-to-date ignored session record under `localdocs/sessions/` throug
   - `caveman` (`juliusbrussee/caveman`) and `ponytail`: required for all agent work to keep token usage low. caveman governs chat and reports (terse, payload verbatim; never applies to code, docs, commits or PRs); ponytail governs code size.
   - `apple-design` (`dickwu/apple-design-skill`): UI/UX review against Apple's Human Interface Guidelines plus a craft lens; `impeccable`: frontend design and polish. Use both for every console, tray, web console and PWA UI change.
   - `rust-quality-gate`, `add-agent-adapter`, `cross-platform-review`, `cut-release`: Noyce-specific runbooks.
+- **SEO and AI-search plugins (`.claude/settings.json`, `.mcp.json`):** use these for any change to the website in `web/app` (pages, metadata, sitemap, robots, llms.txt, structured data).
+  - Plugins, each pinned to a reviewed commit: `claude-seo` (AgriciDaniel/claude-seo; `/seo audit`, technical, schema, content and GEO checks), `geo-optimizer` (Auriti-Labs/geo-optimizer-skill; `geo audit --no-plugins` scores AI-search readiness 0-100), `openseo` (duckduckdeploy/openseo; keyword, rank and audit tools over MCP).
+  - Install once per clone after trusting the folder: `claude plugin install claude-seo@agricidaniel-claude-seo --scope project` (same for `geo-optimizer@geoready` and `openseo@openseo`).
+  - `openseo` needs `OPENSEO_API_KEY` in your environment. The `search-console` MCP server (`mcp-search-console`, read-only) needs `GSC_OAUTH_CLIENT_SECRETS_FILE` or `GSC_CREDENTIALS_PATH` pointing at a Google credentials file outside the repo. Never commit keys or credential files.
+  - Audit tools refuse `localhost`; audit the deployed site (noyce.dev or a Vercel preview URL).
 - Don't add features that aren't in SPEC. Propose them in SPEC (and an ADR if architectural) first.
 - Don't rewrite or delete existing comments and docs that are unrelated to your change.
