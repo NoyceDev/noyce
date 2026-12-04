@@ -93,7 +93,7 @@ export default function LandingPage() {
       <section className="pm-hero" aria-labelledby="hero-title">
         <div className="pm-hero-copy pm-width">
           <h1 id="hero-title">Every coding agent,<br /> at once.</h1>
-          <p>The open-source Agentic Development Environment. Run Claude Code, Codex and Antigravity side by side, each in its own worktree, and step in only when one needs you.</p>
+          <p>{NAME} is the open-source Agentic Development Environment. Run Claude Code, Codex and Antigravity side by side, each in its own worktree, and step in only when one needs you.</p>
           <div className="pm-ctas">
             <Link className="pm-btn pm-btn-primary pm-btn-lg" href="/downloads">{downloadLabel}</Link>
             <a className="pm-btn pm-btn-ghost pm-btn-lg" href="#demo">Try the live demo</a>
@@ -111,7 +111,7 @@ export default function LandingPage() {
       <section className="pm-agents" id="agents" aria-labelledby="agents-title">
         <div className="pm-width pm-agents-head">
           <h2 id="agents-title">Works with the agents you already use</h2>
-          <p>Claude Code, Codex and Antigravity are built in, with their chats, history and limits. Any other coding CLI runs as a terminal agent in its own worktree.</p>
+          <p><a href="https://claude.com/product/claude-code">Claude Code</a>, <a href="https://openai.com/codex/">Codex</a> and <a href="https://antigravity.google/">Antigravity</a> are built in, with their chats, history and limits. Any other coding CLI runs as a terminal agent in its own worktree.</p>
         </div>
         <div className="pm-marquee" aria-hidden="true">
           {agentRows.map((row, r) => <div key={r} className={`pm-marquee-row r${r + 1}`}>

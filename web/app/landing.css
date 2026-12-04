@@ -23,6 +23,8 @@
 .pm-agents-head > * { max-width: 640px; }
 .pm-agents h2 { font: 500 clamp(24px, 2.2vw, 30px)/1.25 var(--pm-display); letter-spacing: -.03em; color: var(--pm-text); }
 .pm-agents-head p { margin-top: 12px; color: var(--pm-text-2); font-size: 16.5px; line-height: 1.6; text-wrap: pretty; }
+.pm-agents-head p a { color: var(--pm-text); text-decoration: underline; text-decoration-color: rgb(255 122 61 / .55); text-underline-offset: 3px; transition: text-decoration-color .2s var(--pm-ease); }
+.pm-agents-head p a:hover { text-decoration-color: var(--pm-orange-text); }
 .pm-marquee { margin-top: 48px; display: grid; gap: 28px; -webkit-mask-image: linear-gradient(90deg, transparent, #000 10%, #000 90%, transparent); mask-image: linear-gradient(90deg, transparent, #000 10%, #000 90%, transparent); }
 .pm-marquee-row { display: flex; width: max-content; animation: pm-scroll 60s linear infinite; }
 .pm-marquee-row.r2 { animation-duration: 75s; animation-direction: reverse; }

@@ -1,13 +1,14 @@
 import type { Metadata } from "next";
 import branding from "../branding.json";
 import packageInfo from "../package.json";
+import { SITE_UPDATED } from "./site";
 
 export function pageMetadata(path: string, title: string, description: string, index = true): Metadata {
   const url = `${branding.baseUrl}${path}`;
   const images = [{ url: `${branding.baseUrl}/og-image.png`, width: 1200, height: 630 }];
   return {
     title: { absolute: title }, description,
-    alternates: { canonical: url },
+    alternates: { canonical: url, types: { "application/rss+xml": [{ url: "/changelog/feed.xml", title: "Noyce changelog" }] } },
     openGraph: { title, description, url, siteName: "Noyce", type: "website", images },
     twitter: { card: "summary_large_image", title, description, images: images.map(image => image.url) },
     robots: { index, follow: index },
@@ -57,6 +58,7 @@ export function buildSoftwareAppJsonLd() {
     "description": "Open-source, local-first Agentic Development Environment for Claude Code, OpenAI Codex and Antigravity: parallel worktrees, Git and pull request review, limit handoffs and encrypted phone control.",
     "url": branding.baseUrl,
     "softwareVersion": packageInfo.version,
+    "dateModified": SITE_UPDATED,
     "releaseNotes": `${branding.baseUrl}/changelog`,
     "screenshot": `${branding.baseUrl}/og-image.png`,
     "inLanguage": "en",
@@ -81,6 +83,7 @@ export function buildWebSiteJsonLd() {
     "@type": "WebSite",
     "name": "Noyce",
     "url": branding.baseUrl,
+    "dateModified": SITE_UPDATED,
     "description": "Open-source Agentic Development Environment for Claude Code, OpenAI Codex and Antigravity: parallel worktrees, pull request review, agent handoffs, usage and quota tracking, and phone control.",
     "publisher": { "@type": "Organization", "name": "Noyce", "url": branding.baseUrl, "logo": `${branding.baseUrl}/icons/noyce-192.png`, "sameAs": ["https://github.com/mwahaj36/gnomcode"] }
   };
@@ -125,7 +128,12 @@ export function buildOrganizationJsonLd() {
     "name": "Noyce",
     "url": branding.baseUrl,
     "logo": `${branding.baseUrl}/icons/noyce-192.png`,
-    "sameAs": ["https://github.com/mwahaj36/gnomcode", "https://www.npmjs.com/package/@noycedev/cli"]
+    "sameAs": ["https://github.com/mwahaj36/gnomcode", "https://www.npmjs.com/package/@noycedev/cli"],
+    "contactPoint": [
+      { "@type": "ContactPoint", "contactType": "customer support", "email": "support@noyce.dev", "availableLanguage": "en" },
+      { "@type": "ContactPoint", "contactType": "privacy", "email": "privacy@noyce.dev", "availableLanguage": "en" },
+      { "@type": "ContactPoint", "contactType": "security", "email": "security@noyce.dev", "availableLanguage": "en" }
+    ]
   };
 }
 
