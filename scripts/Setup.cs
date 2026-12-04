@@ -15,8 +15,8 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("Noyce Setup")]
 [assembly: AssemblyProduct("Noyce")]
 [assembly: AssemblyCompany("Noyce")]
-[assembly: AssemblyVersion("1.5.0.0")]
-[assembly: AssemblyFileVersion("1.5.0.0")]
+[assembly: AssemblyVersion("2.0.0.0")]
+[assembly: AssemblyFileVersion("2.0.0.0")]
 
 public static class DeviceTheme
 {
@@ -131,7 +131,7 @@ public class SetupForm : Form
 
         // Version badge
         Label lblVer = new Label();
-        lblVer.Text = "v1.5.0  ·  64-bit Native";
+        lblVer.Text = "v2.0.0  ·  64-bit Native";
         lblVer.Font = new Font("Segoe UI", 8.0f, FontStyle.Regular);
         lblVer.ForeColor = Color.FromArgb(141, 153, 170);
         lblVer.Location = new Point(36, 431);
@@ -300,7 +300,7 @@ public class SetupForm : Form
                 string uninstallExe = Path.Combine(installDir, "Noyce-Uninstall.exe");
                 string ico = Path.Combine(installDir, "noyce.ico");
                 key.SetValue("DisplayName", "Noyce");
-                key.SetValue("DisplayVersion", "1.5.0");
+                key.SetValue("DisplayVersion", "2.0.0");
                 key.SetValue("Publisher", "Noyce");
                 key.SetValue("DisplayIcon", ico + ",0");
                 key.SetValue("InstallLocation", installDir);

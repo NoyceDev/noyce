@@ -2,7 +2,7 @@
 # Noyce Unix installer. Download and verify before replacing an existing install.
 set -euo pipefail
 
-VERSION="1.5.0"
+VERSION="2.0.0"
 BASE_URL="https://noyce.dev/downloads"
 INSTALL_DIR="${NOYCE_INSTALL_DIR:-${GNOMCODE_INSTALL_DIR:-${HOME}/.local/bin}}"
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"

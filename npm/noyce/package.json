@@ -1,6 +1,6 @@
 {
   "name": "@noycedev/cli",
-  "version": "1.5.0",
+  "version": "2.0.0",
   "description": "Noyce: the open-source Agentic Development Environment for Claude Code, Codex and Antigravity, as a standalone CLI",
   "license": "Apache-2.0",
   "bin": {
@@ -16,13 +16,13 @@
     "node": ">=18"
   },
   "optionalDependencies": {
-    "@noycedev/cli-win32-x64": "1.5.0",
-    "@noycedev/cli-win32-arm64": "1.5.0",
-    "@noycedev/cli-darwin-x64": "1.5.0",
-    "@noycedev/cli-darwin-arm64": "1.5.0",
-    "@noycedev/cli-linux-x64": "1.5.0",
-    "@noycedev/cli-linux-arm64": "1.5.0",
-    "@noycedev/cli-linux-x64-musl": "1.5.0"
+    "@noycedev/cli-win32-x64": "2.0.0",
+    "@noycedev/cli-win32-arm64": "2.0.0",
+    "@noycedev/cli-darwin-x64": "2.0.0",
+    "@noycedev/cli-darwin-arm64": "2.0.0",
+    "@noycedev/cli-linux-x64": "2.0.0",
+    "@noycedev/cli-linux-arm64": "2.0.0",
+    "@noycedev/cli-linux-x64-musl": "2.0.0"
   },
   "scripts": {
     "prepack": "node ../check-release.cjs",

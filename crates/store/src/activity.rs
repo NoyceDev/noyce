@@ -162,7 +162,10 @@ mod tests {
             )
             .expect("rows");
         assert_eq!(db.list_activity_feed_rows(10, None).expect("feed").len(), 1);
-        assert_eq!(db.list_activity_sessions(10, None).expect("sessions").len(), 1);
+        assert_eq!(
+            db.list_activity_sessions(10, None).expect("sessions").len(),
+            1
+        );
     }
 
     #[test]

@@ -1,5 +1,33 @@
 # Changelog
 
+## 2.0.0 - 2026-12-04
+
+Gnomcode is now Noyce. Same app, new name, new look, and a privacy pass. Install it over Gnomcode 1.x: your history, settings, projects, worktrees and agent hooks carry over.
+
+### Breaking changes
+- The command is `noyce` and the npm package is `@noycedev/cli`. The `gnomcode` command and `GNOMCODE_*` variables keep working for two releases.
+- The website, web app and Android app move to noyce.dev, and Remote uses relay.noyce.dev. Phones and browsers sign in and pair again once.
+- Gnomcode 1.x does not update itself to 2.0. Install 2.0 from noyce.dev.
+- Signing in on the desktop no longer turns on Remote or account sync. Turn them on in Settings. Desktops that already had them on keep them.
+
+### Features
+- New look in the Lahore Heat colours, and a rebuilt website.
+- Settings > Devices and phone on the web and Android app lists your desktops and paired devices, with Remove.
+- Settings > Account on the web and Android app can export your account data and delete your account.
+- `noyce doctor --network` lists every server Noyce can contact and whether it is on for this install.
+
+### Privacy
+- A paired phone or browser loses access after 90 days without connecting.
+- Activity records are deleted after 30 days, and deleting a chat's history also deletes its attachments.
+- Signing out on the web or Android app removes that device's push address.
+- New privacy notice, terms and trademark policy.
+
+### Fixes
+- The Activity pane loads again; it failed on every desktop.
+- The phone message box stays on one row, and the Activity pane matches the other panes.
+- The sign-in page uses the site header, with no duplicate theme switches.
+- Badges are plain text instead of pills.
+
 ## 1.5.0 - 2026-12-03
 
 Gnomcode becomes a full agent development environment. Everything since 1.4.0:
