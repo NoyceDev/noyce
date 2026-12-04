@@ -2,7 +2,9 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { Change, Chat, GitBranch, Source } from '../data/source';
 import { Icon } from '../ui/Icon';
+import { ProjectTrustBadge } from '../ui/ProjectTrust';
 import { JiraPicker } from './JiraPicker';
+import { ExportChatMenu } from '../ui/ExportChat';
 import type { JiraSessionLink } from '../ui/jira';
 
 export function SessionToolbar({
@@ -17,6 +19,9 @@ export function SessionToolbar({
   previewPorts,
   onRefresh,
   onToast,
+  leading,
+  trailing,
+  remoteHost,
 }: {
   source: Source;
   chat: Chat;
@@ -29,6 +34,12 @@ export function SessionToolbar({
   previewPorts?: ReactNode;
   onRefresh: () => void;
   onToast: (m: string) => void;
+  /** Shown first in the row, before the folder (the pane's drag handle). */
+  leading?: ReactNode;
+  /** Shown last in the row (the Add pane button). */
+  trailing?: ReactNode;
+  /** The agent runs on this SSH host: the Git pane and Sync work on local folders, so they are hidden. */
+  remoteHost?: string;
 }) {
   const [busy, setBusy] = useState(false);
   const [jiraLink, setJiraLink] = useState<JiraSessionLink | null>(null);
@@ -66,10 +77,12 @@ export function SessionToolbar({
   return (
     <div className="session-toolbar" role="region" aria-label="Session Git toolbar">
       <div className="st-left">
+        {leading}
         <span className="st-repo ellipsis" title={chat.workspace || repoLabel}>
           <Icon name="folder" size={14} />
           <span className="ellipsis">{repoLabel}</span>
         </span>
+        <ProjectTrustBadge source={source} chat={chat} />
       </div>
 
       <div className="st-right">
@@ -78,12 +91,12 @@ export function SessionToolbar({
           type="button"
           className="btn sm st-git-btn"
           aria-pressed={gitPaneOpen}
-          aria-label={`Git: ${branch || 'no branch'}${isDirty ? ', uncommitted changes' : ''}${stashCount > 0 ? `, ${stashCount} stash${stashCount === 1 ? '' : 'es'}` : ''}`}
-          title={`Open Git pane (${branch || 'No branch'}) · Ctrl+Shift+G`}
+          aria-label={`Git: ${branch || 'no branch'}${remoteHost ? ` on ${remoteHost}` : ''}${isDirty ? ', uncommitted changes' : ''}${stashCount > 0 ? `, ${stashCount} stash${stashCount === 1 ? '' : 'es'}` : ''}`}
+          title={`Open Git pane (${branch || 'No branch'}${remoteHost ? ` on ${remoteHost}` : ''}) · Ctrl+Shift+G`}
           onClick={onOpenGit}
         >
           <Icon name="branch" size={13} />
-          <span className="ellipsis mono">{branch || 'Git'}</span>
+          <span className="ellipsis mono st-label">{remoteHost ? (branch ? `${branch} on ${remoteHost}` : `On ${remoteHost}`) : branch || 'Git'}</span>
           {isDirty && <span className="st-dirty-dot" aria-hidden="true" title="Uncommitted changes" />}
           {stashCount > 0 && <span className="badge st-stash-badge" aria-label={`${stashCount} stashes`}>{stashCount}</span>}
         </button>
@@ -109,8 +122,8 @@ export function SessionToolbar({
             </button>
           </span>
         ) : (
-          <button type="button" className="btn sm" aria-label="Link Jira issue" onClick={() => setJiraPickerOpen(true)}>
-            Jira
+          <button type="button" className="btn sm st-jira" aria-label="Link Jira issue" title="Link Jira issue" onClick={() => setJiraPickerOpen(true)}>
+            <Icon name="issue" size={13} /><span className="st-label">Jira</span>
           </button>
         ))}
 
@@ -141,6 +154,9 @@ export function SessionToolbar({
             <span className="tabular">{gitBranch.behind}&darr; {gitBranch.ahead}&uarr;</span>
           </button>
         )}
+
+        <ExportChatMenu source={source} chat={chat} onToast={onToast} />
+        {trailing}
       </div>
     </div>
   );

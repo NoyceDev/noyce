@@ -1,9 +1,11 @@
 import { Select, SelectOption } from '../ui/Select';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useId, useState } from 'react';
 import type { Chat, Source } from '../data/source';
 import { Icon } from '../ui/Icon';
 import { LoadError, LoadingState, SkRows } from '../ui/Skeleton';
 import { reason } from '../ui/format';
+import { SectionHelp } from '../ui/SectionHelp';
+import { useBusy } from '../ui/busy';
 
 interface TaskItem {
   id: string;
@@ -35,6 +37,7 @@ export function TasksSection({ source, chat, onToast }: {
   chat: Chat;
   onToast: (message: string) => void;
 }) {
+  const uid = useId();
   const [open, setOpen] = useState(false);
   const [provider, setProvider] = useState<'github' | 'linear'>('github');
   const [stateFilter, setStateFilter] = useState<'open' | 'closed' | 'all'>('open');
@@ -49,6 +52,8 @@ export function TasksSection({ source, chat, onToast }: {
   const [selected, setSelected] = useState<TaskItem | null>(null);
   const [preview, setPreview] = useState<TaskPreview | null>(null);
   const [startingWorktree, setStartingWorktree] = useState(false);
+  // Each action runs once at a time: a second press before the first answers does nothing.
+  const busy = useBusy();
 
   const loadTasks = useCallback(() => {
     setLoading(true);
@@ -135,39 +140,56 @@ export function TasksSection({ source, chat, onToast }: {
     }
   };
 
-  const sendContext = async () => {
+  const sendContext = () => busy.run('send', async () => {
     if (!preview?.context) return;
+    setError('');
     try {
       await source.send(chat.id, preview.context);
       onToast(`Sent ${preview.key} context to chat`);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not send task context');
+      setError(`Could not send the task details${cause instanceof Error && cause.message ? `: ${cause.message.replace(/\.$/, '')}` : ''}. Nothing was sent; try again.`);
     }
-  };
+  });
 
   return (
     <div>
       <button type="button" className="ov-row" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
         <Icon name="check" /><span className="grow">Tasks</span>
         <span className="meta">{provider === 'github' ? 'GitHub' : 'Linear'}</span>
+        <Icon name={open ? 'chevronDown' : 'chevronRight'} size={14} />
       </button>
       {open && (
-        <div style={{ display: 'grid', gap: 8, padding: '6px 4px 10px' }}>
-          <div className="row" style={{ gap: 'var(--s2)', flexWrap: 'wrap' }}>
-            <button type="button" className="btn sm" aria-pressed={provider === 'github'}
-              onClick={() => { setProvider('github'); setPage(0); setSelected(null); }}>GitHub</button>
-            <button type="button" className="btn sm" aria-pressed={provider === 'linear'}
-              onClick={() => { setProvider('linear'); setPage(0); setSelected(null); }}>Linear</button>
-            <Select aria-label="Task state filter" value={stateFilter}
-              onValueChange={(nextValue) => { setStateFilter(nextValue as 'open' | 'closed' | 'all'); setPage(0); }}>
-              <SelectOption value="open">Open</SelectOption>
-              <SelectOption value="closed">Closed</SelectOption>
-              <SelectOption value="all">All</SelectOption>
-            </Select>
-            <button type="button" className="btn sm" disabled={loading} onClick={loadTasks}>Refresh</button>
+        <div className="ov-sec-body">
+          <SectionHelp doc="tasks" topic="Tasks">
+            Start work from a GitHub issue or Linear ticket. Pick one to create a branch and worktree for it, or send its details to the agent in this chat.
+          </SectionHelp>
+          <div className="dev-tabs-row">
+            <div className="ov-seg" role="group" aria-label="Task source">
+              <button type="button" className="dev-tab" aria-pressed={provider === 'github'}
+                onClick={() => { setProvider('github'); setPage(0); setSelected(null); }}>GitHub</button>
+              <button type="button" className="dev-tab" aria-pressed={provider === 'linear'}
+                onClick={() => { setProvider('linear'); setPage(0); setSelected(null); }}>Linear</button>
+            </div>
+            <button type="button" className="icon-btn dev-refresh" aria-label="Refresh tasks" title="Refresh tasks" disabled={loading} onClick={loadTasks}>
+              <Icon name="refresh" size={14} />
+            </button>
           </div>
-          <input type="search" aria-label="Search tasks" placeholder="Filter tasks..."
-            value={query} onChange={(e) => { setQuery(e.target.value); setPage(0); }} />
+          <div className="ov-field-pair ov-field-pair-wide">
+            <div className="ov-field">
+              <label className="ov-field-label" htmlFor={`${uid}-q`}>Find a task</label>
+              <input id={`${uid}-q`} type="search" placeholder="Title or number"
+                value={query} onChange={(e) => { setQuery(e.target.value); setPage(0); }} />
+            </div>
+            <div className="ov-field">
+              <label className="ov-field-label" htmlFor={`${uid}-state`}>Show</label>
+              <Select id={`${uid}-state`} aria-label="Show" value={stateFilter}
+                onValueChange={(nextValue) => { setStateFilter(nextValue as 'open' | 'closed' | 'all'); setPage(0); }}>
+                <SelectOption value="open">Open</SelectOption>
+                <SelectOption value="closed">Closed</SelectOption>
+                <SelectOption value="all">All</SelectOption>
+              </Select>
+            </div>
+          </div>
           {staleWarning && <p className="faint small" role="status">{staleWarning}</p>}
           {unavailable && <p className="ov-empty">{unavailable}</p>}
           <LoadingState
@@ -194,30 +216,31 @@ export function TasksSection({ source, chat, onToast }: {
             </button>
           ))}
           {(page > 0 || hasMore) && (
-            <div className="row" style={{ gap: 'var(--s2)', justifyContent: 'space-between' }}>
-              <button type="button" className="btn sm" disabled={page === 0 || loading} onClick={() => setPage((p) => Math.max(0, p - 1))}>Previous</button>
+            <div className="row" style={{ gap: 'var(--s2)', justifyContent: 'space-between', alignItems: 'center' }}>
+              <button type="button" className="btn sm outline" disabled={page === 0 || loading} onClick={() => setPage((p) => Math.max(0, p - 1))}>Previous</button>
               <span className="faint small">Page {page + 1}</span>
-              <button type="button" className="btn sm" disabled={!hasMore || loading} onClick={() => setPage((p) => p + 1)}>Next</button>
+              <button type="button" className="btn sm outline" disabled={!hasMore || loading} onClick={() => setPage((p) => p + 1)}>Next</button>
             </div>
           )}
           {selected && (
-            <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 8, display: 'grid', gap: 'var(--s2)' }}>
+            <div className="dev-card">
               <div className="row" style={{ gap: 'var(--s2)', alignItems: 'center' }}>
-                <strong className="ellipsis">{selected.key} {selected.title}</strong>
+                <strong className="ellipsis grow">{selected.key} {selected.title}</strong>
                 {isSafeExternalUrl(selected.url, selected.provider) && (
                   <a href={selected.url!} target="_blank" rel="noopener noreferrer" className="meta">Open</a>
                 )}
               </div>
               {selected.summary && <p className="faint small" style={{ margin: 0 }}>{selected.summary}</p>}
               {preview && <p className="faint small" style={{ margin: 0 }}>Branch: <code>{preview.branch}</code></p>}
-              <div className="row" style={{ gap: 'var(--s2)', flexWrap: 'wrap' }}>
-                <button type="button" className="btn sm" disabled={!chat.workspace || startingWorktree} onClick={() => { void startWorktree(); }}>
+              <div className="ov-actions">
+                <button type="button" className="btn sm primary" disabled={!chat.workspace || startingWorktree} onClick={() => { void busy.run('worktree', startWorktree); }}>
                   {startingWorktree ? 'Creating...' : 'Create worktree'}
                 </button>
-                <button type="button" className="btn sm" disabled={!preview || chat.managed === false} onClick={() => { void sendContext(); }}>
-                  Send context
+                <button type="button" className="btn sm outline" disabled={!preview || chat.managed === false || busy.busy('send')} onClick={() => { void sendContext(); }}>
+                  {busy.busy('send') ? 'Sending...' : 'Send details to agent'}
                 </button>
               </div>
+              {!chat.workspace && <p className="ov-field-hint">Open this chat in a project folder to create a worktree.</p>}
             </div>
           )}
         </div>

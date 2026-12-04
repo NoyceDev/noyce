@@ -55,21 +55,21 @@ export function WorkersSettings({ source }: { source: Source }) {
       <div className="set-card">
         <div className="set-row">
           <div className="grow"><div>Stop starting workers at</div><div className="set-desc">A worker is refused when its provider has used this much of its tightest limit. Override per provider below.</div></div>
-          <label className="wk-num">Default stop (% used)<input type="number" min="1" max="100" step="1" value={stop} onChange={(e) => { setStop(e.target.value); setSaved(false); }} /></label>
+          <label className="wk-num"><span className="sr-only">Default stop (% used)</span><input type="number" min="1" max="100" step="1" value={stop} onChange={(e) => { setStop(e.target.value); setSaved(false); }} /></label>
         </div>
         {agents.map((a) => (
           <div className="set-row" key={a.provider}>
             <div className="grow"><div>{a.name}</div><div className="set-desc">{limitLabel(a.used_pct)}</div></div>
-            <label className="wk-num">{a.name} stop (% used)<input type="number" min="1" max="100" step="1" placeholder={stop} value={perAgent[a.provider] ?? ''} onChange={(e) => { setPerAgent({ ...perAgent, [a.provider]: e.target.value }); setSaved(false); }} /></label>
+            <label className="wk-num"><span className="sr-only">{a.name} stop (% used)</span><input type="number" min="1" max="100" step="1" placeholder={stop} value={perAgent[a.provider] ?? ''} onChange={(e) => { setPerAgent({ ...perAgent, [a.provider]: e.target.value }); setSaved(false); }} /></label>
           </div>
         ))}
         <div className="set-row">
           <div className="grow"><div>Call a worker stalled after</div><div className="set-desc">A running agent that prints nothing for this long is marked stalled so you can look at it.</div></div>
-          <label className="wk-num">Stall time (minutes)<input type="number" min="1" max="1440" step="1" value={stall} onChange={(e) => { setStall(e.target.value); setSaved(false); }} /></label>
+          <label className="wk-num"><span className="sr-only">Stall time (minutes)</span><input type="number" min="1" max="1440" step="1" value={stall} onChange={(e) => { setStall(e.target.value); setSaved(false); }} /></label>
         </div>
         <div className="set-row">
           <div className="grow"><div>Project check command</div><div className="set-desc">Run in each finished worker's worktree before a pull request. Leave empty to detect npm test or cargo test.</div></div>
-          <label className="wk-cmd">Check command<input type="text" maxLength={500} placeholder="npm test" value={checks} onChange={(e) => { setChecks(e.target.value); setSaved(false); }} /></label>
+          <label className="wk-cmd"><span className="sr-only">Check command</span><input type="text" maxLength={500} placeholder="npm test" value={checks} onChange={(e) => { setChecks(e.target.value); setSaved(false); }} /></label>
         </div>
         <div className="set-row">
           <div className="grow">

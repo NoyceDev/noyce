@@ -32,7 +32,7 @@ async fn independent_agent_drops_parent_markers_but_preserves_provider_and_restr
         let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
             .args(["--exact", "environment_tests::independent_agent_drops_parent_markers_but_preserves_provider_and_restrictions", "--nocapture"])
             .env("NOYCE_TEST_AGENT_ENV_CHILD", &binary).env("NOYCE_HOME", home.path())
-            .env("CLAUDECODE", "1").env("CLAUDE_CODE_SESSION_ID", "test-parent").env("CLAUDE_CODE_CHILD_SESSION", "1")
+            .env("CLAUDECODE", "1").env("CLAUDE_CODE_SESSION_ID", "test-parent").env("CLAUDE_CODE_CHILD_SESSION", "1").env("CLAUDE_CODE_ENTRYPOINT", "claude-vscode")
             .env("CLAUDE_CODE_USE_BEDROCK", "test-provider").env("CLAUDE_CODE_CHROME_MCP_ORG_DENIED", "test-denied")
             .output().expect("isolated test process");
         assert!(

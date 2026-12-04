@@ -3,6 +3,8 @@
 
 mod account_devices;
 mod accounts;
+mod agent_commands;
+mod agent_graph;
 #[cfg(test)]
 mod agy_resume_tests;
 mod agy_usage;
@@ -12,11 +14,16 @@ pub mod approvals;
 mod attachments;
 mod automation;
 mod automation_runs;
+mod bot_inbound;
 mod bot_memory;
+mod bot_publish;
 mod bots;
 mod browser_commands;
+pub(crate) mod changes;
+mod chat_export;
 mod chat_images;
 mod cloud_worktree;
+mod commit_writer;
 mod conflicts;
 mod continue_here;
 mod desktop_control;
@@ -24,7 +31,9 @@ mod dictation;
 pub mod doctor;
 pub mod features;
 pub(crate) mod forge;
+mod git_actions;
 mod git_exclude;
+mod github_bot;
 pub mod handoff_eval;
 pub mod hibernation;
 mod host_watch;
@@ -32,18 +41,22 @@ mod interrupt;
 mod ios_sim;
 pub mod jira;
 pub mod legacy_settings;
+mod linear_bot;
+mod live_ingest;
 mod lsp;
-mod mcp_gateway;
 pub mod mcp_server;
+mod mcp_servers;
 pub mod model_catalog;
 pub mod onboarding;
 mod orchestration;
 mod playwright_preset;
 mod plugins;
 pub mod pr_loop;
+mod pr_review;
 pub mod pro;
 mod profiles;
 mod project_dir;
+mod project_trust;
 pub mod proof;
 mod quick_actions;
 pub mod remote;
@@ -51,11 +64,18 @@ mod remote_design;
 mod remote_trust;
 mod repo_triggers;
 mod retention;
+mod schedule;
 mod session_artifacts;
 mod session_changes;
 mod session_setup;
+mod side_chat;
 pub mod slack;
+mod slack_catchup;
+mod slack_socket;
+mod spend_watch;
 mod ssh;
+mod ssh_host;
+mod ssh_remote;
 pub mod sync;
 mod tasks;
 pub mod update;
@@ -750,7 +770,7 @@ pub(crate) async fn deliver_conversation_prompt_locked(
     let database = Arc::clone(db);
     let conversation = id.to_owned();
     let message = text.to_owned();
-    let (record, prompt, needs_context) =
+    let (record, prompt, needs_context, side_seeded) =
         tokio::task::spawn_blocking(move || -> Result<_, HandoffError> {
             let id = conversation.as_str();
             let text = message.as_str();
@@ -764,6 +784,10 @@ pub(crate) async fn deliver_conversation_prompt_locked(
             let needs_context = guard
                 .conversation_target(id)?
                 .is_some_and(|(_, _, pending)| pending);
+            // A side chat's first message carries the main chat's brief (side_chat.rs).
+            let side_seed = (!needs_context)
+                .then(|| side_chat::pending_seed(&guard, &record.session_id, text))
+                .flatten();
             let prompt = if needs_context {
                 let (events, title) =
                     remote::conversation_handoff_chat(&guard, id, &native, &sessions)?;
@@ -771,10 +795,12 @@ pub(crate) async fn deliver_conversation_prompt_locked(
                     noyce_adapters::antigravity::clean_stored_conversation(events),
                 );
                 continuation_prompt_with_title(&events, text, title.as_deref())
+            } else if let Some(seed) = &side_seed {
+                side_chat::seeded(seed, text)
             } else {
                 text.to_owned()
             };
-            Ok((record, prompt, needs_context))
+            Ok((record, prompt, needs_context, side_seed.is_some()))
         })
         .await
         .map_err(|_| HandoffError::Launch("Handoff storage worker stopped".into()))??;
@@ -788,6 +814,9 @@ pub(crate) async fn deliver_conversation_prompt_locked(
         db.lock()
             .await
             .conversation_context_delivered(&record.session_id)?;
+    }
+    if side_seeded {
+        side_chat::seed_delivered(&*db.lock().await, &record.session_id);
     }
     Ok(())
 }
@@ -1157,7 +1186,9 @@ async fn run_reconcile_loop<F>(
             tracing::warn!("ingestion pass failed: {error}");
             0
         });
-        watcher.record_scan(dirty || ingested > 0);
+        // While a chat Noyce started runs, sweeps keep their base interval so its new log is
+        // found quickly even where no change notification arrives (a WSL share).
+        watcher.record_scan(dirty || ingested > 0 || live_ingest::holds_sweeps());
     }
 }
 
@@ -1176,6 +1207,8 @@ impl DaemonOrchestrator {
     /// Returns [`Error::Store`] if the database cannot be opened.
     pub fn new(db_path: &Path, poll_interval: Duration) -> Result<Self, Error> {
         let db = Database::open(db_path)?;
+        // Every launch from here on starts its agent with its project's trust level.
+        project_trust::init(&db);
         Ok(Self {
             db: Arc::new(Mutex::new(db)),
             db_path: db_path.to_path_buf(),
@@ -1201,6 +1234,7 @@ impl DaemonOrchestrator {
     /// with a slow idle fallback scan; plain `poll_interval` polling if the watcher fails.
     pub fn spawn_reconciler(&self) -> JoinHandle<()> {
         let db_path = self.db_path.clone();
+        let db_path_live = self.db_path.clone();
         let interval = self.poll_interval;
 
         tokio::spawn(async move {
@@ -1218,18 +1252,25 @@ impl DaemonOrchestrator {
             if !watching {
                 tracing::warn!("file watcher unavailable; polling every {interval:?}");
             }
+            // Running chats' logs are followed closely between sweeps (see `live_ingest`).
+            let live = live_ingest::Live::new(watcher.live_feed());
+            let _follower = live_ingest::spawn(db_path_live, Arc::clone(&live));
             run_reconcile_loop(interval, watching, &mut watcher, move || {
-                let result = ingest_all(&mut ingest_db);
+                let followed = live.followed();
+                let report = noyce_ingest::ingest_all_report(&mut ingest_db, &|path| {
+                    followed.contains(path)
+                });
+                let hosted = noyce_pty::list_active_sessions();
                 if let Ok(sessions) = ingest_db.list_active_sessions(usize::MAX)
-                    && remote::sync_conversation_bindings(
-                        &ingest_db,
-                        &sessions,
-                        &noyce_pty::list_active_sessions(),
-                    )
-                    .is_err()
+                    && remote::sync_conversation_bindings(&ingest_db, &sessions, &hosted).is_err()
                 {
                     tracing::warn!("conversation binding could not be saved");
                 }
+                let result = report.map(|report| {
+                    let records = report.records;
+                    live.after_sweep(&ingest_db, report, &hosted);
+                    records
+                });
                 let _ = ingest_db.reconcile_antigravity_projects();
                 let _ = noyce_ingest::reproject_all(&mut ingest_db);
                 if let Err(error) = pro::run_guardrails(&ingest_db) {
@@ -1288,7 +1329,7 @@ impl DaemonOrchestrator {
                     automation::sync_keep_awake(&db, &mut awake).await;
                 }
             };
-            tokio::join!(workers, messages);
+            tokio::join!(workers, messages, bot_inbound::serve(db.clone()));
         })
     }
 
@@ -1300,6 +1341,12 @@ impl DaemonOrchestrator {
     /// Starts watching lead-chat workers: finish, stall and failure detection and their pipeline.
     pub fn spawn_workers(&self) -> JoinHandle<()> {
         workers::spawn(Arc::clone(&self.db))
+    }
+
+    /// Starts watching orchestration plan workers: marks them done or failed and starts the
+    /// workers that were waiting on them.
+    pub fn spawn_orchestration(&self) -> JoinHandle<()> {
+        orchestration::spawn(Arc::clone(&self.db))
     }
 
     /// Returns a clone of the database lock for use by API handlers.

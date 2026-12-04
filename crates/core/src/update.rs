@@ -77,6 +77,23 @@ pub enum UpdateStateKind {
     Error,
 }
 
+/// How this copy of Noyce moves to a newer version.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateMethod {
+    /// The desktop app downloads and verifies the installer itself, then installs on restart.
+    #[default]
+    InApp,
+    /// The person downloads the new version from the downloads page (`update_url`); nothing
+    /// is downloaded for them, since the release has no installer this copy can run.
+    Download,
+    /// Installed from npm: the person runs `update_command`; no installer is downloaded.
+    Npm,
+}
+
+/// npm command that updates a CLI installed from npm.
+pub const NPM_UPDATE_COMMAND: &str = "npm install -g @noycedev/cli@latest";
+
 /// Snapshot exposed to Electron and local console Settings via `/api/v1/update/status`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateStatus {
@@ -96,6 +113,15 @@ pub struct UpdateStatus {
     pub last_checked_at: Option<String>,
     /// Short non-fatal error summary when in `Error` state.
     pub last_error: Option<String>,
+    /// How this copy updates: in the app, from the downloads page, or with npm.
+    #[serde(default)]
+    pub method: UpdateMethod,
+    /// Downloads page to open when `method` is `download`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_url: Option<String>,
+    /// Command to run when `method` is `npm`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_command: Option<String>,
 }
 
 impl UpdateStatus {
@@ -115,6 +141,9 @@ impl UpdateStatus {
             auto_update_enabled,
             last_checked_at: None,
             last_error: None,
+            method: UpdateMethod::InApp,
+            update_url: None,
+            update_command: None,
         }
     }
 }

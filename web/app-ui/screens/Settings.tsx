@@ -3,6 +3,8 @@
 import { Select, SelectOption } from '../ui/Select';
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import type { DesktopApi, Source } from '../data/source';
+import { ProjectTrustList } from '../ui/ProjectTrust';
+import { openSetup } from '../ui/Onboarding';
 import { Icon } from '../ui/Icon';
 import { PasswordInput } from '../ui/PasswordInput';
 import { LoadingState, SkInline, SkRows, SkSettings } from '../ui/Skeleton';
@@ -13,10 +15,16 @@ import { disableDeviceNotifications, getNotificationPermission, requestNotificat
 import { bytes, reason } from '../ui/format';
 import { notifyDesktopAccountChanged, onDesktopAccountChanged } from '../ui/account-status';
 import { Confirm } from '../ui/Confirm';
+import { CopyButton } from '../ui/Copy';
+import { checkRank, checkStatus, codeSegments, stepAction, stepState, type SetupStep } from '../ui/setup-steps';
+import { autoUpdateCopy, describeUpdate, type UpdateStatus } from '../ui/update-status';
 import { GenericCliSettings } from './GenericCliSettings';
+import { PluginsPanel, PluginThemes } from './PluginsSettings';
 import { WorkersSettings } from './WorkersSettings';
 import { AccountDevices } from './AccountDevices';
 import { SlackSettings } from './SlackSettings';
+import { McpServersSettings } from './McpServersSettings';
+import { useDataChanged, type ChangeFeed } from '../data/changes';
 import { deleteAccount, exportAccountData } from '../data/account-privacy';
 import { saveToDevice } from '../ui/save';
 
@@ -24,7 +32,7 @@ import { explainServiceError } from '../ui/service-error';
 import { isValidJiraProjectKey, isValidJiraSiteUrl, type JiraConfigPublic, type JiraIssue, type JiraProjectTransitions, type JiraTestResult, type JiraTransition } from '../ui/jira';
 /** Where account requests go when the app cannot do them (matches the privacy notice). */
 const PRIVACY_EMAIL = 'privacy@noyce.dev';
-const SECTIONS = ['General', 'Agents', 'Bitbucket', 'GitLab', 'Jira', 'Quick actions', 'Notifications', 'Slack', 'Devices and phone', 'Account', 'Appearance', 'Plugins', 'Security', 'Advanced', 'Diagnostics', 'About'] as const;
+const SECTIONS = ['General', 'Agents', 'MCP servers', 'Bitbucket', 'GitLab', 'Jira', 'Quick actions', 'Notifications', 'Slack', 'Devices and phone', 'Account', 'Appearance', 'Plugins', 'Security', 'Advanced', 'Diagnostics', 'About'] as const;
 export type SettingsSection = (typeof SECTIONS)[number];
 type Section = SettingsSection;
 /** What the website and phone can change; the rest is set on the desktop itself. */
@@ -69,20 +77,31 @@ export function Group({ title, children }: { title?: string; children: ReactNode
   );
 }
 
+/** Step-by-step setup guides on noyce.dev for the integration sections. */
+const INTEGRATION_GUIDES: Record<string, string> = { Slack: 'slack-integration', Jira: 'jira-integration', GitLab: 'gitlab-integration', Bitbucket: 'bitbucket-integration', 'MCP servers': 'mcp-servers' };
+
 /** Loads a desktop setting and offers a save that reloads it; errors show inline. */
 function useSetting<T>(api: DesktopApi | null, path: string) {
   const [value, setValue] = useState<T | null>(null);
   const [error, setError] = useState('');
   const [loadReason, setLoadReason] = useState('');
+  // Only the newest read may land: an older answer arriving late would show a value from before the save.
+  const latest = useRef(0);
+  const fetchValue = useCallback(async () => {
+    if (!api) return;
+    const ticket = ++latest.current;
+    const next = await api.get<T>(path);
+    if (ticket === latest.current) setValue(next);
+  }, [api, path]);
   const load = useCallback(() => {
     if (!api) return;
     setError(''); setLoadReason('');
-    api.get<T>(path).then(setValue).catch((e: unknown) => {
+    fetchValue().catch((e: unknown) => {
       const why = e instanceof Error && e.message ? e.message : 'the desktop did not answer';
       setLoadReason(why);
       setError(`Could not load this setting: ${why}.`);
     });
-  }, [api, path]);
+  }, [api, fetchValue]);
   useEffect(load, [load]);
   const save = async (fn: () => Promise<unknown>) => {
     setError('');
@@ -91,6 +110,8 @@ function useSetting<T>(api: DesktopApi | null, path: string) {
       load();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not save.');
+      // A failed action can still have changed part of the setting: show what the desktop holds now.
+      fetchValue().catch(() => undefined);
     }
   };
   return { value, setValue, error, loadReason, save, reload: load };
@@ -130,12 +151,18 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira }: {
           <div className="set-head">
             <button type="button" className="icon-btn set-back" aria-label="Back to settings" onClick={() => setSection(null)}><Icon name="back" size={18} /></button>
             <h1 id="settings-title">{section}</h1>
+            {INTEGRATION_GUIDES[section] && (
+              // Opens in the person's browser (the desktop app routes target=_blank links there).
+              <a className="btn outline set-guide" href={`https://noyce.dev/docs/${INTEGRATION_GUIDES[section]}`} target="_blank" rel="noopener noreferrer" aria-label={`${section} setup guide, opens in your browser`}>
+                <Icon name="external" size={14} />Setup guide
+              </a>
+            )}
             <button type="button" className="icon-btn" aria-label="Close settings" onClick={onClose}><Icon name="close" size={18} /></button>
           </div>
           {section === 'Account' && source.account && <AccountWeb source={source} />}
           {section === 'Notifications' && source.kind === 'account' && <DevicePush />}
           {section === 'Security' && (source.kind === 'account' ? <Group title="Lock this device"><div className="set-row"><AppLockSettings /></div></Group> : <p className="set-desc">Your desktop is protected by your computer's sign-in. App lock is available in the phone app and website.</p>)}
-          {section === 'Devices and phone' && source.kind === 'account' && <AccountDevices />}
+          {section === 'Devices and phone' && source.kind === 'account' && <AccountDevices source={source} />}
           {section === 'Quick actions' && <QuickActions source={source} />}
           {section === 'Plugins' && <PluginsPanel source={source} />}
           {section === 'Notifications' && <Notifications source={source} />}
@@ -146,10 +173,11 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira }: {
               {section === 'General' && api && <General api={api} />}
               {section === 'Agents' && api && <><Agents api={api} />{source.kind === 'local' && onLaunched && <GenericCliSettings api={api} source={source} onLaunched={onLaunched} />}{source.kind === 'local' && <WorkersSettings source={source} />}</>}
               {section === 'Slack' && api && <SlackSettings api={api} />}
+              {section === 'MCP servers' && api && <McpServersSettings api={api} source={source} />}
               {section === 'Bitbucket' && api && <BitbucketSettings api={api} />}
-              {section === 'Devices and phone' && api && <Devices api={api} onOpenAccount={() => setSection('Account')} />}
+              {section === 'Devices and phone' && api && <Devices api={api} source={source} onOpenAccount={() => setSection('Account')} />}
               {section === 'Account' && api && <Account api={api} />}
-              {section === 'Appearance' && <Appearance />}
+              {section === 'Appearance' && <Appearance source={source} />}
               {section === 'GitLab' && api && <GitLabSettings api={api} />}
               {section === 'Jira' && api && <JiraSettings api={api} onOpenIssues={onOpenJira} />}
               {section === 'Advanced' && api && <Advanced api={api} />}
@@ -160,117 +188,6 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira }: {
         </div>}
       </div>
     </div>
-  );
-}
-
-const SAMPLE_PLUGIN = `schema_version = 1
-id = "nord-contrast"
-name = "Nord Contrast"
-version = "1.0.0"
-capabilities = ["theme"]
-[theme]
-bg = "#0f1117"
-fg = "#e6e8ee"`;
-
-type InstalledPlugin = { manifest: { id: string; name: string; version: string; capabilities: string[] }; enabled: boolean; contrast_ratio?: number | null };
-
-function PluginsPanel({ source }: { source: Source }) {
-  const [plugins, setPlugins] = useState<InstalledPlugin[] | null>(null);
-  const [canRollback, setCanRollback] = useState(false);
-  const [manifest, setManifest] = useState(SAMPLE_PLUGIN);
-  const [preview, setPreview] = useState('');
-  const [error, setError] = useState('');
-
-  const load = useCallback(() => {
-    source.command({ type: 'plugin_list' }, 'plugin_list', 5000)
-      .then((r) => {
-        setPlugins(Array.isArray(r.plugins) ? (r.plugins as InstalledPlugin[]) : []);
-        setCanRollback(Boolean(r.can_rollback));
-      })
-      .catch((e: Error) => { setError(e.message); setPlugins((p) => p ?? []); });
-  }, [source]);
-
-  useEffect(() => { load(); }, [load]);
-
-  const doPreview = async () => {
-    setError(''); setPreview('');
-    try {
-      const r = await source.command({ type: 'plugin_preview', manifest }, 'plugin_preview', 5000);
-      const m = r.manifest as { name?: string; capabilities?: string[] } | undefined;
-      setPreview(`Valid: ${m?.name || ''} · capabilities: ${(m?.capabilities || []).join(', ')}${r.contrast_ratio ? ` · contrast ${String(r.contrast_ratio)}:1` : ''}`);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Preview failed');
-    }
-  };
-
-  const doInstall = async () => {
-    setError('');
-    try {
-      await source.command({ type: 'plugin_install', manifest }, 'plugin_installed', 5000);
-      setPreview('');
-      load();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Install failed');
-    }
-  };
-
-  const doToggle = async (id: string, enabled: boolean) => {
-    setError('');
-    try {
-      await source.command({ type: 'plugin_toggle', id, enabled }, 'plugin_toggled', 5000);
-      load();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Toggle failed');
-    }
-  };
-
-  const doRemove = async (id: string) => {
-    setError('');
-    try {
-      await source.command({ type: 'plugin_remove', id }, 'plugin_removed', 5000);
-      load();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Remove failed');
-    }
-  };
-
-  const doRollback = async () => {
-    setError('');
-    try {
-      await source.command({ type: 'plugin_rollback' }, 'plugin_rolled_back', 5000);
-      load();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Rollback failed');
-    }
-  };
-
-  return (
-    <>
-      <Group title="Install declarative TOML plugin">
-        <div className="set-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }}>
-          <textarea aria-label="Plugin TOML manifest" rows={6} value={manifest} onChange={(e) => setManifest(e.target.value)} style={{ fontFamily: 'var(--mono)', fontSize: '0.85em', padding: 8 }} />
-          <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-            <button type="button" className="btn outline" onClick={() => { void doPreview(); }}>Preview</button>
-            <button type="button" className="btn primary" onClick={() => { void doInstall(); }}>Install</button>
-            {canRollback && <button type="button" className="btn outline" onClick={() => { void doRollback(); }}>Rollback</button>}
-          </div>
-          {preview && <p className="set-desc" style={{ margin: 0 }}>{preview}</p>}
-          {error && <p className="error" role="alert" style={{ margin: 0 }}>{error}</p>}
-        </div>
-      </Group>
-      <Group title="Installed plugins">
-        <LoadingState loading={plugins === null} what="installed plugins" compact skeleton={<SkRows n={2} />} />
-        {plugins && plugins.length === 0 && <Row title="No declarative plugins installed" desc="Themes, CLI presets, and built-in hook recipes appear here." />}
-        {(plugins || []).map((p) => (
-          <Row key={p.manifest.id} title={`${p.manifest.name} (${p.manifest.version})`} desc={p.manifest.capabilities.join(', ')}>
-            <div className="row" style={{ gap: 8 }}>
-              <Switch label={`Enable ${p.manifest.name}`} on={p.enabled} onChange={(next) => { void doToggle(p.manifest.id, next); }} />
-              <button type="button" className="btn outline" onClick={() => { void doRemove(p.manifest.id); }}>Remove</button>
-            </div>
-          </Row>
-        ))}
-      </Group>
-    </>
   );
 }
 
@@ -473,36 +390,79 @@ function General({ api }: { api: DesktopApi }) {
   );
 }
 
-type Step = { id: string; label: string; note?: string; state: string; optional: boolean };
+type Step = SetupStep;
 type ProviderStatus = { name: string; provider: string; ready: boolean; account?: string | null; steps: Step[] };
 
 function Agents({ api }: { api: DesktopApi }) {
   const status = useSetting<{ providers: ProviderStatus[] }>(api, 'onboarding/status');
   const approvals = useSetting<{ projects: string[] }>(api, 'approvals');
+  const features = useSetting<Record<string, boolean>>(api, 'settings/features');
   if (status.value === null) return <LoadingState loading={!status.error} error={status.loadReason} what="agent settings" onRetry={status.reload} skeleton={<SkSettings rows={3} />} />;
   return (
     <>
+      <Group>
+        <Row title="Setup" desc="Check your agents, pick a project and connect your phone, step by step.">
+          <button type="button" className="btn outline" onClick={() => openSetup()}>Run setup again</button>
+        </Row>
+      </Group>
       {(status.value?.providers || []).map((p) => (
         <Group key={p.provider} title={p.name}>
-          {p.steps.map((s) => (
-            <Row key={s.id} title={s.label} desc={s.note}>
-              {s.id === 'limits' && s.state !== 'done' ? (
-                <button type="button" className="btn outline" onClick={() => status.save(() => api.post(`limits/${p.provider}`, { enabled: true }))}>Turn on</button>
-              ) : (
-                <span className={`status ${s.state === 'done' ? 'ok' : s.optional ? '' : 'warn'}`}>{s.state === 'done' ? 'Done' : s.optional ? 'Optional' : 'Needed'}</span>
-              )}
-            </Row>
-          ))}
+          {p.steps.map((s) => {
+            const action = stepAction(s, p.name);
+            const state = stepState(s);
+            return (
+              <Row key={s.id} title={s.label} desc={<>
+                {s.note && <span className="desc-line">{s.note}</span>}
+                {action.kind === 'command' && (
+                  <span className="setup-cmd">
+                    <span className="setup-cmd-line"><code>{action.command}</code><CopyButton text={action.command} label={`Copy ${action.command}`} /></span>
+                    <span>{action.what}</span>
+                  </span>
+                )}
+                {action.kind === 'link' && <span className="setup-cmd">{action.what}</span>}
+              </>}>
+                {/* Once on, the step waits for its first reading: show that, not the Turn on button again. */}
+                {action.kind === 'limits' ? (
+                  <button type="button" className="btn outline" onClick={() => status.save(() => api.post(`limits/${p.provider}`, { enabled: true }))}>Turn on</button>
+                ) : action.kind === 'link' ? (
+                  <a className="btn outline" href={action.href} target="_blank" rel="noopener noreferrer" aria-label={`Download ${p.name}, opens in your browser`}>Open download page <Icon name="external" size={14} /></a>
+                ) : (
+                  <span className={`status ${state.tone}`}>{state.label}</span>
+                )}
+              </Row>
+            );
+          })}
         </Group>
       ))}
+      {(status.value?.providers || []).some((p) => !p.ready || p.steps.some((s) => s.state !== 'done')) && (
+        <Group>
+          <Row title="Ran a setup command?" desc="Commands run in your own terminal, so Noyce cannot see them finish. Check again to update the steps above.">
+            <button type="button" className="btn outline" onClick={status.reload}>Check again</button>
+          </Row>
+        </Group>
+      )}
+      <Group>
+        <Row title="Give agents Noyce tools" desc="Agents started from Noyce can check limits, propose a handoff, attach proof and use the browser pane. Their own settings files are not changed.">
+          <Switch label="Give agents Noyce tools" disabled={features.value === null} on={features.value?.agent_tools_enabled !== false} onChange={(on) => features.save(() => api.post('settings/features', { ...features.value, agent_tools_enabled: on }))} />
+        </Row>
+        <Row title="Let agents use the web" desc={<>
+          <span className="desc-line">Agents started from Noyce can search the web and read web pages, in chats and in scheduled tasks.</span>
+          <span className="desc-line">Turning this off works for Claude Code and Codex, and keeps the browser pane to pages on this computer. Antigravity can always search, and OpenCode and terminal agents follow their own settings.</span>
+        </>}>
+          <Switch label="Let agents use the web" disabled={features.value === null} on={features.value?.agent_web_enabled !== false} onChange={(on) => features.save(() => api.post('settings/features', { ...features.value, agent_web_enabled: on }))} />
+        </Row>
+        {features.error && <p className="error">{features.error}</p>}
+      </Group>
       <WslDistros api={api} />
-      <Group title="Trusted projects">
-        {(approvals.value?.projects || []).length === 0 && <Row title="No trusted projects" desc="Agents ask once the first time they work in a folder." />}
+      <Group title="Project trust">
+        <ProjectTrustList api={api} />
+        {/* Folders an older version allowed everything in, from a held approval: removable only. */}
         {(approvals.value?.projects || []).map((path) => (
-          <Row key={path} title={path.split(/[\\/]/).filter(Boolean).pop() || path} desc={path}>
-            <button type="button" className="btn outline" onClick={() => approvals.save(() => api.del('approvals/projects', { path }))}>Remove</button>
+          <Row key={path} title={`${path.split(/[\\/]/).filter(Boolean).pop() || path} · allows all requests (older setting)`} desc={path}>
+            <button type="button" className="btn outline" onClick={() => approvals.save(() => api.del('approvals/projects', { path }).catch((e: unknown) => { throw new Error(`Could not remove ${path} from trusted projects: ${reason(e, 'the desktop did not answer')}. Try again, and restart Noyce if it keeps failing.`); }))}>Remove</button>
           </Row>
         ))}
+        {approvals.error && <p className="error" role="alert">{approvals.error}</p>}
       </Group>
       {status.error && <p className="error">{status.error}</p>}
     </>
@@ -637,13 +597,47 @@ function QuickActions({ source }: { source: Source }) {
   const [label, setLabel] = useState('');
   const [prompt, setPrompt] = useState('');
   const [error, setError] = useState('');
-  useEffect(() => {
-    source.command({ type: 'quick_actions', action: 'get' }, 'quick_actions').then((r) => setList((r.actions as QuickAction[]) || [])).catch((e: Error) => { setList([]); setError(e.message); });
+  const [loadFailed, setLoadFailed] = useState('');
+  const [saving, setSaving] = useState(false);
+  // What the desktop holds, and the saves still on their way. Each save starts from the list the
+  // one before it left, so two quick changes both stick instead of the second undoing the first.
+  const saved = useRef<QuickAction[] | null>(null);
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
+  const inFlight = useRef(0);
+  const load = useCallback(() => {
+    setLoadFailed('');
+    source.command({ type: 'quick_actions', action: 'get' }, 'quick_actions')
+      .then((r) => { if (inFlight.current) return; saved.current = (r.actions as QuickAction[]) || []; setList(saved.current); })
+      .catch((e: Error) => { if (saved.current === null) setLoadFailed(reason(e, 'the desktop did not answer')); });
   }, [source]);
-  const save = (next: QuickAction[]) => {
+  useEffect(load, [load]);
+  // Saved on another window or device: show it, unless a save from here is still on its way.
+  useDataChanged(source, ['settings'], load, 300);
+  const save = (change: (current: QuickAction[]) => QuickAction[], what: string): Promise<boolean> => {
     setError('');
-    source.command({ type: 'quick_actions', action: 'set', actions: next }, 'quick_actions').then((r) => setList((r.actions as QuickAction[]) || next)).catch((e: Error) => setError(e.message));
+    inFlight.current += 1;
+    setSaving(true);
+    setList((shown) => shown && change(shown));
+    const run = queue.current.then(async () => {
+      const current = saved.current ?? [];
+      const next = change(current);
+      setList(next);
+      try {
+        const r = await source.command({ type: 'quick_actions', action: 'set', actions: next }, 'quick_actions');
+        saved.current = (r.actions as QuickAction[]) || next;
+        return true;
+      } catch (e) {
+        setError(`Could not ${what}: ${reason(e, 'the desktop did not answer')}. Nothing changed; try again.`);
+        return false;
+      } finally {
+        inFlight.current -= 1;
+        if (!inFlight.current) { setSaving(false); setList(saved.current); }
+      }
+    });
+    queue.current = run;
+    return run;
   };
+  if (list === null && loadFailed) return <LoadingState loading={false} error={loadFailed} what="quick actions" onRetry={load} skeleton={<SkRows n={3} icon={false} />} />;
   return (
     <>
       <p className="set-desc">Type / in the message box to insert one of these.</p>
@@ -652,17 +646,23 @@ function QuickActions({ source }: { source: Source }) {
         {list?.length === 0 && <Row title="No quick actions yet" desc="Add one below, for example Review this change." />}
         {list?.map((a) => (
           <Row key={a.id} title={a.label} desc={a.prompt}>
-            <button type="button" className="btn outline danger" onClick={() => save(list.filter((x) => x.id !== a.id))}>Delete</button>
+            <button type="button" className="btn outline danger" onClick={() => void save((current) => current.filter((x) => x.id !== a.id), `delete ${a.label}`)}>Delete</button>
           </Row>
         ))}
       </Group>
       <Group title="Add a quick action">
-        <form className="set-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }} onSubmit={(e) => { e.preventDefault(); save([...(list || []), { id: `qa-${Date.now().toString(36)}`, label: label.trim(), prompt: prompt.trim() }]); setLabel(''); setPrompt(''); }}>
+        <form className="set-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }} onSubmit={(e) => {
+          e.preventDefault();
+          if (saving || list === null) return;
+          const added = { id: `qa-${Date.now().toString(36)}`, label: label.trim(), prompt: prompt.trim() };
+          // The typed text stays until the desktop has saved it, so a failed save loses nothing.
+          void save((current) => [...current, added], `add ${added.label}`).then((ok) => { if (ok) { setLabel(''); setPrompt(''); } });
+        }}>
           <label htmlFor="qa-label" className="set-desc">Name</label>
           <input id="qa-label" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Review this change" />
           <label htmlFor="qa-prompt" className="set-desc">Message</label>
           <textarea id="qa-prompt" rows={3} value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder="Review the last change for bugs and explain any you find." />
-          <button type="submit" className="btn primary" style={{ alignSelf: 'flex-end' }} disabled={!label.trim() || !prompt.trim()}>Add quick action</button>
+          <button type="submit" className="btn primary" style={{ alignSelf: 'flex-end' }} disabled={!label.trim() || !prompt.trim() || saving || list === null}>{saving ? 'Saving...' : 'Add quick action'}</button>
         </form>
       </Group>
       {error && <p className="error" role="alert">{error}</p>}
@@ -672,9 +672,17 @@ function QuickActions({ source }: { source: Source }) {
 
 type Device = { id: string; label?: string; name?: string; kind?: string; last_seen_at?: string | null };
 
-function Devices({ api, onOpenAccount }: { api: DesktopApi; onOpenAccount: () => void }) {
-  const d = useSetting<{ account_access: boolean; devices: Device[] }>(api, 'remote/devices');
+type DevicesView = { account_access: boolean; devices: Device[] };
+
+function Devices({ api, source, onOpenAccount }: { api: DesktopApi; source?: ChangeFeed; onOpenAccount: () => void }) {
+  const d = useSetting<DevicesView>(api, 'remote/devices');
+  // A phone that pairs, connects or is removed (here, on the phone or on the account) shows at once.
+  useDataChanged(source, ['devices'], () => d.reload());
   const account = useSetting<{ paired: boolean }>(api, 'auth/session');
+  const [removing, setRemoving] = useState('');
+  // The answer is the list after the change: show it at once, before the confirming reload.
+  const act = (body: Record<string, unknown>) => d.save(async () => d.setValue(await api.post<DevicesView>('remote/devices', body)));
+  const remove = (id: string) => { setRemoving(id); void act({ type: 'remove_device', device_id: id }).finally(() => setRemoving('')); };
   useEffect(() => onDesktopAccountChanged(() => {
     account.reload();
     d.reload();
@@ -693,18 +701,19 @@ function Devices({ api, onOpenAccount }: { api: DesktopApi; onOpenAccount: () =>
       )}
       <Group>
         <Row title="Use this desktop from your phone" desc={account.value?.paired ? 'When on, any device signed in to your account can open its chats. Signing in does not turn this on.' : 'Sign in under Account first.'}>
-          <Switch label="Use this desktop from your phone" disabled={!account.value?.paired} on={Boolean(d.value?.account_access)} onChange={(on) => d.save(() => api.post('remote/devices', { type: on ? 'enable_account_access' : 'disable_account_access', remote_access_confirmed: on }))} />
+          <Switch label="Use this desktop from your phone" disabled={!account.value?.paired} on={Boolean(d.value?.account_access)} onChange={(on) => act({ type: on ? 'enable_account_access' : 'disable_account_access', remote_access_confirmed: on })} />
         </Row>
       </Group>
       <Group title="Signed-in devices">
         {(d.value?.devices || []).length === 0 && <Row title="No other devices yet" desc="Sign in on your phone with the same account." />}
         {(d.value?.devices || []).map((dev) => (
           <Row key={dev.id} title={dev.label || dev.name || 'Device'} desc={dev.last_seen_at ? `Last seen ${new Date(dev.last_seen_at).toLocaleString()}` : undefined}>
-            <button type="button" className="btn outline danger" onClick={() => d.save(() => api.post('remote/devices', { type: 'remove_device', device_id: dev.id }))}>Remove</button>
+            <button type="button" className="btn outline danger" disabled={removing !== ''} onClick={() => remove(dev.id)}>{removing === dev.id ? 'Removing...' : 'Remove'}</button>
           </Row>
         ))}
       </Group>
-      {d.error && <p className="error">{d.error}</p>}
+      {(d.value?.devices || []).length > 0 && <p className="set-desc">A phone or browser that is still signed in to your account reconnects on its own. To keep it out, sign out on that device first.</p>}
+      {d.error && <p className="error" role="alert">{d.error}</p>}
     </>
   );
 }
@@ -796,7 +805,7 @@ function Account({ api }: { api: DesktopApi }) {
 
 const ACCENTS: [string, string][] = [['#ff4d00', 'Lahore orange'], ['#bdaee0', 'Lavender'], ['#a78bfa', 'Violet'], ['#f472b6', 'Pink'], ['#f87171', 'Red'], ['#facc15', 'Yellow'], ['#4ade80', 'Green'], ['#2dd4bf', 'Teal'], ['#38bdf8', 'Sky']];
 
-function Appearance() {
+function Appearance({ source }: { source?: Source }) {
   const [mode, setMode] = useState<ThemeMode>(readThemeMode);
   const [contrast, setContrast] = useState<Contrast>(readContrast);
   const [accent, setAccent] = useState<string | null>(readAccent);
@@ -813,6 +822,7 @@ function Appearance() {
           <Switch label="High contrast" on={contrast === 'high'} onChange={(on) => { const c: Contrast = on ? 'high' : 'standard'; setContrast(c); applyContrast(c); }} />
         </Row>
       </Group>
+      {source && <PluginThemes key={accent ?? 'none'} source={source} onPicked={() => setAccent(null)} />}
       <Group title="Accent color">
         <div className="set-row accent-row">
           <div className="grow">
@@ -987,45 +997,90 @@ function ChatAttachments({ api }: { api: DesktopApi }) {
   );
 }
 
+/** Text with `backticked` commands shown as code. */
+function CodeText({ text }: { text: string }) {
+  return <>{codeSegments(text).map((part, i) => (part.code ? <code key={i}>{part.text}</code> : <span key={i}>{part.text}</span>))}</>;
+}
+
 function Diagnostics({ api }: { api: DesktopApi }) {
-  const doctor = useSetting<{ checks: { id: string; label: string; status: string; detail?: string; message?: string }[] }>(api, 'doctor');
-  const evals = useSetting<{ summary?: { passed?: number; total?: number } }>(api, 'evals/handoff');
+  const doctor = useSetting<{ checked_at?: string; checks: { id: string; label: string; status: string; summary?: string; fix?: string | null }[] }>(api, 'doctor');
+  const evals = useSetting<{ updated_at?: string; summary?: { passed_cases?: number; total_cases?: number; mean_score_pct?: number } }>(api, 'evals/handoff');
+  const [running, setRunning] = useState(false);
+  const runEvals = () => { setRunning(true); void evals.save(() => api.post('evals/handoff', {})).finally(() => setRunning(false)); };
   if (doctor.value === null) return <LoadingState loading={!doctor.error} error={doctor.loadReason} what="diagnostics" onRetry={doctor.reload} skeleton={<SkSettings rows={4} />} />;
   return (
     <>
       <Group title="Checks">
-        {(doctor.value?.checks || []).map((c) => (
-          <Row key={c.id} title={c.label} desc={c.detail || c.message}><span className={`status ${c.status === 'ok' || c.status === 'pass' ? 'ok' : 'warn'}`}>{c.status === 'ok' || c.status === 'pass' ? 'OK' : c.status}</span></Row>
-        ))}
+        {(doctor.value?.checks || []).map((c, i) => ({ c, i })).sort((a, b) => checkRank(a.c.status) - checkRank(b.c.status) || a.i - b.i).map(({ c }) => {
+          const st = checkStatus(c.status);
+          return (
+            <Row key={c.id} title={c.label} desc={<>
+              {c.summary && <span className="desc-line">{c.summary}</span>}
+              {c.fix && st.tone !== 'ok' && <span className="check-fix"><b>To fix:</b> <CodeText text={c.fix} /></span>}
+            </>}>
+              <span className={`status check-status ${st.tone}`}><Icon name={st.icon} size={14} />{st.label}</span>
+            </Row>
+          );
+        })}
+        <Row title="Run the checks again" desc={doctor.value?.checked_at ? `Last checked ${new Date(doctor.value.checked_at).toLocaleString()}. After you fix something, check again to see the result.` : 'After you fix something, check again to see the result.'}>
+          <button type="button" className="btn outline" onClick={doctor.reload}>Check again</button>
+        </Row>
+        {doctor.error && <p className="error small" role="alert">{doctor.error} Select Check again to retry.</p>}
       </Group>
-      {evals.value?.summary && (
-        <Group title="Handoff quality">
-          <Row title="Handoff evals" desc="How well context carries over between agents."><span className="faint">{evals.value.summary.passed ?? 0} of {evals.value.summary.total ?? 0} passed</span></Row>
-        </Group>
-      )}
+      <Group title="Handoff quality">
+        <Row title="Handoff evals"
+          desc={evals.value?.summary
+            ? `${evals.value.summary.passed_cases ?? 0} of ${evals.value.summary.total_cases ?? 0} sample handoffs kept their context${evals.value.summary.mean_score_pct != null ? `, average score ${evals.value.summary.mean_score_pct}%` : ''}.${evals.value.updated_at ? ` Last run ${new Date(evals.value.updated_at).toLocaleString()}.` : ''} Runs sample cases on this computer; it starts no agent and uses no quota.`
+            : 'Checks how well context carries over when a chat moves to another agent. Runs sample cases on this computer; it starts no agent and uses no quota.'}>
+          <button type="button" className="btn outline" disabled={running} onClick={runEvals}>{running ? 'Running...' : 'Run evals'}</button>
+        </Row>
+        {evals.error && <p className="error" role="alert">{evals.error} Select Run evals to try again.</p>}
+      </Group>
     </>
   );
 }
 
 function About({ api }: { api: DesktopApi }) {
-  const u = useSetting<{ state: string; current_version: string; available_version: string | null; auto_update_enabled: boolean }>(api, 'update/status');
+  const u = useSetting<UpdateStatus>(api, 'update/status');
   const bridge = (window as { noyceDesktop?: { restartToUpdate?: () => void } }).noyceDesktop;
+  const [checking, setChecking] = useState(false);
+  const checkNow = async () => {
+    setChecking(true);
+    await u.save(() => api.post('update/check'));
+    setChecking(false);
+  };
   if (u.value === null) return <LoadingState loading={!u.error} error={u.loadReason} what="update status" onRetry={u.reload} skeleton={<SkSettings rows={2} />} />;
+  const status = u.value;
+  const shown = describeUpdate(status, Boolean(bridge?.restartToUpdate));
+  const auto = autoUpdateCopy(status.method);
+  const checkButton = <button type="button" className="btn outline" disabled={checking} onClick={() => void checkNow()}>{checking ? 'Checking...' : 'Check now'}</button>;
   return (
     <Group>
-      <Row title={`Noyce ${u.value?.current_version || ''}`} desc={u.value?.available_version ? `Version ${u.value.available_version} is ready.` : 'You have the latest version.'}>
-        {u.value?.available_version && bridge?.restartToUpdate ? (
-          <button type="button" className="btn primary" onClick={() => bridge.restartToUpdate?.()}>Restart to update</button>
-        ) : (
-          <button type="button" className="btn outline" onClick={() => u.save(() => api.post('update/check'))}>Check now</button>
+      <Row title={`Noyce ${status.current_version || ''}`} desc={checking ? 'Checking for a new version...' : <>
+        <span className={`desc-line${shown.error ? ' error' : ''}`} role={shown.error ? 'alert' : undefined}>{shown.text}</span>
+        {shown.action.kind === 'command' && (
+          <span className="setup-cmd"><span className="setup-cmd-line"><code>{shown.action.command}</code><CopyButton text={shown.action.command} label="Copy update command" /></span></span>
         )}
+      </>}>
+        {shown.action.kind === 'restart' ? (
+          <button type="button" className="btn primary" onClick={() => bridge?.restartToUpdate?.()}>Restart to update</button>
+        ) : shown.action.kind === 'link' ? (
+          <span className="row-actions">
+            <a className="btn primary" href={shown.action.href} target="_blank" rel="noopener noreferrer" aria-label="Open the downloads page, opens in your browser">Open downloads page <Icon name="external" size={14} /></a>
+            {checkButton}
+          </span>
+        ) : checkButton}
       </Row>
-      <Row title="Update automatically" desc="Downloads new versions in the background.">
-        <Switch label="Update automatically" on={Boolean(u.value?.auto_update_enabled)} onChange={(on) => u.save(() => api.post('settings/update', { enabled: on }))} />
+      {u.error && <p className="error" role="alert">Could not check for updates: {u.error.replace(/\.$/, '')}. Check that Noyce is still running, then select Check now again.</p>}
+      <Row title={auto.title} desc={auto.desc}>
+        <Switch label={auto.title} on={Boolean(status.auto_update_enabled)} onChange={(on) => u.save(() => api.post('settings/update', { enabled: on }))} />
       </Row>
     </Group>
   );
 }
+
+/** Bitbucket API token scopes Noyce uses, named as Atlassian's token screen shows them. */
+const BITBUCKET_SCOPES = 'read:repository:bitbucket, read:pullrequest:bitbucket, write:pullrequest:bitbucket, read:pipeline:bitbucket, read:user:bitbucket and read:workspace:bitbucket';
 
 interface BitbucketStatus {
   configured: boolean;
@@ -1108,6 +1163,9 @@ function BitbucketSettings({ api }: { api: DesktopApi }) {
   };
 
   const canTest = Boolean((username.trim() && token.trim()) || value?.configured);
+  // A saved token is kept when only the workspace changes; another account needs its own token.
+  const sameAccount = Boolean(value?.configured) && username.trim().toLowerCase() === (value?.username || '').toLowerCase();
+  const canSave = Boolean(username.trim()) && (Boolean(token.trim()) || (sameAccount && workspace.trim() !== (value?.workspace || '')));
 
   return (
     <Group title="Bitbucket Cloud connection">
@@ -1126,12 +1184,12 @@ function BitbucketSettings({ api }: { api: DesktopApi }) {
         />
       </Row>
       <Row
-        title="Atlassian email or username"
-        desc="API tokens sign in with your Atlassian account email. Older credentials use your Bitbucket username."
+        title="Atlassian account email"
+        desc="The email of the Atlassian account that created the API token, not your Bitbucket username."
       >
         <input
           id="bitbucket-username"
-          aria-label="Bitbucket Atlassian email or username"
+          aria-label="Bitbucket Atlassian account email"
           type="text"
           value={username}
           onChange={(e) => setUsername(e.target.value)}
@@ -1144,8 +1202,8 @@ function BitbucketSettings({ api }: { api: DesktopApi }) {
         title="API token"
         desc={
           value?.configured
-            ? 'Saved in an owner-only file on this computer. Enter a new API token to replace it. Scopes needed: read:repository, read:pullrequest, write:pullrequest, read:pipeline.'
-            : 'Saved in an owner-only file on this computer and never logged. Create an API token in your Atlassian account with read:repository, read:pullrequest, write:pullrequest, and read:pipeline scopes.'
+            ? `Saved in an owner-only file on this computer. Enter a new API token to replace it, or leave it empty to change only the workspace. Scopes needed: ${BITBUCKET_SCOPES}.`
+            : `Saved in an owner-only file on this computer and never logged. In your Atlassian account, use Create API token with scopes, choose Bitbucket and select ${BITBUCKET_SCOPES}.`
         }
       >
         <div style={{ width: '100%', maxWidth: 260 }}>
@@ -1154,7 +1212,7 @@ function BitbucketSettings({ api }: { api: DesktopApi }) {
             aria-label="Bitbucket API token"
             value={token}
             onChange={(e) => setToken(e.target.value)}
-            placeholder={value?.configured ? 'Saved (enter to replace)' : 'ATBB...'}
+            placeholder={value?.configured ? 'Saved (enter to replace)' : 'Paste Bitbucket API token'}
             autoComplete="off"
           />
         </div>
@@ -1164,10 +1222,11 @@ function BitbucketSettings({ api }: { api: DesktopApi }) {
           <button
             type="button"
             className="btn primary sm"
-            disabled={busy || !username.trim() || !token.trim()}
+            disabled={busy || !canSave}
+            aria-describedby={value?.configured && !sameAccount && !token.trim() ? 'bitbucket-token-hint' : undefined}
             onClick={() => void saveCredentials()}
           >
-            {busy ? 'Working...' : 'Save credentials'}
+            {busy ? 'Working...' : token.trim() || !value?.configured ? 'Save credentials' : 'Save workspace'}
           </button>
           <button
             type="button"
@@ -1189,6 +1248,13 @@ function BitbucketSettings({ api }: { api: DesktopApi }) {
           )}
         </div>
       </div>
+      {value?.configured && username.trim() && !sameAccount && !token.trim() && (
+        <div className="set-row">
+          <p id="bitbucket-token-hint" className="small" role="status">
+            This is a different account from the saved one. Paste an API token for it to save.
+          </p>
+        </div>
+      )}
       <FormResult error={err || loadError} notice={notice} />
     </Group>
   );
@@ -1276,6 +1342,8 @@ function GitLabSettings({ api }: { api: DesktopApi }) {
     }
   };
 
+  const hostChanged = Boolean(value?.configured) && gitlabApiBase(host) !== gitlabApiBase(value?.host || '');
+
   return (
     <Group title="GitLab connection">
       <Row
@@ -1296,7 +1364,7 @@ function GitLabSettings({ api }: { api: DesktopApi }) {
         title="Personal access token"
         desc={
           value?.configured
-            ? 'Token is saved on this computer, readable only by your user account. Enter a new token to replace it, or leave blank to keep it when changing only the host.'
+            ? 'Token is saved on this computer, readable only by your user account. Enter a new token to replace it. If you change the host, paste a token for the new host too.'
             : 'Stored on this computer, readable only by your user account (not the OS keychain), never in logs. Requires the api scope.'
         }
       >
@@ -1316,15 +1384,15 @@ function GitLabSettings({ api }: { api: DesktopApi }) {
           <button
             type="button"
             className="btn primary sm"
-            disabled={busy || (!token.trim() && !(value?.configured && host.trim() !== value.host))}
+            disabled={busy || !token.trim()}
             onClick={() => void saveToken()}
           >
-            {busy ? 'Working...' : token.trim() ? 'Save token' : 'Save host'}
+            {busy ? 'Working...' : 'Save token'}
           </button>
           <button
             type="button"
             className="btn sm"
-            disabled={busy || (!token.trim() && !value?.configured)}
+            disabled={busy || (!token.trim() && (!value?.configured || hostChanged))}
             onClick={() => void testConnection()}
           >
             Test connection
@@ -1341,9 +1409,22 @@ function GitLabSettings({ api }: { api: DesktopApi }) {
           )}
         </div>
       </div>
+      {hostChanged && !token.trim() && (
+        <div className="set-row">
+          <p className="small" role="status">
+            The host changed from {value?.host} to {host.trim()}. Paste a personal access token for the new host to save or test it. Noyce only sends a saved token to the host it was saved for.
+          </p>
+        </div>
+      )}
       <FormResult error={err || loadError} notice={notice} />
     </Group>
   );
+}
+
+/** The GitLab API address for a host as typed, so `gitlab.com` and `https://gitlab.com/` match. */
+function gitlabApiBase(raw: string): string {
+  const host = (raw.trim() || 'gitlab.com').replace(/\/+$/, '').toLowerCase();
+  return /^https?:\/\//.test(host) ? host : `https://${host}`;
 }
 
 function JiraSettings({ api, onOpenIssues }: { api: DesktopApi; onOpenIssues?: () => void }) {
@@ -1378,6 +1459,10 @@ function JiraSettings({ api, onOpenIssues }: { api: DesktopApi; onOpenIssues?: (
 
   if (cfg.value === null && !cfg.error) return <SkSettings rows={4} />;
 
+  const normSite = (raw: string) => raw.trim().replace(/\/+$/, '').toLowerCase();
+  // A saved token stays with the site it was saved for, so a new site needs the token again.
+  const siteChanged = Boolean(cfg.value?.has_token && cfg.value?.site_url) && normSite(siteUrl) !== normSite(cfg.value?.site_url || '');
+
   const saveConfig = async (nextTransitions: Record<string, JiraProjectTransitions> = transitions) => {
     showErr('');
     setNotice('');
@@ -1387,6 +1472,10 @@ function JiraSettings({ api, onOpenIssues }: { api: DesktopApi; onOpenIssues?: (
     }
     if (!email.trim()) {
       showErr('Enter your Atlassian account email before saving.');
+      return;
+    }
+    if (siteChanged && !apiToken.trim()) {
+      showErr(`The site changed from ${cfg.value?.site_url} to ${siteUrl.trim()}. Paste an API token for the new site, then save. Noyce only sends a saved token to the site it was saved for.`);
       return;
     }
     setBusy('save');

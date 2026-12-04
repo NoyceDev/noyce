@@ -1,0 +1,37 @@
+{
+  "id": "review-kit",
+  "name": "Review kit",
+  "version": "1.0.0",
+  "description": "Prompts for reviewing and testing a change, plus an Aider agent preset.",
+  "author": "Noyce examples",
+  "noyceVersion": ">=2.0.0",
+  "contributes": {
+    "commands": [
+      {
+        "name": "review-diff",
+        "description": "Review the current changes for bugs and missing tests",
+        "prompt": "Review the changes in this branch. List real bugs first, with file and line, then missing tests. Skip style nits."
+      },
+      {
+        "name": "write-tests",
+        "description": "Add tests for the code you just changed",
+        "prompt": "Write tests for the code you changed in this chat. Cover the main path and the edge cases, run them, and tell me what failed."
+      },
+      {
+        "name": "explain-change",
+        "description": "Explain the change in plain words for a reviewer",
+        "prompt": "Explain what this change does and why, in plain words a reviewer can read in two minutes. Mention anything risky."
+      }
+    ],
+    "agents": [
+      {
+        "id": "aider",
+        "label": "Aider",
+        "command": "aider",
+        "args": ["--no-auto-commits"],
+        "env": ["OPENAI_API_KEY", "ANTHROPIC_API_KEY"],
+        "resumeArgs": ["--no-auto-commits", "--restore-chat-history"]
+      }
+    ]
+  }
+}

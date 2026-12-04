@@ -9,52 +9,66 @@ test.beforeEach(async ({ page }) => {
   await page.route('**/app/app.css', (route) => route.fulfill({ path: path.resolve(__dirname, '../app-ui/app.css'), contentType: 'text/css' }));
 });
 
-test('automations explain the starting choices and keep advanced configuration separate', async ({ page, openApp }) => {
+test('automations has three tabs, explains scheduled tasks, and the form says what is missing', async ({ page, openApp }) => {
   await openApp('#/automations');
-  await expect(page.getByRole('heading', { name: 'What would you like to automate?' })).toBeVisible();
-  await page.screenshot({ path: path.resolve(__dirname, '../../localdocs/sessions/2026-12-02-automations-overview.png'), fullPage: true, animations: 'disabled' });
-  await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
-  await page.screenshot({ path: path.resolve(__dirname, '../../localdocs/sessions/2026-12-02-automations-dark.png'), fullPage: true, animations: 'disabled' });
+  await expect(page.getByRole('heading', { name: 'Automations' })).toBeVisible();
+  await expect(page.getByText('Let agents work without you starting each chat.')).toBeVisible();
+  await expect(page.getByRole('tab')).toHaveText(['Scheduled tasks', 'Bots', 'Runs']);
+  await expect(page.getByText(/Write a prompt once and an agent runs it/)).toBeVisible();
   expect((await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze()).violations).toEqual([]);
-  await page.getByRole('button', { name: 'Create a recurring task' }).click();
-  await expect(page.getByLabel('Schedule name')).toBeVisible();
-  await expect(page.getByLabel('Repository path')).toBeVisible();
-  await expect(page.getByLabel('Owner instructions')).toBeHidden();
-  await page.getByRole('button', { name: 'Limits & recovery', exact: true }).click();
-  await expect(page.getByLabel('Spend limit in dollars')).toBeVisible();
-  await page.screenshot({ path: path.resolve(__dirname, '../../localdocs/sessions/2026-12-02-automations.png'), fullPage: true, animations: 'disabled' });
+  await page.getByRole('button', { name: 'New scheduled task' }).click();
+  const save = page.getByRole('button', { name: 'Save task', exact: true });
+  await expect(save).toBeDisabled();
+  await expect(page.getByText('Add a name, a project folder and instructions to save.')).toBeVisible();
+  await expect(page.locator('.auto-trust')).toContainText(/Runs with this project’s trust/);
+  await expect(page.getByRole('switch', { name: 'Ask me before each run' })).not.toBeChecked();
+  await expect(page.getByText(/^Next run:/)).toBeVisible();
+  // Browse is a real button beside the folder box, not a link below it.
+  const folder = await page.getByLabel('Project folder').boundingBox();
+  const browse = await page.getByRole('button', { name: 'Browse', exact: true }).boundingBox();
+  expect(Math.abs(folder!.y - browse!.y)).toBeLessThanOrEqual(4);
+  expect((await new AxeBuilder({ page }).include('.auto-form').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze()).violations).toEqual([]);
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'New scheduled task' })).toBeVisible();
 });
 
-test('controls share row heights and vertical form widths', async ({ page, openApp }) => {
+test('the gap between runs is checked before saving', async ({ page, openApp }) => {
   await openApp('#/automations');
-  await page.getByRole('button', { name: 'Limits & recovery', exact: true }).click();
-  const heights = await Promise.all([
-    page.getByRole('combobox', { name: 'Agent', exact: true }), page.locator('.money-input'),
-    page.getByRole('combobox', { name: 'Then', exact: true }), page.getByRole('button', { name: 'Add rule', exact: true }),
-  ].map(async (item) => (await item.boundingBox())!.height));
-  expect(Math.max(...heights) - Math.min(...heights)).toBeLessThanOrEqual(1);
-  await page.getByRole('button', { name: 'Recurring tasks', exact: true }).click();
-  await page.getByRole('button', { name: 'New task', exact: true }).click();
-  const widths = await Promise.all([
-    page.getByRole('combobox', { name: 'Task agent' }), page.getByLabel('Schedule name'), page.getByRole('combobox', { name: 'Trigger type' }),
-    page.getByLabel('Maintenance prompt'), page.getByRole('button', { name: 'Save recurring task', exact: true }),
-  ].map(async (item) => (await item.boundingBox())!.width));
-  expect(Math.max(...widths) - Math.min(...widths)).toBeLessThanOrEqual(1);
+  await page.getByRole('button', { name: 'New scheduled task' }).click();
+  await page.getByRole('combobox', { name: 'When it runs' }).click();
+  await page.getByRole('option', { name: 'Every', exact: true }).click();
+  await page.getByLabel('How many', { exact: true }).fill('2');
+  await page.getByRole('combobox', { name: 'Minutes or hours' }).click();
+  await page.getByRole('option', { name: 'minutes' }).click();
+  await page.getByLabel('How many', { exact: true }).blur();
+  await expect(page.getByText('Use 5 minutes or more.')).toBeVisible();
+  await page.getByLabel('How many', { exact: true }).fill('15');
+  await expect(page.getByText('Use 5 minutes or more.')).toHaveCount(0);
 });
 
-test('recurring task approval produces a real run and reports a launch failure honestly', async ({ page, openApp }) => {
+test('pull request choices need GitHub and say how to fix it', async ({ page, openApp }) => {
+  await page.route('**/api/v1/bots/setup', (route) => route.fulfill({ json: { github: { gh_signed_in: false, token_saved: false } } }));
   await openApp('#/automations');
-  await page.getByRole('button', { name: 'Create a recurring task' }).click();
-  await page.getByLabel('Schedule name').fill('Missing project check');
-  await page.getByLabel('Repository path').fill('Z:/noyce-missing-test-project');
-  await page.getByLabel('Maintenance prompt').fill('Run the project checks.');
-  await page.getByRole('button', { name: 'Save recurring task', exact: true }).click();
+  await page.getByRole('button', { name: 'New scheduled task' }).click();
+  await page.getByRole('combobox', { name: 'When it runs' }).click();
+  await page.getByRole('option', { name: 'When a pull request opens' }).click();
+  await expect(page.getByText('Sign in to GitHub first (see Bots), or choose a time instead.')).toBeVisible();
+});
+
+test('Run now starts at once without approval and a missing folder fails with the fix', async ({ page, openApp }) => {
+  await openApp('#/automations');
+  await page.getByRole('button', { name: 'New scheduled task' }).click();
+  await page.getByLabel('Task name').fill('Missing project check');
+  await page.getByLabel('Project folder').fill('Z:/noyce-missing-test-project');
+  await page.getByLabel('What should the agent do?').fill('Run the project checks.');
+  await page.getByRole('button', { name: 'Save task', exact: true }).click();
+  await expect(page.getByText('Missing project check')).toBeVisible();
   await page.getByRole('button', { name: 'Run now', exact: true }).click();
-  await expect(page.getByText('Needs your approval', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Approve & start', exact: true }).click();
-  await expect(page.getByText('The configured project folder is unavailable.', { exact: true })).toBeVisible();
-  await expect(page.getByText('Needs attention', { exact: true })).toBeVisible();
-  await expect(page.getByRole('link', { name: 'Open agent chat & terminal' })).toHaveCount(0);
+  await page.getByRole('tab', { name: /Runs/ }).click();
+  await expect(page.getByText('Failed', { exact: true })).toBeVisible();
+  await expect(page.getByText(/does not exist on this computer\. Edit the task and choose an existing folder\./)).toBeVisible();
+  await expect(page.getByText('Approve and start')).toHaveCount(0);
+  await expect(page.getByRole('link', { name: 'Open chat' })).toHaveCount(0);
 });
 
 test('bot setup creates a distinct worker run and decline cancels it before launch', async ({ page, openApp }) => {
@@ -89,9 +103,9 @@ test('separate workspace shells and a second agent have independent pane identit
   });
   await openApp();
   await page.locator('.chat-row').first().click();
-  await page.getByText('Add pane', { exact: true }).click();
+  await page.getByRole('button', { name: 'Add pane', exact: true }).click();
   await page.getByRole('button', { name: 'New workspace terminal' }).click();
-  await page.getByText('Add pane', { exact: true }).click();
+  await page.getByRole('button', { name: 'Add pane', exact: true }).click();
   await page.getByRole('button', { name: 'New workspace terminal' }).click();
   const detach = async (pane: string) => {
     const tab = page.locator(`.split-pane-tabs button[data-tab-pane="${pane}"]`);
@@ -102,10 +116,11 @@ test('separate workspace shells and a second agent have independent pane identit
     await tab.dragTo(body, { targetPosition: { x: 6, y: 60 } });
   };
   await detach('terminal:shell-2');
-  await page.getByText('Add pane', { exact: true }).click();
+  await page.getByRole('button', { name: 'Add pane', exact: true }).click();
   await page.getByRole('button', { name: 'Main agent terminal' }).click();
-  await page.getByText('Add pane', { exact: true }).click();
-  await page.getByRole('button', { name: /Review worker.*Codex|Review worker.*codex/ }).click();
+  await page.getByRole('button', { name: 'Add pane', exact: true }).click();
+  // The worker is also offered as a chat pane; this attaches its terminal.
+  await page.getByRole('group', { name: "Attach another running agent's terminal" }).getByRole('button', { name: /Review worker.*codex/i }).click();
   await page.getByRole('button', { name: 'Open active tab in separate pane', exact: true }).click();
   if (await page.locator('.split-pane-tabs button[data-tab-pane="terminal"]').count()) await detach('terminal');
   await expect(page.getByRole('region', { name: 'Workspace terminal 1', exact: true })).toBeVisible();
@@ -116,13 +131,52 @@ test('separate workspace shells and a second agent have independent pane identit
   await expect(page.getByRole('region', { name: 'Agent terminal', exact: true })).toBeVisible();
   await expect(page.getByRole('region', { name: 'Agent terminal · Review worker', exact: true })).toBeVisible();
   // Opening an already detached resource must focus it, never regroup it.
-  await page.getByText('Add pane', { exact: true }).click();
+  await page.getByRole('button', { name: 'Add pane', exact: true }).click();
   await page.getByRole('button', { name: 'Main agent terminal' }).click();
   await expect(page.getByRole('region', { name: 'Workspace terminal 1', exact: true })).toBeVisible();
   await expect(page.getByRole('region', { name: 'Workspace terminal 2', exact: true })).toBeVisible();
   await expect(page.locator('.split-pane-tabs button[data-tab-pane="terminal"]')).toHaveCount(0);
   expect(shells).toBe(2);
   await page.screenshot({ path: path.resolve(__dirname, '../../localdocs/sessions/2026-12-02-workspace-terminals.png'), fullPage: true, animations: 'disabled' });
+});
+
+test('workspace shells group as tabs, End shell stops one after asking, and Overview shows them as open', async ({ page, openApp }) => {
+  let shells = 0;
+  const ended: string[] = [];
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type === 'workspace_terminal') return route.fulfill({ json: { type: 'workspace_terminal', terminal_id: `shell-${++shells}` } });
+    if (body.type === 'terminal_screen') return route.fulfill({ json: { type: 'terminal_screen', terminal_data: [], cursor: 0, cols: 60, rows: 20 } });
+    if (body.type === 'close_workspace_terminal') { ended.push(body.terminal_id); return route.fulfill({ json: { type: 'close_workspace_terminal_ack' } }); }
+    return route.continue();
+  });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const show = page.getByRole('button', { name: 'Show overview' });
+  if (await show.isVisible()) await show.click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await expect(overview.getByRole('button', { name: 'Workspace terminal' })).toHaveAttribute('aria-pressed', 'false');
+  for (let i = 0; i < 2; i++) {
+    await page.getByRole('button', { name: 'Add pane', exact: true }).click();
+    await page.getByRole('button', { name: 'New workspace terminal' }).click();
+  }
+  await expect(overview.getByRole('button', { name: 'Workspace terminal' })).toHaveAttribute('aria-pressed', 'true');
+  // The two shells share one group: switch with its tabs.
+  const tabs = page.locator('.split-pane-tabs');
+  await tabs.getByRole('button', { name: 'Workspace terminal 1', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Workspace terminal 1', exact: true })).toBeVisible();
+  // End shell asks, then stops only that shell.
+  const first = page.getByRole('region', { name: 'Workspace terminal 1', exact: true });
+  await first.getByRole('button', { name: 'End shell' }).click();
+  await page.getByRole('alertdialog', { name: 'End Workspace terminal 1?' }).getByRole('button', { name: 'End shell' }).click();
+  await expect(first).toHaveCount(0);
+  expect(ended).toEqual(['shell-1']);
+  // Closing a tab only hides the shell: nothing is sent to end it.
+  await page.getByRole('button', { name: 'Add pane', exact: true }).click();
+  await page.getByRole('button', { name: 'Main agent terminal' }).click();
+  const closeTab = tabs.getByRole('button', { name: /^Close Workspace terminal/ });
+  if (await closeTab.count()) await closeTab.first().click();
+  expect(ended).toEqual(['shell-1']);
 });
 
 test('terminal follows latest output after input, output and pane repositioning', async ({ page, openApp }) => {
@@ -143,7 +197,7 @@ test('terminal follows latest output after input, output and pane repositioning'
   });
   await openApp();
   await page.locator('.chat-row').first().click();
-  await page.getByText('Add pane', { exact: true }).click();
+  await page.getByRole('button', { name: 'Add pane', exact: true }).click();
   await page.getByRole('button', { name: 'New workspace terminal' }).click();
   const pane = page.locator('[data-pane="terminal:scroll-shell"]');
   await expect(pane.locator('.xterm')).toBeVisible();
@@ -240,7 +294,7 @@ test('real workspace shells detach from their own group and keep separate proces
     });
     await page.goto(daemon.consoleUrl);
     await page.getByRole('button', { name: /^Continue "/ }).click();
-    await page.getByText('Add pane', { exact: true }).click();
+    await page.getByRole('button', { name: 'Add pane', exact: true }).click();
     await page.getByRole('button', { name: 'New workspace terminal' }).click();
     const first = page.getByRole('region', { name: 'Workspace terminal 1', exact: true });
     await expect(first.locator('.xterm')).toBeVisible();
@@ -367,6 +421,63 @@ test('dirty branch picker confirms recovery actions and creates a branch on a 39
   await expect.poll(() => actions[1]).toMatchObject({ type: 'git_switch_branch', branch: 'draft-work', create: true });
 });
 
+test('another chat opens as a pane beside the main chat, and closing it leaves its agent running', async ({ page, openApp }) => {
+  await page.route(/\/api\/v1\/sessions\?/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    const first = body.sessions?.[0];
+    if (first) {
+      first.managed = true;
+      body.sessions.push(
+        { ...first, agent: 'codex', id: 'codex:pane-fixture', title: 'Review worker', hosted_id: 'pane-fixture', managed: true, live: { state: 'working' } },
+        { ...first, agent: 'codex', id: 'codex:outside-fixture', title: 'Terminal run', managed: false, surface_label: 'a terminal', live: { state: 'working' } },
+      );
+    }
+    await route.fulfill({ response, json: body });
+  });
+  const stops: string[] = [];
+  page.on('request', (request) => {
+    const url = request.url();
+    if (/\/(interrupt|stop)\b/.test(url) || (url.endsWith('/api/v1/command') && /"type":"(interrupt|stop_session|close_workspace_terminal)"/.test(request.postData() ?? ''))) stops.push(url);
+  });
+  await openApp();
+  await page.locator('.chat-row').filter({ hasNotText: /Review worker|Terminal run/ }).first().click();
+  const main = page.locator('[data-pane="chat"]');
+  await page.getByRole('button', { name: 'Add pane', exact: true }).click();
+  const chats = page.getByRole('group', { name: 'Open another chat' });
+  await expect(chats.getByRole('button', { name: /^Open chat: Review worker · Codex, Working/ })).toBeVisible();
+  await chats.getByRole('button', { name: /^Open chat: Review worker · Codex/ }).click();
+  const pane = page.getByRole('region', { name: 'Chat pane: Review worker' });
+  await expect(pane).toBeVisible();
+  // The same chat UI: its own transcript and composer, side by side with the main chat.
+  await expect(pane.locator('.chat-scroll')).toBeVisible();
+  await expect(pane.getByRole('textbox')).toBeVisible();
+  const [a, b] = [(await main.boundingBox())!, (await pane.boundingBox())!];
+  expect(b.x).toBeGreaterThan(a.x + a.width - 20);
+  expect(Math.abs(b.y - a.y)).toBeLessThan(20);
+  // Neither transcript scrolls sideways.
+  for (const scroller of await page.locator('.chat-scroll').all()) {
+    expect(await scroller.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+  }
+  // The pane survives a reload, like other panes.
+  await page.reload();
+  await expect(pane).toBeVisible();
+  await pane.getByRole('button', { name: 'Close chat pane: Review worker' }).click();
+  await expect(pane).toHaveCount(0);
+  expect(stops).toEqual([]);
+  // An outside chat opens read-only with the same watch bar as the main view.
+  await page.getByRole('button', { name: 'Add pane', exact: true }).click();
+  await chats.getByRole('button', { name: /^Open chat: Terminal run/ }).click();
+  const outside = page.getByRole('region', { name: 'Chat pane: Terminal run' });
+  await expect(outside.locator('.watch-bar')).toBeVisible();
+  await expect(outside.getByRole('textbox')).toHaveCount(0);
+  // Opening it as the main chat moves it out of the pane.
+  await outside.getByRole('button', { name: 'Open as main chat' }).click();
+  await expect(outside).toHaveCount(0);
+  await expect(page.locator('[data-pane="chat"] .watch-bar')).toBeVisible();
+  expect(stops).toEqual([]);
+});
+
 test('chat pane docks by drag and keyboard and preserves its position after reload', async ({ page, openApp }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await openApp();
@@ -414,7 +525,7 @@ test('phone uses left and right toggles and full-screen tools without grid contr
   await page.getByRole('button', { name: 'Chats', exact: true }).click();
   await page.locator('.chat-row').first().click();
   await expect(page.getByRole('combobox', { name: 'Active workspace pane' })).toHaveCount(0);
-  await expect(page.getByText('Add pane', { exact: true })).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Add pane', exact: true })).toBeHidden();
   const show = page.getByRole('button', { name: 'Show overview', exact: true });
   await expect(show).toBeInViewport({ ratio: 1 });
   await show.click();
@@ -552,12 +663,18 @@ for (const [label, viewport] of [['desktop', { width: 1280, height: 800 }], ['na
     const showSidebar = page.getByRole('button', { name: 'Show sidebar' });
     if (await showSidebar.isVisible()) await showSidebar.click();
     await page.locator('.chat-row').filter({ hasNotText: /Paused ten minutes|yeH|Terminal run|Investigate the/ }).first().click();
-    await page.getByText('Add pane', { exact: true }).click();
+    await page.getByRole('button', { name: 'Add pane', exact: true }).click();
     const menu = page.locator('.add-pane-menu');
-    await expect(menu.getByRole('button', { name: new RegExp(`^${long.slice(0, 20)}`) })).toHaveAttribute('title', `${long} · codex`);
-    await expect(menu.getByRole('button', { name: /yeH/ })).toHaveCount(0);
+    const terminals = menu.getByRole('group', { name: "Attach another running agent's terminal" });
+    await expect(terminals.getByRole('button', { name: new RegExp(`^${long.slice(0, 20)}`) })).toHaveAttribute('title', `${long} · codex`);
+    await expect(terminals.getByRole('button', { name: /yeH/ })).toHaveCount(0);
     // A chat idle for 10 minutes is still active: the sidebar dot and the menu agree. At 20 minutes neither shows it.
-    await expect(menu.getByRole('button', { name: /Paused ten minutes/ })).toBeVisible();
+    await expect(terminals.getByRole('button', { name: /Paused ten minutes/ })).toBeVisible();
+    // Any recent chat, running or not, can open as a chat pane; outside chats too, read-only.
+    const chats = menu.getByRole('group', { name: 'Open another chat' });
+    await expect(chats.getByRole('button', { name: /^Open chat: yeH · Codex, Idle.*in stale-project/ })).toBeVisible();
+    await expect(chats.getByRole('button', { name: /^Open chat: Terminal run · Codex, Working.*read-only here/ })).toBeVisible();
+    await expect(chats.getByText('Other projects')).toBeVisible();
     await expect(page.locator('.chat-row', { hasText: 'Paused ten minutes' }).locator('.dot.running')).toHaveCount(1);
     await expect(page.locator('.chat-row', { hasText: 'yeH' }).locator('.dot.running')).toHaveCount(0);
     await expect(menu.getByText('Running outside Noyce')).toBeVisible();
@@ -580,8 +697,8 @@ test('clickable controls show the pointer cursor across the main screens', async
   await openApp();
   await expect.poll(() => cursor(page.locator('.chat-row'))).toBe('pointer');
   await page.locator('.chat-row').first().click();
-  await expect.poll(() => cursor(page.getByText('Add pane', { exact: true }))).toBe('pointer');
-  await page.getByText('Add pane', { exact: true }).click();
+  await expect.poll(() => cursor(page.getByRole('button', { name: 'Add pane', exact: true }))).toBe('pointer');
+  await page.getByRole('button', { name: 'Add pane', exact: true }).click();
   await expect.poll(() => cursor(page.getByRole('button', { name: 'New workspace terminal' }))).toBe('pointer');
   await expect.poll(() => cursor(page.getByRole('button', { name: 'New workspace terminal' }).locator('xpath=..'))).not.toBe('text');
   for (const hash of ['#/settings', '#/limits', '#/insights', '#/automations']) {

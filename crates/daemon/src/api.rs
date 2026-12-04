@@ -30,6 +30,7 @@ mod activity;
 mod app_ui;
 mod approvals;
 mod automation;
+mod bots;
 mod conversation;
 mod doctor;
 mod files;
@@ -51,6 +52,7 @@ use account::*;
 pub use activity::*;
 pub use approvals::*;
 pub(crate) use automation::*;
+use bots::*;
 pub use conversation::*;
 use doctor::*;
 pub use files::*;
@@ -145,6 +147,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/app", get(app_ui::page_handler))
         .route("/app/app.js", get(app_ui::script_handler))
         .route("/app/app.css", get(app_ui::style_handler))
+        .route(
+            "/plugin-panels/{key}/{plugin}/{*path}",
+            get(crate::plugins::panel_handler),
+        )
         .route("/fonts/inter-variable.woff2", get(inter_font_handler))
         .route("/fonts/jetbrains-mono.woff2", get(mono_font_handler))
         .route("/auth/callback", get(auth_callback_handler))
@@ -154,10 +160,15 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/doctor", get(doctor_handler))
         .route("/api/v1/onboarding/status", get(onboarding_status_handler))
         .route(
+            "/api/v1/onboarding/state",
+            get(onboarding_state_handler).put(save_onboarding_state_handler),
+        )
+        .route(
             "/api/v1/evals/handoff",
-            get(crate::handoff_eval::get_handler),
+            get(crate::handoff_eval::get_handler).post(crate::handoff_eval::run_handler),
         )
         .route("/api/v1/sessions", get(list_sessions_handler))
+        .route("/api/v1/changes", get(crate::changes::stream_handler))
         .route(
             "/api/v1/sessions/hibernated",
             get(crate::hibernation::list_hibernated_handler),
@@ -171,6 +182,7 @@ pub fn build_router(state: AppState) -> Router {
             get(generic_cli::get_profiles).post(generic_cli::save_profile),
         )
         .route("/api/v1/wsl/distros", get(wsl_distros_handler))
+        .route("/api/v1/host", get(host_handler))
         .route("/api/v1/wsl/integrate", post(wsl_integrate_handler))
         .route(
             "/api/v1/sessions/{id}/worktree",
@@ -277,6 +289,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/report", get(report_handler))
         .route("/api/v1/activity/heatmap", get(activity_heatmap_handler))
         .route("/api/v1/activity/feed", get(activity_feed_handler))
+        .route("/api/v1/activity/dismiss", post(activity_dismiss_handler))
+        .route("/api/v1/activity/undo", post(activity_undo_handler))
         .route("/api/v1/projects", get(projects_handler))
         .route(
             "/api/v1/projects/{id}/archive",
@@ -306,6 +320,9 @@ pub fn build_router(state: AppState) -> Router {
                 .post(slack_settings_post_handler)
                 .delete(slack_settings_delete_handler),
         )
+        .route("/api/v1/bots/setup", get(bot_setup_handler))
+        .route("/api/v1/bots/secret", post(bot_secret_handler))
+        .route("/api/v1/bots/test", post(bot_test_handler))
         .route(
             "/api/v1/settings/slack/test-connection",
             post(slack_test_connection_handler),
@@ -356,6 +373,24 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/settings/features",
             get(crate::features::get_handler).post(crate::features::post_handler),
         )
+        .route(
+            "/api/v1/settings/mcp-servers",
+            get(crate::mcp_servers::list_handler)
+                .post(crate::mcp_servers::save_handler)
+                .delete(crate::mcp_servers::delete_handler),
+        )
+        .route(
+            "/api/v1/settings/mcp-servers/found",
+            get(crate::mcp_servers::found_handler),
+        )
+        .route(
+            "/api/v1/settings/mcp-servers/import",
+            post(crate::mcp_servers::import_handler),
+        )
+        .route(
+            "/api/v1/settings/mcp-servers/test",
+            post(crate::mcp_servers::test_handler),
+        )
         .route("/api/v1/supabase-config", get(supabase_config_handler))
         .route("/api/v1/live", get(live_snapshot_handler))
         .route("/api/v1/reconcile", post(reconcile_handler))
@@ -403,6 +438,10 @@ pub fn build_router(state: AppState) -> Router {
             get(chat_get_handler).delete(chat_delete_handler),
         )
         .route(
+            "/api/v1/sessions/{id}/export",
+            get(crate::chat_export::rest_handler),
+        )
+        .route(
             "/api/v1/sessions/{id}/permissions",
             post(permissions_post_handler),
         )
@@ -425,6 +464,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/approvals/grants/{session_id}",
             axum::routing::delete(crate::approvals::revoke_grants_handler),
+        )
+        .route(
+            "/api/v1/handoff-proposals",
+            post(crate::approvals::propose_handoff_handler),
         )
         .route(
             "/api/v1/approvals/projects",
@@ -516,6 +559,8 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/v1/remote/status", get(remote_status_handler))
         .route("/api/v1/remote/revoke", post(remote_revoke_handler))
+        // Every successful change is announced to every open view (see `changes`).
+        .layer(axum::middleware::from_fn(crate::changes::track))
         .with_state(state)
 }
 
@@ -598,6 +643,15 @@ async fn health_handler(
 
 fn cors_headers() -> HeaderMap {
     HeaderMap::new()
+}
+
+/// This computer's name, shown in the app's status bar.
+async fn host_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> Result<Json<Value>, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    Ok(Json(json!({ "name": noyce_platform::hostname() })))
 }
 
 #[cfg(test)]

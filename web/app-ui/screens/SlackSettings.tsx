@@ -7,6 +7,7 @@ import { PasswordInput } from '../ui/PasswordInput';
 import { SkRows } from '../ui/Skeleton';
 import { explainServiceError } from '../ui/service-error';
 import { Row, Segmented, Switch } from './Settings';
+import { SlackSocketSettings } from './automations/SlackSocketSettings';
 import {
   DEFAULT_SLACK_EVENTS as DEFAULT_EVENTS,
   EMPTY_SLACK_SETTINGS as EMPTY_SETTINGS,
@@ -627,6 +628,8 @@ export function SlackSettings({ api }: { api: DesktopApi }) {
         </div>
         {renderNotice('notifications')}
       </section>
+
+      <SlackSocketSettings api={api} />
     </>
   );
 }

@@ -77,6 +77,19 @@ impl SourceAdapter for ClaudeAdapter {
                 .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
                 .map(|dt| dt.with_timezone(&Utc));
 
+            // Bookkeeping without a time (`mode`, `permission-mode`, `ai-title`, `last-prompt`)
+            // says nothing about what the agent is doing. A chunk of only such lines would
+            // record the session idle and active "now", over the turn that is still running:
+            // a scheduled run then looked finished as soon as its prompt was sent.
+            if parsed_ts.is_none()
+                && !matches!(
+                    obj.get("type").and_then(Value::as_str),
+                    Some("user" | "assistant" | "system")
+                )
+            {
+                continue;
+            }
+
             // Session-less bookkeeping (for example `file-history-snapshot`) belongs to the
             // session already open in this chunk; it never opens one of its own.
             if obj.get("sessionId").is_none() && path_agent.is_none() && !sessions.is_empty() {
@@ -915,6 +928,35 @@ mod tests {
             .find(|s| s.id == "claude-code:41d9e154-8329-4c19-be76-f7f0ca88fa01")
             .expect("session");
         assert_eq!(session.state, SessionState::Idle);
+    }
+
+    #[test]
+    fn timeless_bookkeeping_never_marks_a_running_turn_idle() {
+        // Claude Code 2.1.240 writes these around a prompt, without a timestamp.
+        let sid = "b07850c0-aa90-4c5e-995b-5960c20815c2";
+        let mut adapter = ClaudeAdapter::new();
+        let opening = format!(
+            "{{\"type\":\"mode\",\"mode\":\"normal\",\"sessionId\":\"{sid}\"}}\n{{\"type\":\"permission-mode\",\"permissionMode\":\"dontAsk\",\"sessionId\":\"{sid}\"}}\n"
+        );
+        assert!(
+            adapter
+                .parse(&FileCtx::default(), opening.as_bytes())
+                .sessions
+                .is_empty()
+        );
+        let prompt = format!(
+            "{{\"type\":\"user\",\"message\":{{\"role\":\"user\",\"content\":\"Search the web\"}},\"uuid\":\"u1\",\"timestamp\":\"2026-12-04T21:29:32.355Z\",\"cwd\":\"C:\\\\repo\",\"sessionId\":\"{sid}\"}}\n"
+        );
+        let started = adapter.parse(&FileCtx::default(), prompt.as_bytes());
+        assert_eq!(started.sessions[0].state, SessionState::Thinking);
+        let bookkeeping = format!(
+            "{{\"type\":\"ai-title\",\"aiTitle\":\"Rust version\",\"sessionId\":\"{sid}\"}}\n{{\"type\":\"last-prompt\",\"lastPrompt\":\"Search the web\",\"leafUuid\":\"u1\",\"sessionId\":\"{sid}\"}}\n"
+        );
+        let later = adapter.parse(&FileCtx::default(), bookkeeping.as_bytes());
+        assert!(
+            later.sessions.is_empty(),
+            "a chunk of bookkeeping leaves the session as the prompt left it"
+        );
     }
 
     #[test]

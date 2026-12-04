@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { browserAddress, moveBrowserTab, restoreBrowserTabs } from '../app-ui/ui/browser-tabs.mjs';
+import { browserAddress, hideBrowserView, moveBrowserTab, paneCovered, restoreBrowserTabs, showBrowserView } from '../app-ui/ui/browser-tabs.mjs';
 
 test('address bar resolves loopback, domains and search and rejects unsafe URLs', () => {
   assert.equal(browserAddress('localhost:5173/hello'), 'http://localhost:5173/hello');
@@ -74,4 +74,42 @@ test('site labels and bookmark records are built from a tab', () => {
   assert.equal(siteLabel(''), 'New tab');
   assert.deepEqual(bookmarkFor({ url: 'https://a.test/', title: '', favicon: 'https://a.test/i.png' }, 5), { url: 'https://a.test/', title: 'a.test', favicon: 'https://a.test/i.png', time: 5 });
   assert.equal(bookmarkFor({ url: 'file:///x', title: 'x', favicon: '' }, 5), null);
+});
+
+/** A stand-in DOM element: a box, whether a closed <details> holds it, and whether it is drawn. */
+const box = (x, y, width, height, { closed = false, drawn = true, inline = false } = {}) => ({
+  getBoundingClientRect: () => ({ x, y, width, height, right: x + width, bottom: y + height }),
+  closest: (selector) => (selector === 'details:not([open])' && closed ? {} : null),
+  checkVisibility: () => drawn,
+  parentElement: { matches: (selector) => inline && selector === 'details' },
+});
+const page = box(300, 300, 900, 400);
+const under = (...elements) => paneCovered(page, { querySelectorAll: () => elements }, () => ({ visibility: 'visible', position: 'absolute' }));
+
+test('the page view stays visible beside closed menus and hides under open ones', () => {
+  // The sidebar chat rows keep their closed action menus laid out over the left edge of the page.
+  assert.equal(under(box(246, 323, 300, 127, { closed: true }), box(249, 598, 294, 162, { closed: true })), false);
+  assert.equal(under(box(246, 323, 300, 127, { drawn: false })), false);
+  assert.equal(under(box(246, 323, 300, 127)), true);
+  assert.equal(under(box(10, 10, 100, 100)), false);
+  assert.equal(under(box(0, 0, 0, 0)), false);
+});
+
+test('Close preview hides the browser pane and opening it again keeps the same pane and tabs', () => {
+  const opened = showBrowserView([], undefined, 'pane-1');
+  assert.deepEqual(opened, [{ id: 'pane-1', url: '' }]);
+  const closed = hideBrowserView(opened, 'pane-1');
+  // The pane (and so its saved tabs, which are keyed by pane id) is still there, only hidden.
+  assert.deepEqual(closed, [{ id: 'pane-1', url: '', hidden: true }]);
+  assert.deepEqual(showBrowserView(closed, undefined, 'unused'), [{ id: 'pane-1', url: '', hidden: false }]);
+  // Opening a link while closed shows the same pane and asks it to open the address.
+  assert.deepEqual(showBrowserView(closed, 'https://example.com/', 'unused'), [{ id: 'pane-1', url: 'https://example.com/', request: 1 }]);
+  assert.equal(hideBrowserView(closed, 'pane-1')[0], closed[0]);
+});
+
+test('Browser preview reuses the chosen pane, and a fresh request adds another', () => {
+  const two = [{ id: 'pane-1', url: 'https://a.test/' }, { id: 'pane-2', url: 'https://b.test/' }];
+  // The pane in use (not always the first) gets the address.
+  assert.deepEqual(showBrowserView(two, 'https://c.test/', 'pane-2'), [two[0], { id: 'pane-2', url: 'https://c.test/', request: 1 }]);
+  assert.deepEqual(showBrowserView(two, undefined, 'pane-3', true), [...two, { id: 'pane-3', url: '' }]);
 });

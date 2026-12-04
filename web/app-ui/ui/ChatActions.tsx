@@ -2,8 +2,14 @@ import { type ReactNode, useRef, useState } from 'react';
 import type { Chat, Source } from '../data/source';
 import { Confirm } from './Confirm';
 import { Icon } from './Icon';
+import { useBusy } from './busy';
 
 type Action = 'rename' | 'archive' | 'restore' | 'delete' | 'hibernate' | 'wake';
+
+/** What a busy action button says while its request runs. */
+const BUSY_LABEL: Record<Action, string> = {
+  rename: 'Saving...', archive: 'Archiving...', restore: 'Restoring...', delete: 'Deleting...', hibernate: 'Hibernating...', wake: 'Waking...',
+};
 
 export function ChatActions({ chat, source, onChanged, phoneItems }: {
   chat: Chat;
@@ -20,7 +26,10 @@ export function ChatActions({ chat, source, onChanged, phoneItems }: {
   const [renaming, setRenaming] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [title, setTitle] = useState('');
-  const [busy, setBusy] = useState(false);
+  // One action at a time per chat: a second press (or Enter) while one runs does nothing.
+  const actions = useBusy();
+  const busy = actions.busy();
+  const [running, setRunning] = useState<Action | null>(null);
   const [error, setError] = useState('');
   const close = () => {
     if (menu.current) menu.current.open = false;
@@ -28,13 +37,16 @@ export function ChatActions({ chat, source, onChanged, phoneItems }: {
     setRenaming(false);
     trigger.current?.focus();
   };
-  const apply = async (action: Action) => {
-    setBusy(true);
+  const apply = (action: Action) => actions.run('chat', async () => {
+    setRunning(action);
     setError('');
     try {
       if (action === 'hibernate' || action === 'wake') {
         if (!source.desktop) throw new Error('Connect to your desktop to hibernate or wake sessions.');
         await source.desktop.post(`sessions/${encodeURIComponent(chat.id)}/${action}`, {});
+      } else if (action === 'delete') {
+        // The same delete as the sidebar's "Delete chats": a running agent is stopped first.
+        await source.deleteChat(chat.id);
       } else {
         await source.command({
           type: 'chat_presentation', session_id: chat.id, action,
@@ -44,11 +56,11 @@ export function ChatActions({ chat, source, onChanged, phoneItems }: {
       await onChanged(chat.id, action);
       close();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not update this chat. Try again.');
+      setError(actionError(action, cause));
     } finally {
-      setBusy(false);
+      setRunning(null);
     }
-  };
+  });
   return <details className="folder-menu chat-actions" ref={menu}
     onKeyDown={(event) => {
       if (event.key === 'Escape' && !confirming) { event.stopPropagation(); close(); }
@@ -67,7 +79,7 @@ export function ChatActions({ chat, source, onChanged, phoneItems }: {
       {renaming ? <form onSubmit={(event) => { event.preventDefault(); void apply('rename'); }}>
         <label>Chat title <input className="filter-search" autoFocus maxLength={120} value={title}
           onChange={(event) => setTitle(event.target.value)} /></label>
-        <button type="submit" className="btn" disabled={busy || !title.trim()}>Save title</button>
+        <button type="submit" className="btn" disabled={busy || !title.trim()}>{running === 'rename' ? BUSY_LABEL.rename : 'Save title'}</button>
         <button type="button" className="btn" onClick={close}>Cancel</button>
       </form> : <>
         <button type="button" className="menu-item" disabled={busy}
@@ -75,18 +87,34 @@ export function ChatActions({ chat, source, onChanged, phoneItems }: {
         {source.desktop && chat.managed !== false && (
           <button type="button" className="menu-item" disabled={busy}
             onClick={() => void apply(chat.hibernated ? 'wake' : 'hibernate')}>
-            {chat.hibernated ? 'Wake session' : 'Hibernate'}
+            {running === 'hibernate' || running === 'wake' ? BUSY_LABEL[running] : chat.hibernated ? 'Wake session' : 'Hibernate'}
           </button>
         )}
         <button type="button" className="menu-item" disabled={busy}
-          onClick={() => void apply(chat.archived ? 'restore' : 'archive')}>{chat.archived ? 'Restore' : 'Archive'}</button>
-        <button type="button" className="menu-item danger" disabled={busy} onClick={() => setConfirming(true)}>Delete</button>
+          onClick={() => void apply(chat.archived ? 'restore' : 'archive')}>{running === 'archive' || running === 'restore' ? BUSY_LABEL[running] : chat.archived ? 'Restore' : 'Archive'}</button>
+        <button type="button" className="menu-item danger" disabled={busy} onClick={() => setConfirming(true)}>{running === 'delete' ? BUSY_LABEL.delete : 'Delete'}</button>
       </>}
       {error && <p role="alert">{error}</p>}
     </div>
     {confirming && <Confirm title={`Delete ${chat.title}?`}
-      body="This removes the chat from Noyce. The agent keeps its own history and your repository files stay in place."
+      body={deleteBody(chat)}
       action="Delete chat" onCancel={() => { setConfirming(false); trigger.current?.focus(); }}
       onConfirm={() => { setConfirming(false); void apply('delete'); }} />}
   </details>;
+}
+
+/** What deleting removes, said plainly for the kind of chat it is. */
+export function deleteBody(chat: Pick<Chat, 'managed' | 'state' | 'agent'>): string {
+  const running = chat.state === 'running' || chat.state === 'waiting';
+  if (chat.managed === false) {
+    return 'This chat was started outside Noyce, so deleting hides it in Noyce for good. Its history stays in the agent\'s own files and your repository files stay in place.';
+  }
+  return `${running ? 'Noyce stops its agent first, then removes the chat. ' : 'This removes the chat from Noyce. '}The agent keeps its own history, and your repository files and any worktree stay in place.`;
+}
+
+/** A failed chat action in plain words: what failed, why, and what to do. The chat is left as it was. */
+export function actionError(action: Action, cause: unknown): string {
+  const why = (cause instanceof Error && cause.message ? cause.message : 'The computer did not answer.').trim();
+  const sentence = /[.!?]$/.test(why) ? why : `${why}.`;
+  return `Could not ${action} this chat. ${sentence}${/try again/i.test(why) ? '' : ' Nothing changed; try again.'}`;
 }

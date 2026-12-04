@@ -83,6 +83,14 @@ impl UploadError {
     }
 }
 
+/// A safe file name and the decoded bytes of one attachment, with the same rules as an
+/// upload; for copying attachments to an SSH host.
+pub(crate) fn decode_named(filename: &str, data_base64: &str) -> Result<(String, Vec<u8>), String> {
+    let name = sanitize_filename(filename).map_err(|e| format!("{filename}: {}", e.message()))?;
+    let bytes = decode_base64(data_base64).map_err(|e| format!("{filename}: {}", e.message()))?;
+    Ok((name, bytes))
+}
+
 fn sanitize_filename(raw: &str) -> Result<String, UploadError> {
     let base = raw
         .replace('\\', "/")

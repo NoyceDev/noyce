@@ -1,5 +1,5 @@
 // LocalSource: reads the desktop daemon's API on this computer (Electron and the local console).
-import { CHAT_PAGE, catalogModels, isHiddenProject, projectTotals, type AddProofInput, type ProofAttachment, type ProofListResponse, type ProofReviewState, type ProofSummary, type ActivityFeedPage, type ActivityFeedQuery, type ProviderModels, type Agent, type Approval, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust, nothingToStop } from './source';
+import { CHAT_PAGE, catalogModels, isHiddenProject, projectTotals, type AddProofInput, type ProofAttachment, type ProofListResponse, type ProofReviewState, type ProofSummary, type ActivityFeedPage, type ActivityFeedQuery, type ActivityDismissRequest, activityDismissBody, type ProviderModels, type Agent, type Approval, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust, nothingToStop, CommandError } from './source';
 
 function token(): string {
   try {
@@ -7,6 +7,17 @@ function token(): string {
   } catch {
     return '';
   }
+}
+
+/** Plain words for a failed request that carried no message of its own, with what to do next. */
+export function failedRequestMessage(status: number): string {
+  if (status === 401) return 'Noyce could not confirm your sign-in (401). Sign in again under Settings > Account, then try again.';
+  if (status === 403) return 'This computer refused the request (403). Check that you are signed in to the same account on both devices, then try again.';
+  if (status === 404) return 'Noyce on this computer does not support this yet (404). Update Noyce on that computer, then try again.';
+  if (status === 408 || status === 504) return `The computer took too long to answer (${status}). Check that it is awake and online, then try again.`;
+  if (status === 429) return 'Too many requests in a short time (429). Wait a minute, then try again.';
+  if (status >= 500) return `Noyce on this computer hit an error (${status}). Try again; if it keeps happening, restart Noyce.`;
+  return `The request failed (${status}). Try again; if it keeps happening, restart Noyce.`;
 }
 
 async function get<T>(path: string, timeoutMs = 15000): Promise<T> {
@@ -17,10 +28,10 @@ async function get<T>(path: string, timeoutMs = 15000): Promise<T> {
   const text = await response.text();
   let data: any = {};
   if (text) {
-    try { data = JSON.parse(text); } catch { if (response.ok) throw new Error(`Request failed (${response.status}): the computer sent an unexpected answer.`); throw new Error(`Request failed (${response.status})`); }
+    try { data = JSON.parse(text); } catch { if (response.ok) throw new Error(`Request failed (${response.status}): the computer sent an unexpected answer.`); throw new Error(failedRequestMessage(response.status)); }
   }
   if (!response.ok) {
-    const msg = typeof data?.error === 'string' ? data.error : typeof data?.message === 'string' ? data.message : `Request failed (${response.status})`;
+    const msg = typeof data?.error === 'string' ? data.error : typeof data?.message === 'string' ? data.message : failedRequestMessage(response.status);
     const failure = new Error(msg) as Error & { code?: string; status?: number };
     failure.status = response.status;
     if (typeof data?.code === 'string') failure.code = data.code;
@@ -39,7 +50,7 @@ async function send<T>(path: string, method: string, body?: unknown, timeoutMs =
     try { data = JSON.parse(text); } catch { throw new Error(`Request failed (${response.status}): the computer sent an unexpected answer.`); }
   }
   if (!response.ok) {
-    const msg = typeof data?.error === 'string' ? data.error : typeof data?.message === 'string' ? data.message : `Request failed (${response.status})`;
+    const msg = typeof data?.error === 'string' ? data.error : typeof data?.message === 'string' ? data.message : failedRequestMessage(response.status);
     const failure = new Error(msg) as Error & { code?: string; status?: number };
     failure.status = response.status;
     if (typeof data?.code === 'string') failure.code = data.code;
@@ -126,6 +137,8 @@ export type RawSession = {
   repo_path?: string | null;
   surface?: string | null;
   managed?: boolean;
+  /** True when Noyce can reopen this outside chat in its own terminal (it started in a terminal). */
+  can_continue_here?: boolean;
   hosted_id?: string | null;
   surface_label?: string | null;
   id: string;
@@ -203,6 +216,7 @@ export function chatFromRow(raw: RawSession): Chat {
     costUsd: raw.total_cost_usd,
     costBasis: (raw.cost_basis || 'unknown') as Trust,
     managed: typeof raw.managed === 'boolean' ? raw.managed : undefined,
+    canContinueHere: typeof raw.can_continue_here === 'boolean' ? raw.can_continue_here : undefined,
     // Where an outside chat runs, in words that finish "This chat runs in ...".
     surface: raw.surface_label || (raw.surface === 'cli' ? 'a terminal' : raw.surface === 'ide' ? 'an IDE' : undefined),
   };
@@ -248,7 +262,7 @@ export class LocalSource implements Source {
     del: <T,>(path: string, body?: unknown) => send<T>(`/api/v1/${path}`, 'DELETE', body),
     file: async (path: string) => {
       const response = await fetch(`/api/v1/${path}`, { headers: token() ? { Authorization: `Bearer ${token()}` } : {} });
-      if (!response.ok) throw new Error(`Request failed (${response.status})`);
+      if (!response.ok) throw new Error(failedRequestMessage(response.status));
       return response.blob();
     },
   };
@@ -431,8 +445,8 @@ export class LocalSource implements Source {
   }
 
   async approvals(): Promise<Approval[]> {
-    const data = await get<{ items?: { id: string; session_id: string; summary?: string; tool?: string; native_session_scope?: string }[] }>('/api/v1/approvals');
-    return (data.items || []).map((i) => ({ id: i.id, chatId: i.session_id, summary: i.summary || i.tool || 'The agent wants to continue', nativeSessionScope: i.native_session_scope }));
+    const data = await get<{ items?: { id: string; session_id: string; summary?: string; tool?: string; agent?: string; native_session_scope?: string }[] }>('/api/v1/approvals');
+    return (data.items || []).map((i) => ({ id: i.id, chatId: i.session_id, summary: i.summary || i.tool || 'The agent wants to continue', nativeSessionScope: i.native_session_scope, bot: i.agent === 'bot' }));
   }
 
   async activityFeed(query: ActivityFeedQuery = {}): Promise<ActivityFeedPage> {
@@ -444,6 +458,14 @@ export class LocalSource implements Source {
     if (query.limit) qs.set('limit', String(query.limit));
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return get<ActivityFeedPage>(`/api/v1/activity/feed${suffix}`);
+  }
+
+  async dismissActivity(request: ActivityDismissRequest): Promise<{ batch: string; dismissed: number }> {
+    return send<{ batch: string; dismissed: number }>('/api/v1/activity/dismiss', 'POST', activityDismissBody(request));
+  }
+
+  async undoActivityDismiss(batch: string): Promise<void> {
+    await send('/api/v1/activity/undo', 'POST', { batch });
   }
 
   async decide(id: string, allow: boolean, always: boolean | "provider_session"): Promise<void> {
@@ -479,9 +501,59 @@ export class LocalSource implements Source {
     await send(`/api/v1/sessions/${enc(id)}`, 'DELETE');
   }
 
+  /**
+   * The desktop's change notices (see data/changes.ts) over one long-lived request that reopens
+   * on its own. After it reopens, everything reloads once: changes may have happened meanwhile.
+   * A desktop too old to send notices answers 404 and is asked again rarely.
+   */
+  onDataChanged(fn: (change: { topics: string[]; deleted?: string[]; chats?: string[] }) => void): () => void {
+    let stopped = false;
+    let controller: AbortController | null = null;
+    const run = async () => {
+      let opened = false;
+      let wait = 1000;
+      while (!stopped) {
+        controller = new AbortController();
+        try {
+          const response = await fetch('/api/v1/changes', { headers: token() ? { Authorization: `Bearer ${token()}` } : {}, signal: controller.signal });
+          if (response.status === 404) wait = 60000;
+          if (!response.ok || !response.body) throw new Error(`changes ${response.status}`);
+          if (opened) fn({ topics: ['*'] });
+          opened = true;
+          wait = 1000;
+          const reader = response.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = '';
+          for (;;) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            for (let cut = buffer.indexOf('\n\n'); cut >= 0; cut = buffer.indexOf('\n\n')) {
+              const block = buffer.slice(0, cut);
+              buffer = buffer.slice(cut + 2);
+              const data = block.split('\n').filter((line) => line.startsWith('data: ')).map((line) => line.slice(6)).join('\n');
+              if (!data) continue;
+              try {
+                const notice = JSON.parse(data) as { type?: string; topics?: unknown; deleted?: unknown; chats?: unknown };
+                if (notice.type === 'changed' && Array.isArray(notice.topics)) {
+                  fn({ topics: notice.topics.map(String), deleted: Array.isArray(notice.deleted) ? notice.deleted.map(String) : [], chats: Array.isArray(notice.chats) ? notice.chats.map(String) : undefined });
+                }
+              } catch { /* a garbled notice is skipped; the next one still arrives */ }
+            }
+          }
+        } catch { /* the desktop is restarting or the link dropped: try again below */ }
+        if (stopped) return;
+        await new Promise((resolve) => setTimeout(resolve, wait));
+        wait = Math.min(wait * 2, 60000);
+      }
+    };
+    void run();
+    return () => { stopped = true; controller?.abort(); };
+  }
+
   async command(request: Record<string, unknown>, reply: string, timeoutMs?: number): Promise<Reply> {
     const answer = await send<Reply>('/api/v1/command', 'POST', request, timeoutMs);
-    if (answer.type === 'error') throw new Error(typeof answer.message === 'string' ? answer.message : 'Your desktop refused that.');
+    if (answer.type === 'error') throw new CommandError(answer);
     if (answer.type !== reply) throw new Error('Your desktop answered unexpectedly. Update Noyce.');
     return answer;
   }

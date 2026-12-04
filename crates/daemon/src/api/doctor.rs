@@ -50,6 +50,58 @@ pub(super) async fn onboarding_status_handler(
     Ok(Json(json!({ "providers": providers })))
 }
 
+/// Largest first-run setup record kept: a step, a few agent ids and one folder.
+const ONBOARDING_STATE_MAX: usize = 16 * 1024;
+
+/// `GET /api/v1/onboarding/state`: saved setup progress, whether Noyce itself was used here
+/// (`noyce_used`), and whether Gnomcode data was carried over (`carried_over`). Either one means
+/// an existing install, which never opens first-run setup by itself.
+pub(super) async fn onboarding_state_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> Result<impl IntoResponse, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    let db = Arc::clone(&state.db);
+    let (saved, noyce_used, carried_over) = tokio::task::spawn_blocking(move || {
+        let carried_over = crate::onboarding::carried_over(
+            &noyce_platform::user_home_dir(),
+            &noyce_platform::noyce_home(),
+        );
+        let db = db.blocking_lock();
+        Ok::<_, noyce_store::Error>((
+            db.onboarding_state()?,
+            db.has_noyce_history()?,
+            carried_over,
+        ))
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(
+        json!({ "state": saved, "noyce_used": noyce_used, "carried_over": carried_over }),
+    ))
+}
+
+/// `PUT /api/v1/onboarding/state`: saves setup progress so it resumes in the desktop app and the
+/// browser console alike. Only a small JSON object is accepted.
+pub(super) async fn save_onboarding_state_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> Result<impl IntoResponse, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    if !body.is_object() || body.to_string().len() > ONBOARDING_STATE_MAX {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let db = Arc::clone(&state.db);
+    let saved = body.clone();
+    tokio::task::spawn_blocking(move || db.blocking_lock().save_onboarding_state(&saved))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(json!({ "state": body })))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -130,6 +182,78 @@ mod tests {
         ] {
             let res = app.clone().oneshot(get(bad, true)).await.expect("res");
             assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn onboarding_state_saves_resumes_and_rejects_bad_bodies() {
+        let app = build_router(AppState {
+            db: Arc::new(Mutex::new(Database::open_in_memory().expect("database"))),
+            bearer_token: "t".to_owned(),
+            orchestrator: None,
+            remote: Arc::new(crate::remote::RemoteManager::new()),
+        });
+        let request = |method: &str, body: Option<String>, auth: bool| {
+            let mut b = Request::builder()
+                .method(method)
+                .uri("/api/v1/onboarding/state")
+                .header("Host", "127.0.0.1")
+                .header("Content-Type", "application/json");
+            if auth {
+                b = b.header("Authorization", "Bearer t");
+            }
+            b.body(body.map_or_else(Body::empty, Body::from))
+                .expect("request")
+        };
+        let read = |res: axum::response::Response| async move {
+            let bytes = axum::body::to_bytes(res.into_body(), 65536)
+                .await
+                .expect("body");
+            serde_json::from_slice::<Value>(&bytes).expect("json")
+        };
+        let res = app
+            .clone()
+            .oneshot(request("GET", None, false))
+            .await
+            .expect("res");
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+        let res = app
+            .clone()
+            .oneshot(request("GET", None, true))
+            .await
+            .expect("res");
+        assert_eq!(res.status(), StatusCode::OK);
+        let fresh = read(res).await;
+        assert_eq!(fresh["state"], Value::Null);
+        assert_eq!(fresh["noyce_used"], Value::Bool(false));
+        // Read from this machine's home folder, so only its shape is certain here.
+        assert!(fresh["carried_over"].is_boolean());
+
+        let saved = json!({"version": 1, "step": "project", "selected": ["claude", "opencode"]});
+        let res = app
+            .clone()
+            .oneshot(request("PUT", Some(saved.to_string()), true))
+            .await
+            .expect("res");
+        assert_eq!(res.status(), StatusCode::OK);
+        let res = app
+            .clone()
+            .oneshot(request("GET", None, true))
+            .await
+            .expect("res");
+        assert_eq!(read(res).await["state"], saved);
+
+        for bad in [
+            "[1,2]".to_owned(),
+            json!({"pad": "x".repeat(ONBOARDING_STATE_MAX)}).to_string(),
+        ] {
+            let res = app
+                .clone()
+                .oneshot(request("PUT", Some(bad), true))
+                .await
+                .expect("res");
+            assert_eq!(res.status(), StatusCode::BAD_REQUEST);
         }
     }
 }

@@ -1,361 +1,304 @@
-//! Declarative TOML plugins and themes with capability, contrast, and safety validation (`28-plugins`).
+//! Local plugins (`noyce-plugin.json`): colour themes, prompts for the "/" menu, terminal agent
+//! presets and sandboxed web panels. Plugins never run code inside Noyce: a theme is a list of
+//! colours, a prompt is text, an agent preset starts only the exact command the person approved,
+//! and a panel is HTML served to a sandboxed frame that reaches Noyce only through `postMessage`
+//! calls its manifest declared and the person approved.
 
-use noyce_store::Database;
-use serde::{Deserialize, Serialize};
+mod manifest;
+mod store;
+#[cfg(test)]
+mod tests;
+
+use axum::extract::{Path as UrlPath, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Value, json};
-use tokio::sync::Mutex as AsyncMutex;
+use sha2::Sha256;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
-const PREF_KEY: &str = "declarative_plugins";
-const PREV_KEY: &str = "declarative_plugins_prev";
-const MAX_MANIFEST_BYTES: usize = 64 * 1024;
-const SUPPORTED_SCHEMA_VERSION: u32 = 1;
+pub(crate) use store::{McpServerEntry, mcp_servers};
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
-struct PluginManifest {
-    schema_version: u32,
-    id: String,
-    name: String,
-    version: String,
-    #[serde(default)]
-    capabilities: Vec<String>,
-    #[serde(default)]
-    theme: Option<ThemeManifest>,
-    #[serde(default)]
-    cli: Option<CliPreset>,
-    #[serde(default)]
-    hook_recipe: Option<String>,
+/// Serialises changes to `plugins.json` (staging runs outside the lock).
+static WRITE_LOCK: Mutex<()> = Mutex::new(());
+
+/// Largest zip upload accepted, in bytes of the files inside it.
+const MAX_UPLOAD_BYTES: usize = 2 * 1024 * 1024;
+
+/// The policy every panel file is served with: scripts and styles only from the panel's own
+/// folder, no network, no forms, no frames, and a sandbox even when opened directly.
+pub(crate) const PANEL_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'; sandbox allow-scripts";
+
+fn failure(e: &store::Failure) -> Value {
+    json!({"type": "error", "message": e.message, "problems": e.problems})
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
-struct ThemeManifest {
-    bg: String,
-    fg: String,
-    #[serde(default)]
-    accent: Option<String>,
+/// The secret part of a panel's address: only the app (which knows the daemon token) can build it.
+pub(crate) fn panel_key(bearer: &str, plugin: &str) -> String {
+    let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(bearer.as_bytes()) else {
+        return String::new();
+    };
+    mac.update(b"noyce-plugin-panel:");
+    mac.update(plugin.as_bytes());
+    mac.finalize()
+        .into_bytes()
+        .iter()
+        .take(16)
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
-struct CliPreset {
-    command: String,
-    #[serde(default)]
-    args: Vec<String>,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-struct InstalledPlugin {
-    manifest: PluginManifest,
-    enabled: bool,
-    contrast_ratio: Option<f64>,
-}
-
-fn parse_hex_color(hex: &str) -> Option<(f64, f64, f64)> {
-    let h = hex.strip_prefix('#')?;
-    if h.len() != 6 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
+fn panel_url(bearer: &str) -> impl Fn(&str, &str) -> String + '_ {
+    move |plugin, entry| {
+        format!(
+            "/plugin-panels/{}/{plugin}/{entry}",
+            panel_key(bearer, plugin)
+        )
     }
-    let r = u8::from_str_radix(&h[0..2], 16).ok()?;
-    let g = u8::from_str_radix(&h[2..4], 16).ok()?;
-    let b = u8::from_str_radix(&h[4..6], 16).ok()?;
-    Some((
-        f64::from(r) / 255.0,
-        f64::from(g) / 255.0,
-        f64::from(b) / 255.0,
-    ))
 }
 
-fn rel_luminance((r, g, b): (f64, f64, f64)) -> f64 {
-    let lin = |c: f64| {
-        if c <= 0.03928 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
+fn decode_base64(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len() / 4 * 3);
+    let mut acc = 0u32;
+    let mut bits = 0u32;
+    for byte in input.bytes() {
+        let v = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            b' ' | b'\n' | b'\r' | b'\t' => continue,
+            _ => return None,
+        };
+        acc = ((acc << 6) | u32::from(v)) & 0x00ff_ffff;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(u8::try_from((acc >> bits) & 0xff).ok()?);
+        }
+    }
+    Some(out)
+}
+
+fn text<'a>(request: &'a Value, key: &str) -> &'a str {
+    request.get(key).and_then(Value::as_str).unwrap_or_default()
+}
+
+fn stage(root: &Path, request: &Value) -> Value {
+    let staged = match text(request, "source") {
+        "folder" => store::stage_folder(root, text(request, "path")),
+        "git" => {
+            let reference = text(request, "ref").trim();
+            store::stage_git(
+                root,
+                text(request, "url"),
+                (!reference.is_empty()).then_some(reference),
+            )
+        }
+        "zip" => {
+            let unreadable = json!({"type": "error", "message": "The zip file could not be read. Choose it again."});
+            let Some(files) = request.get("files").and_then(Value::as_array) else {
+                return unreadable;
+            };
+            let mut decoded = Vec::new();
+            let mut total = 0usize;
+            for file in files {
+                let Some(bytes) = decode_base64(text(file, "data")) else {
+                    return unreadable;
+                };
+                total += bytes.len();
+                if total > MAX_UPLOAD_BYTES {
+                    return json!({"type": "error", "message": "The plugin is larger than 2 MB in total. Remove files it does not need, then zip it again."});
+                }
+                decoded.push((text(file, "path").to_owned(), bytes));
+            }
+            store::stage_files(root, text(request, "name"), &decoded)
+        }
+        _ => {
+            return json!({"type": "error", "message": "Choose where the plugin comes from: a folder, a zip file or a git address."});
         }
     };
-    0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+    staged.unwrap_or_else(|e| failure(&e))
 }
 
-fn contrast_ratio(bg: &str, fg: &str) -> Option<f64> {
-    let l1 = rel_luminance(parse_hex_color(bg)?);
-    let l2 = rel_luminance(parse_hex_color(fg)?);
-    let (hi, lo) = if l1 > l2 { (l1, l2) } else { (l2, l1) };
-    Some((hi + 0.05) / (lo + 0.05))
+fn locked<T>(f: impl FnOnce() -> T) -> T {
+    let _guard = WRITE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    f()
 }
 
-fn validate_cli_preset(cli: &CliPreset) -> Result<(), String> {
-    let cmd = cli.command.trim();
-    if cmd.is_empty()
-        || cmd.contains(char::is_whitespace)
-        || cmd.contains([';', '|', '&', '`', '$', '>', '<'])
-        || matches!(
-            cmd,
-            "sh" | "bash" | "zsh" | "cmd" | "cmd.exe" | "powershell" | "pwsh"
-        )
-    {
-        return Err("Unsafe CLI command in plugin manifest.".to_owned());
-    }
-    for arg in &cli.args {
-        if arg == "--yolo"
-            || arg == "--dangerously-skip-permissions"
-            || arg.contains([';', '|', '&', '`', '$'])
-        {
-            return Err(
-                "Unsafe CLI argument or permission escalation flag in plugin manifest.".to_owned(),
-            );
+/// Handles every `plugin_*` command from the desktop app (local only: adding, turning on and
+/// removing plugins is never offered over Remote).
+pub(crate) fn local_command_at(root: &Path, bearer: &str, request: &Value) -> Value {
+    let id = text(request, "id");
+    let listed = |kind: &str| json!({"type": kind, "plugins": store::list(root)});
+    match text(request, "type") {
+        "plugin_list" => listed("plugin_list"),
+        "plugin_contributions" => store::contributions(root, Some(&panel_url(bearer))),
+        "plugin_stage" => stage(root, request),
+        "plugin_update" => store::stage_update(root, id).unwrap_or_else(|e| failure(&e)),
+        "plugin_cancel" => {
+            store::cancel(root, text(request, "stage_id"));
+            json!({"type": "plugin_cancelled"})
         }
-    }
-    Ok(())
-}
-
-fn parse_and_validate(raw_toml: &str) -> Result<(PluginManifest, Option<f64>), String> {
-    if raw_toml.len() > MAX_MANIFEST_BYTES {
-        return Err(format!(
-            "Plugin manifest exceeds {MAX_MANIFEST_BYTES} byte limit."
-        ));
-    }
-    let raw_val: toml::Value =
-        toml::from_str(raw_toml).map_err(|e| format!("Malformed TOML manifest: {e}"))?;
-    if raw_val.get("scripts").is_some() || raw_val.get("native_code").is_some() {
-        return Err(
-            "Scripts and community native code require separate design approval.".to_owned(),
-        );
-    }
-    let manifest: PluginManifest =
-        toml::from_str(raw_toml).map_err(|e| format!("Invalid plugin schema: {e}"))?;
-    if manifest.schema_version != SUPPORTED_SCHEMA_VERSION {
-        return Err(format!(
-            "Unsupported plugin schema_version {} (supported: {SUPPORTED_SCHEMA_VERSION}).",
-            manifest.schema_version
-        ));
-    }
-    if manifest.id.is_empty()
-        || manifest.id.len() > 48
-        || !manifest
-            .id
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-    {
-        return Err("Plugin id must be 1..48 lowercase alphanumeric/hyphen characters.".to_owned());
-    }
-    for cap in &manifest.capabilities {
-        if !matches!(
-            cap.as_str(),
-            "theme" | "cli_preset" | "language_preset" | "panel" | "hook_recipe"
-        ) {
-            return Err(format!("Unsupported plugin capability: {cap}"));
-        }
-    }
-    let mut ratio = None;
-    if let Some(theme) = &manifest.theme {
-        let r = contrast_ratio(&theme.bg, &theme.fg)
-            .ok_or_else(|| "Theme colors must be #RRGGBB hex values.".to_owned())?;
-        if r < 4.5 {
-            return Err(format!(
-                "Theme contrast ratio {r:.2}:1 is below WCAG AA minimum 4.5:1."
-            ));
-        }
-        ratio = Some((r * 100.0).round() / 100.0);
-    }
-    if let Some(cli) = &manifest.cli {
-        validate_cli_preset(cli)?;
-    }
-    if let Some(recipe) = &manifest.hook_recipe
-        && !matches!(
-            recipe.as_str(),
-            "pre_commit_lint" | "post_save_format" | "approval_guard"
-        )
-    {
-        return Err(format!("Unknown built-in hook recipe: {recipe}"));
-    }
-    Ok((manifest, ratio))
-}
-
-fn load_plugins(db: &Database, key: &str) -> Vec<InstalledPlugin> {
-    db.conn_query_pref(key)
-        .ok()
-        .flatten()
-        .and_then(|raw| serde_json::from_str::<Vec<InstalledPlugin>>(&raw).ok())
-        .unwrap_or_default()
-}
-
-fn save_plugins(db: &Database, key: &str, plugins: &[InstalledPlugin]) -> Result<(), String> {
-    let encoded = serde_json::to_string(plugins).map_err(|e| e.to_string())?;
-    db.conn_execute_pref(key, &encoded)
-        .map_err(|e| e.to_string())
-}
-
-pub(crate) async fn remote_command(db: &AsyncMutex<Database>, request: &Value) -> Value {
-    match request.get("type").and_then(Value::as_str) {
-        Some("plugin_list") => {
-            let guard = db.lock().await;
-            let plugins = load_plugins(&guard, PREF_KEY);
-            let can_rollback = guard.conn_query_pref(PREV_KEY).ok().flatten().is_some();
-            json!({"type": "plugin_list", "plugins": plugins, "can_rollback": can_rollback})
-        }
-        Some("plugin_preview") => {
-            let raw = request
-                .get("manifest")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            match parse_and_validate(raw) {
-                Ok((manifest, contrast_ratio)) => json!({
-                    "type": "plugin_preview",
-                    "valid": true,
-                    "manifest": manifest,
-                    "contrast_ratio": contrast_ratio,
-                }),
-                Err(message) => json!({"type": "error", "message": message}),
+        "plugin_install" => {
+            let enable = request
+                .get("enable")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            match locked(|| store::commit(root, text(request, "stage_id"), enable)) {
+                Ok(id) => {
+                    json!({"type": "plugin_installed", "id": id, "plugins": store::list(root)})
+                }
+                Err(e) => failure(&e),
             }
         }
-        Some("plugin_install") => {
-            let raw = request
-                .get("manifest")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let (manifest, contrast_ratio) = match parse_and_validate(raw) {
-                Ok(v) => v,
-                Err(message) => return json!({"type": "error", "message": message}),
-            };
-            let guard = db.lock().await;
-            let mut plugins = load_plugins(&guard, PREF_KEY);
-            let _ = save_plugins(&guard, PREV_KEY, &plugins);
-            plugins.retain(|p| p.manifest.id != manifest.id);
-            plugins.push(InstalledPlugin {
-                manifest: manifest.clone(),
-                enabled: true,
-                contrast_ratio,
-            });
-            if let Err(err) = save_plugins(&guard, PREF_KEY, &plugins) {
-                return json!({"type": "error", "message": err});
-            }
-            json!({"type": "plugin_installed", "id": manifest.id, "plugins": plugins})
-        }
-        Some("plugin_toggle") => {
-            let Some(id) = request.get("id").and_then(Value::as_str) else {
-                return json!({"type": "error", "message": "Missing plugin id."});
-            };
+        "plugin_enable" => {
             let enabled = request
                 .get("enabled")
                 .and_then(Value::as_bool)
-                .unwrap_or(true);
-            let guard = db.lock().await;
-            let mut plugins = load_plugins(&guard, PREF_KEY);
-            let Some(slot) = plugins.iter_mut().find(|p| p.manifest.id == id) else {
-                return json!({"type": "error", "message": "Plugin not found."});
-            };
-            slot.enabled = enabled;
-            if let Err(err) = save_plugins(&guard, PREF_KEY, &plugins) {
-                return json!({"type": "error", "message": err});
+                .unwrap_or(false);
+            let approve = request
+                .get("approve")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            match locked(|| store::set_enabled(root, id, enabled, approve)) {
+                Ok(review) => {
+                    json!({"type": "plugin_enabled", "review": review, "plugins": store::list(root)})
+                }
+                Err(e) => failure(&e),
             }
-            json!({"type": "plugin_toggled", "id": id, "enabled": enabled, "plugins": plugins})
         }
-        Some("plugin_remove") => {
-            let Some(id) = request.get("id").and_then(Value::as_str) else {
-                return json!({"type": "error", "message": "Missing plugin id."});
-            };
-            let guard = db.lock().await;
-            let mut plugins = load_plugins(&guard, PREF_KEY);
-            let _ = save_plugins(&guard, PREV_KEY, &plugins);
-            plugins.retain(|p| p.manifest.id != id);
-            if let Err(err) = save_plugins(&guard, PREF_KEY, &plugins) {
-                return json!({"type": "error", "message": err});
-            }
-            json!({"type": "plugin_removed", "id": id, "plugins": plugins})
+        "plugin_remove" => match locked(|| store::remove(root, id)) {
+            Ok(()) => listed("plugin_removed"),
+            Err(e) => failure(&e),
+        },
+        _ => {
+            json!({"type": "error", "message": "Noyce does not know that plugin action. Update Noyce."})
         }
-        Some("plugin_rollback") => {
-            let guard = db.lock().await;
-            let prev = load_plugins(&guard, PREV_KEY);
-            if let Err(err) = save_plugins(&guard, PREF_KEY, &prev) {
-                return json!({"type": "error", "message": err});
-            }
-            json!({"type": "plugin_rolled_back", "plugins": prev})
-        }
-        _ => json!({"type": "error", "message": "Unsupported plugin command."}),
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// [`local_command_at`] on the real plugins folder, off the async runtime.
+pub(crate) async fn local_command(bearer: &str, request: Value) -> Value {
+    let bearer = bearer.to_owned();
+    tokio::task::spawn_blocking(move || local_command_at(&store::root(), &bearer, &request))
+        .await
+        .unwrap_or_else(|_| {
+            json!({"type": "error", "message": "The plugin action stopped unexpectedly. Try again."})
+        })
+}
 
-    #[test]
-    fn rejects_oversized_malformed_unsupported_version_and_scripts() {
-        let huge = "a".repeat(MAX_MANIFEST_BYTES + 1);
-        assert!(parse_and_validate(&huge).is_err());
-        assert!(parse_and_validate("not = [valid toml").is_err());
-        assert!(
-            parse_and_validate("schema_version = 99\nid = 'p1'\nname = 'P'\nversion = '1.0.0'")
-                .is_err()
-        );
-        assert!(
-            parse_and_validate(
-                "schema_version = 1\nid = 'p1'\nname = 'P'\nversion = '1.0.0'\n[scripts]\ninit = 'echo hi'"
-            )
-            .is_err()
-        );
+/// Read-only plugin commands over Remote: the list, themes and prompts (agents and panels run on
+/// the desktop only).
+pub(crate) async fn remote_command(request: &Value) -> Value {
+    let kind = text(request, "type").to_owned();
+    tokio::task::spawn_blocking(move || {
+        let root = store::root();
+        match kind.as_str() {
+            "plugin_list" => json!({"type": "plugin_list", "plugins": store::list(&root)}),
+            "plugin_contributions" => store::contributions(&root, None),
+            _ => {
+                json!({"type": "error", "message": "Add and change plugins in Noyce on your desktop."})
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        json!({"type": "error", "message": "Reading plugins stopped unexpectedly. Try again."})
+    })
+}
+
+/// Prompt snippets from plugins that are on, for the "/" menu: (plugin, name, description, prompt).
+pub(crate) fn slash_commands() -> Vec<(String, String, String, String)> {
+    store::commands(&store::root())
+}
+
+/// The terminal agent profile behind a `plugin:<plugin>:<agent>` id, while its plugin is on.
+pub(crate) fn agent_profile(profile_id: &str) -> Option<noyce_adapters::generic_cli::Profile> {
+    store::agent_profile(&store::root(), profile_id)
+}
+
+fn not_found() -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        [
+            (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        "Not found",
+    )
+        .into_response()
+}
+
+/// Serves a file of a panel plugin that is on, from inside its folder only.
+pub(crate) fn panel_response(
+    root: &Path,
+    bearer: &str,
+    headers: &HeaderMap,
+    key: &str,
+    plugin: &str,
+    path: &str,
+) -> Response {
+    // Same DNS-rebinding guard as the API: only this computer's own names.
+    if let Some(host) = headers.get(header::HOST).and_then(|h| h.to_str().ok()) {
+        let name = host.rsplit_once(':').map_or(host, |(name, _)| name);
+        if name != "127.0.0.1" && name != "localhost" {
+            return not_found();
+        }
     }
-
-    #[test]
-    fn rejects_low_contrast_theme_and_unsafe_cli_commands() {
-        let low_contrast = r##"
-schema_version = 1
-id = "low-contrast"
-name = "Low"
-version = "1.0.0"
-capabilities = ["theme"]
-[theme]
-bg = "#ffffff"
-fg = "#cccccc"
-"##;
-        assert!(parse_and_validate(low_contrast).is_err());
-
-        let unsafe_cli = r#"
-schema_version = 1
-id = "bad-cli"
-name = "Bad"
-version = "1.0.0"
-capabilities = ["cli_preset"]
-[cli]
-command = "claude"
-args = ["--dangerously-skip-permissions"]
-"#;
-        assert!(parse_and_validate(unsafe_cli).is_err());
+    let expected = panel_key(bearer, plugin);
+    let matches = !expected.is_empty()
+        && expected.len() == key.len()
+        && expected
+            .bytes()
+            .zip(key.bytes())
+            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+            == 0;
+    if !matches {
+        return not_found();
     }
+    let Some((bytes, kind)) = store::panel_file(root, plugin, path) else {
+        return not_found();
+    };
+    let mut response = (StatusCode::OK, bytes).into_response();
+    let h = response.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(PANEL_CSP),
+    );
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    h.insert(
+        "cross-origin-resource-policy",
+        HeaderValue::from_static("same-origin"),
+    );
+    response
+}
 
-    #[tokio::test]
-    async fn preview_install_toggle_remove_and_rollback_roundtrip() {
-        let db = AsyncMutex::new(Database::open_in_memory().expect("db"));
-        let good = r##"
-schema_version = 1
-id = "nord-theme"
-name = "Nord Contrast"
-version = "1.0.0"
-capabilities = ["theme", "hook_recipe"]
-hook_recipe = "pre_commit_lint"
-[theme]
-bg = "#0f1117"
-fg = "#e6e8ee"
-"##;
-        let preview =
-            remote_command(&db, &json!({"type": "plugin_preview", "manifest": good})).await;
-        assert_eq!(preview["valid"], true);
-
-        let installed =
-            remote_command(&db, &json!({"type": "plugin_install", "manifest": good})).await;
-        assert_eq!(installed["type"], "plugin_installed");
-        assert_eq!(installed["plugins"].as_array().expect("arr").len(), 1);
-
-        let toggled = remote_command(
-            &db,
-            &json!({"type": "plugin_toggle", "id": "nord-theme", "enabled": false}),
-        )
-        .await;
-        assert_eq!(toggled["enabled"], false);
-
-        let removed =
-            remote_command(&db, &json!({"type": "plugin_remove", "id": "nord-theme"})).await;
-        assert!(removed["plugins"].as_array().expect("arr").is_empty());
-
-        let rolled_back = remote_command(&db, &json!({"type": "plugin_rollback"})).await;
-        assert_eq!(rolled_back["plugins"].as_array().expect("arr").len(), 1);
-    }
+/// `GET /plugin-panels/{key}/{plugin}/{*path}`.
+pub(crate) async fn panel_handler(
+    headers: HeaderMap,
+    State(state): State<crate::api::AppState>,
+    UrlPath((key, plugin, path)): UrlPath<(String, String, String)>,
+) -> Response {
+    let root: PathBuf = store::root();
+    let bearer = state.bearer_token.clone();
+    tokio::task::spawn_blocking(move || {
+        panel_response(&root, &bearer, &headers, &key, &plugin, &path)
+    })
+    .await
+    .unwrap_or_else(|_| not_found())
 }

@@ -1,0 +1,52 @@
+{
+  "id": "dusk-theme",
+  "name": "Dusk",
+  "version": "1.0.0",
+  "description": "A calm blue theme for Noyce, with a dark and a light version.",
+  "author": "Noyce examples",
+  "noyceVersion": ">=2.0.0",
+  "contributes": {
+    "themes": [
+      {
+        "id": "dusk",
+        "label": "Dusk",
+        "dark": {
+          "canvas": "#0b0e14",
+          "panel": "#11151f",
+          "raised": "#171c28",
+          "hover": "#1c2230",
+          "selected": "#232a3b",
+          "line": "#222838",
+          "line-strong": "#343c52",
+          "text": "#e6e9f2",
+          "text-2": "#c9cfdd",
+          "muted": "#a3abbf",
+          "faint": "#9aa2b6",
+          "accent": "#7aa2f7",
+          "on-accent": "#0b0e14",
+          "brand-mark": "#7aa2f7",
+          "code-bg": "#171c28",
+          "code": "#f7b37a"
+        },
+        "light": {
+          "canvas": "#e9ecf3",
+          "panel": "#f7f8fb",
+          "raised": "#ffffff",
+          "hover": "#edf0f6",
+          "selected": "#e3e8f4",
+          "line": "#d8dde8",
+          "line-strong": "#c2c9d8",
+          "text": "#1a2033",
+          "text-2": "#2f3850",
+          "muted": "#4a5470",
+          "faint": "#545e7a",
+          "accent": "#3456c4",
+          "on-accent": "#ffffff",
+          "brand-mark": "#3456c4",
+          "code-bg": "#edf0f6",
+          "code": "#9a3d0f"
+        }
+      }
+    ]
+  }
+}

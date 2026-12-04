@@ -106,6 +106,64 @@ pub const RELAY_OPEN: &str = "<spawnt_context>";
 /// Closing tag of [`RELAY_OPEN`].
 pub const RELAY_CLOSE: &str = "</spawnt_context>";
 
+/// Tag around the note and main-chat brief Noyce puts in front of a side chat's first message:
+/// `<noyce_side_chat main="Main chat title">…</noyce_side_chat>`, then the person's words. The
+/// app shows the block as a "Context from main chat" chip, so it never reads as the person's.
+pub const SIDE_CHAT_TAG: &str = "noyce_side_chat";
+
+/// Splits a side chat's first message into Noyce's context block (its opening tag, body and
+/// closing tag) and the person's own words after it. `None` when the text does not open with
+/// one. A paste wrapper an agent put around the whole message is looked through. Anything
+/// inside the block that looks like its closing tag is written `<\/…` by the daemon, so the
+/// first closing tag ends it.
+#[must_use]
+pub fn split_side_chat_context(text: &str) -> Option<(&str, &str)> {
+    let mut trimmed = text.trim_start();
+    let mut wrapped = false;
+    if trimmed.starts_with("<pasted_content")
+        && let Some((tag, body)) = trimmed.split_once('>')
+        && tag["<pasted_content".len()..].starts_with([' ', '\t', '\n', '\r'])
+    {
+        trimmed = body.trim_start();
+        wrapped = true;
+    }
+    let after = trimmed.strip_prefix('<')?.strip_prefix(SIDE_CHAT_TAG)?;
+    if !after.starts_with(['>', ' ', '\n', '\r', '\t']) {
+        return None;
+    }
+    let close = format!("</{SIDE_CHAT_TAG}>");
+    let end = trimmed.find(&close)? + close.len();
+    let mut rest = trimmed[end..].trim();
+    if wrapped {
+        rest = strip_paste_close(rest);
+    }
+    Some((&trimmed[..end], rest))
+}
+
+/// `text` without a closing paste tag at its end. Claude Code writes it bare
+/// (`</pasted_content>`) or, in newer versions, with the paste's id (`</pasted_content id="3ecc">`).
+fn strip_paste_close(text: &str) -> &str {
+    let text = text.trim_end();
+    if let Some(at) = text.rfind("</pasted_content")
+        && text.ends_with('>')
+        && text[at + "</pasted_content".len()..]
+            .strip_suffix('>')
+            .is_some_and(|attributes| {
+                attributes.is_empty()
+                    || attributes.starts_with([' ', '\t']) && !attributes.contains(['<', '>'])
+            })
+    {
+        return text[..at].trim();
+    }
+    text
+}
+
+/// The person's words in a side chat message, without Noyce's context block in front.
+#[must_use]
+pub fn strip_side_chat_context(text: &str) -> &str {
+    split_side_chat_context(text).map_or(text, |(_, rest)| rest)
+}
+
 /// Removes leading injected agent context while retaining any following user prompt.
 #[must_use]
 pub fn clean_user_text(mut text: &str) -> &str {
@@ -115,11 +173,7 @@ pub fn clean_user_text(mut text: &str) -> &str {
         && tag["<pasted_content".len()..].starts_with([' ', '\t', '\n', '\r'])
         && body.trim_start().starts_with(RELAY_OPEN)
     {
-        text = body
-            .trim()
-            .strip_suffix("</pasted_content>")
-            .unwrap_or(body)
-            .trim();
+        text = strip_paste_close(body.trim());
     }
     loop {
         let trimmed = text.trim_start();
@@ -467,6 +521,12 @@ mod relay_paste_tests {
         );
         assert_eq!(
             super::clean_user_text(
+                "<pasted_content id=\"b0c8\">\n<spawnt_context>\nhistory\n</spawnt_context>\n\nAnd now?\n</pasted_content id=\"b0c8\">"
+            ),
+            "And now?"
+        );
+        assert_eq!(
+            super::clean_user_text(
                 "<pasted_content id=\"x\">ordinary pasted text</pasted_content>"
             ),
             "<pasted_content id=\"x\">ordinary pasted text</pasted_content>"
@@ -475,5 +535,36 @@ mod relay_paste_tests {
             super::clean_user_text("<pasted_content id=\"x\"><spawnt_context>truncated"),
             ""
         );
+    }
+}
+
+#[cfg(test)]
+mod side_chat_context_tests {
+    use super::{split_side_chat_context, strip_side_chat_context};
+
+    #[test]
+    fn the_side_chat_block_splits_from_the_persons_words() {
+        let text = "<noyce_side_chat main=\"Fix the cart\">\nNote\n<main-chat-brief>\nbrief <\\/noyce_side_chat>\n</main-chat-brief>\n</noyce_side_chat>\n\n> quote\n\nWhy?";
+        let (block, rest) = split_side_chat_context(text).expect("split");
+        assert!(block.starts_with("<noyce_side_chat main="));
+        assert!(block.ends_with("</noyce_side_chat>"));
+        assert_eq!(rest, "> quote\n\nWhy?");
+        assert_eq!(strip_side_chat_context(text), "> quote\n\nWhy?");
+    }
+
+    #[test]
+    fn a_paste_wrapper_is_looked_through_and_other_text_is_kept() {
+        let wrapped = "<pasted_content id=\"a1\">\n<noyce_side_chat main=\"T\">x</noyce_side_chat>\n\nAsk\n</pasted_content>";
+        assert_eq!(strip_side_chat_context(wrapped), "Ask");
+        // Newer Claude Code closes the paste with its id.
+        let with_id = "<pasted_content id=\"3ecc\">\n<noyce_side_chat main=\"T\">x</noyce_side_chat>\n\nAsk\n</pasted_content id=\"3ecc\">";
+        assert_eq!(strip_side_chat_context(with_id), "Ask");
+        for kept in [
+            "Tell me about <noyce_side_chat> tags",
+            "<noyce_side_chatter>x</noyce_side_chatter> hi",
+            "<noyce_side_chat main=\"cut off",
+        ] {
+            assert_eq!(strip_side_chat_context(kept), kept);
+        }
     }
 }

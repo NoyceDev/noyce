@@ -1,13 +1,16 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { BrowserBounds, BrowserState } from './browser';
+import type { AnnotationNote, BrowserBounds, BrowserState } from './browser';
 import type { DownloadEntry } from './browser-profile';
 
 export interface DesktopBrowserApi {
   open(opts: { paneId?: string; workspaceKey: string; url: string; bounds: BrowserBounds }): Promise<{ url: string; partition: string }>;
   navigate(url: string, paneId?: string): Promise<string>;
   setBounds(bounds: BrowserBounds, paneId?: string): Promise<void>;
-  setDesignMode(enabled: boolean, paneId?: string): Promise<boolean>;
-  inspectLast(includeScreenshot: boolean, paneId?: string): Promise<unknown>;
+  setAnnotate(enabled: boolean, paneId: string, colors?: Record<string, string>): Promise<boolean>;
+  annotations(paneId: string): Promise<AnnotationNote[]>;
+  updateAnnotation(paneId: string, id: string, note: string): Promise<void>;
+  removeAnnotation(paneId: string, id: string): Promise<void>;
+  clearAnnotations(paneId: string): Promise<void>;
   close(paneId?: string): Promise<void>;
   setVisible(visible: boolean, paneId?: string): Promise<void>;
   state(paneId?: string): Promise<BrowserState>;
@@ -56,8 +59,11 @@ const desktop: DesktopApi = Object.freeze({
     open: (opts: { paneId?: string; workspaceKey: string; url: string; bounds: BrowserBounds }) => ipcRenderer.invoke('desktop:browser-open', opts),
     navigate: (url: string, paneId?: string) => ipcRenderer.invoke('desktop:browser-navigate', url, paneId),
     setBounds: (bounds: BrowserBounds, paneId?: string) => ipcRenderer.invoke('desktop:browser-bounds', bounds, paneId),
-    setDesignMode: (enabled: boolean, paneId?: string) => ipcRenderer.invoke('desktop:browser-design-mode', enabled, paneId),
-    inspectLast: (includeScreenshot: boolean, paneId?: string) => ipcRenderer.invoke('desktop:browser-inspect', includeScreenshot, paneId),
+    setAnnotate: (enabled: boolean, paneId: string, colors?: Record<string, string>) => ipcRenderer.invoke('desktop:browser-annotate', enabled, paneId, colors),
+    annotations: (paneId: string) => ipcRenderer.invoke('desktop:browser-annotations', paneId),
+    updateAnnotation: (paneId: string, id: string, note: string) => ipcRenderer.invoke('desktop:browser-annotation-update', paneId, id, note),
+    removeAnnotation: (paneId: string, id: string) => ipcRenderer.invoke('desktop:browser-annotation-remove', paneId, id),
+    clearAnnotations: (paneId: string) => ipcRenderer.invoke('desktop:browser-annotation-clear', paneId),
     close: (paneId?: string) => ipcRenderer.invoke('desktop:browser-close', paneId),
     setVisible: (visible: boolean, paneId?: string) => ipcRenderer.invoke('desktop:browser-visible', visible, paneId),
     state: (paneId?: string) => ipcRenderer.invoke('desktop:browser-state', paneId),

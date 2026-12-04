@@ -1,4 +1,4 @@
-//! Per-provider setup status for onboarding, Settings > Providers and the doctor (ADR 0061).
+//! Per-provider setup status for onboarding, Settings > Agents and the doctor (ADR 0061).
 //!
 //! Detection only: files are checked for existence or non-secret fields (the Claude account
 //! email), never token values. Login commands are shown, never run.
@@ -8,7 +8,7 @@ use serde::Serialize;
 use std::path::PathBuf;
 
 /// Providers onboarding can set up, in display order.
-pub const PROVIDERS: [&str; 3] = ["claude", "codex", "antigravity"];
+pub const PROVIDERS: [&str; 4] = ["claude", "codex", "antigravity", "opencode"];
 
 /// How far one step has got.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -59,7 +59,7 @@ pub struct Step {
 /// Status for one provider, optionally inside a WSL distro.
 #[derive(Debug, Clone, Serialize)]
 pub struct ProviderStatus {
-    /// `claude`, `codex` or `antigravity`.
+    /// `claude`, `codex`, `antigravity` or `opencode`.
     pub provider: &'static str,
     /// Display name.
     pub name: &'static str,
@@ -112,6 +112,7 @@ fn name(provider: &str) -> &'static str {
     match provider {
         "claude" => "Claude Code",
         "codex" => "Codex",
+        "opencode" => "OpenCode",
         _ => "Antigravity",
     }
 }
@@ -123,6 +124,7 @@ pub fn install_command(provider: &str, os: &str) -> String {
         ("claude", "windows") => "irm https://claude.ai/install.ps1 | iex".into(),
         ("claude", _) => "curl -fsSL https://claude.ai/install.sh | bash".into(),
         ("codex", _) => "npm install -g @openai/codex".into(),
+        ("opencode", _) => "npm install -g opencode-ai".into(),
         _ => "Download Antigravity from https://antigravity.google/download".into(),
     }
 }
@@ -131,7 +133,9 @@ fn login_command(provider: &str) -> &'static str {
     match provider {
         "claude" => "claude  (then type /login)",
         "codex" => "codex login",
-        _ => "agy  (then sign in with Google)",
+        "opencode" => "opencode auth login",
+        // Run with no arguments, agy opens a browser sign-in the first time.
+        _ => "agy  (then finish sign-in in the browser)",
     }
 }
 
@@ -155,11 +159,10 @@ fn unreachable_step(id: &'static str, label: &'static str, distro: &str) -> Step
 }
 
 fn installed_step(inputs: &Inputs<'_>, os: &str) -> Step {
-    let base = step(
-        "installed",
-        "CLI installed",
-        StepState::Unknown,
-        Trust::Unknown,
+    let base = step("installed", "Installed", StepState::Unknown, Trust::Unknown);
+    let missing = inputs.distro.map_or_else(
+        || "Not found on PATH".to_owned(),
+        |distro| format!("Not installed in WSL: {distro}"),
     );
     match &inputs.cli {
         Some(cli) if cli.detected => Step {
@@ -174,7 +177,7 @@ fn installed_step(inputs: &Inputs<'_>, os: &str) -> Step {
         Some(_) => Step {
             state: StepState::Todo,
             trust: Trust::Exact,
-            note: "Not found on PATH".into(),
+            note: missing,
             command: Some(install_command(inputs.provider, os)),
             ..base
         },
@@ -229,6 +232,15 @@ fn signed_in_step(inputs: &Inputs<'_>, account: Option<&str>) -> Step {
                 todo("No sign-in recorded")
             }
         }
+        // OpenCode can sign in to many providers or read API keys from the environment, and
+        // Noyce has not verified where it records a sign-in: say so rather than guess.
+        "opencode" => Step {
+            state: StepState::Unknown,
+            trust: Trust::Unknown,
+            note: "Noyce cannot check OpenCode sign-in. If OpenCode asks you to connect a provider, run this command.".into(),
+            command: Some(login_command(inputs.provider).into()),
+            ..base
+        },
         "codex" => {
             if inputs.codex_dir.join("auth.json").is_file() {
                 Step {
@@ -274,7 +286,7 @@ fn integrated_step(inputs: &Inputs<'_>) -> Step {
         }
     } else {
         Step {
-            note: "Adds the hook, limits status line and phone approvals; backs up settings.json first; undo with --remove".into(),
+            note: "Lets Noyce show Claude Code limits and send its approval requests to your phone. Your settings file is backed up first.".into(),
             command: Some("noyce integrate claude".into()),
             ..base
         }
@@ -370,6 +382,7 @@ fn first_data_step(inputs: &Inputs<'_>) -> Step {
                 match inputs.provider {
                     "claude" => "claude",
                     "codex" => "codex",
+                    "opencode" => "opencode",
                     _ => "agy",
                 }
                 .into(),
@@ -414,7 +427,8 @@ pub fn evaluate(inputs: &Inputs<'_>) -> ProviderStatus {
             integrated_step(inputs)
         }));
         steps.push(limits_step(inputs));
-    } else {
+    } else if provider != "opencode" {
+        // OpenCode has no protocol mode: it keeps its own approval settings.
         steps.push(protocol_step(inputs));
     }
     steps.push(first_data_step(inputs));
@@ -452,6 +466,7 @@ fn agent_id(provider: &str) -> (&'static str, &'static str) {
     match provider {
         "claude" => ("claude", "claude-code"),
         "codex" => ("codex", "codex"),
+        "opencode" => ("opencode", "opencode"),
         _ => ("agy", "antigravity"),
     }
 }
@@ -525,6 +540,19 @@ fn valid_distro(distro: &str) -> bool {
         && distro
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+}
+
+/// True when this computer has data from before Noyce: a `~/.gnomcode` (or older `~/.spawnt`)
+/// folder, which stays behind holding worktrees or a moved note after the carry-over, or
+/// worktrees Noyce made in its own data folder. Only folder names are looked at.
+#[must_use]
+pub fn carried_over(user_home: &std::path::Path, noyce_home: &std::path::Path) -> bool {
+    let legacy = [noyce_platform::home_migration::LEGACY_DIR_NAME, ".spawnt"]
+        .iter()
+        .any(|name| user_home.join(name).is_dir());
+    let worktrees = std::fs::read_dir(noyce_home.join(noyce_platform::home_migration::WORKTREES))
+        .is_ok_and(|mut entries| entries.next().is_some());
+    legacy || worktrees
 }
 
 /// Live status for `provider`, optionally inside a running WSL distro.
@@ -765,9 +793,93 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_missing_from_a_distro_names_the_distro_and_its_linux_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut i = inputs("codex", dir.path());
+        i.distro = Some("Ubuntu-22.04");
+        let s = evaluate(&i);
+        assert_eq!(s.steps[0].label, "Installed");
+        assert_eq!(s.steps[0].state, StepState::Todo);
+        assert_eq!(s.steps[0].note, "Not installed in WSL: Ubuntu-22.04");
+        assert_eq!(
+            s.steps[0].command.as_deref(),
+            Some("npm install -g @openai/codex")
+        );
+        assert!(!s.ready);
+    }
+
+    #[test]
+    fn carried_over_data_is_seen_from_folder_names_only() {
+        let home = tempfile::tempdir().unwrap();
+        let noyce = home.path().join(".noyce");
+        std::fs::create_dir_all(&noyce).unwrap();
+        assert!(!carried_over(home.path(), &noyce));
+        std::fs::create_dir_all(noyce.join("worktrees")).unwrap();
+        assert!(
+            !carried_over(home.path(), &noyce),
+            "an empty worktrees folder is not use"
+        );
+        std::fs::create_dir_all(noyce.join("worktrees").join("repo-1")).unwrap();
+        assert!(carried_over(home.path(), &noyce));
+        std::fs::remove_dir_all(noyce.join("worktrees")).unwrap();
+        std::fs::create_dir_all(home.path().join(".gnomcode")).unwrap();
+        assert!(carried_over(home.path(), &noyce));
+    }
+
+    #[test]
     fn rejects_unsafe_distro_names() {
         assert!(valid_distro("Ubuntu-22.04"));
         assert!(!valid_distro("-x"));
         assert!(!valid_distro("a b"));
+    }
+
+    #[test]
+    fn opencode_is_checked_for_install_but_never_claims_a_sign_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut i = inputs("opencode", dir.path());
+        let s = evaluate(&i);
+        assert_eq!(s.provider, "opencode");
+        assert_eq!(s.name, "OpenCode");
+        assert_eq!(state(&s, "installed"), StepState::Todo);
+        assert_eq!(
+            s.steps[0].command.as_deref(),
+            Some("npm install -g opencode-ai")
+        );
+        // Even with the CLI installed and a session seen, the sign-in stays unchecked.
+        i.cli.as_mut().unwrap().detected = true;
+        i.first_session = Some("model in demo".into());
+        let s = evaluate(&i);
+        let signed_in = s.steps.iter().find(|x| x.id == "signed_in").unwrap();
+        assert_eq!(signed_in.state, StepState::Unknown);
+        assert_eq!(signed_in.trust, Trust::Unknown);
+        assert!(signed_in.note.starts_with("Noyce cannot check"));
+        assert_eq!(signed_in.command.as_deref(), Some("opencode auth login"));
+        assert!(!s.ready, "an unchecked sign-in never counts as ready");
+        assert!(
+            s.steps.iter().all(|x| x.id != "protocol_approvals"),
+            "OpenCode has no protocol mode"
+        );
+    }
+
+    #[test]
+    fn antigravity_sign_in_command_says_it_opens_a_browser() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = evaluate(&inputs("antigravity", dir.path()));
+        let step = s.steps.iter().find(|x| x.id == "signed_in").unwrap();
+        assert_eq!(step.state, StepState::Todo);
+        assert_eq!(
+            step.command.as_deref(),
+            Some("agy  (then finish sign-in in the browser)")
+        );
+    }
+
+    #[test]
+    fn every_provider_has_its_own_name_and_cli() {
+        for provider in PROVIDERS {
+            let (exe, agent) = agent_id(provider);
+            assert!(!exe.is_empty() && !agent.is_empty());
+            assert_ne!(name(provider), "", "{provider}");
+        }
+        assert_eq!(agent_id("opencode"), ("opencode", "opencode"));
     }
 }

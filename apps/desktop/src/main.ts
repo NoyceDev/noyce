@@ -1,5 +1,5 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, session, shell, Tray, WebContentsView, type MenuItemConstructorOptions } from 'electron';
-import { clampBrowserBounds, EmbeddedBrowserController, isAllowedBrowserNavigation } from './browser';
+import { clampBrowserBounds, EmbeddedBrowserController, isAllowedBrowserNavigation, registerAnnotateIpc } from './browser';
 import { configureBrowserProfile, type BrowserProfile } from './browser-session';
 import { randomUUID } from 'node:crypto';
 import { mkdir, realpath, writeFile } from 'node:fs/promises';
@@ -304,15 +304,7 @@ async function start(): Promise<void> {
     const clamped = clampBrowserBounds(bounds);
     if (clamped) browserFor(paneId).setBounds(clamped);
   });
-  ipcMain.handle('desktop:browser-design-mode', async (event, enabled: unknown, paneId?: unknown) => {
-    assertMainSender(event);
-    if (typeof enabled !== 'boolean') throw new Error('Invalid design mode flag');
-    return browserFor(paneId).setDesignMode(enabled);
-  });
-  ipcMain.handle('desktop:browser-inspect', async (event, includeScreenshot: unknown, paneId?: unknown) => {
-    assertMainSender(event);
-    return browserFor(paneId).inspectLast(includeScreenshot === true);
-  });
+  registerAnnotateIpc(ipcMain, assertMainSender, (paneId) => browserFor(paneId));
   ipcMain.handle('desktop:browser-close', (event, paneId: unknown = 'default') => {
     assertMainSender(event);
     if (typeof paneId !== 'string') throw new Error('Invalid browser pane');

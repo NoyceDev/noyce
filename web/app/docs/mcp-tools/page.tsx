@@ -1,0 +1,58 @@
+import DocPage from "../../../components/DocPage";
+import { pageMetadata } from "../../../lib/seo";
+
+export const metadata = pageMetadata(
+  "/docs/mcp-tools",
+  "Noyce Tools for Agents: the noyce MCP Server | Noyce",
+  "The MCP tools Noyce gives Claude Code, Codex and Antigravity: session status, quota, proof, browser actions and handoff proposals, and their limits."
+);
+
+export default function Page() {
+  return (
+    <DocPage
+      path="/docs/mcp-tools"
+      title="Noyce Tools for Agents (MCP Server)"
+      answer="Noyce gives agents a small set of tools through a local MCP server, noyce mcp-server. With them an agent can read session state and limits, attach proof, drive the browser pane and propose a handoff. The tools cannot approve anything, read chat text, start agents or change files. Agents started from Noyce get them automatically."
+    >
+      <section>
+        <h2>{"How do agents get the tools?"}</h2>
+        <p>{"Settings > Agents > Give agents Noyce tools is on by default. Claude Code, Codex and Antigravity (in protocol mode) chats started from Noyce then get the tools for that launch only. Noyce does not edit the agents' own settings files: Claude Code reads a config file kept in Noyce's data folder, alongside your own MCP servers, and Codex gets command-line overrides. If the noyce program cannot be found, the agent starts without the tools."}</p>
+        <p>{"For a Claude Code you start yourself, run noyce integrate claude --mcp. It adds a noyce entry under mcpServers in Claude Code's user config, ~/.claude.json (or .claude.json in CLAUDE_CONFIG_DIR), and says whether it was added or already there. Restart Claude Code to load it. In Claude Code, run /mcp to check that the noyce server is listed. Devices > MCP > Show setup command prints the same command."}</p>
+      </section>
+      <section>
+        <h2>{"Which tools are there?"}</h2>
+        <ul>
+          <li>{"noyce_session_status: active and recent sessions with their agent, model, state, title and API-equivalent cost_usd with a cost_basis trust label (estimated, or unknown with a null cost), without chat content. Optional session_id."}</li>
+          <li>{"noyce_quota_status: each provider's limit windows with a trust label (exact, api, estimated or unknown). Unknown values are null, never zero. Optional provider: claude-code, codex or antigravity."}</li>
+          <li>{"noyce_proof_add: attaches proof to a session. session_id and kind (screenshot, test, log or trace) are required, with file_path or inline text, and optional title and note. Stored under the Noyce data folder, never in the repository, up to 10 MiB."}</li>
+          <li>{"noyce_proof_list: proof items and review counts for a session_id."}</li>
+          <li>{"noyce_browser: asks the browser pane of a chat open in the desktop app to open a url, list tabs, read a tab's text or take a screenshot (tab_id from list). Page text is untrusted. A screenshot returns a local file path."}</li>
+          <li>{"noyce_propose_handoff: proposes moving a session to target_agent and target_model, with an optional reason of up to 300 characters and an idempotency_key of up to 64. The proposal shows with your other approvals. It never switches by itself: if you allow it, Noyce switches the chat once the agent finishes its turn."}</li>
+        </ul>
+      </section>
+      <section>
+        <h2>{"What can agents never do through it?"}</h2>
+        <ul>
+          <li>{"Approve or grant a permission. A request that tries is refused with Agent requests cannot grant permission."}</li>
+          <li>{"Read chat messages, start or stop agents, send prompts, edit files or merge worktrees."}</li>
+          <li>{"Use the browser out of your sight. Browser actions show in the pane, and you can stop them. A stopped action tells the agent to ask you before trying again."}</li>
+        </ul>
+      </section>
+      <section>
+        <h2>{"Limits and known gaps"}</h2>
+        <ul>
+          <li>{"Browser actions: http and https only, one waiting action per chat, and a 30-second wait. Offline, the agent gets Could not reach the browser because Noyce is offline. Start Noyce Desktop and retry."}</li>
+          <li>{"Handoff proposals need the Noyce app running and wait 30 minutes for an answer. Offline, the agent is told Noyce is not running and to ask you to open the app. An allowed handoff retries for 10 minutes while the agent is busy, then leaves a notice on the chat."}</li>
+        </ul>
+      </section>
+      <section>
+        <h2>{"Technical details"}</h2>
+        <p>{"The server speaks JSON-RPC 2.0 over stdio, one message per line, and supports initialize, tools/list and tools/call. It reads the local Noyce database directly, so only noyce_browser and noyce_propose_handoff need the desktop app running."}</p>
+      </section>
+      <section>
+        <h2>Related reading</h2>
+        <p><a href="/docs/proof">Proof</a> · <a href="/docs/browser-pane">Browser pane</a> · <a href="/docs/cli-reference">CLI reference</a> · <a href="/docs/remote-and-extensibility">Remote, MCP, plugins and bots</a></p>
+      </section>
+    </DocPage>
+  );
+}

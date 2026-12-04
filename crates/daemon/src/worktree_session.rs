@@ -47,8 +47,18 @@ pub(crate) enum WorktreeError {
         "{repo} has uncommitted changes to tracked files. Commit or stash them, then try again."
     )]
     DirtyRepo { repo: String },
-    #[error("Merge conflicts in: {0}. Nothing was merged and the worktree is untouched.")]
-    Conflicts(String),
+    #[error(
+        "Merging into {base} stopped on conflicts in {files}. {repo} is now in the middle of the merge: resolve those files, then press Continue, or Abort to put {base} back as it was. The worktree is untouched."
+    )]
+    Conflicts {
+        base: String,
+        repo: String,
+        files: String,
+    },
+    #[error(
+        "The {hook} hook stopped the commit, so nothing was committed. Fix what it reports, then commit again."
+    )]
+    HookFailed { hook: String, output: String },
     #[error(
         "GitHub CLI (gh) is not installed or not signed in. Install it and run `gh auth login`, or push the branch yourself."
     )]
@@ -59,6 +69,9 @@ pub(crate) enum WorktreeError {
     PullRequest(String),
     #[error("Worktree files could not be read or written: {0}")]
     Io(String),
+    /// The SSH target of a remote chat could not run the command: why, and the fix.
+    #[error("{0}")]
+    Remote(String),
 }
 
 impl WorktreeError {
@@ -69,7 +82,7 @@ impl WorktreeError {
             Self::InUse
             | Self::BaseNotCheckedOut { .. }
             | Self::DirtyRepo { .. }
-            | Self::Conflicts(_)
+            | Self::Conflicts { .. }
             | Self::BranchExists(_)
             | Self::AlreadyExists(_) => StatusCode::CONFLICT,
             Self::NotGit
@@ -77,10 +90,13 @@ impl WorktreeError {
             | Self::DetachedHead
             | Self::InvalidBranch(_)
             | Self::GhUnavailable
+            | Self::HookFailed { .. }
             | Self::NoRemote => StatusCode::UNPROCESSABLE_ENTITY,
-            Self::GitMissing | Self::Git(_) | Self::PullRequest(_) | Self::Io(_) => {
-                StatusCode::INTERNAL_SERVER_ERROR
-            }
+            Self::GitMissing
+            | Self::Git(_)
+            | Self::PullRequest(_)
+            | Self::Io(_)
+            | Self::Remote(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
 }
@@ -213,6 +229,9 @@ fn same_or_inside(path: &Path, parent: &Path) -> bool {
 
 /// True when any live hosted agent is running inside this worktree.
 pub(crate) fn in_use(record: &WorktreeRecord) -> bool {
+    if let Some(busy) = crate::ssh_host::scoped_busy() {
+        return busy;
+    }
     noyce_pty::list_active_sessions()
         .iter()
         .any(|session| same_or_inside(Path::new(&session.repo_path), Path::new(&record.path)))
@@ -244,6 +263,15 @@ pub(crate) async fn run_env(
     args: &[&str],
     envs: &[(&str, &str)],
 ) -> Result<Output, WorktreeError> {
+    // A chat on an SSH target: git runs on that host, gh here against its repository.
+    if let Some(ran) = crate::ssh_host::scoped_run(program, dir, args, None, envs).await {
+        let ran = ran.map_err(WorktreeError::Remote)?;
+        return Ok(Output {
+            ok: ran.code == 0,
+            stdout: String::from_utf8_lossy(&ran.stdout).trim().to_owned(),
+            stderr: ran.stderr.trim().to_owned(),
+        });
+    }
     let native = noyce_platform::executables::workspace_command(program, dir, args)
         .map_err(|error| WorktreeError::Io(error.to_string()))?;
     let mut command = tokio::process::Command::from(native);
@@ -427,6 +455,11 @@ async fn remove_worktree(
     record: &WorktreeRecord,
     delete_branch_hard: bool,
 ) -> Result<(), WorktreeError> {
+    // A worktree of a chat on an SSH target is removed on that host.
+    if let Some(removed) = crate::ssh_host::scoped_remove_worktree(record, delete_branch_hard).await
+    {
+        return removed;
+    }
     let repo = Path::new(&record.repo);
     let path = Path::new(&record.path);
     // Only ever delete inside the managed checkouts folder, even if a record file is edited.
@@ -477,6 +510,14 @@ pub(crate) async fn commit_all(record: &WorktreeRecord) -> Result<bool, Worktree
         return Ok(false);
     }
     git(path, &["add", "-A"]).await?;
+    // A file rewritten with the same content (line endings git normalizes, for one) shows in
+    // status but stages nothing: there is no work to save.
+    if git(path, &["diff", "--cached", "--name-only"])
+        .await?
+        .is_empty()
+    {
+        return Ok(false);
+    }
     git(
         path,
         &[
@@ -557,15 +598,22 @@ pub(crate) async fn merge(root: &Path, record: &WorktreeRecord) -> Result<Merged
         let conflicted = git(repo, &["diff", "--name-only", "--diff-filter=U"])
             .await
             .unwrap_or_default();
-        let _ = run("git", repo, &["merge", "--abort"]).await;
-        return Err(if conflicted.is_empty() {
-            WorktreeError::Git(last_line(&if merged.stderr.is_empty() {
-                merged.stdout
-            } else {
-                merged.stderr
-            }))
-        } else {
-            WorktreeError::Conflicts(conflicted.lines().collect::<Vec<_>>().join(", "))
+        // Conflicts keep the merge in progress so they can be resolved and continued (or
+        // aborted) from the Git pane. Any other failure is undone at once.
+        if conflicted.is_empty() {
+            let _ = run("git", repo, &["merge", "--abort"]).await;
+            return Err(WorktreeError::Git(last_line(
+                &if merged.stderr.is_empty() {
+                    merged.stdout
+                } else {
+                    merged.stderr
+                },
+            )));
+        }
+        return Err(WorktreeError::Conflicts {
+            base: record.base_branch.clone(),
+            repo: record.repo.clone(),
+            files: conflicted.lines().collect::<Vec<_>>().join(", "),
         });
     }
     let commit = git(repo, &["rev-parse", "HEAD"]).await?;
@@ -588,7 +636,7 @@ pub(crate) async fn discard(root: &Path, record: &WorktreeRecord) -> Result<(), 
 /// Inspects a worktree on disk to detect dirty state, ahead commits, or outside-app changes.
 pub(crate) async fn inspect(record: &WorktreeRecord) -> WorktreeStatus {
     let path = Path::new(&record.path);
-    if !path.is_dir() {
+    if !crate::ssh_host::is_dir(path).await {
         return WorktreeStatus {
             session_id: record.session_id.clone(),
             exists: false,
@@ -770,7 +818,10 @@ pub(crate) async fn git_sync(workspace: &Path) -> Result<String, WorktreeError> 
 
 /// The remote and the full upstream ref (`refs/heads/...`) that `branch` tracks, read from its
 /// own configuration so remote and branch names with slashes stay whole.
-async fn tracked_upstream(top: &Path, branch: &str) -> Result<(String, String), WorktreeError> {
+pub(crate) async fn tracked_upstream(
+    top: &Path,
+    branch: &str,
+) -> Result<(String, String), WorktreeError> {
     let setting = |key: &str| format!("branch.{branch}.{key}");
     let remote = git(top, &["config", "--get", &setting("remote")]).await;
     let merge = git(top, &["config", "--get", &setting("merge")]).await;
@@ -959,9 +1010,22 @@ pub(crate) async fn git_commit_options(
         if git(&top, &["status", "--porcelain"]).await?.is_empty() {
             return Err(WorktreeError::Git("No changes to commit.".into()));
         }
+        // `add -A` would mark unresolved files as resolved and commit their conflict markers.
+        let unresolved = git(&top, &["diff", "--name-only", "--diff-filter=U"]).await?;
+        if !unresolved.is_empty() {
+            let files: Vec<&str> = unresolved.lines().collect();
+            let one = files.len() == 1;
+            return Err(WorktreeError::Git(format!(
+                "{} still {} merge conflicts: {}. Resolve {} (or use Resolve with agent), then commit again.",
+                if one { "This file" } else { "These files" },
+                if one { "has" } else { "have" },
+                files.join(", "),
+                if one { "it" } else { "them" },
+            )));
+        }
         git(&top, &["add", "-A"]).await?;
     }
-    git(&top, &["commit", "-q", "-m", trimmed]).await?;
+    crate::git_actions::commit(&top, &["-q", "-m", trimmed]).await?;
     let sha = git(&top, &["rev-parse", "--short", "HEAD"]).await?;
     if push {
         git_push(&top).await.map_err(|error| {
@@ -1552,8 +1616,13 @@ pub(crate) async fn git_pr_status(workspace: &Path, gh: &str) -> Result<PrStatus
     let forge = detected
         .as_ref()
         .map_or(crate::forge::ForgeKind::Unknown, |d| d.kind);
+    let gitlab_mismatch = remote
+        .as_deref()
+        .and_then(|url| crate::forge::gitlab_host_mismatch(url, configured_host));
 
-    if let Some(ref detected_forge) = detected
+    if let Some(err) = gitlab_mismatch {
+        gh_error = Some(err.to_string());
+    } else if let Some(ref detected_forge) = detected
         && detected_forge.kind == crate::forge::ForgeKind::Bitbucket
     {
         match crate::forge::load_bitbucket_config() {
@@ -1680,6 +1749,7 @@ pub(crate) async fn git_pr_status(workspace: &Path, gh: &str) -> Result<PrStatus
 }
 
 /// Pushes branch and creates a PR with user-reviewed draft fields, avoiding duplicate PRs.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) async fn git_open_pr_with_draft(
     workspace: &Path,
     gh: &str,
@@ -1687,11 +1757,32 @@ pub(crate) async fn git_open_pr_with_draft(
     body: Option<&str>,
     base: Option<&str>,
 ) -> Result<String, WorktreeError> {
+    git_open_pr_as(workspace, gh, title, body, base, false).await
+}
+
+/// [`git_open_pr_with_draft`], opening the pull request as a draft when `as_draft` is set
+/// (GitHub `--draft`, a `Draft:` title on GitLab, Bitbucket's draft flag).
+pub(crate) async fn git_open_pr_as(
+    workspace: &Path,
+    gh: &str,
+    title: Option<&str>,
+    body: Option<&str>,
+    base: Option<&str>,
+    as_draft: bool,
+) -> Result<String, WorktreeError> {
     let status = git_pr_status(workspace, gh).await?;
     if let Some(existing) = status.existing_pr
         && existing.state == "OPEN"
     {
         return Ok(existing.url);
+    }
+    if status.forge == crate::forge::ForgeKind::Unknown
+        && let Some(err) = status.remote.as_deref().and_then(|url| {
+            let saved = crate::forge::load_gitlab_config();
+            crate::forge::gitlab_host_mismatch(url, saved.as_ref().map(|c| c.host.as_str()))
+        })
+    {
+        return Err(WorktreeError::PullRequest(err.to_string()));
     }
     let top = PathBuf::from(git(workspace, &["rev-parse", "--show-toplevel"]).await?);
     if base
@@ -1724,13 +1815,19 @@ pub(crate) async fn git_open_pr_with_draft(
         })?;
         let detected = crate::forge::detect_forge(remote_url, Some(&gitlab_cfg.host));
         let target = base_trimmed.unwrap_or("main");
+        let gitlab_title = title_trimmed.unwrap_or(&branch);
+        let gitlab_title = if as_draft && !gitlab_title.starts_with("Draft:") {
+            format!("Draft: {gitlab_title}")
+        } else {
+            gitlab_title.to_owned()
+        };
         return crate::forge::gitlab_create_mr(
             &detected.api_base,
             &detected.project_path,
             &gitlab_cfg.token,
             &branch,
             target,
-            title_trimmed.unwrap_or(&branch),
+            &gitlab_title,
             body_trimmed.unwrap_or(""),
         )
         .await
@@ -1750,15 +1847,14 @@ pub(crate) async fn git_open_pr_with_draft(
         let remote_url = status.remote.as_deref().unwrap_or("");
         let detected = crate::forge::detect_forge(remote_url, None);
         let target = base_trimmed.unwrap_or("main");
-        return crate::forge::bitbucket_create_pr(
+        return crate::forge::bitbucket_create_pr_as(
             &detected.api_base,
             &detected.project_path,
-            &cfg.username,
-            &cfg.token,
-            &branch,
-            target,
+            (&cfg.username, &cfg.token),
+            (&branch, target),
             title_trimmed.unwrap_or(&branch),
             body_trimmed.unwrap_or(""),
+            as_draft,
         )
         .await
         .map_err(|err| {
@@ -1769,6 +1865,9 @@ pub(crate) async fn git_open_pr_with_draft(
     }
 
     let mut args = vec!["pr", "create", "--head", &branch];
+    if as_draft {
+        args.push("--draft");
+    }
     if let Some(t) = title_trimmed {
         args.extend(["--title", t]);
         args.extend(["--body", body_trimmed.unwrap_or("")]);
@@ -2051,10 +2150,56 @@ pub(crate) async fn git_approve_pr(
 /// Pushes the session branch (never forced) and opens a pull request with `gh` or Bitbucket API.
 /// Returns the pull request URL. The worktree stays in place.
 pub(crate) async fn open_pr(record: &WorktreeRecord, gh: &str) -> Result<String, WorktreeError> {
+    open_pr_using(record, gh, crate::forge::load_gitlab_config().as_ref()).await
+}
+
+/// [`open_pr`] with the saved GitLab settings passed in, so tests never read the real file.
+async fn open_pr_using(
+    record: &WorktreeRecord,
+    gh: &str,
+    gitlab: Option<&crate::forge::GitLabConfig>,
+) -> Result<String, WorktreeError> {
     let path = Path::new(&record.path);
     let remote = git(path, &["remote", "get-url", "origin"]).await.ok();
     if let Some(ref remote_url) = remote {
-        let detected = crate::forge::detect_forge(remote_url, None);
+        let gitlab_host = gitlab.map(|c| c.host.as_str());
+        if let Some(err) = crate::forge::gitlab_host_mismatch(remote_url, gitlab_host) {
+            return Err(WorktreeError::PullRequest(err.to_string()));
+        }
+        let detected = crate::forge::detect_forge(remote_url, gitlab_host);
+        if detected.kind == crate::forge::ForgeKind::Gitlab {
+            let cfg = gitlab.ok_or_else(|| {
+                WorktreeError::PullRequest(
+                    crate::forge::ForgeError::GitlabMissingToken {
+                        host: detected.host.clone(),
+                    }
+                    .to_string(),
+                )
+            })?;
+            commit_all(record).await?;
+            if commits_ahead(record).await? == 0 {
+                return Err(WorktreeError::PullRequest(
+                    "this worktree has no changes yet".into(),
+                ));
+            }
+            git(path, &["push", "-u", "origin", &record.branch]).await?;
+            return crate::forge::gitlab_create_mr(
+                &detected.api_base,
+                &detected.project_path,
+                &cfg.token,
+                &record.branch,
+                &record.base_branch,
+                &record.branch,
+                "",
+            )
+            .await
+            .map_err(|err| {
+                WorktreeError::PullRequest(format!(
+                    "pushed {} to origin, but merge request creation failed: {err}",
+                    record.branch
+                ))
+            });
+        }
         if detected.kind == crate::forge::ForgeKind::Bitbucket {
             let cfg = crate::forge::load_bitbucket_config().ok_or_else(|| {
                 WorktreeError::PullRequest(
@@ -2391,7 +2536,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn merge_conflict_is_aborted_and_reported() {
+    async fn merge_conflict_keeps_the_merge_to_abort_or_continue() {
         let repo = repo();
         let root = tempfile::tempdir().expect("root");
         let record = create(root.path(), repo.path(), "claude-4", None)
@@ -2403,9 +2548,23 @@ mod tests {
         let tip = sh(repo.path(), &["rev-parse", "HEAD"]);
         let error = merge(root.path(), &record).await.expect_err("conflict");
         assert!(
-            matches!(&error, WorktreeError::Conflicts(files) if files.contains("a.txt")),
+            matches!(&error, WorktreeError::Conflicts { files, base, .. } if files.contains("a.txt") && base == "main"),
             "{error}"
         );
+        assert!(error.to_string().contains("Continue"), "{error}");
+        // The merge is kept so it can be finished; nothing was committed yet.
+        assert_eq!(sh(repo.path(), &["rev-parse", "HEAD"]), tip);
+        let state = crate::git_actions::repo_state(repo.path())
+            .await
+            .expect("state");
+        assert_eq!(state.operation, Some("merge"));
+        assert_eq!(state.conflicted, vec!["a.txt".to_owned()]);
+        assert!(Path::new(&record.path).is_dir());
+
+        // Abort puts the base branch back exactly as it was.
+        crate::git_actions::abort_operation(repo.path())
+            .await
+            .expect("abort");
         assert_eq!(sh(repo.path(), &["rev-parse", "HEAD"]), tip);
         assert!(
             sh(
@@ -2414,7 +2573,30 @@ mod tests {
             )
             .is_empty()
         );
-        assert!(Path::new(&record.path).is_dir());
+        assert_eq!(text(&repo.path().join("a.txt")), "from user\n");
+
+        // Merge again, resolve, continue: the merge commit lands and a second merge cleans up.
+        merge(root.path(), &record)
+            .await
+            .expect_err("conflict again");
+        let refused = crate::git_actions::continue_operation(repo.path())
+            .await
+            .expect_err("markers left");
+        assert_eq!(refused.code, "conflicts", "{}", refused.message);
+        std::fs::write(repo.path().join("a.txt"), "from both\n").expect("resolve");
+        crate::git_actions::continue_operation(repo.path())
+            .await
+            .expect("continue");
+        let parents = sh(repo.path(), &["rev-list", "--parents", "-n", "1", "HEAD"]);
+        assert_eq!(
+            parents.split_whitespace().count(),
+            3,
+            "merge commit: {parents}"
+        );
+        let merged = merge(root.path(), &record).await.expect("finish");
+        assert!(merged.commit.is_some());
+        assert!(!Path::new(&record.path).exists());
+        assert_eq!(text(&repo.path().join("a.txt")), "from both\n");
     }
 
     #[tokio::test]
@@ -2521,6 +2703,101 @@ mod tests {
         // The worktree is kept for further work.
         assert!(Path::new(&record.path).is_dir());
         assert!(sh(Path::new(&record.path), &["status", "--porcelain"]).is_empty());
+    }
+
+    #[tokio::test]
+    async fn open_pr_on_gitlab_opens_a_merge_request_instead_of_calling_gh() {
+        use axum::{Json, Router, extract::Path as UrlPath, http::HeaderMap, routing::post};
+        use std::sync::{Arc, Mutex as StdMutex};
+        let seen: Arc<StdMutex<Vec<(String, String, serde_json::Value)>>> = Arc::default();
+        let log = Arc::clone(&seen);
+        let app = Router::new().route(
+            "/api/v4/projects/{id}/merge_requests",
+            post(
+                move |UrlPath(id): UrlPath<String>, headers: HeaderMap, Json(body): Json<serde_json::Value>| {
+                    let log = Arc::clone(&log);
+                    async move {
+                        let token = headers
+                            .get("PRIVATE-TOKEN")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or_default()
+                            .to_owned();
+                        log.lock().expect("log").push((id, token, body));
+                        (
+                            axum::http::StatusCode::CREATED,
+                            Json(serde_json::json!({"web_url": "https://git.example/team/app/-/merge_requests/5"})),
+                        )
+                    }
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let repo = repo();
+        let root = tempfile::tempdir().expect("root");
+        let record = worked(repo.path(), root.path(), "codex-11").await;
+        // Fetch from the mock GitLab address, push into a local bare repository.
+        let pushed = tempfile::tempdir().expect("remote");
+        sh(pushed.path(), &["init", "-q", "--bare"]);
+        sh(
+            repo.path(),
+            &[
+                "remote",
+                "add",
+                "origin",
+                &format!("http://{addr}/team/app.git"),
+            ],
+        );
+        sh(
+            repo.path(),
+            &[
+                "remote",
+                "set-url",
+                "--push",
+                "origin",
+                &pushed.path().to_string_lossy(),
+            ],
+        );
+        let no_gh = "noyce-no-such-gh-binary";
+
+        // A GitLab host saved for another server is named, and nothing is pushed.
+        let other = crate::forge::GitLabConfig {
+            host: "gitlab.other.example".into(),
+            token: "glpat-other".into(),
+        };
+        let mismatch = open_pr_using(&record, no_gh, Some(&other))
+            .await
+            .expect_err("host mismatch");
+        let text = mismatch.to_string();
+        assert!(
+            text.contains(&addr.to_string()) && text.contains("gitlab.other.example"),
+            "{text}"
+        );
+        assert!(sh(pushed.path(), &["branch", "--list", &record.branch]).is_empty());
+
+        // With the matching host it pushes and opens a merge request into the base branch.
+        let cfg = crate::forge::GitLabConfig {
+            host: format!("http://{addr}"),
+            token: "glpat-right".into(),
+        };
+        let url = open_pr_using(&record, no_gh, Some(&cfg))
+            .await
+            .expect("merge request");
+        assert_eq!(url, "https://git.example/team/app/-/merge_requests/5");
+        assert!(!sh(pushed.path(), &["branch", "--list", &record.branch]).is_empty());
+        let calls = seen.lock().expect("log").clone();
+        assert_eq!(calls.len(), 1);
+        let (id, token, body) = &calls[0];
+        assert_eq!(id, "team/app");
+        assert_eq!(token, "glpat-right");
+        assert_eq!(body["source_branch"], record.branch.as_str());
+        assert_eq!(body["target_branch"], "main");
     }
 
     #[test]
@@ -3056,6 +3333,35 @@ mod tests {
         let status = sh(repo.path(), &["status", "--porcelain"]);
         assert!(status.contains("?? b.txt"));
         assert!(!status.contains("a.txt"));
+    }
+
+    #[tokio::test]
+    async fn commit_all_refuses_unresolved_merge_conflicts() {
+        let repo = repo();
+        let base = sh(repo.path(), &["rev-parse", "--abbrev-ref", "HEAD"]);
+        sh(repo.path(), &["checkout", "-q", "-b", "side"]);
+        std::fs::write(repo.path().join("a.txt"), "side\n").expect("side");
+        sh(repo.path(), &["commit", "-qam", "side"]);
+        sh(repo.path(), &["checkout", "-q", &base]);
+        std::fs::write(repo.path().join("a.txt"), "main\n").expect("main");
+        sh(repo.path(), &["commit", "-qam", "main"]);
+        // The merge stops on a conflict; `sh` would panic on the non-zero exit.
+        let merged = std::process::Command::new("git")
+            .args(["merge", "-q", "side"])
+            .current_dir(repo.path())
+            .output()
+            .expect("run merge");
+        assert!(!merged.status.success());
+
+        let err = git_commit_options(repo.path(), "merge", false, false)
+            .await
+            .expect_err("unresolved conflicts block commit all");
+        assert!(err.to_string().contains("still has merge conflicts: a.txt"));
+        // Nothing was staged or committed with markers.
+        assert_eq!(
+            sh(repo.path(), &["diff", "--name-only", "--diff-filter=U"]),
+            "a.txt"
+        );
     }
 
     #[tokio::test]

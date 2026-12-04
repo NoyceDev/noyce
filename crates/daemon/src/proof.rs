@@ -551,7 +551,7 @@ pub async fn add_handler(
         )
     } else {
         Err(ProofError::InvalidInput(
-            "Could not attach proof because no text output or image data was provided. Paste output or choose an image and retry. To attach a file from disk, use `noyce proof add --file`.".to_string(),
+            "Could not attach proof because no text output or image data was provided. Paste output or choose an image and retry. To attach a file from disk, run `noyce proof add <FILE>`.".to_string(),
         ))
     };
     match result {
@@ -583,7 +583,13 @@ pub async fn content_handler(
     let item = {
         let db = state.db.lock().await;
         match db.get_proof(&proof_id) {
-            Ok(Some(item)) if item.session_id == session_id => item,
+            Ok(Some(item))
+                if db
+                    .proof_in_chat(&item.session_id, &session_id)
+                    .unwrap_or(false) =>
+            {
+                item
+            }
             Ok(_) => {
                 return error_response(&ProofError::NotFound(
                     "Proof attachment was not found in this session. Refresh the proof list and try again.".to_string(),
@@ -627,7 +633,10 @@ pub async fn review_handler(
     };
     let db = state.db.lock().await;
     match db.get_proof(&proof_id) {
-        Ok(Some(existing)) if existing.session_id == session_id => {}
+        Ok(Some(existing))
+            if db
+                .proof_in_chat(&existing.session_id, &session_id)
+                .unwrap_or(false) => {}
         Ok(_) => {
             return error_response(&ProofError::NotFound(
                 "Could not update review state because this proof attachment no longer exists. Refresh the proof list.".to_string(),
@@ -664,7 +673,10 @@ pub async fn delete_handler(
     };
     let db = state.db.lock().await;
     match db.get_proof(&proof_id) {
-        Ok(Some(existing)) if existing.session_id == session_id => {}
+        Ok(Some(existing))
+            if db
+                .proof_in_chat(&existing.session_id, &session_id)
+                .unwrap_or(false) => {}
         Ok(_) => {
             return error_response(&ProofError::NotFound(
                 "Could not remove proof attachment because it was not found in this session. Refresh the proof list.".to_string(),

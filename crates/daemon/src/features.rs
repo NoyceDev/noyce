@@ -39,10 +39,18 @@ pub(crate) async fn post_handler(
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
     let db = Arc::clone(&state.db);
-    tokio::task::spawn_blocking(move || db.blocking_lock().set_feature_toggles(&toggles))
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    tokio::task::spawn_blocking(move || {
+        db.blocking_lock().set_feature_toggles(&toggles)?;
+        // Turning agent tools off also takes Noyce's entry out of Antigravity's own MCP config
+        // (a WSL distro's copy goes at its next launch from Noyce).
+        if !toggles.agent_tools_enabled {
+            noyce_pty::agent_tools::remove_antigravity_entry(&noyce_platform::user_home_dir());
+        }
+        Ok::<_, noyce_store::Error>(())
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(toggles))
 }
 
@@ -97,6 +105,16 @@ mod tests {
             "signing in never starts account sync on its own"
         );
         assert_eq!(initial["features"]["usage_history_sync_enabled"], false);
+        assert_eq!(initial["features"]["agent_tools_enabled"], true);
+        // Toggles saved before this setting existed keep agent tools on.
+        let older: FeatureToggles =
+            serde_json::from_str(r#"{"scheduled_messages_enabled":false}"#).expect("older");
+        assert!(older.agent_tools_enabled);
+        assert_eq!(initial["features"]["agent_web_enabled"], true);
+        assert!(
+            older.agent_web_enabled,
+            "agents keep the web after an update"
+        );
 
         // Turning one off is saved, and turning it back on is saved too.
         let off = FeatureToggles {
@@ -104,9 +122,20 @@ mod tests {
             account_sync_enabled: false,
             usage_history_sync_enabled: false,
             keep_awake_for_remote: false,
+            agent_tools_enabled: false,
+            agent_web_enabled: false,
         };
         let stored = handle_remote(&db, &json!({ "type": "features.set", "features": off })).await;
         assert_eq!(stored["features"]["scheduled_messages_enabled"], false);
+        assert_eq!(stored["features"]["agent_web_enabled"], false);
+        assert!(
+            !db.lock()
+                .await
+                .get_feature_toggles()
+                .expect("toggles")
+                .agent_web_enabled,
+            "turning the web off is saved"
+        );
         assert_eq!(
             handle_remote(&db, &json!({ "type": "features.get" })).await["features"]["account_sync_enabled"],
             false,
@@ -118,6 +147,8 @@ mod tests {
             account_sync_enabled: true,
             usage_history_sync_enabled: true,
             keep_awake_for_remote: true,
+            agent_tools_enabled: true,
+            agent_web_enabled: true,
         };
         let remote_set =
             handle_remote(&db, &json!({ "type": "features.set", "features": updated })).await;

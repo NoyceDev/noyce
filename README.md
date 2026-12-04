@@ -2,7 +2,7 @@
 
 **Noyce, the open-source Agentic Development Environment.** Formerly Gnomcode.
 
-Noyce is local-first and works with [Claude Code](https://claude.com/product/claude-code), [Codex](https://openai.com/codex/), [Antigravity](https://antigravity.google/), and generic CLIs. Run agents in parallel across isolated Git worktrees, edit in Monaco, review diffs, open pull requests and run the review loop on GitHub, GitLab and Bitbucket, orchestrate DAG workers, test web/mobile/desktop surfaces, and approve from your phone over an end-to-end encrypted connection. It runs on your own computer, needs no account to start, and has no telemetry.
+Noyce is local-first and works with [Claude Code](https://claude.com/product/claude-code), [Codex](https://openai.com/codex/), [Antigravity](https://antigravity.google/), and generic CLIs. Run agents in parallel across isolated Git worktrees, edit in Monaco, review diffs, open pull requests and run the review loop on GitHub, GitLab and Bitbucket, orchestrate DAG workers, test web pages and mobile apps, and approve from your phone over an end-to-end encrypted connection. It runs on your own computer, needs no account to start, and has no telemetry.
 
 <p align="center">
   <a href="https://noyce.dev">Website</a> &middot;
@@ -30,9 +30,10 @@ Noyce is local-first and works with [Claude Code](https://claude.com/product/cla
 - **Parallel Git Worktrees & Limit Handoffs.** Isolate every agent in its own Git worktree, compare replies side by side, and hand off seamlessly when a usage limit runs out with a compact briefing of goal and changed files.
 - **Git, Pull Requests & Review Loop.** Stage, stash, commit, push and open pull requests from the Git pane. Follow checks, apply review fixes, watch CI, and approve, mark ready or convert to draft on GitHub, GitLab and Bitbucket.
 - **Tasks, Workers & Scriptable CLI.** Pull GitHub, Linear and Jira tasks, run outside agents as workers from the lead chat, fan out parallel DAG worker plans with quota stops and provenance, and script Noyce with `noyce worktree`, `session`, `worker`, `schedule`, `target` and `browser`.
-- **Multi-Surface QA & Design Mode.** Inspect live UI in embedded Browser or Remote Design Mode, run Playwright presets, drive Android ADB and macOS iOS Simulator, and run window-scoped Desktop QA with emergency stop.
-- **Remote Hosts, SSH, Cloud & MCP.** Approve from your phone with push alerts, enroll headless hosts (`noyce host`), forward SSH workspace ports, provision cloud worktrees, and connect stdio MCP server, scoped gateway (`integrate --mcp`), and TOML plugins.
-- **Automations, Bots & Local Dictation.** Run durable scheduled prompts, enable GitHub/Linear/Slack bot inboxes with write approval and redacted Markdown memory, get Slack notifications for agent events, follow a unified activity feed across worktrees, and dictate locally with press-to-talk (no remote audio transfers).
+- **Browser, Annotate & Device QA.** Preview your app in the desktop app's embedded browser and use Annotate to pin notes on a page and send them, with screenshots and the element's code, to the agent in one message, read Android logs and screen layout over ADB, and launch apps in the macOS iOS Simulator.
+- **Remote Hosts, SSH & MCP.** Approve from your phone with push alerts, enroll headless hosts (`noyce host`), run agents on machines you reach over SSH (kept running in tmux, with remote worktrees, the Git pane, Files, terminals and pull requests), forward SSH ports, connect stdio MCP server and scoped gateway (`integrate --mcp`), and keep one list of MCP servers that Noyce adds to Claude Code, Codex and Antigravity chats (Settings > MCP servers).
+- **Plugins.** Add plugins from a folder, zip file or git address (Settings > Plugins) for colour themes, prompts in the / menu, terminal agent presets and sandboxed panels beside a chat. Noyce shows what each adds and may access before it turns on. Examples are in `examples/plugins`.
+- **Automations and Bots.** Run durable scheduled prompts, add bots that take requests from Slack, GitHub and Linear (people you list run right away, or every request waits for your approval with Ask me first; the agent works in its own branch, the bot replies in the thread and can open a draft pull request you merge yourself, follow-ups in the thread continue the same work, and each bot keeps redacted memory), get Slack notifications for agent events, and follow a unified activity feed across worktrees.
 
 ---
 

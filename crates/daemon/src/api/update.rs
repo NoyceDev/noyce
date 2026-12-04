@@ -15,7 +15,14 @@ pub(super) async fn update_status_handler(
     let enabled = crate::update::is_update_enabled(&state.db).await;
     let mut snapshot = crate::update::shared_state().read().await.clone();
     snapshot.auto_update_enabled = enabled;
-    if !enabled {
+    // With automatic updates off, a check the person ran by hand still stands; anything staged
+    // in the background, or never checked, reads as off.
+    let staged = matches!(
+        snapshot.state,
+        noyce_core::update::UpdateStateKind::Downloading
+            | noyce_core::update::UpdateStateKind::Ready
+    );
+    if !enabled && (staged || snapshot.last_checked_at.is_none()) {
         snapshot.state = noyce_core::update::UpdateStateKind::Disabled;
         snapshot.available_version = None;
         snapshot.downloaded_path = None;
@@ -53,7 +60,14 @@ pub(super) async fn update_settings_handler(
         snapshot.downloaded_path = None;
         snapshot.sha256 = None;
     } else if snapshot.state == noyce_core::update::UpdateStateKind::Disabled {
+        // Not checked yet: leave the time unset so nothing reads this as "up to date", and
+        // check now rather than wait up to six hours.
         snapshot.state = noyce_core::update::UpdateStateKind::UpToDate;
+        snapshot.last_checked_at = None;
+        let db = Arc::clone(&state.db);
+        tokio::spawn(async move {
+            crate::update::check_now(&db).await;
+        });
     }
     Ok(Json(snapshot.clone()))
 }

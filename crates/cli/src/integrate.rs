@@ -151,6 +151,72 @@ pub(crate) fn apply_mcp_server(settings: &mut Value, exe: &str, remove: bool) ->
     Ok(())
 }
 
+/// What `noyce integrate claude --mcp` did to Claude Code's user MCP servers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum McpChange {
+    /// The entry was not there and now is.
+    Added,
+    /// An entry was there but ran another program (or was the Gnomcode-era one); it now runs this one.
+    Updated,
+    /// The same entry was already there; nothing changed.
+    AlreadyPresent,
+    /// The entry was removed.
+    Removed,
+    /// There was no entry to remove.
+    NotPresent,
+}
+
+impl McpChange {
+    /// Whether the config has to be written back.
+    pub(crate) fn changed(self) -> bool {
+        matches!(self, Self::Added | Self::Updated | Self::Removed)
+    }
+
+    /// One line saying what happened to the entry in `path`.
+    pub(crate) fn describe(self, path: &std::path::Path) -> String {
+        let path = path.display();
+        match self {
+            Self::Added => format!(
+                "Noyce MCP server added to Claude Code's user config ({path}). Restart Claude Code sessions started outside Noyce to get the Noyce tools."
+            ),
+            Self::Updated => format!(
+                "Noyce MCP server in Claude Code's user config ({path}) now runs this Noyce. Restart Claude Code sessions to pick it up."
+            ),
+            Self::AlreadyPresent => format!(
+                "Noyce MCP server was already in Claude Code's user config ({path}); nothing changed."
+            ),
+            Self::Removed => {
+                format!("Noyce MCP server removed from Claude Code's user config ({path}).")
+            }
+            Self::NotPresent => format!(
+                "Noyce MCP server was not in Claude Code's user config ({path}); nothing to remove."
+            ),
+        }
+    }
+}
+
+/// [`apply_mcp_server`] on Claude Code's user config, saying what changed.
+///
+/// # Errors
+/// When `mcpServers` has an unexpected non-object shape.
+pub(crate) fn change_mcp_server(config: &mut Value, exe: &str, remove: bool) -> Result<McpChange> {
+    let entry = |config: &Value| {
+        config
+            .pointer(&format!("/mcpServers/{}", integration::MCP_KEY))
+            .cloned()
+    };
+    let had = integration::claude_settings_have_mcp_server(config);
+    let before = entry(config);
+    apply_mcp_server(config, exe, remove)?;
+    Ok(match (remove, had) {
+        (true, true) => McpChange::Removed,
+        (true, false) => McpChange::NotPresent,
+        (false, false) => McpChange::Added,
+        (false, true) if before == entry(config) => McpChange::AlreadyPresent,
+        (false, true) => McpChange::Updated,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,5 +333,45 @@ mod tests {
         );
         apply_mcp_server(&mut settings, EXE, true).unwrap();
         assert_eq!(settings, original);
+    }
+
+    #[test]
+    fn mcp_change_says_whether_the_entry_was_added_or_already_there() {
+        let mut config = json!({"numStartups": 3, "mcpServers": {"other": {"command": "node"}}});
+        assert_eq!(
+            change_mcp_server(&mut config, EXE, false).unwrap(),
+            McpChange::Added
+        );
+        assert_eq!(
+            change_mcp_server(&mut config, EXE, false).unwrap(),
+            McpChange::AlreadyPresent
+        );
+        assert_eq!(
+            change_mcp_server(&mut config, "/other/noyce", false).unwrap(),
+            McpChange::Updated
+        );
+        assert_eq!(config["mcpServers"]["noyce"]["command"], "/other/noyce");
+        assert_eq!(config["numStartups"], 3, "the rest of the config is kept");
+        assert_eq!(
+            change_mcp_server(&mut config, EXE, true).unwrap(),
+            McpChange::Removed
+        );
+        assert_eq!(
+            change_mcp_server(&mut config, EXE, true).unwrap(),
+            McpChange::NotPresent
+        );
+        assert_eq!(config["mcpServers"]["other"]["command"], "node");
+        // A Gnomcode-era entry running our own program becomes the Noyce one.
+        let mut legacy = json!({"mcpServers": {"gnomcode": {"command": "C:/G/gnomcode.exe", "args": ["mcp-server"]}}});
+        assert_eq!(
+            change_mcp_server(&mut legacy, EXE, false).unwrap(),
+            McpChange::Updated
+        );
+        assert!(legacy["mcpServers"].get("gnomcode").is_none());
+        assert!(
+            McpChange::Added
+                .describe(std::path::Path::new("/h/.claude.json"))
+                .contains("/h/.claude.json")
+        );
     }
 }

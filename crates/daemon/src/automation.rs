@@ -22,14 +22,9 @@ pub(crate) async fn command(db: &Arc<Mutex<Database>>, request: Value) -> Value 
     }
 }
 
-/// Puts a queued message first and stops the running turn, so it is delivered next. Runs
-/// outside the conversation lock because the interrupt takes it.
-async fn send_now(
-    db: &Arc<Mutex<Database>>,
-    conversation: String,
-    request: &Value,
-) -> Result<Value, String> {
-    let id = request["id"]
+/// The request's scheduled-message ID: 1 to 128 letters, digits, `-` or `_`.
+fn schedule_id(request: &Value) -> Result<String, String> {
+    request["id"]
         .as_str()
         .filter(|id| {
             !id.is_empty()
@@ -38,8 +33,18 @@ async fn send_now(
                     .bytes()
                     .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
         })
-        .ok_or("Invalid schedule ID")?
-        .to_owned();
+        .map(str::to_owned)
+        .ok_or_else(|| "Invalid schedule ID: use 1 to 128 letters, digits, '-' or '_'.".to_owned())
+}
+
+/// Puts a queued message first and stops the running turn, so it is delivered next. Runs
+/// outside the conversation lock because the interrupt takes it.
+async fn send_now(
+    db: &Arc<Mutex<Database>>,
+    conversation: String,
+    request: &Value,
+) -> Result<Value, String> {
+    let id = schedule_id(request)?;
     let moved = store(db, {
         let conversation = conversation.clone();
         let id = id.clone();
@@ -78,11 +83,18 @@ async fn request_inner(db: &Arc<Mutex<Database>>, request: Value) -> Result<Valu
             json!({"type":"routing","policy":store(db,Database::get_routing_policy).await?.as_str()}),
         );
     }
-    let conversation = request["session_id"]
-        .as_str()
-        .filter(|id| !id.is_empty() && id.len() <= 128)
-        .ok_or("Choose a conversation")?
-        .to_owned();
+    let conversation = match request["session_id"].as_str().filter(|id| !id.is_empty()) {
+        Some(id) if id.len() <= 128 => id.to_owned(),
+        Some(_) => return Err("Choose a conversation".into()),
+        // `noyce schedule cancel --id` knows only the message: find the conversation it belongs to.
+        None if kind == "cancel_schedule" => {
+            let id = schedule_id(&request)?;
+            store(db, move |db| db.scheduled_message_conversation(&id))
+                .await?
+                .ok_or("No scheduled message has that ID. Run `noyce schedule list --session <id>` to see the IDs.")?
+        }
+        None => return Err("Choose a conversation".into()),
+    };
     if kind == "schedules" {
         let (messages, armed) = store(db, {
             let id = conversation.clone();
@@ -182,17 +194,7 @@ async fn request_inner(db: &Arc<Mutex<Database>>, request: Value) -> Result<Valu
         }
         return Ok(json!({"type":"resume_on_reset_ack","session_id":conversation}));
     }
-    let id = request["id"]
-        .as_str()
-        .filter(|id| {
-            !id.is_empty()
-                && id.len() <= 128
-                && id
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
-        })
-        .ok_or("Invalid schedule ID")?
-        .to_owned();
+    let id = schedule_id(&request)?;
     if kind == "cancel_schedule" {
         let cancelled = store(db, {
             let conversation = conversation.clone();
@@ -201,7 +203,7 @@ async fn request_inner(db: &Arc<Mutex<Database>>, request: Value) -> Result<Valu
         })
         .await?;
         if !cancelled {
-            return Err("Message was already claimed or is no longer pending".into());
+            return Err("That message was already sent, cancelled or is being delivered now, so it can no longer be cancelled.".into());
         }
         notice(
             db,
@@ -2048,6 +2050,66 @@ mod tests {
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].text, "hello");
     }
+
+    #[tokio::test]
+    async fn cli_schedule_requests_are_accepted_and_cancel_finds_the_conversation() {
+        let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
+        {
+            let guard = db.lock().await;
+            guard
+                .reattach_conversation("conversation", "host", None)
+                .expect("bind");
+            guard
+                .set_feature_toggles(&noyce_core::FeatureToggles {
+                    scheduled_messages_enabled: true,
+                    ..Default::default()
+                })
+                .expect("enable scheduled messages for test");
+            guard
+                .save_conversation_launch("host", "codex", "fixture", None)
+                .expect("launch");
+        }
+        // The shape `noyce schedule create` sends.
+        let id = "cli-18f2a3b4c5d6e7f8-1a2b";
+        let created = command(
+            &db,
+            json!({"type":"schedule","session_id":"conversation","id":id,
+            "text":"run the tests","due_at":chrono::Utc::now().timestamp()+60}),
+        )
+        .await;
+        assert_eq!(created["type"], "schedule_ack", "{created}");
+        assert_eq!(created["id"], id);
+
+        // `noyce schedule cancel --id` sends no conversation: it is found from the message.
+        let unknown = command(&db, json!({"type":"cancel_schedule","id":"cli-missing"})).await;
+        assert_eq!(unknown["type"], "error");
+        assert!(
+            unknown["message"]
+                .as_str()
+                .expect("message")
+                .contains("noyce schedule list")
+        );
+        let cancelled = command(&db, json!({"type":"cancel_schedule","id":id})).await;
+        assert_eq!(cancelled["type"], "cancel_schedule_ack", "{cancelled}");
+        let again = command(&db, json!({"type":"cancel_schedule","id":id})).await;
+        assert_eq!(again["type"], "error");
+        assert!(
+            again["message"]
+                .as_str()
+                .expect("message")
+                .contains("can no longer be cancelled")
+        );
+        let listed = db
+            .lock()
+            .await
+            .scheduled_messages("conversation")
+            .expect("list");
+        assert_eq!(listed[0].status, "cancelled");
+        // Other requests still need the conversation.
+        let list = command(&db, json!({"type":"schedules"})).await;
+        assert_eq!(list["message"], "Choose a conversation");
+    }
+
     #[tokio::test]
     async fn rejects_invalid_or_missing_conversation_before_saving() {
         let db = std::sync::Arc::new(tokio::sync::Mutex::new(

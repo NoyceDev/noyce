@@ -88,6 +88,50 @@ impl Catalog {
         }
     }
 
+    /// Like [`Catalog::scan`] for a few known conversations only: checks where each id exists
+    /// instead of listing whole data directories, for the live pass over files already found.
+    pub(crate) fn scan_only(roots: &[AgentRoot], conversations: &[&str]) -> Self {
+        let mut seen: HashMap<String, Vec<Surface>> = HashMap::new();
+        let mut trajectories = Vec::new();
+        for root in roots
+            .iter()
+            .filter(|root| root.agent == AgentId::Antigravity && root.exists)
+        {
+            let Some(data) = root.path.parent() else {
+                continue;
+            };
+            let surface = surface_of_path(&data.to_string_lossy());
+            for id in conversations.iter().filter(|id| !id.is_empty()) {
+                let mut found = root.path.join(id).exists();
+                let db = data.join("conversations").join(format!("{id}.db"));
+                if db.is_file() {
+                    trajectories.push(Trajectory {
+                        conversation: (*id).to_owned(),
+                        path: db,
+                        surface,
+                    });
+                    found = true;
+                }
+                found = found
+                    || data
+                        .join("conversations")
+                        .join(format!("{id}.pb"))
+                        .is_file();
+                if found {
+                    seen.entry((*id).to_owned()).or_default().push(surface);
+                }
+            }
+        }
+        let owners = seen
+            .into_iter()
+            .filter_map(|(id, surfaces)| Some((id, owner_surface(surfaces)?)))
+            .collect();
+        Self {
+            owners,
+            trajectories,
+        }
+    }
+
     /// The surface that owns a conversation, when it was found on disk.
     pub(crate) fn owner(&self, conversation: &str) -> Option<Surface> {
         self.owners.get(conversation).copied()

@@ -1,7 +1,7 @@
 //! File-system watcher and exponential idle back-off for ingestion (`SPEC §3.5`, `§4.4`).
 
 use crate::{Error, ingest_all};
-use notify::event::ModifyKind;
+use notify::event::{AccessKind, AccessMode, ModifyKind};
 use notify::{Event, EventKind, RecursiveMode, Watcher};
 use noyce_platform::{discover_agent_roots, noyce_home};
 use noyce_store::Database;
@@ -72,6 +72,49 @@ pub struct IngestWatcher {
     shared: Arc<Mutex<Shared>>,
     watched: HashMap<PathBuf, RecursiveMode>,
     watcher: Option<notify::RecommendedWatcher>,
+    live: LiveFeed,
+}
+
+/// Changed paths reported by the OS watcher, drained by the live-chat follower.
+#[derive(Clone, Default)]
+pub struct LiveFeed {
+    paths: Arc<Mutex<Vec<PathBuf>>>,
+    wakeup: Arc<Notify>,
+}
+
+impl LiveFeed {
+    /// Most paths held between drains; a burst beyond it is left to the regular pass.
+    const MAX: usize = 512;
+
+    fn push(&self, paths: &[PathBuf]) {
+        if let Ok(mut held) = self.paths.lock() {
+            for path in paths {
+                if held.len() < Self::MAX && !held.contains(path) {
+                    held.push(path.clone());
+                }
+            }
+        }
+        self.wakeup.notify_one();
+    }
+
+    /// Takes the paths reported since the last call.
+    #[must_use]
+    pub fn drain(&self) -> Vec<PathBuf> {
+        self.paths
+            .lock()
+            .map(|mut held| std::mem::take(&mut *held))
+            .unwrap_or_default()
+    }
+
+    /// Wakes a [`LiveFeed::changed`] waiter (also used when new live files are known).
+    pub fn wake(&self) {
+        self.wakeup.notify_one();
+    }
+
+    /// Resolves when paths were reported or [`LiveFeed::wake`] was called.
+    pub async fn changed(&self) {
+        self.wakeup.notified().await;
+    }
 }
 
 impl IngestWatcher {
@@ -126,6 +169,8 @@ impl IngestWatcher {
         let wakeup_cb = Arc::clone(&wakeup);
         let shared_cb = Arc::clone(&shared);
 
+        let live = LiveFeed::default();
+        let live_cb = live.clone();
         let watcher = notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
             // Fail open: errors or a poisoned lock mark everything for a recheck.
             let (data, layout) = match (&res, shared_cb.lock()) {
@@ -138,6 +183,9 @@ impl IngestWatcher {
             if data || layout {
                 dirty_cb.store(true, Ordering::Release);
                 wakeup_cb.notify_one();
+            }
+            if data && let Ok(event) = &res {
+                live_cb.push(&event.paths);
             }
         })
         .ok();
@@ -152,9 +200,16 @@ impl IngestWatcher {
             shared,
             watched: HashMap::new(),
             watcher,
+            live,
         };
         this.refresh_watches();
         this
+    }
+
+    /// Paths the OS reported changed inside the roots, for following live chats closely.
+    #[must_use]
+    pub fn live_feed(&self) -> LiveFeed {
+        self.live.clone()
     }
 
     /// Re-derives the watch set: existing roots directly, missing roots through their
@@ -297,7 +352,7 @@ fn merge_mode(map: &mut HashMap<PathBuf, RecursiveMode>, path: PathBuf, mode: Re
 /// contents, `layout` when it creates or removes a root or one of its ancestors.
 /// Unrelated churn in an ancestor (e.g. the home dir) is neither.
 fn classify(event: &Event, roots: &Shared) -> (bool, bool) {
-    if is_own_db_write(event) {
+    if is_own_db_write(event) || is_read_only(event) {
         return (false, false);
     }
     // Parents report content changes of a root as `Modify` on the root itself;
@@ -332,15 +387,27 @@ fn classify(event: &Event, roots: &Shared) -> (bool, bool) {
     (data, layout)
 }
 
-/// SQLite files written by Noyce itself must not wake ingestion (feedback loop).
+/// Opening or reading a file changes nothing. Linux reports every open, so without this each
+/// sweep's own directory listing and file reads would wake the next sweep, and sweeps would
+/// never back off. Closing a file opened for writing does mean new data.
+fn is_read_only(event: &Event) -> bool {
+    matches!(event.kind, EventKind::Access(kind)
+        if kind != AccessKind::Close(AccessMode::Write))
+}
+
+/// Files Noyce itself writes must not wake ingestion (feedback loop): its SQLite files, and
+/// the guardrail hold list every pass rewrites (it would make every pass schedule the next).
 fn is_own_db_write(event: &Event) -> bool {
     !event.paths.is_empty()
         && event.paths.iter().all(|p| {
             p.file_name()
                 .and_then(|n| n.to_str())
-                .is_some_and(|n| n.contains(".db"))
+                .is_some_and(|n| n.contains(".db") || n == OWN_HOLD_LIST)
         })
 }
+
+/// Rewritten by the daemon after every pass (`pro::write_blocked`).
+const OWN_HOLD_LIST: &str = "blocked-sessions.json";
 
 #[cfg(test)]
 mod tests {
@@ -419,6 +486,59 @@ mod tests {
             .await
             .expect("watcher should wake on file write");
         assert!(watcher.poll_if_needed(&mut db).expect("dirty").is_some());
+    }
+
+    #[test]
+    fn noyce_own_writes_in_its_home_do_not_wake_ingestion() {
+        let home = PathBuf::from("/home/a/.noyce");
+        let roots = Shared {
+            active: vec![home.clone()],
+            pending: Vec::new(),
+        };
+        let write =
+            |name: &str| Event::new(EventKind::Modify(ModifyKind::Any)).add_path(home.join(name));
+        // Rewritten after every pass: waking on it would sweep every tick forever.
+        assert_eq!(classify(&write(OWN_HOLD_LIST), &roots), (false, false));
+        assert_eq!(classify(&write("state.db-wal"), &roots), (false, false));
+        // The status line's limits file is real input.
+        assert_eq!(
+            classify(&write("claude-limits.json"), &roots),
+            (true, false)
+        );
+    }
+
+    #[test]
+    fn a_sweep_reading_the_logs_does_not_wake_the_next_sweep() {
+        let root = PathBuf::from("/home/a/.claude/projects");
+        let roots = Shared {
+            active: vec![root.clone()],
+            pending: Vec::new(),
+        };
+        let log = root.join("p/s.jsonl");
+        let event = |kind| Event::new(EventKind::Access(kind)).add_path(log.clone());
+        assert_eq!(
+            classify(&event(AccessKind::Open(AccessMode::Any)), &roots),
+            (false, false)
+        );
+        assert_eq!(
+            classify(&event(AccessKind::Close(AccessMode::Read)), &roots),
+            (false, false)
+        );
+        assert_eq!(
+            classify(&event(AccessKind::Close(AccessMode::Write)), &roots),
+            (true, false),
+            "a writer closing the log is new data"
+        );
+    }
+
+    #[test]
+    fn changed_paths_are_kept_for_the_live_follower_without_duplicates() {
+        let feed = LiveFeed::default();
+        let a = PathBuf::from("/logs/a.jsonl");
+        feed.push(&[a.clone(), a.clone()]);
+        feed.push(std::slice::from_ref(&a));
+        assert_eq!(feed.drain(), vec![a]);
+        assert!(feed.drain().is_empty());
     }
 
     #[test]

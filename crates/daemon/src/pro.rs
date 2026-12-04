@@ -8,33 +8,31 @@ use noyce_store::Database;
 use std::fs;
 use std::time::{Duration, SystemTime};
 
-/// Evaluates persisted rules after ingestion and records alerts.
-/// Claude hard stops are read by the fail-open PreToolUse hook.
+/// Evaluates persisted rules after ingestion and records alerts. Spending limits are judged
+/// per chat for every agent (see [`crate::spend_watch`]); turn-count rules per session. The
+/// Claude Code hook reads the held sessions as an extra guard.
 pub fn run_guardrails(db: &Database) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let block_path = noyce_home().join("blocked-sessions.json");
-    let rules = db.list_rules()?;
-    let sessions = db.list_active_sessions(500)?;
-    let mut blocked = Vec::new();
-
-    for session in sessions {
-        let (cost, turns) = db.session_guardrail_totals(&session.id)?;
-        for rule in &rules {
-            if let Some(action) =
-                evaluate_guardrails(&session, cost, turns, std::slice::from_ref(rule))
-            {
+    let mut blocked = crate::spend_watch::evaluate(db, chrono::Utc::now())?;
+    let rules: Vec<_> = db
+        .list_rules()?
+        .into_iter()
+        .filter(|rule| rule.max_spend_usd.is_none())
+        .collect();
+    if !rules.is_empty() {
+        for session in db.list_active_sessions(500)? {
+            let (cost, turns) = db.session_guardrail_totals(&session.id)?;
+            for rule in &rules {
+                let Some(action) =
+                    evaluate_guardrails(&session, cost, turns, std::slice::from_ref(rule))
+                else {
+                    continue;
+                };
                 let action_name = match action {
                     RuleAction::Warn => "warn",
                     RuleAction::HardStop => "hard_stop",
                 };
-                let is_new = db.insert_alert_once(&session.id, &rule.id, action_name)?;
-                if is_new {
-                    db.automation_notice(&format!("guardrail:{}:{}",session.id,rule.id),&session.id,"A guardrail was triggered. Open Automations to review the rule and session.")?;
-                    tracing::info!(
-                        "Guardrail triggered for {}: rule {} ({})",
-                        session.id,
-                        rule.id,
-                        action_name
-                    );
+                if db.insert_alert_once(&session.id, &rule.id, action_name)? {
+                    db.automation_notice(&format!("guardrail:{}:{}",session.id,rule.id),&session.id,"A chat passed one of your limits. Open Insights to see or change your limits.")?;
                 }
                 if action == RuleAction::HardStop && session.agent == AgentId::ClaudeCode {
                     blocked.push(session.id.clone());
@@ -42,10 +40,20 @@ pub fn run_guardrails(db: &Database) -> Result<(), Box<dyn std::error::Error + S
             }
         }
     }
-
-    // Persist blocked sessions list with fresh timestamp for fail-open safety
-    fs::write(block_path, serde_json::to_vec(&blocked)?)?;
+    write_blocked(&blocked);
     Ok(())
+}
+
+/// Saves the sessions the Claude Code hook refuses tools for, with a fresh time so a stale
+/// list fails open.
+pub(crate) fn write_blocked(ids: &[String]) {
+    let path = noyce_home().join("blocked-sessions.json");
+    if let Err(error) = serde_json::to_vec(ids)
+        .map_err(std::io::Error::other)
+        .and_then(|raw| fs::write(path, raw))
+    {
+        tracing::warn!(%error, "could not save the sessions held by a spending limit");
+    }
 }
 
 /// Retires context rotations for providers that manage their own context.

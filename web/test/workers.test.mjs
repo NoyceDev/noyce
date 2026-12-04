@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  actionsFor, agentOptionLabel, elapsedLabel, isActive, limitLabel, parseBounded, stateBadge, stepBadge, summaryLabel,
+  actionsFor, agentOptionLabel, elapsedLabel, finishNote, isActive, limitLabel, parseBounded, planProgress, planWorkerStart, planWorkerState,
+  plansForFolder, stateBadge, stepBadge, workersRowStatus,
 } from '../app-ui/ui/workers.ts';
 
 const step = (name, state) => ({ name, state, detail: '' });
@@ -56,10 +57,31 @@ test('the pipeline offers each step only when the one before it is done', () => 
   assert.deepEqual(actionsFor(finished('passed', 'passed', 'passed')).map((a) => a.label), ['Open chat']);
 });
 
-test('summary names running and attention counts', () => {
-  assert.equal(summaryLabel([]), 'None');
-  assert.equal(summaryLabel([worker(), worker({ state: 'stalled' })]), '2 running, 1 need attention');
-  assert.equal(summaryLabel([worker({ state: 'finished' })]), '1 worker');
+const node = (id, status, over = {}) => ({ id, label: `Worker ${id.slice(1)}`, agent: 'claude-code', prompt: 'Do it', depends_on: [], status, dispatched: status !== 'pending', ...over });
+const plan = (workers, over = {}) => ({ id: 'p1', title: 'Plan', repo_path: 'C:\\code\\shop', max_concurrency: 2, spent_usd: 0, state: 'running', workers, ...over });
+
+test('the Workers row counts one-task workers and plan workers together, in plain words', () => {
+  assert.equal(workersRowStatus([], []), 'None yet');
+  assert.equal(workersRowStatus([worker(), worker({ state: 'stalled' })], [plan([node('w1', 'running')])]), 'Running 3');
+  assert.equal(workersRowStatus([worker({ state: 'finished' }), worker({ state: 'failed' })], [plan([node('w1', 'completed'), node('w2', 'completed'), node('w3', 'failed')])]), '3 of 5 done');
+});
+
+test('a plan says how far it is and what each waiting worker waits for', () => {
+  const p = plan([node('w1', 'completed'), node('w2', 'running'), node('w3', 'pending', { depends_on: ['w1', 'w2'] }), node('w4', 'pending'), node('w5', 'failed')]);
+  assert.equal(planProgress(p), '1 of 5 workers done · 1 failed');
+  assert.equal(planWorkerState(p, p.workers[2]), 'Waiting for earlier workers');
+  assert.equal(planWorkerState(p, p.workers[3]), 'Waiting for a free slot');
+  assert.equal(planWorkerState(p, p.workers[1]), 'Working');
+  assert.equal(planWorkerState({ ...p, state: 'draft' }, p.workers[3]), 'Not started');
+  assert.equal(planWorkerStart(p, p.workers[2]), 'After Worker 1 and Worker 2');
+  assert.equal(planWorkerStart(p, p.workers[0]), 'Right away');
+});
+
+test("plans are the chat folder's, matched across slash style and case; no folder shows them all", () => {
+  const mine = plan([], { id: 'a', repo_path: 'C:\\code\\shop' });
+  const other = plan([], { id: 'b', repo_path: '/home/me/infra' });
+  assert.deepEqual(plansForFolder([mine, other], 'c:/code/shop/').map((p) => p.id), ['a']);
+  assert.deepEqual(plansForFolder([mine, other], undefined).map((p) => p.id), ['a', 'b']);
 });
 
 test('bounded numbers reject blanks, text and out-of-range values', () => {
@@ -67,4 +89,13 @@ test('bounded numbers reject blanks, text and out-of-range values', () => {
   assert.equal(parseBounded('', 1, 100), null);
   assert.equal(parseBounded('abc', 1, 100), null);
   assert.equal(parseBounded('400', 1, 100), null);
+});
+
+test('only a custom CLI agent carries a note on how Noyce sees it finish', () => {
+  const agent = (id, name) => ({ id, name, installed: true, provider: id, used_pct: null, stop_pct: 100, blocked: false });
+  for (const id of ['claude-code', 'codex', 'antigravity', 'opencode']) assert.equal(finishNote(agent(id, id), false), '');
+  const cli = agent('generic-cli:stub', 'Stub CLI');
+  assert.match(finishNote(cli, false), /^Stub CLI is a custom CLI agent.*REPORT\.md or exits\. .*plan keeps waiting/);
+  assert.match(finishNote(cli, true), /shows as stalled/);
+  assert.doesNotMatch(finishNote(cli, false), /\u2014/);
 });

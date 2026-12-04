@@ -124,6 +124,11 @@ export function applyAccent(hex: string | null) {
   } catch { /* storage unavailable */ }
   const derived = ["--accent", "--on-accent", "--selected", "--accent-tint", "--canvas", "--panel", "--raised", "--hover", "--line", "--line-strong", "--code-bg"];
   derived.forEach((p) => root.removeProperty(p));
+  // An accent and a plugin theme both recolour the app, so choosing one turns the other off.
+  if (hex) {
+    try { localStorage.removeItem(PLUGIN_THEME_KEY); } catch { /* storage unavailable */ }
+  }
+  paintPluginTheme(hex ? null : readPluginTheme());
   if (!hex) return;
   const dark = isDark();
   const high = document.documentElement.dataset.contrast === "high";
@@ -156,3 +161,74 @@ if (typeof window !== "undefined") {
   // Re-derive the accent when the light or dark scheme changes underneath it.
   window.matchMedia?.("(prefers-color-scheme: dark)").addEventListener?.("change", () => applyAccent(readAccent()));
 }
+
+/* ---------- Plugin themes (Settings > Plugins, chosen in Appearance) ---------- */
+
+/** Colour tokens a plugin theme may set: the app's own CSS variables, without "--". */
+export const PLUGIN_THEME_TOKENS = ["canvas", "panel", "raised", "hover", "selected", "line", "line-strong", "text", "text-2", "muted", "faint", "accent", "on-accent", "attention", "on-attention", "brand-mark", "ok", "warn", "warn-bg", "warn-line", "warn-text", "danger", "code-bg", "code"] as const;
+
+/** A plugin theme as the app keeps it: its key ("plugin/theme"), label and colours per mode. */
+export interface PluginThemeChoice { key: string; label: string; dark?: Record<string, string>; light?: Record<string, string> }
+
+const PLUGIN_THEME_KEY = "noyce-plugin-theme";
+
+/** Only known tokens with #rrggbb values survive, so a theme can never inject other CSS. */
+export function cleanThemeColors(colors: unknown): Record<string, string> | undefined {
+  if (!colors || typeof colors !== "object" || Array.isArray(colors)) return undefined;
+  const out: Record<string, string> = {};
+  for (const token of PLUGIN_THEME_TOKENS) {
+    const value = (colors as Record<string, unknown>)[token];
+    if (typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value)) out[token] = value.toLowerCase();
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** A stored or received theme, checked again; null when it is not a usable theme. */
+export function cleanPluginTheme(raw: unknown): PluginThemeChoice | null {
+  if (!raw || typeof raw !== "object") return null;
+  const t = raw as Record<string, unknown>;
+  if (typeof t.key !== "string" || !/^[a-z0-9-]{2,48}\/[a-z0-9-]{2,32}$/.test(t.key) || typeof t.label !== "string") return null;
+  const dark = cleanThemeColors(t.dark);
+  const light = cleanThemeColors(t.light);
+  if (!dark && !light) return null;
+  return { key: t.key, label: t.label.slice(0, 40), ...(dark ? { dark } : {}), ...(light ? { light } : {}) };
+}
+
+export function readPluginTheme(): PluginThemeChoice | null {
+  try { return cleanPluginTheme(JSON.parse(localStorage.getItem(PLUGIN_THEME_KEY) || "null")); } catch { return null; }
+}
+
+/** Paints a plugin theme's colours for the current mode. High contrast keeps Noyce's own colours. */
+function paintPluginTheme(theme: PluginThemeChoice | null) {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement;
+  for (const token of PLUGIN_THEME_TOKENS) root.style.removeProperty(`--${token}`);
+  const colors = theme && root.dataset.contrast !== "high" ? (isDark() ? theme.dark : theme.light) : undefined;
+  if (!theme || !colors) { delete root.dataset.pluginTheme; return; }
+  root.dataset.pluginTheme = theme.key;
+  for (const [token, value] of Object.entries(colors)) root.style.setProperty(`--${token}`, value);
+}
+
+/**
+ * Chooses a plugin theme (null for Noyce's own). It replaces a custom accent, and when the theme
+ * has colours only for light or only for dark, the app switches to that mode.
+ */
+export function applyPluginTheme(theme: PluginThemeChoice | null) {
+  const clean = cleanPluginTheme(theme);
+  try {
+    if (clean) {
+      localStorage.setItem(PLUGIN_THEME_KEY, JSON.stringify(clean));
+      localStorage.removeItem("noyce-accent");
+    } else localStorage.removeItem(PLUGIN_THEME_KEY);
+  } catch { /* storage unavailable: the theme still applies until reload */ }
+  if (clean && !(isDark() ? clean.dark : clean.light)) {
+    applyThemeMode(clean.dark ? "dark" : "light");
+    paintPluginTheme(clean);
+    return;
+  }
+  applyAccent(clean ? null : readAccent());
+  paintPluginTheme(clean);
+  syncNativeBars();
+}
+
+if (typeof window !== "undefined" && !readAccent()) paintPluginTheme(readPluginTheme());

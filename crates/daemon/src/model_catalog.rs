@@ -129,6 +129,16 @@ async fn command_output(
     Some((success, bytes))
 }
 
+/// Shown when Antigravity lists no models from inside WSL, where that is not proof of a sign-out.
+const AGY_WSL_UNLISTED: &str = "Antigravity did not list its models from WSL. This does not mean you are signed out: the Windows Antigravity CLI started from WSL often cannot read its sign-in. Antigravity checks your access when a chat starts.";
+
+/// True for a Linux build running inside Windows Subsystem for Linux.
+fn inside_wsl() -> bool {
+    cfg!(target_os = "linux")
+        && (std::env::var_os("WSL_DISTRO_NAME").is_some()
+            || std::path::Path::new("/proc/sys/fs/binfmt_misc/WSLInterop").exists())
+}
+
 fn antigravity_models(bytes: &[u8]) -> Vec<ModelChoice> {
     let listing: Vec<Value> = String::from_utf8_lossy(bytes)
         .lines()
@@ -250,10 +260,22 @@ async fn discover_provider(agent: &str, name: &str) -> ProviderCatalog {
                 result.message="Signed in to Claude Code. Models and aliases come from its native model selector.".into();
             }
             _ => {
-                let (success, bytes) = command_output("agy", &["models"], cwd.path()).await?;
-                if !success {
-                    return None;
+                let mut listed = command_output("agy", &["models"], cwd.path()).await;
+                // The Windows Antigravity CLI started from WSL finds its sign-in only from a
+                // Windows folder, and otherwise says to sign in even when it is signed in.
+                let wsl = inside_wsl();
+                if wsl && !listed.as_ref().is_some_and(|(ok, _)| *ok) {
+                    let windows = std::path::Path::new("/mnt/c");
+                    if windows.is_dir() {
+                        listed = command_output("agy", &["models"], windows).await;
+                    }
                 }
+                let Some((true, bytes)) = listed else {
+                    if wsl {
+                        result.message = AGY_WSL_UNLISTED.into();
+                    }
+                    return None;
+                };
                 result.models = antigravity_models(&bytes);
                 if result.models.is_empty() {
                     return None;

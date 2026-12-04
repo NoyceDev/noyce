@@ -107,6 +107,17 @@ export function agentOptionLabel(agent: AgentChoice): string {
   return `${agent.name} (${Math.round(agent.used_pct)}% used)`;
 }
 
+/**
+ * What to know before handing a task to `agent`, or '' when nothing. A custom CLI agent cannot
+ * say when its turn ends, so Noyce sees it finish only by its report file or by it exiting.
+ */
+export function finishNote(agent: AgentChoice, single: boolean): string {
+  if (!agent.id.startsWith('generic-cli:')) return '';
+  return `${agent.name} is a custom CLI agent, so Noyce can tell it finished only when it writes its report to .noyce/worker/REPORT.md or exits. ${single
+    ? 'If it does neither, the worker shows as stalled and you can check its chat.'
+    : 'If it does neither, the plan keeps waiting for it.'}`;
+}
+
 export type WorkerAction = { kind: 'stop' | 'retry' | 'chat' | 'step'; step?: StepName; label: string };
 
 /** The buttons a worker offers right now, in order. */
@@ -132,14 +143,108 @@ export function actionsFor(worker: Worker): WorkerAction[] {
   return actions;
 }
 
-export function summaryLabel(workers: Worker[]): string {
-  if (workers.length === 0) return 'None';
-  const running = workers.filter((w) => isActive(w.state)).length;
-  const attention = workers.filter((w) => w.state === 'failed' || w.state === 'stalled').length;
-  const parts: string[] = [];
-  if (running) parts.push(`${running} running`);
-  if (attention) parts.push(`${attention} need attention`);
-  return parts.length ? parts.join(', ') : `${workers.length} ${workers.length === 1 ? 'worker' : 'workers'}`;
+/* ---------- Plans: several workers of one job, started in order (orchestration) ---------- */
+
+export type PlanWorkerStatus = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled' | 'skipped';
+
+export interface PlanWorker {
+  id: string;
+  label: string;
+  agent: string;
+  prompt: string;
+  depends_on: string[];
+  worktree_branch?: string | null;
+  session_id?: string | null;
+  status: PlanWorkerStatus;
+  dispatched: boolean;
+  output_summary?: string | null;
+  provenance?: string | null;
+  error?: string | null;
+  /** How many times Retry started it again. */
+  attempt?: number;
+}
+
+export type PlanState = 'draft' | 'running' | 'paused_quota' | 'cancelled' | 'completed' | 'partial_failed';
+
+export interface Plan {
+  id: string;
+  title: string;
+  repo_path: string;
+  max_concurrency: number;
+  budget_usd?: number | null;
+  spent_usd: number;
+  state: PlanState;
+  workers: PlanWorker[];
+}
+
+export const PLAN_STATE: Record<PlanState, string> = {
+  draft: 'Not started',
+  running: 'Running',
+  paused_quota: 'Paused: limit reached',
+  cancelled: 'Cancelled',
+  completed: 'Done',
+  partial_failed: 'Some workers failed',
+};
+
+const PLAN_WORKER_STATE: Record<PlanWorkerStatus, string> = {
+  pending: 'Not started',
+  running: 'Working',
+  completed: 'Done',
+  failed: 'Failed',
+  cancelled: 'Cancelled',
+  skipped: 'Skipped: an earlier worker did not finish',
+};
+
+/** "2 of 3 workers done · 1 failed", counting only what really happened. */
+export function planProgress(plan: Plan): string {
+  const total = plan.workers.length;
+  const done = plan.workers.filter((w) => w.status === 'completed').length;
+  const failed = plan.workers.filter((w) => w.status === 'failed').length;
+  const skipped = plan.workers.filter((w) => w.status === 'skipped').length;
+  const parts = [`${done} of ${total} ${total === 1 ? 'worker' : 'workers'} done`];
+  if (failed) parts.push(`${failed} failed`);
+  if (skipped) parts.push(`${skipped} skipped`);
+  return parts.join(' · ');
+}
+
+/** What one worker of a plan is doing, in plain words: a waiting worker says what it waits for. */
+export function planWorkerState(plan: Plan, worker: PlanWorker): string {
+  if (worker.status === 'pending') {
+    if (plan.state === 'draft') return 'Not started';
+    if (plan.state === 'cancelled') return 'Cancelled';
+    const waitingOnOthers = (worker.depends_on ?? []).some((dep) => plan.workers.find((o) => o.id === dep)?.status !== 'completed');
+    return waitingOnOthers ? 'Waiting for earlier workers' : 'Waiting for a free slot';
+  }
+  return PLAN_WORKER_STATE[worker.status];
+}
+
+/** When a plan worker starts, in the words of the plan form: "Right away" or "After Worker 1". */
+export function planWorkerStart(plan: Plan, worker: PlanWorker): string {
+  const deps = (worker.depends_on ?? []).map((dep) => plan.workers.find((o) => o.id === dep)?.label ?? dep);
+  return deps.length ? `After ${deps.join(' and ')}` : 'Right away';
+}
+
+const folderKey = (path: string) => path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+
+/** Plans for this chat's project folder. With no folder known, every plan shows rather than none. */
+export function plansForFolder(plans: Plan[], folder: string | undefined): Plan[] {
+  if (!folder) return plans;
+  const key = folderKey(folder);
+  return plans.filter((plan) => folderKey(plan.repo_path) === key);
+}
+
+/**
+ * The Workers row's status on the right of the Overview, over one-task workers and plans together:
+ * "Running 2" while any work, else "3 of 5 done", else "None yet".
+ */
+export function workersRowStatus(workers: Worker[], plans: Plan[]): string {
+  const planWorkers = plans.flatMap((plan) => plan.workers);
+  const running = workers.filter((w) => isActive(w.state)).length + planWorkers.filter((w) => w.status === 'running').length;
+  if (running) return `Running ${running}`;
+  const total = workers.length + planWorkers.length;
+  if (!total) return 'None yet';
+  const done = workers.filter((w) => w.state === 'finished').length + planWorkers.filter((w) => w.status === 'completed').length;
+  return `${done} of ${total} done`;
 }
 
 /** Whole-number minutes the user typed, or null when it is not a usable value. */

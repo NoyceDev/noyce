@@ -256,6 +256,38 @@ impl Database {
             .map_err(Into::into)
     }
 
+    /// Ingested log files whose path names `raw_session_id` (an agent's own conversation id),
+    /// most recently read first. Agents name transcripts after the conversation.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if query execution fails.
+    pub fn source_files_naming(
+        &self,
+        raw_session_id: &str,
+        limit: usize,
+    ) -> Result<Vec<String>, Error> {
+        let needle = raw_session_id.trim();
+        // Short ids would match unrelated paths.
+        if needle.len() < 8 {
+            return Ok(Vec::new());
+        }
+        let escaped = needle
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
+        let mut stmt = self.conn.prepare(
+            "SELECT file_path FROM source_file WHERE file_path LIKE ?1 ESCAPE '\\' ORDER BY last_ingested_at DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(
+            params![
+                format!("%{escaped}%"),
+                i64::try_from(limit).unwrap_or(i64::MAX)
+            ],
+            |row| row.get(0),
+        )?;
+        rows.collect::<Result<Vec<String>, _>>().map_err(Into::into)
+    }
+
     /// Queries the latest committed checkpoint for a log file.
     ///
     /// # Errors

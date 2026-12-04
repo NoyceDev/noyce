@@ -1,17 +1,18 @@
-//! Opt-in per-worktree cloud environment preview, sandbox lifecycle, and reconciliation (`25-cloud-worktree`).
+//! Cloud worktree sandboxes (`25-cloud-worktree`): not available in this version.
 //!
-//! External provider network traffic requires separate architecture approval; this module
-//! enforces local-bound access, budget/quota caps, idempotency dedupe, and orphan cleanup.
+//! No cloud provider is connected, so nothing can be started. Earlier builds recorded a sandbox
+//! entry with an estimated price without starting anything; this module now refuses to preview or
+//! start one, and keeps only list, reconcile and teardown so any old entries can be cleared.
 
-use chrono::{Duration, Utc};
 use noyce_store::Database;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Mutex as AsyncMutex;
 
 const PREF_KEY: &str = "cloud_worktree_envs";
-const MAX_ACTIVE_ENVS: usize = 3;
-const ESTIMATED_HOURLY_USD: f64 = 0.08;
+
+/// Plain answer for any request to preview or start a cloud sandbox.
+pub(crate) const NOT_AVAILABLE: &str = "Cloud sandboxes are not available in this version of Noyce, so nothing was started. Run agents on this computer, or on a machine you reach over SSH (Devices > SSH).";
 
 /// Cloud worktree environment lifecycle state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -22,21 +23,13 @@ pub(crate) enum CloudEnvState {
     TornDown,
 }
 
-/// Persisted cloud environment record.
+/// Entry recorded by an earlier build. Only the fields needed to list and clear it are read.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct CloudWorktreeEnv {
     pub id: String,
-    pub idempotency_key: String,
-    pub session_id: String,
-    pub provider: String,
-    pub region: String,
     pub state: CloudEnvState,
-    pub cost_basis: String,
-    pub estimated_hourly_usd: f64,
-    pub max_budget_usd: f64,
-    pub access_bind: String,
-    pub created_at: String,
-    pub expires_at: String,
+    #[serde(flatten)]
+    pub rest: serde_json::Map<String, Value>,
 }
 
 fn load_envs(db: &Database) -> Vec<CloudWorktreeEnv> {
@@ -53,177 +46,29 @@ fn save_envs(db: &Database, envs: &[CloudWorktreeEnv]) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-fn new_id() -> String {
-    let mut bytes = [0_u8; 8];
-    let _ = getrandom::fill(&mut bytes);
-    format!("cenv-{}", crate::remote_trust::hex(&bytes))
+fn not_available() -> Value {
+    json!({"type": "error", "code": "not_available", "message": NOT_AVAILABLE})
 }
 
 pub(crate) async fn remote_command(db: &AsyncMutex<Database>, request: &Value) -> Value {
     match request.get("type").and_then(Value::as_str) {
         Some("cloud_env_list") => {
             let guard = db.lock().await;
-            let envs = load_envs(&guard);
             json!({
                 "type": "cloud_env_list",
-                "envs": envs,
-                "max_active": MAX_ACTIVE_ENVS,
-                "provider_traffic_approved": false,
-                "note": "Local-bound sandbox mode active; external provider traffic requires separate architecture approval."
+                "available": false,
+                "envs": load_envs(&guard),
+                "note": NOT_AVAILABLE,
             })
         }
-        Some("cloud_env_preview") => {
-            let provider = request
-                .get("provider")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("sandbox");
-            let region = request
-                .get("region")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("iad");
-            let ttl_minutes = request
-                .get("ttl_minutes")
-                .and_then(Value::as_u64)
-                .unwrap_or(60)
-                .clamp(15, 480);
-            let max_budget_usd = request
-                .get("budget_usd")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.50);
-            let estimated_total_usd = (ESTIMATED_HOURLY_USD * (ttl_minutes as f64)) / 60.0;
-            let expires_at = (Utc::now() + Duration::minutes(ttl_minutes as i64)).to_rfc3339();
-            json!({
-                "type": "cloud_env_preview",
-                "provider": provider,
-                "region": region,
-                "cost_basis": "estimated",
-                "estimated_hourly_usd": ESTIMATED_HOURLY_USD,
-                "estimated_total_usd": (estimated_total_usd * 1000.0).round() / 1000.0,
-                "max_budget_usd": max_budget_usd,
-                "ttl_minutes": ttl_minutes,
-                "expires_at": expires_at,
-                "quota_max_active": MAX_ACTIVE_ENVS,
-                "access_bind": "127.0.0.1",
-                "retained_data": "Only git commits pushed by you; ephemeral disk is wiped on teardown.",
-                "provider_traffic_approved": false,
-            })
-        }
-        Some("cloud_env_provision") => {
-            let Some(idempotency_key) = request
-                .get("idempotency_key")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty() && s.len() <= 64)
-            else {
-                return json!({"type": "error", "message": "Missing idempotency_key."});
-            };
-            let session_id = request
-                .get("session_id")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned();
-            let provider = request
-                .get("provider")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("sandbox")
-                .to_owned();
-            if provider != "sandbox" {
-                return json!({
-                    "type": "error",
-                    "code": "architecture_approval_required",
-                    "message": "External cloud provider traffic requires separate architecture approval; use local-bound 'sandbox' provider."
-                });
-            }
-            let region = request
-                .get("region")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("iad")
-                .to_owned();
-            let ttl_minutes = request
-                .get("ttl_minutes")
-                .and_then(Value::as_u64)
-                .unwrap_or(60)
-                .clamp(15, 480);
-            let max_budget_usd = request
-                .get("budget_usd")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.50);
-            let estimated_total = (ESTIMATED_HOURLY_USD * (ttl_minutes as f64)) / 60.0;
-            if max_budget_usd <= 0.0 || estimated_total > max_budget_usd {
-                return json!({
-                    "type": "error",
-                    "code": "budget_exceeded",
-                    "message": "Estimated sandbox cost exceeds configured budget."
-                });
-            }
-
-            let guard = db.lock().await;
-            let mut envs = load_envs(&guard);
-            if let Some(existing) = envs.iter().find(|e| e.idempotency_key == idempotency_key) {
-                return json!({"type": "cloud_env_provisioned", "env": existing, "deduped": true});
-            }
-            let active_count = envs
-                .iter()
-                .filter(|e| matches!(e.state, CloudEnvState::Active | CloudEnvState::Orphaned))
-                .count();
-            if active_count >= MAX_ACTIVE_ENVS {
-                return json!({
-                    "type": "error",
-                    "code": "quota_exceeded",
-                    "message": format!("Active cloud environment quota ({MAX_ACTIVE_ENVS}) reached. Teardown or reconcile first.")
-                });
-            }
-            let simulate_lost = request
-                .get("simulate_lost_response")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let now = Utc::now();
-            let env = CloudWorktreeEnv {
-                id: new_id(),
-                idempotency_key: idempotency_key.to_owned(),
-                session_id,
-                provider,
-                region,
-                state: if simulate_lost {
-                    CloudEnvState::Orphaned
-                } else {
-                    CloudEnvState::Active
-                },
-                cost_basis: "estimated".to_owned(),
-                estimated_hourly_usd: ESTIMATED_HOURLY_USD,
-                max_budget_usd,
-                access_bind: "127.0.0.1".to_owned(),
-                created_at: now.to_rfc3339(),
-                expires_at: (now + Duration::minutes(ttl_minutes as i64)).to_rfc3339(),
-            };
-            envs.push(env.clone());
-            if let Err(err) = save_envs(&guard, &envs) {
-                return json!({"type": "error", "message": err});
-            }
-            if simulate_lost {
-                return json!({
-                    "type": "error",
-                    "code": "lost_provisioning_response",
-                    "message": "Provisioning response was lost; run reconcile to clean up orphaned environment."
-                });
-            }
-            json!({"type": "cloud_env_provisioned", "env": env, "deduped": false})
-        }
+        Some("cloud_env_preview" | "cloud_env_provision") => not_available(),
+        // Old entries never started anything: clearing them only tidies the saved list.
         Some("cloud_env_reconcile") => {
             let guard = db.lock().await;
             let mut envs = load_envs(&guard);
-            let now = Utc::now();
             let mut cleaned_ids = Vec::new();
             for env in &mut envs {
-                let expired = chrono::DateTime::parse_from_rfc3339(&env.expires_at)
-                    .map(|dt| dt.with_timezone(&Utc) <= now)
-                    .unwrap_or(true);
-                if env.state == CloudEnvState::Orphaned
-                    || (env.state == CloudEnvState::Active && expired)
-                {
+                if env.state != CloudEnvState::TornDown {
                     env.state = CloudEnvState::TornDown;
                     cleaned_ids.push(env.id.clone());
                 }
@@ -240,7 +85,7 @@ pub(crate) async fn remote_command(db: &AsyncMutex<Database>, request: &Value) -
             let guard = db.lock().await;
             let mut envs = load_envs(&guard);
             let Some(slot) = envs.iter_mut().find(|e| e.id == id) else {
-                return json!({"type": "error", "message": "Cloud environment not found."});
+                return json!({"type": "error", "message": "That cloud sandbox entry is already gone."});
             };
             slot.state = CloudEnvState::TornDown;
             if let Err(err) = save_envs(&guard, &envs) {
@@ -257,58 +102,49 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn preview_declares_estimated_cost_basis_and_retained_data_policy() {
+    async fn preview_and_provision_refuse_without_recording_or_pricing_anything() {
         let db = AsyncMutex::new(Database::open_in_memory().expect("db"));
-        let preview = remote_command(
-            &db,
-            &json!({"type": "cloud_env_preview", "region": "iad", "ttl_minutes": 60, "budget_usd": 0.50}),
-        )
-        .await;
-        assert_eq!(preview["type"], "cloud_env_preview");
-        assert_eq!(preview["cost_basis"], "estimated");
-        assert_eq!(preview["access_bind"], "127.0.0.1");
-        assert_eq!(preview["provider_traffic_approved"], false);
+        for kind in ["cloud_env_preview", "cloud_env_provision"] {
+            let reply = remote_command(
+                &db,
+                &json!({"type": kind, "idempotency_key": "k1", "ttl_minutes": 60, "budget_usd": 0.5}),
+            )
+            .await;
+            assert_eq!(reply["type"], "error", "{kind}");
+            assert_eq!(reply["code"], "not_available", "{kind}");
+            assert!(reply.get("estimated_total_usd").is_none(), "{kind}");
+            assert!(!reply["message"].as_str().unwrap_or("").contains('$'));
+        }
+        let list = remote_command(&db, &json!({"type": "cloud_env_list"})).await;
+        assert_eq!(list["available"], false);
+        assert_eq!(list["envs"].as_array().map(Vec::len), Some(0));
+        assert!(
+            db.lock()
+                .await
+                .conn_query_pref(PREF_KEY)
+                .expect("read")
+                .is_none()
+        );
     }
 
     #[tokio::test]
-    async fn provision_dedupes_by_idempotency_key_and_enforces_budget_and_quota() {
+    async fn entries_from_earlier_builds_can_still_be_listed_and_cleared() {
         let db = AsyncMutex::new(Database::open_in_memory().expect("db"));
-        let over_budget = remote_command(
-            &db,
-            &json!({"type": "cloud_env_provision", "idempotency_key": "k-budget", "ttl_minutes": 120, "budget_usd": 0.05}),
-        )
-        .await;
-        assert_eq!(over_budget["code"], "budget_exceeded");
+        let old = r#"[{"id":"cenv-1","idempotency_key":"k1","session_id":"","provider":"sandbox","region":"iad","state":"active","cost_basis":"estimated","estimated_hourly_usd":0.08,"max_budget_usd":0.5,"access_bind":"127.0.0.1","created_at":"2026-01-01T00:00:00Z","expires_at":"2099-01-01T00:00:00Z"},{"id":"cenv-2","state":"orphaned"}]"#;
+        db.lock()
+            .await
+            .conn_execute_pref(PREF_KEY, old)
+            .expect("fixture");
+        let list = remote_command(&db, &json!({"type": "cloud_env_list"})).await;
+        assert_eq!(list["envs"].as_array().map(Vec::len), Some(2));
 
-        let first = remote_command(
-            &db,
-            &json!({"type": "cloud_env_provision", "idempotency_key": "k1", "session_id": "s1"}),
-        )
-        .await;
-        assert_eq!(first["type"], "cloud_env_provisioned");
-        assert_eq!(first["deduped"], false);
-
-        let retry = remote_command(
-            &db,
-            &json!({"type": "cloud_env_provision", "idempotency_key": "k1", "session_id": "s1"}),
-        )
-        .await;
-        assert_eq!(retry["deduped"], true);
-        assert_eq!(retry["env"]["id"], first["env"]["id"]);
-    }
-
-    #[tokio::test]
-    async fn lost_provisioning_response_is_reconciled_and_cleaned_up() {
-        let db = AsyncMutex::new(Database::open_in_memory().expect("db"));
-        let lost = remote_command(
-            &db,
-            &json!({"type": "cloud_env_provision", "idempotency_key": "k-lost", "simulate_lost_response": true}),
-        )
-        .await;
-        assert_eq!(lost["code"], "lost_provisioning_response");
+        let torn =
+            remote_command(&db, &json!({"type": "cloud_env_teardown", "id": "cenv-1"})).await;
+        assert_eq!(torn["type"], "cloud_env_torn_down");
+        assert_eq!(torn["envs"][0]["state"], "torn_down");
+        assert_eq!(torn["envs"][0]["region"], "iad", "other fields are kept");
 
         let reconciled = remote_command(&db, &json!({"type": "cloud_env_reconcile"})).await;
-        assert_eq!(reconciled["type"], "cloud_env_reconciled");
-        assert_eq!(reconciled["cleaned_ids"].as_array().expect("arr").len(), 1);
+        assert_eq!(reconciled["cleaned_ids"], json!(["cenv-2"]));
     }
 }

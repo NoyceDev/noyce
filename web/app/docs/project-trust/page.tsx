@@ -1,0 +1,66 @@
+import DocPage from "../../../components/DocPage";
+import { pageMetadata } from "../../../lib/seo";
+
+export const metadata = pageMetadata(
+  "/docs/project-trust",
+  "Project Trust: Choose When Agents Ask Before Editing | Noyce",
+  "Set one trust level per project folder to decide when Claude Code, Codex and other agents ask before they edit files or run commands."
+);
+
+export default function Page() {
+  return (
+    <DocPage
+      path="/docs/project-trust"
+      title={"Project trust: choose when agents ask"}
+      answer={"Each project folder has one trust setting. It decides whether agents ask before they edit files or run commands. There are three levels: Ask, Trust edits and Trust fully. The setting covers the folder, its subfolders and its worktrees."}
+    >
+      <section>
+        <h2>{"What is project trust?"}</h2>
+        <p>{"Project trust is one setting for each project folder. It applies to the folder, its subfolders and its worktrees. You no longer choose per feature. Chats (new, resumed, after a model switch or a handoff), scheduled tasks, workers, bot runs, Compare and SSH remote chats all start with the project's trust."}</p>
+      </section>
+      <section>
+        <h2>{"What are the three levels?"}</h2>
+        <p>{"Ask is the default for new projects. Each agent follows its own permission settings, as it does outside Noyce, and asks when those say so. Most agents ask before edits and commands; recent Claude Code versions may use their own auto mode."}</p>
+        <p>{"Trust edits is the recommended level. Agents edit files in the project and its worktrees without asking. They still ask before running commands (Codex is the exception, see the table below)."}</p>
+        <p>{"Trust fully lets agents edit files and run commands without asking. Be careful: commands can affect this computer, not just the project. Worktrees only protect your code from edits."}</p>
+      </section>
+      <section>
+        <h2>{"What happens the first time?"}</h2>
+        <p>{"The first time you start a chat in a folder with no setting, Noyce asks once. Ask is selected. Trust edits is marked as recommended."}</p>
+      </section>
+      <section>
+        <h2>{"How do I change it?"}</h2>
+        <p>{"In the sidebar, open the project's More menu and choose Project trust. The shield in the chat header (for example Trusted: edits) opens the same setting. From your phone or the web, an approved device can view and change it too."}</p>
+        <p>{"A change applies to new launches. Agents that are already running keep their mode until they restart. Noyce lists them and offers Restart agent where it can."}</p>
+      </section>
+      <section>
+        <h2>{"What about the start-up trust screen?"}</h2>
+        <p>{"Some agents ask \"Do you trust this folder?\" when they start. When the project is trusted at any level, Noyce answers that screen for you. At Ask you answer it yourself, as before."}</p>
+      </section>
+      <section>
+        <h2>{"Do bot runs follow trust?"}</h2>
+        <p>{"Bot runs still need your approval for each request. That is about who asked, so it is separate from trust."}</p>
+      </section>
+      <section>
+        <h2>{"What does each agent do?"}</h2>
+        <table>
+          <thead>
+            <tr><th>{"Agent"}</th><th>{"Trust edits"}</th><th>{"Trust fully"}</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>{"Claude Code"}</td><td><code>{"--permission-mode acceptEdits"}</code></td><td>{"The same, plus "}<code>{"--allowedTools Bash"}</code>{". Other tools, such as web fetch, still ask."}</td></tr>
+            <tr><td>{"Codex"}</td><td><code>{"--sandbox workspace-write --ask-for-approval on-request"}</code>{". Codex has no edits-only mode, so commands also run inside its sandbox without asking. It asks before anything outside the project."}</td><td>{"The same, plus network access for sandboxed commands ("}<code>{"-c sandbox_workspace_write.network_access=true"}</code>{"). Codex keeps its sandbox at both levels."}</td></tr>
+            <tr><td>{"Antigravity"}</td><td><code>{"--mode accept-edits"}</code></td><td><code>{"--dangerously-skip-permissions"}</code></td></tr>
+            <tr><td>{"OpenCode"}</td><td colSpan={2}>{"No flags. Its default already allows edits and commands unless you add ask rules in opencode.jsonc, so the setting has no effect."}</td></tr>
+            <tr><td>{"Other CLI agents"}</td><td colSpan={2}>{"They have no permission system Noyce can set, so the setting has no effect."}</td></tr>
+          </tbody>
+        </table>
+        <p>{"Scheduled tasks that nobody is watching use variants that never stop at a prompt. See the automations guide."}</p>
+      </section>
+      <section>
+        <h2>Related reading</h2>
+        <p><a href="/docs/automations">Automations</a> · <a href="/docs/worktrees">Worktrees</a> · <a href="/docs/supported-agents">Supported agents</a> · <a href="/docs/approve-from-phone">Approve from your phone</a></p>
+      </section>
+    </DocPage>
+  );
+}

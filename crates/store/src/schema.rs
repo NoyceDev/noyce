@@ -400,6 +400,15 @@ impl Database {
         // Conversations the person deleted from Noyce. The agent keeps its own history, so
         // this marker is what stops a re-read of that history from listing them again.
         self.conn.execute_batch("CREATE TABLE IF NOT EXISTS hidden_conversation (id TEXT PRIMARY KEY, hidden_at INTEGER NOT NULL);")?;
+        // Activity feed items the person dismissed. Feed items are built from events, sessions
+        // and live approvals, so they are keyed by feed item id plus the item time they had.
+        self.conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS activity_dismissal (
+                item_id TEXT PRIMARY KEY, item_timestamp TEXT NOT NULL,
+                batch TEXT NOT NULL, dismissed_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_activity_dismissal_batch ON activity_dismissal(batch);",
+        )?;
         self.conn.execute_batch("CREATE TABLE IF NOT EXISTS queued_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, text TEXT NOT NULL, created_at TEXT NOT NULL);")?;
         self.conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS proof_attachments (

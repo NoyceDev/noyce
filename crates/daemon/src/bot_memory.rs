@@ -392,6 +392,64 @@ fn handle_save(db: &Database, home: &Path, bot_id: &str, path: &Path, request: &
     )
 }
 
+/// Most finished-request notes kept in a bot's memory.
+const MAX_NOTES: usize = 40;
+const NOTES_HEADING: &str = "## Recent requests";
+
+/// Appends one redacted note about a finished request to the bot's memory, keeping the newest
+/// [`MAX_NOTES`]. The note is external data: it never touches owner instructions.
+pub(crate) fn append_note(
+    home: &Path,
+    db: &Database,
+    bot_id: &str,
+    source_ref: &str,
+    note: &str,
+) -> Result<(), String> {
+    let bot_id = sanitize_bot_id(bot_id).ok_or("invalid bot id")?;
+    let path = memory_file(home, &bot_id);
+    let (current, _) = read_markdown_safe(&path);
+    let line = sanitize_and_redact(note)
+        .replace(['\n', '\r'], " ")
+        .chars()
+        .take(500)
+        .collect::<String>();
+    let (head, notes) = match current.split_once(NOTES_HEADING) {
+        Some((head, notes)) => (head.trim_end().to_owned(), notes.to_owned()),
+        None => (current.trim_end().to_owned(), String::new()),
+    };
+    let mut lines: Vec<String> = notes
+        .lines()
+        .filter(|line| line.starts_with("- "))
+        .map(str::to_owned)
+        .collect();
+    lines.push(format!("- {line}"));
+    if lines.len() > MAX_NOTES {
+        lines.drain(0..lines.len() - MAX_NOTES);
+    }
+    let separator = if head.is_empty() { "" } else { "\n\n" };
+    let next = format!("{head}{separator}{NOTES_HEADING}\n{}\n", lines.join("\n"));
+    std::fs::create_dir_all(memory_dir(home)).map_err(|e| e.to_string())?;
+    noyce_platform::write_private_file(&path, next.as_bytes()).map_err(|e| e.to_string())?;
+    let mut metas = load_all_meta(db);
+    let index = metas.iter().position(|meta| meta.bot_id == bot_id);
+    let mut meta = index.map_or_else(|| BotMemoryMeta::new(&bot_id), |i| metas[i].clone());
+    let now = now_epoch_secs();
+    meta.version += 1;
+    meta.provenance.push(MemoryProvenance {
+        timestamp: now,
+        actor: "external_task".into(),
+        source_kind: "external_task".into(),
+        source_ref: source_ref.chars().take(64).collect(),
+        summary: "noted a finished request".into(),
+    });
+    prune_provenance(&mut meta.provenance, meta.retention_days, now);
+    match index {
+        Some(i) => metas[i] = meta,
+        None => metas.push(meta),
+    }
+    save_all_meta(db, &metas)
+}
+
 /// Owner instructions and quoted local memory for a bot worker's initial context.
 pub(crate) fn execution_context(db: &Database, bot_id: &str) -> String {
     let instructions = load_all_meta(db)

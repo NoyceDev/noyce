@@ -55,12 +55,29 @@ async function seed(home: string, desktopClaude: boolean): Promise<void> {
 }
 
 /** Starts the real daemon on a free loopback port with an isolated `NOYCE_HOME` and fixture data. */
-export async function startDaemon(options: { seed?: boolean; desktopClaude?: boolean; seedWith?: (home: string) => Promise<void> } = {}): Promise<Daemon> {
+export async function startDaemon(options: {
+  seed?: boolean;
+  desktopClaude?: boolean;
+  seedWith?: (home: string) => Promise<void>;
+  /**
+   * First-run setup: 'done' (default) saves it as finished with every Home checklist item set
+   * aside, so neither setup nor the checklist shows over other screens; 'fresh' saves nothing, like a new install; an object is saved as the setup state.
+   */
+  setup?: 'done' | 'fresh' | Record<string, unknown>;
+  /** Run with a PATH holding no programs, so no agent CLI is found. */
+  noAgents?: boolean;
+  /** Leave a `~/.gnomcode` folder behind, as carried-over Gnomcode data does. */
+  gnomcodeHome?: boolean;
+} = {}): Promise<Daemon> {
   const home = await mkdtemp(path.join(tmpdir(), 'noyce-e2e-'));
   if (options.seedWith) await options.seedWith(home);
   else if (options.seed !== false) await seed(home, options.desktopClaude === true);
-  const env = {
-    ...process.env,
+  if (options.gnomcodeHome) await mkdir(path.join(home, '.gnomcode', 'worktrees', 'shop-1'), { recursive: true });
+  const emptyBin = options.noAgents ? await mkdtemp(path.join(tmpdir(), 'noyce-e2e-bin-')) : null;
+  const inherited = Object.fromEntries(Object.entries(process.env).filter(([key]) => !(emptyBin && /^path$/i.test(key))));
+  const env: NodeJS.ProcessEnv = {
+    ...(inherited as NodeJS.ProcessEnv),
+    ...(emptyBin ? { PATH: process.platform === 'win32' ? `${emptyBin};${path.join(process.env.SystemRoot || 'C:\\Windows', 'System32')}` : emptyBin } : {}),
     NOYCE_HOME: home,
     HOME: home,
     USERPROFILE: home,
@@ -102,6 +119,15 @@ export async function startDaemon(options: { seed?: boolean; desktopClaude?: boo
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
 
+  const setup = options.setup ?? 'done';
+  if (setup !== 'fresh') {
+    const state = setup === 'done'
+      ? { version: 1, step: 'phone', selected: [], picked: false, project: null, skipped: [], finished: true, closed: true, checklistCollapsed: true, dismissed: ['agents', 'project', 'notifications', 'phone', 'agent:claude', 'agent:codex', 'agent:antigravity', 'agent:opencode'], nudgedAt: Date.now() }
+      : setup;
+    const saved = await fetch(`${base}/api/v1/onboarding/state`, { method: 'PUT', headers: { Authorization: `Bearer ${info.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(state) });
+    if (!saved.ok) throw new Error(`could not save the setup state: ${saved.status}`);
+  }
+
   return {
     base,
     token: info.token,
@@ -111,6 +137,7 @@ export async function startDaemon(options: { seed?: boolean; desktopClaude?: boo
       child.kill();
       await new Promise((resolve) => setTimeout(resolve, 300));
       await rm(home, { recursive: true, force: true }).catch(() => undefined);
+      if (emptyBin) await rm(emptyBin, { recursive: true, force: true }).catch(() => undefined);
     },
   };
 }

@@ -184,6 +184,27 @@ mod tests {
     }
 
     #[test]
+    fn a_later_codex_chunk_never_claims_the_desktop_app() {
+        use super::{FileCtx, SourceAdapter, codex::CodexAdapter};
+        let path = "rollout-2026-12-05T01-49-55-01a242d2-1ade-7a22-be9b-ae503eb6fe19.jsonl";
+        let head = "{\"timestamp\":\"2026-12-04T20:49:56Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"01a242d2-1ade-7a22-be9b-ae503eb6fe19\",\"cwd\":\"C:/work/app\",\"originator\":\"codex-tui\",\"source\":\"cli\"}}\n";
+        let ctx = FileCtx {
+            source_path: path.into(),
+            ..FileCtx::default()
+        };
+        let first = CodexAdapter::new().parse(&ctx, head.as_bytes());
+        assert_eq!(first.sessions[0].surface, noyce_core::Surface::Cli);
+        // The next pass reads only what was appended, with no header in it.
+        let later = FileCtx {
+            source_path: path.into(),
+            source_offset: head.len() as u64,
+            ..FileCtx::default()
+        };
+        let batch = CodexAdapter::new().parse(&later, b"{\"timestamp\":\"2026-12-04T20:50:17Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\"}}\n");
+        assert_eq!(batch.sessions[0].surface, noyce_core::Surface::Cli);
+    }
+
+    #[test]
     fn codex_settings_change_does_not_start_a_turn() {
         use super::{FileCtx, SourceAdapter, codex::CodexAdapter};
         let batch = CodexAdapter::new().parse(

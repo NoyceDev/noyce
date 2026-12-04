@@ -1,5 +1,6 @@
 import { BROWSER_PARTITION, contextMenuItems, shortcutFor, type MenuItem, type ZoomStore } from './browser-profile';
-import type { BrowserWindow, Rectangle, WebContentsView as WebContentsViewType } from 'electron';
+import type { BrowserWindow, IpcMain, IpcMainInvokeEvent, WebContentsView as WebContentsViewType } from 'electron';
+import { ANNOTATE_WORLD, MAX_NOTES, annotateCall, annotateColors, annotateScript, captureRect, type AnnotateColors, type Rect } from './annotate';
 
 export interface BrowserBounds {
   x: number;
@@ -8,13 +9,21 @@ export interface BrowserBounds {
   height: number;
 }
 
-export interface InspectedElement {
-  selector: string;
-  tagName: string;
-  markup: string;
-  styles: Record<string, string>;
-  rect: BrowserBounds;
-  screenshotDataUrl?: string;
+/** One note the user pinned on the page, with what the agent needs to find and change it. */
+export interface AnnotationNote {
+  id: string;
+  kind: 'element' | 'area';
+  note: string;
+  url: string;
+  selector?: string;
+  tagName?: string;
+  markup?: string;
+  text?: string;
+  styles?: Record<string, string>;
+  /** PNG of the element or area as it looked when the note was added; absent when it could not be captured. */
+  image?: string;
+  /** True when part of the element was outside the visible page, so the picture shows only the visible part. */
+  partial?: boolean;
 }
 
 /** Every workspace browses in the one dedicated, persistent profile, separate from the app's own session and from the user's Chrome. */
@@ -23,7 +32,7 @@ export function workspacePartition(): string {
 }
 
 /** Something the page asked the app to do, delivered with the next state poll. */
-export type BrowserEvent = { kind: 'tab'; url: string } | { kind: 'find' } | { kind: 'notice'; message: string };
+export type BrowserEvent = { kind: 'tab'; url: string } | { kind: 'find' } | { kind: 'notice'; message: string; tone?: 'info' } | { kind: 'palette'; mode: 'quick-open' | 'commands' | 'search' } | { kind: 'annotate' };
 
 export interface BrowserHooks {
   zoom?: ZoomStore;
@@ -37,6 +46,8 @@ export interface BrowserState {
   title: string; favicon: string; zoom: number;
   find: { query: string; matches: number; active: number };
   events: BrowserEvent[];
+  /** Annotate on this page: whether it is on, how many notes, and a number that changes whenever the notes do. */
+  annotate: { active: boolean; count: number; revision: number };
 }
 
 /** Only http/https URLs without embedded credentials are permitted in the embedded browser. */
@@ -79,63 +90,35 @@ export function clampBrowserBounds(raw: unknown): BrowserBounds | null {
   };
 }
 
-export function sanitizeInspectedElement(raw: unknown): InspectedElement | null {
+const clip = (value: unknown, max: number) => String(value ?? '').slice(0, max);
+
+/** A note as the page script reported it, bounded and with scripts removed. Null when it is not a note. */
+export function sanitizeAnnotation(raw: unknown, url: string): AnnotationNote | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
-  const selector = String(obj.selector ?? '').slice(0, 256).trim();
-  const tagName = String(obj.tagName ?? '').slice(0, 32).toLowerCase().trim();
-  if (!selector || !tagName) return null;
-  const rawMarkup = String(obj.markup ?? '').replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, '');
-  const markup = rawMarkup.slice(0, 1500);
-  const styles: Record<string, string> = {};
-  if (obj.styles && typeof obj.styles === 'object') {
-    for (const [k, v] of Object.entries(obj.styles as Record<string, unknown>).slice(0, 16)) {
-      if (typeof v === 'string' && v.length > 0) styles[k.slice(0, 32)] = v.slice(0, 128);
+  const id = clip(obj.id, 40);
+  const note = clip(obj.note, 2000).trim();
+  const kind = obj.kind === 'area' ? 'area' : obj.kind === 'element' ? 'element' : null;
+  if (!/^[a-z0-9]{1,40}$/i.test(id) || !note || !kind) return null;
+  const result: AnnotationNote = { id, kind, note, url };
+  if (kind === 'element') {
+    const selector = clip(obj.selector, 300).trim();
+    const tagName = clip(obj.tagName, 32).toLowerCase().trim();
+    if (!selector || !/^[a-z][a-z0-9-]*$/.test(tagName)) return null;
+    result.selector = selector;
+    result.tagName = tagName;
+    result.markup = clip(obj.markup, 4000).replace(/<script\b[\s\S]*?<\/script\s*>/gi, '<script></script>').slice(0, 2000);
+    result.text = clip(obj.text, 160);
+    const styles: Record<string, string> = {};
+    if (obj.styles && typeof obj.styles === 'object') {
+      for (const [k, v] of Object.entries(obj.styles as Record<string, unknown>).slice(0, 20)) {
+        if (typeof v === 'string' && v.length > 0 && /^[a-z-]{1,40}$/.test(k)) styles[k] = v.slice(0, 120);
+      }
     }
+    result.styles = styles;
   }
-  const rect = clampBrowserBounds(obj.rect) ?? { x: 0, y: 0, width: 120, height: 120 };
-  return { selector, tagName, markup, styles, rect };
+  return result;
 }
-
-const DESIGN_MODE_ENABLE_SCRIPT = `(() => {
-  if (window.__noyceDesignMode) return true;
-  const state = { enabled: true, last: null };
-  const cssPath = (el) => {
-    const parts = [];
-    let cur = el;
-    while (cur && cur.nodeType === 1 && parts.length < 5) {
-      let part = cur.tagName.toLowerCase();
-      if (cur.id) { parts.unshift(part + '#' + cur.id); break; }
-      const cls = Array.from(cur.classList || []).slice(0, 2).join('.');
-      if (cls) part += '.' + cls;
-      parts.unshift(part);
-      cur = cur.parentElement;
-    }
-    return parts.join(' > ');
-  };
-  const onClick = (e) => {
-    if (!state.enabled) return;
-    e.preventDefault();
-    e.stopPropagation();
-    const el = e.target;
-    if (!(el instanceof Element)) return;
-    const cs = getComputedStyle(el);
-    const r = el.getBoundingClientRect();
-    state.last = {
-      selector: cssPath(el),
-      tagName: el.tagName.toLowerCase(),
-      markup: el.outerHTML.slice(0, 1500),
-      styles: {
-        display: cs.display, position: cs.position, width: cs.width, height: cs.height,
-        color: cs.color, backgroundColor: cs.backgroundColor, fontSize: cs.fontSize, fontFamily: cs.fontFamily
-      },
-      rect: { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) }
-    };
-  };
-  document.addEventListener('click', onClick, true);
-  window.__noyceDesignMode = { state, dispose: () => document.removeEventListener('click', onClick, true) };
-  return true;
-})();`;
 
 export class EmbeddedBrowserController {
   private view: WebContentsViewType | null = null;
@@ -145,6 +128,13 @@ export class EmbeddedBrowserController {
   private favicon = '';
   private events: BrowserEvent[] = [];
   private find = { query: '', matches: 0, active: 0 };
+  private notes: AnnotationNote[] = [];
+  private annotating = false;
+  private annotateRevision = 0;
+  private annotateUrl = '';
+  private annotateColors: AnnotateColors = annotateColors(null);
+  private annotateTimer: ReturnType<typeof setInterval> | null = null;
+  private draining = false;
 
   constructor(
     private readonly host: BrowserWindow,
@@ -170,18 +160,25 @@ export class EmbeddedBrowserController {
         else this.queue({ kind: 'notice', message: 'A page tried to open an unsupported address in a new window, so it was blocked. Only HTTP and HTTPS addresses open as tabs.' });
         return { action: 'deny' };
       });
-      view.webContents.on('page-favicon-updated', (_event, icons: string[]) => {
-        this.favicon = icons.find((icon) => /^https?:\/\//i.test(icon)) ?? '';
-      });
+      view.webContents.on('page-favicon-updated', (_event, icons: string[]) => { void this.loadFavicon(icons); });
       view.webContents.on('did-navigate', (_event, target: string) => {
         this.favicon = '';
         this.applyZoom(target);
+        this.pageChanged(target, false);
       });
-      view.webContents.on('did-navigate-in-page', (_event, target: string) => this.applyZoom(target));
+      view.webContents.on('did-navigate-in-page', (_event, target: string, isMainFrame?: boolean) => {
+        this.applyZoom(target);
+        if (isMainFrame !== false) this.pageChanged(target, true);
+      });
       view.webContents.on('found-in-page', (_event, result: { matches: number; activeMatchOrdinal: number; finalUpdate: boolean }) => {
         this.find = { ...this.find, matches: result.matches, active: result.activeMatchOrdinal };
       });
       view.webContents.on('before-input-event', (event, input) => {
+        if (this.annotating && input.type === 'keyDown' && input.key === 'Escape') {
+          event.preventDefault();
+          void this.annotateEscape();
+          return;
+        }
         const action = shortcutFor(input);
         if (!action) return;
         event.preventDefault();
@@ -254,7 +251,34 @@ export class EmbeddedBrowserController {
       canGoBack: contents?.navigationHistory.canGoBack() ?? false, canGoForward: contents?.navigationHistory.canGoForward() ?? false,
       error: this.error, title: contents?.getTitle?.() ?? '', favicon: this.favicon,
       zoom: this.hooks.zoom?.get(url) ?? 1, find: { ...this.find }, events,
+      annotate: { active: this.annotating, count: this.notes.length, revision: this.annotateRevision },
     };
+  }
+
+  /**
+   * The site's icon as a data URL, read through the browser profile so it gets the site's cookies.
+   * The app page may not load images from other sites, so a plain address would show as broken.
+   */
+  private async loadFavicon(icons: string[]): Promise<void> {
+    const contents = this.view?.webContents;
+    const navigation = this.navigation;
+    const page = contents?.getURL() ?? '';
+    this.favicon = '';
+    const inline = icons.find((icon) => /^data:image\/(png|gif|jpeg|webp|x-icon|vnd\.microsoft\.icon|svg\+xml)[;,]/i.test(icon) && icon.length <= 48_000);
+    if (inline) { this.favicon = inline; return; }
+    const url = icons.find((icon) => isAllowedBrowserNavigation(icon));
+    if (!contents || !url) return;
+    try {
+      const response = await contents.session.fetch(url, { redirect: 'follow' });
+      const type = (response.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
+      if (!response.ok || !faviconType(type, url)) return;
+      const bytes = Buffer.from(await response.arrayBuffer());
+      if (bytes.length === 0 || bytes.length > 32_000) return;
+      if (contents.isDestroyed() || navigation !== this.navigation || contents.getURL() !== page) return;
+      this.favicon = `data:${faviconType(type, url)};base64,${bytes.toString('base64')}`;
+    } catch {
+      // No icon: the tab shows a globe.
+    }
   }
 
   private applyZoom(url: string): void {
@@ -304,7 +328,8 @@ export class EmbeddedBrowserController {
 
   private shortcut(action: ReturnType<typeof shortcutFor>): void {
     if (action === 'find') this.queue({ kind: 'find' });
-    else if (action === 'print') this.print();
+    else if (action === 'quick-open' || action === 'commands' || action === 'search') this.queue({ kind: 'palette', mode: action });
+    else if (action === 'annotate') this.queue({ kind: 'annotate' });
     else if (action === 'devtools') this.toggleDevTools();
     else if (action === 'zoom-in') this.zoom('in');
     else if (action === 'zoom-out') this.zoom('out');
@@ -359,41 +384,160 @@ export class EmbeddedBrowserController {
     return result;
   }
 
-  async setDesignMode(enabled: boolean): Promise<boolean> {
-    if (!this.view) throw new Error('Embedded browser is not open');
-    if (enabled) {
-      await this.view.webContents.executeJavaScript(DESIGN_MODE_ENABLE_SCRIPT);
-      return true;
-    }
-    await this.view.webContents.executeJavaScript('if (window.__noyceDesignMode) { window.__noyceDesignMode.dispose(); delete window.__noyceDesignMode; } false;');
-    return false;
+  private async inWorld<T>(code: string): Promise<T | null> {
+    const contents = this.view?.webContents;
+    if (!contents || contents.isDestroyed()) return null;
+    return await contents.executeJavaScriptInIsolatedWorld(ANNOTATE_WORLD, [{ code }]) as T | null;
   }
 
-  async inspectLast(includeScreenshot: boolean): Promise<InspectedElement | null> {
-    if (!this.view) throw new Error('Embedded browser is not open');
-    const raw = await this.view.webContents.executeJavaScript('window.__noyceDesignMode?.state?.last ?? null');
-    const element = sanitizeInspectedElement(raw);
-    if (!element) return null;
-    if (includeScreenshot) {
-      const crop: Rectangle = {
-        x: element.rect.x,
-        y: element.rect.y,
-        width: Math.max(1, element.rect.width),
-        height: Math.max(1, element.rect.height),
-      };
-      const image = await this.view.webContents.capturePage(crop);
-      element.screenshotDataUrl = image.toDataURL();
+  /** Turns Annotate on or off. Only a loaded http or https page can be annotated. */
+  async setAnnotate(enabled: boolean, colors?: unknown): Promise<boolean> {
+    const contents = this.view?.webContents;
+    if (!enabled) {
+      if (!this.annotating) return false;
+      this.annotating = false;
+      this.stopDraining();
+      await this.drain().catch(() => undefined);
+      await this.inWorld(annotateCall('stop()')).catch(() => undefined);
+      this.annotateRevision++;
+      return false;
     }
-    return element;
+    if (!contents) throw new Error('Could not turn on Annotate because no page is open in this tab. Open a page, then try again.');
+    if (contents.isLoading() || !isAllowedBrowserNavigation(contents.getURL()) || this.error) {
+      throw new Error('Could not turn on Annotate because the page has not finished loading. Wait for it to load, then try again. Annotate works on http and https pages.');
+    }
+    if (colors !== undefined) this.annotateColors = annotateColors(colors);
+    try {
+      await this.inWorld(annotateScript(this.annotateColors, 'start()'));
+    } catch (cause) {
+      throw new Error('Could not turn on Annotate because the page did not accept the note tools. Reload the page, then try again.', { cause });
+    }
+    if (!this.annotateUrl || this.notes.length === 0) this.annotateUrl = contents.getURL();
+    this.annotating = true;
+    this.annotateRevision++;
+    this.annotateTimer ??= setInterval(() => { void this.drain().catch(() => undefined); }, 120);
+    return true;
+  }
+
+  /** The notes on this page, oldest first, with their pictures. */
+  annotations(): AnnotationNote[] {
+    return this.notes.map((note) => ({ ...note, styles: note.styles ? { ...note.styles } : undefined }));
+  }
+
+  async updateAnnotation(id: string, note: string): Promise<void> {
+    const text = note.trim().slice(0, 2000);
+    const found = this.notes.find((item) => item.id === id);
+    if (!found) throw new Error('Could not change the note because it was already removed. Add it again on the page.');
+    if (!text) throw new Error('Could not save an empty note. Write what should change, or remove the note.');
+    found.note = text;
+    await this.renderNotes();
+  }
+
+  async removeAnnotation(id: string): Promise<void> {
+    this.notes = this.notes.filter((item) => item.id !== id);
+    await this.renderNotes();
+  }
+
+  async clearAnnotations(): Promise<void> {
+    this.notes = [];
+    await this.renderNotes();
+  }
+
+  private stopDraining(): void {
+    if (this.annotateTimer) clearInterval(this.annotateTimer);
+    this.annotateTimer = null;
+  }
+
+  private async renderNotes(): Promise<void> {
+    this.annotateRevision++;
+    const list = this.notes.map((item, index) => ({ id: item.id, n: index + 1, note: item.note }));
+    await this.inWorld(annotateCall(`render(${JSON.stringify(list)}, ${this.notes.length >= MAX_NOTES})`)).catch(() => undefined);
+  }
+
+  /** Takes the notes the page script collected, and pictures each new one before showing its pin. */
+  private async drain(): Promise<void> {
+    if (this.draining) return;
+    this.draining = true;
+    try {
+      const batch = await this.inWorld<{ events: Record<string, unknown>[]; viewport: { width: number; height: number } }>(annotateCall('drain()'));
+      if (!batch || !Array.isArray(batch.events) || batch.events.length === 0) return;
+      const url = this.annotateUrl || this.view?.webContents.getURL() || '';
+      for (const event of batch.events.slice(0, MAX_NOTES)) {
+        if (event.type === 'remove') this.notes = this.notes.filter((item) => item.id !== event.id);
+        else if (event.type === 'update') {
+          const found = this.notes.find((item) => item.id === event.id);
+          if (found && typeof event.note === 'string' && event.note.trim()) found.note = event.note.trim().slice(0, 2000);
+        } else if (event.type === 'add' && this.notes.length < MAX_NOTES) {
+          const note = sanitizeAnnotation(event, url);
+          if (!note) continue;
+          await this.capture(note);
+          this.notes.push(note);
+        }
+      }
+      await this.renderNotes();
+    } finally {
+      this.draining = false;
+    }
+  }
+
+  private async capture(note: AnnotationNote): Promise<void> {
+    const contents = this.view?.webContents;
+    if (!contents) return;
+    try {
+      const where = await this.inWorld<{ rect: Rect; viewport: { width: number; height: number } }>(annotateCall(`where(${JSON.stringify(note.id)})`));
+      if (!where) return;
+      const crop = captureRect(where.rect, where.viewport, contents.getZoomFactor(), note.kind === 'element' ? 6 : 0);
+      if (!crop) return;
+      let image = await contents.capturePage(crop.rect);
+      if (image.isEmpty()) return;
+      const size = image.getSize();
+      if (size.width > 1600) image = image.resize({ width: 1600, quality: 'good' });
+      note.image = image.toDataURL();
+      note.partial = crop.clipped;
+    } catch {
+      // The note still goes out with its words and code; the tray says the picture is missing.
+    }
+  }
+
+  private async annotateEscape(): Promise<void> {
+    const result = await this.inWorld<string>(annotateCall('escape()')).catch(() => null);
+    if (result === 'note') return;
+    await this.setAnnotate(false).catch(() => undefined);
+  }
+
+  /** A new page drops its notes: they point at elements that are gone. */
+  private pageChanged(url: string, sameDocument: boolean): void {
+    if (sameDocument && url.split('#')[0] === this.annotateUrl.split('#')[0]) return;
+    const had = this.notes.length;
+    const wasOn = this.annotating;
+    this.notes = [];
+    this.annotating = false;
+    this.annotateUrl = '';
+    this.stopDraining();
+    if (sameDocument) void this.inWorld(annotateCall('dispose()')).catch(() => undefined);
+    if (had || wasOn) this.annotateRevision++;
+    if (had) this.queue({ kind: 'notice', message: `Your ${had === 1 ? 'note was' : `${had} notes were`} cleared because the page changed. Turn on Annotate to add notes on this page.`, tone: 'info' });
   }
 
   close(): void {
     this.navigation++;
+    this.stopDraining();
+    this.annotating = false;
+    this.notes = [];
     if (!this.view) return;
     try { this.host.contentView.removeChildView(this.view); } catch { /* window already closing */ }
     try { this.view.webContents.close(); } catch { /* already closed */ }
     this.view = null;
   }
+}
+
+/** The image type to label a fetched site icon with, or null when it is not an image a tab can show. */
+export function faviconType(contentType: string, url: string): string | null {
+  const allowed = ['image/png', 'image/gif', 'image/jpeg', 'image/webp', 'image/x-icon', 'image/vnd.microsoft.icon', 'image/svg+xml'];
+  if (allowed.includes(contentType)) return contentType;
+  // Many servers send .ico files without a proper type.
+  if ((contentType === '' || contentType === 'application/octet-stream') && /\.ico(?:[?#]|$)/i.test(url)) return 'image/x-icon';
+  return null;
 }
 
 function loadError(detail: string): string {
@@ -402,4 +546,25 @@ function loadError(detail: string): string {
   if (detail.includes('ERR_CERT_')) return 'Could not load the page because its security certificate could not be verified. Fix the certificate or choose another address.';
   if (detail.includes('ERR_ABORTED')) return 'The page did not finish opening because navigation was interrupted. If a download prompt appeared, choose whether to save it, or retry the page.';
   return 'Could not load the page because the browser connection failed. Check the address and connection, then retry.';
+}
+
+/** The browser pane's Annotate calls. `check` refuses any sender but the app's own page. */
+export function registerAnnotateIpc(ipc: IpcMain, check: (event: IpcMainInvokeEvent) => void, browserFor: (paneId: unknown) => EmbeddedBrowserController): void {
+  const noteId = (id: unknown) => {
+    if (typeof id !== 'string' || !/^[a-z0-9]{1,40}$/i.test(id)) throw new Error('Invalid note');
+    return id;
+  };
+  ipc.handle('desktop:browser-annotate', async (event, enabled: unknown, paneId: unknown, colors: unknown) => {
+    check(event);
+    if (typeof enabled !== 'boolean') throw new Error('Invalid annotate flag');
+    return browserFor(paneId).setAnnotate(enabled, colors);
+  });
+  ipc.handle('desktop:browser-annotations', (event, paneId: unknown) => { check(event); return browserFor(paneId).annotations(); });
+  ipc.handle('desktop:browser-annotation-update', async (event, paneId: unknown, id: unknown, note: unknown) => {
+    check(event);
+    if (typeof note !== 'string') throw new Error('Invalid note');
+    await browserFor(paneId).updateAnnotation(noteId(id), note);
+  });
+  ipc.handle('desktop:browser-annotation-remove', async (event, paneId: unknown, id: unknown) => { check(event); await browserFor(paneId).removeAnnotation(noteId(id)); });
+  ipc.handle('desktop:browser-annotation-clear', async (event, paneId: unknown) => { check(event); await browserFor(paneId).clearAnnotations(); });
 }

@@ -1,0 +1,62 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { register } from 'node:module';
+
+register('./ts-resolve-hook.mjs', import.meta.url);
+const { slashQuery, filterSlash, slashOptions, commandsRecovery } = await import(new URL('../app-ui/shell/slash-menu.ts', import.meta.url));
+
+const actions = [
+  { id: 'continue', label: 'Continue', prompt: 'Continue from where you left off.' },
+  { id: 'run-tests', label: 'Run tests', prompt: 'Run the relevant tests.' },
+];
+const cmd = (kind, name, description = '') => ({ kind, name, insert: `/${name} `, description, source: 'user' });
+const commands = [
+  cmd('command', 'pre-review'),
+  cmd('skill', 'tools:review', 'Plugin skill'),
+  cmd('command', 'review', 'Review the diff'),
+  cmd('skill', 'deploy'),
+  cmd('command', 'prompts:draft'),
+];
+
+test('the menu opens only while the box holds "/" and one word', () => {
+  assert.equal(slashQuery('/'), '');
+  assert.equal(slashQuery('/rev'), 'rev');
+  assert.equal(slashQuery('/review '), null);
+  assert.equal(slashQuery('hello /rev'), null);
+  assert.equal(slashQuery(''), null);
+});
+
+test('an empty query lists everything, grouped, quick actions first', () => {
+  const groups = filterSlash('', actions, commands);
+  assert.deepEqual(groups.actions.map((a) => a.id), ['continue', 'run-tests']);
+  assert.deepEqual(groups.skills.map((c) => c.name), ['tools:review', 'deploy']);
+  assert.deepEqual(groups.commands.map((c) => c.name), ['pre-review', 'review', 'prompts:draft']);
+  assert.deepEqual(slashOptions(groups), [
+    'Continue from where you left off.', 'Run the relevant tests.',
+    '/tools:review ', '/deploy ', '/pre-review ', '/review ', '/prompts:draft ',
+  ]);
+});
+
+test('typing narrows every group case-insensitively and ranks prefix matches first', () => {
+  const groups = filterSlash('REV', actions, commands);
+  assert.deepEqual(groups.actions, []);
+  // "tools:review" counts as a prefix match on its name after the namespace.
+  assert.deepEqual(groups.skills.map((c) => c.name), ['tools:review']);
+  assert.deepEqual(groups.commands.map((c) => c.name), ['review', 'pre-review']);
+  assert.deepEqual(filterSlash('draft', actions, commands).commands.map((c) => c.insert), ['/prompts:draft ']);
+  assert.deepEqual(filterSlash('run', actions, commands).actions.map((a) => a.id), ['run-tests']);
+});
+
+test('missing lists still give quick actions', () => {
+  const groups = filterSlash('', actions, null);
+  assert.equal(groups.actions.length, 2);
+  assert.deepEqual(groups.skills, []);
+  assert.deepEqual(filterSlash('', null, null), { actions: [], skills: [], commands: [] });
+});
+
+test('error recovery tells an old desktop to update and does not repeat the daemon\'s own advice', () => {
+  assert.match(commandsRecovery('Unsupported remote command'), /Update Noyce/);
+  assert.equal(commandsRecovery('WSL distribution Ubuntu is not running. Open a Ubuntu terminal, then retry.'), '');
+  assert.match(commandsRecovery('the desktop did not answer'), /Quick actions still work/);
+});

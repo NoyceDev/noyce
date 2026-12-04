@@ -25,9 +25,12 @@ test('manifest uses package version, actual installer hash and only Windows x64'
     const run = () => spawnSync(process.execPath, [path.join(fixture, script), fixture, output], { encoding: 'utf8' });
     const first = run();
     assert.equal(first.status, 0, first.stderr);
+    assert.match(first.stdout, /macOS, Linux and npm installs are told v1\.0\.0 is available/);
     const manifest = JSON.parse(readFileSync(output, 'utf8'));
     assert.equal(manifest.version, '1.0.0');
     assert.equal(manifest.remote_relay_url, 'wss://relay.example/relay');
+    // Only an installer the desktop can run: macOS, Linux and npm read `version` and are sent
+    // to the downloads page or npm, never handed a file they cannot install.
     assert.deepEqual(Object.keys(manifest.platforms), ['win32-x64']);
     assert.equal(manifest.platforms['win32-x64'].url, 'https://github.com/example/binaries/releases/download/v1.0.0/Noyce-Setup.exe');
     assert.equal(manifest.platforms['win32-x64'].sha256, sha);

@@ -1,7 +1,7 @@
 import { expect, test } from './fixtures';
 import { checkApproveFlow } from './approve-flow';
 
-test('desktop: consolidated toolbar opens dockable Git pane with Branches search focused', async ({ page, openApp }) => {
+test('desktop: consolidated toolbar opens dockable Git pane with Branches collapsed and focused', async ({ page, openApp }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await openApp();
 
@@ -22,10 +22,18 @@ test('desktop: consolidated toolbar opens dockable Git pane with Branches search
   const gitPane = page.locator('[data-pane="git"]');
   await expect(gitPane).toBeVisible();
 
-  // Branches section is on top and its search input is focused
+  // Branches is on top, starts collapsed, and its header has focus so Enter opens it
+  const branchToggle = gitPane.getByRole('button', { name: /^Branches/ });
   const branchSearch = gitPane.getByRole('searchbox', { name: 'Find or create a branch' });
+  await expect(branchToggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(branchToggle).toBeFocused();
+  await expect(branchSearch).toHaveCount(0);
+  await page.keyboard.press('Enter');
+  await expect(branchToggle).toHaveAttribute('aria-expanded', 'true');
   await expect(branchSearch).toBeVisible();
   await expect(branchSearch).toBeFocused();
+  await branchToggle.click();
+  await expect(branchSearch).toHaveCount(0);
 
   // All four sections are present
   await expect(gitPane.getByRole('region', { name: 'Branches' })).toBeVisible();
@@ -39,7 +47,7 @@ test('desktop: consolidated toolbar opens dockable Git pane with Branches search
 
   await page.keyboard.press('Control+Shift+G');
   await expect(gitPane).toBeVisible();
-  await expect(branchSearch).toBeFocused();
+  await expect(branchToggle).toBeFocused();
 });
 
 test('phone (390px): Git button opens full-screen Git sheet', async ({ page, openApp }) => {
@@ -105,7 +113,7 @@ test('stash drop asks first, names the stash, and explains a failure; Remote sec
   await expect(gitPane.getByRole('alert').first()).toBeVisible();
 
   const remote = gitPane.getByRole('region', { name: 'Remote and pull request' });
-  await expect(remote.getByRole('button', { name: 'Push' })).toBeVisible();
+  await expect(remote.getByRole('button', { name: 'Push', exact: true })).toBeVisible();
   await expect(remote.getByRole('button', { name: /Pull request/ })).toBeVisible();
 });
 

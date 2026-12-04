@@ -742,7 +742,7 @@ pub fn parse_github_pr_json(bytes: &[u8], fallback_branch: &str) -> Result<PrDet
     })
 }
 
-fn normalize_check_state(status: &str, conclusion: Option<&str>) -> CheckState {
+pub(crate) fn normalize_check_state(status: &str, conclusion: Option<&str>) -> CheckState {
     if matches!(status, "IN_PROGRESS" | "RUNNING") {
         return CheckState::Running;
     }
@@ -778,7 +778,7 @@ fn extract_github_run_id(url: &str) -> Option<String> {
     }
 }
 
-fn parse_duration_secs(started: Option<&str>, completed: Option<&str>) -> Option<u64> {
+pub(crate) fn parse_duration_secs(started: Option<&str>, completed: Option<&str>) -> Option<u64> {
     let s = chrono::DateTime::parse_from_rfc3339(started?).ok()?;
     let c = chrono::DateTime::parse_from_rfc3339(completed?).ok()?;
     let diff = (c - s).num_seconds();
@@ -1198,7 +1198,7 @@ pub async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -> Value
     match kind {
         "pr_loop_status" => handle_status(db, &forge, request).await,
         "pr_loop_check_log" => handle_check_log(&forge, request).await,
-        "pr_loop_draft" => handle_draft(request).await,
+        "pr_loop_draft" => handle_draft(db, request).await,
         "pr_loop_create_stacked" => handle_create_stacked(&forge, request).await,
         "pr_loop_watch_config" => handle_watch_config(db, request).await,
         "pr_loop_build_fix_prompt" => handle_build_fix_prompt(request),
@@ -1367,7 +1367,7 @@ async fn handle_check_log(forge: &dyn ForgeProvider, request: &Value) -> Value {
     }
 }
 
-async fn handle_draft(request: &Value) -> Value {
+async fn handle_draft(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
     let workspace = request
         .get("workspace")
         .and_then(Value::as_str)
@@ -1390,14 +1390,38 @@ async fn handle_draft(request: &Value) -> Value {
         .get("base")
         .and_then(Value::as_str)
         .unwrap_or("main");
-    let files = collect_diff_stats(ws, base).await;
+    let (files, spec) = collect_diff_stats(ws, base).await;
     let commits = collect_recent_commit_subjects(ws).await;
-    let proposal = draft_commit_and_pr(&branch, &files, &commits);
+    let template = draft_commit_and_pr(&branch, &files, &commits);
+    // The chat's agent writes the text when it can; otherwise the template, labelled as one.
+    let diff = match spec {
+        Some(spec) => worktree_session::run(
+            "git",
+            ws,
+            &["diff", "--no-color", "--no-ext-diff", "-U2", &spec],
+        )
+        .await
+        .ok()
+        .filter(|out| out.ok)
+        .map(|out| out.stdout)
+        .unwrap_or_default(),
+        None => String::new(),
+    };
+    let session = request.get("session_id").and_then(Value::as_str);
+    let context = crate::commit_writer::PrContext {
+        branch: &branch,
+        base,
+        files: &files,
+        recent: &commits,
+        diff: &diff,
+    };
+    let (proposal, written) = crate::commit_writer::pr_draft(db, session, context, template).await;
     json!({
         "type": "pr_loop_draft",
         "ok": true,
         "branch": branch,
         "draft": proposal,
+        "written": written,
     })
 }
 
@@ -1628,7 +1652,7 @@ pub fn parse_diff_stats(numstat: &str, name_status: &str) -> Vec<DiffFileStat> {
 /// Diff the branch against its merge-base with `base` so committed work is
 /// included (the normal case when opening a PR). Falls back to uncommitted
 /// changes when the base cannot be resolved.
-async fn collect_diff_stats(workspace: &Path, base: &str) -> Vec<DiffFileStat> {
+async fn collect_diff_stats(workspace: &Path, base: &str) -> (Vec<DiffFileStat>, Option<String>) {
     let mut specs: Vec<String> = Vec::new();
     if !base.is_empty() && !base.starts_with('-') {
         specs.push(format!("origin/{base}...HEAD"));
@@ -1647,9 +1671,9 @@ async fn collect_diff_stats(workspace: &Path, base: &str) -> Vec<DiffFileStat> {
             .filter(|o| o.ok)
             .map(|o| o.stdout)
             .unwrap_or_default();
-        return parse_diff_stats(&num.stdout, &ns);
+        return (parse_diff_stats(&num.stdout, &ns), Some(spec));
     }
-    Vec::new()
+    (Vec::new(), None)
 }
 
 async fn collect_recent_commit_subjects(workspace: &Path) -> Vec<String> {

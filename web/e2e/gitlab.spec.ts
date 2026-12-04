@@ -154,7 +154,11 @@ test('GitLab settings form fits a 390px phone viewport without horizontal overfl
   await page.getByRole('button', { name: 'GitLab', exact: true }).click();
   await expect(page.getByLabel('GitLab host')).toBeVisible();
   await page.getByLabel('GitLab host').fill('git.example.com');
-  await expect(page.getByRole('button', { name: 'Save host' })).toBeEnabled();
+  // A saved token never moves to a new host: the token is needed again before saving.
+  await expect(page.getByRole('button', { name: 'Save token' })).toBeDisabled();
+  await expect(page.getByText(/The host changed from gitlab\.com to git\.example\.com/)).toBeVisible();
+  await page.getByLabel('GitLab personal access token').fill('glpat-new');
+  await expect(page.getByRole('button', { name: 'Save token' })).toBeEnabled();
   await expect(page.getByRole('button', { name: 'Test connection' })).toBeVisible();
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   expect(overflow).toBeLessThanOrEqual(0);

@@ -6,10 +6,36 @@ Run Noyce as a narrowly scoped stdio MCP server (`protocolVersion: "2025-11-25"`
 noyce mcp-server
 ```
 
+Agents Noyce starts get this server attached for that launch (Settings > Agents > Give agents
+Noyce tools). For Claude Code sessions started outside Noyce, `noyce integrate claude --mcp`
+adds it to Claude Code's user config (`~/.claude.json`, or `.claude.json` in
+`CLAUDE_CONFIG_DIR`) and says whether it was added or already there.
+
+In a chat Noyce started, `session_id` can be left out: the tools use that chat. Otherwise pass a
+session ID from `noyce_session_status`.
+
 ## Tools
 
-- `noyce_session_status`: Reads session state and cost trust level (`cost_usd` is `null` when `unknown`, never `0.0`; no chat content).
-- `noyce_proof_add`: Attaches proof (screenshot, test output, log, trace) to a session from a file path or inline text. Stored under `~/.noyce/proof`, never in the repo.
+The server exposes exactly six tools.
+
+- `noyce_browser`: Opens or reads pages in the browser pane of the Noyce chat the user is
+  looking at. `action` is `open` (with `url`), `list`, `text` or `screenshot` (with `tab_id`
+  from `list`). The user sees every action, page text is untrusted, and a request waits up to
+  30 seconds for the app.
+- `noyce_session_status`: Lists active and recent sessions: `session_id`, `agent`, `model`,
+  `state`, `title`, and the API-equivalent `cost_usd` with its `cost_basis` trust label.
+  `cost_basis` is `estimated` when every usage record has a price; otherwise it is `unknown`
+  and `cost_usd` is `null`, never `0.0`. Also returns `current_session_id`. No chat content.
+- `noyce_quota_status`: Reads provider quota windows with explicit trust labels
+  (`exact | api | estimated | unknown`); unknown values are `null`. Optional `provider` filter.
+- `noyce_propose_handoff`: Asks the user to continue the work in another agent or model.
+  Takes `target_agent` (`claude-code`, `codex` or `antigravity`), `target_model`, an optional
+  `reason` (up to 300 characters, shown to the user) and an `idempotency_key` (1 to 64
+  characters; repeating a key returns the same proposal as `duplicate`). The proposal goes to
+  the running Noyce daemon and appears with the app's other approvals for up to 30 minutes. If
+  the user approves it, Noyce switches the chat once the agent finishes its turn and leaves a
+  notice with the outcome. Agent requests cannot grant permission. When Noyce is not running,
+  the tool returns an error asking the user to open the Noyce app.
+- `noyce_proof_add`: Attaches proof (screenshot, test output, log, trace) to a session from a
+  file path or inline text. Stored under `~/.noyce/proof`, never in the repo.
 - `noyce_proof_list`: Lists a session's proof attachments and review counts.
-- `noyce_quota_status`: Reads provider quota windows with explicit trust labels (`exact | api | estimated | unknown`).
-- `noyce_propose_handoff`: Creates a pending user-approved handoff proposal deduplicated by `idempotency_key`. Agent requests cannot grant permission.

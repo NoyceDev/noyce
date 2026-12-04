@@ -1,0 +1,463 @@
+//! Change notices. Every successful change to Noyce data (a chat deleted, a project archived,
+//! a task saved) is announced once, here, to every open view: the desktop windows through
+//! `GET /api/v1/changes` and paired phones and browsers through their encrypted Remote link.
+//! Views reload what they show when a notice names their data, so nothing waits for a timer
+//! or an app restart. A notice says what kind of data changed, never the data itself.
+
+use std::sync::LazyLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use axum::{
+    body::{Body, Bytes},
+    extract::{Request, State},
+    http::{HeaderMap, Method, StatusCode, header},
+    middleware::Next,
+    response::{IntoResponse, Response},
+};
+use serde_json::{Value, json};
+use tokio::sync::broadcast;
+
+use crate::api::AppState;
+
+/// Chats: the sidebar, Home, search, Overview, Activity and the agent graph read these.
+pub(crate) const CHATS: &[&str] = &["chats", "activity"];
+const DELETED_CHAT: &[&str] = &["chats", "activity", "graph"];
+const WORKTREES: &[&str] = &["chats", "worktrees", "activity", "git"];
+const PROJECTS: &[&str] = &["projects", "chats"];
+const APPROVALS: &[&str] = &["approvals", "activity", "chats"];
+const ACTIVITY: &[&str] = &["activity"];
+const SETTINGS: &[&str] = &["settings"];
+const MCP: &[&str] = &["settings", "mcp"];
+pub(crate) const DEVICES: &[&str] = &["settings", "devices"];
+const BOTS: &[&str] = &["bots", "automations"];
+const AUTOMATIONS: &[&str] = &["automations"];
+const PLUGINS: &[&str] = &["plugins", "settings"];
+const SSH: &[&str] = &["ssh", "settings"];
+const SSH_CHATS: &[&str] = &["ssh", "chats", "activity"];
+const PROFILES: &[&str] = &["profiles", "settings"];
+const CLOUD: &[&str] = &["cloud", "settings"];
+const WORKERS: &[&str] = &["workers", "orchestration", "chats"];
+const TASKS: &[&str] = &["tasks", "chats", "worktrees"];
+const GIT: &[&str] = &["git"];
+const PROOF: &[&str] = &["proof"];
+const NOTHING: &[&str] = &[];
+
+/// One announced change.
+#[derive(Clone, Debug)]
+pub(crate) struct Change {
+    /// Rises by one for every change since the daemon started.
+    pub revision: u64,
+    /// What kind of data changed, such as `chats` or `settings`.
+    pub topics: Vec<&'static str>,
+    /// Chats deleted by this change, so open panes can say so instead of waiting for a list.
+    pub deleted: Vec<String>,
+    /// Chats with new messages (topic `messages`), so only their open panes reload.
+    pub chats: Vec<String>,
+}
+
+impl Change {
+    /// The notice as views receive it.
+    pub(crate) fn notice(&self) -> Value {
+        let mut notice = json!({
+            "type": "changed",
+            "revision": self.revision,
+            "topics": self.topics,
+            "deleted": self.deleted,
+        });
+        if !self.chats.is_empty() {
+            notice["chats"] = json!(self.chats);
+        }
+        notice
+    }
+}
+
+/// Announces that agents wrote new messages to `chats` (ingested from their logs).
+pub(crate) fn notify_messages(chats: Vec<String>) {
+    if chats.is_empty() {
+        return;
+    }
+    let revision = REVISION.fetch_add(1, Ordering::AcqRel) + 1;
+    let _ = BUS.send(Change {
+        revision,
+        topics: vec!["messages"],
+        deleted: Vec::new(),
+        chats,
+    });
+}
+
+static REVISION: AtomicU64 = AtomicU64::new(0);
+static BUS: LazyLock<broadcast::Sender<Change>> = LazyLock::new(|| broadcast::channel(256).0);
+
+/// Announces a change to every open view. Nothing is sent when `topics` is empty.
+pub(crate) fn notify(topics: &[&'static str], deleted: Vec<String>) {
+    if topics.is_empty() {
+        return;
+    }
+    let revision = REVISION.fetch_add(1, Ordering::AcqRel) + 1;
+    let _ = BUS.send(Change {
+        revision,
+        topics: topics.to_vec(),
+        deleted,
+        chats: Vec::new(),
+    });
+}
+
+/// Receives every change announced from now on.
+pub(crate) fn subscribe() -> broadcast::Receiver<Change> {
+    BUS.subscribe()
+}
+
+/// The notice sent when a view missed changes (it fell behind): reload everything.
+pub(crate) fn reload_all_notice() -> Value {
+    json!({
+        "type": "changed",
+        "revision": REVISION.load(Ordering::Acquire),
+        "topics": ["*"],
+        "deleted": [],
+    })
+}
+
+/// What a command changes, for commands whose kind alone does not say (one kind both reads and
+/// writes, such as `quick_actions`).
+pub(crate) fn request_topics(kind: &str, request: &Value) -> &'static [&'static str] {
+    match kind {
+        "quick_actions" if request.get("action").and_then(Value::as_str) == Some("set") => SETTINGS,
+        _ => command_topics(kind),
+    }
+}
+
+/// What a command of the shared protocol (desktop console and Remote) changes when it
+/// succeeds. Reads change nothing.
+pub(crate) fn command_topics(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "chat_presentation" => DELETED_CHAT,
+        "launch"
+        | "prompt"
+        | "switch"
+        | "resume_session"
+        | "resume"
+        | "interrupt"
+        | "end_approval_session"
+        | "continue_here"
+        | "chat_effort"
+        | "spending_limit_resume"
+        | "restart_agent"
+        | "send_now"
+        | "schedule"
+        | "cancel_schedule"
+        | "update_schedule"
+        | "resume_on_reset"
+        | "side_chat_link"
+        | "chat_queue_add"
+        | "chat_queue_update"
+        | "chat_queue_delete" => CHATS,
+        "approval" => APPROVALS,
+        "trust_folder" | "set_project_trust" => PROJECTS,
+        "activity_dismiss" | "activity_undo" => ACTIVITY,
+        "worktree_status" | "worktree_ports" | "worktree_setup_status" => NOTHING,
+        kind if kind.starts_with("worktree_") => WORKTREES,
+        "task_start_worktree" => TASKS,
+        "orchestration_create"
+        | "orchestration_run"
+        | "orchestration_cancel"
+        | "orchestration_worker_update"
+        | "workers_start"
+        | "workers_stop"
+        | "workers_step"
+        | "workers_retry"
+        | "workers_auto_merge"
+        | "workers_settings_save" => WORKERS,
+        "automation_job_create"
+        | "automation_job_update"
+        | "automation_job_pause"
+        | "automation_job_cancel"
+        | "automation_job_trigger"
+        | "automation_job_run"
+        | "automation_run_action" => AUTOMATIONS,
+        "bot_connector_save"
+        | "bot_connector_delete"
+        | "bot_task_action"
+        | "bot_memory_save"
+        | "bot_memory_clear"
+        | "bot_memory_delete"
+        | "bot_ingest_event" => BOTS,
+        "plugin_install" | "plugin_toggle" | "plugin_enable" | "plugin_remove"
+        | "plugin_rollback" | "plugin_update" | "plugin_stage" | "plugin_cancel" => PLUGINS,
+        "ssh_target_save" | "ssh_target_delete" | "ssh_worktree_remove" => SSH,
+        "ssh_launch" | "ssh_end" | "ssh_reattach" => SSH_CHATS,
+        "save_profile" | "delete_profile" => PROFILES,
+        "cloud_env_provision" | "cloud_env_teardown" | "cloud_env_reconcile" => CLOUD,
+        "dictation_configure" | "playwright_configure" | "notification_settings" => SETTINGS,
+        "remove_device" => DEVICES,
+        "git_stage"
+        | "git_unstage"
+        | "git_commit"
+        | "git_push"
+        | "git_sync"
+        | "git_switch_branch"
+        | "git_open_pr"
+        | "git_stash_apply"
+        | "git_stash_pop"
+        | "git_stash_drop"
+        | "git_apply_selection"
+        | "git_discard_file"
+        | "git_pull"
+        | "git_amend"
+        | "git_force_push"
+        | "git_continue"
+        | "git_abort"
+        | "git_merge_pr"
+        | "git_approve_pr"
+        | "git_ready_pr"
+        | "git_unapprove_pr"
+        | "pr_review_action"
+        | "pr_review_reply"
+        | "pr_review_resolve" => GIT,
+        _ => NOTHING,
+    }
+}
+
+/// Chats a command deletes, so views close them at once.
+pub(crate) fn command_deleted(request: &Value) -> Vec<String> {
+    let deleting = request.get("type").and_then(Value::as_str) == Some("chat_presentation")
+        && request.get("action").and_then(Value::as_str) == Some("delete");
+    request
+        .get("session_id")
+        .and_then(Value::as_str)
+        .filter(|_| deleting)
+        .map(|id| vec![id.to_owned()])
+        .unwrap_or_default()
+}
+
+/// What a successful local API request (not a read) changes.
+pub(crate) fn http_topics(method: &Method, path: &str) -> &'static [&'static str] {
+    if method == Method::GET || method == Method::HEAD || method == Method::OPTIONS {
+        return NOTHING;
+    }
+    let Some(rest) = path.strip_prefix("/api/v1/") else {
+        return NOTHING;
+    };
+    let parts: Vec<&str> = rest.split('/').filter(|part| !part.is_empty()).collect();
+    match parts.as_slice() {
+        // The shared command protocol announces its own changes (see `command_topics`).
+        ["command"] => NOTHING,
+        ["sessions", "launch"] => CHATS,
+        ["sessions", _] if method == Method::DELETE => DELETED_CHAT,
+        ["sessions", _, "worktree", ..] => WORKTREES,
+        ["sessions", _, "proof", ..] => PROOF,
+        [
+            "sessions",
+            _,
+            "stop" | "hibernate" | "wake" | "resume" | "switch" | "continue" | "continue-here"
+            | "interrupt" | "prompt" | "queue" | "jira" | "trust-folder" | "trust-project"
+            | "setup" | "permissions",
+            ..,
+        ] => CHATS,
+        ["projects", _, "archive"] | ["workspaces"] => PROJECTS,
+        ["activity", "dismiss" | "undo"] => ACTIVITY,
+        ["approvals", _, "wait"] => NOTHING,
+        ["approvals", ..] | ["handoff-proposals", ..] => APPROVALS,
+        ["resume-queue", ..] => CHATS,
+        ["settings", "mcp-servers", "test"] => NOTHING,
+        ["settings", "mcp-servers", ..] => MCP,
+        [
+            "settings",
+            _,
+            "test" | "test-connection" | "test-message" | "channels",
+        ] => NOTHING,
+        ["settings", ..]
+        | ["generic-cli", ..]
+        | ["rules", ..]
+        | ["routing", ..]
+        | ["quick-actions"]
+        | ["pricing", "custom"]
+        | ["limits", ..]
+        | ["user"]
+        | ["jira", "config"]
+        | ["onboarding", ..] => SETTINGS,
+        ["bots", "test"] => NOTHING,
+        ["bots", ..] => BOTS,
+        ["automation"] => AUTOMATIONS,
+        ["remote", "devices" | "revoke"] => DEVICES,
+        _ => NOTHING,
+    }
+}
+
+/// Chats a local API request deletes.
+fn http_deleted(method: &Method, path: &str) -> Vec<String> {
+    if method != Method::DELETE {
+        return Vec::new();
+    }
+    match path
+        .strip_prefix("/api/v1/sessions/")
+        .filter(|id| !id.is_empty() && !id.contains('/'))
+    {
+        Some(id) => vec![percent_decode(id).unwrap_or_else(|| id.to_owned())],
+        None => Vec::new(),
+    }
+}
+
+fn percent_decode(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = value.get(i + 1..i + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Announces every successful local API change once its answer is ready.
+pub(crate) async fn track(request: Request, next: Next) -> Response {
+    let method = request.method().clone();
+    let path = request.uri().path().to_owned();
+    let response = next.run(request).await;
+    if response.status().is_success() {
+        notify(http_topics(&method, &path), http_deleted(&method, &path));
+    }
+    response
+}
+
+/// How often an idle stream sends a comment, so a link that died is noticed and reopened.
+const KEEP_ALIVE: Duration = Duration::from_secs(20);
+
+/// `GET /api/v1/changes`: a server-sent event stream of change notices for desktop windows.
+/// The first event carries the current revision; a view that fell behind gets one notice
+/// telling it to reload everything.
+pub(crate) async fn stream_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> Result<Response, StatusCode> {
+    crate::api::validate_auth(&headers, &state.bearer_token)?;
+    let receiver = subscribe();
+    let hello = json!({
+        "type": "hello",
+        "revision": REVISION.load(Ordering::Acquire),
+    });
+    let stream = futures_util::stream::unfold(
+        (receiver, Some(hello)),
+        |(mut receiver, first)| async move {
+            if let Some(first) = first {
+                return Some((
+                    Ok::<Bytes, std::convert::Infallible>(event(&first)),
+                    (receiver, None),
+                ));
+            }
+            let chunk = match tokio::time::timeout(KEEP_ALIVE, receiver.recv()).await {
+                Err(_) => Bytes::from_static(b": keep-alive\n\n"),
+                Ok(Ok(change)) => event(&change.notice()),
+                Ok(Err(broadcast::error::RecvError::Lagged(_))) => event(&reload_all_notice()),
+                Ok(Err(broadcast::error::RecvError::Closed)) => return None,
+            };
+            Some((Ok(chunk), (receiver, None)))
+        },
+    );
+    Ok((
+        [
+            (header::CONTENT_TYPE, "text/event-stream"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        Body::from_stream(stream),
+    )
+        .into_response())
+}
+
+fn event(value: &Value) -> Bytes {
+    Bytes::from(format!("data: {value}\n\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deleting_a_chat_names_it_and_its_lists() {
+        let path = "/api/v1/sessions/claude%3Aabc";
+        assert_eq!(http_topics(&Method::DELETE, path), DELETED_CHAT);
+        assert_eq!(
+            http_deleted(&Method::DELETE, path),
+            vec!["claude:abc".to_owned()]
+        );
+        let request = json!({"type":"chat_presentation","session_id":"s1","action":"delete"});
+        assert_eq!(command_deleted(&request), vec!["s1".to_owned()]);
+        let rename = json!({"type":"chat_presentation","session_id":"s1","action":"rename"});
+        assert!(command_deleted(&rename).is_empty());
+        assert_eq!(command_topics("chat_presentation"), DELETED_CHAT);
+    }
+
+    #[test]
+    fn reads_and_tests_announce_nothing() {
+        assert!(http_topics(&Method::GET, "/api/v1/sessions").is_empty());
+        assert!(http_topics(&Method::POST, "/api/v1/command").is_empty());
+        assert!(http_topics(&Method::POST, "/api/v1/settings/slack/test-connection").is_empty());
+        assert!(http_topics(&Method::POST, "/api/v1/approvals/a1/wait").is_empty());
+        assert!(command_topics("worktree_status").is_empty());
+        assert!(command_topics("plugin_list").is_empty());
+        assert!(command_topics("sessions").is_empty());
+        let read = json!({"type":"quick_actions","action":"get"});
+        assert!(request_topics("quick_actions", &read).is_empty());
+        let saved = json!({"type":"quick_actions","action":"set","actions":[]});
+        assert_eq!(request_topics("quick_actions", &saved), SETTINGS);
+    }
+
+    #[test]
+    fn mutations_name_what_they_change() {
+        assert_eq!(
+            http_topics(&Method::POST, "/api/v1/projects/p1/archive"),
+            PROJECTS
+        );
+        assert_eq!(
+            http_topics(&Method::POST, "/api/v1/sessions/s1/worktree/merge"),
+            WORKTREES
+        );
+        assert_eq!(
+            http_topics(&Method::POST, "/api/v1/activity/dismiss"),
+            ACTIVITY
+        );
+        assert_eq!(
+            http_topics(&Method::PUT, "/api/v1/settings/mcp-servers"),
+            MCP
+        );
+        assert_eq!(
+            http_topics(&Method::POST, "/api/v1/sessions/s1/hibernate"),
+            CHATS
+        );
+        assert_eq!(command_topics("worktree_merge"), WORKTREES);
+        assert_eq!(command_topics("automation_job_pause"), AUTOMATIONS);
+        assert_eq!(command_topics("plugin_remove"), PLUGINS);
+    }
+
+    #[tokio::test]
+    async fn subscribers_hear_each_change_in_order() {
+        // Other tests share the bus, so look for this test's own changes only.
+        let mut receiver = subscribe();
+        notify(NOTHING, vec!["changes-test-skipped".to_owned()]);
+        notify(CHATS, vec!["changes-test-a".to_owned()]);
+        notify(SETTINGS, vec!["changes-test-b".to_owned()]);
+        let mut seen = Vec::new();
+        while seen.len() < 2 {
+            let change = receiver.recv().await.expect("change");
+            assert_ne!(change.deleted, vec!["changes-test-skipped".to_owned()]);
+            if change
+                .deleted
+                .first()
+                .is_some_and(|id| id.starts_with("changes-test-"))
+            {
+                seen.push(change);
+            }
+        }
+        assert_eq!(seen[0].topics, CHATS);
+        assert_eq!(seen[1].topics, SETTINGS);
+        assert!(seen[1].revision > seen[0].revision);
+        assert_eq!(seen[0].notice()["type"], "changed");
+        assert_eq!(seen[0].notice()["deleted"][0], "changes-test-a");
+    }
+}

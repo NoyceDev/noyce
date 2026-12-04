@@ -253,24 +253,41 @@ impl Database {
         })
     }
 
-    /// Lists all proof attachments for a session ordered newest first.
+    /// Lists all proof attachments for a chat ordered newest first: proof filed under any ID the
+    /// chat goes by (its Noyce hosts and native sessions), so proof an agent attached before its
+    /// history was recorded still shows once the chat is listed by its native session.
     ///
     /// # Errors
     /// Returns [`Error`] if the query fails.
     pub fn list_proof(&self, session_id: &str) -> Result<Vec<ProofAttachment>, Error> {
-        let mut stmt = self.conn.prepare(
+        let ids = self.conversation_member_ids(session_id)?;
+        let marks = vec!["?"; ids.len()].join(",");
+        let mut stmt = self.conn.prepare(&format!(
             "SELECT id, session_id, kind, title, relative_path, mime_type,
                     byte_size, source, review_state, review_note, created_at, updated_at
              FROM proof_attachments
-             WHERE session_id = ?1
-             ORDER BY created_at DESC, id DESC",
-        )?;
-        let rows = stmt.query_map([session_id], row_to_proof)?;
+             WHERE session_id IN ({marks})
+             ORDER BY created_at DESC, id DESC"
+        ))?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(ids.iter()), row_to_proof)?;
         let mut items = Vec::new();
         for row in rows {
             items.push(row?);
         }
         Ok(items)
+    }
+
+    /// Whether proof filed under `item_session` belongs to the chat `chat` (the same ID, or
+    /// another host or native session of the same conversation).
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the conversation lookup fails.
+    pub fn proof_in_chat(&self, item_session: &str, chat: &str) -> Result<bool, Error> {
+        Ok(item_session == chat
+            || self
+                .conversation_member_ids(chat)?
+                .iter()
+                .any(|id| id == item_session))
     }
 
     /// Fetches a single proof attachment by ID.
@@ -467,5 +484,34 @@ mod tests {
                 .expect("delete missing")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn proof_filed_under_a_host_shows_on_its_native_chat() {
+        let db = Database::open_in_memory().expect("db");
+        db.insert_proof(&sample_item("early", "host-1", ProofKind::Test))
+            .expect("host proof");
+        db.insert_proof(&sample_item("late", "claude-code:n1", ProofKind::Log))
+            .expect("native proof");
+        db.insert_proof(&sample_item("other", "host-2", ProofKind::Log))
+            .expect("other proof");
+        assert_eq!(db.list_proof("claude-code:n1").expect("list").len(), 1);
+        assert!(!db.proof_in_chat("host-1", "claude-code:n1").expect("check"));
+
+        db.bind_conversation_host("host-1", "claude-code:n1")
+            .expect("bind");
+        for chat in ["claude-code:n1", "host-1"] {
+            let ids: Vec<String> = db
+                .list_proof(chat)
+                .expect("list")
+                .into_iter()
+                .map(|item| item.id)
+                .collect();
+            assert_eq!(ids.len(), 2, "{chat}");
+            assert!(ids.contains(&"early".to_owned()) && ids.contains(&"late".to_owned()));
+            assert_eq!(db.proof_summary(chat).expect("summary").total, 2);
+        }
+        assert!(db.proof_in_chat("host-1", "claude-code:n1").expect("check"));
+        assert!(!db.proof_in_chat("host-2", "claude-code:n1").expect("check"));
     }
 }

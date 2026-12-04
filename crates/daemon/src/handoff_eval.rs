@@ -264,6 +264,25 @@ pub(crate) async fn get_handler(
     Ok(Json(report))
 }
 
+/// `POST /api/v1/evals/handoff`: runs the built-in cases now, stores the report and returns it.
+/// The cases are synthetic and scored locally: no agent is started and no quota is used.
+pub(crate) async fn run_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> Result<Json<EvalReport>, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    let report = tokio::task::spawn_blocking(|| {
+        let report = run_embedded()?;
+        // A report that cannot be stored is still returned, the same as the GET.
+        let _ = save_report(&report_path(), &report);
+        Ok::<_, EvalError>(report)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(report))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

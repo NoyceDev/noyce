@@ -125,7 +125,7 @@ export class DownloadList {
   clearFinished(): void { this.entries = this.entries.filter((entry) => entry.state === 'progressing'); }
 }
 
-export type BrowserShortcut = 'find' | 'zoom-in' | 'zoom-out' | 'zoom-reset' | 'print' | 'devtools';
+export type BrowserShortcut = 'find' | 'zoom-in' | 'zoom-out' | 'zoom-reset' | 'devtools' | 'quick-open' | 'commands' | 'search' | 'annotate';
 
 /** Keyboard shortcuts handled for the page, because a page view takes the keyboard away from the app. */
 export function shortcutFor(input: { type: string; key: string; control?: boolean; meta?: boolean; alt?: boolean; shift?: boolean }): BrowserShortcut | null {
@@ -134,7 +134,12 @@ export function shortcutFor(input: { type: string; key: string; control?: boolea
   if (!(input.control || input.meta) || input.alt) return null;
   const key = input.key.toLowerCase();
   if (key === 'f' && !input.shift) return 'find';
-  if (key === 'p' && !input.shift) return 'print';
+  // Ctrl+P, Ctrl+Shift+P and Ctrl+K belong to Noyce (quick open, commands, search), not to the page.
+  // Print stays in the browser pane menu.
+  if (key === 'p') return input.shift ? 'commands' : 'quick-open';
+  if (key === 'k' && !input.shift) return 'search';
+  // Ctrl+Shift+A turns Annotate on or off, so it works while the page has the keyboard.
+  if (key === 'a' && input.shift) return 'annotate';
   if (key === '+' || key === '=') return 'zoom-in';
   if (key === '-' || key === '_') return 'zoom-out';
   if (key === '0') return 'zoom-reset';

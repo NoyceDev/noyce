@@ -1,0 +1,416 @@
+// The agent graph's data, layout and keyboard moves, kept free of React so tests can drive them.
+// The daemon's `agent_graph` command builds the graph from stored history (crates/daemon/src/
+// agent_graph.rs); this file lays it out left to right in columns (task, chat, sessions, turns,
+// steps), decides which cards and edges are on screen, and moves the keyboard focus.
+
+export type GraphStatus = 'working' | 'needs_you' | 'error' | 'done';
+export type GraphKind = 'task' | 'chat' | 'session' | 'turn' | 'tool' | 'skill' | 'mcp' | 'permission' | 'subagent' | 'worker' | 'more';
+export type GraphEdgeKind = 'flow' | 'handoff' | 'spawned' | 'waiting';
+export type GraphLink = { kind: 'open_chat' | 'open_graph' | 'approve' | 'open_diff' | 'open_url'; label: string; target: string };
+
+export type GraphNode = {
+  id: string;
+  kind: GraphKind;
+  title: string;
+  subtitle: string;
+  status: GraphStatus;
+  rank: number;
+  parent?: string;
+  agent?: string;
+  model?: string;
+  chat_id?: string;
+  started_at?: string;
+  updated_at?: string;
+  input?: string;
+  output?: string;
+  note?: string;
+  approval_id?: string;
+  expand?: { key: string; hidden: number; shown: number };
+  links?: GraphLink[];
+};
+
+export type GraphEdge = { from: string; to: string; kind: GraphEdgeKind; at?: string; reason?: string };
+
+export type AgentGraph = {
+  scope: 'chat' | 'all';
+  revision: string;
+  generated_at?: string;
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+  counts: Record<string, number>;
+  truncated: boolean;
+  more_chats: number;
+  expand_step: number;
+};
+
+const KINDS: GraphKind[] = ['task', 'chat', 'session', 'turn', 'tool', 'skill', 'mcp', 'permission', 'subagent', 'worker', 'more'];
+const STATUSES: GraphStatus[] = ['working', 'needs_you', 'error', 'done'];
+const EDGE_KINDS: GraphEdgeKind[] = ['flow', 'handoff', 'spawned', 'waiting'];
+const LINK_KINDS: GraphLink['kind'][] = ['open_chat', 'open_graph', 'approve', 'open_diff', 'open_url'];
+
+const str = (value: unknown): string | undefined => (typeof value === 'string' && value ? value : undefined);
+
+/** Reads the daemon's answer, dropping anything malformed rather than trusting it. */
+export function parseGraph(reply: Record<string, unknown>): AgentGraph {
+  const nodes: GraphNode[] = [];
+  const seen = new Set<string>();
+  for (const raw of Array.isArray(reply.nodes) ? reply.nodes : []) {
+    const n = raw as Record<string, unknown>;
+    const id = str(n.id);
+    const kind = n.kind as GraphKind;
+    if (!id || seen.has(id) || !KINDS.includes(kind)) continue;
+    seen.add(id);
+    const expand = n.expand as Record<string, unknown> | undefined;
+    nodes.push({
+      id, kind,
+      title: str(n.title) ?? '',
+      subtitle: str(n.subtitle) ?? '',
+      status: STATUSES.includes(n.status as GraphStatus) ? n.status as GraphStatus : 'done',
+      rank: Number.isFinite(n.rank) ? Math.max(0, Math.min(8, Number(n.rank))) : 0,
+      parent: str(n.parent), agent: str(n.agent), model: str(n.model), chat_id: str(n.chat_id),
+      started_at: str(n.started_at), updated_at: str(n.updated_at),
+      input: str(n.input), output: str(n.output), note: str(n.note), approval_id: str(n.approval_id),
+      expand: expand && str(expand.key) ? { key: String(expand.key), hidden: Number(expand.hidden) || 0, shown: Number(expand.shown) || 0 } : undefined,
+      links: (Array.isArray(n.links) ? n.links : []).flatMap((l: Record<string, unknown>) => LINK_KINDS.includes(l?.kind as GraphLink['kind']) && str(l.target) !== undefined
+        ? [{ kind: l.kind as GraphLink['kind'], label: str(l.label) ?? '', target: String(l.target) }] : []),
+    });
+  }
+  const edges: GraphEdge[] = [];
+  for (const raw of Array.isArray(reply.edges) ? reply.edges : []) {
+    const e = raw as Record<string, unknown>;
+    if (!seen.has(String(e.from)) || !seen.has(String(e.to)) || !EDGE_KINDS.includes(e.kind as GraphEdgeKind)) continue;
+    edges.push({ from: String(e.from), to: String(e.to), kind: e.kind as GraphEdgeKind, at: str(e.at), reason: str(e.reason) });
+  }
+  return {
+    scope: reply.scope === 'all' ? 'all' : 'chat',
+    revision: str(reply.revision) ?? '',
+    generated_at: str(reply.generated_at),
+    nodes, edges,
+    counts: (reply.counts && typeof reply.counts === 'object' ? reply.counts : {}) as Record<string, number>,
+    truncated: reply.truncated === true,
+    more_chats: Number(reply.more_chats) || 0,
+    expand_step: Number(reply.expand_step) || 40,
+  };
+}
+
+// --- Layout -------------------------------------------------------------------------------------
+
+export const CARD_W = 248;
+export const CARD_H = 60;
+export const COL_GAP = 72;
+export const ROW_GAP = 12;
+/** Space between the trees of separate chats in the all-active view. */
+export const TREE_GAP = 28;
+/** Room left of the session column for the handoff arcs. */
+const LEFT_PAD = 56;
+const TOP_PAD = 24;
+
+export type Rect = { x: number; y: number; w: number; h: number };
+export type Layout = {
+  rects: Map<string, Rect>;
+  /** Shown nodes in reading order (top to bottom, tree order). */
+  order: string[];
+  children: Map<string, string[]>;
+  width: number;
+  height: number;
+};
+
+/** Children by parent, in the daemon's order. Nodes whose parent is missing become roots. */
+export function childrenOf(nodes: GraphNode[]): { roots: string[]; children: Map<string, string[]> } {
+  const ids = new Set(nodes.map((n) => n.id));
+  const children = new Map<string, string[]>();
+  const roots: string[] = [];
+  for (const n of nodes) {
+    if (n.parent && ids.has(n.parent) && n.parent !== n.id) {
+      const list = children.get(n.parent) ?? [];
+      list.push(n.id);
+      children.set(n.parent, list);
+    } else roots.push(n.id);
+  }
+  return { roots, children };
+}
+
+/**
+ * Left-to-right layered tree: the column is the node's rank, each leaf takes the next row and a
+ * parent sits level with the middle of its children. `collapsed` hides a node's subtree.
+ */
+export function layoutGraph(graph: Pick<AgentGraph, 'nodes'>, collapsed: ReadonlySet<string> = new Set()): Layout {
+  const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+  const { roots, children } = childrenOf(graph.nodes);
+  const rects = new Map<string, Rect>();
+  const order: string[] = [];
+  let cursor = TOP_PAD;
+  let maxRank = 0;
+  const visiting = new Set<string>();
+  const place = (id: string): number => {
+    const node = byId.get(id)!;
+    visiting.add(id);
+    order.push(id);
+    maxRank = Math.max(maxRank, node.rank);
+    const x = LEFT_PAD + node.rank * (CARD_W + COL_GAP);
+    const kids = collapsed.has(id) ? [] : (children.get(id) ?? []).filter((kid) => !visiting.has(kid));
+    let y: number;
+    if (!kids.length) {
+      y = cursor;
+      cursor += CARD_H + ROW_GAP;
+    } else {
+      const ys = kids.map(place);
+      y = (ys[0] + ys[ys.length - 1]) / 2;
+    }
+    rects.set(id, { x, y, w: CARD_W, h: CARD_H });
+    return y;
+  };
+  roots.forEach((root, index) => {
+    if (index > 0) cursor += TREE_GAP;
+    place(root);
+  });
+  return {
+    rects, order, children,
+    width: LEFT_PAD + (maxRank + 1) * (CARD_W + COL_GAP),
+    height: cursor + TOP_PAD,
+  };
+}
+
+/** Nodes whose card touches the view (graph coordinates), with `margin` of slack. */
+export function visibleIds(layout: Layout, view: Rect, margin = 120): string[] {
+  const left = view.x - margin, right = view.x + view.w + margin, top = view.y - margin, bottom = view.y + view.h + margin;
+  const out: string[] = [];
+  for (const id of layout.order) {
+    const r = layout.rects.get(id)!;
+    if (r.x + r.w >= left && r.x <= right && r.y + r.h >= top && r.y <= bottom) out.push(id);
+  }
+  return out;
+}
+
+/** Edges with both ends laid out whose bounding box touches the view. */
+export function visibleEdges(layout: Layout, edges: GraphEdge[], view: Rect, margin = 120): GraphEdge[] {
+  const left = view.x - margin, right = view.x + view.w + margin, top = view.y - margin, bottom = view.y + view.h + margin;
+  return edges.filter((e) => {
+    const a = layout.rects.get(e.from), b = layout.rects.get(e.to);
+    if (!a || !b) return false;
+    const x1 = Math.min(a.x, b.x) - LEFT_PAD, x2 = Math.max(a.x + a.w, b.x + b.w);
+    const y1 = Math.min(a.y, b.y), y2 = Math.max(a.y + a.h, b.y + b.h);
+    return x2 >= left && x1 <= right && y2 >= top && y1 <= bottom;
+  });
+}
+
+/** SVG path of an edge: a curve from the right of one card to the left of the next column, or an
+ * arc on the left for a handoff between two sessions in the same column. Also the label spot. */
+export function edgePath(a: Rect, b: Rect): { d: string; mid: { x: number; y: number } } {
+  if (Math.abs(a.x - b.x) < 1) {
+    const x = a.x, y1 = a.y + a.h / 2, y2 = b.y + b.h / 2;
+    const bend = Math.min(48, 18 + Math.abs(y2 - y1) / 12);
+    return { d: `M${x},${y1} C${x - bend},${y1} ${x - bend},${y2} ${x},${y2}`, mid: { x: x - bend * 0.75, y: (y1 + y2) / 2 } };
+  }
+  const x1 = a.x + a.w, y1 = a.y + a.h / 2, x2 = b.x, y2 = b.y + b.h / 2;
+  const dx = Math.max(24, (x2 - x1) / 2);
+  return { d: `M${x1},${y1} C${x1 + dx},${y1} ${x2 - dx},${y2} ${x2},${y2}`, mid: { x: (x1 + x2) / 2, y: (y1 + y2) / 2 } };
+}
+
+// --- View -------------------------------------------------------------------------------------
+
+export type Transform = { x: number; y: number; scale: number };
+export const MIN_SCALE = 0.2;
+export const MAX_SCALE = 2;
+const clampScale = (s: number) => Math.min(MAX_SCALE, Math.max(MIN_SCALE, s));
+
+/** Scale and offset that fit the whole layout in a view of `w` by `h` pixels (never above 100%). */
+export function fitTransform(layout: Pick<Layout, 'width' | 'height'>, w: number, h: number, pad = 24): Transform {
+  if (w <= 0 || h <= 0) return { x: 0, y: 0, scale: 1 };
+  const scale = clampScale(Math.min(1, (w - pad * 2) / layout.width, (h - pad * 2) / layout.height));
+  // At the smallest zoom a very tall graph still overflows: keep its middle (where the chat sits) in view.
+  return { scale, x: (w - layout.width * scale) / 2, y: (h - layout.height * scale) / 2 };
+}
+
+/** The card to open the graph at: what needs the person, else an error, else the newest work. */
+export function focusNode(nodes: GraphNode[]): string | null {
+  const leafKinds: GraphKind[] = ['permission', 'tool', 'skill', 'mcp', 'subagent', 'worker', 'turn'];
+  const pick = (test: (n: GraphNode) => boolean) => nodes.find(test)?.id ?? null;
+  const last = (test: (n: GraphNode) => boolean) => [...nodes].reverse().find(test)?.id ?? null;
+  return pick((n) => n.kind === 'permission')
+    ?? pick((n) => n.status === 'needs_you' && leafKinds.includes(n.kind))
+    ?? last((n) => n.status === 'error' && leafKinds.includes(n.kind))
+    ?? last((n) => n.status === 'working' && leafKinds.includes(n.kind))
+    ?? last((n) => n.kind === 'turn')
+    ?? pick((n) => n.kind === 'chat')
+    ?? nodes[0]?.id ?? null;
+}
+
+/**
+ * The first view: the whole graph when it fits at a readable size, else a readable zoom centred on
+ * {@link focusNode}, with the cards that lead to it on the left.
+ */
+export function initialView(layout: Layout, nodes: GraphNode[], w: number, h: number): { transform: Transform; focus: string | null } {
+  const fit = fitTransform(layout, w, h);
+  const focus = focusNode(nodes);
+  const r = focus ? layout.rects.get(focus) : undefined;
+  if (fit.scale >= 0.7 || !r) return { transform: fit, focus };
+  const scale = w < 700 ? 0.75 : 0.9;
+  const cy = r.y + r.h / 2;
+  // The focused card near the right edge, so the cards that lead to it fill the view.
+  return { transform: { scale, x: Math.min(24, w - 40 - (r.x + r.w) * scale), y: h / 2 - cy * scale }, focus };
+}
+
+/** Zooms by `factor` keeping the screen point (`px`, `py`) still. */
+export function zoomAt(t: Transform, factor: number, px: number, py: number): Transform {
+  const scale = clampScale(t.scale * factor);
+  const k = scale / t.scale;
+  return { scale, x: px - (px - t.x) * k, y: py - (py - t.y) * k };
+}
+
+/** The part of the graph a view of `w` by `h` pixels shows. */
+export function viewRect(t: Transform, w: number, h: number): Rect {
+  return { x: -t.x / t.scale, y: -t.y / t.scale, w: w / t.scale, h: h / t.scale };
+}
+
+/** The smallest move that brings a card fully into view, keeping the zoom. */
+export function revealTransform(t: Transform, r: Rect, w: number, h: number, pad = 32): Transform {
+  const left = r.x * t.scale + t.x, top = r.y * t.scale + t.y;
+  const right = left + r.w * t.scale, bottom = top + r.h * t.scale;
+  let x = t.x, y = t.y;
+  if (left < pad) x += pad - left; else if (right > w - pad) x -= right - (w - pad);
+  if (top < pad) y += pad - top; else if (bottom > h - pad) y -= bottom - (h - pad);
+  return { ...t, x, y };
+}
+
+// --- Keyboard ---------------------------------------------------------------------------------
+
+/**
+ * Where an arrow key moves the focus: Left to the parent, Right to the first child, Up and Down to
+ * the nearest card above or below in the same column. Home and End jump to the first or last card.
+ */
+export function navigate(layout: Layout, nodes: GraphNode[], current: string | null, key: string): string | null {
+  if (!layout.order.length) return null;
+  if (!current || !layout.rects.has(current)) return layout.order[0];
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const here = layout.rects.get(current)!;
+  if (key === 'Home') return layout.order[0];
+  if (key === 'End') return layout.order[layout.order.length - 1];
+  if (key === 'ArrowLeft') {
+    const parent = byId.get(current)?.parent;
+    return parent && layout.rects.has(parent) ? parent : current;
+  }
+  if (key === 'ArrowRight') {
+    const kid = (layout.children.get(current) ?? []).find((id) => layout.rects.has(id));
+    return kid ?? current;
+  }
+  if (key === 'ArrowUp' || key === 'ArrowDown') {
+    const down = key === 'ArrowDown';
+    let best: string | null = null;
+    let bestGap = Infinity;
+    for (const [id, r] of layout.rects) {
+      if (id === current || Math.abs(r.x - here.x) > 1) continue;
+      const gap = down ? r.y - here.y : here.y - r.y;
+      if (gap > 0 && gap < bestGap) { best = id; bestGap = gap; }
+    }
+    return best ?? current;
+  }
+  return current;
+}
+
+// --- Words ------------------------------------------------------------------------------------
+
+export const STATUS_LABEL: Record<GraphStatus, string> = { working: 'Working', needs_you: 'Needs you', error: 'Error', done: 'Done' };
+
+export const KIND_LABEL: Record<GraphKind, string> = {
+  task: 'Task', chat: 'Chat', session: 'Agent session', turn: 'Turn', tool: 'Tool call', skill: 'Skill', mcp: 'MCP tool',
+  permission: 'Permission request', subagent: 'Subagent', worker: 'Worker', more: 'Folded',
+};
+
+export const KIND_ICON: Record<GraphKind, string> = {
+  task: 'issue', chat: 'chats', session: 'computer', turn: 'send', tool: 'terminal', skill: 'star', mcp: 'apps',
+  permission: 'shield', subagent: 'branch', worker: 'tools', more: 'more',
+};
+
+/** "Switched at 14:02, limit reached". */
+export function handoffLabel(edge: GraphEdge, time: (iso: string) => string): string {
+  const parts = [edge.at ? `Switched at ${time(edge.at)}` : 'Switched'];
+  if (edge.reason) parts.push(edge.reason);
+  return parts.join(', ');
+}
+
+/** "Show 40 earlier turns": one press adds up to `step` more. */
+export function moreLabel(node: GraphNode, step: number): string {
+  const n = Math.min(step, node.expand?.hidden ?? 0);
+  const noun = node.title.includes('turn') ? (n === 1 ? 'turn' : 'turns') : (n === 1 ? 'step' : 'steps');
+  return `Show ${n} earlier ${noun}`;
+}
+
+/** The `expand` map after pressing a folded node. */
+export function expandAfter(expand: Record<string, number>, node: GraphNode, step: number): Record<string, number> {
+  if (!node.expand) return expand;
+  return { ...expand, [node.expand.key]: node.expand.shown + Math.min(step, node.expand.hidden) };
+}
+
+/** What needs the person, for the header: "2 need you · 1 error". */
+export function summaryLine(nodes: GraphNode[]): string {
+  const waiting = nodes.filter((n) => n.kind === 'permission' || (n.status === 'needs_you' && n.kind !== 'chat' && n.kind !== 'task' && n.kind !== 'session' && n.kind !== 'turn')).length;
+  // An error counts once: on the deepest card that shows it, not again on the turn above it.
+  const errorParents = new Set(nodes.filter((n) => n.status === 'error' && n.parent).map((n) => n.parent as string));
+  const errors = nodes.filter((n) => n.status === 'error' && n.kind !== 'chat' && n.kind !== 'task' && !errorParents.has(n.id)).length;
+  const working = nodes.filter((n) => n.status === 'working' && n.kind === 'session').length;
+  const parts: string[] = [];
+  if (waiting) parts.push(`${waiting} ${waiting === 1 ? 'needs' : 'need'} you`);
+  if (errors) parts.push(`${errors} ${errors === 1 ? 'error' : 'errors'}`);
+  if (working) parts.push(`${working} working`);
+  return parts.join(' · ');
+}
+
+/** The tree list for narrow widths: every shown node with its depth, in reading order. */
+/**
+ * Space above a tree row: none for the first, a small gap between siblings, more around a row
+ * that is outlined for its status, and the most where a group ends and a shallower row starts.
+ */
+export type TreeGap = 'none' | 'row' | 'flag' | 'group';
+
+export interface TreeRow { node: GraphNode; depth: number; hasChildren: boolean; gap: TreeGap }
+
+const flagged = (node: GraphNode) => node.status === 'needs_you' || node.status === 'error';
+
+export function treeRows(nodes: GraphNode[], collapsed: ReadonlySet<string> = new Set()): TreeRow[] {
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const { roots, children } = childrenOf(nodes);
+  const out: TreeRow[] = [];
+  const seen = new Set<string>();
+  const walk = (id: string, depth: number) => {
+    if (seen.has(id)) return;
+    seen.add(id);
+    const kids = children.get(id) ?? [];
+    const node = byId.get(id)!;
+    const prev = out.at(-1);
+    const gap: TreeGap = !prev ? 'none'
+      : depth < prev.depth ? 'group'
+        : flagged(node) || flagged(prev.node) ? 'flag'
+          : 'row';
+    out.push({ node, depth, hasChildren: kids.length > 0, gap });
+    if (!collapsed.has(id)) for (const kid of kids) walk(kid, depth + 1);
+  };
+  for (const root of roots) walk(root, 0);
+  return out;
+}
+
+/**
+ * How many levels from a lone root form a single chain (a task with one chat). Every tree row
+ * shares them, so the tree draws no guide lines for those levels.
+ */
+export function treeTrunk(nodes: GraphNode[]): number {
+  const { roots, children } = childrenOf(nodes);
+  if (roots.length !== 1) return 0;
+  let depth = 0;
+  let id = roots[0];
+  for (let kids = children.get(id) ?? []; kids.length === 1; kids = children.get(id) ?? []) {
+    depth += 1;
+    id = kids[0];
+  }
+  return depth;
+}
+
+/** Labels for the detail panel's input block, by kind. */
+export function inputLabel(kind: GraphKind): string {
+  if (kind === 'turn' || kind === 'task') return 'What was asked';
+  if (kind === 'permission') return 'What it wants to do';
+  if (kind === 'tool' || kind === 'skill' || kind === 'mcp') return 'Exact input';
+  if (kind === 'subagent' || kind === 'worker') return 'Its task';
+  if (kind === 'session') return 'First message';
+  return 'Input';
+}

@@ -17,3 +17,21 @@ export function addPaneChoices(chats: Chat[], currentId: string, now: number = D
     outside: running.filter((item) => !item.hostedId && item.managed === false),
   };
 }
+
+/**
+ * Chats the "Add pane" menu offers to open as a chat pane: every chat but the current one,
+ * active ones first, then the most recent. Chats in the current chat's project come first
+ * (`here`); a few from other projects follow (`elsewhere`). Running subagents are included;
+ * archived chats are not. Outside chats are listed too: their pane shows read-only.
+ */
+export function chatPaneChoices(chats: Chat[], current: Pick<Chat, 'id' | 'project'>, now: number = Date.now(), limit = { here: 8, elsewhere: 6 }): { here: Chat[]; elsewhere: Chat[] } {
+  const all = chats
+    .flatMap((item) => [item, ...item.subagents.filter((sub) => isActive(sub, now))])
+    .filter((item) => item.id !== current.id && !item.archived);
+  const active = (item: Chat) => (isActive(item, now) ? 1 : 0);
+  all.sort((a, b) => active(b) - active(a) || b.lastAt.localeCompare(a.lastAt));
+  return {
+    here: all.filter((item) => item.project === current.project).slice(0, limit.here),
+    elsewhere: all.filter((item) => item.project !== current.project).slice(0, limit.elsewhere),
+  };
+}

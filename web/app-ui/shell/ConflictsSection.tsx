@@ -1,6 +1,7 @@
 // Predicted merge conflicts for this worktree: which files, who they collide with, and what to do.
 import { useCallback, useEffect, useState } from 'react';
 import type { Change, Chat, Source } from '../data/source';
+import { useDataChanged } from '../data/changes';
 import { collisionName, describeKind, entriesOf, entryForChat, overlapsOf, badgeLabel, badgeTitle, type ConflictEntry } from '../ui/conflicts';
 import { useRefreshOnReturn } from '../ui/live';
 import { Icon } from '../ui/Icon';
@@ -34,6 +35,8 @@ export function ConflictsSection({ source, chat, changes, onOpenFile, onOpenChat
     return () => window.clearInterval(timer);
   }, [load]);
   useRefreshOnReturn(() => void load());
+  // A worktree merged, discarded or committed anywhere updates the prediction at once.
+  useDataChanged(source, ['worktrees', 'git'], () => void load(), 1500);
 
   const tell = (withId: string | null | undefined, key: string) => {
     setTelling(key);
@@ -52,12 +55,14 @@ export function ConflictsSection({ source, chat, changes, onOpenFile, onOpenChat
   const rows = entry ? overlapsOf(entry) : [];
   return (
     <div className="cf" data-state={failed ? 'error' : entry?.status}>
-      <button type="button" className="ov-row" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+      <button type="button" className="ov-row" aria-expanded={open} onClick={() => setOpen((v) => !v)}
+        title={failed ? `Could not check for conflicts: ${failed}` : entry?.error ? `${entry.error.what} ${entry.error.why}` : undefined}>
         <Icon name="branch" />
         <span className="grow">Merge conflicts</span>
         {entry && conflicted && <span className="cf-badge" title={badgeTitle(entry)}>{badgeLabel(entry)}</span>}
-        {entry && entry.status === 'clean' && <span className="meta">None predicted</span>}
-        {(failed || entry?.status === 'error') && <span className="meta">Unavailable</span>}
+        {entry && entry.status === 'clean' && <span className="meta">No conflicts</span>}
+        {(failed || entry?.status === 'error') && <span className="meta">Not checked</span>}
+        <Icon name={open ? 'chevronDown' : 'chevronRight'} size={14} />
       </button>
       {open && (
         <div className="cf-body">

@@ -529,6 +529,12 @@ pub struct FeatureToggles {
     /// Keep this computer awake while Noyce runs, so a paired phone can reach it (opt-in).
     #[serde(default)]
     pub keep_awake_for_remote: bool,
+    /// Give agents started from Noyce the `noyce mcp-server` tools for that launch only, without
+    /// changing the agent's own settings files (on by default).
+    pub agent_tools_enabled: bool,
+    /// Let agents started from Noyce search the web and read web pages, in chats and in runs
+    /// nobody watches (on by default; see `noyce_pty::web_args`).
+    pub agent_web_enabled: bool,
 }
 
 impl Default for FeatureToggles {
@@ -538,6 +544,8 @@ impl Default for FeatureToggles {
             account_sync_enabled: false,
             usage_history_sync_enabled: false,
             keep_awake_for_remote: false,
+            agent_tools_enabled: true,
+            agent_web_enabled: true,
         }
     }
 }

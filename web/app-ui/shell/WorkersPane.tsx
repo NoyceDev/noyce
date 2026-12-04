@@ -1,0 +1,515 @@
+// Workers: other agents doing parts of a job, each in its own worktree. One Overview row, one pane.
+// Two kinds live here as one list. A one-task worker (workers_*) is started from this chat and,
+// when it finishes, Noyce runs the project checks, opens a pull request and can merge it. A plan
+// (orchestration_*) splits a job into several workers that start in order, a few at a time.
+import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import type { Chat, Source } from '../data/source';
+import { useDataChanged } from '../data/changes';
+import { Icon } from '../ui/Icon';
+import { Select, SelectOption } from '../ui/Select';
+import { SectionHelp } from '../ui/SectionHelp';
+import { LoadError, SkRows } from '../ui/Skeleton';
+import { useRefreshOnReturn } from '../ui/live';
+import {
+  PLAN_STATE, STEP_TITLES, actionsFor, agentOptionLabel, elapsedLabel, finishNote, isActive, limitLabel, planProgress, planWorkerStart,
+  planWorkerState, plansForFolder, stateBadge, stepBadge, workersRowStatus,
+  type AgentChoice, type Plan, type PlanWorker, type Refusal, type Worker, type WorkerAction,
+} from '../ui/workers';
+
+const FALLBACK_AGENTS: AgentChoice[] = [
+  { id: 'claude-code', name: 'Claude Code', installed: true, provider: 'claude-code', used_pct: null, stop_pct: 100, blocked: false },
+  { id: 'codex', name: 'Codex', installed: true, provider: 'codex', used_pct: null, stop_pct: 100, blocked: false },
+];
+const MAX_TASKS = 8;
+/** Fired after the pane starts, stops or changes a worker, so the Overview row reads the lists again at once. */
+const CHANGED = 'noyce:workers-changed';
+const changed = () => window.dispatchEvent(new Event(CHANGED));
+
+export interface WorkersData {
+  workers: Worker[] | null;
+  plans: Plan[] | null;
+  agents: AgentChoice[];
+  autoMerge: boolean;
+  setAutoMerge: (on: boolean) => void;
+  /** Why workers or plans could not be read; empty when both loaded. */
+  failed: string;
+  stale: boolean;
+  reload: () => Promise<void>;
+  setPlans: (update: (plans: Plan[]) => Plan[]) => void;
+}
+
+/** This chat's one-task workers and its folder's plans, read again every few seconds while any run. */
+export function useWorkers(source: Source, chat: Chat): WorkersData {
+  const [workers, setWorkers] = useState<Worker[] | null>(null);
+  const [plans, setAllPlans] = useState<Plan[] | null>(null);
+  const [agents, setAgents] = useState<AgentChoice[]>([]);
+  const [autoMerge, setAutoMerge] = useState(false);
+  const [failed, setFailed] = useState('');
+  const [stale, setStale] = useState(false);
+  const loaded = useRef(false);
+  const leadId = chat.id;
+  const reload = useCallback(async () => {
+    const [w, p] = await Promise.allSettled([
+      source.command({ type: 'workers_list', lead_id: leadId }, 'workers_list', 15000),
+      source.command({ type: 'orchestration_list' }, 'orchestration_list', 10000),
+    ]);
+    const problems: string[] = [];
+    if (w.status === 'fulfilled') {
+      setWorkers(Array.isArray(w.value.workers) ? (w.value.workers as Worker[]) : []);
+      setAgents(Array.isArray(w.value.agents) ? (w.value.agents as AgentChoice[]) : []);
+      setAutoMerge(Boolean(w.value.auto_merge));
+    } else {
+      problems.push(w.reason instanceof Error && w.reason.message ? w.reason.message : 'Noyce did not answer.');
+      setWorkers((v) => v ?? []);
+    }
+    if (p.status === 'fulfilled') setAllPlans(Array.isArray(p.value.plans) ? (p.value.plans as Plan[]) : []);
+    else {
+      const why = p.reason instanceof Error && p.reason.message ? p.reason.message : 'Noyce did not answer.';
+      if (!problems.includes(why)) problems.push(why);
+      setAllPlans((v) => v ?? []);
+    }
+    // Once something loaded, a failed refresh keeps the last list and only says it may be old.
+    setStale(loaded.current && problems.length > 0);
+    if (!loaded.current || !problems.length) setFailed(problems.join(' '));
+    if (!problems.length) loaded.current = true;
+  }, [source, leadId]);
+  useEffect(() => { loaded.current = false; setWorkers(null); setAllPlans(null); setFailed(''); void reload(); }, [reload]);
+  const folderPlans = plans === null ? null : plansForFolder(plans, chat.workspace);
+  const active = (workers ?? []).some((w) => isActive(w.state)) || (folderPlans ?? []).some((p) => p.state === 'running');
+  useEffect(() => {
+    const timer = window.setInterval(() => void reload(), active ? 3000 : 15000);
+    return () => window.clearInterval(timer);
+  }, [reload, active]);
+  useRefreshOnReturn(() => void reload());
+  useEffect(() => {
+    const again = () => void reload();
+    window.addEventListener(CHANGED, again);
+    return () => window.removeEventListener(CHANGED, again);
+  }, [reload]);
+  // Workers and plans started or stopped on another device show here at once.
+  useDataChanged(source, ['workers', 'orchestration'], () => void reload());
+  return {
+    workers, plans: folderPlans, agents, autoMerge, setAutoMerge, failed, stale, reload,
+    setPlans: (update) => setAllPlans((list) => update(list ?? [])),
+  };
+}
+
+/** The Overview's one Workers row: what is running or done, and an arrow to the Workers pane. */
+export function WorkersRow({ source, chat, onOpen }: { source: Source; chat: Chat; onOpen: () => void }) {
+  const { workers, plans, failed } = useWorkers(source, chat);
+  const loading = workers === null || plans === null;
+  const status = loading ? '' : failed && !workers?.length && !plans?.length ? 'Not loaded' : workersRowStatus(workers ?? [], plans ?? []);
+  return (
+    <button type="button" className="ov-row" title={failed && status === 'Not loaded' ? `Could not read workers: ${failed} Open the pane to try again.` : 'Hand parts of a job to other agents'}
+      aria-label={`Workers${status ? `: ${status}` : ''}. Opens in a pane.`} onClick={onOpen}>
+      <Icon name="chats" /><span className="grow">Workers</span>
+      <span className="meta">{status}</span>
+      <Icon name="forward" size={14} />
+    </button>
+  );
+}
+
+/** The Workers pane: one sentence on what workers are, New plan, then every worker with its status. */
+export function WorkersPane({ source, chat, position, layoutControl, onClose, onOpenChat, onToast }: {
+  source: Source;
+  chat: Chat;
+  position?: CSSProperties;
+  layoutControl?: ReactNode;
+  onClose: () => void;
+  onOpenChat: (id: string) => void;
+  onToast: (message: string) => void;
+}) {
+  const data = useWorkers(source, chat);
+  const { workers, plans, agents, autoMerge, failed, stale, reload } = data;
+  const [composing, setComposing] = useState(false);
+  const [busy, setBusy] = useState('');
+  const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  const anyActive = (workers ?? []).some((w) => isActive(w.state));
+  useEffect(() => {
+    if (!anyActive) return undefined;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [anyActive]);
+
+  const report = (ok: boolean, text: string) => { setNote({ ok, text }); onToast(text); changed(); };
+
+  const actOnWorker = (worker: Worker, action: WorkerAction) => {
+    const key = `${worker.id}:${action.kind}${action.step ?? ''}`;
+    setBusy(key);
+    const request: Record<string, unknown> =
+      action.kind === 'stop' ? { type: 'workers_stop', id: worker.id }
+        : action.kind === 'retry' ? { type: 'workers_retry', id: worker.id }
+          : { type: 'workers_step', id: worker.id, step: action.step };
+    void source.command(request, request.type as string, 60000)
+      .then((r) => {
+        if (r.ok === false && r.refused) { report(false, (r.refused as Refusal).message); return; }
+        report(true, action.kind === 'stop' ? 'Worker stopped.' : action.kind === 'retry' ? 'Started a fresh worker on the same task.' : `${action.label} started.`);
+      })
+      .catch((e: Error) => report(false, `${action.label} did not work: ${e.message}`))
+      .finally(() => setBusy(''));
+  };
+
+  const actOnPlan = (plan: Plan, kind: 'run' | 'cancel', retry?: PlanWorker) => {
+    setBusy(retry ? `${plan.id}:retry:${retry.id}` : `${plan.id}:${kind}`);
+    setNote(null);
+    const request = kind === 'run'
+      ? { type: 'orchestration_run', plan_id: plan.id, ...(retry ? { retry: retry.id } : {}) }
+      : { type: 'orchestration_cancel', plan_id: plan.id };
+    void source.command(request, 'orchestration_ack', 15000)
+      .then((reply) => {
+        const updated = reply.plan as Plan | undefined;
+        if (updated) data.setPlans((list) => list.map((p) => (p.id === updated.id ? updated : p)));
+        if (typeof reply.paused_reason === 'string') report(false, reply.paused_reason);
+        else if (retry) report(true, `${retry.label} is starting again on a new branch. Its first try's branch stays for review.`);
+        else report(true, kind === 'run' ? `${plan.title} is running.` : `${plan.title} was cancelled. Workers that were running are stopped.`);
+      })
+      .catch((e: Error) => report(false, retry
+        ? `${retry.label} did not start again: ${e.message}`
+        : `Could not ${kind === 'run' ? 'run' : 'cancel'} ${plan.title}: ${e.message} Try again.`))
+      .finally(() => setBusy(''));
+  };
+
+  const toggleAuto = (enabled: boolean) => {
+    data.setAutoMerge(enabled);
+    void source.command({ type: 'workers_auto_merge', lead_id: chat.id, enabled }, 'workers_auto_merge', 15000)
+      .catch((e: Error) => { data.setAutoMerge(!enabled); report(false, `The switch did not change: ${e.message}`); });
+  };
+
+  const loading = workers === null || plans === null;
+  const singles = workers ?? [];
+  const planList = [...(plans ?? [])].reverse();
+  const nothing = !loading && singles.length === 0 && planList.length === 0;
+  return (
+    <section className="panel wk-pane" data-pane="workers" style={position} aria-label="Workers">
+      <header className="diff-head">
+        {layoutControl}
+        <span className="grow ellipsis"><b>Workers</b> <span className="faint">{chat.project}</span></span>
+        <button type="button" className="icon-btn" aria-label="Refresh workers" title="Read the workers again" onClick={() => void reload()}><Icon name="refresh" size={16} /></button>
+        <button type="button" className="icon-btn" aria-label="Close Workers" title="Close. Workers keep running." onClick={onClose}><Icon name="close" size={16} /></button>
+      </header>
+      <div className="wk-pane-body">
+        <SectionHelp doc="workers" topic="Workers">
+          Hand parts of a job to other agents. Each worker runs in its own worktree; Noyce starts the next ones as earlier ones finish.
+        </SectionHelp>
+        {composing
+          ? <PlanForm source={source} chat={chat} agents={agents} onCancel={() => setComposing(false)}
+              onStarted={(text, plan) => {
+                setComposing(false);
+                if (plan) data.setPlans((list) => [...list.filter((p) => p.id !== plan.id), plan]);
+                report(true, text);
+              }} />
+          : <div className="wk-actions"><button type="button" className="btn primary" onClick={() => { setComposing(true); setNote(null); }}><Icon name="plus" size={15} />New plan</button></div>}
+        {note && <p className={note.ok ? 'wk-hint' : 'error'} role={note.ok ? 'status' : 'alert'}>{note.text}</p>}
+        {failed && !stale && <LoadError what="workers" reason={failed} recovery="Noyce keeps workers on your computer. Check that it is running, then retry." onRetry={() => void reload()} compact />}
+        {stale && <p className="wk-hint" role="status">This list may be out of date: Noyce could not reach your computer. It tries again every few seconds.</p>}
+        {loading && <SkRows n={3} />}
+        {nothing && !failed && !composing && <p className="wk-hint">No workers yet. Choose New plan to hand off the first task.</p>}
+
+        {planList.map((plan) => (
+          <PlanCard key={plan.id} plan={plan} busy={busy} onOpenChat={onOpenChat} onRun={() => actOnPlan(plan, 'run')} onCancel={() => actOnPlan(plan, 'cancel')} onRetry={(w) => actOnPlan(plan, 'run', w)} />
+        ))}
+
+        {singles.length > 0 && (
+          <div className="wk-group" role="group" aria-labelledby="wk-singles">
+            <h3 id="wk-singles" className="wk-group-title">One-task workers</h3>
+            <p className="wk-hint">When one finishes, Noyce runs your project checks. Then open its pull request and merge it here, or let Noyce do both with the switch below.</p>
+            {[...singles].reverse().map((w) => <WorkerCard key={w.id} worker={w} now={now} busy={busy} onOpenChat={() => onOpenChat(w.session_id)} onAct={(a) => actOnWorker(w, a)} />)}
+          </div>
+        )}
+
+        {(singles.length > 0 || composing) && (
+          <div className="wk-auto">
+            <button type="button" role="switch" aria-checked={autoMerge} aria-labelledby="wk-auto-label" aria-describedby="wk-auto-desc" className="switch" onClick={() => toggleAuto(!autoMerge)}><span /></button>
+            <div>
+              <div id="wk-auto-label">Open and merge pull requests automatically</div>
+              <p id="wk-auto-desc" className="wk-hint">When a one-task worker from this chat finishes and its checks pass, Noyce opens a pull request and merges it into the base branch. If no check command runs, it stops at the open pull request. Plans are never merged on their own.</p>
+            </div>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+type Draft = { text: string; after: number | null };
+
+/** New plan: one task starts a worker now; two or more make a plan that starts them in order. */
+function PlanForm({ source, chat, agents, onCancel, onStarted }: {
+  source: Source;
+  chat: Chat;
+  agents: AgentChoice[];
+  onCancel: () => void;
+  onStarted: (message: string, plan?: Plan) => void;
+}) {
+  const uid = useId();
+  const [title, setTitle] = useState('');
+  const [tasks, setTasks] = useState<Draft[]>([{ text: '', after: null }]);
+  const [agent, setAgent] = useState('');
+  const [concurrency, setConcurrency] = useState(2);
+  const [starting, setStarting] = useState(false);
+  const [error, setError] = useState('');
+  const [refusal, setRefusal] = useState<Refusal | null>(null);
+  const filled = tasks.map((t, i) => ({ ...t, i, text: t.text.trim() })).filter((t) => t.text);
+  const single = filled.length <= 1;
+  const choices = agents.length ? agents : FALLBACK_AGENTS;
+  const picked = choices.find((a) => a.id === agent && a.installed) ?? choices.find((a) => a.installed && !a.blocked) ?? choices.find((a) => a.installed);
+  const agentId = picked?.id ?? '';
+  const missing = filled.length === 0 ? 'Describe what the worker should do.'
+    : !single && !title.trim() ? 'Name the plan so you can find it later.'
+      : !agentId ? 'No agent is installed to run a worker. Install Claude Code or Codex on your computer, then try again.' : '';
+
+  const setTask = (i: number, patch: Partial<Draft>) => setTasks((list) => list.map((t, j) => (j === i ? { ...t, ...patch } : t)));
+  const removeTask = (i: number) => setTasks((list) => list.filter((_, j) => j !== i)
+    .map((t) => ({ ...t, after: t.after === null || t.after === i ? null : t.after > i ? t.after - 1 : t.after })));
+
+  const startSingle = (id: string) => {
+    setStarting(true); setError(''); setRefusal(null);
+    void source.command({ type: 'workers_start', lead_id: chat.id, agent: id, task: filled[0].text }, 'workers_start', 60000)
+      .then((r) => {
+        if (r.ok === false && r.refused) { setRefusal(r.refused as Refusal); return; }
+        onStarted('Worker started in its own worktree.');
+      })
+      .catch((e: Error) => setError(`The worker was not started: ${e.message}`))
+      .finally(() => setStarting(false));
+  };
+
+  const startPlan = async () => {
+    setStarting(true); setError('');
+    const kept = new Set(filled.map((t) => t.i));
+    let created: Plan | undefined;
+    try {
+      const reply = await source.command({
+        type: 'orchestration_create',
+        title: title.trim(),
+        repo_path: chat.workspace || '',
+        session_id: chat.id,
+        max_concurrency: concurrency,
+        workers: filled.map(({ text, after, i }) => ({
+          id: `w${i + 1}`,
+          label: `Worker ${i + 1}`,
+          agent: agentId,
+          prompt: text,
+          depends_on: after !== null && kept.has(after) ? [`w${after + 1}`] : [],
+        })),
+      }, 'orchestration_ack', 10000);
+      created = reply.plan as Plan | undefined;
+      if (!created) throw new Error('Noyce did not return the plan.');
+    } catch (e) {
+      setError(`The plan was not saved: ${e instanceof Error ? e.message : String(e)} Nothing started; try again.`);
+      setStarting(false);
+      return;
+    }
+    try {
+      const run = await source.command({ type: 'orchestration_run', plan_id: created.id }, 'orchestration_ack', 15000);
+      const running = (run.plan as Plan | undefined) ?? created;
+      onStarted(typeof run.paused_reason === 'string' ? `${created.title} is saved but paused: ${run.paused_reason}` : `${created.title} started. Workers start in order as earlier ones finish.`, running);
+    } catch (e) {
+      onStarted(`${created.title} is saved but did not start: ${e instanceof Error ? e.message : String(e)} Press Run on the plan to try again.`, created);
+    } finally {
+      setStarting(false);
+    }
+  };
+
+  return (
+    <form className="wk-form" aria-label="New plan" onSubmit={(e) => { e.preventDefault(); if (missing || starting) return; if (single) startSingle(agentId); else void startPlan(); }}>
+      {tasks.length > 1 && (
+        <div className="ov-field">
+          <label className="ov-field-label" htmlFor={`${uid}-title`}>Plan name</label>
+          <input id={`${uid}-title`} type="text" maxLength={100} placeholder="e.g. Add dark mode to settings" value={title} onChange={(e) => setTitle(e.target.value)} disabled={starting} />
+        </div>
+      )}
+      {tasks.map((task, i) => (
+        <div className="ov-field" key={i}>
+          <div className="ov-field-head">
+            <label className="ov-field-label" htmlFor={`${uid}-task-${i}`}>{tasks.length > 1 ? `Worker ${i + 1} task` : 'Task'}</label>
+            {tasks.length > 1 && (
+              <button type="button" className="icon-btn" aria-label={`Remove worker ${i + 1}`} title={`Remove worker ${i + 1}`} disabled={starting} onClick={() => removeTask(i)}>
+                <Icon name="close" size={13} />
+              </button>
+            )}
+          </div>
+          <textarea id={`${uid}-task-${i}`} className="wk-task" rows={i === 0 ? 3 : 2} maxLength={single ? 4000 : 2000} disabled={starting}
+            placeholder={i === 0 ? 'What should this worker do? It works on its own branch and cannot touch your files.' : 'e.g. Write tests for the theme toggle'}
+            value={task.text} onChange={(e) => setTask(i, { text: e.target.value })} />
+          {i > 0 && (
+            <div className="ov-field">
+              <label className="ov-field-label" htmlFor={`${uid}-after-${i}`}>{`Worker ${i + 1} starts`}</label>
+              <Select id={`${uid}-after-${i}`} aria-label={`Worker ${i + 1} starts`} disabled={starting}
+                value={task.after === null ? 'now' : String(task.after)}
+                onValueChange={(next) => setTask(i, { after: next === 'now' ? null : Number(next) })}>
+                <SelectOption value="now">Right away</SelectOption>
+                {tasks.slice(0, i).map((_, k) => <SelectOption key={k} value={String(k)}>{`After worker ${k + 1} finishes`}</SelectOption>)}
+              </Select>
+            </div>
+          )}
+        </div>
+      ))}
+      <div className="wk-actions">
+        <button type="button" className="btn sm outline" disabled={starting || tasks.length >= MAX_TASKS} onClick={() => setTasks((list) => [...list, { text: '', after: null }])}>
+          <Icon name="plus" size={13} />Add another worker
+        </button>
+      </div>
+      <div className="ov-field-pair">
+        <div className="ov-field">
+          <label className="ov-field-label" htmlFor={`${uid}-agent`}>Agent</label>
+          <Select id={`${uid}-agent`} aria-label="Agent" value={agentId} onValueChange={(v) => { setAgent(v); setRefusal(null); }} disabled={starting}>
+            {choices.map((a) => <SelectOption key={a.id} value={a.id} disabled={!a.installed}>{agentOptionLabel(a)}</SelectOption>)}
+          </Select>
+        </div>
+        {!single && (
+          <div className="ov-field">
+            <label className="ov-field-label" htmlFor={`${uid}-conc`}>Run at once</label>
+            <Select id={`${uid}-conc`} aria-label="Run at once" value={concurrency} onValueChange={(v) => setConcurrency(Number(v))} disabled={starting}>
+              <SelectOption value={1}>1 worker</SelectOption>
+              <SelectOption value={2}>2 workers</SelectOption>
+              <SelectOption value={4}>4 workers</SelectOption>
+            </Select>
+          </div>
+        )}
+      </div>
+      {picked && finishNote(picked, single) && <p className="wk-hint" role="note">{finishNote(picked, single)}</p>}
+      {picked?.blocked && !refusal && <p className="wk-hint" role="status">{picked.name} is at {Math.round(picked.used_pct ?? 0)}% of its limit, past your {Math.round(picked.stop_pct)}% stop. {single ? 'Starting it will be refused.' : 'The plan pauses until the limit resets.'}</p>}
+      {error && <p className="error" role="alert">{error}</p>}
+      {refusal && (
+        <div className="wk-explain" role="alert">
+          <strong>Not started: over the stop threshold.</strong>
+          <span>{refusal.message}</span>
+          {refusal.alternatives.length > 0 && (
+            <span className="wk-alt">
+              {refusal.alternatives.map((alt) => (
+                <button key={alt.agent} type="button" className="btn sm outline" disabled={starting} onClick={() => { setAgent(alt.agent); startSingle(alt.agent); }}>
+                  Use {choices.find((a) => a.id === alt.agent)?.name ?? alt.agent} ({Math.round(alt.used_pct)}% used)
+                </button>
+              ))}
+            </span>
+          )}
+        </div>
+      )}
+      <p className="wk-hint" id={`${uid}-what`}>
+        {missing || (single
+          ? 'It starts now in its own worktree. When it finishes, Noyce runs your project checks, then you can open a pull request. Add another worker to make a plan.'
+          : `Workers start in order, up to ${concurrency} at once. A worker that waits for another gets that worker's report with its task.`)}
+      </p>
+      <div className="wk-actions">
+        <button type="submit" className="btn primary" disabled={starting || Boolean(missing)} aria-describedby={`${uid}-what`}>
+          {starting ? 'Starting...' : single ? 'Start worker' : 'Start plan'}
+        </button>
+        <button type="button" className="btn ghost" disabled={starting} onClick={onCancel}>Cancel</button>
+      </div>
+    </form>
+  );
+}
+
+/** One plan: its progress, each worker's state (a row that opens the worker's chat), Run or Cancel. */
+function PlanCard({ plan, busy, onOpenChat, onRun, onCancel, onRetry }: {
+  plan: Plan; busy: string; onOpenChat: (id: string) => void; onRun: () => void; onCancel: () => void; onRetry: (worker: PlanWorker) => void;
+}) {
+  const canRun = plan.state === 'draft' || plan.state === 'paused_quota';
+  const canCancel = canRun || plan.state === 'running';
+  return (
+    <article className="wk-card wk-plan" data-state={plan.state} aria-label={`Plan ${plan.title}`}>
+      <header className="wk-head">
+        <strong className="grow ellipsis" title={plan.title}>{plan.title}</strong>
+        <span className="wk-badge" data-tone={plan.state === 'partial_failed' ? 'danger' : plan.state === 'paused_quota' ? 'warn' : plan.state === 'completed' || plan.state === 'running' ? 'ok' : 'neutral'}>{PLAN_STATE[plan.state]}</span>
+      </header>
+      <p className="wk-hint" role="status">{plan.state === 'draft' ? `${plan.workers.length} ${plan.workers.length === 1 ? 'worker' : 'workers'}, not started yet` : planProgress(plan)} · up to {plan.max_concurrency} at once</p>
+      <ul className="wk-plan-workers">
+        {plan.workers.map((w) => {
+          const state = planWorkerState(plan, w);
+          const dot = w.status === 'running' ? 'running' : w.status === 'failed' ? 'failed' : w.status === 'completed' ? 'done' : w.status === 'pending' && plan.state !== 'draft' && plan.state !== 'cancelled' ? 'waiting' : 'none';
+          const body = <>
+            <span className={`dot ${dot}`} aria-hidden="true" />
+            <span className="grow wk-plan-text">
+              <span className="wk-plan-label">{w.label}</span>
+              <span className="wk-plan-task ellipsis" title={w.prompt}>{w.prompt}</span>
+            </span>
+            <span className="meta" title={planWorkerStart(plan, w)}>{state}</span>
+            {w.session_id ? <Icon name="forward" size={14} /> : <span className="wk-plan-gap" aria-hidden="true" />}
+          </>;
+          return (
+            <li key={w.id} data-status={w.status}>
+              {w.session_id
+                ? <button type="button" className="wk-plan-row" aria-label={`${w.label}: ${state}. Open its chat.`} title={w.worktree_branch ? `Open its chat. Branch ${w.worktree_branch}` : 'Open its chat'} onClick={() => onOpenChat(w.session_id!)}>{body}</button>
+                : <div className="wk-plan-row" title={`Starts: ${planWorkerStart(plan, w)}`}>{body}</div>}
+              {w.error && <p className="error small wk-plan-note">{w.error}</p>}
+              {w.status === 'failed' && plan.state !== 'cancelled' && (
+                <div className="wk-actions wk-plan-note">
+                  <button type="button" className="btn sm outline" aria-label={`Retry ${w.label}`} disabled={Boolean(busy)} onClick={() => onRetry(w)}>
+                    {busy === `${plan.id}:retry:${w.id}` ? 'Starting...' : 'Retry'}
+                  </button>
+                </div>
+              )}
+              {w.output_summary && <p className="wk-hint wk-plan-note">Its report: {w.output_summary}</p>}
+            </li>
+          );
+        })}
+      </ul>
+      {plan.state === 'paused_quota' && <p className="wk-hint">No new workers start while the limit is reached. Running workers keep going. Press Resume once the limit resets.</p>}
+      {canCancel && (
+        <div className="wk-actions">
+          {canRun && <button type="button" className="btn sm primary" disabled={Boolean(busy)} onClick={onRun}>{busy === `${plan.id}:run` ? 'Starting...' : plan.state === 'draft' ? 'Run' : 'Resume'}</button>}
+          <button type="button" className="btn sm outline" disabled={Boolean(busy)} onClick={onCancel}>{busy === `${plan.id}:cancel` ? 'Cancelling...' : 'Cancel plan'}</button>
+        </div>
+      )}
+    </article>
+  );
+}
+
+/** One one-task worker: its header opens its chat; below are its progress, steps and buttons. */
+function WorkerCard({ worker, now, busy, onOpenChat, onAct }: { worker: Worker; now: number; busy: string; onOpenChat: () => void; onAct: (a: WorkerAction) => void }) {
+  const badge = stateBadge(worker.state);
+  const actions = actionsFor(worker).filter((a) => a.kind !== 'chat');
+  return (
+    <article className="wk-card" data-state={worker.state} aria-label={`${worker.agent_name} worker`}>
+      <button type="button" className="wk-head wk-head-btn" title="Open its chat" onClick={onOpenChat}>
+        <strong className="grow ellipsis">{worker.agent_name}</strong>
+        <span className="wk-badge" data-tone={badge.tone}>{badge.label}</span>
+        <span className="meta" title="Time since it started">{elapsedLabel(worker, now)}</span>
+        <Icon name="forward" size={14} />
+      </button>
+      <p className="wk-task-text">{worker.task}</p>
+      <dl className="wk-facts">
+        <div><dt>Branch</dt><dd className="ellipsis" title={`${worker.branch} from ${worker.base_branch}`}>{worker.branch}</dd></div>
+        <div><dt>Worktree</dt><dd className="ellipsis" title={worker.worktree_path}>{worker.worktree_path}</dd></div>
+        <div><dt>Limit</dt><dd>{limitLabel(worker.limit_used_pct)}</dd></div>
+      </dl>
+      {worker.last_line && !worker.error && <p className="wk-line" title="Last output line">{worker.last_line}</p>}
+      {worker.state === 'stalled' && <div className="wk-explain" role="status"><strong>No new output for a while.</strong><span>The agent is still running but has been silent longer than your stall time.</span><span className="faint">Open its chat to see if it is waiting for you. Stop it, or Retry for a fresh start, if it is stuck.</span></div>}
+      {worker.error && <div className="wk-explain" role="alert"><strong>{worker.state === 'failed' ? 'The worker did not finish.' : 'Problem'}</strong><span>{worker.error}</span></div>}
+      {worker.report && (
+        <details className="wk-report">
+          <summary>Final report</summary>
+          <pre>{worker.report}</pre>
+        </details>
+      )}
+      {worker.state === 'finished' && (
+        <ol className="wk-steps" aria-label="After it finished">
+          {worker.steps.map((s) => {
+            const sb = stepBadge(s.state);
+            return (
+              <li key={s.name} data-state={s.state}>
+                <span className="wk-step-name">{STEP_TITLES[s.name]}</span>
+                <span className="wk-badge" data-tone={sb.tone}>{sb.label}</span>
+                {s.detail && <span className="wk-step-detail">{s.detail}</span>}
+              </li>
+            );
+          })}
+        </ol>
+      )}
+      {(actions.length > 0 || worker.pr_url) && (
+        <div className="wk-actions">
+          {actions.map((a) => {
+            const key = `${worker.id}:${a.kind}${a.step ?? ''}`;
+            return (
+              <button key={key} type="button" className={`btn sm${a.kind === 'stop' ? ' danger' : ' outline'}`} disabled={Boolean(busy)} onClick={() => onAct(a)}>
+                {busy === key ? 'Working...' : a.label}
+              </button>
+            );
+          })}
+          {worker.pr_url && <a className="btn sm" href={worker.pr_url} target="_blank" rel="noreferrer">View PR{worker.pr_number ? ` #${worker.pr_number}` : ''}</a>}
+        </div>
+      )}
+    </article>
+  );
+}

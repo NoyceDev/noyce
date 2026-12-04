@@ -56,6 +56,8 @@ export interface Chat {
   model?: string;
   /** False for chats running in another app: Noyce can watch them but not send to them. */
   managed?: boolean;
+  /** False when an outside chat cannot move into Noyce, e.g. it started in an IDE or the desktop app. */
+  canContinueHere?: boolean;
   /** Where an outside chat runs, e.g. "Claude desktop app". */
   surface?: string;
   /** The id Noyce gave the chat when it started it, before the agent's own history existed. */
@@ -140,6 +142,8 @@ export interface Approval {
   chatId: string;
   summary: string;
   nativeSessionScope?: string;
+  /** A request someone sent a bot from Slack, GitHub or Linear (not an agent tool call). */
+  bot?: boolean;
 }
 
 export interface ActivityAttention {
@@ -162,6 +166,8 @@ export interface ActivityItem {
   target: 'chat' | 'diff' | string;
   needs_attention: boolean;
   attention?: ActivityAttention;
+  /** How many events of this chat the row stands for, when repeats were grouped. */
+  repeat?: number;
 }
 
 export interface ActivityFeedQuery {
@@ -180,6 +186,26 @@ export interface ActivityFeedPage {
   has_more: boolean;
   worktrees: string[];
   agents: string[];
+  /** Open items that need the person among those matching the agent and worktree filters. */
+  attention?: number;
+}
+
+/** Dismiss feed rows by id, or with no ids every row the filters show (Clear all). */
+export interface ActivityDismissRequest {
+  ids?: string[];
+  agent?: string;
+  worktree?: string;
+  needsAttention?: boolean;
+}
+
+/** The daemon's body for a dismiss request (REST and Remote share it). */
+export function activityDismissBody(request: ActivityDismissRequest): Record<string, unknown> {
+  return {
+    ids: request.ids || [],
+    ...(request.agent && request.agent !== 'all' ? { agent: request.agent } : {}),
+    ...(request.worktree && request.worktree !== 'all' ? { worktree: request.worktree } : {}),
+    needs_attention: Boolean(request.needsAttention),
+  };
 }
 
 interface ReasoningEffort {
@@ -318,6 +344,21 @@ export interface AccountInfo {
 /** A reply in the desktop command protocol. */
 export type Reply = Record<string, unknown> & { type: string };
 
+/** A refusal from the desktop that keeps the whole reply, so `code` and extra fields reach the screen. */
+export class CommandError extends Error {
+  readonly reply: Reply;
+  constructor(reply: Reply) {
+    super(typeof reply.message === 'string' ? reply.message : 'Your desktop refused that.');
+    this.name = 'CommandError';
+    this.reply = reply;
+  }
+}
+
+/** The structured reply behind a failed command, when the desktop sent one. */
+export function commandReply(cause: unknown): Reply | null {
+  return cause instanceof CommandError ? cause.reply : null;
+}
+
 export interface MessageSearchFilters {
   project?: string;
   agent?: string;
@@ -377,6 +418,9 @@ export interface Source {
   queue(chatId: string): Promise<{ id: string; text: string }[]>;
   approvals(): Promise<Approval[]>;
   activityFeed?(query?: ActivityFeedQuery): Promise<ActivityFeedPage>;
+  /** Hides feed rows on every device; resolves with the batch id that Undo restores. */
+  dismissActivity?(request: ActivityDismissRequest): Promise<{ batch: string; dismissed: number }>;
+  undoActivityDismiss?(batch: string): Promise<void>;
   decide(id: string, allow: boolean, always: boolean | "provider_session"): Promise<void>;
   /** Starts a new chat in a folder; returns its id. */
   launch(agent: Agent, folder: string, model?: string, options?: { worktree?: boolean; branch?: string; effort?: string; profileId?: string }): Promise<string>;
@@ -405,6 +449,11 @@ export interface Source {
   searchMessages?(query: string, filters?: MessageSearchFilters): Promise<MessageSearchPage>;
   /** Null when the desktop is not reachable from here. */
   desktop: DesktopApi | null;
+  /**
+   * Changes made anywhere (another window, the phone, an agent's action), as the desktop
+   * announces them. Views listen through `useDataChanged` in data/changes.ts.
+   */
+  onDataChanged?(fn: (change: { topics: string[]; deleted?: string[]; chats?: string[] }) => void): () => void;
 }
 
 // Scratch and agent work folders, temp folders and home-level folders are not projects.

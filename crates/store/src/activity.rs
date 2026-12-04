@@ -82,6 +82,7 @@ impl Database {
              JOIN session s ON s.id = ae.session_id
              JOIN project p ON p.id = s.project_id
              WHERE (?2 IS NULL OR s.agent = ?2)
+               AND NOT EXISTS (SELECT 1 FROM hidden_conversation hc WHERE hc.id = s.id)
              ORDER BY ae.timestamp DESC, ae.id DESC
              LIMIT ?1",
         )?;
@@ -107,6 +108,58 @@ impl Database {
         Ok(out)
     }
 
+    /// Records feed items as dismissed under one `batch` id, so they can be restored together.
+    /// Each entry is `(item_id, item_timestamp)`; dismissing an item again replaces its record.
+    /// Returns the number of items recorded.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite write fails.
+    pub fn dismiss_activity_items(
+        &self,
+        items: &[(String, String)],
+        batch: &str,
+    ) -> Result<usize, Error> {
+        let now = Utc::now().to_rfc3339();
+        let tx = self.conn.unchecked_transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT OR REPLACE INTO activity_dismissal (item_id, item_timestamp, batch, dismissed_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            for (id, timestamp) in items {
+                stmt.execute(params![id, timestamp, batch, now])?;
+            }
+        }
+        tx.commit()?;
+        Ok(items.len())
+    }
+
+    /// Restores every feed item dismissed under `batch`. Returns the number restored.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite delete fails.
+    pub fn undo_activity_dismissal(&self, batch: &str) -> Result<usize, Error> {
+        Ok(self
+            .conn
+            .execute("DELETE FROM activity_dismissal WHERE batch = ?1", [batch])?)
+    }
+
+    /// Lists dismissed feed items as `(item_id, item_timestamp)` pairs.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite query fails.
+    pub fn list_activity_dismissals(&self) -> Result<Vec<(String, String)>, Error> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT item_id, item_timestamp FROM activity_dismissal")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
     /// Lists recent sessions joined with project metadata for lifecycle feed items, newest first.
     ///
     /// # Errors
@@ -123,6 +176,7 @@ impl Database {
              FROM session s
              JOIN project p ON p.id = s.project_id
              WHERE (?2 IS NULL OR s.agent = ?2)
+               AND NOT EXISTS (SELECT 1 FROM hidden_conversation hc WHERE hc.id = s.id)
              ORDER BY s.last_event_at DESC, s.id DESC
              LIMIT ?1",
         )?;
@@ -166,6 +220,33 @@ mod tests {
             db.list_activity_sessions(10, None).expect("sessions").len(),
             1
         );
+    }
+
+    #[test]
+    fn dismissals_undo_by_batch_and_survive_reopening_the_database() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("noyce.db");
+        {
+            let db = Database::open(&path).expect("db");
+            let pair = |id: &str| (id.to_owned(), "2026-01-01T00:00:00Z".to_owned());
+            assert_eq!(
+                db.dismiss_activity_items(&[pair("evt-1"), pair("done-s")], "b1")
+                    .expect("dismiss"),
+                2
+            );
+            db.dismiss_activity_items(&[pair("start-s")], "b2")
+                .expect("dismiss");
+            assert_eq!(db.undo_activity_dismissal("b2").expect("undo"), 1);
+        }
+        let db = Database::open(&path).expect("reopen");
+        let mut ids: Vec<String> = db
+            .list_activity_dismissals()
+            .expect("list")
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        ids.sort();
+        assert_eq!(ids, ["done-s", "evt-1"]);
     }
 
     #[test]

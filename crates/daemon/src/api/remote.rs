@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// Shown when a device action needs the Noyce account but this computer is not signed in.
+const NOT_SIGNED_IN: &str = "This computer is not signed in to a Noyce account, so phone access cannot change. Sign in from the Noyce app under Settings > Account, then retry.";
+
 pub(super) async fn remote_devices_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
@@ -14,53 +17,80 @@ pub(super) async fn remote_device_action_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
     Json(payload): Json<Value>,
-) -> Result<Json<Value>, StatusCode> {
+) -> Result<axum::response::Response, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
+    // The account service was unreachable or refused: say what did not happen and what to do.
+    let failed = |what: &str| {
+        let error = format!(
+            "{what} Noyce could not reach your account. Check your internet connection, then try again."
+        );
+        (StatusCode::BAD_GATEWAY, Json(json!({ "error": error }))).into_response()
+    };
+    // A refusal callers (the app and `noyce host`) can show as is: what happened and what to do.
+    let refuse =
+        |status: StatusCode, error: &str| (status, Json(json!({ "error": error }))).into_response();
     if payload["type"] == "enable_account_access" && payload["remote_access_confirmed"] != true {
-        return Err(StatusCode::PRECONDITION_REQUIRED);
+        return Ok(refuse(
+            StatusCode::PRECONDITION_REQUIRED,
+            "Phone access was not turned on because it was not confirmed. Confirm it in the Noyce app, or run `noyce host enroll --confirm`.",
+        ));
     }
     let client = reqwest::Client::builder()
         .https_only(true)
         .timeout(std::time::Duration::from_secs(10))
         .build()
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    let auth = crate::sync::read_cloud_auth(&client, &session_file_path())
-        .await
-        .map_err(|_| StatusCode::UNAUTHORIZED)?
-        .ok_or(StatusCode::UNAUTHORIZED)?;
+    let Ok(Some(auth)) = crate::sync::read_cloud_auth(&client, &session_file_path()).await else {
+        return Ok(refuse(StatusCode::UNAUTHORIZED, NOT_SIGNED_IN));
+    };
 
     match payload["type"].as_str() {
-        Some("enable_account_access") => {
-            state
+        Some(kind @ ("enable_account_access" | "disable_account_access")) => {
+            let on = kind == "enable_account_access";
+            if state
                 .remote
                 .devices
-                .set_account_access(&client, &auth, true)
+                .set_account_access(&client, &auth, on)
                 .await
-                .map_err(|_| StatusCode::BAD_GATEWAY)?;
-        }
-        Some("disable_account_access") => {
-            state
-                .remote
-                .devices
-                .set_account_access(&client, &auth, false)
-                .await
-                .map_err(|_| StatusCode::BAD_GATEWAY)?;
+                .is_err()
+            {
+                return Ok(failed(if on {
+                    "Phone access was not turned on."
+                } else {
+                    "Phone access is off on this desktop, but your account still shows it as on."
+                }));
+            }
         }
         Some("remove_device") => {
-            let device_id = payload["device_id"]
+            let Some(device_id) = payload["device_id"]
                 .as_str()
                 .filter(|id| crate::account_devices::is_hex(id, 32))
-                .ok_or(StatusCode::BAD_REQUEST)?;
-            state
+            else {
+                return Ok(refuse(
+                    StatusCode::BAD_REQUEST,
+                    "That is not a device ID. Use the 32-character ID that `noyce host status` lists under devices.",
+                ));
+            };
+            if state
                 .remote
                 .devices
                 .remove_device(&client, &auth, device_id)
                 .await
-                .map_err(|_| StatusCode::BAD_GATEWAY)?;
+                .is_err()
+            {
+                return Ok(failed(
+                    "The device was not removed and can still open this desktop.",
+                ));
+            }
         }
-        _ => return Err(StatusCode::BAD_REQUEST),
+        _ => {
+            return Ok(refuse(
+                StatusCode::BAD_REQUEST,
+                "Unknown device action. Use enable_account_access, disable_account_access or remove_device.",
+            ));
+        }
     }
-    Ok(Json(state.remote.devices.view().await))
+    Ok(Json(state.remote.devices.view().await).into_response())
 }
 
 pub(super) async fn remote_status_handler(
@@ -140,6 +170,74 @@ mod tests {
                 .status(),
             StatusCode::BAD_REQUEST
         );
+    }
+
+    #[tokio::test]
+    async fn device_actions_say_how_to_recover_when_unconfirmed_or_signed_out() {
+        // Runs in a child process with an empty Noyce home, so this computer is signed out.
+        if std::env::var_os("NOYCE_TEST_SIGNED_OUT").is_none() {
+            let home = tempfile::tempdir().expect("isolated home");
+            let output =
+                std::process::Command::new(std::env::current_exe().expect("test executable"))
+                    .args([
+                        "--exact",
+                        "api::remote::tests::device_actions_say_how_to_recover_when_unconfirmed_or_signed_out",
+                    ])
+                    .env("NOYCE_HOME", home.path())
+                    .env("NOYCE_TEST_SIGNED_OUT", "1")
+                    .output()
+                    .expect("isolated test");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success(), "{stdout}");
+            assert!(
+                stdout.contains("1 passed"),
+                "the child must run this test: {stdout}"
+            );
+            return;
+        }
+        let app = build_router(AppState {
+            db: Arc::new(Mutex::new(Database::open_in_memory().expect("database"))),
+            bearer_token: "signed-out".into(),
+            orchestrator: None,
+            remote: Arc::new(crate::remote::RemoteManager::new()),
+        });
+        let send = |body: &'static str| {
+            let app = app.clone();
+            async move {
+                let response = app
+                    .oneshot(
+                        Request::builder()
+                            .method("POST")
+                            .uri("/api/v1/remote/devices")
+                            .header("Host", "127.0.0.1")
+                            .header("Authorization", "Bearer signed-out")
+                            .header("Content-Type", "application/json")
+                            .body(Body::from(body))
+                            .expect("request"),
+                    )
+                    .await
+                    .expect("response");
+                let status = response.status();
+                let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                    .await
+                    .expect("body");
+                let body: Value = serde_json::from_slice(&bytes).expect("JSON error body");
+                (
+                    status,
+                    body["error"].as_str().unwrap_or_default().to_owned(),
+                )
+            }
+        };
+        let (status, error) = send(r#"{"type":"enable_account_access"}"#).await;
+        assert_eq!(status, StatusCode::PRECONDITION_REQUIRED);
+        assert!(error.contains("--confirm"), "{error}");
+        let (status, error) =
+            send(r#"{"type":"enable_account_access","remote_access_confirmed":true}"#).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert!(error.contains("Settings > Account"), "{error}");
+        let (status, error) = send(r#"{"type":"remove_device","device_id":"x"}"#).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert!(error.contains("Settings > Account"), "{error}");
     }
 
     #[tokio::test]

@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { Reply, Source } from '../data/source';
 import { copyText } from './Copy';
+import { Icon } from './Icon';
 import { clickedDialogBackdrop } from './dismiss';
 
 type Preview = { port: number; url: string; outside_range: boolean };
@@ -28,7 +29,7 @@ export function PreviewPorts({ source, sessionId, onOpenPane }: {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   return <>
-    <button ref={trigger} type="button" className="btn sm" aria-haspopup="dialog" onClick={() => setOpen(true)}>Preview ports</button>
+    <button ref={trigger} type="button" className="btn sm st-preview" aria-haspopup="dialog" aria-label="Preview ports" title="Preview ports" onClick={() => setOpen(true)}><Icon name="open" size={13} /><span className="st-label">Preview ports</span></button>
     {open && <PortSheet source={source} sessionId={sessionId} close={() => {
       setOpen(false);
       requestAnimationFrame(() => trigger.current?.focus());

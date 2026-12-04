@@ -22,6 +22,9 @@ pub(crate) const BITBUCKET_API_BASE: &str = "https://api.bitbucket.org/2.0";
 /// Default GitLab host.
 pub(crate) const DEFAULT_GITLAB_HOST: &str = "gitlab.com";
 
+/// Bitbucket API token scopes Noyce uses, as Atlassian's token screen names them.
+pub(crate) const BITBUCKET_TOKEN_SCOPES: &str = "read:repository:bitbucket, read:pullrequest:bitbucket, write:pullrequest:bitbucket, read:pipeline:bitbucket, read:user:bitbucket and read:workspace:bitbucket";
+
 /// Supported Git forge kinds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -104,17 +107,17 @@ pub(crate) struct BitbucketTestResult {
 #[derive(Debug, Error)]
 pub(crate) enum ForgeError {
     #[error(
-        "Bitbucket credentials are not configured. Noyce needs your Atlassian email (or Bitbucket username) and a Bitbucket API token to access bitbucket.org. Open Noyce on your computer, go to Settings > Bitbucket, enter your credentials, and save."
+        "Bitbucket credentials are not configured. Noyce needs your Atlassian account email and a Bitbucket API token to access bitbucket.org. Open Noyce on your computer, go to Settings > Bitbucket, enter your credentials, and save."
     )]
     BitbucketMissingCredentials,
 
     #[error(
-        "Bitbucket rejected your credentials (HTTP 401). Your Atlassian email or username, or your API token, is invalid, revoked, or expired. API tokens sign in with your Atlassian account email, not your Bitbucket username. Open Settings > Bitbucket, check the email, create a new API token in your Atlassian account, and save it."
+        "Bitbucket rejected your credentials (HTTP 401). Your Atlassian email or your API token is wrong, revoked, or expired. API tokens sign in with your Atlassian account email, not your Bitbucket username. Open Settings > Bitbucket, check the email, create a new API token in your Atlassian account, and save it."
     )]
     BitbucketInvalidCredentials,
 
     #[error(
-        "Bitbucket denied this action (HTTP 403). Your API token lacks permission for this action (it needs the {required_scope} scope or equivalent). Create a new API token with read:repository, read:pullrequest, write:pullrequest, and read:pipeline scopes, then update it in Settings > Bitbucket."
+        "Bitbucket denied this action (HTTP 403). Your API token is missing the {required_scope} scope, or your account cannot do this in the repository. Create a new API token with the scopes {BITBUCKET_TOKEN_SCOPES}, then save it in Settings > Bitbucket."
     )]
     BitbucketMissingScope { required_scope: String },
 
@@ -165,6 +168,21 @@ pub(crate) enum ForgeError {
         "GitLab denied this action (HTTP 403). Your Personal Access Token is missing the required api scope or lacks project permissions. Create a token with the api scope in GitLab and update it in Settings > GitLab."
     )]
     GitlabMissingScope,
+    #[error(
+        "Your GitLab token does not have the api scope. GitLab accepted the token, but Noyce needs the api scope to open, approve and update merge requests. Create a personal access token with the api scope in GitLab, then save it in Settings > GitLab."
+    )]
+    GitlabTokenLacksApiScope,
+    #[error(
+        "The GitLab host changed from {saved} to {requested}, so the saved token was not kept. A token only goes to the host it was saved for. Paste a personal access token for {requested}, then save."
+    )]
+    GitlabHostChangedNeedsToken { saved: String, requested: String },
+    #[error(
+        "This project's origin remote is on {remote_host}, but Settings > GitLab is set to {configured_host}. Noyce only talks to the GitLab host saved there, so it does not know how to open merge requests here. If {remote_host} is your GitLab server, open Settings > GitLab, enter {remote_host} as the GitLab host, paste a token for it, and save."
+    )]
+    GitlabHostMismatch {
+        remote_host: String,
+        configured_host: String,
+    },
 
     #[error(
         "GitLab could not find project {project} (HTTP 404). The remote path may be wrong or your token cannot access this repository. Check the origin remote URL and confirm your token has access."
@@ -246,22 +264,37 @@ pub(crate) fn save_bitbucket_config_at(
     token: &str,
 ) -> Result<BitbucketConfigStatus, ForgeError> {
     let trimmed_workspace = workspace.trim().to_owned();
-    let trimmed_username = username.trim();
-    let trimmed_token = token.trim();
+    let saved = load_bitbucket_config_from(path);
+    let trimmed_username = match username.trim() {
+        "" => saved
+            .as_ref()
+            .map(|c| c.username.clone())
+            .unwrap_or_default(),
+        typed => typed.to_owned(),
+    };
+    // An empty token keeps the saved one for the same account, so the workspace can be
+    // changed on its own. A different account always needs its own token.
+    let trimmed_token = match token.trim() {
+        "" => saved
+            .filter(|c| c.username.eq_ignore_ascii_case(&trimmed_username))
+            .map(|c| c.token)
+            .unwrap_or_default(),
+        typed => typed.to_owned(),
+    };
     if trimmed_username.is_empty() || trimmed_token.is_empty() {
         return Err(ForgeError::BitbucketMissingCredentials);
     }
     let cfg = BitbucketConfig {
         workspace: trimmed_workspace.clone(),
-        username: trimmed_username.to_owned(),
-        token: trimmed_token.to_owned(),
+        username: trimmed_username.clone(),
+        token: trimmed_token,
     };
     let bytes = serde_json::to_vec(&cfg).map_err(|_| ForgeError::Persistence)?;
     noyce_platform::write_private_file(path, &bytes).map_err(|_| ForgeError::Persistence)?;
     Ok(BitbucketConfigStatus {
         configured: true,
         workspace: trimmed_workspace,
-        username: trimmed_username.to_owned(),
+        username: trimmed_username,
     })
 }
 
@@ -361,6 +394,32 @@ pub(crate) fn detect_forge(remote_url: &str, configured_gitlab_host: Option<&str
     }
 }
 
+/// Explains a GitLab project Noyce cannot match to the saved GitLab host.
+///
+/// Returns an error when the remote is on no host Noyce knows, a GitLab host is saved, and
+/// the remote looks like GitLab: its host names GitLab, or the saved host is a self-hosted
+/// server. Without this the request would fall through to the GitHub CLI and report a
+/// misleading `gh` error.
+#[must_use]
+pub(crate) fn gitlab_host_mismatch(
+    remote_url: &str,
+    configured_gitlab_host: Option<&str>,
+) -> Option<ForgeError> {
+    let configured = configured_gitlab_host?;
+    let detected = detect_forge(remote_url, Some(configured));
+    if detected.kind != ForgeKind::Unknown || detected.host.is_empty() {
+        return None;
+    }
+    let self_hosted = bare_host(configured) != DEFAULT_GITLAB_HOST;
+    if !self_hosted && !detected.host.contains("gitlab") {
+        return None;
+    }
+    Some(ForgeError::GitlabHostMismatch {
+        remote_host: detected.host,
+        configured_host: normalize_host(configured),
+    })
+}
+
 /// Parses host and repository path from HTTPS, HTTP, `ssh://`, or SCP-style (`git@host:path`) URLs.
 fn parse_remote_host_and_path(raw: &str) -> Option<(String, String)> {
     let trimmed = raw.trim();
@@ -409,7 +468,7 @@ fn parse_remote_host_and_path(raw: &str) -> Option<(String, String)> {
 }
 
 /// Splits a Bitbucket `workspace/repo_slug` project path into its two segments.
-fn split_bitbucket_repo(project_path: &str) -> Result<(&str, &str), ForgeError> {
+pub(crate) fn split_bitbucket_repo(project_path: &str) -> Result<(&str, &str), ForgeError> {
     let mut parts = project_path.split('/');
     let workspace = parts.next().unwrap_or("").trim();
     let repo_slug = parts.next().unwrap_or("").trim();
@@ -423,7 +482,7 @@ fn split_bitbucket_repo(project_path: &str) -> Result<(&str, &str), ForgeError> 
 
 /// Percent-encodes a single URI path or query segment.
 #[must_use]
-fn encode_uri_component(raw: &str) -> String {
+pub(crate) fn encode_uri_component(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len() + 8);
     for b in raw.bytes() {
         match b {
@@ -448,7 +507,7 @@ fn http_client() -> Result<reqwest::Client, ForgeError> {
         })
 }
 
-fn map_bitbucket_status_error(
+pub(crate) fn map_bitbucket_status_error(
     status: u16,
     body: &str,
     project: &str,
@@ -523,7 +582,7 @@ pub(crate) async fn test_bitbucket_connection(
             status,
             &body,
             BITBUCKET_HOST,
-            "account",
+            "read:user:bitbucket",
             "check your account",
         ));
     }
@@ -559,7 +618,7 @@ pub(crate) async fn test_bitbucket_connection(
                 ws_status,
                 &ws_body,
                 &format!("workspace {trimmed_workspace}"),
-                "repository",
+                "read:workspace:bitbucket",
                 "check the workspace",
             ));
         }
@@ -638,7 +697,7 @@ pub(crate) async fn bitbucket_pr_status(
                 status,
                 &body,
                 project_path,
-                "read:pullrequest",
+                "read:pullrequest:bitbucket",
                 "read the pull request",
             ));
         }
@@ -883,6 +942,7 @@ pub(crate) async fn bitbucket_pr_status(
 
 /// Creates a Bitbucket Cloud Pull Request and returns its HTML URL.
 #[allow(clippy::too_many_arguments)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) async fn bitbucket_create_pr(
     api_base: &str,
     project_path: &str,
@@ -892,6 +952,28 @@ pub(crate) async fn bitbucket_create_pr(
     target_branch: &str,
     title: &str,
     description: &str,
+) -> Result<String, ForgeError> {
+    bitbucket_create_pr_as(
+        api_base,
+        project_path,
+        (username, token),
+        (source_branch, target_branch),
+        title,
+        description,
+        false,
+    )
+    .await
+}
+
+/// [`bitbucket_create_pr`], opening the pull request as a draft when `draft` is set.
+pub(crate) async fn bitbucket_create_pr_as(
+    api_base: &str,
+    project_path: &str,
+    (username, token): (&str, &str),
+    (source_branch, target_branch): (&str, &str),
+    title: &str,
+    description: &str,
+    draft: bool,
 ) -> Result<String, ForgeError> {
     let trimmed_user = username.trim();
     let trimmed_token = token.trim();
@@ -906,12 +988,15 @@ pub(crate) async fn bitbucket_create_pr(
     let repo = encode_uri_component(repo_slug);
     let url = format!("{base}/repositories/{ws}/{repo}/pullrequests");
 
-    let payload = json!({
+    let mut payload = json!({
         "title": title,
         "description": description,
         "source": { "branch": { "name": source_branch } },
         "destination": { "branch": { "name": target_branch } },
     });
+    if draft {
+        payload["draft"] = json!(true);
+    }
 
     let resp = client
         .post(&url)
@@ -929,7 +1014,7 @@ pub(crate) async fn bitbucket_create_pr(
             status,
             &body,
             project_path,
-            "write:pullrequest",
+            "write:pullrequest:bitbucket",
             "create the pull request",
         ));
     }
@@ -991,7 +1076,7 @@ pub(crate) async fn bitbucket_merge_pr(
             status,
             &body,
             project_path,
-            "write:pullrequest",
+            "write:pullrequest:bitbucket",
             "merge the pull request",
         ));
     }
@@ -1045,7 +1130,7 @@ pub(crate) async fn bitbucket_set_draft(
         status,
         &body,
         project_path,
-        "write:pullrequest",
+        "write:pullrequest:bitbucket",
         "change the draft state",
     ))
 }
@@ -1174,7 +1259,7 @@ fn map_bitbucket_approval_error(
         400 if !revoke => own_pr_refusal("Bitbucket", "pull request"),
         401 => ForgeError::BitbucketInvalidCredentials,
         403 => ForgeError::BitbucketMissingScope {
-            required_scope: "write:pullrequest".to_owned(),
+            required_scope: "write:pullrequest:bitbucket".to_owned(),
         },
         404 => ForgeError::BitbucketNotFound {
             project: project_path.to_owned(),
@@ -1184,7 +1269,7 @@ fn map_bitbucket_approval_error(
             status,
             body,
             project_path,
-            "write:pullrequest",
+            "write:pullrequest:bitbucket",
             if revoke {
                 "remove your approval"
             } else {
@@ -1435,7 +1520,7 @@ pub(crate) fn resolve_test_credentials(
         return Ok((host, token.to_owned()));
     }
     match saved {
-        Some(cfg) if bare_host(&cfg.host) == bare_host(&host) => Ok((host, cfg.token.clone())),
+        Some(cfg) if same_gitlab_server(&cfg.host, &host) => Ok((host, cfg.token.clone())),
         _ => Err(ForgeError::GitlabMissingToken { host }),
     }
 }
@@ -1494,9 +1579,18 @@ pub(crate) fn save_gitlab_config_at(
 ) -> Result<GitLabConfigStatus, ForgeError> {
     let normalized_host = normalize_host(host);
     let trimmed_token = token.trim();
-    // An empty token keeps the saved one, so the host can be changed on its own.
+    // An empty token keeps the saved one only for the same server, so a saved token is
+    // never paired with, and later sent to, a different address.
     let token_to_save = if trimmed_token.is_empty() {
-        load_gitlab_config_from(path).map(|c| c.token)
+        match load_gitlab_config_from(path) {
+            Some(saved) if !same_gitlab_server(&saved.host, &normalized_host) => {
+                return Err(ForgeError::GitlabHostChangedNeedsToken {
+                    saved: saved.host,
+                    requested: normalized_host,
+                });
+            }
+            saved => saved.map(|c| c.token),
+        }
     } else {
         Some(trimmed_token.to_owned())
     };
@@ -1515,6 +1609,12 @@ pub(crate) fn save_gitlab_config_at(
         configured: true,
         host: normalized_host,
     })
+}
+
+/// Whether two configured hosts name the same GitLab API address, scheme and port included.
+#[must_use]
+pub(crate) fn same_gitlab_server(a: &str, b: &str) -> bool {
+    api_base_for_host(a).eq_ignore_ascii_case(&api_base_for_host(b))
 }
 
 /// Removes saved GitLab credentials if present.
@@ -1546,7 +1646,7 @@ pub(crate) fn encode_project_path(project_path: &str) -> String {
     out
 }
 
-fn map_status_error(status: u16, body: &str, project: &str) -> ForgeError {
+pub(crate) fn map_status_error(status: u16, body: &str, project: &str) -> ForgeError {
     match status {
         401 => ForgeError::GitlabInvalidToken,
         403 => ForgeError::GitlabMissingScope,
@@ -1632,7 +1732,7 @@ pub(crate) async fn test_gitlab_connection(
     {
         let has_api = scopes.iter().filter_map(Value::as_str).any(|s| s == "api");
         if !has_api {
-            return Err(ForgeError::GitlabMissingScope);
+            return Err(ForgeError::GitlabTokenLacksApiScope);
         }
     }
 
@@ -2022,6 +2122,32 @@ mod tests {
         let cleared = clear_bitbucket_config_at(&path).expect("clear config");
         assert!(!cleared.configured);
         assert!(load_bitbucket_config_from(&path).is_none());
+    }
+
+    #[test]
+    fn bitbucket_workspace_changes_without_the_token_but_a_new_account_needs_one() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("bitbucket-forge.json");
+        assert!(matches!(
+            save_bitbucket_config_at(&path, "acme", "alice@example.com", ""),
+            Err(ForgeError::BitbucketMissingCredentials)
+        ));
+        save_bitbucket_config_at(&path, "acme", "alice@example.com", "bb-1").expect("save");
+
+        let moved = save_bitbucket_config_at(&path, "widgets", "", "").expect("workspace only");
+        assert_eq!(moved.workspace, "widgets");
+        assert_eq!(moved.username, "alice@example.com");
+        let kept = load_bitbucket_config_from(&path).expect("load");
+        assert_eq!(kept.token, "bb-1");
+
+        assert!(matches!(
+            save_bitbucket_config_at(&path, "widgets", "bob@example.com", ""),
+            Err(ForgeError::BitbucketMissingCredentials)
+        ));
+        assert_eq!(
+            load_bitbucket_config_from(&path).expect("load").username,
+            "alice@example.com"
+        );
     }
 
     async fn spawn_mock(app: Router) -> String {
@@ -2657,7 +2783,45 @@ mod tests {
     }
 
     #[test]
-    fn empty_token_keeps_saved_token_when_only_host_changes() {
+    fn mismatched_gitlab_host_is_named_instead_of_falling_back_to_github() {
+        let err = gitlab_host_mismatch(
+            "git@git.corp.example:team/app.git",
+            Some("gitlab.other.example"),
+        )
+        .expect("mismatch");
+        let text = err.to_string();
+        assert!(
+            text.contains("git.corp.example") && text.contains("gitlab.other.example"),
+            "{text}"
+        );
+        assert!(text.contains("Settings > GitLab"), "{text}");
+        // A remote that names GitLab is caught even when the saved host is gitlab.com.
+        assert!(
+            gitlab_host_mismatch(
+                "https://gitlab.corp.example/team/app.git",
+                Some("gitlab.com")
+            )
+            .is_some()
+        );
+        // Matching, known or GitHub-looking remotes are left alone.
+        assert!(
+            gitlab_host_mismatch(
+                "git@git.corp.example:team/app.git",
+                Some("https://git.corp.example")
+            )
+            .is_none()
+        );
+        assert!(
+            gitlab_host_mismatch("https://github.com/o/r.git", Some("git.corp.example")).is_none()
+        );
+        assert!(
+            gitlab_host_mismatch("https://ghe.corp.example/o/r.git", Some("gitlab.com")).is_none()
+        );
+        assert!(gitlab_host_mismatch("https://gitlab.corp.example/o/r.git", None).is_none());
+    }
+
+    #[test]
+    fn changing_the_host_needs_the_token_again() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("gitlab-forge.json");
         assert!(matches!(
@@ -2665,11 +2829,27 @@ mod tests {
             Err(ForgeError::GitlabMissingToken { .. })
         ));
         save_gitlab_config_at(&path, "gitlab.com", "glpat-keep").expect("save");
-        let status = save_gitlab_config_at(&path, "git.corp", "").expect("host only");
-        assert_eq!(status.host, "git.corp");
+        // Same server written another way keeps the token.
+        let same = save_gitlab_config_at(&path, "https://gitlab.com/", "").expect("same host");
+        assert_eq!(same.host, "https://gitlab.com");
+        // A different server, or plain http to the same name, is refused and nothing changes.
+        for other in ["git.corp", "http://gitlab.com"] {
+            let err = save_gitlab_config_at(&path, other, "").expect_err("host changed");
+            assert!(
+                matches!(err, ForgeError::GitlabHostChangedNeedsToken { ref requested, .. } if requested == other),
+                "{err}"
+            );
+            assert!(err.to_string().contains("Paste a personal access token"));
+            let kept = load_gitlab_config_from(&path).expect("load");
+            assert_eq!(kept.host, "https://gitlab.com");
+            assert_eq!(kept.token, "glpat-keep");
+        }
+        // With a token typed for the new host, the change is saved.
+        let moved = save_gitlab_config_at(&path, "git.corp", "glpat-new").expect("new host");
+        assert_eq!(moved.host, "git.corp");
         assert_eq!(
             load_gitlab_config_from(&path).expect("load").token,
-            "glpat-keep"
+            "glpat-new"
         );
     }
 
@@ -2687,6 +2867,10 @@ mod tests {
             .expect_err("different host");
         assert!(
             matches!(err, ForgeError::GitlabMissingToken { ref host } if host == "https://evil.example")
+        );
+        assert!(
+            resolve_test_credentials(Some(&saved), "http://gitlab.com", "").is_err(),
+            "a saved token is never sent over plain http"
         );
         let (_, typed) =
             resolve_test_credentials(Some(&saved), "evil.example", " new ").expect("typed token");
@@ -2895,7 +3079,15 @@ mod tests {
         let missing_scope = test_gitlab_connection(&limited_base, "gitlab.com", "limited-token")
             .await
             .expect_err("missing scope");
-        assert!(matches!(missing_scope, ForgeError::GitlabMissingScope));
+        assert!(matches!(
+            missing_scope,
+            ForgeError::GitlabTokenLacksApiScope
+        ));
+        let text = missing_scope.to_string();
+        assert!(
+            text.contains("api scope") && !text.contains("HTTP 403"),
+            "{text}"
+        );
 
         // Unreachable self-hosted server
         let unreachable = test_gitlab_connection(

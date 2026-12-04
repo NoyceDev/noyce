@@ -1,0 +1,76 @@
+import DocPage from "../../../components/DocPage";
+import { pageMetadata } from "../../../lib/seo";
+
+export const metadata = pageMetadata(
+  "/docs/composer",
+  "The Message Box: Models, Effort, Attachments and Send Later | Noyce",
+  "Pick the agent, model and thinking effort, choose where a chat runs, mention files, attach images and documents, queue messages and send later."
+);
+
+export default function Page() {
+  return (
+    <DocPage
+      path="/docs/composer"
+      title="The Message Box: Models, Effort, Attachments and Send Later"
+      answer="The message box at the bottom of every chat is where you choose the agent and model, set thinking effort, attach files, mention project files with @, insert quick actions with /, and schedule a message for later. On the new chat screen it also picks the folder, where the chat runs and the account profile."
+    >
+      <section>
+        <h2>{"Choose the agent and model"}</h2>
+        <p>{"Select the agent button in the bar. The Agent menu lists Claude Code, Codex and Antigravity with how much of their limit is left, and the models of the selected agent. Installed terminal agents appear under Generic CLIs (raw terminal). Limits for every agent shows every limit window with its reset or run-out time; run-out times are estimates at your current pace."}</p>
+        <p>{"If the model list cannot load, Noyce says so and the agent's default model is used."}</p>
+      </section>
+      <section>
+        <h2>{"Thinking effort"}</h2>
+        <p>{"For models with effort levels, a second button shows Select effort or the chosen level. Pick Provider default or a level such as Light, Medium, High or Extra high, then Done. In an existing chat, a new effort applies the next time this chat resumes. Effort is not offered for chats that run in WSL."}</p>
+      </section>
+      <section>
+        <h2>{"On the new chat screen"}</h2>
+        <ul>
+          <li>{"The first chip picks where the chat runs: This computer or a WSL distribution."}</li>
+          <li>{"The folder chip lists recent project folders. Browse folders... picks another."}</li>
+          <li>{"Profile starts the agent with another account. A chat keeps that profile, also when it resumes; start a new chat to use another account. See account profiles."}</li>
+          <li>{"Compare with and Isolate in worktree sit above the box. With Compare on, you can also pick the second agent's model, effort and profile there."}</li>
+        </ul>
+        <p>{"The new chat starts when you send the first message."}</p>
+      </section>
+      <section>
+        <h2>{"Mention files and insert quick actions"}</h2>
+        <p>{"Type @ and part of a name to list files and folders in the project; pick one to insert its path. Type / at the start of an empty box to list your quick actions and the agent's own skills and commands."}</p>
+      </section>
+      <section>
+        <h2>{"Attach files"}</h2>
+        <p>{"Select Attach files, paste, or drop files on the box (Drop files to attach). Pasted screenshots are named Image 1.png, Image 2.png and so on, and a second file with a name already in the box gets (2) added, so each one keeps its own preview. Allowed types are PNG, JPG, JPEG, WebP, GIF, TXT, MD, LOG, JSON, CSV and PDF, up to 15 MiB each. Select an attachment to preview it, or its remove button to drop it. Cancel stops an upload in progress."}</p>
+        <p>{"Noyce rejects a file with a reason: NAME is not a supported file type, NAME is empty, NAME exceeds the 15 MiB limit, or NAME is already attached."}</p>
+        <p>{"Attachments are saved in Noyce's own folder, never in the project, so they cannot end up in a commit. They are deleted with their chat, or 30 days after you attach them. Settings > Advanced > Chat attachments shows the folder and cleans up attachments older versions left inside projects."}</p>
+      </section>
+      <section>
+        <h2>{"Send, queue and stop"}</h2>
+        <p>{"Press Enter to send and Shift+Enter for a new line. While the agent works, the send button becomes Queue message: your message waits in Overview > Queued and goes out when the turn ends. With an empty box, the button stops the agent."}</p>
+        <p>{"In Queued, Send now stops the current turn and sends that message next, Edit changes its text or time, and Remove deletes it."}</p>
+      </section>
+      <section>
+        <h2>{"Quote and ask in side chat"}</h2>
+        <p>{"Select text anywhere in a chat's history, in your messages or the agent's replies, code blocks included. A small toolbar appears just above the selection with two actions. A selection that crosses two messages works too."}</p>
+        <ul>
+          <li>{"Quote (Ctrl+L, Cmd+L on a Mac) puts the selection into this chat's message box as a Markdown quote, with > in front of each line. Anything you already typed stays: the quote goes where your cursor was, or at the end, with a blank line around it, and the cursor waits after it for your question. Chats that run in another app or only in a terminal have no message box, so Quote is not offered there and the shortcut says why."}</li>
+          <li>{"Ask in side chat (Ctrl+Shift+L, Cmd+Shift+L on a Mac) opens a second chat next to this one as a pane, named Side chat: and the main chat's title. It uses the same agent, model, thinking effort and account profile, in the same folder or worktree, and your quote is already in its message box. Your first message there also gives the agent a short brief of the main chat (the same brief as Copy handoff brief) and tells it this is a side conversation that must not change files unless you ask. A line at the top of the side chat links back to the main chat."}</li>
+        </ul>
+        <p>{"Side chats work with every agent you can start a chat with: Claude Code, Codex, Antigravity, OpenCode and CLI agents picked in the message box. They use the brief rather than the agent's own fork command, because a fork would copy the main chat's whole history into the side chat. A terminal command started from Settings cannot have a side chat."}</p>
+        <p>{"If the side chat cannot start, for example because the agent is not installed or not signed in, or the folder is gone, its pane says what happened and how to fix it, with Try again. When the workspace already shows 9 panes, Noyce first asks which pane to replace."}</p>
+        <p>{"Press Escape, click elsewhere or scroll the selection away to hide the toolbar. To reach it with the keyboard, press Tab while the text is selected, then use the arrow keys. The shortcuts act only on text selected in a chat's history, never in the message box, a terminal or an editor. On a phone the toolbar appears below the selection, clear of the phone's own copy menu. The website demo shows the side chat pane with a note, because it cannot start agents."}</p>
+      </section>
+      <section>
+        <h2>{"Send later"}</h2>
+        <p>{"In a chat, type a message and select the clock button, Send later. Pick a date and time under Send at and select Schedule message. Noyce confirms Scheduled for DATE and the message waits in Overview > Queued until then. Scheduled messages survive a restart of Noyce."}</p>
+      </section>
+      <section>
+        <h2>{"Dictate"}</h2>
+        <p>{"This version of Noyce has no local speech engine, so the message box shows no Dictate button and nothing is recorded. Type your message instead. Noyce never sends your voice to an online speech service."}</p>
+      </section>
+      <section>
+        <h2>Related reading</h2>
+        <p><a href="/docs/quick-actions">Quick actions</a> · <a href="/docs/account-profiles">Account profiles</a> · <a href="/docs/compare-ai-coding-agents">Compare two agents</a> · <a href="/docs/worktrees">Worktrees</a></p>
+      </section>
+    </DocPage>
+  );
+}

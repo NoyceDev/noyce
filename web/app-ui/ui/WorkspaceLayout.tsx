@@ -1,11 +1,13 @@
 import { Select, SelectOption } from './Select';
 import { useEffect, useId, useRef, useState, type CSSProperties, type DragEvent, type PointerEvent } from 'react';
+import { Confirm } from './Confirm';
 import { Icon } from './Icon';
 import {
   computeGridLayout,
   ensurePanes,
   defaultLayout,
-  dockOverview,
+  dockToolPanes,
+  redockOverview,
   readLayout,
   readNamedLayouts,
   readToolDock,
@@ -23,6 +25,15 @@ import {
 } from './workspace-layout';
 
 const edges: DockEdge[] = ['left', 'right', 'top', 'bottom'];
+
+/** Layout command names, shared by the Overview layout menu and the command palette so both read the same. */
+export const layoutText = {
+  undo: 'Undo layout',
+  reset: 'Reset layout',
+  maximize: 'Maximize Overview',
+  restore: 'Restore Overview',
+  dock: (edge: DockEdge) => `Dock Overview ${edge}`,
+};
 const presets: { label: string; edge: DockEdge; ratio: number }[] = [
   { label: 'Chat first', edge: 'right', ratio: 0.3 },
   { label: 'Overview left', edge: 'left', ratio: 0.3 },
@@ -95,18 +106,26 @@ export function useWorkspaceLayout(workspace: string) {
   };
 
   const tools: ToolLayout = saved.tools ?? { dock: 'right', split: false, order: readToolOrder(null) };
-  const setDock = (next: DockEdge, nextRatio = ratio, persist = true) => apply(dockOverview(next, nextRatio), true, persist);
+  // Moving Overview keeps every other pane where it is; only Overview changes place and size.
+  const setDock = (next: DockEdge, nextRatio = ratio, persist = true) => apply(redockOverview(saved, next, nextRatio), true, persist);
   const setTools = (update: Partial<ToolLayout>) => apply({ ...saved, tools: { ...tools, ...update } });
+  /** Docks the open tool panes beside the chat, as tabs or split, and remembers the choice. */
+  const arrangeTools = (open: readonly WorkspacePane[], update: Partial<Pick<ToolLayout, 'dock' | 'split'>>) => {
+    const next = { ...tools, ...update };
+    apply({ ...dockToolPanes(saved, open, next.dock, next.split), tools: next });
+  };
   const reset = () => apply(defaultLayout);
 
-  const savePreset = (name: string) => {
-    const next = [...named, { name, layout: saved }];
+  const writePresets = (next: typeof named) => {
     try { localStorage.setItem(presetsKey, JSON.stringify(next)); }
     catch { setSaveError(true); return false; }
     setNamed(next);
     setSaveError(false);
     return true;
   };
+  const savePreset = (name: string) => writePresets([...named, { name, layout: saved }]);
+  const renamePreset = (from: string, to: string) => writePresets(named.map((preset) => (preset.name === from ? { ...preset, name: to } : preset)));
+  const deletePreset = (name: string) => writePresets(named.filter((preset) => preset.name !== name));
 
   return {
     move: (pane: WorkspacePane, target: WorkspacePane, placement: Placement) => apply(movePane(saved, pane, target, placement)),
@@ -125,8 +144,11 @@ export function useWorkspaceLayout(workspace: string) {
     undo,
     canUndo: undoStack.length > 0,
     savePreset,
+    renamePreset,
+    deletePreset,
     tools,
     setTools,
+    arrangeTools,
     reset,
   };
 }
@@ -137,10 +159,15 @@ export function OverviewLayout({ layout }: { layout: LayoutControls }) {
   const [open, setOpen] = useState(false);
   const [naming, setNaming] = useState(false);
   const [name, setName] = useState('');
+  // The saved preset being renamed, and the one waiting for delete confirmation.
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<string | null>(null);
   const inputId = useId();
-  const duplicate = layout.named.some((preset) => preset.name === name.trim());
+  const trimmed = name.trim();
+  const duplicate = layout.named.some((preset) => preset.name === trimmed && preset.name !== renaming);
   const trigger = useRef<HTMLButtonElement>(null);
-  const close = () => { setOpen(false); setNaming(false); setName(''); trigger.current?.focus(); };
+  const close = () => { setOpen(false); setNaming(false); setRenaming(null); setName(''); trigger.current?.focus(); };
+  const stopNaming = () => { setNaming(false); setRenaming(null); setName(''); };
   return <>
     <div className="overview-head">
       <PaneDragHandle pane="overview" />
@@ -148,13 +175,15 @@ export function OverviewLayout({ layout }: { layout: LayoutControls }) {
         onDragStart={(e) => { e.dataTransfer.setData('text/plain', 'Overview'); setOpen(false); layout.setDragging(true); }}
         onDragEnd={() => layout.setDragging(false)}>Overview</div>
       <button type="button" ref={trigger} className="icon-btn overview-layout-toggle" aria-label="Overview layout"
-        title="Overview layout" aria-expanded={open} onClick={() => setOpen(!open)}><Icon name="layout" /></button>
+        title="Overview layout" aria-expanded={open} onClick={() => (open ? close() : setOpen(true))}><Icon name="layout" /></button>
     </div>
     {open && <div className="overview-layout" onKeyDown={(e) => {
-      if (e.key === 'Escape') { e.stopPropagation(); close(); }
+      if (e.key !== 'Escape' || deleting) return;
+      e.stopPropagation();
+      if (naming || renaming) stopNaming(); else close();
     }}>
       <div role="group" aria-label="Dock Overview" className="overview-layout-edges">
-        {edges.map((edge) => <button key={edge} type="button" className="overview-dock-choice" aria-pressed={layout.edge === edge}
+        {edges.map((edge) => <button key={edge} type="button" className="overview-dock-choice" aria-pressed={layout.edge === edge} title={layoutText.dock(edge)}
           onClick={() => { layout.setDock(edge); close(); }}><span className="dock-diagram" data-edge={edge} aria-hidden="true" />{edge[0].toUpperCase() + edge.slice(1)}</button>)}
       </div>
       <label className="overview-preset">Preset
@@ -177,26 +206,43 @@ export function OverviewLayout({ layout }: { layout: LayoutControls }) {
           {layout.named.map((preset, index) => <SelectOption key={preset.name} value={'named-' + index}>{preset.name}</SelectOption>)}
         </Select>
       </label>
-      {naming && <form onSubmit={(e) => {
+      {layout.named.length > 0 && <ul className="overview-presets" aria-label="Saved presets">
+        {layout.named.map((preset) => <li key={preset.name}>
+          <span className="grow ellipsis" title={preset.name}>{preset.name}</span>
+          <button type="button" className="btn sm" aria-label={`Rename preset ${preset.name}`} onClick={() => { setNaming(false); setRenaming(preset.name); setName(preset.name); }}>Rename</button>
+          <button type="button" className="btn sm" aria-label={`Delete preset ${preset.name}`} onClick={() => setDeleting(preset.name)}>Delete</button>
+        </li>)}
+      </ul>}
+      {(naming || renaming) && <form onSubmit={(e) => {
         e.preventDefault();
-        if (name.trim() && !duplicate && layout.savePreset(name.trim())) close();
+        if (!trimmed || duplicate) return;
+        // A new preset closes the menu as before; a rename stays open so the list shows the new name.
+        if (renaming) { if (trimmed === renaming || layout.renamePreset(renaming, trimmed)) stopNaming(); }
+        else if (layout.savePreset(trimmed)) close();
       }}>
-        <label htmlFor={inputId}>Preset name</label>
+        <label htmlFor={inputId}>{renaming ? `New name for ${renaming}` : 'Preset name'}</label>
         <input id={inputId} autoFocus maxLength={60} value={name} onChange={(e) => setName(e.target.value)}
           aria-describedby={duplicate ? inputId + '-duplicate' : undefined} />
-        {duplicate && <span id={inputId + '-duplicate'} role="status">That name is already in use.</span>}
-        <button type="submit" className="btn" disabled={!name.trim() || duplicate}>Save preset</button>
+        {duplicate && <span id={inputId + '-duplicate'} role="status">That name is already in use. Choose another name.</span>}
+        <div className="overview-layout-actions">
+          <button type="submit" className="btn" disabled={!trimmed || duplicate}>{renaming ? 'Save name' : 'Save preset'}</button>
+          <button type="button" className="btn" onClick={stopNaming}>Cancel</button>
+        </div>
       </form>}
       <div className="overview-layout-actions">
-        {!naming && <button type="button" className="btn" onClick={() => setNaming(true)}>Save as preset</button>}
+        {!naming && !renaming && <button type="button" className="btn" onClick={() => setNaming(true)}>Save as preset</button>}
         <button type="button" className="btn" onClick={() => { layout.setMaximized(!layout.maximized); close(); }}>
-          {layout.maximized ? 'Restore' : 'Maximize'}
+          {layout.maximized ? layoutText.restore : layoutText.maximize}
         </button>
-        {layout.canUndo && <button type="button" className="btn" onClick={() => { layout.undo(); close(); }}>Undo layout</button>}
-        <button type="button" className="btn" onClick={() => { layout.setMaximized(false); layout.reset(); close(); }}>Reset layout</button>
+        {layout.canUndo && <button type="button" className="btn" onClick={() => { layout.undo(); close(); }}>{layoutText.undo}</button>}
+        <button type="button" className="btn" onClick={() => { layout.setMaximized(false); layout.reset(); close(); }}>{layoutText.reset}</button>
       </div>
     </div>}
-    {layout.saveError && <span className="ov-label" role="status">Could not save layout. Try again.</span>}
+    {deleting && <Confirm title={`Delete preset ${deleting}?`}
+      body="The preset is removed from this project. The layout on screen stays as it is."
+      action="Delete preset" onCancel={() => setDeleting(null)}
+      onConfirm={() => { const target = deleting; setDeleting(null); layout.deletePreset(target); }} />}
+    {layout.saveError && <span className="ov-label" role="status">Could not save the layout because browser storage is full or blocked. Free some space or allow site storage, then try again.</span>}
   </>;
 }
 
@@ -242,9 +288,15 @@ export function OverviewDivider({ layout }: { layout: LayoutControls }) {
     }} />;
 }
 
+/** Titles of open instance panes ("chat:<id>", "terminal:<id>"), set by the workspace as it renders them. */
+export const paneTitles = new Map<string, string>();
+export const chatPaneTitles = paneTitles;
+
 export const paneLabels: Record<WorkspacePane, string> = new Proxy({
   chat: 'Chat', overview: 'Overview', file: 'File', diff: 'Diff', terminal: 'Terminal', git: 'Git',
-} as Record<WorkspacePane, string>, { get: (labels, key: string) => labels[key as WorkspacePane] ?? (key.startsWith('file:') ? key.slice(5).split(/[\\/]/).pop() : (key.startsWith('browser:') ? 'Browser ' : 'Terminal ') + key.slice(key.indexOf(':') + 1, key.indexOf(':') + 9)) });
+} as Record<WorkspacePane, string>, { get: (labels, key: string) => labels[key as WorkspacePane] ?? paneTitles.get(key) ?? (key.startsWith('file:') ? key.slice(5).split(/[\\/]/).pop()
+  : key.startsWith('chat:') ? 'Chat'
+  : (key.startsWith('browser:') ? 'Browser ' : 'Terminal ') + key.slice(key.indexOf(':') + 1, key.indexOf(':') + 9)) });
 
 export function MovePaneControl({ panes, move, canUndo, onUndo }: {
   panes: WorkspacePane[];
@@ -282,7 +334,7 @@ export function MovePaneControl({ panes, move, canUndo, onUndo }: {
       </Select></label>
       <div style={{ display: 'flex', gap: 'var(--s2)' }}>
         <button type="submit" className="btn" disabled={pane === target || !panes.includes(pane) || !panes.includes(target)}>Move pane</button>
-        {canUndo && onUndo && <button type="button" className="btn" onClick={() => { onUndo(); close(); }}>Undo</button>}
+        {canUndo && onUndo && <button type="button" className="btn" onClick={() => { onUndo(); close(); }}>{layoutText.undo}</button>}
       </div>
     </form>
   </details>;

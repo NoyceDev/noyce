@@ -431,7 +431,14 @@ impl SourceAdapter for CodexAdapter {
                 let sess = current_session.get_or_insert_with(|| Session {
                     id: session_id.clone(),
                     agent: AgentId::Codex,
-                    surface: Surface::DesktopApp,
+                    // A later chunk has no header to read the surface from. `Cli` keeps the one
+                    // already stored; claiming the desktop app here unbound a CLI chat Noyce
+                    // started from its host, so a scheduled Codex run never finished.
+                    surface: if ctx.source_offset > 0 {
+                        Surface::Cli
+                    } else {
+                        Surface::DesktopApp
+                    },
                     project_id: default_project.id.clone(),
                     parent_session_id: self.parent_session_id.clone(),
                     model: self.active_model.clone(),

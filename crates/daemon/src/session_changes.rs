@@ -160,18 +160,62 @@ async fn repo_scope(workspace: &Path) -> (std::path::PathBuf, Option<String>) {
     }
 }
 
+/// Largest `context` a review may ask for; any file this long is over the output limit anyway.
+const MAX_DIFF_CONTEXT: u64 = 1_000_000;
+
+/// How one file's diff is read when the diff pane asks for more than the changed lines.
+#[derive(Debug, Default, Clone, Copy)]
+struct FileDiffOptions<'a> {
+    /// Unchanged lines around each change (`git diff --unified`); a large number gives the whole file.
+    context: Option<u32>,
+    /// The file's name before a rename, so git pairs both names instead of showing an added file.
+    old_path: Option<&'a str>,
+}
+
+impl<'a> FileDiffOptions<'a> {
+    fn from_request(request: &'a Value) -> Self {
+        Self {
+            context: request
+                .get("context")
+                .and_then(Value::as_u64)
+                .map(|lines| u32::try_from(lines.min(MAX_DIFF_CONTEXT)).unwrap_or(u32::MAX)),
+            old_path: request.get("old_path").and_then(Value::as_str),
+        }
+    }
+}
+
+fn valid_relative_path(path: &str) -> bool {
+    !path.is_empty()
+        && Path::new(path)
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+}
+
 async fn collect_changes(
     workspace: &Path,
     path: Option<&str>,
 ) -> Result<SessionChanges, ChangesError> {
-    if let Some(path) = path
-        && (path.is_empty()
-            || !Path::new(path)
-                .components()
-                .all(|part| matches!(part, std::path::Component::Normal(_))))
+    collect_file_changes(workspace, path, FileDiffOptions::default()).await
+}
+
+async fn collect_file_changes(
+    workspace: &Path,
+    path: Option<&str>,
+    options: FileDiffOptions<'_>,
+) -> Result<SessionChanges, ChangesError> {
+    if path.is_some_and(|path| !valid_relative_path(path))
+        || options
+            .old_path
+            .is_some_and(|old| !valid_relative_path(old))
     {
         return Err(ChangesError::InvalidPath);
     }
+    // Context and the old name only describe one file's diff.
+    let options = if path.is_some() {
+        options
+    } else {
+        FileDiffOptions::default()
+    };
     let canonical = workspace
         .canonicalize()
         .map_err(|_| ChangesError::NotGitRepo)?;
@@ -204,11 +248,25 @@ async fn collect_changes(
         (Some(prefix), None) => Some(prefix.clone()),
         (None, path) => path.map(str::to_owned),
     };
+    let old_path = match (&prefix, options.old_path) {
+        (Some(prefix), Some(old)) if !old.starts_with(&format!("{prefix}/")) => {
+            Some(format!("{prefix}/{old}"))
+        }
+        (_, old) => old.map(str::to_owned),
+    };
     let path = path.as_deref();
     let whole_scope = prefix.is_some() && path == prefix.as_deref();
-    let mut args = vec!["diff", "--no-ext-diff", "--no-textconv", &base];
+    let unified = options.context.map(|lines| format!("--unified={lines}"));
+    let mut args = vec!["diff", "--no-ext-diff", "--no-textconv"];
+    if let Some(unified) = &unified {
+        args.push(unified);
+    }
+    args.push(&base);
     if let Some(path) = path {
         args.extend(["--", path]);
+        if let Some(old) = old_path.as_deref().filter(|old| *old != path) {
+            args.push(old);
+        }
     }
     let (diff, diff_lossy, truncated) = match run_git_readonly(&root, &args).await {
         Ok((diff, lossy)) => (diff, lossy, false),
@@ -351,6 +409,10 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
     let Some(session_id) = request.get("session_id").and_then(Value::as_str) else {
         return json!({"type": "error", "message": "Missing session"});
     };
+    // A chat whose agent runs on an SSH target: read git on that host.
+    if let Some(reply) = crate::ssh_remote::changes_for(db, session_id, request).await {
+        return reply;
+    }
     let workspace = {
         let db = db.lock().await;
         match resolve_session_workspace(&db, session_id) {
@@ -358,7 +420,13 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             Err(message) => return json!({"type": "error", "message": message}),
         }
     };
-    match collect_changes(&workspace, request.get("path").and_then(Value::as_str)).await {
+    match collect_file_changes(
+        &workspace,
+        request.get("path").and_then(Value::as_str),
+        FileDiffOptions::from_request(request),
+    )
+    .await
+    {
         Ok(changes) => json!({
             "type": "changes",
             "session_id": session_id,
@@ -675,6 +743,80 @@ mod tests {
         )
         .await;
         assert_eq!(rejected["type"], "error");
+    }
+
+    #[tokio::test]
+    async fn one_file_diff_can_carry_the_whole_file_and_both_names_of_a_rename() {
+        let repo = tempfile::tempdir().expect("repo");
+        let git = |args: &[&str]| {
+            assert!(
+                std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(repo.path())
+                    .output()
+                    .expect("git")
+                    .status
+                    .success()
+            );
+        };
+        git(&["init"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "user.name", "Test"]);
+        let lines: Vec<String> = (1..=40).map(|n| format!("line {n}")).collect();
+        std::fs::write(repo.path().join("long.txt"), lines.join("\n") + "\n").expect("long");
+        std::fs::write(repo.path().join("before.txt"), lines.join("\n") + "\n").expect("before");
+        git(&["add", "."]);
+        git(&["commit", "-m", "base"]);
+        let mut edited = lines.clone();
+        edited[19] = "line twenty".to_owned();
+        std::fs::write(repo.path().join("long.txt"), edited.join("\n") + "\n").expect("edit");
+        git(&["mv", "before.txt", "after.txt"]);
+        std::fs::write(repo.path().join("after.txt"), edited.join("\n") + "\n").expect("edit");
+        let db = seeded_db_with_session("codex:context", repo.path());
+
+        let short = remote_command(
+            &db,
+            &json!({"session_id": "codex:context", "path": "long.txt"}),
+        )
+        .await;
+        let short = short["diff"].as_str().expect("diff");
+        assert!(short.contains("+line twenty"), "{short}");
+        assert!(
+            !short.contains(" line 1\n"),
+            "the usual diff keeps three lines of context: {short}"
+        );
+
+        let full = remote_command(
+            &db,
+            &json!({"session_id": "codex:context", "path": "long.txt", "context": 5_000_000_u64}),
+        )
+        .await;
+        assert_eq!(full["type"], "changes", "{full}");
+        let full = full["diff"].as_str().expect("diff");
+        assert!(full.contains("@@ -1,40 +1,40 @@"), "{full}");
+        assert!(
+            full.contains(" line 1\n") && full.contains(" line 40\n"),
+            "{full}"
+        );
+
+        let renamed = remote_command(
+            &db,
+            &json!({"session_id": "codex:context", "path": "after.txt", "old_path": "before.txt", "context": 1_000_000_u64}),
+        )
+        .await;
+        let renamed = renamed["diff"].as_str().expect("diff");
+        assert!(renamed.contains("rename from before.txt"), "{renamed}");
+        assert!(
+            renamed.contains(" line 1\n") && renamed.contains("+line twenty"),
+            "{renamed}"
+        );
+
+        let escaped = remote_command(
+            &db,
+            &json!({"session_id": "codex:context", "path": "after.txt", "old_path": "../before.txt"}),
+        )
+        .await;
+        assert_eq!(escaped["type"], "error");
     }
 
     #[tokio::test]

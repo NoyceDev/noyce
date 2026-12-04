@@ -76,7 +76,9 @@ test('keyboard shortcuts map to browser actions only with the right modifiers', 
   assert.equal(shortcutFor({ type: 'keyDown', key: '=', control: true }), 'zoom-in');
   assert.equal(shortcutFor({ type: 'keyDown', key: '-', control: true }), 'zoom-out');
   assert.equal(shortcutFor({ type: 'keyDown', key: '0', control: true }), 'zoom-reset');
-  assert.equal(shortcutFor({ type: 'keyDown', key: 'p', control: true }), 'print');
+  assert.equal(shortcutFor({ type: 'keyDown', key: 'p', control: true }), 'quick-open');
+  assert.equal(shortcutFor({ type: 'keyDown', key: 'P', control: true, shift: true }), 'commands');
+  assert.equal(shortcutFor({ type: 'keyDown', key: 'k', meta: true }), 'search');
   assert.equal(shortcutFor({ type: 'keyDown', key: 'F12' }), 'devtools');
   assert.equal(shortcutFor({ type: 'keyUp', key: 'f', control: true }), null);
   assert.equal(shortcutFor({ type: 'keyDown', key: 'f' }), null);

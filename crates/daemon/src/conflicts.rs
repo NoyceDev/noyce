@@ -110,6 +110,9 @@ async fn rev(dir: &Path, spec: &str) -> Option<String> {
 
 /// Builds a temporary tree of the working state without touching the real index or files.
 async fn working_tree(dir: &Path) -> Option<String> {
+    if let Some(tree) = crate::ssh_host::scoped_working_tree(dir).await {
+        return tree;
+    }
     let gitdir = wt::run("git", dir, &["rev-parse", "--absolute-git-dir"])
         .await
         .ok()?;
@@ -326,6 +329,57 @@ fn entry(snap: &Snapshot, collisions: Vec<Collision>, error: Option<Explained>) 
     }
 }
 
+/// The predicted conflicts of a worktree with its base branch.
+async fn base_collision(snap: &Snapshot) -> Result<Option<Collision>, Explained> {
+    let repo = Path::new(&snap.record.repo);
+    let base_ref = format!("refs/heads/{}^{{commit}}", snap.record.base_branch);
+    let Some(base) = rev(repo, &base_ref).await else {
+        return Err(Explained {
+            what: "Could not compare with the base branch.".into(),
+            why: format!(
+                "The branch {} no longer exists in the repository.",
+                snap.record.base_branch
+            ),
+            recovery: format!(
+                "Recreate {} (for example `git branch {} {}`), or merge this worktree by hand.",
+                snap.record.base_branch,
+                snap.record.base_branch,
+                snap.record.base_commit.chars().take(12).collect::<String>()
+            ),
+        });
+    };
+    let files = predict(repo, &snap.key, &snap.commit, &base, &base).await?;
+    Ok((!files.is_empty()).then(|| Collision {
+        with: "base".into(),
+        session_id: None,
+        branch: snap.record.base_branch.clone(),
+        files,
+        hint: base_hint(&snap.record.branch, &snap.record.base_branch),
+    }))
+}
+
+/// One worktree checked against its base branch. A chat on an SSH target is checked this way,
+/// in its scope, so git runs on its host.
+pub(crate) async fn check_against_base(record: &WorktreeRecord) -> Entry {
+    let snap = match snapshot(record).await {
+        Ok(snap) => snap,
+        Err(error) => {
+            let dead = Snapshot {
+                record: record.clone(),
+                commit: String::new(),
+                key: String::new(),
+                uncommitted: "none",
+                note: None,
+            };
+            return entry(&dead, Vec::new(), Some(error));
+        }
+    };
+    match base_collision(&snap).await {
+        Ok(found) => entry(&snap, found.into_iter().collect(), None),
+        Err(error) => entry(&snap, Vec::new(), Some(error)),
+    }
+}
+
 /// Computes a fresh report for the managed worktrees under `root`.
 pub(crate) async fn scan(root: &Path) -> Report {
     let mut records: Vec<WorktreeRecord> = wt::record_index(root)
@@ -355,39 +409,12 @@ pub(crate) async fn scan(root: &Path) -> Report {
         };
         let repo = Path::new(&snap.record.repo);
         let mut collisions = Vec::new();
-        let base_ref = format!("refs/heads/{}^{{commit}}", snap.record.base_branch);
-        match rev(repo, &base_ref).await {
-            None => {
-                let error = Explained {
-                    what: "Could not compare with the base branch.".into(),
-                    why: format!(
-                        "The branch {} no longer exists in the repository.",
-                        snap.record.base_branch
-                    ),
-                    recovery: format!(
-                        "Recreate {} (for example `git branch {} {}`), or merge this worktree by hand.",
-                        snap.record.base_branch,
-                        snap.record.base_branch,
-                        snap.record.base_commit.chars().take(12).collect::<String>()
-                    ),
-                };
+        match base_collision(snap).await {
+            Ok(found) => collisions.extend(found),
+            Err(error) => {
                 items.push(entry(snap, collisions, Some(error)));
                 continue;
             }
-            Some(base) => match predict(repo, &snap.key, &snap.commit, &base, &base).await {
-                Ok(files) if !files.is_empty() => collisions.push(Collision {
-                    with: "base".into(),
-                    session_id: None,
-                    branch: snap.record.base_branch.clone(),
-                    files,
-                    hint: base_hint(&snap.record.branch, &snap.record.base_branch),
-                }),
-                Ok(_) => {}
-                Err(error) => {
-                    items.push(entry(snap, collisions, Some(error)));
-                    continue;
-                }
-            },
         }
         for (j, other) in snaps.iter().enumerate() {
             let Ok(other) = other else { continue };
@@ -559,23 +586,31 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             .get("refresh")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let report = latest_or_refresh(&root, force).await;
+        let mut report = latest_or_refresh(&root, force).await;
+        // Worktrees of chats on SSH targets, checked on their hosts.
+        report
+            .items
+            .extend(crate::ssh_host::conflict_entries(db, force).await);
         return json!({"type": "conflicts", "report": report});
     }
     let Some(id) = request.get("session_id").and_then(Value::as_str) else {
         return json!({"type": "error", "message": "Choose a worktree first."});
     };
-    let record = match crate::worktree_api::find(db, &root, id).await {
-        Ok(record) => record,
-        Err(error) => return json!({"type": "error", "message": error.to_string()}),
-    };
-    let report = latest_or_refresh(&root, false).await;
     let with = request.get("with_session_id").and_then(Value::as_str);
-    let text = report
-        .items
-        .iter()
-        .find(|e| e.session_id == record.session_id)
-        .and_then(|e| agent_message(e, with));
+    let text = if let Some(remote) = crate::ssh_host::conflict_entry(db, id).await {
+        agent_message(&remote, with)
+    } else {
+        let record = match crate::worktree_api::find(db, &root, id).await {
+            Ok(record) => record,
+            Err(error) => return json!({"type": "error", "message": error.to_string()}),
+        };
+        let report = latest_or_refresh(&root, false).await;
+        report
+            .items
+            .iter()
+            .find(|e| e.session_id == record.session_id)
+            .and_then(|e| agent_message(e, with))
+    };
     let Some(text) = text else {
         return json!({"type": "error", "message": "There is no conflict to report for this worktree any more. Press Check again to refresh."});
     };
@@ -700,6 +735,9 @@ mod tests {
 
     #[tokio::test]
     async fn predicts_base_and_pairwise_conflicts_without_touching_worktrees() {
+        if !merge_tree_writes_trees() {
+            return;
+        }
         let repo = repo();
         let home = tempfile::tempdir().expect("home");
         let a = add(repo.path(), home.path(), "sess-a").await;
@@ -732,8 +770,32 @@ mod tests {
         assert_eq!(ea.uncommitted, "none");
     }
 
+    /// `git merge-tree --write-tree` arrived in git 2.38; older hosts (such as Ubuntu 22.04's 2.34)
+    /// cannot run these checks, and Noyce explains that to the person instead.
+    fn merge_tree_writes_trees() -> bool {
+        let out = std::process::Command::new("git").arg("--version").output();
+        let text = out
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default();
+        let mut parts = text
+            .split_whitespace()
+            .nth(2)
+            .unwrap_or_default()
+            .split('.')
+            .map(|p| p.parse::<u32>().unwrap_or(0));
+        let (major, minor) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
+        let ok = (major, minor) >= (2, 38);
+        if !ok {
+            eprintln!("skipped: git {major}.{minor} has no merge-tree --write-tree (needs 2.38)");
+        }
+        ok
+    }
+
     #[tokio::test]
     async fn disjoint_work_is_clean() {
+        if !merge_tree_writes_trees() {
+            return;
+        }
         let repo = repo();
         let home = tempfile::tempdir().expect("home");
         let a = add(repo.path(), home.path(), "sess-a").await;
@@ -751,6 +813,9 @@ mod tests {
 
     #[tokio::test]
     async fn uncommitted_changes_are_included_and_the_index_is_untouched() {
+        if !merge_tree_writes_trees() {
+            return;
+        }
         let repo = repo();
         let home = tempfile::tempdir().expect("home");
         let a = add(repo.path(), home.path(), "sess-a").await;

@@ -2,9 +2,10 @@
 //! folder-trust question or another setup screen, and confirms folder trust for one explicit
 //! click from the console or a paired phone.
 //!
-//! Nothing here answers an agent on Noyce's own initiative, and nothing but the
-//! folder-trust question can be answered from here: a login, key or update screen is only
-//! reported, so the person opens the agent terminal for it.
+//! Nothing here answers an agent on Noyce's own initiative except the folder-trust question
+//! in a project the person trusted (Project trust), and nothing but that question can be
+//! answered from here: a login, key or update screen is only reported, so the person opens
+//! the agent terminal for it.
 
 use crate::api::{AppState, validate_auth};
 use axum::{
@@ -51,10 +52,15 @@ pub(crate) async fn status(db: &Arc<Mutex<Database>>, id: &str) -> Value {
         return json!({"type": "setup", "session_id": id, "blocker": null});
     };
     let mut blocker = noyce_pty::setup_blocker(&record).await;
+    // A project trusted at any level (Project trust) answers the folder question itself.
     if blocker == Some(SetupBlocker::TrustFolder)
-        && crate::approvals::project_trusted(db, id, &record.agent, "TrustFolder").await
+        && (crate::project_trust::answers_folder_question(&record.repo_path)
+            || crate::approvals::project_trusted(db, id, &record.agent, "TrustFolder").await)
         && noyce_pty::confirm_trust(&record).await.unwrap_or(false)
     {
+        blocker = None;
+    }
+    if blocker == Some(SetupBlocker::Setup) && answer_attachment_folder(&record).await {
         blocker = None;
     }
     json!({
@@ -67,6 +73,82 @@ pub(crate) async fn status(db: &Arc<Mutex<Database>>, id: &str) -> Value {
         // Only a protocol host reports this; null means "ask the transcript", as before.
         "busy": noyce_pty::turn_busy(&record).await,
     })
+}
+
+/// Whether `screen` shows Claude Code's "Adding a new directory" question for a folder inside
+/// Noyce's own attachments folder `root` (Noyce passes it with `--add-dir`). Any other folder,
+/// or any other screen, is never answered. The path may wrap across lines, so spaces and line
+/// breaks are ignored on both sides; a WSL view (`/mnt/c/...`) matches its Windows folder.
+pub(crate) fn attachment_folder_question(screen: &str, root: &std::path::Path) -> bool {
+    const MARK: &str = "Adding a new directory:";
+    let Some(at) = screen.rfind(MARK) else {
+        return false;
+    };
+    let rest = &screen[at + MARK.len()..];
+    let Some(end) = ["This session", "Is this a directory"]
+        .iter()
+        .filter_map(|word| rest.find(word))
+        .min()
+    else {
+        return false;
+    };
+    if !rest.contains("Yes, add it") {
+        return false;
+    }
+    let squeeze = |text: &str| {
+        text.chars()
+            .filter(|c| !c.is_whitespace())
+            .collect::<String>()
+    };
+    let shown = crate::project_trust::normalize(&squeeze(&rest[..end]));
+    let root = crate::project_trust::normalize(&squeeze(&root.to_string_lossy()));
+    !shown.is_empty() && crate::project_trust::within(&shown, &root)
+}
+
+/// Answers "Yes, add it" when Claude Code asks about Noyce's own attachments folder: it is
+/// Noyce's folder, not the person's project, so this applies whatever the project's trust.
+/// Claude starts on "No"; the answer moves down once and confirms only when "Yes" is selected.
+pub(crate) async fn answer_attachment_folder(record: &noyce_pty::SessionRecord) -> bool {
+    if !matches!(record.agent.as_str(), "claude" | "claude-code") {
+        return false;
+    }
+    let screen = || async {
+        noyce_pty::terminal_output(record, Some(u64::MAX), None, None)
+            .await
+            .ok()
+            .and_then(|out| out["screen"].as_str().map(str::to_owned))
+            .unwrap_or_default()
+    };
+    let root = noyce_platform::attachments_root();
+    if !attachment_folder_question(&screen().await, &root) {
+        return false;
+    }
+    let yes_selected = |text: &str| {
+        text.lines().any(|line| {
+            let line = line.trim_start();
+            line.contains("Yes, add it") && (line.starts_with('>') || line.starts_with('\u{276f}'))
+        })
+    };
+    if !yes_selected(&screen().await) {
+        if noyce_pty::send_input_with_id(record, b"\x1b[B", None)
+            .await
+            .is_err()
+        {
+            return false;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    }
+    let now = screen().await;
+    if !(attachment_folder_question(&now, &root) && yes_selected(&now)) {
+        return false;
+    }
+    let answered = noyce_pty::send_input_with_id(record, b"\r", None)
+        .await
+        .is_ok();
+    if answered {
+        tracing::info!("answered Claude Code's question about Noyce's attachments folder");
+    }
+    answered
 }
 
 /// Confirms the folder-trust question the person was shown. `Ok(false)` when that question
@@ -135,6 +217,50 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_noyces_attachments_folder_is_recognised_in_claudes_add_dir_question() {
+        let screen = |path: &str| {
+            format!(
+                " Adding a new directory:\n\n {path}\n\n This session hasn't worked here before. Is this a directory you created or one you trust?\n\n > No, start without it\n   Yes, add it\n"
+            )
+        };
+        let root = std::path::Path::new(r"C:\Users\Me\.noyce\attachments");
+        assert!(attachment_folder_question(
+            &screen(r"C:\Users\Me\.noyce\attachments\chat-1"),
+            root
+        ));
+        // Wrapped across lines at a narrow width, and the WSL view of the same folder.
+        assert!(attachment_folder_question(
+            &screen("C:\\Users\\Me\\.noyce\\attach\n ments\\chat-1"),
+            root
+        ));
+        assert!(attachment_folder_question(
+            &screen("/mnt/c/Users/Me/.noyce/attachments/chat-1"),
+            root
+        ));
+        // Any other folder, a neighbour with the same start, or another screen: never.
+        assert!(!attachment_folder_question(
+            &screen(r"C:\Users\Me\code\app"),
+            root
+        ));
+        assert!(!attachment_folder_question(
+            &screen(r"C:\Users\Me\.noyce\attachments-evil\x"),
+            root
+        ));
+        assert!(!attachment_folder_question(
+            &screen(r"C:\Users\Me\.noyce"),
+            root
+        ));
+        assert!(!attachment_folder_question(
+            " Accessing workspace:\n C:\\Users\\Me\\.noyce\\attachments\n Yes, I trust this folder",
+            root
+        ));
+        assert!(!attachment_folder_question(
+            &screen(r"C:\Users\Me\.noyce\attachments\x").replace("Yes, add it", "Yes"),
+            root
+        ));
+    }
 
     #[tokio::test]
     async fn an_unknown_conversation_reports_no_blocker_and_cannot_be_trusted() {

@@ -1,11 +1,12 @@
-//! SSH workspaces and loopback-scoped port forwarding (`24-ssh`).
+//! SSH targets and loopback-scoped port forwarding (`24-ssh`). Agents, worktrees and
+//! changes on a target live in [`crate::ssh_remote`].
 
 use noyce_store::Database;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::process::{Child, Command, Stdio};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use tokio::sync::Mutex as AsyncMutex;
 
 const PREF_KEY: &str = "ssh_targets";
@@ -138,12 +139,37 @@ fn valid_cwd(cwd: &str) -> bool {
     !cwd.is_empty() && cwd.len() <= 512 && !cwd.chars().any(char::is_control)
 }
 
-fn destination(target: &SshTarget) -> String {
+pub(crate) fn destination(target: &SshTarget) -> String {
     match target.user.as_deref().filter(|u| !u.is_empty()) {
         Some(user) => format!("{user}@{}", target.host),
         None => target.host.clone(),
     }
 }
+
+/// How a target is named in the UI: `user@host`, plus `:port` when it is not the default.
+pub(crate) fn label(target: &SshTarget) -> String {
+    match target.port.filter(|port| *port != 22) {
+        Some(port) => format!("{}:{port}", destination(target)),
+        None => destination(target),
+    }
+}
+
+/// The command a person runs in their own terminal to connect (and trust a host key).
+pub(crate) fn manual_command(target: &SshTarget) -> String {
+    match target.port.filter(|port| *port != 22) {
+        Some(port) => format!("ssh -p {port} {}", destination(target)),
+        None => format!("ssh {}", destination(target)),
+    }
+}
+
+/// The system `ssh` client on PATH (Noyce uses the person's own OpenSSH, config and agent).
+pub(crate) fn ssh_program() -> Option<String> {
+    noyce_platform::executables::resolve_terminal_executable("ssh")
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
+/// Plain reason, with the fix, when the ssh client itself is missing.
+pub(crate) const SSH_MISSING: &str = "The ssh command is not installed on this computer, so Noyce cannot connect. Install the OpenSSH client (on Windows: Settings > System > Optional features > OpenSSH Client), then try again.";
 
 /// Builds strict system `ssh` arguments for verified host identity (never disables host-key checking).
 pub(crate) fn build_ssh_args(target: &SshTarget) -> Vec<String> {
@@ -184,16 +210,35 @@ pub(crate) fn build_tunnel_args(
     args
 }
 
-/// Classifies SSH stderr into actionable user-facing error codes and messages.
-pub(crate) fn classify_ssh_error(stderr: &str) -> (&'static str, String) {
+/// Classifies SSH stderr into an error code and a plain message for `target`, with the fix.
+/// Unknown and changed host keys are never accepted on the person's behalf.
+pub(crate) fn classify(target: &SshTarget, stderr: &str) -> (&'static str, String) {
     let lower = stderr.to_ascii_lowercase();
+    let name = label(target);
+    let command = manual_command(target);
     if lower.contains("remote host identification has changed")
-        || lower.contains("host key verification failed")
+        || (lower.contains("host key for") && lower.contains("has changed"))
+    {
+        let known = match target.port.filter(|port| *port != 22) {
+            Some(port) => format!("'[{}]:{port}'", target.host),
+            None => target.host.clone(),
+        };
+        return (
+            "host_key_changed",
+            format!(
+                "The host key of {name} changed since the last connection, so Noyce did not connect. This happens when a server is reinstalled, and also when someone intercepts the connection. Check with the owner of {name} first. If the change is expected, run `ssh-keygen -R {known}` and then `{command}` in a terminal on this computer to trust the new key, then press Test again."
+            ),
+        );
+    }
+    if lower.contains("host key verification failed")
+        || lower.contains("no matching host key")
+        || lower.contains("host key is known for")
     {
         return (
-            "host_key_mismatch",
-            "Host key mismatch or unknown host. Verify ~/.ssh/known_hosts before retrying."
-                .to_owned(),
+            "host_key_unknown",
+            format!(
+                "Noyce has not seen the host key of {name} before, so it did not connect. Noyce never trusts a new host key on its own. To trust it, run `{command}` in a terminal on this computer, check that the fingerprint matches the server, and answer yes. Then press Test again."
+            ),
         );
     }
     if lower.contains("address already in use")
@@ -202,34 +247,66 @@ pub(crate) fn classify_ssh_error(stderr: &str) -> (&'static str, String) {
     {
         return (
             "duplicate_port",
-            "Local port is already in use. Choose a different loopback port.".to_owned(),
+            "That port on this computer is already in use. Choose a different port here."
+                .to_owned(),
         );
     }
-    if lower.contains("connection timed out")
-        || lower.contains("connection reset")
-        || lower.contains("broken pipe")
-        || lower.contains("network is unreachable")
-        || lower.contains("no route to host")
-        || lower.contains("could not resolve hostname")
+    let unreachable = [
+        (
+            "could not resolve hostname",
+            "the host name could not be found",
+        ),
+        (
+            "name or service not known",
+            "the host name could not be found",
+        ),
+        ("connection refused", "the connection was refused"),
+        ("connection timed out", "the connection timed out"),
+        ("operation timed out", "the connection timed out"),
+        ("no route to host", "there is no route to it"),
+        ("network is unreachable", "the network is unreachable"),
+        ("connection reset", "the connection was reset"),
+        ("broken pipe", "the connection broke"),
+        ("connection closed", "the connection was closed"),
+        ("timeout, server", "the connection stopped answering"),
+        ("closed by remote host", "the connection was closed"),
+    ];
+    if let Some((_, why)) = unreachable
+        .iter()
+        .find(|(needle, _)| lower.contains(needle))
     {
         return (
-            "network_lost",
-            "Network connection lost or SSH host unreachable.".to_owned(),
+            "unreachable",
+            format!(
+                "Noyce could not reach {name}: {why}. Check the host name and port, that the machine is on and runs SSH, and your network or VPN. Then try again."
+            ),
         );
     }
-    if lower.contains("permission denied") {
+    if lower.contains("permission denied") || lower.contains("too many authentication failures") {
         return (
             "auth_failed",
-            "SSH authentication failed. Check your user-managed SSH keys or ssh-agent.".to_owned(),
+            format!(
+                "{name} refused the sign-in. Noyce signs in with your own SSH keys, ssh-agent and SSH config, and never asks for or stores a password. Add your public key to ~/.ssh/authorized_keys on that machine (for example with ssh-copy-id), or load your key into ssh-agent. To check, run `{command}` in a terminal, then press Test again."
+            ),
         );
     }
+    let detail = stderr
+        .lines()
+        .map(str::trim)
+        .rfind(|line| !line.is_empty())
+        .unwrap_or("no error text")
+        .chars()
+        .take(200)
+        .collect::<String>();
     (
         "ssh_failed",
-        "SSH command failed. Check host, port, and ~/.ssh/known_hosts.".to_owned(),
+        format!(
+            "SSH to {name} failed ({detail}). Run `{command}` in a terminal on this computer to see the whole error."
+        ),
     )
 }
 
-fn load_targets(db: &Database) -> Vec<SshTarget> {
+pub(crate) fn load_targets(db: &Database) -> Vec<SshTarget> {
     db.conn_query_pref(PREF_KEY)
         .ok()
         .flatten()
@@ -243,18 +320,23 @@ fn save_targets(db: &Database, targets: &[SshTarget]) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-pub(crate) async fn remote_command(db: &AsyncMutex<Database>, request: &Value) -> Value {
+pub(crate) async fn remote_command(db: &Arc<AsyncMutex<Database>>, request: &Value) -> Value {
     match request.get("type").and_then(Value::as_str) {
+        Some(kind) if crate::ssh_remote::handles(kind) => {
+            crate::ssh_remote::remote_command(db, request).await
+        }
         Some("ssh_targets") => {
-            let targets = {
+            let (targets, checks) = {
                 let guard = db.lock().await;
-                load_targets(&guard)
+                (load_targets(&guard), crate::ssh_remote::load_checks(&guard))
             };
             let tunnels = registry()
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .views();
-            json!({"type": "ssh_targets", "targets": targets, "tunnels": tunnels})
+            // Opening the app lists targets: remote agents left running reconnect from here.
+            crate::ssh_remote::resume_watchers(db).await;
+            json!({"type": "ssh_targets", "targets": targets, "tunnels": tunnels, "checks": checks})
         }
         Some("ssh_target_save") => {
             let host = request
@@ -310,6 +392,10 @@ pub(crate) async fn remote_command(db: &AsyncMutex<Database>, request: &Value) -
             let guard = db.lock().await;
             let mut targets = load_targets(&guard);
             if let Some(slot) = targets.iter_mut().find(|t| t.id == target.id) {
+                if *slot != target {
+                    // The old result describes another machine or folder.
+                    crate::ssh_remote::forget_check(&guard, &target.id);
+                }
                 *slot = target.clone();
             } else {
                 targets.push(target.clone());
@@ -333,6 +419,7 @@ pub(crate) async fn remote_command(db: &AsyncMutex<Database>, request: &Value) -
             if let Err(err) = save_targets(&guard, &targets) {
                 return json!({"type": "error", "message": err});
             }
+            crate::ssh_remote::forget_check(&guard, id);
             json!({"type": "ssh_target_deleted", "id": id, "targets": targets})
         }
         Some("ssh_tunnel_open") => {
@@ -373,7 +460,12 @@ pub(crate) async fn remote_command(db: &AsyncMutex<Database>, request: &Value) -
                 }
             }
             let args = build_tunnel_args(&target, local_port, remote_port);
-            let mut child = match Command::new("ssh")
+            let Some(program) = ssh_program() else {
+                return json!({"type": "error", "code": "ssh_missing", "message": SSH_MISSING});
+            };
+            let mut command = Command::new(program);
+            hide_window(&mut command);
+            let mut child = match command
                 .args(&args)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -382,7 +474,7 @@ pub(crate) async fn remote_command(db: &AsyncMutex<Database>, request: &Value) -
             {
                 Ok(child) => child,
                 Err(err) => {
-                    return json!({"type": "error", "message": format!("Could not launch system ssh: {err}")});
+                    return json!({"type": "error", "message": format!("Noyce could not start ssh ({err}). Check that the OpenSSH client is installed, then try again.")});
                 }
             };
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
@@ -392,7 +484,7 @@ pub(crate) async fn remote_command(db: &AsyncMutex<Database>, request: &Value) -
                     .as_ref()
                     .map(|o| String::from_utf8_lossy(&o.stderr).into_owned())
                     .unwrap_or_default();
-                let (code, message) = classify_ssh_error(&stderr);
+                let (code, message) = classify(&target, &stderr);
                 return json!({"type": "error", "code": code, "message": message});
             }
             let mut reg = registry().lock().unwrap_or_else(PoisonError::into_inner);
@@ -437,34 +529,38 @@ pub(crate) async fn remote_command(db: &AsyncMutex<Database>, request: &Value) -
             json!({"type": "ssh_tunnel_closed", "id": tunnel_id})
         }
         Some("ssh_probe") => {
+            // Older apps ask for a probe; it runs the same checks as Test.
             let Some(target_id) = request.get("target_id").and_then(Value::as_str) else {
                 return json!({"type": "error", "message": "Choose an SSH target first."});
             };
-            let target = {
-                let guard = db.lock().await;
-                load_targets(&guard).into_iter().find(|t| t.id == target_id)
-            };
-            let Some(target) = target else {
-                return json!({"type": "error", "message": "SSH target not found."});
-            };
-            let mut args = build_ssh_args(&target);
-            args.push("pwd".to_owned());
-            match Command::new("ssh").args(&args).output() {
-                Ok(out) if out.status.success() => {
-                    json!({"type": "ssh_probe_ok", "target_id": target.id, "host": target.host})
+            let reply = crate::ssh_remote::remote_command(
+                db,
+                &json!({"type": "ssh_check", "target_id": target_id}),
+            )
+            .await;
+            match reply["check"].as_object() {
+                Some(check) if check.get("reachable") == Some(&Value::Bool(true)) => {
+                    json!({"type": "ssh_probe_ok", "target_id": target_id})
                 }
-                Ok(out) => {
-                    let stderr = String::from_utf8_lossy(&out.stderr);
-                    let (code, message) = classify_ssh_error(&stderr);
-                    json!({"type": "error", "code": code, "message": message})
+                Some(check) => {
+                    json!({"type": "error", "code": check.get("error_code"), "message": check.get("error")})
                 }
-                Err(err) => {
-                    json!({"type": "error", "message": format!("Could not run system ssh: {err}")})
-                }
+                None => reply,
             }
         }
         _ => json!({"type": "error", "message": "Unsupported SSH command."}),
     }
+}
+
+/// Keeps a console window from flashing when the Windows app runs ssh.
+pub(crate) fn hide_window(command: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        command.creation_flags(0x0800_0000);
+    }
+    #[cfg(not(windows))]
+    let _ = command;
 }
 
 #[cfg(test)]
@@ -487,25 +583,88 @@ mod tests {
         assert!(args.contains(&"alice@devbox.example.com".to_owned()));
     }
 
+    fn box_target(port: Option<u16>) -> SshTarget {
+        SshTarget {
+            id: "t1".to_owned(),
+            host: "devbox".to_owned(),
+            user: Some("dev".to_owned()),
+            port,
+            cwd: "/srv/app".to_owned(),
+        }
+    }
+
     #[test]
-    fn ssh_error_classifier_detects_host_key_duplicate_port_and_network_loss() {
-        assert_eq!(
-            classify_ssh_error("REMOTE HOST IDENTIFICATION HAS CHANGED!").0,
-            "host_key_mismatch"
+    fn ssh_error_classifier_names_each_failure_with_its_fix() {
+        let target = box_target(Some(2222));
+        let changed = classify(
+            &target,
+            "@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@",
         );
+        assert_eq!(changed.0, "host_key_changed");
+        assert!(
+            changed.1.contains("ssh-keygen -R '[devbox]:2222'"),
+            "{}",
+            changed.1
+        );
+        let unknown = classify(
+            &target,
+            "No ED25519 host key is known for [127.0.0.1]:42222 and you have requested strict checking.\r\nHost key verification failed.",
+        );
+        assert_eq!(unknown.0, "host_key_unknown");
+        assert!(
+            unknown.1.contains("ssh -p 2222 dev@devbox"),
+            "{}",
+            unknown.1
+        );
+        assert!(unknown.1.contains("never trusts a new host key"));
+        let auth = classify(&target, "dev@devbox: Permission denied (publickey).");
+        assert_eq!(auth.0, "auth_failed");
+        assert!(auth.1.contains("never asks for or stores a password"));
+        for (stderr, why) in [
+            (
+                "ssh: connect to host devbox port 22: Connection refused",
+                "refused",
+            ),
+            (
+                "ssh: connect to host devbox port 22: Connection timed out",
+                "timed out",
+            ),
+            (
+                "ssh: Could not resolve hostname devbox: Name or service not known",
+                "could not be found",
+            ),
+            (
+                "Timeout, server devbox not responding.",
+                "stopped answering",
+            ),
+        ] {
+            let (code, message) = classify(&target, stderr);
+            assert_eq!(code, "unreachable", "{stderr}");
+            assert!(message.contains(why), "{message}");
+        }
         assert_eq!(
-            classify_ssh_error("bind [127.0.0.1]:8080: Address already in use").0,
+            classify(&target, "bind [127.0.0.1]:8080: Address already in use").0,
             "duplicate_port"
         );
-        assert_eq!(
-            classify_ssh_error("ssh: connect to host example.com port 22: Connection timed out").0,
-            "network_lost"
+        let other = classify(
+            &box_target(None),
+            "kex_exchange_identification: banner exchange\n",
         );
+        assert_eq!(other.0, "ssh_failed");
+        assert!(other.1.contains("ssh dev@devbox"), "{}", other.1);
+        assert!(!other.1.contains('\u{2014}'));
+    }
+
+    #[test]
+    fn labels_hide_the_default_port() {
+        assert_eq!(label(&box_target(Some(22))), "dev@devbox");
+        assert_eq!(label(&box_target(Some(2200))), "dev@devbox:2200");
+        assert_eq!(manual_command(&box_target(None)), "ssh dev@devbox");
     }
 
     #[tokio::test]
     async fn ssh_target_save_list_and_duplicate_port_guard() {
-        let db = AsyncMutex::new(Database::open_in_memory().expect("db"));
+        let db = Arc::new(AsyncMutex::new(Database::open_in_memory().expect("db")));
         let bad = remote_command(
             &db,
             &json!({"type": "ssh_target_save", "host": "-oProxyCommand=evil", "cwd": "/tmp"}),

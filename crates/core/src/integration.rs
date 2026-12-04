@@ -6,7 +6,7 @@
 //! Entries that do not name one of our programs are never touched.
 
 use serde_json::{Value, json};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Program file names Noyce installs, current names first, then the Gnomcode-era names.
 pub const OWN_PROGRAMS: [&str; 8] = [
@@ -51,6 +51,32 @@ pub fn is_own_hook_handler(handler: &Value) -> bool {
         .and_then(own_program_name)
         .is_some()
         && handler.get("args") == Some(&json!(["hook"]))
+}
+
+/// Whether a Claude config object lists Noyce's MCP server under `mcpServers` (written by
+/// `noyce integrate claude --mcp`, or a Gnomcode-era entry that runs our own program).
+#[must_use]
+pub fn claude_settings_have_mcp_server(settings: &Value) -> bool {
+    let Some(servers) = settings.get("mcpServers").and_then(Value::as_object) else {
+        return false;
+    };
+    servers.contains_key(MCP_KEY)
+        || servers
+            .get(LEGACY_MCP_KEY)
+            .and_then(|server| server.get("command"))
+            .and_then(Value::as_str)
+            .and_then(own_program_name)
+            .is_some()
+}
+
+/// Claude Code's user config file, where it reads user-scope MCP servers (the ones
+/// `claude mcp add --scope user` writes): `.claude.json` in `CLAUDE_CONFIG_DIR` when that is
+/// set (`config_dir`), else in the home folder. Claude Code does not read MCP servers from
+/// `settings.json`, so whether Noyce's server is already registered (and a per-launch copy would
+/// only duplicate it) is [`claude_settings_have_mcp_server`] on this file's contents.
+#[must_use]
+pub fn claude_user_config_path(config_dir: Option<&Path>, home: &Path) -> PathBuf {
+    config_dir.unwrap_or(home).join(".claude.json")
 }
 
 /// Executable part of a status-line command such as `"C:\x\noyce.exe" statusline --origin wsl:U`.
@@ -273,6 +299,31 @@ mod tests {
         assert!(is_own_status_line(
             settings["statusLine"]["command"].as_str().unwrap()
         ));
+    }
+
+    #[test]
+    fn claude_user_config_follows_claude_config_dir() {
+        let home = Path::new("/home/me");
+        assert_eq!(
+            claude_user_config_path(None, home),
+            Path::new("/home/me/.claude.json")
+        );
+        assert_eq!(
+            claude_user_config_path(Some(Path::new("/cfg")), home),
+            Path::new("/cfg/.claude.json")
+        );
+    }
+
+    #[test]
+    fn finds_noyce_mcp_server_in_claude_settings() {
+        assert!(claude_settings_have_mcp_server(
+            &json!({"mcpServers": {"noyce": {"command": "C:/N/noyce-hook.exe", "args": ["mcp-server"]}}})
+        ));
+        assert!(claude_settings_have_mcp_server(&legacy_settings()));
+        assert!(!claude_settings_have_mcp_server(
+            &json!({"mcpServers": {"gnomcode": {"command": "node"}, "other": {}}})
+        ));
+        assert!(!claude_settings_have_mcp_server(&json!({"theme": "dark"})));
     }
 
     #[test]

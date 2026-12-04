@@ -3,6 +3,10 @@
 //! Enforces press-to-talk, local model selection, no remote audio transfers
 //! (no Browser Speech API), editable composer insertion, and explicit
 //! confirmation before terminal input.
+//!
+//! No local speech engine ships yet. `dictation_status` says so with
+//! `engine_available: false`, the app hides its Dictate button, and
+//! `dictation_transcribe` refuses instead of returning made-up text.
 
 use noyce_core::redact::redact_chat_content;
 use noyce_store::Database;
@@ -12,6 +16,9 @@ use tokio::sync::Mutex as AsyncMutex;
 
 const CONFIG_KEY: &str = "dictation_config";
 const AVAILABLE_MODELS: &[&str] = &["whisper-tiny-en", "whisper-base"];
+/// Whether this build can turn recorded audio into text on this computer.
+const ENGINE_AVAILABLE: bool = false;
+const NO_ENGINE: &str = "Dictation is not available: this version of Noyce has no local speech engine, so it cannot turn your voice into text. Type your message instead.";
 
 /// Persisted local dictation preferences.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,6 +71,12 @@ fn ok(request: &Value, mut payload: Value) -> Value {
     payload
 }
 
+/// Turns base64 recorded audio into text with the chosen local model. No engine ships yet,
+/// so this always refuses: dictation never inserts text the user did not say.
+fn transcribe_local(_model: &str, _audio: &str) -> Result<String, String> {
+    Err(NO_ENGINE.to_owned())
+}
+
 pub(crate) async fn remote_command(db: &AsyncMutex<Database>, request: &Value) -> Value {
     let guard = db.lock().await;
     dispatch(&guard, request)
@@ -84,6 +97,8 @@ fn dispatch(db: &Database, request: &Value) -> Value {
                     "type": "dictation_status",
                     "config": cfg,
                     "available_models": AVAILABLE_MODELS,
+                    "engine_available": ENGINE_AVAILABLE,
+                    "unavailable_reason": (!ENGINE_AVAILABLE).then_some(NO_ENGINE),
                     "remote_audio_blocked": true,
                 }),
             )
@@ -166,13 +181,27 @@ fn dispatch(db: &Database, request: &Value) -> Value {
             if cfg.model.is_empty() || cfg.model == "none" {
                 return err(request, "no local speech model selected");
             }
-            let raw = request
-                .get("sample_text")
+            let Some(audio) = request
+                .get("audio")
                 .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("Run cargo test on the workspace");
-            let transcript = redact_chat_content(raw);
+                .filter(|s| !s.trim().is_empty())
+            else {
+                return err(
+                    request,
+                    "No audio was recorded. Select Press to talk, speak, then select Stop & transcribe.",
+                );
+            };
+            let raw = match transcribe_local(&cfg.model, audio) {
+                Ok(text) => text,
+                Err(message) => return err(request, &message),
+            };
+            if raw.trim().is_empty() {
+                return err(
+                    request,
+                    "No speech was heard in the recording. Speak closer to the microphone and try again.",
+                );
+            }
+            let transcript = redact_chat_content(raw.trim());
             let confirmed = request
                 .get("confirmed")
                 .and_then(Value::as_bool)
@@ -256,41 +285,27 @@ mod tests {
     }
 
     #[test]
-    fn inserts_into_composer_and_requires_confirmation_for_terminal() {
+    fn reports_no_engine_and_never_returns_placeholder_text() {
         let (db, _dir) = test_db();
-        let composer = dispatch(
-            &db,
-            &json!({
-                "type": "dictation_transcribe",
-                "target": "composer",
-                "sample_text": "Fix clippy warnings",
-            }),
-        );
-        assert_eq!(composer["type"], "dictation_transcript");
-        assert_eq!(composer["transcript"], "Fix clippy warnings");
-        assert_eq!(composer["local_only"], true);
+        let status = dispatch(&db, &json!({ "type": "dictation_status" }));
+        assert_eq!(status["engine_available"], false);
+        assert_eq!(status["unavailable_reason"], NO_ENGINE);
 
-        let term_wait = dispatch(
-            &db,
-            &json!({
-                "type": "dictation_transcribe",
-                "target": "terminal",
-                "sample_text": "cargo test",
-            }),
-        );
-        assert_eq!(term_wait["type"], "dictation_confirm_terminal");
-        assert_eq!(term_wait["requires_confirmation"], true);
+        let no_audio = dispatch(&db, &json!({ "type": "dictation_transcribe" }));
+        assert_eq!(no_audio["type"], "error");
+        assert!(no_audio.get("transcript").is_none());
 
-        let term_ok = dispatch(
+        // Old clients sent a fixed sample line; it must never come back as a transcript.
+        let sample = dispatch(
             &db,
             &json!({
                 "type": "dictation_transcribe",
-                "target": "terminal",
-                "sample_text": "cargo test",
-                "confirmed": true,
+                "sample_text": "Run cargo test on the workspace",
+                "audio": "AAAA",
             }),
         );
-        assert_eq!(term_ok["type"], "dictation_transcript");
-        assert_eq!(term_ok["target"], "terminal");
+        assert_eq!(sample["type"], "error");
+        assert_eq!(sample["message"], NO_ENGINE);
+        assert!(sample.get("transcript").is_none());
     }
 }

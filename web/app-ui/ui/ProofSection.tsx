@@ -8,6 +8,7 @@ import type {
 } from '../data/source';
 import { Icon } from './Icon';
 import { ImageViewer } from './ImageViewer';
+import { SectionHelp } from './SectionHelp';
 
 const KIND_LABELS: Record<ProofKind, string> = {
   screenshot: 'Screenshot',
@@ -61,6 +62,8 @@ export function ProofSection({
   const [error, setError] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
+  // Screenshots that could not load, with why; Retry clears the entry so it loads again.
+  const [thumbErrors, setThumbErrors] = useState<Record<string, string>>({});
   const [textCache, setTextCache] = useState<Record<string, string>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
@@ -100,11 +103,11 @@ export function ProofSection({
     void load();
   }, [load]);
 
-  // Load screenshot thumbnails
+  // Load screenshot thumbnails. A failure is kept per screenshot and shown with Retry, never as an endless spinner.
   useEffect(() => {
     if (!source.proofContentBlobUrl) return;
     let cancelled = false;
-    const screenshots = items.filter((i) => i.kind === 'screenshot' && !thumbs[i.id]);
+    const screenshots = items.filter((i) => i.kind === 'screenshot' && !thumbs[i.id] && !thumbErrors[i.id]);
     for (const item of screenshots) {
       source
         .proofContentBlobUrl(sessionId, item.id)
@@ -113,14 +116,17 @@ export function ProofSection({
             setThumbs((prev) => ({ ...prev, [item.id]: url }));
           }
         })
-        .catch(() => {
-          // Thumbnail load failure is handled when opened in viewer
+        .catch((e) => {
+          if (cancelled) return;
+          const msg = e instanceof Error && e.message ? e.message.replace(/[.\s]+$/, '') : 'Noyce did not answer';
+          setThumbErrors((prev) => ({ ...prev, [item.id]: msg }));
         });
     }
     return () => {
       cancelled = true;
     };
-  }, [items, sessionId, source, thumbs]);
+  }, [items, sessionId, source, thumbs, thumbErrors]);
+  const retryThumb = (id: string) => setThumbErrors((prev) => { const next = { ...prev }; delete next[id]; return next; });
 
   const selected = items.find((i) => i.id === selectedId) || null;
 
@@ -353,7 +359,9 @@ export function ProofSection({
         <div className="proof-empty">Loading proof...</div>
       ) : items.length === 0 ? (
         <div className="proof-empty">
-          No proof attached yet. Agents can run <code>noyce proof add</code> or you can attach a screenshot or test output here.
+          <SectionHelp doc="proof" topic="Proof">
+            No proof attached yet. Proof is evidence that the work is done, like screenshots, test output or logs, kept with this chat for review. Agents add it with <code>noyce proof add</code>, or use Add proof.
+          </SectionHelp>
         </div>
       ) : (
         <div className="proof-list" role="list">
@@ -376,7 +384,7 @@ export function ProofSection({
                       {thumbs[item.id] ? (
                         <img src={thumbs[item.id]} alt={item.title} />
                       ) : (
-                        <span className="proof-thumb-placeholder">IMG</span>
+                        <span className="proof-thumb-placeholder" title={thumbErrors[item.id] ? 'Could not load this screenshot' : undefined}>{thumbErrors[item.id] ? '!' : 'IMG'}</span>
                       )}
                     </div>
                   ) : (
@@ -450,8 +458,15 @@ export function ProofSection({
                         <div className="proof-image-stage">
                           <ImageViewer src={thumbs[item.id]} alt={item.title} />
                         </div>
+                      ) : thumbErrors[item.id] ? (
+                        <div className="proof-empty proof-image-error" role="alert">
+                          <span>Could not load this screenshot: {thumbErrors[item.id]}. Check that Noyce is running, then retry.</span>
+                          <button type="button" className="btn sm" onClick={() => retryThumb(item.id)}>Retry</button>
+                        </div>
+                      ) : !source.proofContentBlobUrl ? (
+                        <div className="proof-empty">This screenshot cannot be shown on this device. Open the chat in Noyce on the computer to see it.</div>
                       ) : (
-                        <div className="proof-empty">Loading image...</div>
+                        <div className="proof-empty" role="status">Loading image...</div>
                       )
                     ) : (
                       <div className="proof-text-viewer">

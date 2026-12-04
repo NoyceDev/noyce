@@ -1,8 +1,12 @@
 //! File watching, reconciliation, incremental tailing, and checkpointing
 //! of agent logs into the SQLite store (`SPEC §3.5`, `§4.4`).
 
+mod agent_writer;
 mod antigravity;
+pub mod live;
 pub mod watcher;
+
+pub use agent_writer::{AGENT_WRITER_MARKER, agent_writer_folder};
 
 use chrono::Utc;
 use noyce_adapters::{
@@ -46,10 +50,19 @@ pub struct DiscoveredFile {
     pub path: PathBuf,
 }
 
+/// Sizes a directory listing reported for logs on a WSL share, where asking for one file's
+/// size is a round trip and the listing already carries it (Windows reads it from the entry).
+type ListedSizes = std::collections::HashMap<PathBuf, u64>;
+
 /// Recursively scans agent log directories for parseable log files.
 #[must_use]
 pub fn scan_log_files(roots: &[AgentRoot]) -> Vec<DiscoveredFile> {
+    scan_log_files_sized(roots).0
+}
+
+fn scan_log_files_sized(roots: &[AgentRoot]) -> (Vec<DiscoveredFile>, ListedSizes) {
     let mut files = Vec::new();
+    let mut sizes = ListedSizes::new();
     for root in roots {
         if !root.exists {
             continue;
@@ -77,21 +90,79 @@ pub fn scan_log_files(roots: &[AgentRoot]) -> Vec<DiscoveredFile> {
                 }
             }
         } else {
-            collect_files_recursively(root.agent, &root.path, &mut files);
+            // NTFS listings can lag a file another program holds open, so only a WSL share's
+            // listing (read from the Linux side) is trusted for sizes.
+            let listed = noyce_platform::wsl::is_wsl_path(&root.path).then_some(&mut sizes);
+            collect_files_recursively(root.agent, &root.path, &mut files, listed);
         }
     }
-    files
+    (files, sizes)
 }
 
-fn collect_files_recursively(agent: AgentId, dir: &Path, out: &mut Vec<DiscoveredFile>) {
+/// The logs under `roots` that no change notification covers (a WSL share seen from Windows),
+/// with the sizes their directory listing gave: one listing per folder, no file opened.
+#[must_use]
+pub fn list_unwatched_logs(roots: &[AgentRoot]) -> Vec<(DiscoveredFile, u64)> {
+    let unwatched: Vec<AgentRoot> = roots
+        .iter()
+        .filter(|root| noyce_platform::wsl::is_wsl_path(&root.path))
+        .cloned()
+        .collect();
+    if unwatched.is_empty() {
+        return Vec::new();
+    }
+    let (files, sizes) = scan_log_files_sized(&unwatched);
+    files
+        .into_iter()
+        .filter(|file| !is_archived_codex_rollout(&file.path))
+        .filter_map(|file| {
+            let size = *sizes.get(&file.path)?;
+            Some((file, size))
+        })
+        .collect()
+}
+
+/// The agent log at `path`, when it is one under `roots` (a changed path a watcher reported).
+#[must_use]
+pub fn log_file_for(roots: &[AgentRoot], path: &Path) -> Option<DiscoveredFile> {
+    roots
+        .iter()
+        .filter(|root| root.exists)
+        .find(|root| {
+            path.starts_with(&root.path)
+                || path.starts_with(noyce_platform::canonical_watch_path(&root.path))
+        })
+        .filter(|root| is_agent_log_file(root.agent, path) && !is_archived_codex_rollout(path))
+        .map(|root| DiscoveredFile {
+            agent: root.agent,
+            path: path.to_path_buf(),
+        })
+}
+
+fn collect_files_recursively(
+    agent: AgentId,
+    dir: &Path,
+    out: &mut Vec<DiscoveredFile>,
+    mut sizes: Option<&mut ListedSizes>,
+) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
-            collect_files_recursively(agent, &path, out);
+        // The entry's own type costs nothing; asking the path is a call per entry.
+        let is_dir = entry.file_type().map_or_else(
+            |_| path.is_dir(),
+            |kind| kind.is_dir() || kind.is_symlink() && path.is_dir(),
+        );
+        if is_dir {
+            collect_files_recursively(agent, &path, out, sizes.as_deref_mut());
         } else if is_agent_log_file(agent, &path) {
+            if let Some(sizes) = sizes.as_deref_mut()
+                && let Ok(meta) = entry.metadata()
+            {
+                sizes.insert(path.clone(), meta.len());
+            }
             out.push(DiscoveredFile { agent, path });
         }
     }
@@ -285,16 +356,81 @@ pub fn reproject_all(db: &mut Database) -> Result<usize, Error> {
     Ok(changed)
 }
 
+/// What one ingestion pass changed, so live chats can be followed closely and their viewers told.
+#[derive(Debug, Default)]
+pub struct PassReport {
+    /// New token usage records.
+    pub records: u64,
+    /// Log files that had new bytes, with the size read up to and when the file last changed.
+    pub grown: Vec<(DiscoveredFile, u64, Option<std::time::SystemTime>)>,
+    /// Sessions whose chat or metadata were written.
+    pub sessions: std::collections::BTreeSet<String>,
+    /// The agent roots the pass looked in.
+    pub roots: Vec<AgentRoot>,
+    /// Logs that could not be read this time (worth trying again).
+    pub unread: Vec<PathBuf>,
+}
+
 /// Ingests all available agent logs across discovered roots in one synchronous pass.
 ///
 /// # Errors
 /// Returns [`Error`] if database commit or reading fails.
 pub fn ingest_all(db: &mut Database) -> Result<u64, Error> {
+    ingest_all_report(db, &|_| false).map(|report| report.records)
+}
+
+/// Ingests only `files` (logs already known to be live), skipping the tree-wide scan and the
+/// slower whole-store upkeep a full pass does. Reads only bytes appended since the checkpoint.
+///
+/// # Errors
+/// Returns [`Error`] if database commit or reading fails.
+pub fn ingest_paths(
+    db: &mut Database,
+    roots: &[AgentRoot],
+    files: &[DiscoveredFile],
+) -> Result<PassReport, Error> {
+    let mut report = PassReport::default();
+    let agy = if files.iter().any(|f| f.agent == AgentId::Antigravity) {
+        let ids: Vec<&str> = files
+            .iter()
+            .filter(|f| f.agent == AgentId::Antigravity)
+            .map(|f| extract_conversation_id(f.path.to_str().unwrap_or_default()))
+            .collect();
+        antigravity::Catalog::scan_only(roots, &ids)
+    } else {
+        antigravity::Catalog::default()
+    };
+    report.records = ingest_file_list(db, &agy, files, &ListedSizes::new(), false, &mut report)?.0;
+    Ok(report)
+}
+
+/// [`ingest_all`], also reporting which files grew and which sessions changed. Logs for which
+/// `followed` is true are left to whoever follows them (see [`ingest_paths`]).
+///
+/// # Errors
+/// Returns [`Error`] if database commit or reading fails.
+pub fn ingest_all_report(
+    db: &mut Database,
+    followed: &dyn Fn(&Path) -> bool,
+) -> Result<PassReport, Error> {
+    let mut report = PassReport::default();
     reproject_all(db)?;
     let roots = discover_agent_roots();
-    let discovered = scan_log_files(&roots);
+    let (mut discovered, sizes) = scan_log_files_sized(&roots);
     let repair_chat_format = db.chat_format_needs_repair()?;
-    let total = ingest_files(db, &roots, &discovered, repair_chat_format)?;
+    if !repair_chat_format {
+        discovered.retain(|file| !followed(&file.path));
+    }
+    let total = ingest_files_report(
+        db,
+        &roots,
+        &discovered,
+        &sizes,
+        repair_chat_format,
+        &mut report,
+    )?;
+    report.records = total;
+    report.roots = roots;
     // The host's readings plus one file per WSL distro whose Claude Code was integrated.
     let home = noyce_platform::noyce_home();
     let mut files = vec![home.join(CLAUDE_LIMITS_FILE)];
@@ -308,7 +444,7 @@ pub fn ingest_all(db: &mut Database) -> Result<u64, Error> {
     for file in files {
         ingest_claude_status_limits(db, &file)?;
     }
-    Ok(total)
+    Ok(report)
 }
 
 /// Written by `noyce statusline` from Claude Code's status line input.
@@ -357,19 +493,81 @@ fn ingest_claude_status_limits(db: &mut Database, path: &Path) -> Result<(), Err
     Ok(())
 }
 
+#[cfg(test)]
 fn ingest_files(
     db: &mut Database,
     roots: &[AgentRoot],
     discovered: &[DiscoveredFile],
     repair_chat_format: bool,
 ) -> Result<u64, Error> {
+    ingest_files_report(
+        db,
+        roots,
+        discovered,
+        &ListedSizes::new(),
+        repair_chat_format,
+        &mut PassReport::default(),
+    )
+}
+
+fn ingest_files_report(
+    db: &mut Database,
+    roots: &[AgentRoot],
+    discovered: &[DiscoveredFile],
+    sizes: &ListedSizes,
+    repair_chat_format: bool,
+    report: &mut PassReport,
+) -> Result<u64, Error> {
+    let agy = antigravity::Catalog::scan(roots);
+    let (mut total_records_ingested, repair_complete) =
+        ingest_file_list(db, &agy, discovered, sizes, repair_chat_format, report)?;
+
+    if repair_chat_format {
+        if repair_complete {
+            db.finish_chat_format_repair()?;
+        }
+        return ingest_files_report(db, roots, discovered, sizes, false, report);
+    }
+    refresh_native_titles(db, roots)?;
+    agy.repair_surfaces(db)?;
+    total_records_ingested += antigravity::ingest_trajectories(db, &agy)?;
+
+    let detected_subs = detect_local_subscriptions();
+    let _ = db.auto_populate_subscriptions(
+        detected_subs.anthropic.map(|(p, _)| p),
+        detected_subs.google.map(|(p, _)| p),
+    );
+
+    Ok(total_records_ingested)
+}
+
+static ONE_FILE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Reads each file from its checkpoint and commits what it parsed. Returns the usage records
+/// added and whether every file could be read (a chat-format repair only finishes then).
+fn ingest_file_list(
+    db: &mut Database,
+    agy: &antigravity::Catalog,
+    discovered: &[DiscoveredFile],
+    sizes: &ListedSizes,
+    repair_chat_format: bool,
+    report: &mut PassReport,
+) -> Result<(u64, bool), Error> {
     let mut total_records_ingested = 0;
     let mut repair_complete = true;
 
-    let agy_fallback_model = read_antigravity_fallback_model();
-    let agy = antigravity::Catalog::scan(roots);
+    let agy_fallback_model = if discovered.iter().any(|f| f.agent == AgentId::Antigravity) {
+        read_antigravity_fallback_model()
+    } else {
+        None
+    };
 
     for file in discovered {
+        // From the checkpoint read to its commit, so a sweep and the live follower never both
+        // read the same new bytes; either waits for one file at most.
+        let _one_file = ONE_FILE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let path_str = file.path.to_string_lossy().into_owned();
         let checkpoint = match db.get_checkpoint(&path_str) {
             Ok(cp) => cp,
@@ -399,6 +597,19 @@ fn ingest_files(
         {
             continue;
         }
+        // A log whose size has not moved since it was last read has nothing new: one metadata
+        // call instead of opening and reading it (each is a round trip on a WSL share).
+        if !archived
+            && !repair_chat_format
+            && let Some(cp) = &checkpoint
+            && sizes
+                .get(&file.path)
+                .copied()
+                .or_else(|| fs::metadata(&file.path).ok().map(|meta| meta.len()))
+                == Some(cp.file_size)
+        {
+            continue;
+        }
 
         let read_offset = if archived || repair_chat_format {
             0
@@ -407,6 +618,7 @@ fn ingest_files(
         };
         let Ok(mut read_result) = read_from_offset(&file.path, read_offset) else {
             repair_complete = false;
+            report.unread.push(file.path.clone());
             continue;
         };
         if archived {
@@ -482,6 +694,8 @@ fn ingest_files(
             continue;
         }
         let mut batch = adapter.parse(&ctx, &read_result.bytes[..parsed_len]);
+        // Noyce's own one-shot writer runs (commit messages, pull request text) are not chats.
+        agent_writer::drop_writer_sessions(&mut batch);
         if file.agent == AgentId::Antigravity
             && let Some(owner) = agy.owner(extract_conversation_id(&path_str))
         {
@@ -530,30 +744,25 @@ fn ingest_files(
             tracing::warn!("failed to commit batch for {path_str}: {e}");
         } else {
             record_cwds(db, &cwds);
+            report
+                .sessions
+                .extend(batch.sessions.iter().map(|s| s.id.clone()));
+            report
+                .sessions
+                .extend(batch.chat_events.iter().map(|e| e.session_id.clone()));
+            if !archived {
+                let modified = fs::metadata(&file.path).and_then(|m| m.modified()).ok();
+                report
+                    .grown
+                    .push((file.clone(), read_result.file_size, modified));
+            }
         }
         import_native_titles(db, file.agent, &read_result.bytes[..parsed_len])?;
         if file.agent == AgentId::ClaudeCode {
             import_subagent_label(db, &path_str);
         }
     }
-
-    if repair_chat_format {
-        if repair_complete {
-            db.finish_chat_format_repair()?;
-        }
-        return ingest_files(db, roots, discovered, false);
-    }
-    refresh_native_titles(db, roots)?;
-    agy.repair_surfaces(db)?;
-    total_records_ingested += antigravity::ingest_trajectories(db, &agy)?;
-
-    let detected_subs = detect_local_subscriptions();
-    let _ = db.auto_populate_subscriptions(
-        detected_subs.anthropic.map(|(p, _)| p),
-        detected_subs.google.map(|(p, _)| p),
-    );
-
-    Ok(total_records_ingested)
+    Ok((total_records_ingested, repair_complete))
 }
 
 /// Names a Claude subagent from the `agent-<id>.meta.json` Claude Code writes beside its transcript.

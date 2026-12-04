@@ -19,6 +19,13 @@ pub(crate) struct RunRequest {
     pub agent: String,
     pub prompt: String,
     pub budget_usd: Option<f64>,
+    /// A bot follow-up: the earlier run whose chat and worktree this run continues.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continues: Option<String>,
+    /// A bot request let in only because its Slack channel is open, not because the person is
+    /// on the bot's list: its agent gets no web access.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub channel_only: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,7 +47,7 @@ impl RunStatus {
     fn can_start(self) -> bool {
         self == Self::AwaitingApproval
     }
-    fn active(self) -> bool {
+    pub(crate) fn active(self) -> bool {
         !matches!(self, Self::Completed | Self::Failed | Self::Stopped)
     }
 }
@@ -61,6 +68,30 @@ pub(crate) struct AutomationRun {
     pub launched: bool,
     #[serde(default)]
     pub submitted_at: Option<String>,
+    /// Redacted output of a one-shot CLI profile run (bots only).
+    #[serde(default)]
+    pub output: Option<String>,
+    /// When the agent was started, for a task's time limit.
+    #[serde(default)]
+    pub started_at: Option<String>,
+    /// When the run reached Completed, Failed or Stopped.
+    #[serde(default)]
+    pub finished_at: Option<String>,
+    /// Set while the agent waits for an answer from the owner, in plain words.
+    #[serde(default)]
+    pub needs_you: Option<String>,
+    /// The agent's own session for this run, once found.
+    #[serde(default)]
+    pub native_id: Option<String>,
+    /// The agent stopped at its usage limit; Resume when it resets continues the run.
+    #[serde(default)]
+    pub limit_hit: bool,
+    /// The prompt was pasted a second time after the first never reached the agent.
+    #[serde(default)]
+    pub resent: bool,
+    /// The agent quit by itself before working and was started once more.
+    #[serde(default)]
+    pub relaunched: bool,
 }
 
 pub(crate) fn load(db: &Database) -> Result<Vec<AutomationRun>, String> {
@@ -76,7 +107,7 @@ fn save(db: &Database, runs: &[AutomationRun]) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-fn save_one(db: &Database, run: &AutomationRun) -> Result<(), String> {
+pub(crate) fn save_one(db: &Database, run: &AutomationRun) -> Result<(), String> {
     let mut runs = load(db)?;
     let slot = runs
         .iter_mut()
@@ -92,10 +123,11 @@ pub(crate) fn enqueue(
     request: RunRequest,
     approval_id: Option<String>,
 ) -> Result<AutomationRun, String> {
-    if !matches!(
+    if !(matches!(
         request.agent.as_str(),
         "codex" | "claude-code" | "antigravity"
-    ) || request.prompt.trim().is_empty()
+    ) || request.source == "bot" && crate::bots::supported_agent(&request.agent))
+        || request.prompt.trim().is_empty()
         || request.prompt.encode_utf16().count() > 16000
     {
         return Err("Choose a supported agent and a task of 1–16000 characters.".into());
@@ -131,10 +163,78 @@ pub(crate) fn enqueue(
         saw_busy: false,
         launched: false,
         submitted_at: None,
+        output: None,
+        started_at: None,
+        finished_at: None,
+        needs_you: None,
+        native_id: None,
+        limit_hit: false,
+        resent: false,
+        relaunched: false,
     };
     runs.push(run.clone());
     save(db, &runs)?;
     Ok(run)
+}
+
+/// Queues a run the owner wrote (a scheduled task) so it starts at once, with no approval.
+pub(crate) fn start_without_approval(db: &Database, id: &str) -> Result<AutomationRun, String> {
+    let mut run = load(db)?
+        .into_iter()
+        .find(|run| run.id == id)
+        .ok_or("Run not found")?;
+    if run.status == RunStatus::AwaitingApproval {
+        run.status = RunStatus::Queued;
+        run.updated_at = chrono::Utc::now().to_rfc3339();
+        save_one(db, &run)?;
+    }
+    Ok(run)
+}
+
+/// Records when a run ended, once.
+fn settle(run: &mut AutomationRun) {
+    if !run.status.active() && run.finished_at.is_none() {
+        run.finished_at = Some(chrono::Utc::now().to_rfc3339());
+        run.needs_you = None;
+    }
+}
+
+/// Environment for an agent started by a scheduled task or a bot: what it may do without
+/// asking (see `noyce_pty::unattended_args`).
+fn unattended_env(run: &AutomationRun) -> Vec<(String, String)> {
+    if run.request.source == "bot" {
+        // A bot run works unattended in its own worktree: it may always edit files there, and
+        // run commands only where the project is fully trusted.
+        let access = match crate::project_trust::unattended_access(Path::new(&run.request.repo)) {
+            Some("commands") => "commands",
+            _ => "edits",
+        };
+        let mut env = vec![(noyce_pty::UNATTENDED_ENV.to_owned(), access.to_owned())];
+        env.extend(noyce_pty::web_access_env(!run.request.channel_only));
+        return env;
+    }
+    if run.request.source != "job" {
+        return Vec::new();
+    }
+    // The project's trust setting decides. Tasks saved with their own choice before trust
+    // existed follow the project too. In an Ask project nothing is set, so the agent asks and
+    // the run shows Needs you.
+    crate::project_trust::unattended_access(Path::new(&run.request.repo))
+        .map(|access| vec![(noyce_pty::UNATTENDED_ENV.to_owned(), access.to_owned())])
+        .unwrap_or_default()
+}
+
+/// Tells the owner about a scheduled task's run once per `key`, as a desktop notification.
+async fn tell(db: &Arc<Mutex<Database>>, run: &AutomationRun, key: &str, message: String) {
+    if !matches!(run.request.source.as_str(), "job" | "bot") {
+        return;
+    }
+    let conversation = if run.launched {
+        run.session_id.as_str()
+    } else {
+        ""
+    };
+    crate::automation::notice(db, &format!("run-{key}:{}", run.id), conversation, &message).await;
 }
 
 pub(crate) async fn command(db: &Mutex<Database>, request: &Value) -> Value {
@@ -171,6 +271,7 @@ pub(crate) async fn command(db: &Mutex<Database>, request: &Value) -> Value {
                 crate::bots::sync_run(&guard, &stopped)?;
                 drop(guard);
                 stop_owned(&mut stopped).await;
+                settle(&mut stopped);
                 save_one(&*db.lock().await, &stopped)?;
                 return Ok(json!({"type":"automation_run_updated", "run":stopped}));
             }
@@ -188,7 +289,16 @@ pub(crate) async fn command(db: &Mutex<Database>, request: &Value) -> Value {
 async fn launch(db: &Arc<Mutex<Database>>, run: &AutomationRun) -> Result<(), String> {
     let repo = Path::new(&run.request.repo);
     if !repo.is_dir() {
-        return Err("The configured project folder is unavailable.".into());
+        return Err(format!(
+            "The project folder {} does not exist on this computer. Edit the task and choose an existing folder.",
+            run.request.repo
+        ));
+    }
+    // A folder inside WSL runs the agent installed in that distro, as a chat would.
+    if let Err(crate::wsl_launch::Refusal::Missing(hint)) =
+        crate::wsl_launch::preflight(&run.request.agent, repo).await
+    {
+        return Err(hint);
     }
     let branch = format!("automation/{}", run.id);
     let isolated = crate::worktree_api::prepare_launch(repo, &run.session_id, true, Some(&branch))
@@ -197,24 +307,33 @@ async fn launch(db: &Arc<Mutex<Database>>, run: &AutomationRun) -> Result<(), St
     let cwd = isolated
         .as_ref()
         .map_or_else(|| repo.to_path_buf(), |record| record.cwd.clone().into());
-    let record = match noyce_pty::launch_session_with_env(
+    if let Err(error) = start_agent(db, run, &cwd).await {
+        if let Some(isolated) = &isolated {
+            crate::worktree_api::abort_launch(isolated).await;
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// Starts the run's agent in `cwd` and records the chat.
+async fn start_agent(
+    db: &Arc<Mutex<Database>>,
+    run: &AutomationRun,
+    cwd: &Path,
+) -> Result<(), String> {
+    let env = unattended_env(run);
+    let (model, effort) = crate::bots::run_model(&*db.lock().await, run);
+    let record = noyce_pty::launch_session_with_env(
         &run.session_id,
         &run.request.agent,
-        &cwd,
-        None,
-        None,
-        &[],
+        cwd,
+        model.as_deref(),
+        effort.as_deref(),
+        &env,
     )
     .await
-    {
-        Ok(record) => record,
-        Err(error) => {
-            if let Some(isolated) = &isolated {
-                crate::worktree_api::abort_launch(isolated).await;
-            }
-            return Err(error.to_string());
-        }
-    };
+    .map_err(|error| error.to_string())?;
     let saved = {
         let guard = db.lock().await;
         guard
@@ -230,6 +349,154 @@ async fn launch(db: &Arc<Mutex<Database>>, run: &AutomationRun) -> Result<(), St
         let _ = noyce_pty::stop_session(&record.session_id).await;
         return Err(error.to_string());
     }
+    Ok(())
+}
+
+/// What to do about a run whose agent is gone.
+enum Quit {
+    /// It quit by itself moments ago: wait before starting it again.
+    Wait,
+    /// Start it again in this folder.
+    Restart(std::path::PathBuf),
+    /// The run has ended.
+    Final,
+}
+
+/// Whether an agent that is gone gets one more start: only when it quit by itself within a
+/// minute of taking the prompt, never worked and left its worktree untouched, and only once
+/// per run. A Stop or Ctrl+C never counts. It waits 15 seconds first, since a start that
+/// failed a moment ago tends to fail again at once.
+async fn quit_before_working(run: &AutomationRun) -> Quit {
+    if run.relaunched || run.saw_busy {
+        return Quit::Final;
+    }
+    let Some(exit) = noyce_pty::read_exit_info(&run.session_id) else {
+        return Quit::Final;
+    };
+    let parse = |at: &str| chrono::DateTime::parse_from_rfc3339(at).ok();
+    let (Some(submitted), Some(quit)) =
+        (run.submitted_at.as_deref().and_then(parse), parse(&exit.at))
+    else {
+        return Quit::Final;
+    };
+    if exit.reason != noyce_pty::ExitReason::Exited
+        || quit.signed_duration_since(submitted) > chrono::Duration::seconds(60)
+    {
+        return Quit::Final;
+    }
+    if chrono::Utc::now().signed_duration_since(quit) < chrono::Duration::seconds(15) {
+        return Quit::Wait;
+    }
+    let Some(worktree) = crate::worktree_api::index().remove(&run.session_id) else {
+        return Quit::Final;
+    };
+    let clean =
+        crate::worktree_session::run("git", Path::new(&worktree.path), &["status", "--porcelain"])
+            .await
+            .is_ok_and(|status| status.ok && status.stdout.trim().is_empty());
+    if clean {
+        Quit::Restart(worktree.cwd.into())
+    } else {
+        Quit::Final
+    }
+}
+
+/// The worktree a run works in: its own, or for a follow-up the first run's in the chain.
+pub(crate) fn worktree_key(runs: &[AutomationRun], run: &AutomationRun) -> String {
+    let mut root = run;
+    for _ in 0..runs.len() {
+        let Some(earlier) = root
+            .request
+            .continues
+            .as_deref()
+            .and_then(|id| runs.iter().find(|item| item.id == id))
+        else {
+            break;
+        };
+        root = earlier;
+    }
+    root.id.clone()
+}
+
+/// Points a bot follow-up at the chat of the run it continues, in that run's worktree. When
+/// that agent has ended, its own session is resumed there with the same unattended access.
+async fn continue_chat(db: &Arc<Mutex<Database>>, run: &mut AutomationRun) -> Result<(), String> {
+    let gone = "The earlier work in this thread was merged or discarded, so this follow-up could not continue it. Ask again and the bot starts fresh.";
+    let runs = load(&*db.lock().await)?;
+    let previous = run
+        .request
+        .continues
+        .as_deref()
+        .and_then(|id| runs.iter().find(|item| item.id == id))
+        .ok_or(gone)?;
+    let worktree = crate::worktree_session::load_record(
+        &crate::worktree_session::managed_root(),
+        &worktree_key(&runs, previous),
+    )
+    .filter(|record| !record.archived)
+    .ok_or(gone)?;
+    run.native_id.clone_from(&previous.native_id);
+    if noyce_pty::host_is_running(&previous.session_id).unwrap_or(false) {
+        run.session_id.clone_from(&previous.session_id);
+        return Ok(());
+    }
+    // The owner may have opened the chat again in another terminal since.
+    let awake = {
+        let guard = db.lock().await;
+        let sessions = guard.list_active_sessions(usize::MAX).unwrap_or_default();
+        let hosted = noyce_pty::list_active_sessions();
+        crate::remote::conversation_host(&guard, &previous.session_id, &sessions, &hosted)
+            .ok()
+            .flatten()
+            .map(|record| record.session_id.clone())
+    };
+    if let Some(host) = awake.filter(|host| noyce_pty::host_is_running(host).unwrap_or(false)) {
+        run.session_id = host;
+        return Ok(());
+    }
+    let ended = "The agent from the earlier request in this thread has ended and its session could not be resumed. Ask again and the bot starts fresh.";
+    let native = previous.native_id.as_deref().ok_or(ended)?;
+    let raw = native
+        .strip_prefix(&format!("{}:", run.request.agent))
+        .ok_or(ended)?;
+    let env = unattended_env(run);
+    let (model, effort) = crate::bots::run_model(&*db.lock().await, run);
+    let record = noyce_pty::resume_session_with_env(
+        &run.id,
+        &run.request.agent,
+        Path::new(&worktree.cwd),
+        raw,
+        effort.as_deref(),
+        &env,
+    )
+    .await
+    .map_err(|error| format!("{ended} ({error})"))?;
+    // The same chat continues in the new terminal, and a hibernated mark from when the idle
+    // agent was put to sleep is dropped so nothing wakes a second agent on it.
+    let guard = db.lock().await;
+    let joined = guard
+        .conversation_id(&previous.session_id)
+        .and_then(|conversation| {
+            guard.reattach_conversation(&conversation, &record.session_id, Some(native))?;
+            guard.save_conversation_launch(
+                &record.session_id,
+                &record.agent,
+                &record.repo_path,
+                model.as_deref(),
+            )?;
+            Ok(conversation)
+        });
+    let conversation = match joined {
+        Ok(conversation) => conversation,
+        Err(error) => {
+            drop(guard);
+            // Do not leave a resumed agent running that no chat or run points at.
+            let _ = noyce_pty::stop_session(&record.session_id).await;
+            return Err(format!("{ended} ({error})"));
+        }
+    };
+    crate::hibernation::forget_hibernated(&guard, &[conversation.as_str()]);
+    run.session_id = record.session_id;
     Ok(())
 }
 
@@ -249,7 +516,12 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>) -> Result<(), String> {
             save_one(&*db.lock().await, &run)?;
             continue;
         }
-        if run.status == RunStatus::AwaitingApproval {
+        if run.status == RunStatus::AwaitingApproval && run.request.source == "bot" {
+            // Bot requests come from other people: they wait for an explicit answer.
+            if !crate::bot_inbound::approval_step(&*db.lock().await, &mut run)? {
+                continue;
+            }
+        } else if run.status == RunStatus::AwaitingApproval {
             if let Some(id) = &run.approval_id {
                 match crate::approvals::global().state(id) {
                     Some(noyce_core::approval::State::Allowed) => run.status = RunStatus::Queued,
@@ -263,7 +535,31 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>) -> Result<(), String> {
                 continue;
             }
         }
-        match run.status {
+        let status = run.status;
+        match status {
+            RunStatus::Queued if run.request.agent.starts_with("cli:") => {
+                crate::bot_inbound::start_command(db, &mut run).await;
+            }
+            RunStatus::Running if run.request.agent.starts_with("cli:") => {
+                if !crate::bot_inbound::finish_command(&mut run) {
+                    continue;
+                }
+            }
+            RunStatus::Queued if run.request.continues.is_some() => {
+                run.status = RunStatus::Launching;
+                save_one(&*db.lock().await, &run)?;
+                match continue_chat(db, &mut run).await {
+                    Ok(()) => {
+                        run.status = RunStatus::WaitingForAgent;
+                        run.launched = true;
+                        run.started_at = Some(chrono::Utc::now().to_rfc3339());
+                    }
+                    Err(error) => {
+                        run.status = RunStatus::Failed;
+                        run.error = Some(error);
+                    }
+                }
+            }
             RunStatus::Queued => {
                 run.status = RunStatus::Launching;
                 save_one(&*db.lock().await, &run)?;
@@ -271,12 +567,17 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>) -> Result<(), String> {
                     Ok(()) => {
                         run.status = RunStatus::WaitingForAgent;
                         run.launched = true;
+                        run.started_at = Some(chrono::Utc::now().to_rfc3339());
                     }
                     Err(error) => {
                         run.status = RunStatus::Failed;
                         run.error = Some(error);
                     }
                 }
+            }
+            RunStatus::WaitingForAgent if over_time_limit(db, &mut run).await => {}
+            RunStatus::WaitingForAgent if hold_for_screen(db, &mut run).await => {
+                continue_if_fresh(&mut run);
             }
             RunStatus::WaitingForAgent => {
                 run.status = RunStatus::Delivering;
@@ -286,6 +587,7 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>) -> Result<(), String> {
                 {
                     Ok(()) => {
                         run.status = RunStatus::Running;
+                        run.needs_you = None;
                         run.submitted_at = Some(chrono::Utc::now().to_rfc3339());
                     }
                     Err(crate::HandoffError::NotReady | crate::HandoffError::Busy) => {
@@ -303,36 +605,17 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>) -> Result<(), String> {
                 run.error = Some("Execution was interrupted. Inspect the linked terminal before retrying; the task was not replayed.".into());
             }
             RunStatus::Stopping => stop_owned(&mut run).await,
+            RunStatus::Running if over_time_limit(db, &mut run).await => {}
             RunStatus::Running => match noyce_pty::load_session_record(&run.session_id) {
                 Ok(record) if noyce_pty::host_is_running(&run.session_id).unwrap_or(false) => {
                     let busy = noyce_pty::turn_busy(&record).await;
-                    let (spent, fresh_idle) = {
-                        let guard = db.lock().await;
-                        let spent = record
-                            .native_id
-                            .as_deref()
-                            .and_then(|id| guard.observed_session_spend(id).ok().flatten());
-                        let fresh_idle = guard
-                            .list_active_sessions(1000)
-                            .unwrap_or_default()
-                            .iter()
-                            .any(|session| {
-                                Some(session.id.as_str()) == record.native_id.as_deref()
-                                    && session.state == noyce_core::SessionState::Idle
-                                    && run
-                                        .submitted_at
-                                        .as_deref()
-                                        .and_then(|at| {
-                                            chrono::DateTime::parse_from_rfc3339(at).ok()
-                                        })
-                                        .is_some_and(|at| session.last_event_at > at)
-                            });
-                        (spent, fresh_idle)
-                    };
+                    let screen = noyce_pty::setup_blocker(&record).await;
+                    run.limit_hit = noyce_pty::limit_message(&record).await.is_some();
+                    let seen = observe(&*db.lock().await, &mut run, &record);
                     if run
                         .request
                         .budget_usd
-                        .zip(spent)
+                        .zip(seen.spent)
                         .is_some_and(|(budget, spent)| spent >= budget)
                     {
                         run.status = RunStatus::Stopping;
@@ -342,17 +625,13 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>) -> Result<(), String> {
                         );
                         save_one(&*db.lock().await, &run)?;
                         stop_owned(&mut run).await;
+                        settle(&mut run);
                         save_one(&*db.lock().await, &run)?;
                         continue;
                     }
-                    let native_state = record.native_id.as_deref().and_then(|id| {
-                        db.try_lock()
-                            .ok()
-                            .and_then(|guard| guard.session_state(id).ok().flatten())
-                    });
                     let working = busy == Some(true)
                         || matches!(
-                            native_state,
+                            seen.state,
                             Some(
                                 noyce_core::SessionState::Thinking | noyce_core::SessionState::Tool
                             )
@@ -360,28 +639,312 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>) -> Result<(), String> {
                     if working {
                         run.saw_busy = true;
                     }
-                    if fresh_idle
-                        || run.saw_busy
-                            && (busy == Some(false)
-                                || native_state == Some(noyce_core::SessionState::Idle))
+                    // An agent can swallow the Enter that follows a long paste. The host presses
+                    // it again only while its screen still shows the prompt unsent.
+                    let unsent_for = run
+                        .submitted_at
+                        .as_deref()
+                        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+                        .map(|at| chrono::Utc::now().signed_duration_since(at));
+                    if !run.saw_busy
+                        && !seen.fresh_idle
+                        && screen.is_none()
+                        && unsent_for.is_some_and(|wait| wait.num_seconds() >= 3)
                     {
-                        run.status = RunStatus::Completed;
+                        let _ = noyce_pty::retry_enter(&record, &run.request.prompt).await;
+                    }
+                    // A paste sent while the agent was still drawing its start-up can vanish.
+                    // Once, and only when the screen shows the agent ready with no trace of the
+                    // prompt, it is pasted again.
+                    if !run.saw_busy
+                        && !run.resent
+                        && !seen.fresh_idle
+                        && screen.is_none()
+                        && unsent_for.is_some_and(|wait| wait.num_seconds() >= 15)
+                        && noyce_pty::resend_lost_prompt(&record, &run.request.prompt)
+                            .await
+                            .unwrap_or(false)
+                    {
+                        run.resent = true;
+                        run.submitted_at = Some(chrono::Utc::now().to_rfc3339());
+                    }
+                    let waiting = screen.is_some()
+                        || run.limit_hit
+                        || seen.approval_pending
+                        || seen.state == Some(noyce_core::SessionState::AwaitingApproval);
+                    if waiting {
+                        if run.needs_you.is_none() {
+                            let message = if run.limit_hit && screen.is_none() {
+                                "The agent reached its usage limit. Choose Resume when it resets and the run continues after the reset (the task\u{2019}s time limit still applies).".to_owned()
+                            } else {
+                                waiting_message(screen)
+                            };
+                            run.needs_you = Some(message.clone());
+                            let key = format!("needs-you-{}", chrono::Utc::now().timestamp());
+                            tell(
+                                db,
+                                &run,
+                                &key,
+                                format!(
+                                    "\u{201c}{}\u{201d} is waiting for you. {message}",
+                                    run.request.name
+                                ),
+                            )
+                            .await;
+                        }
+                    } else {
+                        if working {
+                            run.needs_you = None;
+                        }
+                        // A turn Noyce stopped for a spending limit that has logged nothing
+                        // since has ended, even where the agent records no end for it.
+                        let stalled = crate::spend_watch::stalled_after_stop(
+                            &*db.lock().await,
+                            &run.session_id,
+                            chrono::Utc::now(),
+                        )
+                        .is_some();
+                        if seen.fresh_idle
+                            || stalled
+                            || run.saw_busy
+                                && (busy == Some(false)
+                                    || seen.state == Some(noyce_core::SessionState::Idle))
+                        {
+                            let held =
+                                crate::spend_watch::held_limit(&*db.lock().await, &run.session_id);
+                            run.status = RunStatus::Completed;
+                            if let Some(limit) = held {
+                                run.status = RunStatus::Stopped;
+                                run.error = Some(format!(
+                                    "Stopped: reached your ${limit:.2} spending limit. Open the chat and choose Resume, or raise the limit in Insights."
+                                ));
+                            }
+                            // A finished scheduled run ends its agent, so its worktree can be
+                            // merged or discarded. The chat stays readable and can be resumed.
+                            // A bot's agent stays open for follow-ups in the same thread until
+                            // its worktree is merged or discarded.
+                            if run.request.source == "job"
+                                && let Err(error) = noyce_pty::stop_session(&run.session_id).await
+                            {
+                                tracing::warn!(%error, run = %run.id, "could not end a finished run's agent");
+                            }
+                        }
                     }
                 }
-                _ => {
-                    run.status = RunStatus::Failed;
-                    run.error =
-                        Some("Agent process stopped before completion was confirmed.".into());
-                }
+                _ => match quit_before_working(&run).await {
+                    // An agent that quit by itself seconds after taking the prompt, before
+                    // doing anything (Codex on Windows has failed its account check at start),
+                    // is started once more after a short wait.
+                    Quit::Wait => {}
+                    Quit::Restart(cwd) => match start_agent(db, &run, &cwd).await {
+                        Ok(()) => {
+                            if let Some(mut exit) = noyce_pty::read_exit_info(&run.session_id) {
+                                exit.resumed = true;
+                                noyce_pty::write_exit_info(&run.session_id, &exit);
+                            }
+                            run.relaunched = true;
+                            run.status = RunStatus::WaitingForAgent;
+                            run.submitted_at = None;
+                        }
+                        Err(error) => {
+                            run.status = RunStatus::Failed;
+                            run.error = Some(format!(
+                                "The agent quit before starting the task, and could not be started again: {error}"
+                            ));
+                        }
+                    },
+                    Quit::Final => {
+                        run.status = RunStatus::Failed;
+                        run.error = Some(noyce_pty::read_last_words(&run.session_id).map_or_else(
+                            || "Agent process stopped before completion was confirmed.".to_owned(),
+                            |words| {
+                                format!(
+                                    "The agent quit before finishing. It said: {}",
+                                    words.trim()
+                                )
+                            },
+                        ));
+                    }
+                },
             },
             _ => {}
         }
         if run.status != RunStatus::WaitingForAgent {
             run.updated_at = chrono::Utc::now().to_rfc3339();
         }
+        if run.status.active() {
+            save_one(&*db.lock().await, &run)?;
+            continue;
+        }
+        let first_end = run.finished_at.is_none();
+        settle(&mut run);
         save_one(&*db.lock().await, &run)?;
+        if first_end {
+            let name = run.request.name.clone();
+            let message = match (run.status, run.error.as_deref()) {
+                (RunStatus::Completed, _) => format!(
+                    "\u{201c}{name}\u{201d} finished. Open Automations, then Runs, to review its changes."
+                ),
+                (_, Some(error)) => format!("\u{201c}{name}\u{201d} did not finish. {error}"),
+                _ => format!("\u{201c}{name}\u{201d} was stopped."),
+            };
+            tell(db, &run, "ended", message).await;
+        }
     }
     Ok(())
+}
+
+/// What the run tick learns about the agent's own session.
+struct Observed {
+    state: Option<noyce_core::SessionState>,
+    fresh_idle: bool,
+    spent: Option<f64>,
+    approval_pending: bool,
+}
+
+/// Reads the agent's native session for `run`. A newly started terminal host does not know
+/// its native session, so the daemon's binding (the one chat prompts use) finds it, once.
+fn observe(db: &Database, run: &mut AutomationRun, record: &noyce_pty::SessionRecord) -> Observed {
+    let sessions = db.list_active_sessions(1000).unwrap_or_default();
+    if run.native_id.is_none() {
+        run.native_id = record.native_id.clone().or_else(|| {
+            let hosted = noyce_pty::list_active_sessions();
+            crate::remote::active_conversation_id(db, &run.session_id, &sessions, &hosted)
+                .ok()
+                .filter(|native| native != &run.session_id)
+        });
+    }
+    if run.native_id.is_none() {
+        run.native_id = bind_by_folder(db, run, record);
+    }
+    let native = run.native_id.as_deref();
+    let session = native.and_then(|id| sessions.iter().find(|session| session.id == id));
+    let submitted = run
+        .submitted_at
+        .as_deref()
+        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok());
+    Observed {
+        state: session.map(|session| session.state),
+        fresh_idle: session.is_some_and(|session| {
+            session.state == noyce_core::SessionState::Idle
+                && submitted.is_some_and(|at| session.last_event_at > at)
+        }),
+        spent: native.and_then(|id| db.observed_session_spend(id).ok().flatten()),
+        approval_pending: native.is_some_and(|id| {
+            crate::approvals::global().pending().iter().any(|approval| {
+                approval.session_id == id
+                    || id
+                        .split_once(':')
+                        .is_some_and(|(_, raw)| approval.session_id == raw)
+            })
+        }),
+    }
+}
+
+/// A run's agent works in the run's own worktree, so a session that started there after the
+/// run did is the run's, even when another chat in the same project makes the usual
+/// time-based match ambiguous. The link is saved so every view agrees on it.
+fn bind_by_folder(
+    db: &Database,
+    run: &AutomationRun,
+    record: &noyce_pty::SessionRecord,
+) -> Option<String> {
+    let started = chrono::DateTime::parse_from_rfc3339(&record.started_at).ok()?;
+    let since = (started.with_timezone(&chrono::Utc) - chrono::Duration::seconds(5))
+        .format("%Y-%m-%dT%H:%M:%S")
+        .to_string();
+    let agent = match run.request.agent.as_str() {
+        "claude" => "claude-code",
+        "agy" => "antigravity",
+        other => other,
+    };
+    let prefix = format!("{agent}:");
+    let found = db
+        .sessions_started_in_folder(&record.repo_path, &since)
+        .ok()?
+        .into_iter()
+        .filter(|id| id.starts_with(&prefix))
+        .collect::<Vec<_>>();
+    let [native] = found.as_slice() else {
+        return None;
+    };
+    db.bind_conversation_host(&run.session_id, native).ok()?;
+    Some(native.clone())
+}
+
+/// The plain sentence a run shows while the agent waits for the owner.
+fn waiting_message(screen: Option<noyce_pty::SetupBlocker>) -> String {
+    match screen {
+        Some(noyce_pty::SetupBlocker::Setup | noyce_pty::SetupBlocker::TrustFolder) => {
+            "The agent is showing a question in its terminal, such as a sign-in. Open the chat to answer it."
+        }
+        _ => {
+            "The agent is asking permission for something this task does not allow on its own. Open the chat to answer, or stop the run."
+        }
+    }
+    .to_owned()
+}
+
+/// A scheduled task's agent asking a start-up question nobody is there to answer. The folder
+/// trust question is answered here: the owner chose this project for the task, and the run
+/// works in a copy of it. Anything else (a sign-in, a choice) waits for the owner, who is told.
+async fn hold_for_screen(db: &Arc<Mutex<Database>>, run: &mut AutomationRun) -> bool {
+    if !matches!(run.request.source.as_str(), "job" | "bot") {
+        return false;
+    }
+    let Ok(record) = noyce_pty::load_session_record(&run.session_id) else {
+        return false;
+    };
+    match noyce_pty::setup_blocker(&record).await {
+        None => false,
+        Some(noyce_pty::SetupBlocker::TrustFolder) => {
+            let _ = noyce_pty::confirm_trust(&record).await;
+            true
+        }
+        Some(screen) => {
+            if run.needs_you.is_none() {
+                let message = waiting_message(Some(screen));
+                run.needs_you = Some(message.clone());
+                let key = format!("needs-you-{}", chrono::Utc::now().timestamp());
+                tell(
+                    db,
+                    run,
+                    &key,
+                    format!(
+                        "\u{201c}{}\u{201d} is waiting for you. {message}",
+                        run.request.name
+                    ),
+                )
+                .await;
+            }
+            true
+        }
+    }
+}
+
+/// Stops a scheduled task's run that has gone on longer than the task's time limit, counted
+/// from when its agent started (time spent waiting for the owner counts too).
+async fn over_time_limit(db: &Arc<Mutex<Database>>, run: &mut AutomationRun) -> bool {
+    if run.request.source != "job" {
+        return false;
+    }
+    let limit = crate::repo_triggers::job(&*db.lock().await, &run.request.source_id)
+        .map_or(60, |job| job.timeout_minutes);
+    let started = run
+        .started_at
+        .as_deref()
+        .or(run.submitted_at.as_deref())
+        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok());
+    if !started.is_some_and(|at| {
+        chrono::Utc::now().signed_duration_since(at) >= chrono::Duration::minutes(i64::from(limit))
+    }) {
+        return false;
+    }
+    run.error = Some(format!(
+        "Stopped after {limit} minutes, the time limit for this task. Open the chat to see how far it got, or give it more time in the task\u{2019}s settings."
+    ));
+    stop_owned(run).await;
+    true
 }
 
 fn continue_if_fresh(run: &mut AutomationRun) {
@@ -409,8 +972,13 @@ fn source_enabled(db: &Database, run: &AutomationRun) -> bool {
 pub(crate) async fn serve(db: Arc<Mutex<Database>>) {
     let mut ticker = tokio::time::interval(std::time::Duration::from_secs(1));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut beat = 0_u64;
     loop {
         ticker.tick().await;
+        beat += 1;
+        if beat.is_multiple_of(3) {
+            crate::spend_watch::enforce(&db).await;
+        }
         if let Err(error) = crate::repo_triggers::tick(&db).await {
             tracing::warn!("recurring task scheduling failed: {error}");
         }
@@ -421,6 +989,7 @@ pub(crate) async fn serve(db: Arc<Mutex<Database>>) {
 }
 
 async fn stop_owned(run: &mut AutomationRun) {
+    crate::bot_inbound::cancel_command(&run.id);
     let result = match noyce_pty::host_is_running(&run.session_id) {
         Ok(false) => Ok(()),
         Ok(true) => noyce_pty::stop_session(&run.session_id).await,
@@ -449,7 +1018,42 @@ mod tests {
             agent: "codex".into(),
             prompt: "Run project checks".into(),
             budget_usd: None,
+            continues: None,
+            channel_only: false,
         }
+    }
+
+    #[test]
+    fn bot_runs_from_open_channels_get_no_web_access() {
+        let db = Database::open_in_memory().expect("db");
+        let mut listed = request();
+        listed.source = "bot".into();
+        listed.agent = "claude-code".into();
+        let listed = enqueue(&db, listed, None).expect("listed");
+        let env = unattended_env(&listed);
+        assert!(env.iter().any(|(key, _)| key == noyce_pty::UNATTENDED_ENV));
+        assert!(
+            !env.iter().any(|(key, _)| key == "NOYCE_WEB_ACCESS"),
+            "a listed person's request keeps web access"
+        );
+        let mut open = request();
+        open.source = "bot".into();
+        open.source_id = "two".into();
+        open.event_key = "due-two".into();
+        open.agent = "claude-code".into();
+        open.channel_only = true;
+        let open = enqueue(&db, open, None).expect("open channel");
+        assert!(
+            unattended_env(&open).contains(&("NOYCE_WEB_ACCESS".to_owned(), "off".to_owned())),
+            "a request let in only by an open channel has no web access"
+        );
+        // The flag survives saving and loading the run.
+        let saved = load(&db).expect("runs");
+        assert!(
+            saved
+                .iter()
+                .any(|run| run.id == open.id && run.request.channel_only)
+        );
     }
 
     #[test]
@@ -584,7 +1188,149 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn due_interval_stages_one_real_run_and_pause_prevents_launch() {
+    async fn unattended_run_reports_waiting_for_you_then_finishes_or_stops_at_its_time_limit() {
+        const CHILD: &str = "NOYCE_AUTOMATION_WAITING_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let home = tempfile::tempdir().expect("home");
+            let result = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args(["--exact", "automation_runs::tests::unattended_run_reports_waiting_for_you_then_finishes_or_stops_at_its_time_limit", "--nocapture"])
+                .env(CHILD, "1").env("NOYCE_HOME", home.path()).status().expect("isolated process");
+            assert!(result.success());
+            return;
+        }
+        // A real loopback agent host: /health reports the screen and turn state the way the
+        // PTY host does, and /stop is how Noyce stops it.
+        let health = Arc::new(std::sync::Mutex::new(json!({"busy": true, "setup": null})));
+        let served = health.clone();
+        let stops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let stopped = stops.clone();
+        let app = axum::Router::new()
+            .route(
+                "/health",
+                axum::routing::get(move || {
+                    let served = served.clone();
+                    async move { axum::Json(served.lock().expect("health").clone()) }
+                }),
+            )
+            .route(
+                "/stop",
+                axum::routing::post(move || {
+                    let stopped = stopped.clone();
+                    async move {
+                        stopped.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        axum::http::StatusCode::OK
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener");
+        let port = listener.local_addr().expect("address").port();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.expect("serve");
+        });
+        let repo = tempfile::tempdir().expect("repo");
+        let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
+        let created = crate::repo_triggers::remote_command(&db, &json!({"type":"automation_job_create",
+            "name":"Nightly checks", "repo": repo.path(), "prompt":"Run checks", "agent":"claude-code",
+            "interval_minutes": 60, "timeout_minutes": 30})).await;
+        let job_id = created["job"]["id"].as_str().expect("job").to_owned();
+        let mut spec = request();
+        spec.source_id = job_id;
+        spec.agent = "claude-code".into();
+        spec.repo = repo.path().to_string_lossy().into_owned();
+        let mut run = enqueue(&*db.lock().await, spec, None).expect("enqueue");
+        run.status = RunStatus::Running;
+        run.launched = true;
+        run.started_at = Some(chrono::Utc::now().to_rfc3339());
+        run.submitted_at = run.started_at.clone();
+        save_one(&*db.lock().await, &run).expect("running");
+        let record = noyce_pty::SessionRecord {
+            session_id: run.session_id.clone(),
+            agent: "claude-code".into(),
+            repo_path: run.request.repo.clone(),
+            model: None,
+            host_pid: std::process::id(),
+            child_pid: std::process::id(),
+            port,
+            token: "fixture".into(),
+            started_at: chrono::Utc::now().to_rfc3339(),
+            native_id: None,
+        };
+        noyce_pty::save_session_record(&record).expect("host record");
+        let current = |db: Arc<Mutex<Database>>| async move {
+            load(&*db.lock().await).expect("runs").remove(0)
+        };
+
+        // The agent shows a permission prompt nobody is there to answer.
+        *health.lock().expect("health") = json!({"busy": null, "setup": "permission"});
+        tick(&db).await.expect("waiting");
+        let waiting = current(db.clone()).await;
+        assert_eq!(
+            waiting.status,
+            RunStatus::Running,
+            "never marked finished while waiting"
+        );
+        assert!(
+            waiting
+                .needs_you
+                .as_deref()
+                .is_some_and(|text| text.contains("Open the chat"))
+        );
+        // The owner is told once, as a desktop notification.
+        let notices = db.lock().await.claim_automation_notices().expect("notices");
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(notices[0].contains("is waiting for you"));
+        tick(&db).await.expect("still waiting");
+        assert!(
+            db.lock()
+                .await
+                .claim_automation_notices()
+                .expect("notices")
+                .is_empty()
+        );
+
+        // Answered in the chat: the agent works, then goes quiet, and the run finishes.
+        *health.lock().expect("health") = json!({"busy": true, "setup": null});
+        tick(&db).await.expect("working");
+        assert!(current(db.clone()).await.needs_you.is_none());
+        *health.lock().expect("health") = json!({"busy": false, "setup": null});
+        tick(&db).await.expect("done");
+        let done = current(db.clone()).await;
+        assert_eq!(done.status, RunStatus::Completed);
+        assert!(done.finished_at.is_some());
+        let ended = db.lock().await.claim_automation_notices().expect("notices");
+        assert!(
+            ended.iter().any(|text| text.contains("finished")),
+            "{ended:?}"
+        );
+
+        // A second run that goes past the task's 30 minute limit is stopped and says why.
+        let mut late = done.clone();
+        late.status = RunStatus::Running;
+        late.finished_at = None;
+        late.started_at = Some((chrono::Utc::now() - chrono::Duration::minutes(31)).to_rfc3339());
+        save_one(&*db.lock().await, &late).expect("late");
+        noyce_pty::save_session_record(&record).expect("host record again");
+        *health.lock().expect("health") = json!({"busy": true, "setup": null});
+        tick(&db).await.expect("limit");
+        let limited = current(db.clone()).await;
+        assert_eq!(limited.status, RunStatus::Stopped);
+        assert!(
+            limited
+                .error
+                .as_deref()
+                .is_some_and(|text| text.contains("Stopped after 30 minutes"))
+        );
+        assert!(limited.finished_at.is_some());
+        // One stop when the first run finished (its agent is ended so the worktree can be
+        // merged), one at the time limit.
+        assert_eq!(stops.load(std::sync::atomic::Ordering::SeqCst), 2);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn due_interval_queues_one_run_without_approval_and_pause_prevents_launch() {
         let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
         let created = crate::repo_triggers::remote_command(&db, &json!({"type":"automation_job_create", "name":"Checks", "repo":"missing-fixture", "prompt":"Run checks"})).await;
         let job_id = created["job"]["id"].as_str().expect("id");
@@ -605,7 +1351,8 @@ mod tests {
         crate::repo_triggers::tick(&db).await.expect("repeat");
         let runs = load(&*db.lock().await).expect("runs");
         assert_eq!(runs.len(), 1);
-        assert_eq!(runs[0].status, RunStatus::AwaitingApproval);
+        // The owner wrote the task: the due run is queued to start with no approval.
+        assert_eq!(runs[0].status, RunStatus::Queued);
         crate::repo_triggers::remote_command(
             &db,
             &json!({"type":"automation_job_pause", "id":job_id, "paused":true}),

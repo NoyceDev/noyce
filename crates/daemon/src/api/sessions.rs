@@ -82,9 +82,18 @@ pub struct LaunchSessionRequest {
 pub(super) async fn launch_session_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
-    Json(payload): Json<LaunchSessionRequest>,
+    Json(mut payload): Json<LaunchSessionRequest>,
 ) -> Result<axum::response::Response, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
+    // A plugin agent preset from the agent picker starts like a saved terminal agent profile.
+    if let Some(profile) = payload
+        .agent
+        .strip_prefix("generic-cli:")
+        .filter(|id| id.starts_with("plugin:"))
+    {
+        payload.profile_id = Some(profile.to_owned());
+        payload.agent = "generic-cli".to_owned();
+    }
     if matches!(payload.agent.as_str(), "generic-cli" | "generic-cli-resume") {
         return super::generic_cli::launch(state, payload).await;
     }
@@ -432,25 +441,49 @@ pub(super) async fn workspace_terminal_handler(
         .map_err(|(status, message)| (status, Json(json!({"ok": false, "message": message}))))
 }
 
-/// `DELETE /api/v1/sessions/{id}`: removes a conversation from Noyce. Stops the agent
-/// Noyce hosts for it, erases Noyce's own stored copy of the chat and its schedules,
-/// and hides the row for good. The agent's own history files are left untouched.
+/// `DELETE /api/v1/sessions/{id}`: removes a conversation from Noyce (see
+/// [`delete_conversation`]). Deleting a chat that is already gone succeeds, so a second press
+/// or a second device never shows an error for work already done.
 pub(super) async fn delete_conversation_handler(
     headers: HeaderMap,
     Path(id): Path<String>,
     State(state): State<AppState>,
-) -> Result<impl IntoResponse, StatusCode> {
+) -> Result<axum::response::Response, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
     // One hold across stop and delete, so no prompt delivery or restart can start the agent
-    // again in between. A running agent is stopped first; nothing hosted is not an error here.
+    // again in between.
     let _control = crate::CONVERSATION_CONTROL.lock().await;
-    stop_conversation_locked(&state, &id).await;
+    Ok(match delete_conversation(&state.db, &id).await {
+        Ok(()) => Json(json!({ "ok": true, "session_id": id })).into_response(),
+        Err(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "message": DELETE_FAILED })),
+        )
+            .into_response(),
+    })
+}
+
+/// What a person sees when a chat could not be deleted; nothing was removed in that case.
+pub(crate) const DELETE_FAILED: &str = "Noyce could not delete this chat because it could not update its records. The chat is unchanged. Try again; if it keeps happening, restart Noyce.";
+
+/// Removes a conversation from Noyce, from the desktop or a paired device alike. Stops the
+/// agent Noyce hosts for it and its workspace shells, erases Noyce's own stored copy of the
+/// chat and its schedules, and hides the row for good, so the next history scan or a restart
+/// never brings it back. The agent's own history files, the repository and any worktree are
+/// left untouched. The caller holds [`crate::CONVERSATION_CONTROL`].
+///
+/// # Errors
+/// Returns an error when Noyce's records could not be read or updated.
+pub(crate) async fn delete_conversation(
+    db: &std::sync::Arc<tokio::sync::Mutex<noyce_store::Database>>,
+    id: &str,
+) -> Result<(), noyce_store::Error> {
+    stop_conversation_hosts(db, id).await;
     let hosted = noyce_pty::list_active_sessions();
     let native = {
-        let db = state.db.lock().await;
+        let db = db.lock().await;
         let sessions = db.list_active_sessions(usize::MAX).unwrap_or_default();
-        crate::remote::active_conversation_id(&db, &id, &sessions, &hosted)
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        crate::remote::active_conversation_id(&db, id, &sessions, &hosted)?
     };
     let shell_prefixes = [
         format!("workspace-terminal-{id}"),
@@ -468,19 +501,18 @@ pub(super) async fn delete_conversation_handler(
         }
     }
     let attachment_ids = {
-        let db = state.db.lock().await;
-        let ids = crate::attachments::chat_attachment_ids(&db, &id, &native);
-        db.hide_conversation(&id)
+        let db = db.lock().await;
+        let ids = crate::attachments::chat_attachment_ids(&db, id, &native);
+        db.hide_conversation(id)
             .and_then(|()| db.hide_conversation(&native))
-            .and_then(|()| db.delete_session_chat_with_host(&native, &id))
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        crate::hibernation::forget_hibernated(&db, &[&id, &native]);
-        crate::jira::forget_session_link(&db, &id);
+            .and_then(|()| db.delete_session_chat_with_host(&native, id))?;
+        crate::hibernation::forget_hibernated(&db, &[id, &native]);
+        crate::jira::forget_session_link(&db, id);
         crate::jira::forget_session_link(&db, &native);
         ids
     };
     crate::attachments::remove_chat_attachments_everywhere(attachment_ids).await;
-    Ok(Json(json!({ "ok": true, "session_id": id })))
+    Ok(())
 }
 
 /// How long Stop waits for a prompt delivery or restart already under way for any chat. Kept
@@ -504,16 +536,36 @@ async fn stop_conversation(
     id: &str,
     wait: std::time::Duration,
 ) -> axum::response::Response {
-    stop_serialized(&crate::CONVERSATION_CONTROL, id, wait, || {
-        stop_conversation_locked(state, id)
+    stop_serialized(&crate::CONVERSATION_CONTROL, id, wait, || async {
+        if stop_conversation_locked(state, id).await {
+            return StopOutcome::Stopped;
+        }
+        let db = state.db.lock().await;
+        let known = db.session_exists(id).unwrap_or(false)
+            || matches!(db.conversation_target(id), Ok(Some(_)));
+        if known {
+            StopOutcome::AlreadyStopped
+        } else {
+            StopOutcome::Unknown
+        }
     })
     .await
+}
+
+/// What Stop found: an agent it stopped, a known chat whose agent had already stopped (a second
+/// press, or a chat that ended on its own), or a chat Noyce does not know.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum StopOutcome {
+    Stopped,
+    AlreadyStopped,
+    Unknown,
 }
 
 /// Runs `stop` under `control`, waiting at most `wait` for work already under way. The hold is
 /// shared by every chat and kept for whole starts and switches, so when the wait runs out Stop
 /// goes ahead anyway: a start that hangs must never make the agent unstoppable. Only when
-/// nothing could be stopped while still busy does it ask the user to try again.
+/// nothing could be stopped while still busy does it ask the user to try again. Stopping a chat
+/// whose agent already stopped succeeds, so a second press is harmless.
 async fn stop_serialized<F, Fut>(
     control: &tokio::sync::Mutex<()>,
     id: &str,
@@ -522,14 +574,16 @@ async fn stop_serialized<F, Fut>(
 ) -> axum::response::Response
 where
     F: FnOnce() -> Fut,
-    Fut: std::future::Future<Output = bool>,
+    Fut: std::future::Future<Output = StopOutcome>,
 {
     let held = tokio::time::timeout(wait, control.lock()).await.ok();
     let busy = held.is_none();
-    let stopped = stop().await;
+    let outcome = stop().await;
     drop(held);
-    if stopped {
+    if outcome == StopOutcome::Stopped {
         Json(json!({ "ok": true, "session_id": id })).into_response()
+    } else if outcome == StopOutcome::AlreadyStopped && !busy {
+        Json(json!({ "ok": true, "session_id": id, "already_stopped": true })).into_response()
     } else if busy {
         (
             StatusCode::CONFLICT,
@@ -548,9 +602,17 @@ where
 /// Stops every host of the chat; the caller normally holds [`crate::CONVERSATION_CONTROL`]. Returns
 /// whether any host was stopped (a host that had already exited counts as stopped).
 async fn stop_conversation_locked(state: &AppState, id: &str) -> bool {
+    stop_conversation_hosts(&state.db, id).await
+}
+
+/// Stops every host of the chat; the caller holds [`crate::CONVERSATION_CONTROL`].
+async fn stop_conversation_hosts(
+    db: &std::sync::Arc<tokio::sync::Mutex<noyce_store::Database>>,
+    id: &str,
+) -> bool {
     let id = id.to_owned();
     let target_ids = {
-        let db = state.db.lock().await;
+        let db = db.lock().await;
         let sessions = db.list_active_sessions(usize::MAX).unwrap_or_default();
         let hosted = noyce_pty::list_active_sessions();
         let mut ids = Vec::new();
@@ -1405,7 +1467,7 @@ mod tests {
                 let log = log.clone();
                 async move {
                     log.lock().expect("log").push("stop");
-                    true
+                    super::StopOutcome::Stopped
                 }
             },
         );
@@ -1424,7 +1486,7 @@ mod tests {
             &control,
             "stop-unit",
             std::time::Duration::from_millis(50),
-            || async { true },
+            || async { super::StopOutcome::Stopped },
         )
         .await;
         assert_eq!(forced.status(), StatusCode::OK);
@@ -1434,7 +1496,7 @@ mod tests {
             &control,
             "stop-unit",
             std::time::Duration::from_millis(50),
-            || async { false },
+            || async { super::StopOutcome::Unknown },
         )
         .await;
         drop(stuck);
@@ -1453,10 +1515,20 @@ mod tests {
             &control,
             "stop-unit",
             std::time::Duration::from_millis(50),
-            || async { false },
+            || async { super::StopOutcome::Unknown },
         )
         .await;
         assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+        // A second Stop on a known chat whose agent already stopped: it succeeds.
+        let again = super::stop_serialized(
+            &control,
+            "stop-unit",
+            std::time::Duration::from_millis(50),
+            || async { super::StopOutcome::AlreadyStopped },
+        )
+        .await;
+        assert_eq!(again.status(), StatusCode::OK);
     }
 
     #[tokio::test]

@@ -4,7 +4,7 @@ const {
   workspacePartition,
   isAllowedBrowserNavigation,
   isolatedBrowserWebPreferences,
-  sanitizeInspectedElement,
+  sanitizeAnnotation,
   clampBrowserBounds,
   EmbeddedBrowserController,
 } = require(process.env.NOYCE_DESKTOP_TEST_DIST
@@ -103,19 +103,22 @@ test('browser tabs share a dedicated persistent profile without preload', () => 
   assert.equal(prefs.webSecurity, true);
 });
 
-test('inspected element payload is bounded and strips script tags', () => {
+test('annotation notes from the page are bounded, typed and lose script bodies', () => {
   const hugeMarkup = '<div>' + 'a'.repeat(3000) + '<script>alert(1)</script></div>';
-  const el = sanitizeInspectedElement({
-    selector: 'main > div.card',
-    tagName: 'DIV',
-    markup: hugeMarkup,
-    styles: { color: 'rgb(0, 0, 0)', display: 'flex' },
-    rect: { x: -5, y: 10, width: 200, height: 80 },
-  });
-  assert.ok(el);
-  assert.equal(el.tagName, 'div');
-  assert.ok(el.markup.length <= 1500);
-  assert.equal(el.markup.includes('<script>'), false);
+  const note = sanitizeAnnotation({
+    id: 'n1', kind: 'element', note: '  Make it bigger  ', selector: 'main > div.card', tagName: 'DIV',
+    markup: '<div><script>steal()</script>' + hugeMarkup, styles: { color: 'rgb(0, 0, 0)', 'bad key!': 'x', display: 'flex' },
+  }, 'http://localhost:3000/');
+  assert.ok(note);
+  assert.equal(note.tagName, 'div');
+  assert.equal(note.note, 'Make it bigger');
+  assert.ok(note.markup.length <= 2000);
+  assert.equal(note.markup.includes('steal()'), false);
+  assert.deepEqual(Object.keys(note.styles), ['color', 'display']);
+  assert.equal(sanitizeAnnotation({ id: 'bad id!', kind: 'area', note: 'x' }, ''), null);
+  assert.equal(sanitizeAnnotation({ id: 'n2', kind: 'area', note: '   ' }, ''), null);
+  assert.equal(sanitizeAnnotation({ id: 'n3', kind: 'element', note: 'x', selector: 'a', tagName: '<img>' }, ''), null);
+  assert.deepEqual(sanitizeAnnotation({ id: 'n4', kind: 'area', note: 'Too cramped' }, 'https://a.test/'), { id: 'n4', kind: 'area', note: 'Too cramped', url: 'https://a.test/' });
   assert.deepEqual(clampBrowserBounds({ x: -10, y: 5, width: 50, height: 9000 }), {
     x: 0, y: 5, width: 120, height: 4096,
   });
@@ -132,7 +135,13 @@ function fakePage(hooks) {
     setZoomFactor: (v) => calls.push(['zoom', v]), findInPage: (...a) => calls.push(['find', ...a]),
     stopFindInPage: (a) => calls.push(['stopFind', a]), print: (_o, cb) => { calls.push(['print']); cb(false, 'no printer'); },
     isDevToolsOpened: () => false, openDevTools: (o) => calls.push(['devtools', o.mode]), inspectElement: (x, y) => calls.push(['inspect', x, y]),
-    close() {}, stop() {}, reload: () => calls.push(['reload']),
+    close() {}, stop() {}, reload: () => calls.push(['reload']), isDestroyed: () => false,
+    session: { async fetch(url) {
+      calls.push(['fetch', url]);
+      if (url.endsWith('missing.png')) return { ok: false, headers: new Map(), arrayBuffer: async () => new ArrayBuffer(0) };
+      const html = url.endsWith('page.png');
+      return { ok: true, headers: new Map([['content-type', html ? 'text/html' : 'image/png; charset=binary']]), arrayBuffer: async () => new Uint8Array([137, 80, 78, 71]).buffer };
+    } },
   } };
   const controller = new EmbeddedBrowserController({ contentView: { addChildView() {}, removeChildView() {} } }, () => view, hooks);
   return { controller, handlers, calls };
@@ -156,13 +165,16 @@ test('title, favicon and per-site zoom are reported and zoom shortcuts are remem
   const zoom = new ZoomStore(new JsonFile(null, () => ({})));
   const { controller, handlers, calls } = fakePage({ zoom });
   await controller.open('repo', 'http://localhost:3000', box);
-  handlers['page-favicon-updated']({}, ['data:image/png;base64,xx', 'http://localhost:3000/icon.png']);
+  handlers['page-favicon-updated']({}, ['http://localhost:3000/icon.png']);
+  await new Promise((resolve) => setImmediate(resolve));
   let prevented = false;
   handlers['before-input-event']({ preventDefault() { prevented = true; } }, { type: 'keyDown', key: '=', control: true });
   assert.equal(prevented, true);
   const state = controller.state();
   assert.equal(state.title, 'Title');
-  assert.equal(state.favicon, 'http://localhost:3000/icon.png');
+  // Read through the browser profile and handed over as a data URL: the app page may not load other sites' images.
+  assert.equal(state.favicon, 'data:image/png;base64,iVBORw==');
+  assert.deepEqual(calls.find((call) => call[0] === 'fetch'), ['fetch', 'http://localhost:3000/icon.png']);
   assert.equal(state.zoom, 1.1);
   handlers['did-navigate']({}, 'http://localhost:3000/next');
   assert.deepEqual(calls.filter((call) => call[0] === 'zoom').pop(), ['zoom', 1.1]);
@@ -209,6 +221,19 @@ test('the page context menu opens links as tabs, copies them and inspects', asyn
 
 test('agent page proof reads page text and a picture only, never cookies, storage or password fields', () => {
   const source = require('node:fs').readFileSync(require('node:path').join(__dirname, '../src/browser.ts'), 'utf8');
-  const proof = source.slice(source.indexOf('async pageProof'), source.indexOf('async setDesignMode'));
+  const proof = source.slice(source.indexOf('async pageProof'), source.indexOf('private async inWorld'));
   for (const forbidden of ['cookie', 'localStorage', 'sessionStorage', 'indexedDB', 'password', '.value']) assert.equal(proof.includes(forbidden), false, forbidden);
+});
+
+test('a site icon that is missing, not an image or unsafe leaves the tab with no icon', async () => {
+  const { controller, handlers } = fakePage();
+  await controller.open('repo', 'http://localhost:3000', box);
+  for (const icons of [['http://localhost:3000/missing.png'], ['http://localhost:3000/page.png'], ['file:///etc/icon.png'], ['data:text/html,<script>x</script>']]) {
+    handlers['page-favicon-updated']({}, icons);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(controller.state().favicon, '', icons[0]);
+  }
+  handlers['page-favicon-updated']({}, ['data:image/svg+xml,<svg/>']);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(controller.state().favicon, 'data:image/svg+xml,<svg/>');
 });

@@ -1,4 +1,8 @@
 //! Opt-in Playwright MCP preset for owned project previews and mobile-web QA (IDE Step 17).
+//!
+//! Only the scoped settings exist so far: nothing hands the preset to agents and no page check
+//! runs, so `playwright_run` answers with a plain "not available" error and the app shows no
+//! control for it.
 
 use noyce_store::Database;
 use serde::{Deserialize, Serialize};
@@ -9,6 +13,8 @@ use tokio::sync::Mutex;
 
 const PRESET_KEY: &str = "playwright_mcp_preset";
 const PINNED_MCP_PACKAGE: &str = "@playwright/mcp@0.0.28";
+/// What `playwright_run` answers: this version has no automatic page check.
+const PAGE_CHECK_UNAVAILABLE: &str = "Automatic page checks are not available in this version. Open the page in the Browser pane and open its developer tools to see console errors.";
 
 static CANCELLED_RUNS: LazyLock<Mutex<HashSet<String>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
@@ -199,36 +205,9 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             if origin != cfg.approved_origin {
                 return json!({"type":"error","message":format!("Forbidden target '{origin}': preset is scoped to {}", cfg.approved_origin)});
             }
-            let (installed, install_hint) = browser_install_status();
-            if !installed && request.get("dry_run").and_then(Value::as_bool) != Some(true) {
-                return json!({"type":"error","message":install_hint});
-            }
-            let preset = request
-                .get("device_preset")
-                .and_then(Value::as_str)
-                .and_then(DevicePreset::parse)
-                .unwrap_or(cfg.device_preset);
-            let (w, h) = preset.dimensions();
-            let selector = request
-                .get("selector")
-                .and_then(Value::as_str)
-                .unwrap_or("main");
-            let selector_drift = request
-                .get("known_selectors")
-                .and_then(Value::as_array)
-                .is_some_and(|arr| !arr.iter().any(|s| s.as_str() == Some(selector)));
-            json!({
-                "type": "playwright_run_ack",
-                "run_id": run_id,
-                "status": "completed",
-                "target_url": normalized,
-                "device_preset": preset,
-                "viewport": { "width": w, "height": h },
-                "pinned_package": cfg.pinned_package,
-                "accessibility_snapshot": { "role": "main", "issues": 0 },
-                "console_errors": [],
-                "selector_drift": selector_drift,
-            })
+            // No browser run exists behind this command yet. Report that plainly instead of a
+            // result, so nothing shows a check that never loaded the page.
+            json!({"type":"error","message":PAGE_CHECK_UNAVAILABLE,"target_url":normalized})
         }
         _ => json!({"type": "error", "message": "Unsupported playwright command"}),
     }
@@ -279,14 +258,15 @@ mod tests {
                 .contains("Forbidden target")
         );
 
-        // Selector drift flagged
-        let drift = remote_command(
+        // An in-scope run says plainly that no check ran, instead of reporting a result.
+        let run = remote_command(
             &db,
-            &json!({"type":"playwright_run","target_url":"http://localhost:3000/","selector":".old-btn","known_selectors":[".new-btn"],"dry_run":true}),
+            &json!({"type":"playwright_run","target_url":"http://localhost:3000/","dry_run":true}),
         )
         .await;
-        assert_eq!(drift["selector_drift"], true);
-        assert_eq!(drift["viewport"]["width"], 390);
+        assert_eq!(run["type"], "error");
+        assert_eq!(run["message"], PAGE_CHECK_UNAVAILABLE);
+        assert!(run.get("console_errors").is_none());
 
         // Cancelled run
         let _ = remote_command(

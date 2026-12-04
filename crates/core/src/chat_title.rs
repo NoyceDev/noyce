@@ -10,7 +10,7 @@ pub const MAX_TITLE_CHARS: usize = 72;
 
 /// Wrapper blocks that carry harness or IDE context, removed whole. Tags starting with `ide_`
 /// (`ide_selection`, `ide_opened_file`, `ide_diagnostics`, ...) are context too.
-const CONTEXT_TAGS: [&str; 13] = [
+const CONTEXT_TAGS: [&str; 14] = [
     "system-reminder",
     "local-command-caveat",
     "local-command-stdout",
@@ -23,6 +23,7 @@ const CONTEXT_TAGS: [&str; 13] = [
     "environment_context",
     "user_instructions",
     "spawnt_context",
+    "noyce_side_chat",
     "command-message",
 ];
 
@@ -301,6 +302,10 @@ mod tests {
         assert_eq!(
             title("<spawnt_context>\nhistory\n</spawnt_context>\n\nWhat did I ask?").as_deref(),
             Some("What did I ask?")
+        );
+        assert_eq!(
+            title("<noyce_side_chat main=\"Fix the cart\">\nnote\n<main-chat-brief>\nbrief\n</main-chat-brief>\n</noyce_side_chat>\n\nWhy this test?").as_deref(),
+            Some("Why this test?")
         );
     }
 

@@ -1,4 +1,5 @@
 import { attachmentPreviewKind, collectSessionSources } from '../shell/sources';
+import { isRemoteChat } from '../shell/RemoteSession';
 import MarkdownIt from 'markdown-it';
 // Everything a chat can do beyond messages: the agent terminal, files, artifacts, the
 // queue and schedules, folder setup, resume and worktree actions. Every call goes through
@@ -6,7 +7,10 @@ import MarkdownIt from 'markdown-it';
 import { highlightLines, isCode } from '../ui/highlight';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Chat, Reply, Source } from '../data/source';
+import { commandReply } from '../data/source';
 import { Confirm } from '../ui/Confirm';
+import { GitConflicts } from '../ui/GitConflicts';
+import type { RepoState } from '../ui/git-actions';
 import { when, reason } from '../ui/format';
 import { Icon } from '../ui/Icon';
 import { ImageViewer } from '../ui/ImageViewer';
@@ -15,6 +19,12 @@ import { saveToDevice } from '../ui/save';
 import { LoadError, LoadingState, SkRows } from '../ui/Skeleton';
 
 const str = (v: unknown, fallback = '') => (typeof v === 'string' ? v : fallback);
+
+/**
+ * A chat with no project folder (started outside any repository) is a normal state, not a failure:
+ * its folder-based panels show this calmly instead of a red error with a Retry that cannot work.
+ */
+export const hasNoFolder = (message: string) => /no (workspace|project) folder/i.test(message);
 
 /* ---------- Setup: trust the folder, finish sign-in, limit reached ---------- */
 
@@ -264,70 +274,54 @@ function XTermView({ source, terminalId }: { source: Source; terminalId: string 
   );
 }
 
-/** The agent's own terminal, or the chat's workspace shells as tabs (new, switch, close). */
-export function TerminalPane({ source, chat, workspace = false, terminalId, label, onNew, onClose, layoutControl }: { source: Source; chat: Chat; workspace?: boolean; terminalId?: string; label?: string; onNew?: () => void; onClose: () => void; layoutControl?: React.ReactNode }) {
+/**
+ * One terminal pane: the agent's own terminal, or one workspace shell (`workspace` with its
+ * `terminalId`). Each shell is its own pane, so shells group as tabs or sit side by side like any
+ * pane. Hide keeps the process running; End shell stops a workspace shell for good.
+ */
+export function TerminalPane({ source, chat, workspace = false, terminalId, label, onNew, onClose, onEnded, layoutControl }: { source: Source; chat: Chat; workspace?: boolean; terminalId?: string; label?: string; onNew?: () => void; onClose: () => void; /** A workspace shell was ended. */ onEnded?: () => void; layoutControl?: React.ReactNode }) {
   const chatId = chat.hostedId || chat.id;
-  const [shells, setShells] = useState<string[] | null>(terminalId ? [terminalId] : workspace ? null : [chatId]);
-  const [active, setActive] = useState<string | null>(terminalId ?? (workspace ? null : chatId));
+  const id = terminalId ?? chatId;
+  const title = label ?? (workspace ? 'Workspace terminal' : 'Agent terminal');
   const [error, setError] = useState('');
-  const open = (fresh: boolean) => source.command({ type: 'workspace_terminal', session_id: chatId, fresh }, 'workspace_terminal', 30000)
-    .then((r) => { const id = String(r.terminal_id); setShells((list) => (list?.includes(id) ? list : [...(list || []), id])); setActive(id); setError(''); })
-    .catch((e: Error) => setError(e.message));
-  useEffect(() => {
-    if (!workspace || terminalId) return;
-    source.command({ type: 'workspace_terminals', session_id: chatId }, 'workspace_terminals')
-      .then((r) => { const list = (r.terminals as string[]) || []; if (list.length) { setShells(list); setActive(list[0]); } else open(false); })
-      .catch(() => open(false));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [source, chatId, workspace, terminalId]);
-  const drop = (id: string) => {
-    const rest = (shells || []).filter((s) => s !== id);
-    setShells(rest);
-    if (active === id) setActive(rest[rest.length - 1] ?? null);
-    if (!rest.length) onClose();
+  const [ending, setEnding] = useState<'ask' | 'busy' | null>(null);
+  const canEnd = workspace && Boolean(terminalId);
+  // A shell that is already gone (the computer restarted) counts as ended instead of sticking.
+  const end = () => {
+    setEnding('busy');
+    setError('');
+    source.command({ type: 'close_workspace_terminal', session_id: chatId, terminal_id: id }, 'close_workspace_terminal_ack')
+      .then(() => (onEnded ?? onClose)())
+      .catch((e: Error) => (/not open/i.test(e.message) ? (onEnded ?? onClose)() : setError(`Could not end this shell: ${e.message} It is still running. Try End shell again, or type exit in it.`)))
+      .finally(() => setEnding(null));
   };
-  // A terminal that is already gone (the computer restarted) closes as asked instead of sticking.
-  const close = (id: string) => source.command({ type: 'close_workspace_terminal', session_id: chatId, terminal_id: id }, 'close_workspace_terminal_ack')
-    .then(() => drop(id))
-    .catch((e: Error) => (/not open/i.test(e.message) ? drop(id) : setError(`Could not close this terminal: ${e.message}`)));
   return (
-    <section className="panel term-pane" aria-label={label ?? (workspace ? 'Workspace terminal' : 'Agent terminal')}>
+    <section className="panel term-pane" aria-label={title}>
       <header className="diff-head">
         {layoutControl}
-        <span className="grow ellipsis"><b>{label ?? (workspace ? 'Workspace terminal' : 'Agent terminal')}</b> <span className="faint">{chat.project}</span></span>
-        {workspace && <button type="button" className="icon-btn" aria-label="New terminal" title="New terminal" onClick={() => onNew ? onNew() : open(true)}><Icon name="plus" size={16} /></button>}
-        <button type="button" className="icon-btn" aria-label="Hide terminal" title="Hide (shells keep running)" onClick={onClose}><Icon name="close" size={16} /></button>
+        <span className="grow ellipsis"><b>{title}</b> <span className="faint">{chat.project}</span></span>
+        {workspace && onNew && <button type="button" className="icon-btn" aria-label="New terminal" title="New terminal" onClick={onNew}><Icon name="plus" size={16} /></button>}
+        {canEnd && <button type="button" className="btn sm" disabled={ending === 'busy'} title="Stop this shell and anything running in it" onClick={() => setEnding('ask')}>{ending === 'busy' ? 'Ending...' : 'End shell'}</button>}
+        <button type="button" className="icon-btn" aria-label="Hide terminal" title={workspace ? 'Hide. The shell keeps running.' : 'Hide. The agent keeps running.'} onClick={onClose}><Icon name="close" size={16} /></button>
       </header>
       <p className="term-note small">
         {workspace
-          ? 'Workspace shell · Independent from the agent process. Closing a tab ends that shell.'
+          ? 'Workspace shell · Separate from the agent. Hide keeps it running; End shell stops it.'
           : !chat.managed && !chat.hostedId
-            ? 'External session · Raw agent terminal is unavailable here. Use Workspace terminal or Continue in Noyce.'
+            ? chat.canContinueHere === false
+              ? 'External session · Its terminal belongs to the app that started it. Use Workspace terminal for your own shell.'
+              : 'External session · Raw agent terminal is unavailable here. Use Workspace terminal or Continue in Noyce.'
             : 'Agent terminal · Hiding this pane keeps the agent running. Use Stop in chat to end it.'}
       </p>
-      {workspace && !terminalId && shells && shells.length > 0 && (
-        <div className="term-tabs" role="tablist" aria-label="Terminals">
-          {shells.map((id, n) => (
-            <div key={id} className="term-tab" data-active={id === active || undefined}>
-              <button type="button" className="term-tab-label" role="tab" aria-selected={id === active} onClick={() => setActive(id)}><Icon name="terminal" size={13} />Shell {n + 1}</button>
-              <button type="button" className="term-tab-x" aria-label={`Close shell ${n + 1}`} title="Close and end this shell" onClick={() => close(id)}><Icon name="close" size={12} /></button>
-            </div>
-          ))}
-        </div>
-      )}
-      {error && <p className="term-note" role="status">{error}</p>}
-      {workspace && shells === null && (
-        <div style={{ padding: 16 }}>
-          <LoadingState
-            loading
-            what="the terminal"
-            slowHint="Starting a shell can take a moment."
-            compact
-            skeleton={<SkRows n={3} icon={false} />}
-          />
-        </div>
-      )}
-      {active && (workspace || chat.managed || chat.hostedId) && <XTermView key={active} source={source} terminalId={active} />}
+      {error && <p className="term-note" role="alert">{error}</p>}
+      {ending === 'ask' && <Confirm
+        title={`End ${title}?`}
+        body="The shell closes and anything still running in it stops. Other shells and the agent keep running."
+        action="End shell"
+        onCancel={() => setEnding(null)}
+        onConfirm={end}
+      />}
+      {(workspace || chat.managed || chat.hostedId) && <XTermView key={id} source={source} terminalId={id} />}
     </section>
   );
 }
@@ -490,7 +484,7 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, on
         <span className="grow ellipsis" title={preview.path}><b>{preview.name}</b>{preview.path !== preview.name && <span className="faint"> {preview.path}</span>}</span>
         {draft != null ? (
           <>
-            {preview.inRepo && preview.path.endsWith('.rs') && <button type="button" className="btn" onClick={checking ? cancelDiagnostics : checkDiagnostics}>{checking ? 'Cancel diagnostics' : 'Check diagnostics'}</button>}
+            {preview.inRepo && !isRemoteChat(chat) && preview.path.endsWith('.rs') && <button type="button" className="btn" onClick={checking ? cancelDiagnostics : checkDiagnostics}>{checking ? 'Cancel diagnostics' : 'Check diagnostics'}</button>}
             <button type="button" className="btn" onClick={() => (dirty ? setAsk('discard') : setDraft(null))}>Discard</button>
             <button type="button" className="btn primary" disabled={busy || draft === saved} onClick={() => save()}>{busy ? 'Saving...' : 'Save'}</button>
           </>
@@ -498,7 +492,7 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, on
           <>
             {preview.kind === 'markdown' && saved != null && <button type="button" className="btn" aria-pressed={source_} onClick={() => setSource((v) => !v)}>{source_ ? 'Preview' : 'Source'}</button>}
             {canEdit && <button type="button" className="btn" onClick={() => { setDraft(saved ?? ''); setNote(''); }}>Edit</button>}
-            {preview.inRepo && <button type="button" className="btn" onClick={openIde}><Icon name="external" size={15} />Open in IDE</button>}
+            {preview.inRepo && !isRemoteChat(chat) && <button type="button" className="btn" onClick={openIde}><Icon name="external" size={15} />Open in IDE</button>}
             {(preview.dataUrl || saved != null) && <button type="button" className="icon-btn" aria-label="Save to device" title="Save to device" onClick={() => saveToDevice(preview.name, { dataUrl: preview.dataUrl, text: saved }).then((r) => setNote(r === 'failed' ? 'Could not save this file.' : r === 'shared' ? '' : `Saved ${preview.name}.`))}><Icon name="download" size={16} /></button>}
           </>
         )}
@@ -552,9 +546,10 @@ export function FilesSection({ source, chat, onOpen }: { source: Source; chat: C
       {open && (
         <div className="ov-tree">
           {path && <button type="button" className="ov-file" onClick={() => setPath(path.split('/').slice(0, -1).join('/'))}><Icon name="back" size={14} /><span className="grow ellipsis">{path}</span></button>}
+          {hasNoFolder(error) && <p className="ov-empty">This chat has no project folder, so there are no files to browse.</p>}
           <LoadingState
             loading={entries === null}
-            error={error}
+            error={hasNoFolder(error) ? '' : error}
             what="folder contents"
             onRetry={() => setRetryTick((n) => n + 1)}
             compact
@@ -585,34 +580,43 @@ export function FilesSection({ source, chat, onOpen }: { source: Source; chat: C
 
 export function SourcesSection({ source, chat, messages, onOpen }: { source: Source; chat: Chat; messages: { role: string; text: string }[] | null; onOpen: (p: Preview) => void }) {
   const items = useMemo(() => collectSessionSources(messages || []), [messages]);
+  const [open, setOpen] = useState(false);
   const [error, setError] = useState('');
   const [lastPath, setLastPath] = useState('');
-  const open = (path: string) => {
+  const show = (path: string) => {
     setError('');
     setLastPath(path);
     openWorkspaceFile(source, chat.hostedId || chat.id, path)
       .then(onOpen)
-      .catch((e: Error) => setError(e.message || `Could not open ${path}.`));
+      .catch((e: Error) => setError(hasNoFolder(e.message || '') ? 'This chat has no project folder, so its files cannot open here.' : `Could not open ${path}: ${e.message || 'no answer'}. It may have been moved or deleted.`));
   };
   return (
     <>
-      <div className="ov-sep" />
-      <div className="ov-label">Sources{items.length ? ` · ${items.length}` : ''}</div>
-      {error && <p className="ov-empty" role="alert">{error}</p>}
-      {error && lastPath && <button type="button" className="ov-file" onClick={() => open(lastPath)}>Retry opening source</button>}
-      {items.length === 0 && <p className="ov-empty">Files attached to this chat appear here.</p>}
-      {items.map((item) => (
-        <button key={item.path} type="button" className="ov-file" title={item.path} onClick={() => open(item.path)}>
-          <Icon name="attach" size={14} /><span className="grow ellipsis">{item.name}</span>
-          {item.kind !== 'text' && <span className="meta">{item.kind}</span>}
-        </button>
-      ))}
+      <button type="button" className="ov-row" aria-expanded={open} title="Files attached to this chat" onClick={() => setOpen((v) => !v)}>
+        <Icon name="attach" /><span className="grow">Sources</span>
+        <span className="meta">{items.length ? String(items.length) : 'None yet'}</span>
+        <Icon name={open ? 'chevronDown' : 'chevronRight'} size={14} />
+      </button>
+      {(open || error) && (
+        <div className="ov-tree">
+          {error && <p className="ov-empty" role="alert">{error}</p>}
+          {error && lastPath && !hasNoFolder(error) && <button type="button" className="ov-file" onClick={() => show(lastPath)}>Retry opening source</button>}
+          {open && items.length === 0 && <p className="ov-empty">Files attached to this chat appear here.</p>}
+          {open && items.map((item) => (
+            <button key={item.path} type="button" className="ov-file" title={item.path} onClick={() => show(item.path)}>
+              <Icon name="attach" size={14} /><span className="grow ellipsis">{item.name}</span>
+              {item.kind !== 'text' && <span className="meta">{item.kind}</span>}
+            </button>
+          ))}
+        </div>
+      )}
     </>
   );
 }
 
 export function ArtifactsSection({ source, chat, onOpen }: { source: Source; chat: Chat; onOpen: (p: Preview) => void }) {
   const [items, setItems] = useState<Reply[] | null>(null);
+  const [open, setOpen] = useState(false);
   const [all, setAll] = useState(false);
   const [failed, setFailed] = useState('');
   const [retry, setRetry] = useState(0);
@@ -624,23 +628,35 @@ export function ArtifactsSection({ source, chat, onOpen }: { source: Source; cha
         setItems(((r.artifacts as Reply[]) || []).filter((item) => item.status === 'referenced'));
         setFailed('');
       })
-      .catch((e: Error) => { if (current) setFailed(e.message || 'Noyce did not answer.'); });
+      .catch((e: Error) => {
+        if (!current) return;
+        // No project folder: nothing to link, which reads the same as no artifacts.
+        if (hasNoFolder(e.message || '')) { setItems([]); setFailed(''); return; }
+        setFailed(e.message || 'Noyce did not answer.');
+      });
     return () => { current = false; };
   }, [source, chat.id, chat.lastAt, retry]);
+  // Only shown once a reply links a file (or the list could not be read): no row for nothing.
   if (!failed && !items?.length) return null;
   const visible = items || [];
   return (
     <>
-      <div className="ov-sep" />
-      <div className="ov-label">Artifacts</div>
-      {failed && <LoadError what="artifacts" reason={failed} recovery="" onRetry={() => setRetry((n) => n + 1)} compact />}
-      {visible.length > 0 && <p className="ov-empty">Files linked in agent replies.</p>}
-      {(all ? visible : visible.slice(0, 5)).map((a) => (
-        <button key={str(a.id) || str(a.path)} type="button" className="ov-file" title={str(a.path)} onClick={() => onOpen(toPreview(a))}>
-          <Icon name="file" size={14} /><span className="grow ellipsis">{str(a.title) || str(a.path)}</span>{str(a.kind) !== 'other' && <span className="meta">{str(a.kind)}</span>}
-        </button>
-      ))}
-      {visible.length > 5 && <button type="button" className="ov-file" onClick={() => setAll((v) => !v)}><span className="grow">{all ? 'Show fewer' : `Show all ${visible.length}`}</span></button>}
+      <button type="button" className="ov-row" aria-expanded={open} title="Files linked in agent replies" onClick={() => setOpen((v) => !v)}>
+        <Icon name="file" /><span className="grow">Artifacts</span>
+        <span className="meta">{failed && !visible.length ? 'Not loaded' : String(visible.length)}</span>
+        <Icon name={open ? 'chevronDown' : 'chevronRight'} size={14} />
+      </button>
+      {(open || failed) && (
+        <div className="ov-tree">
+          {failed && <LoadError what="artifacts" reason={failed} recovery="" onRetry={() => setRetry((n) => n + 1)} compact />}
+          {open && (all ? visible : visible.slice(0, 5)).map((a) => (
+            <button key={str(a.id) || str(a.path)} type="button" className="ov-file" title={str(a.path)} onClick={() => onOpen(toPreview(a))}>
+              <Icon name="file" size={14} /><span className="grow ellipsis">{str(a.title) || str(a.path)}</span>{str(a.kind) !== 'other' && <span className="meta">{str(a.kind)}</span>}
+            </button>
+          ))}
+          {open && visible.length > 5 && <button type="button" className="ov-file" onClick={() => setAll((v) => !v)}><span className="grow">{all ? 'Show fewer' : `Show all ${visible.length}`}</span></button>}
+        </div>
+      )}
     </>
   );
 }
@@ -744,14 +760,92 @@ export function QueueSection({ source, chat }: { source: Source; chat: Chat }) {
 
 /* ---------- Resume, continue here, worktree ---------- */
 
+type WorktreeAction = 'merge' | 'discard' | 'archive' | 'recover';
+type WorktreeState = { exists: boolean; archived: boolean };
+
+/** What each worktree action asks before it runs, says while it runs, and reports when it is done. */
+const WORKTREE_ACTIONS: Record<WorktreeAction, { request: string; title: (b: string) => string; body: string; action: string; tone: 'danger' | 'primary'; working: string; done: string; failed: string }> = {
+  merge: {
+    request: 'worktree_merge', title: (b) => `Merge ${b}?`, tone: 'primary', action: 'Merge',
+    body: 'The changes on this branch are merged into your project folder. The worktree is removed afterwards.',
+    working: 'Merging into the project...', done: 'Merged into the project.', failed: 'Could not merge',
+  },
+  discard: {
+    request: 'worktree_discard', title: (b) => `Discard ${b}?`, tone: 'danger', action: 'Discard',
+    body: 'The branch and its changes are deleted. This cannot be undone.',
+    working: 'Discarding the branch...', done: 'Branch discarded.', failed: 'Could not discard the branch',
+  },
+  archive: {
+    request: 'worktree_archive', title: (b) => `Archive ${b}?`, tone: 'primary', action: 'Archive',
+    body: 'Noyce marks this worktree as archived. Its folder and branch stay on disk, so nothing is deleted.',
+    working: 'Archiving the worktree...', done: 'Worktree archived. Its folder and branch are kept.', failed: 'Could not archive the worktree',
+  },
+  recover: {
+    request: 'worktree_recover', title: (b) => `Recover ${b}?`, tone: 'primary', action: 'Recover',
+    body: 'The worktree folder is missing, so Noyce clears its record and tidies the list git keeps. The branch itself is kept. The chat then works in the project folder.',
+    working: 'Recovering the worktree...', done: 'Worktree recovered.', failed: 'Could not recover the worktree',
+  },
+};
+
 export function ActionsSection({ source, chat, branch, onDone }: { source: Source; chat: Chat; branch: string | null; onDone: (message: string) => void }) {
   const [busy, setBusy] = useState('');
-  const [confirm, setConfirm] = useState<'merge' | 'discard' | null>(null);
+  const [confirm, setConfirm] = useState<WorktreeAction | null>(null);
+  // The last worktree action's outcome stays in the panel, so it is still there after the toast fades.
+  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [worktree, setWorktree] = useState<WorktreeState | null>(null);
+  const [statusTick, setStatusTick] = useState(0);
+  // A merge into the project that stopped on conflicts stays open until it is continued or aborted.
+  const [mergeConflict, setMergeConflict] = useState<RepoState | null>(null);
+  useEffect(() => {
+    setWorktree(null);
+    if (!branch) return;
+    let live = true;
+    source.command({ type: 'worktree_status', session_id: chat.id }, 'worktree_status', 10000)
+      .then((r) => {
+        const wt = r.worktree as Partial<WorktreeState> | undefined;
+        if (live && wt) setWorktree({ exists: wt.exists !== false, archived: wt.archived === true });
+      })
+      .catch(() => undefined);
+    source.command({ type: 'git_repo_state', session_id: chat.id, target: 'base' }, 'git_repo_state', 10000)
+      .then((r) => {
+        const state = r.state as RepoState | undefined;
+        if (live) setMergeConflict(state?.operation === 'merge' ? { ...state, target: 'base' } : null);
+      })
+      .catch(() => undefined);
+    return () => { live = false; };
+  }, [source, chat.id, branch, statusTick]);
   const run = (key: string, req: Record<string, unknown>, reply: string, done: (r: Reply) => string) => {
     setBusy(key);
     source.command(req, reply, 90000).then((r) => onDone(done(r))).catch((e: Error) => onDone(e.message)).finally(() => setBusy(''));
   };
-  const idle = chat.state === 'idle';
+  const runWorktree = (action: WorktreeAction) => {
+    const text = WORKTREE_ACTIONS[action];
+    setBusy(action);
+    setResult(null);
+    source.command({ type: text.request, session_id: chat.id }, 'worktree_action_ack', 90000)
+      .then((r) => { const message = str(r.message, text.done); setResult({ ok: true, text: message }); onDone(message); })
+      .catch((e: Error) => {
+        const reply = commandReply(e);
+        if (reply?.code === 'conflicts' && reply.conflict && typeof reply.conflict === 'object') {
+          setMergeConflict({ ...(reply.conflict as RepoState), target: 'base' });
+          setResult({ ok: false, text: reason(e, 'The merge stopped on conflicts') });
+          return;
+        }
+        setResult({ ok: false, text: `${text.failed}: ${reason(e, 'Noyce did not answer')}. Fix what it says, then try again. The Git pane shows where the branch stands now.` });
+      })
+      .finally(() => { setBusy(''); setStatusTick((n) => n + 1); });
+  };
+  // A chat on an SSH target resumes from its own bar, and its worktree lives on that host.
+  const remote = isRemoteChat(chat);
+  const idle = chat.state === 'idle' && !remote;
+  // Only chats running in another app can move here; a chat Noyce already hosts has nothing to continue.
+  const canContinue = chat.managed === false && !chat.hostedId && chat.canContinueHere !== false;
+  const missing = worktree?.exists === false;
+  const row = (action: WorktreeAction, icon: Parameters<typeof Icon>[0]['name'], label: string, danger = false) => (
+    <button type="button" className={`ov-row${danger ? ' danger' : ''}`} disabled={!!busy} aria-busy={busy === action || undefined} onClick={() => setConfirm(action)}>
+      <Icon name={icon} /><span className="grow">{busy === action ? WORKTREE_ACTIONS[action].working : label}</span>
+    </button>
+  );
   return (
     <>
       <div className="ov-label">Actions</div>
@@ -760,29 +854,53 @@ export function ActionsSection({ source, chat, branch, onDone }: { source: Sourc
           <button type="button" className="ov-row" disabled={!!busy} onClick={() => run('resume', { type: 'resume_session', session_id: chat.id }, 'resume_session_ack', () => 'Resumed. The agent is picking up where it stopped.')}>
             <Icon name="send" /><span className="grow">{busy === 'resume' ? 'Resuming...' : 'Resume this chat'}</span>
           </button>
-          <button type="button" className="ov-row" disabled={!!busy} onClick={() => run('here', { type: 'continue_here', session_id: chat.id }, 'continue_here_ack', () => 'This chat now runs in Noyce, so you can reply from anywhere.')}>
+          {canContinue && <button type="button" className="ov-row" disabled={!!busy} onClick={() => run('here', { type: 'continue_here', session_id: chat.id }, 'continue_here_ack', () => 'This chat now runs in Noyce, so you can reply from anywhere.')}>
             <Icon name="computer" /><span className="grow">{busy === 'here' ? 'Moving...' : 'Continue in Noyce'}</span>
-          </button>
+          </button>}
         </>
       )}
       {branch && (
         <>
-          <p className="ov-empty">Working on branch <b>{branch}</b>.</p>
-          <button type="button" className="ov-row" disabled={!!busy} onClick={() => setConfirm('merge')}><Icon name="diff" /><span className="grow">Merge into the project</span></button>
-          <button type="button" className="ov-row" disabled={!!busy} onClick={() => run('pr', { type: 'worktree_open_pr', session_id: chat.id }, 'worktree_action_ack', (r) => str(r.message, 'Pull request opened.'))}><Icon name="external" /><span className="grow">{busy === 'pr' ? 'Opening...' : 'Open a pull request'}</span></button>
-          <button type="button" className="ov-row" disabled={!!busy} onClick={() => run('archive', { type: 'worktree_archive', session_id: chat.id }, 'worktree_action_ack', (r) => str(r.message, 'Worktree archived.'))}><Icon name="folder" /><span className="grow">{busy === 'archive' ? 'Archiving...' : 'Archive worktree'}</span></button>
-          <button type="button" className="ov-row" disabled={!!busy} onClick={() => run('recover', { type: 'worktree_recover', session_id: chat.id }, 'worktree_action_ack', (r) => str(r.message, 'Worktree recovered.'))}><Icon name="back" /><span className="grow">{busy === 'recover' ? 'Recovering...' : 'Recover worktree'}</span></button>
-          <button type="button" className="ov-row danger" disabled={!!busy} onClick={() => setConfirm('discard')}><Icon name="trash" /><span className="grow">Discard the branch</span></button>
+          <p className="ov-empty">Working on branch <b>{branch}</b>{worktree?.archived ? ' (archived)' : ''}.</p>
+          {missing ? (
+            <>
+              <p className="ov-empty" role="status">The worktree folder is missing. It may have been deleted outside Noyce. Recover clears it so this chat works again.</p>
+              {!remote && row('recover', 'back', 'Recover worktree')}
+            </>
+          ) : (
+            <>
+              {row('merge', 'diff', 'Merge into the project')}
+              <button type="button" className="ov-row" disabled={!!busy} onClick={() => run('pr', { type: 'worktree_open_pr', session_id: chat.id }, 'worktree_action_ack', (r) => str(r.message, 'Pull request opened.'))}><Icon name="external" /><span className="grow">{busy === 'pr' ? 'Opening...' : 'Open a pull request'}</span></button>
+              {worktree && !worktree.archived && !remote && row('archive', 'folder', 'Archive worktree')}
+              {row('discard', 'trash', 'Discard the branch', true)}
+            </>
+          )}
+          {mergeConflict && (
+            <GitConflicts
+              source={source}
+              chatId={chat.id}
+              state={mergeConflict}
+              onSendToAgent={chat.managed === false ? undefined : (prompt) => source.send(chat.id, prompt).then(() => true, () => false)}
+              onDone={(message) => { setResult({ ok: true, text: message }); onDone(message); setStatusTick((n) => n + 1); }}
+              onState={setMergeConflict}
+            />
+          )}
+          {(result || (busy && busy in WORKTREE_ACTIONS)) && (
+            <p className={`ov-empty${result && !result.ok ? ' error' : ''}`} role={result && !result.ok ? 'alert' : 'status'} aria-live="polite">
+              {busy && busy in WORKTREE_ACTIONS ? WORKTREE_ACTIONS[busy as WorktreeAction].working : result?.text}
+            </p>
+          )}
         </>
       )}
-      {!idle && !branch && <p className="ov-empty">Resume and other actions appear when the agent is idle.</p>}
-      {confirm && (
+      {!idle && !branch && <p className="ov-empty">{remote ? 'This chat has no worktree. Start one with Isolate in worktree to merge, discard or open a pull request from here.' : 'Resume and other actions appear when the agent is idle.'}</p>}
+      {confirm && branch && (
         <Confirm
-          title={confirm === 'merge' ? `Merge ${branch}?` : `Discard ${branch}?`}
-          body={confirm === 'merge' ? 'The changes on this branch are merged into your project folder.' : 'The branch and its changes are deleted. This cannot be undone.'}
-          action={confirm === 'merge' ? 'Merge' : 'Discard'}
+          title={WORKTREE_ACTIONS[confirm].title(branch)}
+          body={WORKTREE_ACTIONS[confirm].body}
+          action={WORKTREE_ACTIONS[confirm].action}
+          tone={WORKTREE_ACTIONS[confirm].tone}
           onCancel={() => setConfirm(null)}
-          onConfirm={() => { const c = confirm; setConfirm(null); run(c, { type: c === 'merge' ? 'worktree_merge' : 'worktree_discard', session_id: chat.id }, 'worktree_action_ack', (r) => str(r.message, c === 'merge' ? 'Merged.' : 'Discarded.')); }}
+          onConfirm={() => { const c = confirm; setConfirm(null); runWorktree(c); }}
         />
       )}
     </>
@@ -823,6 +941,13 @@ export async function previewLocalFile(file: File): Promise<Preview> {
 }
 
 /** Saves files in Noyce's data folder on the desktop (never in the project) and returns the message to send. */
+/** Files as an `ssh_launch` carries them: the host gets them before the agent starts. */
+export async function attachmentPayload(files: File[]): Promise<{ filename: string; data_base64: string }[]> {
+  const out: { filename: string; data_base64: string }[] = [];
+  for (const file of files) out.push({ filename: file.name, data_base64: (await readDataUrl(file)).split(',')[1] || '' });
+  return out;
+}
+
 export async function withAttachments(source: Source, chatId: string, text: string, files: File[], signal?: AbortSignal): Promise<string> {
   if (files.length === 0) return text;
   const paths: string[] = [];

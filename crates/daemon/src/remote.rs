@@ -453,6 +453,8 @@ impl Room {
         if let Some(controller) = self.controller.upgrade() {
             controller.device_connected(&self.id).await;
         }
+        // Device lists show it as connected at once.
+        crate::changes::notify(crate::changes::DEVICES, Vec::new());
     }
 
     async fn status(&self) -> PairingStatus {
@@ -587,9 +589,31 @@ async fn run_connection(
     let mut upload_buffer = String::new();
     let mut upload_started: Option<std::time::Instant> = None;
     let mut timer = tokio::time::interval(std::time::Duration::from_secs(10));
+    // Change notices for this device: lists on the phone update the moment the desktop changes.
+    let mut changes = crate::changes::subscribe();
     loop {
         tokio::select! {
             _ = canceled.changed() => break,
+            changed = changes.recv() => {
+                // Only a trusted, confirmed link hears about changes; it never carries the data itself.
+                if !(room.local_confirmed.load(Ordering::Acquire) && room.phone_confirmed.load(Ordering::Acquire)) { continue; }
+                let notice = match changed {
+                    Ok(change) => change.notice(),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => crate::changes::reload_all_notice(),
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => continue,
+                };
+                let Ok(parts) = chunk_response(&notice) else { continue; };
+                for part in parts {
+                    let Ok(data) = serde_json::to_vec(&part) else { break; };
+                    let frame = {
+                        let mut guard = room.channel.lock().await;
+                        guard.as_mut().and_then(|channel| channel.seal(&data).ok())
+                    };
+                    let Some(frame) = frame else { break; };
+                    let Ok(bytes) = serde_json::to_vec(&frame) else { break; };
+                    if writer.send(Message::Binary(bytes.into())).await.is_err() { return; }
+                }
+            }
             _ = timer.tick() => {
                 if upload_started.is_some_and(|start| start.elapsed().as_secs() > 90) { break; }
                 let trusted=room.trusted.lock().await;
@@ -698,7 +722,7 @@ async fn run_connection(
                 };
                 let request_type = value.get("type").cloned().unwrap_or(Value::Null);
                 if request_type.as_str()==Some("interrupt") {room.activity().await;}
-                if matches!(request_type.as_str(),Some("terminal_screen"|"terminal_input"|"activity"|"prompt"|"launch"|"switch"|"workspaces"|"schedule"|"cancel_schedule"|"send_now"|"resume_on_reset"|"approval"|"repo_files"|"repo_file"|"save_repo_file"|"workspace_terminal"|"close_workspace_terminal"|"changes"|"artifacts"|"upload_attachment"|"quick_actions"|"continue_here"|"worktree_status"|"worktree_merge"|"worktree_discard"|"worktree_open_pr"|"worktree_archive"|"worktree_recover"|"git_pr_status"|"git_stage"|"git_unstage"|"git_commit"|"git_push"|"git_sync"|"git_branches" | "git_switch_branch"|"git_open_pr"|"git_stashes"|"git_stash_apply"|"git_stash_pop"|"git_stash_drop"|"git_log"|"git_commit_diff"|"git_merge_pr"|"git_approve_pr"|"git_ready_pr"|"git_unapprove_pr"|"worktree_ports"|"worktree_move"|"approvals"|"trust_folder"|"profiles"|"save_profile"|"delete_profile"|"tasks"|"task_preview"|"task_start_worktree"|"orchestration_list"|"orchestration_create"|"orchestration_run"|"orchestration_cancel"|"orchestration_worker_update"|"remote_design_start"|"remote_design_status"|"remote_design_frame"|"remote_design_input"|"remote_design_revoke"|"playwright_status"|"playwright_configure"|"playwright_run"|"playwright_cancel"|"android_devices"|"android_action"|"ios_simulators"|"ios_action"|"desktop_qa_windows"|"desktop_qa_authorize"|"desktop_qa_action"|"desktop_qa_stop"|"host_capabilities"|"ssh_targets"|"ssh_target_save"|"ssh_target_delete"|"ssh_tunnel_open"|"ssh_tunnel_close"|"ssh_probe"|"cloud_env_list"|"cloud_env_preview"|"cloud_env_provision"|"cloud_env_reconcile"|"cloud_env_teardown"|"mcp_preview_registration"|"mcp_gateway_list"|"mcp_gateway_request"|"mcp_gateway_authorize"|"mcp_gateway_execute"|"plugin_list"|"plugin_preview"|"plugin_install"|"plugin_toggle"|"plugin_remove"|"plugin_rollback"|"automation_jobs_list"|"automation_job_create"|"automation_job_pause"|"automation_job_cancel"|"automation_job_trigger"|"chat_queue_list"|"chat_queue_add"|"chat_queue_update"|"chat_queue_delete"|"bot_connectors_list"|"bot_connector_save"|"bot_ingest_event"|"bot_task_action"|"bot_memory_get"|"bot_memory_save"|"bot_memory_clear"|"bot_memory_export"|"bot_memory_delete"|"dictation_status"|"dictation_configure"|"dictation_transcribe")) {room.activity().await;}
+                if matches!(request_type.as_str(),Some("terminal_screen"|"terminal_input"|"activity"|"prompt"|"launch"|"switch"|"workspaces"|"schedule"|"cancel_schedule"|"send_now"|"resume_on_reset"|"approval"|"repo_files"|"repo_file"|"save_repo_file"|"workspace_terminal"|"close_workspace_terminal"|"changes"|"artifacts"|"upload_attachment"|"quick_actions"|"continue_here"|"worktree_status"|"worktree_merge"|"worktree_discard"|"worktree_open_pr"|"worktree_archive"|"worktree_recover"|"git_pr_status"|"git_stage"|"git_unstage"|"git_commit"|"git_push"|"git_sync"|"git_branches" | "git_switch_branch"|"git_open_pr"|"git_stashes"|"git_stash_apply"|"git_stash_pop"|"git_stash_drop"|"git_log"|"git_commit_diff"|"git_file_diff"|"git_apply_selection"|"git_discard_file"|"git_pull"|"git_amend"|"git_force_push_preview"|"git_force_push"|"git_repo_state"|"git_conflict_details"|"git_continue"|"git_abort"|"git_write_commit_message"|"git_merge_pr"|"git_approve_pr"|"git_ready_pr"|"git_unapprove_pr"|"worktree_ports"|"worktree_move"|"approvals"|"trust_folder"|"profiles"|"save_profile"|"delete_profile"|"tasks"|"task_preview"|"task_start_worktree"|"orchestration_list"|"orchestration_create"|"orchestration_run"|"orchestration_cancel"|"orchestration_worker_update"|"remote_design_start"|"remote_design_status"|"remote_design_frame"|"remote_design_input"|"remote_design_revoke"|"playwright_status"|"playwright_configure"|"playwright_run"|"playwright_cancel"|"android_devices"|"android_action"|"ios_simulators"|"ios_action"|"desktop_qa_windows"|"desktop_qa_authorize"|"desktop_qa_action"|"desktop_qa_stop"|"host_capabilities"|"ssh_targets"|"ssh_target_save"|"ssh_target_delete"|"ssh_tunnel_open"|"ssh_tunnel_close"|"ssh_probe"|"cloud_env_list"|"cloud_env_preview"|"cloud_env_provision"|"cloud_env_reconcile"|"cloud_env_teardown"|"plugin_list"|"plugin_preview"|"plugin_install"|"plugin_toggle"|"plugin_remove"|"plugin_rollback"|"automation_jobs_list"|"automation_job_create"|"automation_job_update"|"automation_job_pause"|"automation_job_cancel"|"automation_job_trigger"|"spending_limit_resume"|"chat_queue_list"|"chat_queue_add"|"chat_queue_update"|"chat_queue_delete"|"bot_connectors_list"|"bot_connector_save"|"bot_connector_delete"|"bot_ingest_event"|"bot_task_action"|"bot_memory_get"|"bot_memory_save"|"bot_memory_clear"|"bot_memory_export"|"bot_memory_delete"|"dictation_status"|"dictation_configure"|"dictation_transcribe")) {room.activity().await;}
                 if request_type.as_str()==Some("activity") {continue;}
                 let mut response = if matches!(request_type.as_str(),Some("devices")) {
                     if let Some(controller)=room.controller.upgrade() { controller.command(value).await } else {json!({"type":"error","message":"Update your desktop to manage devices."})}
@@ -822,6 +846,10 @@ async fn workspace_terminal_command(db: &Arc<Mutex<Database>>, request: &Value) 
     else {
         return json!({"type": "error", "message": "Choose a chat."});
     };
+    // A chat on an SSH target: its shells run in its folder on that host.
+    if let Some(reply) = crate::ssh_host::terminal_command(db, id, request).await {
+        return reply;
+    }
     let shells = |list: Vec<noyce_pty::SessionRecord>| {
         list.into_iter().map(|r| r.session_id).collect::<Vec<_>>()
     };
@@ -931,6 +959,62 @@ async fn remote_terminal(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
     }
 }
 
+/// One saved diff review comment: its anchor, its text, and optional review state.
+fn valid_review_comment(item: &Value) -> bool {
+    let text_list = |key: &str| {
+        item.get(key).is_none_or(|lines| {
+            lines
+                .as_array()
+                .is_some_and(|lines| lines.len() <= 5 && lines.iter().all(Value::is_string))
+        })
+    };
+    [
+        "id",
+        "file",
+        "side",
+        "hunkFingerprint",
+        "baseRevision",
+        "body",
+        "createdAt",
+    ]
+    .iter()
+    .all(|key| item[*key].as_str().is_some_and(|value| !value.is_empty()))
+        && matches!(item["side"].as_str(), Some("old" | "new"))
+        && item["line"].as_u64().is_some_and(|line| {
+            line > 0
+                && item
+                    .get("endLine")
+                    .is_none_or(|end| end.as_u64().is_some_and(|end| end >= line))
+        })
+        && item.get("quote").is_none_or(Value::is_string)
+        && item.get("resolved").is_none_or(Value::is_boolean)
+        && item
+            .get("sentAt")
+            .is_none_or(|at| at.as_str().is_some_and(|at| !at.is_empty()))
+        && text_list("before")
+        && text_list("after")
+        && item.as_object().is_some_and(|fields| {
+            fields.keys().all(|key| {
+                matches!(
+                    key.as_str(),
+                    "id" | "file"
+                        | "side"
+                        | "hunkFingerprint"
+                        | "baseRevision"
+                        | "body"
+                        | "createdAt"
+                        | "line"
+                        | "endLine"
+                        | "quote"
+                        | "resolved"
+                        | "sentAt"
+                        | "before"
+                        | "after"
+                )
+            })
+        })
+}
+
 async fn review_drafts(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
     let failure = |message: &str| json!({"type": "error", "message": message});
     let Some(session) = request["session_id"]
@@ -942,49 +1026,12 @@ async fn review_drafts(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
     let db = db.lock().await;
     if let Some(comments) = request.get("comments") {
         let expected = &request["expected"];
-        let valid = comments.as_array().is_some_and(|items| {
-            items.len() <= 100
-                && items.iter().all(|item| {
-                    [
-                        "id",
-                        "file",
-                        "side",
-                        "hunkFingerprint",
-                        "baseRevision",
-                        "body",
-                        "createdAt",
-                    ]
-                    .iter()
-                    .all(|key| item[*key].as_str().is_some_and(|value| !value.is_empty()))
-                        && matches!(item["side"].as_str(), Some("old" | "new"))
-                        && item["line"].as_u64().is_some_and(|line| {
-                            line > 0
-                                && item
-                                    .get("endLine")
-                                    .is_none_or(|end| end.as_u64().is_some_and(|end| end >= line))
-                        })
-                        && item.get("quote").is_none_or(Value::is_string)
-                        && item.as_object().is_some_and(|fields| {
-                            fields.keys().all(|key| {
-                                matches!(
-                                    key.as_str(),
-                                    "id" | "file"
-                                        | "side"
-                                        | "hunkFingerprint"
-                                        | "baseRevision"
-                                        | "body"
-                                        | "createdAt"
-                                        | "line"
-                                        | "endLine"
-                                        | "quote"
-                                )
-                            })
-                        })
-                })
-        });
+        let valid = comments
+            .as_array()
+            .is_some_and(|items| items.len() <= 100 && items.iter().all(valid_review_comment));
         if !valid || !expected.is_array() || comments.to_string().len() > 256 * 1024 {
             return failure(
-                "The review could not be saved because it exceeds the draft limits or has an invalid line. Use fewer or shorter comments, or select the line again.",
+                "The review could not be saved because it exceeds the comment limits or has an invalid line. Delete resolved comments, use fewer or shorter comments, or select the line again.",
             );
         }
         match db.replace_review_drafts(session, expected, comments) {
@@ -1023,9 +1070,62 @@ async fn review_drafts_command_rejects_invalid_drafts() {
     assert_eq!(result["type"], "error");
     let result = dispatch(&db, json!({"type":"review_drafts","session_id":"one"})).await;
     assert_eq!(result["comments"], json!([]));
+
+    // Resolve state, send time and anchor context round-trip; unknown or malformed fields do not.
+    let comment = json!({
+        "id": "c1", "file": "src/a.ts", "side": "new", "line": 4, "endLine": 5,
+        "hunkFingerprint": "abcd1234", "baseRevision": "rev", "body": "Rename this",
+        "createdAt": "2026-12-04T00:00:00Z", "quote": "let a = 1;\nlet b = 2;",
+        "before": ["fn main() {"], "after": ["}"], "resolved": true, "sentAt": "2026-12-04T01:00:00Z",
+    });
+    let saved = dispatch(
+        &db,
+        json!({"type":"review_drafts","session_id":"one","comments":[comment.clone()],"expected":[]}),
+    )
+    .await;
+    assert_eq!(saved["comments"], json!([comment.clone()]), "{saved}");
+    let reloaded = dispatch(&db, json!({"type":"review_drafts","session_id":"one"})).await;
+    assert_eq!(reloaded["comments"][0]["resolved"], true);
+    assert_eq!(reloaded["comments"][0]["before"], json!(["fn main() {"]));
+    for bad in [
+        json!({"resolved": "yes"}),
+        json!({"sentAt": ""}),
+        json!({"before": "not a list"}),
+        json!({"after": [1]}),
+        json!({"after": ["1", "2", "3", "4", "5", "6"]}),
+        json!({"extra": true}),
+    ] {
+        let mut item = comment.clone();
+        for (key, value) in bad.as_object().expect("object") {
+            item[key] = value.clone();
+        }
+        let result = dispatch(
+            &db,
+            json!({"type":"review_drafts","session_id":"one","comments":[item],"expected":[comment.clone()]}),
+        )
+        .await;
+        assert_eq!(result["type"], "error", "{bad} should be rejected");
+    }
 }
 
+/// Answers one command and, when it changed something, announces that to every open view
+/// (desktop windows and paired devices) so their lists update at once.
 pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value {
+    let kind = request
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let deleted = crate::changes::command_deleted(&request);
+    let topics = crate::changes::request_topics(&kind, &request);
+    let response = Box::pin(dispatch_request(db, request)).await;
+    if response.get("type").and_then(Value::as_str) != Some("error") {
+        crate::changes::notify(topics, deleted);
+    }
+    response
+}
+
+async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
     match request.get("type").and_then(Value::as_str) {
         Some("terminal_screen" | "terminal_input") => remote_terminal(db, &request).await,
         Some("generic_clis") => json!({
@@ -1033,6 +1133,11 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
             "clis": noyce_pty::discover_generic_clis(),
         }),
         Some("chat_image") => crate::chat_images::remote_command(db, &request).await,
+        Some("export_chat") => crate::chat_export::remote_command(db, &request).await,
+        Some("side_chat_plan" | "side_chat_link" | "side_chat_info") => {
+            crate::side_chat::remote_command(db, &request).await
+        }
+        Some("agent_graph") => crate::agent_graph::remote_command(db, &request).await,
         Some("agent_activity") => agent_activity(db, &request).await,
         Some("agent_exit") => agent_exit(db, &request).await,
         Some("switch_target") => {
@@ -1101,13 +1206,21 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
         }
         Some("chat_presentation") => {
             let _control = crate::CONVERSATION_CONTROL.lock().await;
-            let db = db.lock().await;
             let Some(id) = request["session_id"]
                 .as_str()
                 .filter(|id| !id.is_empty() && id.len() <= 128)
             else {
                 return json!({"type":"error","message":"Invalid conversation."});
             };
+            // Delete works the same from every device: a running agent is stopped first, and
+            // a chat already deleted (a second press, another device) is simply done.
+            if request["action"].as_str() == Some("delete") {
+                return match crate::api::delete_conversation(db, id).await {
+                    Ok(()) => json!({"type":"chat_presentation_ack","session_id":id}),
+                    Err(_) => json!({"type":"error","message":crate::api::DELETE_FAILED}),
+                };
+            }
+            let db = db.lock().await;
             let known = db.session_exists(id).unwrap_or(false)
                 || db.conversation_launch(id).ok().flatten().is_some();
             if !known
@@ -1130,50 +1243,6 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
                 }
                 Some("archive") => db.archive_chat(id, true),
                 Some("restore") => db.archive_chat(id, false),
-                Some("delete") => {
-                    let hosted = match noyce_pty::try_list_active_sessions() {
-                        Ok(hosted) => hosted,
-                        Err(noyce_pty::Error::Io(error))
-                            if error.kind() == std::io::ErrorKind::NotFound =>
-                        {
-                            Vec::new()
-                        }
-                        Err(_) => {
-                            return json!({"type":"error","message":"Could not verify running chats. Try again."});
-                        }
-                    };
-                    let sessions = match db.list_active_sessions(usize::MAX) {
-                        Ok(sessions) => sessions,
-                        Err(_) => {
-                            return json!({"type":"error","message":"Could not verify running chats. Try again."});
-                        }
-                    };
-                    match conversation_host(&db, id, &sessions, &hosted) {
-                        Ok(None) => {}
-                        Ok(Some(_)) => {
-                            return json!({"type":"error","message":"Stop this chat before deleting it."});
-                        }
-                        Err(_) => {
-                            return json!({"type":"error","message":"Could not verify this chat. Try again."});
-                        }
-                    }
-                    match active_conversation_id(&db, id, &sessions, &hosted) {
-                        Ok(native) => {
-                            let ids = crate::attachments::chat_attachment_ids(&db, id, &native);
-                            let deleted = db
-                                .delete_session_chat_with_host(&native, id)
-                                .and_then(|_| db.hide_conversation(id))
-                                .and_then(|()| db.hide_conversation(&native));
-                            if deleted.is_ok() {
-                                tokio::spawn(
-                                    crate::attachments::remove_chat_attachments_everywhere(ids),
-                                );
-                            }
-                            deleted
-                        }
-                        Err(error) => Err(error),
-                    }
-                }
                 _ => return json!({"type":"error","message":"Unsupported chat action."}),
             };
             match result {
@@ -1525,14 +1594,23 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
             json!({"type":"end_approval_session_ack","session_id":id})
         }
         Some("approvals" | "approval") => crate::approvals::remote_command(&request),
+        Some("activity_feed" | "activity_dismiss" | "activity_undo") => {
+            crate::api::activity_remote_command(db, &request).await
+        }
         Some(
             "repo_files" | "repo_file" | "save_repo_file" | "open_in_editor" | "lsp_diagnostics"
             | "lsp_cancel",
         ) => crate::workspace_files::remote_command(db, &request).await,
         Some("changes") => crate::session_changes::remote_command(db, &request).await,
         Some("artifacts") => crate::session_artifacts::remote_command(db, &request).await,
-        Some("upload_attachment") => crate::attachments::remote_command(db, &request).await,
+        Some("upload_attachment") => {
+            match crate::ssh_host::attachment_command(db, &request).await {
+                Some(reply) => reply,
+                None => crate::attachments::remote_command(db, &request).await,
+            }
+        }
         Some("quick_actions") => crate::quick_actions::remote_command(&request).await,
+        Some("agent_commands") => crate::agent_commands::remote_command(db, &request).await,
         Some("features.get" | "features.set") => crate::features::handle_remote(db, &request).await,
         Some("prompt") => {
             let Some(session_id) = request.get("session_id").and_then(Value::as_str) else {
@@ -1618,6 +1696,18 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
             | "git_stash_drop"
             | "git_log"
             | "git_commit_diff"
+            | "git_file_diff"
+            | "git_apply_selection"
+            | "git_discard_file"
+            | "git_pull"
+            | "git_amend"
+            | "git_force_push_preview"
+            | "git_force_push"
+            | "git_repo_state"
+            | "git_conflict_details"
+            | "git_continue"
+            | "git_abort"
+            | "git_write_commit_message"
             | "git_commit"
             | "git_push"
             | "git_sync"
@@ -1658,7 +1748,21 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
             | "pr_loop_create_stacked"
             | "pr_loop_watch_config"
             | "pr_loop_build_fix_prompt",
-        ) => crate::pr_loop::remote_command(db, &request).await,
+        ) => match crate::ssh_host::pr_command(db, &request).await {
+            Some(reply) => reply,
+            None => crate::pr_loop::remote_command(db, &request).await,
+        },
+        Some(
+            "pr_review_view"
+            | "pr_review_diff"
+            | "pr_review_reply"
+            | "pr_review_resolve"
+            | "pr_review_action"
+            | "pr_review_check_log",
+        ) => match crate::ssh_host::pr_command(db, &request).await {
+            Some(reply) => reply,
+            None => crate::pr_review::remote_command(db, &request).await,
+        },
         Some(
             "workers_list"
             | "workers_start"
@@ -1706,8 +1810,22 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
             }
         }),
         Some(
-            "ssh_targets" | "ssh_target_save" | "ssh_target_delete" | "ssh_tunnel_open"
-            | "ssh_tunnel_close" | "ssh_probe",
+            "ssh_targets"
+            | "ssh_target_save"
+            | "ssh_target_delete"
+            | "ssh_tunnel_open"
+            | "ssh_tunnel_close"
+            | "ssh_probe"
+            | "ssh_check"
+            | "ssh_launch"
+            | "ssh_session"
+            | "ssh_sessions"
+            | "ssh_reattach"
+            | "ssh_resume"
+            | "ssh_detach"
+            | "ssh_end"
+            | "ssh_worktrees"
+            | "ssh_worktree_remove",
         ) => crate::ssh::remote_command(db, &request).await,
         Some(
             "cloud_env_list"
@@ -1716,25 +1834,20 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
             | "cloud_env_reconcile"
             | "cloud_env_teardown",
         ) => crate::cloud_worktree::remote_command(db, &request).await,
-        Some(
-            "mcp_preview_registration"
-            | "mcp_gateway_list"
-            | "mcp_gateway_request"
-            | "mcp_gateway_authorize"
-            | "mcp_gateway_execute",
-        ) => crate::mcp_gateway::remote_command(&request).await,
-        Some(
-            "plugin_list" | "plugin_preview" | "plugin_install" | "plugin_toggle" | "plugin_remove"
-            | "plugin_rollback",
-        ) => crate::plugins::remote_command(db, &request).await,
+        Some("chat_mcp_servers") => crate::mcp_servers::chat_command(db, &request).await,
+        Some(kind) if kind.starts_with("plugin_") => crate::plugins::remote_command(&request).await,
         Some("automation_runs_list" | "automation_run_action") => {
             crate::automation_runs::command(db, &request).await
+        }
+        Some("spending_limit_hits" | "spending_limit_resume") => {
+            crate::spend_watch::remote_command(db, &request).await
         }
         Some(
             "automation_jobs_list"
             | "automation_job_create"
             | "automation_job_pause"
             | "automation_job_cancel"
+            | "automation_job_update"
             | "automation_job_trigger"
             | "automation_job_run",
         ) => crate::repo_triggers::remote_command(db, &request).await,
@@ -1791,6 +1904,7 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
         Some(
             "bot_connectors_list"
             | "bot_connector_save"
+            | "bot_connector_delete"
             | "bot_ingest_event"
             | "bot_task_create"
             | "bot_task_action",
@@ -1850,6 +1964,9 @@ pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value
         }
         Some("interrupt") => crate::interrupt::command(db, request.clone()).await,
         Some("setup" | "trust_folder") => crate::session_setup::remote_command(db, &request).await,
+        Some("project_trust" | "project_trust_get" | "set_project_trust" | "restart_agent") => {
+            crate::project_trust::remote_command(db, &request).await
+        }
         _ => json!({"type":"error","message":"Unsupported remote command"}),
     }
 }
@@ -3334,6 +3451,33 @@ mod tests {
         relay.abort();
     }
 
+    /// Reads the next reply on a phone link, skipping change notices: the desktop announces changes
+    /// (a newly paired device among them) whenever they happen, so they can arrive between replies.
+    async fn next_packet<S>(socket: &mut S, channel: &mut RemoteChannel) -> Value
+    where
+        S: futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>>
+            + Unpin,
+    {
+        loop {
+            let bytes = socket
+                .next()
+                .await
+                .expect("reply frame")
+                .expect("websocket frame")
+                .into_data();
+            let frame: EncryptedRemoteFrame =
+                serde_json::from_slice(&bytes).expect("encrypted reply");
+            let chunk: Value =
+                serde_json::from_slice(&channel.open(&frame).expect("decrypt reply"))
+                    .expect("reply chunk");
+            let packet: Value =
+                serde_json::from_str(chunk["data"].as_str().expect("data")).expect("packet");
+            if packet["type"] != "changed" {
+                return packet;
+            }
+        }
+    }
+
     #[tokio::test]
     async fn approved_device_enrolls_without_codes_and_resumes_after_restart() {
         if std::env::var_os("NOYCE_TEST_ISOLATED_PAIRING").is_none() {
@@ -3450,18 +3594,7 @@ mod tests {
         })
         .await
         .expect("paired");
-        let trusted = phone_socket
-            .next()
-            .await
-            .expect("trust")
-            .expect("frame")
-            .into_data();
-        let trusted: EncryptedRemoteFrame = serde_json::from_slice(&trusted).expect("trust frame");
-        let trusted: Value =
-            serde_json::from_slice(&phone_channel.open(&trusted).expect("trust decrypt"))
-                .expect("trust chunk");
-        let trusted: Value = serde_json::from_str(trusted["data"].as_str().expect("trust data"))
-            .expect("trust packet");
+        let trusted = next_packet(&mut phone_socket, &mut phone_channel).await;
         assert_eq!(trusted["type"], "trusted");
         let saved: DeviceTrust = serde_json::from_slice(
             &std::fs::read(crate::remote_trust::path()).expect("private trust file"),
@@ -3477,19 +3610,7 @@ mod tests {
             ))
             .await
             .expect("request sessions");
-        let bytes = phone_socket
-            .next()
-            .await
-            .expect("sessions frame")
-            .expect("websocket frame")
-            .into_data();
-        let frame: EncryptedRemoteFrame =
-            serde_json::from_slice(&bytes).expect("encrypted sessions");
-        let chunk: Value =
-            serde_json::from_slice(&phone_channel.open(&frame).expect("decrypt sessions"))
-                .expect("sessions chunk");
-        let sessions: Value =
-            serde_json::from_str(chunk["data"].as_str().expect("data")).expect("sessions");
+        let sessions = next_packet(&mut phone_socket, &mut phone_channel).await;
         assert_eq!(sessions["type"], "sessions");
         assert_eq!(sessions["sessions"], json!([]));
         let registry = crate::approvals::global();
@@ -3526,18 +3647,7 @@ mod tests {
                 ))
                 .await
                 .expect("send");
-            let bytes = phone_socket
-                .next()
-                .await
-                .expect("approval reply")
-                .expect("frame")
-                .into_data();
-            let reply: EncryptedRemoteFrame = serde_json::from_slice(&bytes).expect("frame");
-            let chunk: Value =
-                serde_json::from_slice(&phone_channel.open(&reply).expect("decrypt"))
-                    .expect("chunk");
-            let reply: Value = serde_json::from_str(chunk["data"].as_str().expect("data"))
-                .expect("approval reply");
+            let reply = next_packet(&mut phone_socket, &mut phone_channel).await;
             assert_eq!(reply["type"], expected_type);
             if expected_type == "approvals" {
                 assert!(
@@ -3577,19 +3687,7 @@ mod tests {
             ))
             .await
             .expect("send folders");
-        let bytes = phone_socket
-            .next()
-            .await
-            .expect("folder reply")
-            .expect("frame")
-            .into_data();
-        let frame: EncryptedRemoteFrame =
-            serde_json::from_slice(&bytes).expect("encrypted folder reply");
-        let chunk: Value =
-            serde_json::from_slice(&phone_channel.open(&frame).expect("decrypt folder reply"))
-                .expect("chunk");
-        let listing: Value =
-            serde_json::from_str(chunk["data"].as_str().expect("data")).expect("folders");
+        let listing = next_packet(&mut phone_socket, &mut phone_channel).await;
         assert_eq!(listing["type"], "workspaces");
         assert_eq!(listing["folders"].as_array().expect("folders").len(), 1);
         assert_eq!(listing["folders"][0]["name"], "sample-workspace");
@@ -3640,18 +3738,7 @@ mod tests {
                 ))
                 .await
                 .expect("resume");
-            let frame = phone_socket
-                .next()
-                .await
-                .expect("resumed")
-                .expect("frame")
-                .into_data();
-            let frame: EncryptedRemoteFrame = serde_json::from_slice(&frame).expect("frame");
-            let packet: Value =
-                serde_json::from_slice(&swapped.open(&frame).expect("authenticated resumed"))
-                    .expect("chunk");
-            let packet: Value =
-                serde_json::from_str(packet["data"].as_str().expect("data")).expect("packet");
+            let packet = next_packet(&mut phone_socket, &mut swapped).await;
             assert_eq!(packet["type"], "resumed");
         }
         for restart in [false, true] {
@@ -3711,18 +3798,7 @@ mod tests {
             ))
             .await
             .expect("resume");
-            let frame = next
-                .next()
-                .await
-                .expect("resumed")
-                .expect("frame")
-                .into_data();
-            let frame: EncryptedRemoteFrame = serde_json::from_slice(&frame).expect("frame");
-            let packet: Value =
-                serde_json::from_slice(&fresh.open(&frame).expect("authenticated resumed"))
-                    .expect("chunk");
-            let packet: Value =
-                serde_json::from_str(packet["data"].as_str().expect("data")).expect("packet");
+            let packet = next_packet(&mut next, &mut fresh).await;
             assert_eq!(packet["type"], "resumed");
             assert!(manager.status().await.paired);
             for kind in [

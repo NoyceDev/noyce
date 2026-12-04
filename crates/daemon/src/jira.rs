@@ -229,6 +229,16 @@ impl JiraError {
         }
     }
 
+    fn site_changed_needs_token(saved: &str, requested: &str) -> Self {
+        Self {
+            code: "jira_token_required",
+            status: StatusCode::BAD_REQUEST,
+            message: format!(
+                "The Jira site changed from {saved} to {requested}, so the saved API token was not kept. A token only goes to the site it was saved for. Paste an API token for the new site in Settings > Jira, then save."
+            ),
+        }
+    }
+
     fn not_configured() -> Self {
         Self {
             code: "jira_not_configured",
@@ -332,6 +342,23 @@ fn trusted_link(site_url: &str, mut link: JiraSessionLink) -> JiraSessionLink {
 fn test_needs_fresh_token(saved_site: &str, requested_site: &str, has_new_token: bool) -> bool {
     let norm = |s: &str| s.trim().trim_end_matches('/').to_ascii_lowercase();
     !has_new_token && !saved_site.trim().is_empty() && norm(saved_site) != norm(requested_site)
+}
+
+/// Refuses to save a different site with the saved token, so the token is never paired with,
+/// and later sent to, an address it was not created for.
+fn check_site_change(
+    saved_site: &str,
+    requested_site: &str,
+    has_new_token: bool,
+    has_saved_token: bool,
+) -> Result<(), JiraError> {
+    if has_saved_token && test_needs_fresh_token(saved_site, requested_site, has_new_token) {
+        return Err(JiraError::site_changed_needs_token(
+            saved_site,
+            requested_site,
+        ));
+    }
+    Ok(())
 }
 
 /// Removes a session's Jira link (called when the session is deleted).
@@ -1029,14 +1056,28 @@ pub(crate) async fn put_config_handler(
         return JiraError::invalid_request("account email is required").into_response();
     }
 
-    if let Some(token) = req.api_token.as_deref().map(str::trim)
-        && !token.is_empty()
+    let existing = load_config(&db).unwrap_or_default();
+    let new_token = req
+        .api_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty());
+    let has_saved_token = read_secret_at(&secret_path).ok().flatten().is_some();
+    if let Err(err) = check_site_change(
+        &existing.site_url,
+        &normalized_url,
+        new_token.is_some(),
+        has_saved_token,
+    ) {
+        return err.into_response();
+    }
+
+    if let Some(token) = new_token
         && let Err(err) = write_secret_at(&secret_path, token)
     {
         return err.into_response();
     }
 
-    let existing = load_config(&db).unwrap_or_default();
     let project_transitions = req
         .project_transitions
         .map(|map| {
@@ -1711,5 +1752,56 @@ mod tests {
             "https://b.atlassian.net",
             false
         ));
+    }
+
+    #[test]
+    fn saving_a_different_site_needs_the_token_again() {
+        let err = check_site_change(
+            "https://a.atlassian.net",
+            "https://b.atlassian.net",
+            false,
+            true,
+        )
+        .expect_err("site changed without a token");
+        assert_eq!(err.code, "jira_token_required");
+        assert!(
+            err.message.contains("https://b.atlassian.net"),
+            "{}",
+            err.message
+        );
+        assert!(
+            err.message.contains("Paste an API token"),
+            "{}",
+            err.message
+        );
+        // The same site, a newly typed token, a first save or no saved token are all fine.
+        assert!(
+            check_site_change(
+                "https://a.atlassian.net",
+                "https://a.atlassian.net/",
+                false,
+                true
+            )
+            .is_ok()
+        );
+        assert!(
+            check_site_change(
+                "https://a.atlassian.net",
+                "https://b.atlassian.net",
+                true,
+                true
+            )
+            .is_ok()
+        );
+        assert!(check_site_change("", "https://b.atlassian.net", false, true).is_ok());
+        assert!(
+            check_site_change(
+                "https://a.atlassian.net",
+                "https://b.atlassian.net",
+                false,
+                false
+            )
+            .is_ok()
+        );
     }
 }
