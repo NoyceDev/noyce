@@ -57,10 +57,10 @@ public static class CheckInstallerOptions {
             bool rejected = false;
             try { validate.Invoke(null, new object[] { files }); } catch (TargetInvocationException) { rejected = true; }
             Assert(rejected, "Unrelated nonempty folders must still be rejected");
-            File.WriteAllText(Path.Combine(files, "noyce-desktop.exe"), "legacy launcher");
+            File.WriteAllText(Path.Combine(files, "gnomcode-desktop.exe"), "legacy launcher");
             File.WriteAllText(Path.Combine(files, "Update.exe"), "legacy updater");
             validate.Invoke(null, new object[] { files });
-            File.Delete(Path.Combine(files, "noyce-desktop.exe"));
+            File.Delete(Path.Combine(files, "gnomcode-desktop.exe"));
             File.Delete(Path.Combine(files, "Update.exe"));
             File.WriteAllText(Path.Combine(files, "noyce.exe"), "shipped payload");
             File.WriteAllText(Path.Combine(files, "open-console.vbs"), "legacy native launcher");
@@ -89,7 +89,7 @@ public static class CheckInstallerOptions {
                 string dir = @"C:\Test folder & space\Noyce";
                 var configure = integration.GetMethod("ConfigureExplorer");
                 configure.Invoke(null, new object[] { root, dir, true });
-                foreach (string verb in new[] { @"Software\Classes\Directory\shell\Noyce", @"Software\Classes\Directory\Background\shell\Noyce" }) {
+                foreach (string verb in new[] { @"Software\Classes\Directory\shell\Gnomcode", @"Software\Classes\Directory\Background\shell\Gnomcode" }) {
                     using (RegistryKey key = root.OpenSubKey(verb + @"\command")) {
                         Assert(key != null, "Missing folder/background command");
                         string command = (string)key.GetValue("");
@@ -98,7 +98,7 @@ public static class CheckInstallerOptions {
                     }
                 }
                 configure.Invoke(null, new object[] { root, dir, false });
-                Assert(root.OpenSubKey(@"Software\Classes\Directory\shell\Noyce") == null, "Opt-out/uninstall must remove Explorer entry");
+                Assert(root.OpenSubKey(@"Software\Classes\Directory\shell\Gnomcode") == null, "Opt-out/uninstall must remove Explorer entry");
 
                 var configureAutostart = integration.GetMethod("ConfigureAutostart");
                 var isAutostart = integration.GetMethod("IsAutostartEnabled");
@@ -109,12 +109,12 @@ public static class CheckInstallerOptions {
                     string fakeDesktop = Path.Combine(fakeInstall, "desktop", "noyce-desktop.exe");
                     File.WriteAllText(fakeDesktop, "stub");
                     using (RegistryKey approved = root.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run")) {
-                        approved.SetValue("Noyce", new byte[] { 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, RegistryValueKind.Binary);
+                        approved.SetValue("Gnomcode", new byte[] { 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, RegistryValueKind.Binary);
                     }
                     configureAutostart.Invoke(null, new object[] { root, fakeInstall, true });
                     Assert((bool)isAutostart.Invoke(null, new object[] { root }), "Enabling autostart must clear StartupApproved disable state");
                     using (RegistryKey runKey = root.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run")) {
-                        string cmd = (string)runKey.GetValue("Noyce");
+                        string cmd = (string)runKey.GetValue("Gnomcode");
                         Assert(cmd == "\"" + fakeDesktop + "\" --background", "Autostart must launch desktop executable directly when present");
                     }
                     configureAutostart.Invoke(null, new object[] { root, fakeInstall, false });
@@ -129,11 +129,11 @@ public static class CheckInstallerOptions {
                 Assert(findSquirrel != null && uninstallSquirrel != null, "Missing Squirrel cleanup helpers");
                 string sqBase = Path.Combine(Path.GetTempPath(), "noyce-squirrel-test-" + Guid.NewGuid().ToString("N"));
                 string sqLocal = Path.Combine(sqBase, "LocalAppData");
-                string sqDir = Path.Combine(sqLocal, "noyce");
+                string sqDir = Path.Combine(sqLocal, "gnomcode");
                 string sqDesktop = Path.Combine(sqBase, "Desktop");
                 string sqStartMenu = Path.Combine(sqBase, "StartMenu");
                 string sqStartVendor = Path.Combine(sqStartMenu, "Vendor Co");
-                string userDataDir = Path.Combine(sqBase, ".noyce");
+                string userDataDir = Path.Combine(sqBase, ".gnomcode");
                 Directory.CreateDirectory(Path.Combine(sqDir, "app-1.3.0"));
                 Directory.CreateDirectory(Path.Combine(sqDir, "packages"));
                 Directory.CreateDirectory(sqDesktop);
@@ -141,21 +141,21 @@ public static class CheckInstallerOptions {
                 Directory.CreateDirectory(userDataDir);
                 try {
                     File.WriteAllText(Path.Combine(sqDir, "Update.exe"), "stub");
-                    File.WriteAllText(Path.Combine(sqDir, "noyce-desktop.exe"), "stub");
+                    File.WriteAllText(Path.Combine(sqDir, "gnomcode-desktop.exe"), "stub");
                     File.WriteAllText(Path.Combine(sqDir, "SquirrelSetup.log"), "log");
-                    File.WriteAllText(Path.Combine(sqDir, "app-1.3.0", "noyce-desktop.exe"), "stub");
+                    File.WriteAllText(Path.Combine(sqDir, "app-1.3.0", "gnomcode-desktop.exe"), "stub");
                     string otherExe = Path.Combine(sqBase, "other-app.exe");
                     File.WriteAllText(otherExe, "stub");
-                    MakeShortcut(Path.Combine(sqDesktop, "Noyce.lnk"), Path.Combine(sqDir, "Update.exe"));
-                    MakeShortcut(Path.Combine(sqStartVendor, "Noyce.lnk"), Path.Combine(sqDir, "Update.exe"));
-                    MakeShortcut(Path.Combine(sqDesktop, "Noyce Notes.lnk"), otherExe);
-                    using (RegistryKey otherKey = root.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\noyce-other-tool")) {
-                        otherKey.SetValue("DisplayName", "Noyce Other Tool");
+                    MakeShortcut(Path.Combine(sqDesktop, "Gnomcode.lnk"), Path.Combine(sqDir, "Update.exe"));
+                    MakeShortcut(Path.Combine(sqStartVendor, "Gnomcode.lnk"), Path.Combine(sqDir, "Update.exe"));
+                    MakeShortcut(Path.Combine(sqDesktop, "Gnomcode Notes.lnk"), otherExe);
+                    using (RegistryKey otherKey = root.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\gnomcode-other-tool")) {
+                        otherKey.SetValue("DisplayName", "Gnomcode Other Tool");
                         otherKey.SetValue("UninstallString", "\"" + otherExe + "\" /remove");
                     }
                     File.WriteAllText(Path.Combine(userDataDir, "state.db"), "keep-user-data");
-                    using (RegistryKey sqKey = root.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\noyce")) {
-                        sqKey.SetValue("DisplayName", "Noyce");
+                    using (RegistryKey sqKey = root.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\gnomcode")) {
+                        sqKey.SetValue("DisplayName", "Gnomcode");
                         sqKey.SetValue("InstallLocation", sqDir);
                         sqKey.SetValue("UninstallString", "\"" + Path.Combine(sqDir, "Update.exe") + "\" --uninstall");
                     }
@@ -166,13 +166,13 @@ public static class CheckInstallerOptions {
                     Assert(removed, "Must report legacy Squirrel install removed");
                     Assert(!File.Exists(Path.Combine(sqDir, "Update.exe")), "Must remove Squirrel Update.exe");
                     Assert(!Directory.Exists(Path.Combine(sqDir, "app-1.3.0")), "Must remove Squirrel app-* folder");
-                    Assert(!File.Exists(Path.Combine(sqDesktop, "Noyce.lnk")), "Must remove legacy desktop shortcut");
-                    Assert(!File.Exists(Path.Combine(sqStartVendor, "Noyce.lnk")), "Must remove legacy Start menu shortcut");
+                    Assert(!File.Exists(Path.Combine(sqDesktop, "Gnomcode.lnk")), "Must remove legacy desktop shortcut");
+                    Assert(!File.Exists(Path.Combine(sqStartVendor, "Gnomcode.lnk")), "Must remove legacy Start menu shortcut");
                     Assert(!Directory.Exists(sqStartVendor), "Must prune empty legacy Start menu folder");
-                    Assert(root.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\noyce") == null, "Must remove legacy Squirrel uninstall registry entry");
-                    Assert(File.ReadAllText(Path.Combine(userDataDir, "state.db")) == "keep-user-data", "Must never touch user data in .noyce");
-                    Assert(File.Exists(Path.Combine(sqDesktop, "Noyce Notes.lnk")), "Must keep shortcuts that do not point into the Squirrel install");
-                    Assert(root.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\noyce-other-tool") != null, "Must keep unrelated Uninstall keys without Update.exe");
+                    Assert(root.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\gnomcode") == null, "Must remove legacy Squirrel uninstall registry entry");
+                    Assert(File.ReadAllText(Path.Combine(userDataDir, "state.db")) == "keep-user-data", "Must never touch user data in .gnomcode");
+                    Assert(File.Exists(Path.Combine(sqDesktop, "Gnomcode Notes.lnk")), "Must keep shortcuts that do not point into the Squirrel install");
+                    Assert(root.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\gnomcode-other-tool") != null, "Must keep unrelated Uninstall keys without Update.exe");
                     // The stub Update.exe cannot execute, which must itself be reported rather than swallowed.
                     Assert(leftovers.Exists(x => x.IndexOf("old uninstaller", StringComparison.OrdinalIgnoreCase) >= 0), "A failing Update.exe must be reported");
                     leftovers.RemoveAll(x => x.IndexOf("old uninstaller", StringComparison.OrdinalIgnoreCase) >= 0);
