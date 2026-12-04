@@ -10,7 +10,7 @@ type DownloadAction = { label: string; href: string; detail: string };
 const platforms = [
   {
     id: "windows", name: "Windows", availability: "Available", detail: "Windows · x64",
-    body: "Launch Claude Code, Codex and Antigravity, continue conversations and keep a separate workspace terminal close at hand.",
+    body: "Launch Claude Code, Codex and Antigravity, continue conversations, review diffs and pull requests, and keep a separate workspace terminal close at hand.",
     actions: [
       {label: "Download Windows installer", href: "/downloads/Gnomcode-Setup.exe", detail: "Windows x64"},
       {label: "Download ZIP", href: `/downloads/Gnomcode-v${version}-windows-x64.zip`, detail: "CLI and installer archive"},
@@ -20,7 +20,7 @@ const platforms = [
   },
   {
     id: "macos", name: "macOS", availability: "Available", detail: "macOS · Apple Silicon & Intel",
-    body: "Bring your agent conversations, recorded usage and model-switch workflow into one local workspace.",
+    body: "Bring your agent conversations, recorded usage, worktrees and model-switch workflow into one local workspace.",
     actions: [
       {label: "Download desktop (Apple Silicon)", href: `/downloads/Gnomcode-darwin-arm64-${version}.zip`, detail: "macOS arm64 desktop app"},
       {label: "Download desktop (Intel)", href: `/downloads/Gnomcode-darwin-x64-${version}.zip`, detail: "macOS x64 desktop app"},
@@ -32,12 +32,13 @@ const platforms = [
   },
   {
     id: "linux", name: "Linux", availability: "Available", detail: "Linux · x86_64 & arm64",
-    body: "Use the standalone CLI and local app to orchestrate agents and inspect usage on your own machine.",
+    body: "Use the desktop app or the standalone CLI to run agents in parallel worktrees and inspect usage on your own machine.",
     actions: [
       {label: "Download desktop (.deb)", href: `/downloads/gnomcode-desktop_${version}_amd64.deb`, detail: "Debian / Ubuntu x64"},
       {label: "Download desktop ZIP", href: `/downloads/Gnomcode-linux-x64-${version}.zip`, detail: "Linux x64 portable desktop"},
       {label: "Download Linux CLI (x86_64)", href: `/downloads/gnomcode-v${version}-linux-x86_64.tar.gz`, detail: "Linux x86_64 archive"},
       {label: "Download Linux CLI (arm64)", href: `/downloads/gnomcode-v${version}-linux-aarch64.tar.gz`, detail: "Linux aarch64 archive"},
+      {label: "Download Linux CLI (x86_64 musl)", href: `/downloads/gnomcode-v${version}-linux-x86_64-musl.tar.gz`, detail: "Alpine and other musl distributions"},
     ] as DownloadAction[],
     command: "curl -fsSL https://gnomcode.vercel.app/downloads/install.sh | bash",
     note: "Linux desktop and CLI packages verified in CI. ARM64 and musl are CLI-only distributions.",

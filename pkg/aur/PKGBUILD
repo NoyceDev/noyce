@@ -17,7 +17,7 @@ license=('custom:BUSL-1.1')
 provides=('gnomcode')
 conflicts=('gnomcode')
 
-source_x86_64=("https://github.com/mwahaj36/spawnt-releases/releases/download/v${pkgver}/gnomcode-v${pkgver}-linux-x86_64.tar.gz")
+source_x86_64=("https://github.com/mwahaj36/gnomcode/releases/download/v${pkgver}/gnomcode-v${pkgver}-linux-x86_64.tar.gz")
 sha256sums_x86_64=('PLACEHOLDER_SHA256_LINUX_X86_64')
 
 package() {

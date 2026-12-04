@@ -17,12 +17,13 @@ const agents = [
   { name: "Antigravity", provider: "antigravity" },
 ] as const;
 const features = [
-  ["Parallel Worktrees & Bento IDE", "Dock Overview, Files, Changes, Terminal, and Preview in a 9x9 bento grid. Edit in Monaco with local diagnostics, jump via Quick Open, and review inline or side-by-side diffs with line comments."],
+  ["Parallel Worktrees & Bento IDE", "Dock Overview, Files, Changes, Git, Terminal, and Browser in a grid of up to nine rows and columns, and save layout presets. Edit in Monaco with local diagnostics, jump via Quick Open, and review inline or side-by-side diffs with line comments sent to the agent."],
+  ["Git, Pull Requests & Review Loop", "Stage, stash, commit, push and open pull requests from the Git pane. Follow checks, apply review fixes and watch CI on GitHub, GitLab and Bitbucket, with approve, mark ready and convert to draft."],
   ["Seamless Limit Handoffs", "When Claude Code, Codex, or Antigravity hits a limit, hand off to another agent with a compact briefing of the goal and changed files while preserving original history."],
-  ["Tasks & DAG Orchestration", "Pull GitHub and Linear tasks with worktree previews, fan out parallel DAG worker plans with quota stops and provenance, and automate workflows with gnomcode ctl."],
+  ["Tasks, Workers & DAG Orchestration", "Pull GitHub, Linear and Jira tasks with worktree previews, run outside agents as workers from the lead chat, fan out parallel DAG worker plans with quota stops and provenance, and script it all from the gnomcode CLI."],
   ["Multi-Surface QA & Design Mode", "Inspect live UI in embedded Browser or host-owned Remote Design Mode, run Playwright presets, drive Android ADB and macOS iOS Simulator, and run window-scoped Desktop QA."],
   ["Remote, SSH, Cloud & MCP", "Approve from your phone with push alerts, enroll headless hosts, forward SSH workspace ports, provision cloud worktrees, and connect stdio MCP server, scoped gateway, and TOML plugins."],
-  ["Automations, Bots & Local Dictation", "Run durable scheduled prompts, enable GitHub/Linear/Slack bot inboxes with write approval, store redacted Markdown bot memory, and dictate locally with press-to-talk."],
+  ["Automations, Bots & Local Dictation", "Run durable scheduled prompts, enable GitHub/Linear/Slack bot inboxes with write approval, get Slack notifications for agent events, follow a unified activity feed, and dictate locally with press-to-talk."],
 ];
 
 

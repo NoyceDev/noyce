@@ -1,11 +1,14 @@
 # Gnomcode
 
-> Gnomcode is an open source (Apache-2.0) app for Claude Code, Codex and Antigravity. It runs on your own computer, shows all three agents' chats, limits and usage in one place, switches a task to another agent with a short handoff when a usage limit runs out, and lets you follow and approve agents from your phone over an end-to-end encrypted connection. It has no telemetry.
+> Gnomcode is an open source (Apache-2.0) Agentic Development Environment for Claude Code, Codex and Antigravity. It runs on your own computer, shows all three agents' chats, limits and usage in one place, runs agents in parallel Git worktrees, reviews diffs and pull requests, switches a task to another agent with a short handoff when a usage limit runs out, and lets you follow and approve agents from your phone over an end-to-end encrypted connection. It has no telemetry.
 
 Gnomcode supports exactly three agents: Anthropic Claude Code, OpenAI Codex and Google Antigravity. It launches their official command-line tools and reads their own history; it does not read their sign-in tokens and never raises their permissions.
 
 ## What it does
 
+- **Workspace.** Dockable panes (Overview, Files, Changes, Git, Terminal, Browser) in a grid of up to 9x9, with saved layout presets and the Monaco editor. Diffs have line comments that go to the agent.
+- **Git and pull requests.** A Git pane for staging, stash, commit and push. The pull request loop covers checks, review fixes, draft state, stacked pull requests and CI watch on GitHub, GitLab and Bitbucket.
+- **Tasks and workers.** Pull GitHub, Linear and Jira tasks, run outside agents as workers from the lead chat, and fan out DAG worker plans. Slack can notify you of agent events.
 - **Switch when a limit runs out.** Warns before an agent's usage limit runs out and continues the task in another agent with a local briefing of the goal, changed files and recent activity. Modes: ask first, automatic, or never. The original chat is kept.
 - **See what the agent did.** Chats show the agent's reasoning, its tool steps (grouped, openable) and the screenshots its tools returned. Only a short redacted summary of each step is stored.
 - **Approve from your phone.** Pair the Android app or a phone browser to read chats, send instructions and approve or deny agent prompts. Encrypted end to end; approvals are never granted automatically.
@@ -15,7 +18,7 @@ Gnomcode supports exactly three agents: Anthropic Claude Code, OpenAI Codex and 
 
 ## Platforms and install
 
-- Windows 10 and 11 (installer and zip), macOS (Apple Silicon and Intel), Linux (x86_64 and arm64, .deb), Android 8+ (signed APK), and `npm install -g gnomcode`.
+- Windows x64 (installer and zip) and Windows arm64 (CLI), macOS (Apple Silicon and Intel), Linux (x86_64 zip, .deb and tar.gz; arm64 and x86_64 musl tar.gz), Android 8+ (signed APK), and `npm install -g gnomcode`.
 - Downloads and SHA-256 checksums: https://gnomcode.vercel.app/downloads
 - Source: https://github.com/mwahaj36/gnomcode
 
@@ -38,6 +41,7 @@ Gnomcode supports exactly three agents: Anthropic Claude Code, OpenAI Codex and 
 - [Supported agents](https://gnomcode.vercel.app/docs/supported-agents): what each agent supports.
 - [Claude Code vs Codex](https://gnomcode.vercel.app/docs/claude-code-vs-codex): differences, limits and using both.
 - [Quota and cost](https://gnomcode.vercel.app/docs/quota-and-cost), [quota limits explained](https://gnomcode.vercel.app/docs/quota-limits-explained) and [model pricing](https://gnomcode.vercel.app/docs/model-pricing).
+- [Workspace, Git and pull requests](https://gnomcode.vercel.app/docs/workspace-ide), [tasks, orchestration and QA](https://gnomcode.vercel.app/docs/orchestration-and-qa), and [remote hosts, MCP and automations](https://gnomcode.vercel.app/docs/remote-and-extensibility).
 - [Automate multiple agents](https://gnomcode.vercel.app/docs/automate-multiple-agents).
 - [FAQ](https://gnomcode.vercel.app/docs/faq) and [changelog](https://gnomcode.vercel.app/changelog).
 

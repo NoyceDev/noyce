@@ -1,8 +1,13 @@
 # Gnomcode Technical Specification & Model Reference
 
-Gnomcode is a local-first runtime and orchestrator for Claude Code, Codex and Antigravity. Release builds are available for Windows, macOS, Linux and Android (signed APK), and the CLI installs with `npm install -g gnomcode`.
+Gnomcode is an open-source (Apache-2.0), local-first Agentic Development Environment for Claude Code, Codex and Antigravity. Release builds are available for Windows, macOS, Linux and Android (signed APK), and the CLI installs with `npm install -g gnomcode`.
 
-## Current features (v1.3.5)
+## Current features (v1.5.0)
+- Workspace: instance-based panes, dockable Overview, saved layout presets in a grid of up to 9x9, and an embedded browser pane with a persistent profile.
+- Git pane with staging, stash, commit, push and pull request; branch picker; cross-worktree conflict prediction; per-worktree dev ports and preview links.
+- Pull request loop on GitHub, GitLab and Bitbucket: checks, review fixes, draft state, stacked pull requests, CI watch, approve, remove approval, mark ready, convert to draft.
+- Tasks from GitHub, Linear and Jira; outside agents run as workers from the lead chat; generic CLI agent adapter; Slack notifications for agent events.
+- Line comments on diffs sent to the agent, a unified activity feed across worktrees, and persistent queued messages and terminal scrollback.
 - Chats show the agent's reasoning, tool steps and tool screenshots for Claude Code, Codex and Antigravity; only a short redacted summary of each step is stored.
 - Long chats load in pages as you scroll up. Local full-text search covers what was said in every chat.
 - Approvals waiting in any chat show on every screen with Allow once and Deny; nothing is approved automatically.
@@ -36,13 +41,10 @@ When switching models mid-task (e.g. from Claude Code to Codex, or Codex to Anti
 ## URL Routes
 - Marketing & Docs:
   - https://gnomcode.vercel.app/ (Landing page)
-  - https://gnomcode.vercel.app/pricing (Plans)
   - https://gnomcode.vercel.app/downloads (Binaries and packages)
+  - https://gnomcode.vercel.app/changelog (Release notes)
   - https://gnomcode.vercel.app/docs (Documentation root)
   - https://gnomcode.vercel.app/privacy (Privacy policy)
   - https://gnomcode.vercel.app/terms (Terms of service)
-- App Routes (PWA):
-  - https://gnomcode.vercel.app/remote (Mobile interactive remote control)
-  - https://gnomcode.vercel.app/console (Session analytics & fleet status)
-  - https://gnomcode.vercel.app/settings (Preferences, pairing & notification test)
-  - https://gnomcode.vercel.app/app (PWA launcher)
+- App (PWA):
+  - https://gnomcode.vercel.app/console (the app: chats, approvals, limits, usage, settings and pairing; the old /remote, /app and /settings links redirect here)

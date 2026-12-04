@@ -15,16 +15,17 @@ PackageName: Gnomcode
 Publisher: Wahaj
 PublisherUrl: https://gnomcode.vercel.app
 License: Apache-2.0
-LicenseUrl: https://github.com/mwahaj36/spawnt/blob/main/LICENSE
-ShortDescription: Mission control for AI coding agents
+LicenseUrl: https://github.com/mwahaj36/gnomcode/blob/main/LICENSE
+ShortDescription: Open-source Agentic Development Environment for AI coding agents
 Description: |
-  Gnomcode is live mission control for AI coding agents (Claude Code, Codex and
-  Antigravity). Reads agent logs, shows live state, cost and quota through
-  a CLI, a local web dashboard and an Electron desktop shell.
+  Gnomcode is an open-source Agentic Development Environment for Claude Code,
+  Codex and Antigravity. It runs agents in parallel Git worktrees, reviews diffs
+  and pull requests, tracks cost and quota, and lets you approve from your phone,
+  through a CLI, a local web app and an Electron desktop shell.
 Installers:
   - Architecture: x64
     InstallerType: exe
-    InstallerUrl: https://github.com/mwahaj36/spawnt-releases/releases/download/vPLACEHOLDER/Gnomcode-Setup.exe
+    InstallerUrl: https://github.com/mwahaj36/gnomcode/releases/download/vPLACEHOLDER/Gnomcode-Setup.exe
     InstallerSha256: PLACEHOLDER_SHA256_WIN32_SETUP
     InstallerSwitches:
       Silent: /SILENT

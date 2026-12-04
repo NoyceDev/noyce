@@ -16,7 +16,7 @@ export const faqGroups = [
       },
       {
         "question": "Which operating systems are supported?",
-        "answer": "Windows (x64 installer and ZIP, plus an ARM64 CLI), macOS (Apple Silicon and Intel) and Linux (x86_64 and arm64 archives and a .deb). The CLI also installs on all three with npm install -g gnomcode. On Windows, Gnomcode also discovers sessions inside WSL distros and can launch agents there."
+        "answer": "Windows (x64 installer and ZIP, plus an ARM64 CLI), macOS (Apple Silicon and Intel) and Linux (x86_64, arm64 and x86_64 musl archives, plus a .deb and desktop ZIP for x64), and Android 8 or later for the phone app. The CLI also installs on Windows, macOS and Linux with npm install -g gnomcode. On Windows, Gnomcode also discovers sessions inside WSL distros and can launch agents there."
       },
       {
         "question": "How do I update Gnomcode?",
