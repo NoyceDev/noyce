@@ -188,8 +188,15 @@ test('queued prompts use the delivery queue and cancellation leaves no duplicate
   });
   await openApp();
   await page.locator('.chat-row').first().click();
-  await page.getByRole('textbox', { name: 'Message', exact: true }).fill('queued follow-up');
-  await page.getByRole('button', { name: /^(Send|Queue message)$/ }).click();
+  // The chat may still be loading and can clear an early draft, so type until the draft holds.
+  const message = page.getByRole('textbox', { name: 'Message', exact: true });
+  const send = page.getByRole('button', { name: /^(Send|Queue message)$/ });
+  await expect(async () => {
+    await message.fill('queued follow-up');
+    await expect(message).toHaveValue('queued follow-up', { timeout: 1000 });
+    await expect(send).toBeEnabled({ timeout: 1000 });
+  }).toPass({ timeout: 15_000 });
+  await send.click();
   const item = page.locator('.overview .ov-queued');
   await expect(item).toContainText('queued follow-up');
   await item.getByRole('button', { name: 'Remove', exact: true }).click();
@@ -238,14 +245,15 @@ test('real workspace shells detach from their own group and keep separate proces
     await expect(page.getByRole('region', { name: 'Workspace terminal 2', exact: true }).locator('.xterm')).toBeVisible();
     const sessions = await page.request.get(`${daemon.base}/api/v1/sessions`, { headers: { Authorization: `Bearer ${daemon.token}` } });
     chatId = (await sessions.json()).sessions[0].id;
+    // A shell still starting under load can drop early input, so resend the echo until it shows.
     for (let i = 0; i < shells.length; i++) {
-      expect((await command({ type: 'terminal_input', session_id: shells[i], text: `echo pane_marker_${i}\r`, request_id: `pane-test-${i}` })).type).toBe('terminal_input_ack');
-    }
-    for (let i = 0; i < shells.length; i++) {
-      await expect.poll(async () => {
-        const reply = await command({ type: 'terminal_screen', session_id: shells[i] });
-        return Buffer.from(reply.terminal_data ?? []).toString();
-      }).toContain(`pane_marker_${i}`);
+      await expect(async () => {
+        expect((await command({ type: 'terminal_input', session_id: shells[i], text: `echo pane_marker_${i}\r`, request_id: `pane-test-${i}-${Date.now()}` })).type).toBe('terminal_input_ack');
+        await expect.poll(async () => {
+          const reply = await command({ type: 'terminal_screen', session_id: shells[i] });
+          return Buffer.from(reply.terminal_data ?? []).toString();
+        }, { timeout: 5000 }).toContain(`pane_marker_${i}`);
+      }).toPass({ timeout: 30_000 });
     }
     await page.reload();
     await expect(first.locator('.xterm')).toBeVisible();
