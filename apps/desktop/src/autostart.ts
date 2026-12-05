@@ -25,18 +25,18 @@ let windowsMigrated = false;
 
 /** Moves an older Run value (and its StartupApproved on/off flag) to the Noyce value name. */
 export function migrateWindowsAutostart(run: RegRunner = runReg): void {
-  let command: string | null = null;
+  let command: string | null;
   try {
     command = parseWindowsRegQueryValue(run(['query', WIN_RUN_KEY, '/v', LEGACY_WIN_VALUE_NAME]), LEGACY_WIN_VALUE_NAME);
   } catch {
     return;
   }
   if (!command) return;
-  let flag: string | null = null;
+  let flag: string | null;
   try {
     flag = parseWindowsRegQueryValue(run(['query', WIN_APPROVED_KEY, '/v', LEGACY_WIN_VALUE_NAME]), LEGACY_WIN_VALUE_NAME);
   } catch {
-    // No StartupApproved override: the entry was enabled.
+    flag = null; // No StartupApproved override: the entry was enabled.
   }
   try {
     run(['add', WIN_RUN_KEY, '/v', WIN_VALUE_NAME, '/t', 'REG_SZ', '/d', command, '/f']);
