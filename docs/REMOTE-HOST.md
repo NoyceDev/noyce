@@ -1,6 +1,6 @@
 # Headless Remote Host Setup
 
-Noyce can run on a headless server (Linux, macOS, or Windows) while keeping the daemon bound strictly to `127.0.0.1` (loopback only).
+Noyce can run on a headless server (Linux, macOS, or Windows) while keeping the daemon bound strictly to `127.0.0.1` (loopback only). Install the `noyce` CLI with `npm install -g @noycedev/cli`.
 
 ## 1. Start the daemon
 
@@ -8,12 +8,12 @@ Noyce can run on a headless server (Linux, macOS, or Windows) while keeping the 
 noyce daemon
 ```
 
-- Binds only to `127.0.0.1:<port>` (default `41738`) and writes the local bearer token to `$NOYCE_HOME/daemon.json`.
+- Binds only to `127.0.0.1:<port>` (default `41738`; `--port` changes it) and writes the port and local bearer token to `daemon.json` in the Noyce data folder (`~/.noyce`, or `NOYCE_HOME`).
 - Session processes (`noyce pty-host`) are owned by the host and continue running across client disconnects or laptop sleep.
 
 ## 2. Explicit headless enrollment
 
-Enrollment is never implicit. Confirm remote access explicitly on the host:
+Enrollment is never implicit. It needs a Noyce account signed in on that machine (Settings > Account in the app) and an explicit confirmation on the host:
 
 ```sh
 noyce host enroll --confirm

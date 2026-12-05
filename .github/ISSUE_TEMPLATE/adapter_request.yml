@@ -7,7 +7,7 @@ body:
     id: agent_name
     attributes:
       label: Agent / Tool Name
-      placeholder: e.g. Windsurf Cascade, Amp, OpenCode
+      placeholder: e.g. Windsurf Cascade, Amp, Goose
     validations:
       required: true
   - type: textarea

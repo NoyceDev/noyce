@@ -1,73 +1,67 @@
-# Platform Support Matrix (Noyce 1.1)
+# Platform support
 
-This document records the exact verification status per operating system and architecture for Noyce 1.1. Marketing pages, download links, and release notes may only claim capabilities marked **Verified** below.
-
-Last updated: 2026-11-26.
-
-Current release evidence (v1.2.1): desktop/native packaging, packaged smoke and platform tests in run `45757249955`; Windows ARM64 and static-musl builds in `45757254066`; the Windows x64 installer, payload, updater and tray checks plus 204 console browser tests against the release binary ran locally. The npm win32-x64 tarballs were installed and smoke-tested locally; the all-target npm tarball smoke was last run for v1.1.0 (`44913532282`). These are CI/runtime checks, not physical desktop/provider acceptance. Older run numbers in the detailed sections below describe historical feature evidence.
-
-The [v1.2.1 release](https://github.com/NoyceDev/noyce/releases/tag/v1.2.1) includes manual downloads with SHA-256 manifests. Windows automatic updates install only installers whose Ed25519 signature matches the key built into Noyce; OS code signing and notarization remain separate.
+What Noyce 2.0 verifies per operating system and architecture. Marketing pages, download links and release notes may only claim capabilities marked **Verified** here. "Verified" means a CI job in `.github/workflows` or a documented release check covers it; none of this is physical-device or provider acceptance.
 
 ## Summary
 
-| Platform | Daemon CLI | Desktop App Package | Live Runtime / Hardware Acceptance | Signing / Notarization |
+| Platform | CLI and daemon | Desktop package | Live runtime acceptance | Signing |
 | :--- | :--- | :--- | :--- | :--- |
-| Windows x64 | Verified (CI + local) | Verified v1.2.1 setup and Electron payload | Partial (local smoke + console E2E; clean VM install/upgrade pending) | Unsigned (`NotSigned`) |
-| Windows arm64 | Verified ARM64 CLI build and packed install | CLI only | Native Windows ARM64 CI smoke; interactive agent workflows pending | Unsigned |
-| macOS arm64 (Apple Silicon) | Verified v1.2.1 CI tarball | Verified v1.2.1 CI `.zip` | Not verified on live device | Unsigned, not notarized |
-| macOS x64 (Intel) | Verified v1.2.1 CI tarball | Verified v1.2.1 CI `.zip` | Not verified on live device | Unsigned, not notarized |
-| Linux x64 (`ubuntu-22.04`) | Verified v1.2.1 CI tarball | Verified v1.2.1 CI `.deb` + `.zip` | Not verified on live desktop (X11/Wayland) | N/A |
-| Linux arm64 | Verified v1.2.1 CI tarball | Not built | Not verified | N/A |
-| Linux x64 musl | Verified static binary and Alpine npm smoke | CLI only | CI CLI checks; live desktop workflows pending | N/A |
+| Windows x64 | Verified (clippy, tests, console e2e) | Verified: Inno Setup wizard `Noyce-Setup.exe` plus zip; CI installs, reinstalls and uninstalls it | Partial: console e2e and local installer checks; clean VM runs pending | Not Authenticode-signed |
+| Windows arm64 | Verified: release build, PE machine type and import checks | None | Not verified | Not signed |
+| macOS arm64 | Verified: CI archive and packaged smoke | Verified: `.dmg` and `.zip` built in CI | Not verified on a live device | Not signed or notarized |
+| macOS x64 | Verified: CI archive and packaged smoke | Verified: `.dmg` and `.zip` built in CI | Not verified on a live device | Not signed or notarized |
+| Linux x64 (`ubuntu-22.04`) | Verified: CI archive and packaged smoke | Verified: `.deb` and `.zip` built in CI; the Forge config also defines an `.rpm` | Not verified on X11 or Wayland desktops | None |
+| Linux arm64 | Verified: native archive on an arm64 runner | None | Not verified | None |
+| Linux x64 musl | Verified: static binary, packaged smoke | None | Not verified | None |
+
+Windows x64 is the only platform whose desktop app installs updates itself. The update manifest carries a Windows installer only; macOS, Linux and npm installs are told a new version exists and how to get it.
 
 ## Windows (x64)
 
 ### Verified
-- Rust workspace build, clippy (`-D warnings`), and unit/integration test suite (`cargo test --workspace`, CI run `43464307883` and local Windows runs).
-- Automated smoke check (`scripts/smoke/run-packaged-smoke.mjs`) against `noyce.exe`: daemon startup on a free loopback port with isolated `NOYCE_HOME`, `/api/v1/doctor`, `/api/v1/providers/overview` (`antigravity`, `claude-code`, `codex`), `/api/v1/sessions`, console HTML `/`, and `formatTrayMenu` template generation.
-- `apps/desktop` lint, typecheck, and 44 unit/Electron tests, plus Playwright local console E2E (`console e2e (windows-latest)` in run `43464307883`).
-- Antigravity 2.0 app, Antigravity IDE 1.x, and `agy` CLI data/trajectory paths under `GEMINI_HOME` (default `~/.gemini`), plus Claude Code and Codex discovery (`docs/SPEC.md` §3.5).
-- Process termination via `taskkill /F /T`.
+- `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` on `windows-latest`.
+- Console e2e against a real daemon binary (`console e2e (windows-latest)`).
+- Desktop packaging with Inno Setup 6 (`apps/desktop/installer/windows/noyce.iss`): a per-user install in `%LOCALAPPDATA%\Programs\Noyce` with no administrator prompt, optional desktop shortcut, start at sign-in and `noyce` on PATH, and an uninstaller in Settings > Apps. CI runs the legacy-install migration test and an install, reinstall and uninstall test on a clean runner.
+- In-app updates download the installer, check its SHA-256 and Ed25519 signature, and run it silently (`scripts/check-windows-updater.ps1` covers the flow locally).
+- Antigravity data under `GEMINI_HOME` (default `~/.gemini`), Claude Code under `CLAUDE_CONFIG_DIR` or `~/.claude`, and Codex under `CODEX_HOME` or `~/.codex`.
+- Process termination through `taskkill /F /T`.
 
 ### Known gaps
-- Authenticode signing is not present (`NotSigned`); owner signing or explicit unsigned-beta approval is required before public 1.0 distribution (`docs/LAUNCH_CHECKLIST.md`).
-- Clean install, upgrade, reboot persistence, and uninstall on a disposable Windows VM have not been executed (`docs/LAUNCH_CHECKLIST.md`).
-- Win32 `SetThreadExecutionState` keep-awake is unit-tested via mock backend; real hardware sleep prevention is unverified.
-- Windows ARM64 is CLI-only. Native packed-install/version/doctor/report checks pass in CI; the ARM64 desktop installer and full interactive-provider acceptance remain pending.
+- No Authenticode signature, so SmartScreen may warn.
+- Clean install, upgrade, reboot persistence and uninstall have been exercised on CI runners, not on a disposable desktop VM.
+- Win32 `SetThreadExecutionState` keep-awake is unit-tested through a mock backend; real hardware sleep prevention is unverified.
+- Windows ARM64 is CLI only; the desktop installer targets x64.
+
+## WSL on Windows
+
+Implemented; interactive acceptance on real distros is limited.
+- Distros come from `HKCU\Software\Microsoft\Windows\CurrentVersion\Lxss`. Only running distros are read, and discovery never boots one.
+- Agent history under `\\wsl.localhost\<distro>\home\<user>\` (`.claude`, `.codex`, `.gemini/antigravity*`) is ingested, with a slow-poll fallback when the 9P share delivers no events.
+- A workspace under `\\wsl.localhost\<distro>` launches as `wsl.exe -d <distro> --cd <linux path> --exec <agent>`. An explicit launch may start a stopped distro after saying so.
+- Onboarding checks each agent inside the distro and names it, with the command to run there.
+- Known gaps: WSL 1 distros and distros without a `\\wsl.localhost` share are unverified. The Claude hook inside a distro needs `noyce integrate claude` run there; without it, sessions still ingest (fail open).
 
 ## macOS (arm64 and x64)
 
 ### Verified
-- Release daemon binary compilation and tarball packaging (`native archive (aarch64-apple-darwin)` and `native archive (x86_64-apple-darwin)` in CI runs `43464307883` and `44131280761`).
-- Desktop Electron app `.zip` packaging and CI `packaged smoke` (`macos-15` / arm64 and `macos-15-intel` / x64 in CI run `44131280761`).
-- Rust workspace compilation, clippy, and unit tests on `macos-latest` (`clippy + test (macos-latest)` in CI run `43464307883`).
+- Release daemon compilation, clippy, tests and tarball packaging on `macos-15` and `macos-15-intel`.
+- Desktop `.dmg` and `.zip` packaging on both runners, and the packaged smoke test of the CLI archive (`scripts/smoke/run-packaged-smoke.mjs`).
 
 ### Known gaps
-- Code signing and Apple notarization are not configured; Gatekeeper will block unnotarized `.app` downloads on end-user Macs.
-- Packaged `.app` launch, tray menu rendering, native notifications, `osascript` window focus, and `caffeinate -i -w` hardware sleep inhibition are unverified on a live macOS machine.
-- Antigravity IDE 1.x and 2.0 app data/config directories on macOS (`~/Library/Application Support/Antigravity` vs `~/.gemini`) are unverified on-device (`docs/SPEC.md` §3.5).
+- No code signing or notarization; Gatekeeper blocks the download until the user approves it.
+- Packaged app launch, tray menu, notifications, `osascript` window focus and `caffeinate` sleep inhibition are unverified on a live Mac.
+- Antigravity data directories on macOS (`~/Library/Application Support/Antigravity` and `~/.gemini`) are unverified on a device.
 
-## Linux (x64, `ubuntu-22.04` / `ubuntu-latest`)
+## Linux (x64 and arm64)
 
 ### Verified
-- Release daemon binary compilation and tarball packaging for `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu` in CI runs `43464307883` and `44131280761`.
-- Desktop Electron app `.deb` and `.zip` packaging plus CI `packaged smoke` on `ubuntu-22.04` (`desktop package (ubuntu-22.04 / x64)` in CI run `44131280761`).
-- Rust workspace compilation, clippy, and unit tests on `ubuntu-latest`, `apps/desktop` Electron tests under `xvfb-run`, and Playwright local console E2E (`console e2e (ubuntu-latest)`).
+- Release daemon builds and tarballs for `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`, and `x86_64-unknown-linux-musl` through the npm release build.
+- Clippy, tests, desktop tests under `xvfb-run` and console e2e on `ubuntu-latest`.
+- Desktop `.deb` and `.zip` packaging, and the packaged smoke test of the CLI archive, on `ubuntu-22.04` (x64).
 
 ### Known gaps
-- `.deb` installation/uninstallation and packaged Electron launch on a live Linux desktop (X11 and Wayland) are unverified.
-- `systemd-inhibit` sleep inhibition, `wmctrl` window focus (not supported on pure Wayland compositors), desktop notifications, and system tray behavior across GNOME/KDE/Wayland are unverified on live Linux desktops.
-- Antigravity IDE 1.x and 2.0 app data/config directories on Linux (`~/.config/Antigravity` vs `~/.gemini`) are unverified on-device (`docs/SPEC.md` §3.5).
-- Linux `arm64` desktop Electron packaging and `linux-x64-musl` builds are not in the CI packaging matrix.
-
-## WSL on Windows (ADR 0060)
-
-### Planned (not yet verified)
-- Discovery of running distros from `HKCU\Software\Microsoft\Windows\CurrentVersion\Lxss`; stopped distros are never booted.
-- Ingest of `\wsl.localhost\<distro>\home\<user>\` roots for `.claude`, `.codex` and `.gemini/antigravity*`, with slow-poll fallback when 9P delivers no events.
-- Launch and resume through `wsl.exe -d <distro> --cd <linux path> -- <agent>`.
-- Distro badge (`WSL: <distro>`) on sessions, provider sources and filters.
-
-### Known gaps
-- WSL 1 distros and distros without a `\wsl.localhost` share are unverified.
-- The Claude hook inside a distro requires `noyce integrate claude` run there; without it, sessions still ingest (fail open).
+- `.rpm` is configured in Electron Forge but not built in CI.
+- `.deb` install and uninstall and packaged launch on live X11 and Wayland desktops are unverified.
+- `systemd-inhibit` sleep inhibition, `wmctrl` window focus (not available on pure Wayland compositors), notifications and tray behavior across GNOME and KDE are unverified.
+- Antigravity directories on Linux (`~/.config/Antigravity` and `~/.gemini`) are unverified on a device.
+- Linux arm64 and musl have no desktop package.

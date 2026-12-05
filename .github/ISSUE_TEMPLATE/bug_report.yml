@@ -28,7 +28,7 @@ body:
         - Claude Code (CLI / VS Code)
         - OpenAI Codex CLI
         - Google Antigravity
-        - Gemini CLI
+        - OpenCode or another terminal agent
         - General / Tray / Daemon
     validations:
       required: true

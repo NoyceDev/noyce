@@ -2,7 +2,7 @@
 name: add-agent-adapter
 description: >-
   Step-by-step runbook for adding or updating an AI agent log adapter in
-  crates/adapters (e.g., Claude Code, Codex, Antigravity), including log anonymization, golden fixture testing,
+  crates/adapters (Claude Code, Codex, Antigravity, OpenCode, generic CLI), including log anonymization, golden fixture testing,
   deduplication keys, and per-model quota pool mapping.
 ---
 
@@ -21,12 +21,12 @@ Follow this procedure whenever adding support for a new AI coding agent or updat
    - Inspect the output manually to confirm zero personal paths, prompts, or secrets remain.
 
 2. **Document format details:**
-   - Record path roots (Windows/macOS/Linux + env var overrides), file kind (`AppendOnlyJsonl | RewrittenJson | Sqlite`), deduplication key, model extraction, and quota `limit_id` fields in [`references/agent-log-formats.md`](./references/agent-log-formats.md) and [`docs/SPEC.md`](../../../docs/SPEC.md) §2 & §3.5.
+   - Record path roots (Windows/macOS/Linux + env var overrides), file kind (`AppendOnlyJsonl | RewrittenJson | Sqlite`), deduplication key, model extraction, and quota `limit_id` fields in [`references/agent-log-formats.md`](./references/agent-log-formats.md) and, when you have the maintainer's `localdocs/SPEC.md`, in its agent-support section.
 
 3. **Implement `SourceAdapter` in `crates/adapters/src/<agent>.rs`:**
    - Keep `parse(&mut self, ctx: &FileCtx, chunk: &[u8]) -> Vec<RawEvent>` **100% pure and infallible** (no I/O, no `unwrap()`, no panics on malformed/truncated JSON or unknown fields).
    - Emit a deterministic `dedup_key` on every `UsageRecord` so resumed sessions and rotated files never double-count.
-   - Extract the per-model quota pool identifier (`limit_id`) alongside any rate-limit window data (SPEC §3.9).
+   - Extract the per-model quota pool identifier (`limit_id`) alongside any rate-limit window data (quota pools).
    - Accept both `\n` and `\r\n` line endings.
 
 4. **Write golden + property tests:**

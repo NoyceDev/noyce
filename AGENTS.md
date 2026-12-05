@@ -1,47 +1,57 @@
-# AGENTS.md — Noyce
+# AGENTS.md: Noyce
 
 Rules for any AI agent (or human) working in this repo. Read this first, every session.
 
 ## 1. What this project is
 
-Noyce, the open-source Agentic Development Environment, is a free (Apache-2.0), local-first runtime and orchestrator for AI coding agents on Windows, macOS and Linux. It launches supported official CLIs, stores redacted local history for continuity, compiles model handoffs and offers paired encrypted Remote alongside usage/quota reporting. 1.0 supports exactly Claude Code, Codex and Antigravity; control capabilities vary. The Rust daemon owns product logic. See `docs/PRODUCT.md` for the product brief, and tracked `docs/` for public documentation. Detailed design notes, ADRs and the launch checklist live in the maintainers' local `localdocs/` tree, which is not part of the public repository.
+Noyce, the open-source Agentic Development Environment, is an Apache-2.0 desktop app for Windows, macOS and Linux that runs a developer's existing AI coding agents side by side. Claude Code, Codex and Antigravity are supported first-class (history, usage, limits, approvals); OpenCode has a log adapter and launcher, and any other CLI agent runs as a terminal agent. The Electron shell (`apps/desktop`) hosts a React console (`web/app-ui`) over a local Rust daemon (`crates/`) that owns the product logic. The same console is served to phones and browsers over end-to-end encrypted Remote, and the Android app (`mobile/`) wraps it. The website is `web/app` (noyce.dev).
 
-**Single source of truth: `localdocs/SPEC.md` (maintainer-local; `localdocs/` is git-ignored and not in the public repo).** Before working on a feature, read the relevant SPEC section. If your change alters scope, architecture, the roadmap or deliverables, update SPEC.md **in the same change**. Never let code and SPEC drift apart. Public documentation lives in tracked `docs/`.
-
-Architectural decisions (ADRs) and the full specification are kept in the maintainers' local `localdocs/` tree, which is not part of the public repository.
+See `docs/PRODUCT.md` for the product brief and `docs/README.md` for the public docs. The maintainer keeps the full specification, ADRs and session records in an untracked `localdocs/` tree. If you have it, read the relevant `localdocs/SPEC.md` section before a feature and update it in the same change when scope or architecture moves. Without it, describe the change in the pull request and update the tracked docs it touches.
 
 ## 2. Non-negotiable product invariants
 
-1. **Protect conversation history.** Noyce-owned chat history is permitted locally for session continuity and model switches. Preserve agent-owned history. Do not add chat content to the existing unencrypted cloud sync. Do not persist unrelated file contents or tool output; activity summaries go through `core::redact` *before* persistence. Design retention, deletion and access controls in SPEC before implementing chat storage.
-2. **Read-only by default.** Only `noyce integrate <agent>` may modify agent config, and it must back up first and support `--remove`.
-3. **Fail open.** Hooks and integrations must never block an agent when Noyce is down, slow or erroring (hook IPC timeout: 50 ms).
-4. **No telemetry.** No analytics, no phone-home. The only network traffic allowed is the opt-out update-manifest GET, the opt-in pricing refresh, opt-in vendor APIs, and the existing opt-in metadata cloud sync.
-5. **Loopback only.** Servers bind to `127.0.0.1` and require the bearer token plus Host/Origin validation.
+1. **Protect conversation history.** Noyce-owned chat history is stored locally for session continuity and model switches. Preserve agent-owned history. Do not add chat content to account sync. Do not persist unrelated file contents or tool output; activity summaries go through `core::redact` *before* persistence.
+2. **Change agent config only on request.** Only `noyce integrate <agent>` (or the equivalent action in the app) may modify an agent's own settings, and it must back up first and support `--remove`. Per-launch options such as MCP servers, project trust and the Claude token are passed to the agent Noyce starts, never written to the agent's config.
+3. **Fail open.** Hooks and integrations must never block an agent when Noyce is down, slow or erroring. The hook gives the daemon 50 ms to accept a connection and 500 ms to answer an approval; past that it prints nothing and exits 0, so the agent shows its own prompt.
+4. **No telemetry.** No analytics, no phone-home. The only automatic network traffic is the update-manifest GET (off with `NOYCE_AUTO_UPDATE=0` or in Settings). Everything else is opt-in: sign-in, account sync, Remote relay, notifications, exact limits, price refresh, forge and bot integrations. `noyce doctor --network` lists every address and whether this install uses it; keep it in step with any new connection.
+5. **Loopback only.** The daemon binds to `127.0.0.1` and requires the bearer token plus Host/Origin validation.
 6. **Every number declares its trust level** (`exact | estimated | api | unknown`). Never present an estimate as exact.
-7. **Never escalate agent permissions.** Auto-resume and guardrails must never pass `--dangerously-skip-permissions`, `--yolo` or similar flags.
-8. **Keep business logic in Rust.** Parsing, pricing, quota math, rules and routing live in Rust, never in TypeScript. Noyce is open source under Apache-2.0: no string obfuscation, license checks or packers. Release builds still disable sourcemaps and Electron DevTools.
+7. **Never escalate agent permissions.** Auto-resume, guardrails and project trust must never pass `--dangerously-skip-permissions`, `--yolo` or similar flags on their own. Project trust uses each agent's own scoped options (accept edits, workspace-write sandbox, allowed tools) and is chosen by the user per project.
+8. **Keep business logic in Rust.** Parsing, pricing, quota math, rules and routing live in Rust, never in TypeScript. Noyce is open source under Apache-2.0: no string obfuscation, license checks or packers. Packaged builds still disable Electron DevTools.
 9. **No emojis anywhere.** Never use emojis in CLI output, UI components, tray labels, notifications, documentation, commit messages, or comments. Use clean typography, geometric SVG icons, or plain-text badges (`[WAIT]`, `[RUN]`, `EXACT`, `EST`).
-10. **One product description, word for word.** The product is "Noyce, the open-source Agentic Development Environment". Use exactly that sentence for every package, store listing, installer, CLI `about`, page title or tagline and machine-readable summary; never invent a new tagline, and never write "Noyce IDE", "Noyce ADE" or "mission control". The site and the README add "formerly Gnomcode". Web code reads both from `web/branding.json` (`description`, `formerName`); other files repeat the sentence, and `web/test/product-description.test.mjs` fails when one drifts. To change the description, change `branding.json`, run `node scripts/sync-branding.mjs`, and update every file the test lists in the same change.
+10. **One product description, word for word.** The product is "Noyce, the open-source Agentic Development Environment". Use exactly that sentence for every package, store listing, installer, CLI `about`, page title or tagline and machine-readable summary; never invent a new tagline, and never add "IDE", "ADE" or "mission control" to the name. Web code reads it from `web/branding.json` (`description`); other files repeat the sentence, and `web/test/product-description.test.mjs` fails when one drifts. To change it, change `branding.json`, run `node scripts/sync-branding.mjs` (`--check` verifies), and update every file the test lists in the same change.
 
 ## 3. Repo map
 
 | Path | Contents |
 | :--- | :--- |
-| `crates/core` | Domain types, pricing, quota, rules, redactor. **Pure: no I/O, no async.** |
-| `crates/adapters` | One module per agent. `parse(bytes) -> Vec<RawEvent>`, pure and deterministic. |
-| `crates/ingest` | Watcher, reconciler, tailer, checkpoints. |
+| `crates/core` | Domain types, pricing, quota, rules, routing, redactor, Remote crypto, worktree recipe parser. **Pure: no I/O, no async.** |
+| `crates/adapters` | One module per agent log format (Claude Code, Codex, Antigravity, OpenCode, generic CLI). `parse(bytes) -> Vec<RawEvent>`, pure and deterministic. |
+| `crates/ingest` | Watcher, reconciler, tailer, checkpoints, live ingest. |
 | `crates/store` | SQLite schema, migrations, queries, rollups. |
-| `crates/platform` | OS-specific code: paths, process scan, focus, autostart. All `cfg(target_os)` code lives here. |
-| `crates/daemon` | axum HTTP/WS API, IPC server, orchestration. |
-| `crates/cli` | The `noyce` binary. Thin: parse args, call into the other crates. |
-| `apps/desktop` | Electron shell and tray. |
-| `web/` | React dashboard (M2). |
-| `npm/` | npm shim and per-platform binary packages. |
+| `crates/platform` | OS-specific code: paths, process scan, listening ports, WSL discovery, secret store, editors, keep-awake, autostart. All `cfg(target_os)` code lives here. |
+| `crates/pty` | Agent launch and the independent session host (`noyce pty-host`): PTY, protocol hosts for Codex and Antigravity, MCP server and project-trust launch options, WSL launch, worktree dev ports. |
+| `crates/daemon` | axum HTTP/WS API (including the hook and approval endpoints), orchestration, Remote, worktrees, git, PR review, workers, automations and bots, MCP, plugins, updates. Embeds the built console (`app-ui.js`). |
+| `crates/cli` | The `noyce` binary and the `noyce-hook` launcher. Thin: parse args, call into the other crates. |
+| `crates/tray` | Tray status text, notifications and window focus helpers. |
+| `apps/desktop` | Electron shell: window, tray, browser pane, updater, installers (`installer/windows/noyce.iss`, macOS disk image, Linux deb/rpm through Electron Forge). |
+| `web/app-ui` | The React console shared by the desktop app, the local daemon, phones and browsers. |
+| `web/app` | The Next.js site (noyce.dev): landing, downloads, docs, account and the hosted Remote console. |
+| `web/e2e`, `web/test`, `web/web-e2e` | Playwright console tests against a real daemon binary, Node unit tests, public-site browser tests. |
+| `mobile/` | Capacitor wrapper that builds the Android APK. |
+| `workers/remote-relay` | The encrypted-relay worker (frames are opaque to it). |
+| `supabase/` | SQL migrations for accounts, devices, push and usage backup. |
+| `npm/` | npm launcher (`@noycedev/cli`) and per-platform binary packages. |
+| `pkg/` | Homebrew, Scoop, winget and AUR manifest drafts. |
+| `examples/plugins` | Sample plugins. |
 | `fixtures/` | Anonymized real agent logs, organized as `fixtures/<agent>/<version-or-date>/`. |
-| `docs/` | Tracked public documentation (platform matrix, signing, threat model). |
-| `localdocs/` | Maintainer-local, git-ignored: `SPEC.md`, `adr/`, `sessions/`, audits, plans. |
+| `scripts/` | Build, check, release and smoke scripts. |
+| `docs/` | Tracked public documentation. |
+| `localdocs/` | Maintainer-local, untracked: `SPEC.md`, `adr/`, `sessions/`, audits, plans. |
 
-**Dependency direction** (enforced in review): `core` ← `adapters`, `store`, `platform` ← `ingest` ← `daemon` ← `cli`. `core` depends on no internal crate. No cycles.
+**Dependency direction** (enforced in review): `core` <- `adapters`, `store`, `platform` <- `ingest`, `pty` <- `daemon` <- `cli`, `tray`. `core` depends on no internal crate. No cycles.
+
+The built console lives in the repo as `crates/daemon/src/app-ui.js`. After changing anything under `web/app-ui`, run `node scripts/build-local-console.mjs` and commit the result; `node scripts/build-local-console.mjs --check` (also run by `npm run build` in `web/`) fails when it is stale.
 
 ## 4. Commands
 
@@ -49,11 +59,20 @@ Architectural decisions (ADRs) and the full specification are kept in the mainta
 cargo fmt --all                                            # format
 cargo clippy --workspace --all-targets -- -D warnings      # lint (CI gate)
 cargo test --workspace                                     # tests (CI gate)
-cargo deny check                                           # licenses/advisories (CI gate)
-cargo run -p noyce -- <subcommand>                      # run the CLI
+cargo deny check                                           # licenses/advisories (CI runs advisories, bans, sources)
+cargo run -p noyce -- <subcommand>                         # run the CLI
+
+node scripts/build-local-console.mjs                       # rebuild the embedded console (needs web/ npm ci)
+node scripts/sync-branding.mjs [--check]                   # propagate web/branding.json
+
+cd web && npm ci && npm run lint && npm run typecheck && npm test   # site and console unit tests
+cd web && npm run test:e2e                                 # console e2e; set NOYCE_BINARY to a built noyce
+cd apps/desktop && npm ci && npm run lint && npm run typecheck && npm test
 ```
 
-To run the full local gate, use the `rust-quality-gate` skill (`.agents/skills/rust-quality-gate/`).
+To run the full gate on Windows, use `scripts/check-local.ps1` (`-SkipE2E`, `-E2EGrep <pattern>`, `-Quick`, `-RustPackages a,b`, `-E2ESpecs e2e/x.spec.ts`; console e2e runs only with `NOYCE_LOCAL_E2E=1`). For Rust alone, use the `rust-quality-gate` skill (`.agents/skills/rust-quality-gate/scripts/check.ps1` or `check.sh`).
+
+CI (`.github/workflows/ci.yml`) runs on pushes to `main` and on pull requests: rustfmt, clippy and tests on Linux, Windows and macOS, the embedded-update-key check, MSRV, cargo-deny, handoff evals (report only), web lint, typecheck, tests and site checks, console e2e on Linux and Windows, desktop tests, the npm shim on three OSes, and (with `package=true`) native archives, desktop packages and packaged smoke tests. The npm workflows are manual.
 
 ## 5. Rust standards
 
@@ -61,12 +80,12 @@ To run the full local gate, use the `rust-quality-gate` skill (`.agents/skills/r
 - **Errors:** library crates use `thiserror` enums, one `Error` per crate. `anyhow` is allowed **only** in `crates/cli` and in tests. Never `unwrap()`/`expect()` in non-test code (clippy denies it). Add context when converting errors.
 - **No panics on bad input.** Adapters must tolerate malformed, truncated, unknown-field and unknown-type lines: skip them, count them, move on. One bad line must never kill ingestion.
 - **`unsafe`** is denied workspace-wide. It's allowed only in `crates/platform`, under a module-level `#[allow(unsafe_code)]`, with a `// SAFETY:` comment on every block.
-- **Async:** tokio only, and only in `ingest`, `daemon` and `cli`. `core`, `adapters` and `store` stay sync. Run blocking SQLite work via `spawn_blocking` or a dedicated thread.
+- **Async:** tokio only, and only in `ingest`, `pty`, `daemon`, `tray` and `cli`. `core`, `adapters`, `store` and `platform` stay sync. Run blocking SQLite work via `spawn_blocking` or a dedicated thread.
 - **Logging:** `tracing`. Never log content fields or tokens. Levels: `error` = needs user action, `warn` = degraded, `info` = lifecycle, `debug`/`trace` = dev.
 - **Dependencies:** prefer well-maintained crates with permissive licenses (allow-list in `deny.toml`). Add them to `[workspace.dependencies]` first, then reference with `{ workspace = true }`. Justify each new dependency in the PR description.
 - **Public API:** every `pub` item in library crates gets a doc comment. Keep things `pub(crate)` unless another crate needs them.
 - **Paths:** never hardcode `/` or `\`. Use `Path`/`PathBuf` and resolve home and app dirs through `platform::paths`. Respect env overrides (`NOYCE_HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`).
-- **Time:** store UTC (`time` or `chrono`, one only, chosen in M1). Convert to local time only in the UI.
+- **Time:** store UTC with `chrono`. Convert to local time only in the UI.
 
 ## 6. Testing standards
 
@@ -79,7 +98,7 @@ To run the full local gate, use the `rust-quality-gate` skill (`.agents/skills/r
 
 ## 7. Cross-platform rules
 
-- Every feature is designed for **Windows, macOS and Linux**. If a platform can't support it, implement a documented fallback (SPEC §3.12–3.13) rather than skipping it silently.
+- Every feature is designed for **Windows, macOS and Linux**. If a platform can't support it, implement a documented fallback and say so in `docs/PLATFORMS.md` rather than skipping it silently.
 - Windows file reads use share mode `READ | WRITE | DELETE`. Never hold agent log files open while idle.
 - Line endings: the repo is LF (`.gitattributes`). Parsers must accept both `\n` and `\r\n`.
 - Before merging platform-touching code, run the `cross-platform-review` skill.
@@ -92,14 +111,14 @@ Maintain an up-to-date ignored session record under `localdocs/sessions/` throug
 
 ## 8. Workflow
 
-- **Conventional Commits:** `feat(adapters): …`, `fix(ingest): …`, `docs(spec): …`, `chore(ci): …`. Scope = crate or area.
-- **Branch & PR workflow:** Never commit directly to `main`. Create a focused feature branch (`feat/...`, `fix/...`, `docs/...`), keep each commit small and atomic, verify locally with `.agents/skills/rust-quality-gate/scripts/check.ps1` (`check.sh` on Unix), and merge to `main` via a GitHub Pull Request (`gh pr create` + `gh pr merge`).
+- **Conventional Commits:** `feat(adapters): …`, `fix(ingest): …`, `docs(product): …`, `chore(ci): …`. Scope = crate or area. Sign off with `git commit -s` (see `docs/CONTRIBUTING.md`).
+- **Branch & PR workflow:** Never commit directly to `main`. Create a focused feature branch (`feat/...`, `fix/...`, `docs/...`), keep each commit small and atomic, verify locally (section 4), and merge to `main` via a GitHub Pull Request (`gh pr create` + `gh pr merge`).
 - **Session records (`localdocs/sessions/`, maintainer-local, git-ignored):** Create a separate dated Markdown file in every phase/PR with goals, outcomes, problems encountered, root-cause fixes, decisions and verification. Add it to `localdocs/sessions/README.md`.
-- Keep each change small and focused. When a roadmap item finishes, update its status in `localdocs/SPEC.md` §5.
+- Keep each change small and focused.
 - New agent support → the `add-agent-adapter` skill. Releases → the `cut-release` skill.
-- **Deferred launch packaging:** Until Wahaj says otherwise, release builds only produce the **Android APK** and **Windows desktop setup** (skip macOS/Linux/other platform packages to save time), incrementing the `1.x.x` patch version.
+- **Releases:** versions move in lockstep (`bump-version.mjs`). The Windows setup (`Noyce-Setup.exe`, Inno Setup), the Android APK and the update manifest are built locally; macOS (`.dmg`, `.zip`), Linux and npm packages come from CI. Follow the `cut-release` skill and `docs/release-signing.md`; release builds embed the update public key.
 - **Installed engineering skills (`.agents/skills/`):**
-  - `ponytail` (`ponytail`, `ponytail-review`, `ponytail-audit`, `ponytail-debt`, `ponytail-gain`): minimalist filter ladder — write the smallest code that works, reuse stdlib/existing crates, avoid speculative abstractions.
+  - `ponytail` (`ponytail`, `ponytail-review`, `ponytail-audit`, `ponytail-debt`, `ponytail-gain`): minimalist filter ladder: write the smallest code that works, reuse stdlib/existing crates, avoid speculative abstractions.
   - `test-driven-development`, `systematic-debugging`, `verification-before-completion` (`obra/superpowers`): strict red-green-refactor TDD, root-cause debugging, and evidence-backed completion checks.
   - `rust-best-practices`, `supabase-postgres-best-practices`: domain guides for idiomatic Rust and Supabase RLS/schema design.
   - `caveman` (`juliusbrussee/caveman`) and `ponytail`: required for all agent work to keep token usage low. caveman governs chat and reports (terse, payload verbatim; never applies to code, docs, commits or PRs); ponytail governs code size.
@@ -110,5 +129,5 @@ Maintain an up-to-date ignored session record under `localdocs/sessions/` throug
   - Install once per clone after trusting the folder: `claude plugin install claude-seo@agricidaniel-claude-seo --scope project` (same for `geo-optimizer@geoready` and `openseo@openseo`).
   - `openseo` needs `OPENSEO_API_KEY` in your environment. The `search-console` MCP server (`mcp-search-console`, read-only) needs `GSC_OAUTH_CLIENT_SECRETS_FILE` or `GSC_CREDENTIALS_PATH` pointing at a Google credentials file outside the repo. Never commit keys or credential files.
   - Audit tools refuse `localhost`; audit the deployed site (noyce.dev or a Vercel preview URL).
-- Don't add features that aren't in SPEC. Propose them in SPEC (and an ADR if architectural) first.
+- Don't add features that aren't in `docs/PRODUCT.md` or an accepted issue. Propose them first (in `localdocs/SPEC.md` with an ADR if architectural, when you have it).
 - Don't rewrite or delete existing comments and docs that are unrelated to your change.

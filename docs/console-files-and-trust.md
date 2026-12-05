@@ -1,10 +1,18 @@
 # Console files and project trust
 
-Desktop and encrypted Remote use the same read-only file and artifact previews. Files browses the workspace as a folder outline. Download saves the available complete file; capped previews do not offer a partial file as a complete download. Expand preview opens a larger viewer; Escape returns to the panel.
+Files browses the workspace as a folder outline and opens a file in its own editor pane. Text, code, Markdown, JSON and CSV files can be edited and saved; a save checks the file's revision and, if it changed on disk, keeps the user's edits and asks whether to overwrite or reload. Very large files open read-only with a note. Download saves the available complete file; capped previews do not offer a partial file as a complete download. HTML previews disable scripts and network requests. Expand preview opens a larger viewer; Escape returns to the panel.
 
-Changes lists Git status and diffs. Artifacts lists local files explicitly linked in assistant replies. Documents referenced by the conversation can appear even when Git ignores them or has no pending change. This covers Claude Code, Codex and Antigravity. In addition to the workspace, referenced documents can be read from provider-owned plan/artifact output folders. Configuration and credential roots are not exposed. Reads remain on demand and are not added to metadata sync. HTML previews disable scripts and network requests.
+Changes lists Git status and diffs. Artifacts lists local files explicitly linked in assistant replies. Documents referenced by the conversation can appear even when Git ignores them or has no pending change. This covers Claude Code, Codex and Antigravity. In addition to the workspace, referenced documents can be read from provider-owned plan and artifact output folders. Configuration and credential roots are not exposed. Reads are on demand and are not added to account sync.
 
-On desktop, Trust this project remembers folder and tool approval for future sessions in that exact workspace, including after Noyce restarts. Permission and sandbox changes still ask individually. No permission bypass flags are enabled. Workspace lists trusted projects with a Revoke control. Revoking does not undo a tool call already approved. Remote offers one-shot approval. A provider may also explicitly offer approval for an exact command and working directory until that agent session ends. To revoke that choice, open Approval settings and end the agent session.
+Review Changes keeps its changed-file list when a combined diff exceeds the 1 MiB preview limit. Select a file to load its diff separately. An individual file over that limit shows a clear limit message; review the full diff in your editor. Staging, committing and branch changes happen in the Git pane, not in the Changes list.
+
+## Project trust
+
+Each project folder has one trust level: Ask (the default), Trust edits or Trust fully. It covers the folder, its subfolders and its worktrees, and it applies to every launch Noyce makes there: new, resumed and switched chats, scheduled tasks, workers, bot runs, Compare and SSH chats. Ask leaves each agent on its own permission prompts. Trust edits lets agents edit files without asking. Trust fully also lets them run commands without asking. Noyce passes each agent's own scoped options for the level (for example Claude Code's `--permission-mode acceptEdits`, Codex's workspace-write sandbox); it never passes a permission-bypass flag. At any trusted level Noyce answers the agent's "do you trust this folder" screen for you.
+
+A change applies to new launches. Agents that are already running keep the mode they started with, and the setting lists them with a restart action where Noyce can offer one. Open it from the project's More menu in the sidebar or from the shield in the chat header; revoking back to Ask does not undo a tool call already approved. Bot runs still need approval for each request, which is separate from trust. Remote offers one-shot approval. A provider may also explicitly offer approval for an exact command and working directory until that agent session ends. To revoke that choice, open Approval settings and end the agent session.
+
+## Devices, attachments and Remote
 
 Devices offers Remove desktop for old account listings. Confirming removes that listing and its associated browser connections, while preserving local sessions and files. A desktop still signed in can register again when it reconnects.
 
@@ -14,6 +22,4 @@ Chat attachments are saved in Noyce's own data folder (`~/.noyce/attachments/<ch
 
 Remote Agent terminal shows the live hosted agent terminal with retained scrollback and accepts direct keyboard input; arbitrary workspace shells remain local. Login links open on the current device, and one-time codes can be entered directly in the terminal. Desktop localhost OAuth callbacks may still require the desktop browser. No credentials or terminal output are added to cloud metadata or persisted by the Remote terminal feature.
 
-Review Changes keeps its changed-file list when a combined diff exceeds the 1 MiB preview limit. Select a file to load its diff separately. An individual file over that limit shows a clear limit message; review the full diff in your editor. Git operations in this pane remain read-only.
-
-The local and account consoles share navigation icons and responsive layout rules. Compact windows use labeled bottom navigation and a history drawer. Opening a conversation or New closes that drawer. Workspace notices sit below the page toolbar; tool panes use the remaining work area.
+The local and account consoles share navigation icons and responsive layout rules. Compact windows use labeled bottom navigation and a history drawer. Opening a conversation or New chat closes that drawer. Workspace notices sit below the page toolbar; tool panes use the remaining work area.

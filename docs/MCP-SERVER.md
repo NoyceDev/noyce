@@ -11,6 +11,8 @@ Noyce tools). For Claude Code sessions started outside Noyce, `noyce integrate c
 adds it to Claude Code's user config (`~/.claude.json`, or `.claude.json` in
 `CLAUDE_CONFIG_DIR`) and says whether it was added or already there.
 
+This is Noyce's own tool server for agents. Servers you add yourself (Settings > MCP servers) are separate; Noyce adds those to each agent it starts, for that chat only.
+
 In a chat Noyce started, `session_id` can be left out: the tools use that chat. Otherwise pass a
 session ID from `noyce_session_status`.
 

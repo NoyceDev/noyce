@@ -2,38 +2,43 @@
 name: noyce
 description: Calm, conversation-first workspace for AI coding agents; datasheet precision for numbers.
 colors:
-  ink-dark: "#8ea2ff"
-  ink-light: "#2d43c0"
-  on-ink-dark: "#0a0f2e"
-  on-ink-light: "#ffffff"
-  canvas-dark: "#0d1015"
-  surface-dark: "#12161d"
-  surface-raised-dark: "#181d26"
-  overlay-dark: "#1c222c"
-  border-dark: "#252b36"
-  border-strong-dark: "#363e4c"
-  text-dark: "#edf0f5"
-  text-secondary-dark: "#b4bccb"
-  text-muted-dark: "#939cad"
-  canvas-light: "#f5f5f0"
-  surface-light: "#ffffff"
-  surface-raised-light: "#ecece5"
-  border-light: "#dadad0"
-  border-strong-light: "#c2c2b6"
-  text-light: "#13161c"
-  text-secondary-light: "#434955"
-  text-muted-light: "#5b616d"
-  ok-dark: "#4ad295"
-  warn-dark: "#f2b14c"
-  danger-dark: "#ff6b72"
-  ok-light: "#0f7f4f"
-  warn-light: "#965800"
-  danger-light: "#c0262d"
-  brand-red: "#ff2544"
-  heat-dark: ["#181d26", "#233063", "#3149a6", "#5670dc", "#8ea2ff"]
-  heat-light: ["#e6e6de", "#c9d0f5", "#93a2ea", "#5a6fd6", "#2d43c0"]
+  primary-dark: "#ff4d00"
+  primary-text-dark: "#ff6a2b"
+  on-primary-dark: "#050505"
+  primary-light: "#b83800"
+  on-primary-light: "#ffffff"
+  attention-dark: "#bdaee0"
+  attention-light: "#5e4a99"
+  canvas-dark: "#050505"
+  surface-dark: "#0e0b0d"
+  surface-raised-dark: "#17121a"
+  overlay-dark: "#1c1620"
+  border-dark: "#241c26"
+  border-strong-dark: "#3a2e3d"
+  text-dark: "#fff1e0"
+  text-secondary-dark: "#e6d6c4"
+  text-muted-dark: "#b8a797"
+  canvas-light: "#fff1e0"
+  surface-light: "#fffaf3"
+  surface-raised-light: "#f6e4cd"
+  border-light: "#ecd7bd"
+  border-strong-light: "#d9b994"
+  text-light: "#730000"
+  text-secondary-light: "#7d3326"
+  text-muted-light: "#8a4f40"
+  ok-dark: "#5fd39e"
+  warn-dark: "#f5c35a"
+  danger-dark: "#ff6b8a"
+  ok-light: "#0b6b42"
+  warn-light: "#8a5300"
+  danger-light: "#b0123a"
+  brand-orange: "#ff4d00"
+  heat-dark: ["#17121a", "#3d0a0a", "#730000", "#b32a00", "#ff4d00"]
+  heat-light: ["#f6e4cd", "#ffd2b8", "#ff9a66", "#ff6a26", "#ff4d00"]
 typography:
   family: "Inter (self-hosted), -apple-system, Segoe UI, sans-serif"
+  display-family: "Geist (self-hosted), Inter, sans-serif"
+  mono-family: "JetBrains Mono (self-hosted), ui-monospace, Consolas, monospace"
   mono: "JetBrains Mono (self-hosted), for code, commands and terminals only"
   display: { fontSize: "clamp(40px, 4.3vw, 56px)", fontWeight: 600, letterSpacing: "-0.03em" }
   title: { fontSize: "15px", fontWeight: 600, letterSpacing: "-0.01em" }
@@ -47,7 +52,7 @@ typography:
   spec-value: { fontSize: "28px", fontWeight: 600, letterSpacing: "-0.02em" }
 rounded:
   code: "4px"
-  control: "6px"
+  control: "8px"
   card: "10px"
   popover: "10px"
   dialog: "14px"
@@ -73,28 +78,28 @@ controls:
 
 ## Overview
 
-**Creative North Star: "Datasheet, conversation first."** Redesign of 2026-11-25. Owner brief: replace the visual world, use Inter, cover the whole app including marketing. Owner pin: simple and functional like the Claude app on a phone. The world comes from a component datasheet, where every number is a specification with its condition stated. It lends type, palette, density and one signature move; navigation and controls stay platform-standard.
+**Creative North Star: "Datasheet, conversation first."** Redesign of 2026-11-25, with the Lahore Heat palette applied afterwards. Owner brief: replace the visual world, cover the whole app including marketing. Owner pin: simple and functional like the Claude app on a phone. The world comes from a component datasheet, where every number is a specification with its condition stated. It lends type, palette, density and one signature move; navigation and controls stay platform-standard.
 
-Noyce keeps its lowercase wordmark and solid triangle-and-square mark. Interface chrome is calm: graphite (dark) and paper (light) grounds, hairline rules, one ink-blue interactive colour and Inter throughout. Brand red is retired from the interface; the activity heat ramp follows the ink primary (owner decision 2026-11-25, recorded in the e2e suite).
+Noyce keeps its lowercase wordmark and solid triangle-and-square mark. Interface chrome is calm: black (dark) and cream (light) grounds, hairline rules, one orange action colour, a lavender for what needs the user, and Inter throughout (Geist for display type). The activity heat ramp runs from maroon into the orange.
 
-**Signature: the spec row.** Metrics read as an 11px uppercase column head, a tabular value, a smaller unit and a stated trust condition (Exact, Est, API, Unknown). Used for Usage totals, Home limits, the conversation header and the site's illustrative tour.
+**Signature: the spec row.** Metrics read as an 11px uppercase column head, a tabular value, a smaller unit and a stated trust condition (Exact, Est, API, Unknown). Used for Insights totals, status bar limits, the conversation header and the site's illustrative tour.
 
 **Key Characteristics:**
 
-- One interactive colour (ink) for primary actions, focus, selection, links and switches; state colours only where they carry meaning.
-- Inter for every interface and site voice; monospace only for code, commands and terminals.
+- One action colour (orange; deeper on cream for text contrast) for primary actions, focus, selection, links and switches; state colours only where they carry meaning.
+- Inter for the interface and site voice, Geist for display type; monospace only for code, commands and terminals.
 - Flat at rest with one shadow for floating layers; hairlines organise content.
 - Shape tells function: chevrons disclose, carets open menus and pickers, three dots open overflow, arrows navigate.
 
 ## Colors
 
-`web/app/noyce-tokens.css` is the runtime source; the frontmatter records its values. Pairings meet WCAG 2.2 AA in both themes (text at least 4.5:1; ink on canvas above 7:1).
+`web/app/noyce-tokens.css` is the runtime source; the frontmatter records its values. Pairings meet WCAG 2.2 AA in both themes (text at least 4.5:1).
 
 ### Primary
 
-- **Ink** (`ink-dark` / `ink-light`) is the single interactive colour. Text on ink uses `on-ink`.
-- **Activity heat ramp** runs from the raised neutral to full ink in five steps, so activity reads as the product colour. Its legend labels the scale; colour never stands alone.
-- **Brand red** (`brand-red`) is kept as a recorded brand value only; it is not used in the interface.
+- **Primary** (`primary-dark` / `primary-light`) is the single action colour. Text on it uses `on-primary`. **Attention** (lavender in dark, violet in light) marks what needs the user.
+- **Activity heat ramp** runs from the raised neutral through maroon to full orange in five steps, so activity reads as the product colour. Its legend labels the scale; colour never stands alone.
+- **Brand orange** (`brand-orange`) is the mark and call-to-action colour on both themes.
 
 ### Secondary
 
@@ -111,7 +116,7 @@ Status and numeric trust remain separate from colour. Use short human-readable s
 
 ## Typography
 
-Inter (self-hosted, no remote font request) is the application and site family, with `cv05`/`cv08` for an unambiguous l and I in paths and tabular numerals for aligned metrics. Monospace is reserved for code, executable commands and terminals and is never decoration for labels or navigation.
+Inter (self-hosted, no remote font request) is the application and site family, with Geist for display headings, with `cv05`/`cv08` for an unambiguous l and I in paths and tabular numerals for aligned metrics. Monospace is reserved for code, executable commands and terminals and is never decoration for labels or navigation.
 
 - **Display:** marketing headlines only.
 - **Titles:** 15px semibold for the toolbar and conversation title; 16px for section heads; 20-22px for Settings and Account page headings.
@@ -131,7 +136,7 @@ At compact widths (899px and below), labeled bottom navigation (56px) replaces t
 
 The conversation transcript takes the remaining workspace height and scrolls independently above its composer. Both use a readable maximum width (800px). The Tools control opens an anchored overview menu; a selected tool docks beside the conversation at a preferred 560px, resizable from 360px to 960px and bounded to 55% of the available workspace width. Resize handles support pointer dragging, arrow keys and Home reset; overlay tools hide their resize handle. When the workspace container is 880px or narrower, that tool occupies the conversation area instead of squeezing it. Workspace resources have independent pane identities in a logical grid of up to nine rows and nine columns. Workspace shells and hosted agent terminals initially group as tabs; dragging a tab to another pane edge detaches that same running resource. Multiple file editors and browser previews can remain visible together. Resize feedback highlights the existing pane edge on hover, keyboard focus, and drag, without a second gutter line. Controls inherit one shared height within each toolbar or form row; vertical form controls share their column width and token-based spacing. File navigation stacks above the preview below a 600px tool-content width. Remote retains its own encrypted data adapter and bounded visual-viewport treatment; its transport and permissions remain separate from account snapshots.
 
-Home aligns Sessions and Limits at their headers in a two-to-one grid, stacking below 1100px. Usage owns reporting periods, refresh, activity and cost information. Home and Usage content can extend to 1440px; Settings uses a 1200px maximum with a 200px category column, switching to its section selector below 1100px. Unknown values and estimates remain explicit. Route-specific capability and security behavior belongs in the product specification rather than this visual system.
+The new chat screen centres a greeting and the composer; limits show in the status bar and in Insights. Insights owns reporting periods, refresh, activity and cost information. Insights content can extend to 1440px; Settings uses a 1200px maximum with a 200px category column, switching to its section selector below 1100px. Unknown values and estimates remain explicit. Route-specific capability and security behavior belongs in the product specification rather than this visual system.
 
 The landing tour preserves its compact illustrative overview: three KPIs, a short chart and short activity rows. Full daily grids and session details belong in the relevant tour views. Keep KPI labels, values and trust aligned; narrow tour rows omit a column consistently rather than changing tracks per row.
 
@@ -151,17 +156,17 @@ The canonical logo stays an unframed solid triangle-and-square mark in `currentC
 
 ### Buttons and fields
 
-One control scale: page actions are 36px high with 14px side padding; dense panes (history column, conversation header, banners, tools pane, menus) use 32px with 10px; every control is at least 44px at 899px and below or on coarse pointers. Labels and icons centre on one axis with a 6px gap. Primary is filled ink, secondary an outlined surface, and ghost controls (header tools, icon-only buttons) stay transparent until hover. Destructive actions are outlined in danger and filled only in the confirming step. Pressed state applies immediately; disabled controls drop to 50% with a not-allowed cursor.
+One control scale: page actions are 36px high with 14px side padding; dense panes (history column, conversation header, banners, tools pane, menus) use 32px with 10px; every control is at least 44px at 899px and below or on coarse pointers. Labels and icons centre on one axis with a 6px gap. Primary is filled with the action colour, secondary an outlined surface, and ghost controls (header tools, icon-only buttons) stay transparent until hover. Destructive actions are outlined in danger and filled only in the confirming step. Pressed state applies immediately; disabled controls drop to 50% with a not-allowed cursor.
 
-Focus is a 2px ink outline with a 2px offset on every interactive element. Composers show focus once, on the outer frame; the editor inside has no outline or border. Fields use the surface fill with the strong border; placeholders use muted text at full opacity. Binary settings are switches (a styled native checkbox that falls back to the system control in forced colors). Never render missing values as `undefined` or `NaN`.
+Focus is a 2px outline in the focus colour with a 2px offset on every interactive element. Composers show focus once, on the outer frame; the editor inside has no outline or border. Fields use the surface fill with the strong border; placeholders use muted text at full opacity. Binary settings are switches (a styled native checkbox that falls back to the system control in forced colors). Never render missing values as `undefined` or `NaN`.
 
-Accessible names contain the visible label (WCAG 2.5.3): a button that shows "Tools" is named Tools, and the limits trigger reads "Remaining limits:" followed by its visible text. Scrollable regions are keyboard focusable. An axe-core WCAG 2.2 AA audit (`web/e2e/axe.spec.ts`) runs on every console view in both themes at desktop and phone widths.
+Accessible names contain the visible label (WCAG 2.5.3): a button that shows "Tools" is named Tools, and the limits trigger reads "Remaining limits:" followed by its visible text. Scrollable regions are keyboard focusable. An axe-core WCAG 2.2 AA audit (in `web/e2e/app.spec.ts`) runs on every console view in both themes at desktop and phone widths.
 
 ### Navigation and theme
 
-Marketing headers retain Product, Agents, Docs, Pricing, an account link and Download. Log in/Console is the primary red action. Desktop places secondary Download to its left; phone headers keep the account action visible and put Download in the menu. The landing hero illustrates a concise conversation handoff between agents. Its full-width moving agent strip remains a separate section, with a static reduced-motion fallback; usage reporting stays in the lower product tour. The account link shows Console and opens it directly for a signed-in user; a signed-out user sees Log in. Mobile menus originate beneath their trigger, expose expanded state, dismiss on Escape and restore focus.
+Marketing headers carry Product, Agents, Docs, Changelog, GitHub, an account link and Download. Log in/Console is the primary action. Desktop places secondary Download to its left; phone headers keep the account action visible and put Download in the menu. The landing hero illustrates a concise conversation handoff between agents. Its full-width moving agent strip remains a separate section, with a static reduced-motion fallback; usage reporting stays in the lower product tour. The account link shows Console and opens it directly for a signed-in user; a signed-out user sees Log in. Mobile menus originate beneath their trigger, expose expanded state, dismiss on Escape and restore focus.
 
-Application navigation uses Home, Workspace, Usage and Settings in the left rail and a compact current-view toolbar. Settings contains theme, account and devices. Theme is a three-option segmented radio group (System, Light, Dark) with arrow-key selection; System follows the OS, stored overrides apply before first paint, and controls stay readable throughout the switch. The marketing footer retains its small theme control; Auth's phone menu also exposes it.
+Application navigation uses New chat, Insights, Automations and Settings in the left rail, above the project and chat list, and a compact current-view toolbar. Settings contains theme, account and devices. Theme is a three-option segmented radio group (System, Light, Dark) with arrow-key selection; System follows the OS, stored overrides apply before first paint, and controls stay readable throughout the switch. The marketing footer retains its small theme control; Auth's phone menu also exposes it.
 
 Desktop rail expansion is explicit and exposes expanded state to assistive technology; hover and focus never change its width. Its tab orientation is vertical on desktop and horizontal in compact bottom navigation. Shared state transitions use the recorded easing and duration; remove nonessential looping or travel for reduced motion while preserving clear state changes. The supported-agent strip becomes a static wrapping list in reduced motion. Workspace itself avoids an entry transform that would offset the fixed drawer.
 
@@ -193,13 +198,13 @@ Commands keep an integrated clipboard icon with a 44px target, an accessible nam
 
 The runtime token file owns the 4-64px spacing scale and application type roles. Reporting cards use the panel radius, controls the restrained control radius, and meters the small meter radius. Provider cards are collapsed disclosures with a monochrome provider mark, current summary, status label and optional command or recovery action. Session rows keep the title above agent/status metadata and a timestamp; their separate action control uses the shared geometric SVG treatment. Filters and selected tabs use a neutral raised fill rather than a new accent color.
 
-Keep numeric trust at the section or value that needs it. Meter state, descriptive statuses, source disclosures and explicit empty/error/loading states remain separate from decoration. Use a small component vocabulary across Home, Workspace, Usage and Settings; preserve distinct states without repeating a floating container around each subsection.
+Keep numeric trust at the section or value that needs it. Meter state, descriptive statuses, source disclosures and explicit empty/error/loading states remain separate from decoration. Use a small component vocabulary across New chat, Workspace, Insights, Automations and Settings; preserve distinct states without repeating a floating container around each subsection.
 
 ## Do's and Don'ts
 
 ### Do:
 
-- **Do** use the canonical mark, the ink interactive colour and theme-specific foreground/background pairs.
+- **Do** use the canonical mark, the action colour and theme-specific foreground/background pairs.
 - **Do** use restrained control corners, aligned action groups and visible keyboard focus.
 - **Do** keep application chrome compact and make mobile conversation content fit its bubble.
 - **Do** label unknown values and numeric trust accurately, preserving the Rust-owned reporting boundary.

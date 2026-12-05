@@ -1,6 +1,6 @@
 # Package-manager manifests
 
-Pre-release stubs for Homebrew, Scoop, winget, and AUR. Replace `PLACEHOLDER` values with real release URLs and checksums from the first signed public release.
+Draft manifests for Homebrew, Scoop, winget and AUR. They are not published. Replace the `PLACEHOLDER` values with the real release URLs and the SHA-256 values from the release's `SHA256SUMS` before submitting any of them.
 
 | File | Target registry | Future repo |
 | :--- | :--- | :--- |
@@ -9,18 +9,9 @@ Pre-release stubs for Homebrew, Scoop, winget, and AUR. Replace `PLACEHOLDER` va
 | `winget/noyce.yaml` | `microsoft/winget-pkgs` | PR to winget community repo |
 | `aur/PKGBUILD` | Arch User Repository | AUR `noyce-bin` package |
 
-**Do not submit any of these until:**
-1. Releases are published on the public `NoyceDev/noyce` repository.
-2. A signed v1.0 release exists with verified SHA-256 checksums.
-3. Code-signing (Windows) and notarization (macOS) are complete.
-4. Release inputs use the Apache-2.0 LICENSE.
+Do not submit any of these until:
+1. The release is published on `NoyceDev/noyce` with verified SHA-256 checksums.
+2. Windows code signing and macOS notarization are done (see `docs/PLATFORMS.md`).
+3. The manifests still carry the product description word for word; `web/test/product-description.test.mjs` checks it.
 
-## Verified name availability (2026-10-28)
-
-- npm: `noyce@0.0.1` is published; `@noyce` org exists.
-- Homebrew `formulae.brew.sh`: no existing `noyce` formula.
-- Scoop (ScoopInstaller/Main, ScoopInstaller/Extras, ScoopInstaller/Versions): no existing `noyce` entry.
-- winget (`microsoft/winget-pkgs`): no existing `NoyceDev.Noyce` or `noyce` identifier.
-- AUR (`aur.archlinux.org`): no existing `noyce` or `noyce-bin` package.
-
-All four package-manager names appear available as of the date above.
+The npm package is separate: `@noycedev/cli` (see `docs/NPM_RELEASE.md`).

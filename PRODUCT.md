@@ -2,7 +2,7 @@
 
 <!-- impeccable:product-schema 1 -->
 
-Design-tool context for the impeccable skill. The authoritative product brief is [docs/PRODUCT.md](docs/PRODUCT.md); where they differ, that file wins. Facts marked *(inferred)* were inferred from the repository and the owner's redesign brief of 2026-11-25 while the owner was unavailable to answer the interview; confirm or correct them.
+Design-tool context for the impeccable skill. The authoritative product brief is [docs/PRODUCT.md](docs/PRODUCT.md); where they differ, that file wins. Facts marked *(inferred)* were inferred from the repository and the owner's redesign briefs; confirm or correct them.
 
 ## Platform
 
@@ -10,27 +10,27 @@ web
 
 ## Users
 
-Developers who already run one or more official AI coding agent CLIs (Claude Code, Codex, Antigravity) and want one local place to launch and follow sessions across projects, see usage and limits, switch models with continuity, and reach their desktop from a phone. They live in terminals, editors and agent chats for long stretches, often in dim rooms on large displays, and glance at the console between tasks. *(inferred)*
+Developers who already run one or more AI coding agents (Claude Code, Codex, Antigravity, OpenCode or any CLI agent) and want one local place to run them side by side in separate worktrees, review what they changed, see usage and limits, switch agents with continuity, and reach their desktop from a phone. They live in terminals, editors and agent chats for long stretches, often in dim rooms on large displays, and work in the console for long sessions as well as glancing at it between tasks. *(inferred)*
 
 ## Product Purpose
 
-Noyce is a free, open source (Apache-2.0), local-first runtime and orchestrator around the official agent CLIs. The Rust daemon owns product logic; the console shows sessions, conversations, usage and limits with an explicit trust level on every number. Success is a developer who keeps their agents' work, cost and limits in view without leaving their flow.
+Noyce, the open-source Agentic Development Environment, is an Apache-2.0, local-first desktop app that runs the user's existing agent CLIs side by side. The Rust daemon owns product logic; the console is a workspace of chats, terminals, editor, diffs, Git and browser panes, with usage and limits that carry an explicit trust level on every number. Success is a developer who keeps their agents' work, review and limits in one place without leaving their flow.
 
 ## Positioning
 
-One local workspace across the official CLIs, with redacted continuity for model handoffs, numeric provenance (exact, estimated, api, unknown) and paired encrypted Remote, with no telemetry and no paid tier.
+One local workspace across agents, with a worktree per agent, diff and pull request review, redacted continuity for model handoffs, numeric provenance (exact, estimated, api, unknown) and encrypted Remote, with no telemetry.
 
 ## Operating Context
 
-Used alongside an IDE and terminal on Windows, macOS and Linux, inside an Electron shell or a browser on loopback; Remote and the account console are used from phones. Sessions run for hours; the console is checked in short glances and occasionally driven for long conversations. *(inferred)*
+Used alongside an editor and terminal on Windows, macOS and Linux, inside an Electron shell or a browser on loopback; Remote and the account console are used from phones, including an Android app. Sessions run for hours; the console is checked in short glances and occasionally driven for long conversations. *(inferred)*
 
 ## Capabilities and Constraints
 
-See [docs/PRODUCT.md](docs/PRODUCT.md) and [AGENTS.md](AGENTS.md). Binding for design: business logic stays in Rust; every number declares its trust level; no emojis anywhere; no telemetry or remote font requests; loopback only; never escalate agent permissions; support is not uniform across agents and must not be overclaimed.
+See [docs/PRODUCT.md](docs/PRODUCT.md) and [AGENTS.md](AGENTS.md). Binding for design: business logic stays in Rust; every number declares its trust level; no emojis anywhere; no telemetry or remote font requests; loopback only; never escalate agent permissions; support is not uniform across agents and must not be overclaimed. Call the product Noyce, never with IDE or ADE appended.
 
 ## Brand Commitments
 
-Lowercase wordmark `noyce` and the solid triangle-and-square mark (`web/public/noyce-mark.svg`) are kept. Owner chose on 2026-11-25: replace the visual world, use Inter (self-hosted, already bundled), apply to the whole app including marketing.
+Lowercase wordmark `noyce` and the solid triangle-and-square mark (`web/public/noyce-mark.svg`). The visual world is black and cream grounds with one orange action colour, Inter for the interface, Geist for display type and JetBrains Mono for code, all self-hosted (see [DESIGN.md](DESIGN.md)).
 
 ## Evidence on Hand
 

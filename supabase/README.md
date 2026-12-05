@@ -1,27 +1,22 @@
-# Account-wide Remote migration
+# Supabase schema
 
-Run the entire [account-wide access migration](migrations/20261101160844_account_wide_remote_access.sql) in your project's Supabase SQL Editor. This is the file to apply; the earlier device-directory migration is not a prerequisite.
+SQL for the optional Noyce account: the device directory behind account-wide Remote, desktop summaries and push subscriptions, the usage-history backup, and account deletion. Noyce works without any of it.
 
-The migration is transactional and repeat-safe. It supports a fresh database or the earlier device directory, preserves existing data, adds `remote_enabled` with a default of `false`, and installs account-owner RLS and authenticated grants. It does not enable Remote on existing native links.
+Apply the files in `migrations/` once each, in filename order, in the project's SQL Editor (or with the Supabase CLI). `20261101160844_account_wide_remote_access.sql` is standalone and repeat-safe, and supports a fresh database or one that already has the earlier device directory.
 
-After applying SQL, use the matching native and web builds from PR #116. Each native app needs the account-access confirmation once. Every current or future device signed in to that account can then open its available sessions without phone pairing or per-desktop approval. The native app must remain awake and online. Devices can disable a native app across the account; native heartbeat updates do not undo this.
+| Migration | Adds |
+| :--- | :--- |
+| `20261101152752_account_devices.sql` | Desktop and device directory (discovery and revocation metadata only; pinned keys on the desktop authorize Remote). |
+| `20261101160844_account_wide_remote_access.sql` | `remote_enabled` (default `false`), account-owner RLS and authenticated grants. It does not enable Remote on existing native links; each native app asks for the account-access confirmation once. |
+| `20261106152914_desktop_snapshots_and_notifications.sql` | Opt-in usage metadata snapshots per desktop and push subscription and delivery tables. Never conversation content, paths or credentials. |
+| `20261204120000_usage_history_backup.sql` | Opt-in usage backup tables (usage figures only; no chat text, titles or paths). |
+| `20261204120100_delete_my_account.sql` | The function behind Settings > Account > Delete my account. Apply after the usage backup migration. |
 
-Optional read-only schema checks:
+Every table uses row-level security so an account sees only its own rows. Optional read-only check that RLS is on:
 
 ```sql
-select table_name, column_name, column_default, is_nullable
-from information_schema.columns
-where table_schema = 'public'
-  and table_name = 'spawnt_desktops'
-  and column_name = 'remote_enabled';
-
 select tablename, rowsecurity
 from pg_tables
-where schemaname = 'public'
-  and tablename in ('spawnt_desktops', 'spawnt_device_requests');
-
-select tablename, policyname, roles, qual, with_check
-from pg_policies
 where schemaname = 'public'
   and tablename in ('spawnt_desktops', 'spawnt_device_requests');
 ```

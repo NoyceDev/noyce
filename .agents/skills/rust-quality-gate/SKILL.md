@@ -27,4 +27,4 @@ Use this skill before committing any Rust change to ensure the workspace passes 
    - Confirm any activity summary string flows through `noyce_core::redact` before persistence.
 
 4. **Verify documentation sync:**
-   - If scope, data schema, CLI flags, roadmap status, or deliverables changed, update [`docs/SPEC.md`](../../../docs/SPEC.md) in the same commit.
+   - If scope, data schema, CLI flags or deliverables changed, update the affected tracked docs (`docs/PRODUCT.md`, `docs/PLATFORMS.md`, the site's `web/app/docs` pages) and, when you have the maintainer's `localdocs/SPEC.md`, that too, in the same commit.

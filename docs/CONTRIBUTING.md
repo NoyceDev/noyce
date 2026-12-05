@@ -1,6 +1,6 @@
 # Contributing to Noyce
 
-Noyce is licensed under the Apache License 2.0. Read [`AGENTS.md`](../AGENTS.md) first: it holds the invariants (no telemetry, fail open, loopback only, trust labels on every number, business logic in Rust).
+Noyce is licensed under the Apache License 2.0. Read [`AGENTS.md`](../AGENTS.md) first: it holds the invariants (no telemetry, fail open, loopback only, trust labels on every number, business logic in Rust) and the repo map.
 
 ## Workflow
 
@@ -12,7 +12,9 @@ Noyce is licensed under the Apache License 2.0. Read [`AGENTS.md`](../AGENTS.md)
    - `cargo clippy --workspace --all-targets -- -D warnings`
    - `cargo test --workspace`
    - `cargo deny check`
-   - For `web/` and `apps/desktop/` changes: `npm ci`, typecheck, lint, test, build.
+   - For `web/` changes: `npm ci`, `npm run lint`, `npm run typecheck`, `npm test`. After changing `web/app-ui`, run `node scripts/build-local-console.mjs` and commit the rebuilt `crates/daemon/src/app-ui.js`. Console e2e: `npm run test:e2e` with `NOYCE_BINARY` pointing at a built `noyce`.
+   - For `apps/desktop/` changes: `npm ci`, `npm run lint`, `npm run typecheck`, `npm test`.
+   - On Windows, `scripts/check-local.ps1` runs these together (see [AGENTS.md](../AGENTS.md) for its flags).
 
 ## Developer Certificate of Origin
 
