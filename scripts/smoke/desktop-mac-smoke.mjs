@@ -67,23 +67,28 @@ try {
   await page.locator('.titlebar').waitFor({ timeout: 60000 });
   await sleep(3000);
   // A fresh install opens the setup wizard; skip it so the rest of the app can be reached.
-  const skip = page.getByRole('button', { name: 'Skip', exact: true });
-  if (await skip.isVisible().catch(() => false)) { await skip.click(); await sleep(1000); }
+  const setup = page.locator('.setup-backdrop');
+  if (await setup.isVisible().catch(() => false)) {
+    await setup.getByRole('button', { name: 'Close', exact: true }).click();
+    await setup.waitFor({ state: 'hidden', timeout: 10000 }).catch(() => {});
+  }
   sh('screencapture', ['-x', path.join(out, '1-desktop-menu-bar.png')]);
 
   // #580: the title bar reserves room for the traffic lights only outside full screen.
   const padding = () => page.locator('.titlebar').evaluate((el) => parseFloat(getComputedStyle(el).paddingLeft));
   check(await padding() >= 80, `windowed title bar leaves room for the window buttons (${await padding()} px)`);
-  // Electron has no CDP Browser domain, so enter real full screen through the page's Fullscreen API,
-  // sent as a user gesture; on macOS that puts the window itself into native full screen.
-  const cdp = await page.context().newCDPSession(page);
-  const gesture = (expression) => cdp.send('Runtime.evaluate', { expression: `${expression}.catch(() => {}), true`, userGesture: true });
-  await gesture('document.documentElement.requestFullscreen()');
+  // Enter native full screen the way a person does, through the window itself (System Events),
+  // falling back to the Ctrl+Cmd+F shortcut. Each attempt has a time limit so nothing can hang.
+  const osa = (script) => { try { sh('osascript', ['-e', script], { timeout: 20000 }); return true; } catch (e) { console.log(`osascript: ${String(e.stderr || e.message).trim()}`); return false; } };
+  const fullScreen = (on) => osa(`tell application "System Events" to tell (first process whose name is "Noyce") to set value of attribute "AXFullScreen" of window 1 to ${on}`)
+    || osa(`tell application "System Events" to tell (first process whose name is "Noyce") to keystroke "f" using {control down, command down}`);
+  osa('tell application "Noyce" to activate');
+  fullScreen(true);
   await page.waitForFunction(() => document.documentElement.classList.contains('gc-desktop-fullscreen'), null, { timeout: 15000 }).catch(() => {});
   await sleep(1500);
   await page.screenshot({ path: path.join(out, '2-fullscreen-titlebar.png'), clip: { x: 0, y: 0, width: 900, height: 60 } });
   check(await padding() < 40, `full-screen title bar starts at the edge (${await padding()} px)`);
-  await gesture('document.exitFullscreen()');
+  fullScreen(false);
   await sleep(1500);
 
   // #581: Report a problem checkboxes keep their size.
