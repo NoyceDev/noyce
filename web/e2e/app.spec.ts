@@ -1796,6 +1796,8 @@ test('quick open (Ctrl+P) and command palette (Ctrl+Shift+P) index files, preser
   const cmdPalette = page.getByRole('dialog', { name: 'Command palette' });
   await expect(cmdPalette).toBeVisible();
   await expect(cmdPalette.getByRole('option', { name: /Reset layout/ })).toBeVisible();
+  // The palette fades in; checked mid-fade, axe measures blended colors the palette never settles on.
+  await cmdPalette.evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)));
   const axe = await new AxeBuilder({ page }).include('.search').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
   expect(axe.violations).toEqual([]);
   await page.keyboard.press('Escape');
