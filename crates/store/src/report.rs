@@ -532,6 +532,33 @@ impl Database {
         })
     }
 
+    /// The earliest and latest usage times in a report range, over the same rows the timeline
+    /// report counts; `None` when the range has no usage.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the query fails.
+    pub fn usage_report_bounds(
+        &self,
+        range_kind: &str,
+        from_ts: Option<&str>,
+        to_ts: Option<&str>,
+    ) -> Result<Option<(String, String)>, Error> {
+        let (cutoff, _) = report_range_start(range_kind, from_ts);
+        let bounds: (Option<String>, Option<String>) = self.conn.query_row(
+            r#"
+            SELECT MIN(u.timestamp), MAX(u.timestamp)
+            FROM usage_record u
+            JOIN session s ON u.session_id = s.id
+            JOIN project p ON s.project_id = p.id
+            WHERE s.surface <> 'cloud' AND (?1 IS NULL OR julianday(u.timestamp) >= julianday(?1))
+              AND (?2 IS NULL OR julianday(u.timestamp) <= julianday(?2))
+            "#,
+            params![cutoff, to_ts],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        Ok(bounds.0.zip(bounds.1))
+    }
+
     /// Generates timeline-filtered report grouped by provider (Anthropic, OpenAI, Google)
     /// and model.
     ///
@@ -543,68 +570,34 @@ impl Database {
         from_ts: Option<&str>,
         to_ts: Option<&str>,
     ) -> Result<TimelineReport, Error> {
-        let now = Utc::now();
-        let (cutoff, range_label) = match range_kind {
-            "today" => {
-                if let Some(f) = from_ts {
-                    (Some(f.to_owned()), "Today".to_owned())
-                } else {
-                    let local_now = chrono::Local::now();
-                    let start_of_day = local_now
-                        .date_naive()
-                        .and_hms_opt(0, 0, 0)
-                        .and_then(|dt| dt.and_local_timezone(chrono::Local).earliest())
-                        .map(|dt| dt.to_utc())
-                        .unwrap_or_else(|| {
-                            now.date_naive()
-                                .and_hms_opt(0, 0, 0)
-                                .map(|dt| dt.and_utc())
-                                .unwrap_or(now)
-                        });
-                    (Some(start_of_day.to_rfc3339()), "Today".to_owned())
-                }
-            }
-            "month" => {
-                let local_now = chrono::Local::now();
-                let first = local_now
-                    .date_naive()
-                    .with_day(1)
-                    .and_then(|date| date.and_hms_opt(0, 0, 0))
-                    .and_then(|time| time.and_local_timezone(chrono::Local).earliest())
-                    .map(|time| time.to_rfc3339())
-                    .unwrap_or_else(|| format!("{}-01T00:00:00Z", now.format("%Y-%m")));
-                (
-                    Some(from_ts.unwrap_or(&first).to_owned()),
-                    "This month".to_owned(),
-                )
-            }
-            "7d" => {
-                if let Some(f) = from_ts {
-                    (Some(f.to_owned()), "Last 7 Days".to_owned())
-                } else {
-                    let d = now - chrono::Duration::days(7);
-                    (Some(d.to_rfc3339()), "Last 7 Days".to_owned())
-                }
-            }
-            "30d" => {
-                if let Some(f) = from_ts {
-                    (Some(f.to_owned()), "Last 30 Days".to_owned())
-                } else {
-                    let d = now - chrono::Duration::days(30);
-                    (Some(d.to_rfc3339()), "Last 30 Days".to_owned())
-                }
-            }
-            "custom" if from_ts.is_some() => {
-                (from_ts.map(str::to_owned), "Custom Range".to_owned())
-            }
-            _ => {
-                if let Some(f) = from_ts {
-                    (Some(f.to_owned()), "Custom Range".to_owned())
-                } else {
-                    (None, "All Time".to_owned())
-                }
-            }
-        };
+        self.usage_timeline(range_kind, from_ts, to_ts, true)
+    }
+
+    /// Spend per provider and model in a report range: the `providers` of
+    /// [`Self::generate_usage_report_timeline`] without its daily series, which costs a second
+    /// scan of all usage. The limits cards read this several times a minute.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if query execution fails.
+    pub fn usage_report_providers(
+        &self,
+        range_kind: &str,
+        from_ts: Option<&str>,
+        to_ts: Option<&str>,
+    ) -> Result<Vec<ProviderReport>, Error> {
+        Ok(self
+            .usage_timeline(range_kind, from_ts, to_ts, false)?
+            .providers)
+    }
+
+    fn usage_timeline(
+        &self,
+        range_kind: &str,
+        from_ts: Option<&str>,
+        to_ts: Option<&str>,
+        with_daily: bool,
+    ) -> Result<TimelineReport, Error> {
+        let (cutoff, range_label) = report_range_start(range_kind, from_ts);
 
         let mut stmt = self.conn.prepare(r#"
             SELECT
@@ -795,7 +788,11 @@ impl Database {
 
         let items_count = providers.iter().map(|p| p.models.len()).sum();
 
-        let mut daily = self.daily_usage_rows(range_kind, cutoff.as_deref(), to_ts)?;
+        let mut daily = if with_daily {
+            self.daily_usage_rows(range_kind, cutoff.as_deref(), to_ts)?
+        } else {
+            Vec::new()
+        };
         let (grouped, activity_interval) = group_activity(daily, range_kind);
         daily = grouped;
         let maximum = daily.iter().map(|day| day.total_tokens).max().unwrap_or(0);
@@ -881,6 +878,70 @@ impl Database {
             total_projects: u64::try_from(total_projects.max(0)).unwrap_or(0),
             db_size_bytes,
         })
+    }
+}
+
+/// Where a report range starts (`None`: all time) and its label. `from_ts` overrides the start.
+fn report_range_start(range_kind: &str, from_ts: Option<&str>) -> (Option<String>, String) {
+    let now = Utc::now();
+    match range_kind {
+        "today" => {
+            if let Some(f) = from_ts {
+                (Some(f.to_owned()), "Today".to_owned())
+            } else {
+                let local_now = chrono::Local::now();
+                let start_of_day = local_now
+                    .date_naive()
+                    .and_hms_opt(0, 0, 0)
+                    .and_then(|dt| dt.and_local_timezone(chrono::Local).earliest())
+                    .map(|dt| dt.to_utc())
+                    .unwrap_or_else(|| {
+                        now.date_naive()
+                            .and_hms_opt(0, 0, 0)
+                            .map(|dt| dt.and_utc())
+                            .unwrap_or(now)
+                    });
+                (Some(start_of_day.to_rfc3339()), "Today".to_owned())
+            }
+        }
+        "month" => {
+            let local_now = chrono::Local::now();
+            let first = local_now
+                .date_naive()
+                .with_day(1)
+                .and_then(|date| date.and_hms_opt(0, 0, 0))
+                .and_then(|time| time.and_local_timezone(chrono::Local).earliest())
+                .map(|time| time.to_rfc3339())
+                .unwrap_or_else(|| format!("{}-01T00:00:00Z", now.format("%Y-%m")));
+            (
+                Some(from_ts.unwrap_or(&first).to_owned()),
+                "This month".to_owned(),
+            )
+        }
+        "7d" => {
+            if let Some(f) = from_ts {
+                (Some(f.to_owned()), "Last 7 Days".to_owned())
+            } else {
+                let d = now - chrono::Duration::days(7);
+                (Some(d.to_rfc3339()), "Last 7 Days".to_owned())
+            }
+        }
+        "30d" => {
+            if let Some(f) = from_ts {
+                (Some(f.to_owned()), "Last 30 Days".to_owned())
+            } else {
+                let d = now - chrono::Duration::days(30);
+                (Some(d.to_rfc3339()), "Last 30 Days".to_owned())
+            }
+        }
+        "custom" if from_ts.is_some() => (from_ts.map(str::to_owned), "Custom Range".to_owned()),
+        _ => {
+            if let Some(f) = from_ts {
+                (Some(f.to_owned()), "Custom Range".to_owned())
+            } else {
+                (None, "All Time".to_owned())
+            }
+        }
     }
 }
 
@@ -1108,6 +1169,25 @@ mod tests {
         assert_eq!(rep_all.cache_share_pct, Some(0.0));
         assert_eq!(rep_all.daily[0].total_tokens, 1_100);
         assert_eq!(rep_all.daily[1].total_tokens, 550);
+        // The project list reads only the range's first and last usage time: the same ones
+        // the full timeline reports, and none for a range without usage.
+        let bounds = db
+            .usage_report_bounds("all", None, None)
+            .expect("bounds")
+            .expect("usage in range");
+        assert_eq!(Some(bounds.0), rep_all.earliest_at);
+        assert_eq!(Some(bounds.1), rep_all.latest_at);
+        // The limits cards read only the spend per provider and model, without the daily series.
+        let providers = db
+            .usage_report_providers("all", None, None)
+            .expect("providers");
+        assert_eq!(providers, rep_all.providers);
+        let future = (now + chrono::Duration::days(1)).to_rfc3339();
+        assert_eq!(
+            db.usage_report_bounds("custom", Some(&future), None)
+                .expect("empty bounds"),
+            None
+        );
 
         // 2. "today" should include u_now (5.0) and exclude u_old
         let rep_today = db

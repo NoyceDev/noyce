@@ -366,10 +366,11 @@ impl Database {
         from: Option<&str>,
         to: Option<&str>,
     ) -> Result<Vec<ProjectUsage>, Error> {
-        let timeline = self.generate_usage_report_timeline(range, from, to)?;
-        if timeline.items_count == 0 {
+        // Only the first and last usage time of the range are needed here, not the whole
+        // timeline report (its grouping and daily series cost two more scans of all usage).
+        let Some((earliest_at, latest_at)) = self.usage_report_bounds(range, from, to)? else {
             return Ok(Vec::new());
-        }
+        };
         let mut statement = self.conn.prepare(r#"
             SELECT p.id, p.name,
                 SUM(u.input_tokens + u.output_tokens + CASE WHEN s.agent IN ('codex', 'gemini-cli') THEN 0
@@ -380,35 +381,34 @@ impl Database {
             WHERE s.surface <> 'cloud' AND p.canonical_key <> '/unknown' AND julianday(u.timestamp) >= julianday(?1) AND julianday(u.timestamp) <= julianday(?2)
             GROUP BY p.id ORDER BY SUM(CASE WHEN u.cost_basis = 'unknown' THEN 0 ELSE u.cost_usd END) DESC, p.id
         "#)?;
-        let rows =
-            statement.query_map(params![timeline.earliest_at, timeline.latest_at], |row| {
-                let tokens: i64 = row.get(2)?;
-                let sessions: i64 = row.get(4)?;
-                let unpriced: i64 = row.get(5)?;
-                let agents: Option<String> = row.get(9)?;
-                Ok(ProjectUsage {
-                    repo_root: row.get(7)?,
-                    last_active: row.get(8)?,
-                    agents: agents
-                        .iter()
-                        .flat_map(|list| list.split(','))
-                        .map(str::to_owned)
-                        .collect(),
-                    priced_turns: (row.get::<_, i64>(6)? - unpriced).max(0) as u64,
-                    unpriced_turns: unpriced.max(0) as u64,
-                    id: row.get(0)?,
-                    name: row.get(1)?,
-                    total_tokens: tokens.max(0) as u64,
-                    cost_usd: row.get(3)?,
-                    sessions: sessions.max(0) as u64,
-                    cost_basis: if unpriced > 0 {
-                        TrustLevel::Unknown
-                    } else {
-                        TrustLevel::Estimated
-                    },
-                    archived: false,
-                })
-            })?;
+        let rows = statement.query_map(params![earliest_at, latest_at], |row| {
+            let tokens: i64 = row.get(2)?;
+            let sessions: i64 = row.get(4)?;
+            let unpriced: i64 = row.get(5)?;
+            let agents: Option<String> = row.get(9)?;
+            Ok(ProjectUsage {
+                repo_root: row.get(7)?,
+                last_active: row.get(8)?,
+                agents: agents
+                    .iter()
+                    .flat_map(|list| list.split(','))
+                    .map(str::to_owned)
+                    .collect(),
+                priced_turns: (row.get::<_, i64>(6)? - unpriced).max(0) as u64,
+                unpriced_turns: unpriced.max(0) as u64,
+                id: row.get(0)?,
+                name: row.get(1)?,
+                total_tokens: tokens.max(0) as u64,
+                cost_usd: row.get(3)?,
+                sessions: sessions.max(0) as u64,
+                cost_basis: if unpriced > 0 {
+                    TrustLevel::Unknown
+                } else {
+                    TrustLevel::Estimated
+                },
+                archived: false,
+            })
+        })?;
         let mut rows = rows.collect::<Result<Vec<_>, _>>().map_err(Error::from)?;
         let archived = self.archived_projects()?;
         for row in &mut rows {
