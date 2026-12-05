@@ -3553,3 +3553,12 @@ html[data-resizing='true'] body { user-select: none; }
 .report-sent-title { font-weight: 600; }
 .report-sent-icon { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: var(--selected); color: var(--ok); flex: none; }
 @media (max-width: 720px) { .report-form { padding: var(--s3); } .report-preview { padding: 0 var(--s3) var(--s3); } .report-actions .btn { width: 100%; justify-content: center; } }
+
+/* File viewer fallback: a file Noyce cannot render, with a way to open it in the computer's own app. */
+.file-fallback { display: flex; flex-direction: column; align-items: flex-start; gap: var(--s3); padding: 24px 16px; max-width: 60ch; }
+.file-fallback.compact { padding: 16px; }
+.file-fallback-text { margin: 0; color: var(--text); }
+.file-fallback-actions { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.file-fallback .small { margin: 0; }
+.link-menu .menu-item { min-height: 36px; }
+@media (max-width: 760px) { .link-menu .menu-item { min-height: 44px; } }

@@ -428,7 +428,7 @@ function Agents({ api }: { api: DesktopApi }) {
                 {action.kind === 'limits' ? (
                   <button type="button" className="btn outline" onClick={() => status.save(() => api.post(`limits/${p.provider}`, { enabled: true }))}>Turn on</button>
                 ) : action.kind === 'link' ? (
-                  <a className="btn outline" href={action.href} target="_blank" rel="noopener noreferrer" aria-label={`Download ${p.name}, opens in your browser`}>Open download page <Icon name="external" size={14} /></a>
+                  /* External: a download page, which must open in the system browser. */ <a className="btn outline" data-external href={action.href} target="_blank" rel="noopener noreferrer" aria-label={`Download ${p.name}, opens in your browser`}>Open download page <Icon name="external" size={14} /></a>
                 ) : (
                   <span className={`status ${state.tone}`}>{state.label}</span>
                 )}
@@ -736,6 +736,7 @@ function Account({ api }: { api: DesktopApi }) {
     setNote('');
     try {
       const { url } = await api.post<{ url: string }>('auth/oauth/start', { provider: 'github' });
+      // External on purpose: GitHub sign-in must run in the person's own browser, where they are signed in.
       window.open(url, '_blank', 'noopener');
       setNote('Finish signing in with GitHub in your browser.');
       const until = Date.now() + 10 * 60000;
@@ -1070,7 +1071,7 @@ function About({ api }: { api: DesktopApi }) {
           <button type="button" className="btn primary" onClick={() => bridge?.restartToUpdate?.()}>Restart to update</button>
         ) : shown.action.kind === 'link' ? (
           <span className="row-actions">
-            <a className="btn primary" href={shown.action.href} target="_blank" rel="noopener noreferrer" aria-label="Open the downloads page, opens in your browser">Open downloads page <Icon name="external" size={14} /></a>
+            /* External: a download page, which must open in the system browser. */ <a className="btn primary" data-external href={shown.action.href} target="_blank" rel="noopener noreferrer" aria-label="Open the downloads page, opens in your browser">Open downloads page <Icon name="external" size={14} /></a>
             {checkButton}
           </span>
         ) : checkButton}

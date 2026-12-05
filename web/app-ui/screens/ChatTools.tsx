@@ -1,4 +1,6 @@
 import { attachmentPreviewKind, collectSessionSources } from '../shell/sources';
+import { OpenExternalFile } from '../ui/OpenExternalFile';
+import { openLink } from '../ui/links';
 import { isRemoteChat } from '../shell/RemoteSession';
 import MarkdownIt from 'markdown-it';
 // Everything a chat can do beyond messages: the agent terminal, files, artifacts, the
@@ -367,13 +369,15 @@ export function resolveWorkspacePath(href: string, folder = ''): string | null {
  * What a click on a link inside chat or file text does. The page itself never navigates: a web
  * address opens in a new tab, a path opens in the file pane, and anything else does nothing.
  */
+const modifierHeld = (event: unknown) => { const e = event as { ctrlKey?: boolean; metaKey?: boolean }; return Boolean(e.ctrlKey || e.metaKey); };
+
 export function followLink(event: { target: EventTarget | null; preventDefault: () => void }, options: { source: Source; chat: Chat; folder?: string; onOpen: (p: Preview) => void; onBrowser?: (url: string) => void; onError: (message: string) => void }): void {
   const anchor = (event.target as HTMLElement | null)?.closest?.('a');
   if (!anchor) return;
   event.preventDefault();
   const href = (anchor.getAttribute('href') || '').trim();
   const inlineFile = anchor.hasAttribute('data-inline-file');
-  if (/^https?:\/\//i.test(href)) { if (options.onBrowser) options.onBrowser(href); else window.open(href, '_blank', 'noopener,noreferrer'); return; }
+  if (/^https?:\/\//i.test(href)) { openLink(href, { external: modifierHeld(event), pane: options.onBrowser }); return; }
   if (href === '' || href.startsWith('#') || (!inlineFile && /^[a-z][a-z0-9+.-]*:/i.test(href))) return;
   const path = resolveWorkspacePath(href, options.folder);
   if (!path) { options.onError("That link points outside this chat's folder."); return; }
@@ -386,6 +390,9 @@ export function followLink(event: { target: EventTarget | null; preventDefault: 
 export function toPreview(r: Reply): Preview {
   return { path: str(r.path), name: str(r.name) || str(r.title) || str(r.path).split(/[\\/]/).pop() || '', kind: str(r.kind), language: str(r.language), content: typeof r.content === 'string' ? r.content : undefined, dataUrl: typeof r.data_url === 'string' ? r.data_url : undefined, revision: typeof r.revision === 'string' ? r.revision : undefined, truncated: Boolean(r.truncated) };
 }
+
+/** Kinds with no readable text: showing their bytes as code would only be noise. */
+const cannotRender = (p: Preview) => p.kind === 'binary' || p.kind === 'pdf' || p.kind === 'image' || p.kind === 'svg';
 
 const EDITABLE = new Set(['text', 'code', 'markdown', 'json', 'csv']);
 // html: false escapes any HTML in the file, so rendering it is safe.
@@ -516,8 +523,9 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, on
         : preview.dataUrl && preview.kind === 'pdf' ? <iframe className="file-frame" title={preview.name} src={preview.dataUrl} sandbox="" />
         : preview.kind === 'html' && saved != null ? <iframe className="file-frame" title={preview.name} srcDoc={saved} sandbox="" />
         : preview.kind === 'markdown' && saved != null && !source_ ? <div className="md file-md" onClick={(e) => followLink(e, { source, chat, folder: preview.path.split('/').slice(0, -1).join('/'), onOpen: (p) => onOpenFile?.(p), onBrowser: onOpenUrl, onError: setNote })} dangerouslySetInnerHTML={{ __html: md.render(saved) }} />
+        : cannotRender(preview) ? <OpenExternalFile source={source} sessionId={chat.id} path={preview.path} remote={isRemoteChat(chat)} />
         : saved != null ? <CodeView text={saved} language={preview.language} path={preview.path} />
-        : <p className="ov-empty" style={{ padding: 16 }}>This file cannot be previewed here.</p>}
+        : <OpenExternalFile source={source} sessionId={chat.id} path={preview.path} remote={isRemoteChat(chat)} />}
       {preview.truncated && <p className="term-note">Showing the start of a large file. Open it in your IDE to edit it.</p>}
     </section>
   );

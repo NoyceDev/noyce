@@ -599,8 +599,8 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
           <button type="button" role="menuitem" className="menu-item" onClick={run(tools.clear)}><span className="grow">Clear browsing data</span></button>
           {tab.url && <><div className="menu-sep" role="separator" />
             {bridge?.openExternal
-              ? <button type="button" role="menuitem" className="menu-item" onClick={run(() => void act(() => bridge.openExternal!(tab.url)))}><span className="grow">Open in system browser</span></button>
-              : <a role="menuitem" className="menu-item" href={tab.url} target="_blank" rel="noopener noreferrer" onClick={() => setMenu(false)}><span className="grow">Open in system browser</span></a>}</>}
+              ? <button type="button" role="menuitem" className="menu-item" onClick={run(() => void act(() => bridge.openExternal!(tab.url)))}><span className="grow">Open in external browser</span></button>
+              : <a role="menuitem" className="menu-item" href={tab.url} target="_blank" rel="noopener noreferrer" onClick={() => setMenu(false)}><span className="grow">Open in external browser</span></a>}</>}
         </div>}
       </div>
     </form>

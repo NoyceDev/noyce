@@ -621,6 +621,42 @@ pub(crate) fn resolve_session_workspace(
     })
 }
 
+/// A file the console asked to open: already confined to the workspace or the attachments folder.
+pub(crate) struct OpenRequest {
+    /// Canonical path of the file.
+    pub file: PathBuf,
+}
+
+/// Resolves `rel_raw` to a file inside the workspace (or an attachment of this chat) and hands it
+/// to `launcher`. Paths outside both, and traversal, are refused before anything is launched.
+pub(crate) fn open_workspace_file(
+    workspace: &Path,
+    attachments: &Path,
+    rel_raw: &str,
+    kind: noyce_platform::editor::OpenKind,
+    launcher: &mut dyn FnMut(&OpenRequest) -> std::io::Result<()>,
+) -> Result<(), String> {
+    let file = match crate::attachments::resolve_reference(attachments, workspace, rel_raw) {
+        Some(file) => file,
+        None => validate_relative_path(rel_raw, false)
+            .and_then(|rel| canonical_confined_path(workspace, &rel))
+            .map(|(_, file)| file)
+            .map_err(|e| e.message().to_owned())?,
+    };
+    if !file.is_file() {
+        return Err(
+            "That is not a file Noyce can open. Pick a file in the project and try again.".into(),
+        );
+    }
+    if kind == noyce_platform::editor::OpenKind::Open && noyce_platform::editor::is_runnable(&file)
+    {
+        return Err("Noyce does not launch programs and scripts from the file viewer. Use Show in folder instead.".into());
+    }
+    launcher(&OpenRequest { file }).map_err(|_| {
+        "No app on this computer could open the file. Install an app for this file type, or use Show in folder.".to_owned()
+    })
+}
+
 /// Lists directory entries inside a workspace, confined to the workspace root.
 pub(crate) async fn list_handler(
     headers: HeaderMap,
@@ -818,6 +854,31 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                 Err(err) => json!({"type": "error", "message": err.message()}),
             }
         }
+        "open_file" | "reveal_file" => {
+            let kind = if request_type == "open_file" {
+                noyce_platform::editor::OpenKind::Open
+            } else {
+                noyce_platform::editor::OpenKind::Reveal
+            };
+            let path = rel_path.clone();
+            let opened = tokio::task::spawn_blocking(move || {
+                open_workspace_file(
+                    &workspace,
+                    &noyce_platform::attachments_root(),
+                    &rel_path,
+                    kind,
+                    &mut |launch| noyce_platform::editor::open_path(kind, &launch.file),
+                )
+            })
+            .await;
+            match opened {
+                Ok(Ok(())) => {
+                    json!({"type": "open_file_ack", "session_id": session_owned, "path": path})
+                }
+                Ok(Err(message)) => json!({"type": "error", "message": message}),
+                Err(_) => json!({"type": "error", "message": "Could not open the file"}),
+            }
+        }
         _ => json!({"type": "error", "message": "Unsupported workspace file command"}),
     }
 }
@@ -825,6 +886,74 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_file_stays_inside_the_project_and_launches_through_the_injected_launcher() {
+        use noyce_platform::editor::OpenKind;
+        let root = tempfile::tempdir().expect("root");
+        let outside = tempfile::tempdir().expect("outside");
+        let att = tempfile::tempdir().expect("att");
+        std::fs::create_dir(root.path().join("docs")).expect("dir");
+        std::fs::write(root.path().join("docs/a.bin"), [0u8, 1, 2]).expect("file");
+        std::fs::write(outside.path().join("secret.txt"), "x").expect("secret");
+        std::fs::write(root.path().join("run.sh"), "echo").expect("script");
+        let seen = std::cell::RefCell::new(Vec::new());
+        let mut rec = |r: &OpenRequest| {
+            seen.borrow_mut().push(r.file.clone());
+            Ok(())
+        };
+        open_workspace_file(
+            root.path(),
+            att.path(),
+            "docs/a.bin",
+            OpenKind::Open,
+            &mut rec,
+        )
+        .expect("inside");
+        assert_eq!(seen.borrow().len(), 1);
+        assert!(seen.borrow()[0].ends_with("docs/a.bin"));
+        for bad in ["../x", "docs/../../secret.txt", "", "docs"] {
+            assert!(
+                open_workspace_file(root.path(), att.path(), bad, OpenKind::Open, &mut rec)
+                    .is_err(),
+                "{bad}"
+            );
+        }
+        let abs = outside.path().join("secret.txt");
+        assert!(
+            open_workspace_file(
+                root.path(),
+                att.path(),
+                &abs.to_string_lossy(),
+                OpenKind::Open,
+                &mut rec
+            )
+            .is_err()
+        );
+        assert!(
+            open_workspace_file(root.path(), att.path(), "run.sh", OpenKind::Open, &mut rec)
+                .is_err()
+        );
+        open_workspace_file(
+            root.path(),
+            att.path(),
+            "run.sh",
+            OpenKind::Reveal,
+            &mut rec,
+        )
+        .expect("reveal script");
+        assert_eq!(seen.borrow().len(), 2);
+        let mut fail = |_: &OpenRequest| Err(std::io::Error::other("none"));
+        let err = open_workspace_file(
+            root.path(),
+            att.path(),
+            "docs/a.bin",
+            OpenKind::Open,
+            &mut fail,
+        )
+        .unwrap_err();
+        assert!(err.contains("Show in folder"));
+    }
 
     #[test]
     fn save_replaces_text_files_inside_the_workspace_only() {

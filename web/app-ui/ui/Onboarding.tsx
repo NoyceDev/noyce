@@ -135,7 +135,7 @@ function AgentSteps({ provider }: { provider: ProviderStatus }) {
               )}
               {action.kind === 'link' && (
                 <div className="setup-cmd">
-                  <a className="btn outline sm" href={action.href} target="_blank" rel="noopener noreferrer" aria-label={`Download ${provider.name}, opens in your browser`}>Open download page <Icon name="external" size={13} /></a>
+                  /* External: a download page, which must open in the system browser. */ <a className="btn outline sm" data-external href={action.href} target="_blank" rel="noopener noreferrer" aria-label={`Download ${provider.name}, opens in your browser`}>Open download page <Icon name="external" size={13} /></a>
                   <span className="set-desc">{action.what}</span>
                 </div>
               )}

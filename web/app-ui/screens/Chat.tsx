@@ -21,6 +21,7 @@ import { LoadingState, SkChat, SkInline } from '../ui/Skeleton';
 import { Resizer, useStoredWidth } from '../ui/Resizer';
 import { WorkspaceToolControls, WorkspaceToolTabs } from '../ui/WorkspaceToolTabs';
 import { GRID_LIMIT, isToolPane, type ToolName, type WorkspacePane } from '../ui/workspace-layout';
+import { registerLinkHost } from '../ui/links';
 import { BrowserPane, desktopBrowser, useBrowserStatus, type BrowserReply, type BrowserRequest } from '../ui/BrowserPane';
 import { ANNOTATE_TOGGLE, notesLabel } from '../ui/annotate';
 import { allowedBrowserUrl, hideBrowserView, showBrowserView, type BrowserView } from '../ui/browser-tabs.mjs';
@@ -1241,6 +1242,8 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, panelOpen
   }
   const revealBrowser = useRef(openBrowser);
   revealBrowser.current = openBrowser;
+  // Web links anywhere in the console open in this chat's Browser pane (desktop app only).
+  useEffect(() => registerLinkHost((url) => revealBrowser.current(url)), []);
   const browserSession = chat.hostedId || chat.id;
   useEffect(() => {
     if (restoringResources || source.kind !== 'local' || !desktopBrowser()) return;

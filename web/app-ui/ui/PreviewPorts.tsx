@@ -107,7 +107,7 @@ function PortSheet({ source, sessionId, close, onOpenPane }: {
               {item.outside_range && <p className="port-note">Port {item.port} is outside this worktree’s range because the server chose a different port. Set its port to a free one in the range and restart it to avoid another lane’s ports.</p>}
               <div className="row-actions">
                 {embedded && <button type="button" className="btn sm outline" onClick={() => { close(); onOpenPane(item.url); }}>Open in pane</button>}
-                {local && <a className="btn sm outline" href={item.url} target="_blank" rel="noopener noreferrer">Open in browser</a>}
+                {local && /* External: this button is the explicit "Open in browser". */ <a className="btn sm outline" data-external href={item.url} target="_blank" rel="noopener noreferrer">Open in browser</a>}
                 <button type="button" className="btn sm outline" onClick={() => { void copyText(item.url, dialog.current ?? undefined).then((ok) => setClipboard(ok ? 'URL copied.' : 'Could not copy the URL because clipboard access is blocked. Select the URL and copy it manually.')); }}>Copy URL</button>
               </div>
             </li>)}
