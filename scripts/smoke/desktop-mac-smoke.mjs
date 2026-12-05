@@ -53,8 +53,10 @@ try {
   // #580: the title bar reserves room for the traffic lights only outside full screen.
   const padding = () => page.locator('.titlebar').evaluate((el) => parseFloat(getComputedStyle(el).paddingLeft));
   check(await padding() >= 80, `windowed title bar leaves room for the window buttons (${await padding()} px)`);
-  const cdp = await page.context().newCDPSession(page);
-  const { windowId } = await cdp.send('Browser.getWindowForTarget');
+  // The Browser domain lives on the browser-level session; the page session gives the target id.
+  const { targetInfo } = await (await page.context().newCDPSession(page)).send('Target.getTargetInfo');
+  const cdp = await browser.newBrowserCDPSession();
+  const { windowId } = await cdp.send('Browser.getWindowForTarget', { targetId: targetInfo.targetId });
   await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'fullscreen' } });
   await page.waitForFunction(() => document.documentElement.classList.contains('gc-desktop-fullscreen'), null, { timeout: 15000 }).catch(() => {});
   await sleep(1500);
