@@ -336,11 +336,8 @@ pub fn reproject_all(db: &mut Database) -> Result<usize, Error> {
         let remote = project
             .has_remote_key()
             .then_some(project.canonical_key.as_str());
-        let target = resolve_project(&Project::from_origin(
-            remote,
-            &project.repo_root,
-            project.git_branch.as_deref(),
-        ));
+        let target =
+            resolve_project_cached(remote, &project.repo_root, project.git_branch.as_deref());
         if target.id != project.id
             || target.name != project.name
             || target.repo_root != project.repo_root
@@ -354,6 +351,51 @@ pub fn reproject_all(db: &mut Database) -> Result<usize, Error> {
         }
     }
     Ok(changed)
+}
+
+/// How long one folder's repository lookup is reused by [`reproject_all`]. Every ingestion pass
+/// reprojects every stored project (twice), and each lookup walks the folder's parents checking
+/// for `.git`: a few hundred projects, many on a WSL share or in folders that no longer exist,
+/// cost a third of a second per run, every pass. A repository created or moved is still picked
+/// up, within this long.
+const RESOLVE_REUSE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+type ResolveKey = (Option<String>, String, Option<String>);
+
+static RESOLVED: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<ResolveKey, (std::time::Instant, Project)>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+/// [`resolve_project`] for a stored project, reusing a lookup made within [`RESOLVE_REUSE`].
+fn resolve_project_cached(remote: Option<&str>, repo_root: &str, branch: Option<&str>) -> Project {
+    resolve_project_reusing(remote, repo_root, branch, RESOLVE_REUSE)
+}
+
+fn resolve_project_reusing(
+    remote: Option<&str>,
+    repo_root: &str,
+    branch: Option<&str>,
+    reuse: std::time::Duration,
+) -> Project {
+    let key = (
+        remote.map(str::to_owned),
+        repo_root.to_owned(),
+        branch.map(str::to_owned),
+    );
+    if let Some((at, project)) = RESOLVED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&key)
+        && at.elapsed() < reuse
+    {
+        return project.clone();
+    }
+    let resolved = resolve_project(&Project::from_origin(remote, repo_root, branch));
+    RESOLVED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(key, (std::time::Instant::now(), resolved.clone()));
+    resolved
 }
 
 /// What one ingestion pass changed, so live chats can be followed closely and their viewers told.
