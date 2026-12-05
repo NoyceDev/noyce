@@ -7,6 +7,7 @@ import SiteHeader from "../components/SiteHeader";
 import SiteFooter from "../components/SiteFooter";
 import { PlatformDownloads, useDownloadLabel } from "./downloads/PlatformDownloads";
 import { landingFaq } from "../lib/landing-faq";
+import FeatureShowcase from "./FeatureShowcase";
 import "./landing.css";
 
 // The product name comes from one place so a rename is a one-line change.
@@ -40,36 +41,21 @@ const agentRows: Agent[][] = [
   ],
 ];
 
-type Feature = { id: string; title: string; body: string; points: string[]; shot: { src: string; alt: string; width: number; height: number; phone?: boolean } };
-
-const features: Feature[] = [
-  {
-    id: "worktrees",
-    title: "Run them side by side. Keep what works.",
-    body: "Each agent works in its own Git worktree, so nobody edits anybody else's files. Send one request to two agents with Compare and merge the better result.",
-    points: ["Conflicts between worktrees predicted before you merge", "New worktrees copy your .env and run your setup script, with your consent", "Idle agents hibernate and wake on your next message"],
-    shot: { src: "/screens/heat-chat.webp", alt: `${NAME} on the desktop: a Claude Code chat building a checkout flow, with changed files and a limit warning offering to switch to Codex.`, width: 2400, height: 1500 },
-  },
-  {
-    id: "limits",
-    title: "See the limit before you hit it.",
-    body: "Session and weekly windows for every agent, each number marked exact, estimated, from the API or unknown. When one is about to run out, hand the work to another with a short briefing of the goal and the changed files.",
-    points: ["A warning about 30 minutes before a limit runs out", "The briefing is built on your machine, with no extra model call", "Tokens, spend at API prices and value against your plan"],
-    shot: { src: "/screens/heat-insights.webp", alt: `${NAME} Insights: an activity heatmap, spend by agent, and limits for Claude Code, Codex and Antigravity.`, width: 2400, height: 1500 },
-  },
-  {
-    id: "phone",
-    title: "Your desk, in your pocket.",
-    body: "Follow chats, send instructions and answer approvals from your phone over an end-to-end encrypted connection. Approvals are never automatic.",
-    points: ["Android app with home-screen widgets for activity and limits", "Push alerts when an agent needs you", "Any phone browser works too"],
-    shot: { src: "/screens/heat-phone-chat.webp", alt: `${NAME} on a phone: the checkout chat with a limit warning and a Switch to Codex button.`, width: 780, height: 1688, phone: true },
-  },
+type Integration = { name: string; note: string };
+const forges: Integration[] = [
+  { name: "GitHub", note: "Pull requests, checks, issues and a bot" },
+  { name: "GitLab", note: "Merge requests and checks" },
+  { name: "Bitbucket", note: "Pull requests and checks" },
+  { name: "Jira", note: "Start a chat from an issue" },
+  { name: "Linear", note: "Start from an issue, plus a bot" },
+  { name: "Slack", note: "A bot, plus alerts when an agent needs you" },
+  { name: "MCP", note: "Add a server once for every agent, and use Noyce as one" },
 ];
 
 const capabilities: { title: string; body: ReactNode }[] = [
   { title: "Review every change", body: "Monaco editor, inline or side-by-side diffs, and line comments the agent picks up. Arrange panes in a grid up to nine by nine and save the layout." },
   { title: "From branch to merged", body: "Stage, commit, push and open the pull request from the Git pane. Checks, CI and review fixes on GitHub, GitLab and Bitbucket." },
-  { title: "Workers", body: "The lead chat plans the work and starts other agents as workers, each in its own worktree, with dependencies and a cap on how many run at once." },
+  { title: "Report a problem", body: "One button sends a redacted report you can preview first. A setup wizard installs on Windows, and a long-lived Claude token can be set once." },
   { title: "A browser it can use", body: "A real Chromium pane with your sign-ins. Agents can read and click; you see every action and can stop it. They never see passwords or cookies." },
   { title: "Tasks and integrations", body: "Start from GitHub, Linear and Jira issues. Slack alerts, an MCP server, and open-in for VS Code, Cursor, Zed and more." },
   { title: "Scriptable", body: <>Everything has a command: <code>{CLI} worktree</code>, <code>session</code>, <code>worker</code>, <code>schedule</code> and <code>browser</code>. Full-text search across every chat, on your machine.</> },
@@ -93,7 +79,7 @@ export default function LandingPage() {
       <section className="pm-hero" aria-labelledby="hero-title">
         <div className="pm-hero-copy pm-width">
           <h1 id="hero-title">{NAME}: every coding agent,<br /> at once.</h1>
-          <p>{branding.description}. Run Claude Code, Codex and Antigravity side by side, each in its own worktree, and step in only when one needs you.</p>
+          <p>{branding.description}. Run Claude Code, Codex, Antigravity, OpenCode and any CLI agent side by side, each in its own worktree, and step in only when one needs you.</p>
           <div className="pm-ctas">
             <Link className="pm-btn pm-btn-primary pm-btn-lg" href="/downloads">{downloadLabel}</Link>
             <a className="pm-btn pm-btn-ghost pm-btn-lg" href="#demo">Try the live demo</a>
@@ -121,23 +107,26 @@ export default function LandingPage() {
         <p className="pm-sr">Built in: Claude Code, Codex and Antigravity. Terminal agents include {agentRows.flat().slice(3).map((agent) => agent.name).join(", ")}, and any other coding CLI.</p>
       </section>
 
-      <div id="features">
-        {features.map((feature, i) => <section key={feature.id} id={feature.id} className={`pm-feature pm-width${i % 2 ? " is-flipped" : ""}${feature.shot.phone ? " has-phone" : ""}`} aria-labelledby={`${feature.id}-title`}>
-          <div className="pm-feature-copy">
-            <h2 id={`${feature.id}-title`}>{feature.title}</h2>
-            <p>{feature.body}</p>
-            <ul>{feature.points.map((point) => <li key={point}>{point}</li>)}</ul>
-          </div>
-          <figure className={feature.shot.phone ? "pm-feature-shot pm-phone" : "pm-feature-shot pm-window"}>
-            <img src={feature.shot.src} alt={feature.shot.alt} width={feature.shot.width} height={feature.shot.height} loading="lazy" decoding="async" />
-          </figure>
-        </section>)}
-      </div>
+      <section className="pm-showcase pm-width" id="features" aria-labelledby="features-title">
+        <div className="pm-section-head">
+          <h2 id="features-title">Your whole dev loop, in one place.</h2>
+          <p>Pick a feature, or let the tour play through them.</p>
+        </div>
+        <FeatureShowcase />
+      </section>
+
+      <section className="pm-integrations pm-width" id="integrations" aria-labelledby="integrations-title">
+        <div className="pm-section-head">
+          <h2 id="integrations-title">Connects to where work already lives.</h2>
+          <p>Agents, forges, trackers and chat. Bots exist for Slack, GitHub and Linear; GitLab, Bitbucket and Jira are pull request and issue integrations.</p>
+        </div>
+        <ul className="pm-chips" aria-label="Integrations">{forges.map((item) => <li key={item.name}><b>{item.name}</b><span>{item.note}</span></li>)}</ul>
+      </section>
 
       <section className="pm-capabilities pm-width" aria-labelledby="capabilities-title">
         <div className="pm-section-head">
-          <h2 id="capabilities-title">Everything around the agent.</h2>
-          <p>Review, ship and automate without leaving the app.</p>
+          <h2 id="capabilities-title">Also in the box.</h2>
+          <p>The details that make daily use smooth.</p>
         </div>
         <dl className="pm-specs">
           {capabilities.map((item) => <div key={item.title}><dt>{item.title}</dt><dd>{item.body}</dd></div>)}
