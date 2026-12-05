@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.0.0 - 2026-12-04
+## 2.0.0 - 2026-12-05
 
 Noyce 2.0: a new name, a new look and a privacy pass. Installing it over a 1.x install carries everything over: your history, settings, projects, worktrees and agent hooks.
 
@@ -15,6 +15,10 @@ Noyce 2.0: a new name, a new look and a privacy pass. Installing it over a 1.x i
 - Settings > Devices and phone on the web and Android app lists your desktops and paired devices, with Remove.
 - Settings > Account on the web and Android app can export your account data and delete your account.
 - `noyce doctor --network` lists every server Noyce can contact and whether it is on for this install.
+- Windows setup is a step-by-step wizard: license, install folder (no administrator prompt), desktop shortcut, start at sign-in and the `noyce` command in PATH. It replaces an earlier install and keeps your data. macOS ships as a `.dmg`, and the Linux packages get a full desktop entry.
+- Report a problem: a footer shortcut opens Settings > Report a problem. Describe a bug, problem or feedback, and choose whether to include Noyce logs and device details (off by default, with a preview of exactly what is sent and secrets removed). Replies come to the email you give.
+- Settings can give Noyce's Claude runs a long-lived token made with `claude setup-token`, so the Claude CLI stops being logged out when several runs refresh at once. Off by default.
+- Files Noyce can't show offer Open in external app and Show in folder. Web links, PDFs and HTML pages open in the Noyce browser pane; right-click a link to open it in your external browser instead.
 
 ### Privacy
 - A paired phone or browser loses access after 90 days without connecting.
@@ -23,6 +27,15 @@ Noyce 2.0: a new name, a new look and a privacy pass. Installing it over a 1.x i
 - New privacy notice, terms and trademark policy.
 
 ### Fixes
+- The console stays fast on a busy computer: lists and limits use their own database connections, a missing index is added, and history import no longer retries files it cannot open. Requests that took up to a minute now answer in under a second in our load test.
+- The footer shows every account with limits, like Insights: old readings are dimmed and marked, and both pick the same limit.
+- Timeouts say what happened and how to recover instead of "signal timed out".
+- Codex's first-run sign-in screen shows as waiting for you instead of Working forever.
+- Agent-written commit messages see the content of new files.
+- Noyce explains a missing AppData folder instead of crashing at startup.
+- MCP servers no longer report errors for folders inside a Git worktree's metadata.
+- On a phone, the pull request tab and plugin panes fill the screen instead of rendering blank.
+- Setup removes the old "Open with Noyce" Explorer menu from a 1.x install even when Windows recorded its folder by the short 8.3 name.
 - The Activity pane loads again; it failed on every desktop.
 - The phone message box stays on one row, and the Activity pane matches the other panes.
 - The sign-in page uses the site header, with no duplicate theme switches.
