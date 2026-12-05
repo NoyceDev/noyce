@@ -76,9 +76,21 @@ export async function startDaemon(options: {
   else if (options.seed !== false) await seed(home, options.desktopClaude === true);
   if (options.gnomcodeHome) await mkdir(path.join(home, '.gnomcode', 'worktrees', 'shop-1'), { recursive: true });
   const emptyBin = options.noAgents ? await mkdtemp(path.join(tmpdir(), 'noyce-e2e-bin-')) : null;
-  const inherited = Object.fromEntries(Object.entries(process.env).filter(([key]) => !(emptyBin && /^path$/i.test(key))));
+  // On Windows the daemon also finds agents and their settings under AppData and Program Files, so a test
+  // daemon gets its own: it never reads or writes this machine's, and "no agents" really finds none.
+  const windowsDirs: Record<string, string> = {};
+  if (process.platform === 'win32') {
+    windowsDirs.APPDATA = path.join(home, 'AppData', 'Roaming');
+    windowsDirs.LOCALAPPDATA = path.join(home, 'AppData', 'Local');
+    if (emptyBin) for (const key of ['ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432']) windowsDirs[key] = emptyBin;
+    await Promise.all([windowsDirs.APPDATA, windowsDirs.LOCALAPPDATA].map((dir) => mkdir(dir, { recursive: true })));
+  }
+  const replaced = new Set([...(emptyBin ? ['path'] : []), ...Object.keys(windowsDirs).map((key) => key.toLowerCase())]);
+  // Windows treats variable names without regard to case: drop the inherited spelling before setting ours.
+  const inherited = Object.fromEntries(Object.entries(process.env).filter(([key]) => !replaced.has(key.toLowerCase())));
   const env: NodeJS.ProcessEnv = {
     ...(inherited as NodeJS.ProcessEnv),
+    ...windowsDirs,
     ...(emptyBin ? { PATH: process.platform === 'win32' ? `${emptyBin};${path.join(process.env.SystemRoot || 'C:\\Windows', 'System32')}` : emptyBin } : {}),
     ...(options.binFirst ? { PATH: `${options.binFirst}${path.delimiter}${emptyBin ?? process.env.PATH ?? ''}` } : {}),
     NOYCE_HOME: home,
