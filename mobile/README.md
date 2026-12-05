@@ -1,17 +1,26 @@
-# Noyce Mobile Companion (Android & iOS)
+# Noyce Android app
 
-The mobile companion wraps the shared Noyce Remote console (`web/app-ui/`) in Capacitor so Android, iOS, and PWA users share identical chat, approvals, files/diffs, and multi-host switching.
+The Android app is a Capacitor shell around the hosted Noyce console (`https://noyce.dev/console`, built from `web/app-ui`), so web changes reach the app after a website deploy without a new APK. It adds push notifications and home screen widgets (Activity, Limits, Today and Waiting) that read the desktop summary the signed-in desktop publishes. It controls a desktop through end-to-end encrypted Remote; it does not run agents itself.
 
-## Android (`mobile/android`)
+## Build
 
-- Build APK: `npm --prefix mobile run build:apk` (requires JDK 17+ and Android SDK).
-- Sync web config: `npm --prefix mobile run sync`.
-- Push: Firebase Cloud Messaging (`@capacitor/push-notifications`), token registered via `POST /api/push/subscription`.
-- Revocation: Disable in Settings -> Notifications or revoke the device in desktop Settings -> Devices and phone.
+Requires JDK 21, the Android SDK (platform 36) and a signing properties file kept outside the repo.
 
-## iOS Packaging & Store Distribution Plan
+```sh
+cd mobile && npm ci
+# JAVA_HOME, ANDROID_HOME and NOYCE_ANDROID_SIGNING (storeFile, storePassword, keyAlias, keyPassword) must be set.
+# NOYCE_GOOGLE_SERVICES (optional) points at google-services.json for Firebase push; never commit it.
+npm run build:apk            # signed release: mobile/dist/noyce-android-<version>.apk
+node scripts/build-apk.mjs --debug   # debug build for local testing
+npm run sync                 # cap sync android, after changing capacitor.config.json
+```
 
-1. **Capacitor iOS target**: Add `@capacitor/ios` matching `@capacitor/core` (`8.5.3`), run `npx cap add ios`, and configure `NSUserNotification` + APNs capability in Xcode.
-2. **Deep-linking & Universal Links**: Configure Associated Domains (`applinks:noyce.dev`) so push notifications and `/console#/chat/<id>` open directly inside the app.
-3. **Push delivery**: Register APNs device token or Web Push (iOS 16.4+ standalone PWA via `web.push.apple.com` already allowlisted in `web/lib/push-policy.ts`).
-4. **Signing & Store Release**: Apple Developer Program signing certificate, App Store Connect provisioning profile, TestFlight internal/external beta track, and App Review privacy nutrition label (E2EE metadata only, zero telemetry).
+`versionName` follows `mobile/package.json`, which the release bumper keeps in step with the workspace version; `versionCode` is `major*10000+minor*100+patch`. The release runbook is `.agents/skills/cut-release/SKILL.md`.
+
+## Push and revocation
+
+Push uses Firebase Cloud Messaging (`@capacitor/push-notifications`); the device token is registered with `POST /api/push/subscription` on the site. Turn notifications off in Settings > Notifications, or revoke the device in the desktop's Settings > Devices and phone.
+
+## iOS
+
+There is no native iOS app. The same console works in Safari as an installable web app (`web/public/manifest.webmanifest`, `web/public/sw.js`), with web push on iOS 16.4 and later when installed to the home screen.

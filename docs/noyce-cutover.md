@@ -1,72 +1,41 @@
-# Gnomcode to Noyce: cutover runbook
+# Legacy identifiers and upgrading from 1.x
 
-Noyce 2.0.0 is the first release under the new name. Desktop history, settings, projects, worktrees
-and agent integrations carry over from Gnomcode 1.x when Noyce is installed over it. Phone and browser
-pairings do not: the web app and the Android app move to noyce.dev and the relay moves to
-relay.noyce.dev, so every phone signs in and pairs again once. The app explains this on the first
-launch after the update. Gnomcode 1.x does not update itself to Noyce: install 2.0.0 from noyce.dev.
+For maintainers. Noyce 2.0.0 is the first release under its current name. Desktop history, settings, projects, worktrees and agent integrations carry over from 1.x when Noyce is installed over it. Phone and browser pairings do not: the web app and the Android app moved to noyce.dev and the relay to relay.noyce.dev, so every phone signs in and pairs again once, and the app says so on the first launch after the update. A 1.x install does not update itself to 2.0.0; users install it from noyce.dev.
 
-The steps below need the owner's accounts, so no script or agent runs them. Do them in this order.
+The steps that need the owner's accounts are run by hand, in this order. No script or agent runs them.
 
 ## Before the 2.0.0 release
 
-1. **Vercel.** Add `noyce.dev` to the existing web project and make it the primary domain. Keep
-   `gnomcode.vercel.app` attached: `web/next.config.mjs` sends every path on it, downloads included,
-   to noyce.dev with a 308. Gnomcode 1.x desktops therefore stop finding updates (there are no
-   outside users, so this is accepted).
-2. **Supabase Auth.** Set the site URL to `https://noyce.dev` and add `https://noyce.dev/**` to the
-   redirect URLs. The `gnomcode.vercel.app` entries can go once 2.0.0 is out.
-3. **Relay hostname.** Done on 2026-12-04: `wss://relay.noyce.dev/relay` is live on the existing
-   Fly app `gnomcode-remote-relay`, and `https://relay.noyce.dev/health` answers. 2.0.0 builds use it
-   from `web/branding.json`, and the web app's CSP allows only that host.
+1. **Vercel.** Add `noyce.dev` to the web project and make it the primary domain. Keep the old `*.vercel.app` hostname attached: `web/next.config.mjs` sends every path on it, downloads included, to noyce.dev with a 308.
+2. **Supabase Auth.** Set the site URL to `https://noyce.dev` and add `https://noyce.dev/**` to the redirect URLs. The old hostname entries can go once 2.0.0 is out.
+3. **Relay hostname.** `wss://relay.noyce.dev/relay` is live and `https://relay.noyce.dev/health` answers. Builds read it from `web/branding.json` (`remoteRelayUrl`), and the web app's CSP allows only that host. A signed update manifest can also carry `remote_relay_url` to move it later without a new release.
 
 ## Release
 
-4. Cut 2.0.0 with the usual release skill. Step 8 of
-   `scripts/release/finish-cross-platform-release.mjs` publishes `@noycedev/cli-<platform>` and then
-   the `@noycedev/cli` launcher. It then deprecates `gnomcode` and `@gnomcode/cli-*` with a pointer to
-   `npm install -g @noycedev/cli`. Approve each npm prompt in your browser. The unscoped `noyce` name
-   is not available.
-5. Publish the Android build. It loads `https://noyce.dev/console`; on its first launch after the
-   update it shows a notice asking the user to sign in and pair again.
+4. Cut 2.0.0 with the `cut-release` skill. Step 8 of `scripts/release/finish-cross-platform-release.mjs` publishes `@noycedev/cli-<platform>` and then the `@noycedev/cli` launcher, and deprecates the 1.x npm packages with a pointer to `npm install -g @noycedev/cli`. Approve each npm prompt in your browser. The unscoped `noyce` name is not available.
+5. Publish the Android build. It loads `https://noyce.dev/console`, and on its first launch after the update it shows a notice asking the user to sign in and pair again.
 
 ## What happens to existing installs
 
-- **Desktop data.** On first start, Noyce moves `~/.gnomcode` to `~/.noyce` and leaves a note in the
-  old folder. `~/.gnomcode/worktrees` stays where it is, because git and the agents record absolute
-  paths into it; Noyce keeps using it from there. If Gnomcode 1.x is still running, the move waits
-  and the CLI says to quit it first. `GNOMCODE_HOME` and other `GNOMCODE_*` variables keep working
-  for two releases.
-- **Desktop app settings.** The Electron data folder `gnomcode-desktop` keeps its name, so window
-  state, sign-in and local storage carry over. Local storage keys renamed from `gnomcode*` to
-  `noyce*` are copied across on first load.
-- **Agent hooks.** The daemon rewrites hooks that `gnomcode integrate` installed so they call
-  `noyce-hook`. The `gnomcode` and `gnomcode-hook` commands stay as forwarders for two releases.
-- **Pairings.** A desktop forgets a pairing saved against `gnomcode-remote-relay.fly.dev` and pairs
-  again through relay.noyce.dev. Retire the old hostname whenever you like after 2.0.0; nothing in
-  2.0.0 connects to it.
+- **Desktop data.** On first start Noyce moves `~/.gnomcode` to `~/.noyce` and leaves a note in the old folder. The old `worktrees` folder stays where it is, because git and the agents record absolute paths into it; Noyce keeps using it from there (`noyce_platform::worktrees_root`). While a 1.x daemon still holds the lock, the move waits and the CLI says to quit it first. `GNOMCODE_<NAME>` environment variables are read when `NOYCE_<NAME>` is unset (`crates/core/src/env.rs`) and log a deprecation warning; the worktree port variables are set under both prefixes.
+- **Desktop app settings.** The Electron data folder `gnomcode-desktop` keeps its name, so window state, sign-in and local storage carry over. Local storage keys renamed from `gnomcode*` to `noyce*` are copied across on first load.
+- **Agent hooks.** The daemon rewrites hook entries written by 1.x so they call `noyce-hook` (`crates/core/src/integration.rs`). The `gnomcode` and `gnomcode-hook` binaries remain as forwarders that print a one-line notice at most once a day; `package-release.ps1` stages them with the Windows installer.
+- **Worktree recipes.** A `.gnomcode/worktree.yaml` is still read when `.noyce/worktree.yaml` is absent.
+- **Pairings.** A desktop forgets a pairing saved against the old relay hostname and pairs again through relay.noyce.dev. Nothing in 2.0.0 connects to the old hostname.
 
 ## Deliberately unchanged
 
 - The Android application ID `dev.gnomcode.app` (changing it would make the update a separate app).
-- The `Gnomcode` Run value, so the start-at-sign-in choice carries over.
-- The Windows install location did change: the 2.0 setup wizard installs in `%LOCALAPPDATA%\Programs\Noyce`.
-  It removes the 1.x install in `%LOCALAPPDATA%\Gnomcode` (and any Squirrel install under
-  `%LOCALAPPDATA%\gnomcode` or `%LOCALAPPDATA%\noyce`) with its `Uninstall\Gnomcode` key, shortcuts, PATH
-  entry and Explorer menu, and never touches `~/.gnomcode` or `~/.noyce`.
-- The Supabase tables `gnomcode_*`, the Electron partitions `persist:gnomcode-*`, the desktop
-  AppUserModelId `app.gnomcode.desktop` and the Fly app name `gnomcode-remote-relay`.
+- The `Gnomcode` Run value in the Windows registry and the `gnomcode.desktop` autostart entry, so the start-at-sign-in choice carries over.
+- The Supabase tables `gnomcode_*`, the Electron partitions `persist:gnomcode-*`, the desktop AppUserModelId `app.gnomcode.desktop` and the Fly app name for the relay.
+- The CI repository variable `GNOMCODE_UPDATE_PUBLIC_KEY`, which the `package` and `package-desktop` jobs map to `NOYCE_UPDATE_PUBLIC_KEY`. The daemon build also falls back to the old build-time variable name.
 
-## GitHub repository
+The Windows install location did change: the 2.0 setup wizard installs in `%LOCALAPPDATA%\Programs\Noyce`. It removes the 1.x install in `%LOCALAPPDATA%\Gnomcode` (and any Squirrel install under `%LOCALAPPDATA%\gnomcode` or `%LOCALAPPDATA%\noyce`) with its uninstall key, shortcuts, PATH entry and Explorer menu, and never touches `~/.gnomcode` or `~/.noyce`.
 
-Done on 2026-12-04: `mwahaj36/gnomcode` was transferred to the NoyceDev organization and renamed
-`NoyceDev/noyce`. GitHub redirects the old address, git remotes and release download links, so 1.x
-builds that still point there keep working. Do not create a new repository named
-`mwahaj36/gnomcode`: that would break the redirect.
+## Repository
+
+The repository is `NoyceDev/noyce`. GitHub redirects the old address, git remotes and release download links, so 1.x builds that still point there keep working. Do not create a new repository at the old address: that would break the redirect.
 
 ## Naming
 
-Write **Noyce**. Never write "Noyce IDE" (another product uses that name) or "Noyce ADE". Describe the
-product with one sentence, word for word: "Noyce, the open-source Agentic Development Environment". It
-lives in `web/branding.json` (`description`), and the site and the README add "formerly Gnomcode".
-`web/test/product-description.test.mjs` fails when a package, store manifest or page drifts from it.
+Write **Noyce**, and never add "IDE" or "ADE" to it. Describe the product with one sentence, word for word: "Noyce, the open-source Agentic Development Environment". It lives in `web/branding.json` (`description`); the site and the README also state the former name, and `web/test/product-description.test.mjs` fails when a package, store manifest or page drifts from either.

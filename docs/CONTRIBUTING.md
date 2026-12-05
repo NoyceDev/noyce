@@ -1,6 +1,6 @@
 # Contributing to Noyce
 
-Noyce is licensed under the Apache License 2.0. Read [`AGENTS.md`](../AGENTS.md) first: it holds the invariants (no telemetry, fail open, loopback only, trust labels on every number, business logic in Rust).
+Noyce is licensed under the Apache License 2.0. Read [`AGENTS.md`](../AGENTS.md) first: it holds the invariants (no telemetry, fail open, loopback only, trust labels on every number, business logic in Rust) and the repo map.
 
 ## Workflow
 
@@ -12,7 +12,9 @@ Noyce is licensed under the Apache License 2.0. Read [`AGENTS.md`](../AGENTS.md)
    - `cargo clippy --workspace --all-targets -- -D warnings`
    - `cargo test --workspace`
    - `cargo deny check`
-   - For `web/` and `apps/desktop/` changes: `npm ci`, typecheck, lint, test, build.
+   - For `web/` changes: `npm ci`, `npm run lint`, `npm run typecheck`, `npm test`. After changing `web/app-ui`, run `node scripts/build-local-console.mjs` and commit the rebuilt `crates/daemon/src/app-ui.js`. Console e2e: `npm run test:e2e` with `NOYCE_BINARY` pointing at a built `noyce`.
+   - For `apps/desktop/` changes: `npm ci`, `npm run lint`, `npm run typecheck`, `npm test`.
+   - On Windows, `scripts/check-local.ps1` runs these together (see [AGENTS.md](../AGENTS.md) for its flags).
 
 ## Developer Certificate of Origin
 
@@ -21,5 +23,7 @@ Sign off every commit with `git commit -s`. This certifies the [DCO](https://dev
 ## Style
 
 No emojis anywhere (code, docs, UI, commits). Fixtures must be anonymized with the script named in [`AGENTS.md`](../AGENTS.md); never commit raw personal logs.
+
+Maintainers: the site's `/api/report` route (`web/app/api/report/route.ts`) emails problem reports through Resend. It needs `RESEND_API_KEY` and optionally `REPORT_INBOX` in the site's environment; the desktop posts to it through the daemon, and `NOYCE_REPORT_URL` points a daemon at another address for testing.
 
 By contributing you agree to follow [`CODE_OF_CONDUCT.md`](../CODE_OF_CONDUCT.md).

@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-02
+- The worktrees folder is `~/.noyce/worktrees` on a fresh install.
 
 ## Context
 
@@ -30,11 +31,11 @@ At the same time, repository-supplied setup commands are untrusted input from th
    - Recipes with `setup` commands require user consent the first time a repository is seen and whenever `consent_hash` changes.
    - Choices:
      - **Allow once**: runs setup for this worktree session without persisting repo-wide approval.
-     - **Always for this repo**: persists `(canonical_repo_path -> consent_hash)` in `<noyce_home>/worktrees/recipe-consent.json` and runs setup.
+     - **Always for this repo**: persists `(canonical_repo_path -> consent_hash)` in `<worktrees folder>/recipe-consent.json` and runs setup.
      - **Skip**: marks setup as skipped for this worktree; default tabs may still be opened.
 
 4. **Progress, error reporting, and retry**
-   - Setup state is persisted alongside the worktree record (`<noyce_home>/worktrees/setup/<session_id>.json`) and exposed via:
+   - Setup state is persisted alongside the worktree record (`<worktrees folder>/setup/<session_id>.json`) and exposed via:
      - `GET /api/v1/sessions/{id}/worktree/setup`
      - `POST /api/v1/sessions/{id}/worktree/setup/consent` (`{ decision: "allow_once" | "always" | "skip", overwrite?: boolean }`)
      - `POST /api/v1/sessions/{id}/worktree/setup/retry` (`{ overwrite?: boolean }`)

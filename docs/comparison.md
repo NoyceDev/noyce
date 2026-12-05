@@ -1,6 +1,6 @@
 # How Noyce compares
 
-A feature-level comparison with similar open-source tools for watching and running AI coding agents. This is about capabilities, not price - the tools below are all free and open source, and so is Noyce.
+A feature-level comparison with similar open-source tools for watching and running AI coding agents. It covers capabilities only, and Noyce is open source too.
 
 ## Similar tools
 
@@ -18,7 +18,7 @@ Capabilities change often; check each project directly before relying on a row.
 | Usage and cost from agent logs | Yes | Yes | Yes | No | Partial |
 | Live quota and reset windows | Yes | Partial | Yes | No | No |
 | Trust label on every number | Yes | No | No | No | No |
-| Multiple agents in one view | Claude Code, Codex, Antigravity | Claude only | Codex (+some Claude) | Varies | Varies |
+| Multiple agents in one view | Claude Code, Codex, Antigravity, OpenCode, any CLI agent | Claude only | Codex (+some Claude) | Varies | Varies |
 | Launch and resume agents | Yes | No | No | Partial | Yes |
 | Cross-vendor handoff (quota -> another agent) | Yes | No | No | No | No |
 | Remote access from phone/browser (E2EE) | Yes | No | No | Yes | Partial |
@@ -28,10 +28,12 @@ Capabilities change often; check each project directly before relying on a row.
 
 ## Where Noyce is different
 
-The distinguishing capability is **cross-vendor handoff**: when one agent runs out of quota or context, Noyce compiles a bounded briefing (objective, changed files, recent activity) and starts the task on another agent - Claude Code, Codex or Antigravity, any direction. The usage, quota and remote features overlap with the tools above; the handoff does not.
+Noyce is a workspace as well as a monitor. Each agent can run in its own Git worktree with an editor, diff review with line comments, a Git pane and pull request review, so parallel agents do not edit the same checkout, and the usage, limits and Remote features sit in the same app.
 
-Supporting differences: a trust label (`exact`, `estimated`, `api`, `unknown`) on every reported number so an estimate is never shown as exact; all three supported agents in one place instead of one tool per vendor; and first-class Windows and Linux rather than macOS-first.
+The distinguishing capability is **cross-vendor handoff**: when one agent runs out of quota or context, Noyce compiles a bounded briefing (objective, changed files, recent activity) and starts the task on another agent, in any direction. It can suggest the switch or make it for you using a fallback order you set.
+
+Supporting differences: a trust label (`exact`, `estimated`, `api`, `unknown`) on every reported number so an estimate is never shown as exact; several agents in one place instead of one tool per vendor; project trust levels; and first-class Windows and Linux rather than macOS-first.
 
 ## Where it is weaker
 
-Noyce has less managed task isolation and no integrated code-review workflow compared with task-runner tools like Vibe Kanban. Its remote and handoff paths are newer and have had less real-world use than the single-purpose incumbents. Native macOS and Linux packages are built and smoke-tested in CI, though physical desktop UI verification on both OSes remains limited.
+Noyce is newer than the single-purpose tools, and its Remote and handoff paths have had less real-world use. Physical desktop verification on macOS and Linux is limited (see [PLATFORMS.md](PLATFORMS.md)). Agents other than Claude Code, Codex and Antigravity have no structured chat, usage or limits.

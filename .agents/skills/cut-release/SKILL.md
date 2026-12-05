@@ -8,17 +8,17 @@ description: >-
 
 # Cut a Noyce Release
 
-Follow this runbook when cutting any release (`docs/SPEC.md` §6).
+Follow this runbook when cutting any release. Publishing steps (the GitHub release, npm, the website deploy) run only with the owner's go-ahead.
 
-> **Deferred launch mode (current default):** Until Wahaj says otherwise, only build the **Windows desktop setup** and **Android APK** (skip macOS/Linux/other platform packages to save time), incrementing the `1.x.x` patch version. Always sign the Android APK with the consistent release keystore (`mobile/android/app/gnomcode-release.jks`, referenced by `mobile/android/gnomcode-release.properties`) so it updates in-place instead of reinstalling. After building, copy the APK to Google Drive, install the updated Windows desktop setup, and deploy `web/` to Vercel.
+What ships: the Windows setup wizard (`Noyce-Setup.exe`, Inno Setup) and the Android APK are built locally; macOS (`.dmg`, `.zip`), Linux (`.deb`, `.zip`) and the CLI archives come from CI; npm packages and the website follow. Sign the Android APK with the consistent release keystore (kept outside the repo, passed through `NOYCE_ANDROID_SIGNING`) so it updates in place instead of reinstalling.
 
-## Automated Version Synchronization
+## Automated version synchronization
 
-Noyce maintains synchronized versions across 8 files in the repository. Instead of manual editing, run the automated version bumper:
+Noyce keeps one version across the repository. Run the bumper instead of editing by hand:
 
 ```sh
 # Explicit version:
-node .agents/skills/cut-release/scripts/bump-version.mjs 1.1.2
+node .agents/skills/cut-release/scripts/bump-version.mjs 2.0.1
 
 # Or automatic semver increments:
 node .agents/skills/cut-release/scripts/bump-version.mjs patch
@@ -26,44 +26,43 @@ node .agents/skills/cut-release/scripts/bump-version.mjs minor
 node .agents/skills/cut-release/scripts/bump-version.mjs major
 ```
 
-### Files Synchronized Automatically:
-| File | What Gets Updated |
+### Files synchronized automatically
+
+| File | What gets updated |
 | :--- | :--- |
-| `Cargo.toml` | `[workspace.package] version = "X.Y.Z"` |
-| `web/package.json` | `"version": "X.Y.Z"` |
-| `npm/package.json` | `"version": "X.Y.Z"` |
-| `npm/noyce/package.json` | `"version": "X.Y.Z"` |
-| `scripts/install.ps1` | `Noyce-vX.Y.Z-windows-$Arch.zip` download URL and installation completion banner |
-| `web/public/downloads/install.ps1` | Direct mirror of `scripts/install.ps1` |
-| `web/app/downloads/page.tsx` | UI badge `Production Release • vX.Y.Z` and zip download href |
-| `mobile/package.json` | `"version": "X.Y.Z"`; the Android app's `versionName` and `versionCode` (`major*10000+minor*100+patch`) derive from it |
-| `apps/tray/src-tauri/tauri.conf.json` | `"version": "X.Y.Z"` (when present) |
+| `Cargo.toml`, `Cargo.lock` | `[workspace.package] version` and the workspace crates' entries |
+| `web/package.json`, `web/package-lock.json` | `"version"` |
+| `apps/desktop/package.json`, `apps/desktop/package-lock.json` | `"version"` (the Windows setup and update manifest read it) |
+| `npm/noyce/package.json` | `"version"` and every `optionalDependencies` pin |
+| `npm/platform/*/package.json` | `"version"` for the seven platform packages |
+| `mobile/package.json` | `"version"`; the Android app's `versionName` and `versionCode` (`major*10000+minor*100+patch`) derive from it |
+| `scripts/install.ps1`, `scripts/install.sh` and their mirrors in `web/public/downloads/` | the download URLs and the completion banner |
+| `web/app/page.tsx`, `web/app/downloads/page.tsx` | the version badge text and the Windows zip link |
+
+`node scripts/check-release-versions.mjs` checks that they agree (add `--artifacts` to check built files too).
 
 ---
 
-## Automated Packaging Pipeline (Windows)
+## Automated packaging pipeline (Windows)
 
-To compile release binaries, build the standalone installer with uninstaller, package the release zip, and verify the web build:
-
-The script refuses to build unless `NOYCE_UPDATE_PUBLIC_KEY` is set to the 64-hex release public key (see `docs/release-signing.md`).
-
-Requires Python 3 for the existing cross-platform archive/checksum packager. `CARGO_TARGET_DIR` is honored when locating and embedding the Rust executable.
+`package-release.ps1` builds the release binaries, the setup wizard and the verified archives, and prepares the unsigned update manifest. It refuses to build unless `NOYCE_UPDATE_PUBLIC_KEY` is the 64-hex release public key (see `docs/release-signing.md`). It needs Python 3 (archive and checksum packager), Node, `cargo-about` and Inno Setup 6 (install it, or set `INNO_SETUP_COMPILER` to `ISCC.exe`). `CARGO_TARGET_DIR` is honored.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .agents/skills/cut-release/scripts/package-release.ps1
 ```
 
-Or via npm:
-```sh
-npm run --prefix web release-pack
-```
+Or `npm run release-pack` in `web/`. In order, it:
 
-This runs:
-1. `cargo.exe build -p noyce --release` (native 64-bit binary).
-2. Copies `target/release/noyce.exe` -> `web/public/downloads/noyce.exe`.
-3. `npm run make:windows` in `apps/desktop` packages the Electron app and compiles the Inno Setup 6 wizard (`apps/desktop/installer/windows/noyce.iss`, version from `apps/desktop/package.json`) -> `web/public/downloads/Noyce-Setup.exe`, then runs the migration test and a sandboxed install, reinstall and uninstall (`installer/windows/test-*.ps1`). Needs Inno Setup 6: install it, or set `INNO_SETUP_COMPILER` to `ISCC.exe`.
-4. `Compress-Archive` generates `web/public/downloads/Noyce-vX.Y.Z-windows-x64.zip`.
-5. `npm run build --prefix web` rebuilds Next.js static assets with the updated download routes.
+1. Runs the checksum and tray icon regressions.
+2. Builds `noyce`, `noyce-hook` and the 1.x forwarder launchers with `cargo build -p noyce --release`, and checks `noyce --version`.
+3. Runs the console browser tests (`npm run test:e2e` in `web/`) against the release binary.
+4. Generates `THIRD_PARTY_NOTICES.html` and stages the desktop inputs in `apps/desktop/staging`.
+5. Runs `npm run make:windows` in `apps/desktop`: it packages the Electron app and compiles `apps/desktop/installer/windows/noyce.iss` into `web/public/downloads/Noyce-Setup.exe`.
+6. Runs the installer migration test and a sandboxed install, reinstall and uninstall (`installer/windows/test-*.ps1`).
+7. Runs `scripts/package-artifacts.py` for the zip, `noyce.exe` and `SHA256SUMS`, then `scripts/release/prepare-update-manifest.mjs` for an unsigned `latest.json`.
+8. Rebuilds the website (`npm run build --prefix web`).
+
+Signing `latest.json` is a separate owner step (`docs/release-signing.md`).
 
 ---
 
@@ -73,17 +72,17 @@ This runs:
    - Clean working tree (`git status`).
    - Run the [`rust-quality-gate`](../rust-quality-gate/SKILL.md) skill (`cargo test --workspace`, `cargo fmt --check`).
 
-2. **Bump & Package**:
+2. **Bump, package and sign**:
    ```sh
    node .agents/skills/cut-release/scripts/bump-version.mjs <new-version>
    powershell -ExecutionPolicy Bypass -File .agents/skills/cut-release/scripts/package-release.ps1
    ```
+   Then the owner signs `web/public/downloads/latest.json` with `node scripts/release/sign-update-manifest.mjs` (`docs/release-signing.md`).
 
-3. **Changelog & Notices**:
-   - Update `CHANGELOG.md` with Conventional Commits.
-   - Bundle third-party notices (`cargo about generate about.hbs > dist/THIRD_PARTY_NOTICES.html`).
+3. **Changelog**:
+   - Update `CHANGELOG.md` with Conventional Commits. Third-party notices are generated by the packaging script.
 
-4. **Commit & Tag** (never commit or push straight to `main` — branch, PR, merge, same as any other change):
+4. **Commit & Tag** (never commit or push straight to `main`; branch, PR, merge, same as any other change):
    ```sh
    git checkout -b chore/vX.Y.Z-release
    git add -A
@@ -102,12 +101,12 @@ This runs:
    - Verify Windows Settings -> "Installed apps" displays `Noyce` version `X.Y.Z`.
    - Uninstall from Settings > Apps and check the shortcuts, sign-in entry and PATH entry are gone and `~/.noyce` is untouched.
 
-6. **Finish the cross-platform release** (macOS/Linux binaries, npm packages, GitHub release, website, npm publish — everything that needs no secret, only an authenticated `gh`/`npm`/`vercel`):
+6. **Finish the cross-platform release** (macOS/Linux binaries, npm packages, GitHub release, website, npm publish: everything that needs no secret, only an authenticated `gh`/`npm`/`vercel`):
    ```sh
    node scripts/release/finish-cross-platform-release.mjs
    ```
-   Run this only after step 4's merge and tag are on `main` and step 5's Windows smoke test passes. It refuses to run unless `web/public/downloads/` already holds a *signed* `latest.json` and the matching Windows installer set — it never touches the private signing key itself. It triggers `ci.yml` (`package=true`) and `npm-release-build.yml` on GitHub Actions, waits for both (15-30 min), downloads every platform's binaries, assembles all 7 `npm/platform/*` packages plus the two supplementary assets those workflows don't produce (`Noyce-vX.Y.Z-windows-arm64-cli.zip`, `noyce-vX.Y.Z-linux-x86_64-musl.tar.gz`), regenerates `SHA256SUMS`/`SHA256SUMS-vX.Y.Z.txt` over the complete set, runs the repo's own release gates (`check-release-versions.mjs --artifacts`, `npm/check-release.cjs`, `npm/smoke-release.cjs`) and aborts on any failure, opens and merges the checksums PR, creates the GitHub release with every asset, deploys the website (`vercel deploy --prod`), and publishes all 8 npm packages (platform packages first, `noyce` shim last). Pass `--dry-run` to validate preconditions only, or `--no-publish` to stop before `npm publish` (e.g. to review the GitHub release and website first). It is safe to re-run after a partial failure: every step checks what already exists before acting.
-   npm's own web/2FA publish approval (when the account requires it) cannot be clicked through by a script or an agent — it waits on each `npm publish`, same as it would for a person, and a human must approve it in their browser.
+   Run this only after step 4's merge and tag are on `main` and step 5's Windows smoke test passes. It refuses to run unless `web/public/downloads/` already holds a *signed* `latest.json` and the matching Windows installer set; it never touches the private signing key itself. It triggers `ci.yml` (`package=true`) and `npm-release-build.yml` on GitHub Actions, waits for both (15-30 min), downloads every platform's binaries, assembles all 7 `npm/platform/*` packages plus the two supplementary assets those workflows don't produce (`Noyce-vX.Y.Z-windows-arm64-cli.zip`, `noyce-vX.Y.Z-linux-x86_64-musl.tar.gz`), regenerates `SHA256SUMS`/`SHA256SUMS-vX.Y.Z.txt` over the complete set, runs the repo's own release gates (`check-release-versions.mjs --artifacts`, `npm/check-release.cjs`, `npm/smoke-release.cjs`) and aborts on any failure, opens and merges the checksums PR, creates the GitHub release with every asset, deploys the website (`vercel deploy --prod`), and publishes all 8 npm packages (platform packages first, `noyce` shim last). Pass `--dry-run` to validate preconditions only, or `--no-publish` to stop before `npm publish` (e.g. to review the GitHub release and website first). It is safe to re-run after a partial failure: every step checks what already exists before acting.
+   npm's own web/2FA publish approval (when the account requires it) cannot be clicked through by a script or an agent: it waits on each `npm publish`, same as it would for a person, and a human must approve it in their browser.
 
 7. **Android app (ADR 0066)**: build the signed APK and attach it to the GitHub release.
    ```sh
@@ -118,7 +117,7 @@ This runs:
    node scripts/build-apk.mjs
    gh release upload vX.Y.Z dist/noyce-android-X.Y.Z.apk
    ```
-   The APK loads the hosted `/remote` page, so web-only changes reach the app after the website deploy without a new APK; ship a new APK when anything under `mobile/` changes, and with every release so versions stay aligned. Before uploading, install it on a phone (`adb install -r`), open it, sign in, and add the Activity, Limits and Agents widgets to confirm they fill and show "Updated ... ago". Never commit the keystore, its properties file or `google-services.json`. Losing the keystore means users must uninstall to update, so back it up.
+   The APK loads the hosted `/remote` page, so web-only changes reach the app after the website deploy without a new APK; ship a new APK when anything under `mobile/` changes, and with every release so versions stay aligned. Before uploading, install it on a phone (`adb install -r`), open it, sign in, and add the Activity, Limits, Today and Waiting widgets to confirm they fill and show "Updated ... ago". Never commit the keystore, its properties file or `google-services.json`. Losing the keystore means users must uninstall to update, so back it up.
 
 ## Website deploys (manual)
 
