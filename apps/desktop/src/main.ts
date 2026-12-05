@@ -301,6 +301,9 @@ async function start(): Promise<void> {
   const sendFullScreen = (): void => { current.webContents.send('desktop:fullscreen', current.isFullScreen()); };
   current.on('enter-full-screen', sendFullScreen);
   current.on('leave-full-screen', sendFullScreen);
+  // Full screen asked for by the page (a video, or the Fullscreen API) hides the traffic lights too.
+  current.on('enter-html-full-screen', sendFullScreen);
+  current.on('leave-html-full-screen', sendFullScreen);
   current.webContents.on('did-finish-load', sendFullScreen);
   current.once('ready-to-show', () => {
     if (!notify(process.argv) && !process.argv.includes('--background')) {

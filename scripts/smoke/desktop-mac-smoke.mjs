@@ -53,16 +53,16 @@ try {
   // #580: the title bar reserves room for the traffic lights only outside full screen.
   const padding = () => page.locator('.titlebar').evaluate((el) => parseFloat(getComputedStyle(el).paddingLeft));
   check(await padding() >= 80, `windowed title bar leaves room for the window buttons (${await padding()} px)`);
-  // The Browser domain lives on the browser-level session; the page session gives the target id.
-  const { targetInfo } = await (await page.context().newCDPSession(page)).send('Target.getTargetInfo');
-  const cdp = await browser.newBrowserCDPSession();
-  const { windowId } = await cdp.send('Browser.getWindowForTarget', { targetId: targetInfo.targetId });
-  await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'fullscreen' } });
+  // Electron has no CDP Browser domain, so enter real full screen through the page's Fullscreen API,
+  // sent as a user gesture; on macOS that puts the window itself into native full screen.
+  const cdp = await page.context().newCDPSession(page);
+  const gesture = (expression) => cdp.send('Runtime.evaluate', { expression, userGesture: true, awaitPromise: true });
+  await gesture('document.documentElement.requestFullscreen()');
   await page.waitForFunction(() => document.documentElement.classList.contains('gc-desktop-fullscreen'), null, { timeout: 15000 }).catch(() => {});
   await sleep(1500);
   await page.screenshot({ path: path.join(out, '2-fullscreen-titlebar.png'), clip: { x: 0, y: 0, width: 900, height: 60 } });
   check(await padding() < 40, `full-screen title bar starts at the edge (${await padding()} px)`);
-  await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal' } });
+  await gesture('document.exitFullscreen()');
   await sleep(1500);
 
   // #581: Report a problem checkboxes keep their size.
