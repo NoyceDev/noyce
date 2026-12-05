@@ -61,7 +61,7 @@ On macOS, open the `.dmg` for your Mac (Apple Silicon or Intel) and drag Noyce t
 
 ### Windows
 
-Download `Noyce-Setup.exe` or the `Noyce-v<version>-windows-x64.zip` archive from [Releases](https://github.com/NoyceDev/noyce/releases) or [Downloads](https://noyce.dev/downloads). Setup is a wizard: it shows the license, installs per user in `%LOCALAPPDATA%\Programs\Noyce` by default (no administrator prompt; you can pick another folder), and offers a desktop shortcut, starting Noyce at sign-in and the `noyce` command in PATH. It replaces an earlier Noyce or Gnomcode install and keeps your data in `~/.noyce`. Uninstall from Settings > Apps > Installed apps. For scripted installs, run `Noyce-Setup.exe /VERYSILENT /TASKS="desktopicon,addtopath"`. Or run:
+Download `Noyce-Setup.exe` or the `Noyce-v<version>-windows-x64.zip` archive from [Releases](https://github.com/NoyceDev/noyce/releases) or [Downloads](https://noyce.dev/downloads). Setup is a wizard: it shows the license, installs per user in `%LOCALAPPDATA%\Programs\Noyce` by default (no administrator prompt; you can pick another folder), and offers a desktop shortcut, starting Noyce at sign-in and the `noyce` command in PATH. It replaces an earlier Noyce install and keeps your data in `~/.noyce`. Uninstall from Settings > Apps > Installed apps. For scripted installs, run `Noyce-Setup.exe /VERYSILENT /TASKS="desktopicon,addtopath"`. Or run:
 
 ```powershell
 irm https://noyce.dev/downloads/install.ps1 | iex
