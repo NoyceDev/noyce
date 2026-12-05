@@ -122,20 +122,22 @@ function Stop-NoyceProcesses {
 Stop-NoyceProcesses
 
 # ---- Remember and remove the sign-in entry -------------------------------------------------------
-# The Run value keeps its Gnomcode-era name. Only an entry that points into an older install is removed;
-# the new install writes its own. StartupApproved (a choice made in Task Manager) is left as it is.
-$runCommand = $null
-try { $runCommand = (Get-ItemProperty -Path $runKey -Name 'Gnomcode' -ErrorAction Stop).Gnomcode } catch {}
-if ($runCommand) {
+# The sign-in entry is the Run value 'Noyce'; builds before 2.0 wrote 'Gnomcode'. Only an entry that
+# points into an older install is removed; the new install writes its own 'Noyce' entry. A choice made
+# in Task Manager (StartupApproved) is respected: a disabled entry is not turned back on.
+foreach ($name in 'Noyce', 'Gnomcode') {
+  $runCommand = $null
+  try { $runCommand = (Get-ItemProperty -Path $runKey -Name $name -ErrorAction Stop).$name } catch {}
+  if (-not $runCommand) { continue }
   $program = Get-CommandProgram $runCommand
   if ($program -and ($legacyDirs | Where-Object { Test-Under $program $_ }).Count -gt 0) {
     $disabled = $false
     try {
-      $flag = (Get-ItemProperty -Path $approvedKey -Name 'Gnomcode' -ErrorAction Stop).Gnomcode
+      $flag = (Get-ItemProperty -Path $approvedKey -Name $name -ErrorAction Stop).$name
       if ($flag -and $flag.Length -gt 0 -and ($flag[0] -band 1)) { $disabled = $true }
     } catch {}
     if (-not $disabled) { Add-Result 'autostart=1' }
-    Remove-ItemProperty -Path $runKey -Name 'Gnomcode' -ErrorAction SilentlyContinue
+    Remove-ItemProperty -Path $runKey -Name $name -ErrorAction SilentlyContinue
   }
 }
 
