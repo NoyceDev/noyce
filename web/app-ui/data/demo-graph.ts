@@ -135,6 +135,7 @@ export function demoAgentGraph(request: Record<string, unknown>): Record<string,
   const expand = (request.expand && typeof request.expand === 'object' ? request.expand : {}) as Record<string, number>;
   const all = request.scope === 'all-active';
   const id = String(request.session_id || '');
+  const compact = typeof window !== 'undefined' && (window as unknown as Record<string, unknown>).__readmeCompactGraph === true;
   const { nodes, edges } = all ? allGraph(expand) : id === 'checkout' ? chatGraph(expand) : {
     nodes: [
       { id: `chat:${id}`, kind: 'chat', rank: 1, title: 'This chat', subtitle: '', status: 'done', chat_id: id, links: [{ kind: 'open_chat', label: 'Open chat', target: id }] },
@@ -143,6 +144,22 @@ export function demoAgentGraph(request: Record<string, unknown>): Record<string,
     ],
     edges: [{ from: `chat:${id}`, to: `session:${id}`, kind: 'flow' }, { from: `session:${id}`, to: `turn:${id}:1`, kind: 'flow' }],
   };
+  // README clip only: a small tree (three Claude Code turns, no subagents) so it fits the frame at a readable zoom.
+  if (compact && !all && id === 'checkout') {
+    const gone = new Set<string>();
+    for (const n of nodes) {
+      const turn = /^turn:claude-(\d+)$/.exec(n.id);
+      if (n.kind === 'more' || n.kind === 'subagent' || (turn && Number(turn[1]) < 10) || (n.parent && gone.has(n.parent))) gone.add(n.id);
+      if (/^step:turn:(claude-10:1|claude-11:[02]|claude-12:[01]|codex-1:0|codex-2:[01])$/.test(n.id)) gone.add(n.id);
+    }
+    const session = nodes.find((n) => n.id === 'session:claude-code:demo');
+    if (session) session.subtitle = '3 turns';
+    gone.add('task:prompt:checkout');
+    const chat = nodes.find((n) => n.id === 'chat:checkout');
+    if (chat) delete chat.parent;
+    for (let i = nodes.length - 1; i >= 0; i--) if (gone.has(nodes[i].id)) nodes.splice(i, 1);
+    for (let i = edges.length - 1; i >= 0; i--) if (gone.has(edges[i].from) || gone.has(edges[i].to)) edges.splice(i, 1);
+  }
   const counts: Record<string, number> = {};
   for (const n of nodes) counts[n.kind] = (counts[n.kind] ?? 0) + 1;
   return { scope: all ? 'all' : 'chat', revision: `demo-${JSON.stringify(expand)}`, generated_at: new Date().toISOString(), nodes, edges, counts, truncated: false, more_chats: 0, expand_step: 40 };
