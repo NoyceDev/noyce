@@ -14,9 +14,17 @@ workers/
 **/.next/
 **/.env*
 
-# Installers are served from this repository's GitHub release; web/app/downloads/[asset] redirects there.
+# Installers and archives are served from this repository's GitHub release; web/app/downloads/[asset] redirects there.
+# The release script copies every platform's files here, and Vercel refuses any file over 100 MB.
 web/public/downloads/*.exe
 web/public/downloads/*.zip
+web/public/downloads/*.dmg
+web/public/downloads/*.deb
+web/public/downloads/*.rpm
+web/public/downloads/*.AppImage
+web/public/downloads/*.apk
+web/public/downloads/*.tar.gz
+web/public/downloads/*.tgz
 
 # Keep maintainer records and local visual-review output off the deployment.
 localdocs/
