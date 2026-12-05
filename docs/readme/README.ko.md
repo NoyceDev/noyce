@@ -1,4 +1,4 @@
-<!-- README.md를 커밋 aaddbbcd 기준으로 번역했습니다. 기준 문서는 영어 README입니다. -->
+<!-- README.md를 커밋 d392770b 기준으로 번역했습니다. 기준 문서는 영어 README입니다. -->
 
 <h1 align="center"><img src="media/logo.svg" alt="Noyce logo" width="56" align="absmiddle"> Noyce</h1>
 
@@ -70,6 +70,38 @@ Windows 설치 프로그램에는 Authenticode 서명이 없어서 SmartScreen�
 아래 클립은 모두 가상의 데모 데이터로 실제 앱을 실행한 화면입니다.
 
 <table>
+<tr>
+<td width="40%" valign="top">
+
+<h3>작업 공간, 편집기, 터미널</h3>
+
+패널을 격자로 배치하고, Quick Open으로 어떤 파일이든 열고, Monaco에서 편집하고, 채팅 옆의 작업 공간 터미널에서 명령을 실행합니다.
+
+<a href="https://noyce.dev/docs">자세히 보기</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/workspace.webp" type="image/webp"><img src="media/workspace.poster.jpg" alt="Quick Open으로 파일을 편집기에서 열고, 아래에 작업 공간 터미널이 있는 모습" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>Git 패널</h3>
+
+Noyce를 떠나지 않고 변경 사항을 스테이징하고, 커밋 메시지를 쓰고, 커밋합니다. 브랜치, 스태시, 최근 커밋도 같은 패널에 있습니다.
+
+<a href="https://noyce.dev/docs">자세히 보기</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/git.webp" type="image/webp"><img src="media/git.poster.jpg" alt="Git 패널에서 변경된 파일을 스테이징하고 메시지와 함께 커밋하는 모습" width="100%"></picture>
+
+</td>
+</tr>
 <tr>
 <td width="40%" valign="top">
 
@@ -185,6 +217,22 @@ Noyce를 떠나지 않고 풀 리퀘스트의 상태, 검사, 검토 스레드�
 <tr>
 <td width="40%" valign="top">
 
+<h3>봇</h3>
+
+Slack, GitHub, Linear의 요청을 받는 봇을 추가합니다. 목록에 올린 사람의 요청은 바로 실행되고, 그 밖의 요청은 승인을 기다립니다.
+
+<a href="https://noyce.dev/docs">자세히 보기</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/bots.webp" type="image/webp"><img src="media/bots.poster.jpg" alt="자동화의 봇 탭과 Add a bot 양식" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
 <h3>플러그인</h3>
 
 색상 테마, 프롬프트, 터미널 에이전트 프리셋, 패널을 플러그인으로 추가합니다. 켜기 전에 Noyce가 각 플러그인이 무엇을 추가하고 무엇에 접근할 수 있는지 보여 줍니다.
@@ -195,6 +243,70 @@ Noyce를 떠나지 않고 풀 리퀘스트의 상태, 검사, 검토 스레드�
 <td width="60%">
 
 <picture><source srcset="media/plugins.webp" type="image/webp"><img src="media/plugins.poster.jpg" alt="플러그인 두 개가 설치된 플러그인 설정과 Add a plugin 대화 상자" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>MCP 서버</h3>
+
+MCP 서버 목록을 하나만 관리하면, 어떤 에이전트가 실행하는 채팅이든 Noyce가 추가합니다.
+
+<a href="https://noyce.dev/docs">자세히 보기</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/mcp.webp" type="image/webp"><img src="media/mcp.poster.jpg" alt="설정의 MCP 서버 페이지" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>프로젝트 신뢰</h3>
+
+프로젝트마다 Ask, Trust edits, Trust fully 중에서 고릅니다. Trust fully는 저장하기 전에 경고가 표시됩니다.
+
+<a href="https://noyce.dev/docs">자세히 보기</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/trust.webp" type="image/webp"><img src="media/trust.poster.jpg" alt="Trust edits를 고른 다음 경고와 함께 Trust fully를 고르는 모습" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>문제 신고</h3>
+
+상태 표시줄에서 버그 신고나 의견을 보냅니다. 로그는 직접 체크해야만 첨부되며, 먼저 민감 정보를 가린 미리보기가 표시됩니다.
+
+<a href="https://noyce.dev/docs">자세히 보기</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/report.webp" type="image/webp"><img src="media/report.poster.jpg" alt="문제 신고 양식에 메시지를 입력하고 Include Noyce logs를 체크하는 모습" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>처음 실행 점검</h3>
+
+처음 실행하면 Noyce가 각 에이전트 CLI를 확인하고, 빠진 단계를 해결하는 명령을 보여 줍니다.
+
+<a href="https://noyce.dev/docs">자세히 보기</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/onboarding.webp" type="image/webp"><img src="media/onboarding.poster.jpg" alt="설치된 에이전트 CLI를 확인하는 처음 실행 설정 화면" width="100%"></picture>
 
 </td>
 </tr>
@@ -219,14 +331,11 @@ Noyce를 떠나지 않고 풀 리퀘스트의 상태, 검사, 검토 스레드�
 ### 그 밖의 기능
 
 - **Worktree.** 에이전트마다 자신의 worktree에서 실행할 수 있고, 브랜치는 채팅 헤더에 표시됩니다.
-- **작업 공간과 편집기.** 최대 9행 9열 격자에 Overview, Files, Changes, Git, Terminal, Browser 패널을 배치하고, 레이아웃 프리셋, 진단이 있는 Monaco, Quick Open을 사용할 수 있습니다.
-- **터미널.** 네이티브 안내와 로그인을 위한 작업 공간 터미널과 에이전트 터미널.
+- **비교.** 하나의 요청을 두 에이전트에게 보내 각자의 worktree에서 실행하고, 마음에 드는 답을 남깁니다.
+- **사이드 채팅.** 답변의 글을 선택해 메인 채팅을 방해하지 않고 사이드 채팅에서 질문합니다.
+- **활동 피드.** 여러 worktree에서 에이전트가 한 일을 하나의 피드로 모아 보여 주고, 내가 처리할 항목을 맨 위에 둡니다.
 - **브라우저 패널과 Annotate.** 데스크톱 앱에서 페이지에 메모를 고정하고, 스크린샷과 요소 코드와 함께 에이전트에게 보냅니다.
-- **봇.** Slack, GitHub, Linear의 요청을 받는 봇. 목록에 올린 사람의 요청은 바로 실행되고, 그 밖의 요청은 승인을 기다립니다. GitLab, Bitbucket, Jira는 풀 리퀘스트와 이슈 연동이며 봇이 아닙니다.
-- **프로젝트 신뢰.** 프로젝트별로 Ask, Trust edits, Trust fully를 설정합니다.
-- **MCP 서버.** Noyce가 모든 채팅에 추가하는 하나의 MCP 서버 목록.
 - **원격 호스트.** `noyce host`로 헤드리스 호스트를 등록하거나 SSH로 에이전트를 실행합니다.
-- **문제 신고.** 상태 표시줄의 깃발 버튼으로 메시지를 보냅니다. 로그는 직접 체크해야만 첨부되며, 먼저 민감 정보를 가린 미리보기가 표시됩니다.
 - **`noyce` CLI.** worktree, 세션, 워커, 일정, 브라우저를 스크립트로 제어합니다.
 
 ## 지원하는 에이전트

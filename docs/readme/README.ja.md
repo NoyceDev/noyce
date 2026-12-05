@@ -1,4 +1,4 @@
-<!-- README.md をコミット aaddbbcd から翻訳しました。正式な内容は英語版 README です。 -->
+<!-- README.md をコミット d392770b から翻訳しました。正式な内容は英語版 README です。 -->
 
 <h1 align="center"><img src="media/logo.svg" alt="Noyce logo" width="56" align="absmiddle"> Noyce</h1>
 
@@ -70,6 +70,38 @@ Windows のインストーラーには Authenticode 署名がないため、Smar
 以下のクリップはすべて、架空のデモデータで実際のアプリを動かした映像です。
 
 <table>
+<tr>
+<td width="40%" valign="top">
+
+<h3>ワークスペース、エディター、ターミナル</h3>
+
+ペインをグリッドに配置し、Quick Open で任意のファイルへ移動し、Monaco で編集し、チャットの隣のワークスペースターミナルでコマンドを実行できます。
+
+<a href="https://noyce.dev/docs">詳しく見る</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/workspace.webp" type="image/webp"><img src="media/workspace.poster.jpg" alt="Quick Open でファイルをエディターに開き、その下にワークスペースターミナルがある" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>Git ペイン</h3>
+
+Noyce を離れずに、変更のステージ、コミットメッセージの入力、コミットができます。ブランチ、スタッシュ、最近のコミットも同じペインにあります。
+
+<a href="https://noyce.dev/docs">詳しく見る</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/git.webp" type="image/webp"><img src="media/git.poster.jpg" alt="Git ペインで変更されたファイルをステージし、メッセージ付きでコミットする" width="100%"></picture>
+
+</td>
+</tr>
 <tr>
 <td width="40%" valign="top">
 
@@ -185,6 +217,22 @@ Noyce を離れずに、プルリクエストの状態、チェック、レビ�
 <tr>
 <td width="40%" valign="top">
 
+<h3>ボット</h3>
+
+Slack、GitHub、Linear からのリクエストを受け付けるボットを追加します。登録した人のリクエストはすぐに実行され、それ以外は承認を待ちます。
+
+<a href="https://noyce.dev/docs">詳しく見る</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/bots.webp" type="image/webp"><img src="media/bots.poster.jpg" alt="オートメーションのボットタブと Add a bot フォーム" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
 <h3>プラグイン</h3>
 
 カラーテーマ、プロンプト、ターミナルエージェントのプリセット、パネルを追加できます。有効にする前に、Noyce が各プラグインの追加内容とアクセスの可能性を表示します。
@@ -195,6 +243,70 @@ Noyce を離れずに、プルリクエストの状態、チェック、レビ�
 <td width="60%">
 
 <picture><source srcset="media/plugins.webp" type="image/webp"><img src="media/plugins.poster.jpg" alt="2 つのプラグインがインストールされたプラグイン設定と Add a plugin ダイアログ" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>MCP サーバー</h3>
+
+MCP サーバーの一覧を 1 つだけ管理すれば、どのエージェントが動かすチャットにも Noyce が追加します。
+
+<a href="https://noyce.dev/docs">詳しく見る</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/mcp.webp" type="image/webp"><img src="media/mcp.poster.jpg" alt="設定の MCP サーバーのページ" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>プロジェクトの信頼</h3>
+
+プロジェクトごとに Ask、Trust edits、Trust fully を選びます。Trust fully は保存前に警告が表示されます。
+
+<a href="https://noyce.dev/docs">詳しく見る</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/trust.webp" type="image/webp"><img src="media/trust.poster.jpg" alt="Trust edits を選び、続いて警告付きの Trust fully を選ぶ" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>問題を報告</h3>
+
+ステータスバーからバグ報告やフィードバックを送れます。ログはチェックしたときだけ添付され、先にマスク済みのプレビューが表示されます。
+
+<a href="https://noyce.dev/docs">詳しく見る</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/report.webp" type="image/webp"><img src="media/report.poster.jpg" alt="問題を報告フォームにメッセージを入力し、Include Noyce logs をチェックする" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>初回起動のチェック</h3>
+
+初回起動時に Noyce が各エージェント CLI を確認し、不足している手順を直すコマンドを表示します。
+
+<a href="https://noyce.dev/docs">詳しく見る</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/onboarding.webp" type="image/webp"><img src="media/onboarding.poster.jpg" alt="初回セットアップが、インストール済みのエージェント CLI を確認している" width="100%"></picture>
 
 </td>
 </tr>
@@ -219,14 +331,11 @@ Noyce を離れずに、プルリクエストの状態、チェック、レビ�
 ### その他の機能
 
 - **Worktree。** 各エージェントを専用の worktree で動かせ、ブランチ名はチャットのヘッダーに表示されます。
-- **ワークスペースとエディター。** 最大 9 行 9 列のグリッドに Overview、Files、Changes、Git、Terminal、Browser のペインを配置でき、レイアウトのプリセット、診断付きの Monaco、Quick Open を備えます。
-- **ターミナル。** ネイティブのプロンプトやサインインに使うワークスペースターミナルとエージェントターミナル。
+- **比較。** 1 つのリクエストを 2 つのエージェントに送り、それぞれ専用の worktree で動かして、気に入った答えを残せます。
+- **サイドチャット。** 返信の文章を選択して、メインのチャットを邪魔せずにサイドチャットで質問できます。
+- **アクティビティフィード。** worktree をまたいでエージェントの動きを 1 つのフィードにまとめ、対応が必要なものを先頭に表示します。
 - **ブラウザーペインと Annotate。** デスクトップアプリで、ページにメモを付けてスクリーンショットと要素のコードと一緒にエージェントへ送れます。
-- **ボット。** Slack、GitHub、Linear からのリクエストを受け付けるボット。登録した人のリクエストはすぐに実行され、それ以外は承認を待ちます。GitLab、Bitbucket、Jira はプルリクエストと課題の連携であり、ボットではありません。
-- **プロジェクトの信頼。** プロジェクトごとに Ask、Trust edits、Trust fully を設定します。
-- **MCP サーバー。** Noyce がすべてのチャットに追加する、1 つの MCP サーバー一覧。
 - **リモートホスト。** `noyce host` でヘッドレスホストを登録するか、SSH 経由でエージェントを動かします。
-- **問題を報告。** ステータスバーのフラグボタンからメッセージを送ります。ログはチェックしたときだけ添付され、先にマスク済みのプレビューが表示されます。
 - **`noyce` CLI。** worktree、セッション、ワーカー、スケジュール、ブラウザーをスクリプトで操作します。
 
 ## 対応エージェント

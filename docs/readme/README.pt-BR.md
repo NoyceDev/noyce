@@ -1,4 +1,4 @@
-<!-- Traduzido de README.md no commit aaddbbcd. A fonte de referência é o README em inglês. -->
+<!-- Traduzido de README.md no commit d392770b. A fonte de referência é o README em inglês. -->
 
 <h1 align="center"><img src="media/logo.svg" alt="Noyce logo" width="56" align="absmiddle"> Noyce</h1>
 
@@ -70,6 +70,38 @@ Os instaladores do Windows não têm assinatura Authenticode, então o SmartScre
 Cada clipe abaixo é o app real funcionando com dados de demonstração inventados.
 
 <table>
+<tr>
+<td width="40%" valign="top">
+
+<h3>Espaço de trabalho, editor e terminais</h3>
+
+Organize os painéis em uma grade, vá a qualquer arquivo com Quick Open, edite no Monaco e execute comandos em um terminal do espaço de trabalho ao lado do chat.
+
+<a href="https://noyce.dev/docs">Saiba mais</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/workspace.webp" type="image/webp"><img src="media/workspace.poster.jpg" alt="Abrir um arquivo com Quick Open no editor, com um terminal do espaço de trabalho abaixo" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>Painel do Git</h3>
+
+Prepare mudanças, escreva uma mensagem de commit e faça o commit sem sair do Noyce. Branches, stashes e commits recentes ficam no mesmo painel.
+
+<a href="https://noyce.dev/docs">Saiba mais</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/git.webp" type="image/webp"><img src="media/git.poster.jpg" alt="Preparar um arquivo alterado no painel do Git e fazer commit com uma mensagem" width="100%"></picture>
+
+</td>
+</tr>
 <tr>
 <td width="40%" valign="top">
 
@@ -185,6 +217,22 @@ Execute um prompt em um horário ou quando algo acontece no GitHub, e revise o q
 <tr>
 <td width="40%" valign="top">
 
+<h3>Bots</h3>
+
+Adicione um bot que recebe pedidos do Slack, do GitHub ou do Linear. As pessoas que você listar rodam na hora; os demais pedidos esperam a sua aprovação.
+
+<a href="https://noyce.dev/docs">Saiba mais</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/bots.webp" type="image/webp"><img src="media/bots.poster.jpg" alt="A aba Bots em Automações e o formulário Add a bot" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
 <h3>Plugins</h3>
 
 Adicione plugins com temas de cor, prompts, presets de agentes de terminal e painéis. Antes de ativar, o Noyce mostra o que cada um adiciona e a que pode ter acesso.
@@ -195,6 +243,70 @@ Adicione plugins com temas de cor, prompts, presets de agentes de terminal e pai
 <td width="60%">
 
 <picture><source srcset="media/plugins.webp" type="image/webp"><img src="media/plugins.poster.jpg" alt="As configurações de Plugins com dois plugins instalados e o diálogo Add a plugin" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>Servidores MCP</h3>
+
+Mantenha uma única lista de servidores MCP e o Noyce a adiciona a cada chat, não importa qual agente o execute.
+
+<a href="https://noyce.dev/docs">Saiba mais</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/mcp.webp" type="image/webp"><img src="media/mcp.poster.jpg" alt="A página de servidores MCP nas configurações" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>Confiança do projeto</h3>
+
+Escolha Ask, Trust edits ou Trust fully para cada projeto. Trust fully mostra um aviso antes de salvar.
+
+<a href="https://noyce.dev/docs">Saiba mais</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/trust.webp" type="image/webp"><img src="media/trust.poster.jpg" alt="Escolher Trust edits e depois Trust fully com o seu aviso" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>Relatar um problema</h3>
+
+Envie um relatório de bug ou feedback pela barra de status. Os logs só vão se você marcar, e antes você vê uma prévia com dados ocultados.
+
+<a href="https://noyce.dev/docs">Saiba mais</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/report.webp" type="image/webp"><img src="media/report.poster.jpg" alt="Digitar uma mensagem no formulário de relato e marcar Include Noyce logs" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>Verificações do primeiro uso</h3>
+
+No primeiro uso, o Noyce verifica cada CLI de agente e mostra o comando que resolve uma etapa pendente.
+
+<a href="https://noyce.dev/docs">Saiba mais</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/onboarding.webp" type="image/webp"><img src="media/onboarding.poster.jpg" alt="A configuração inicial verificando quais CLIs de agentes estão instaladas" width="100%"></picture>
 
 </td>
 </tr>
@@ -219,14 +331,11 @@ Abra o mesmo espaço de trabalho em um celular ou em qualquer navegador, por um 
 ### Também incluído
 
 - **Worktrees.** Cada agente pode rodar no seu próprio worktree, com a branch visível no cabeçalho do chat.
-- **Espaço de trabalho e editor.** Uma grade de até nove linhas e colunas para os painéis Overview, Files, Changes, Git, Terminal e Browser, presets de layout, Monaco com diagnósticos e Quick Open.
-- **Terminais.** Um terminal do espaço de trabalho e um terminal do agente para avisos nativos e login.
+- **Comparar.** Envie um pedido a dois agentes, cada um no seu próprio worktree, e fique com a resposta que preferir.
+- **Chat lateral.** Selecione um trecho de uma resposta e faça uma pergunta em um chat lateral sem atrapalhar o principal.
+- **Feed de atividade.** Um único feed do que os agentes fizeram em todos os worktrees, com o que precisa de você no topo.
 - **Painel de navegador e Annotate.** No app de desktop, fixe notas em uma página e envie ao agente com uma captura de tela e o código do elemento.
-- **Bots.** Bots que recebem pedidos do Slack, do GitHub e do Linear. As pessoas que você listar rodam na hora; os demais pedidos esperam a sua aprovação. GitLab, Bitbucket e Jira são integrações de pull requests e issues, não bots.
-- **Confiança do projeto.** Ask, Trust edits ou Trust fully, definido por projeto.
-- **Servidores MCP.** Uma única lista de servidores MCP que o Noyce adiciona a cada chat.
 - **Hosts remotos.** Registre um host sem interface com `noyce host`, ou rode agentes por SSH.
-- **Relatar um problema.** Um botão de bandeira na barra de status envia uma mensagem; os logs só vão se você marcar, e antes aparecem em uma prévia com dados ocultados.
 - **A CLI `noyce`.** Automatize worktrees, sessões, workers, agendamentos e o navegador.
 
 ## Funciona com

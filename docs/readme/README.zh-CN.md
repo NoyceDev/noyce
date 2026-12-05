@@ -1,4 +1,4 @@
-<!-- 翻译自 README.md,对应提交 aaddbbcd。英文 README 是准确来源。 -->
+<!-- 翻译自 README.md,对应提交 d392770b。英文 README 是准确来源。 -->
 
 <h1 align="center"><img src="media/logo.svg" alt="Noyce logo" width="56" align="absmiddle"> Noyce</h1>
 
@@ -70,6 +70,38 @@ Windows 安装程序没有 Authenticode 签名,SmartScreen 可能会提示警告
 下面每一段演示都是真实应用在虚构演示数据上运行的画面。
 
 <table>
+<tr>
+<td width="40%" valign="top">
+
+<h3>工作区、编辑器与终端</h3>
+
+把面板排成网格,用 Quick Open 跳到任意文件,在 Monaco 里编辑,并在对话旁边的工作区终端里运行命令。
+
+<a href="https://noyce.dev/docs">了解更多</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/workspace.webp" type="image/webp"><img src="media/workspace.poster.jpg" alt="用 Quick Open 把文件打开到编辑器里,下方是工作区终端" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>Git 面板</h3>
+
+无需离开 Noyce,就能暂存更改、写提交说明并提交。分支、暂存栈和最近提交都在同一个面板里。
+
+<a href="https://noyce.dev/docs">了解更多</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/git.webp" type="image/webp"><img src="media/git.poster.jpg" alt="在 Git 面板里暂存一个已修改的文件,并带说明提交" width="100%"></picture>
+
+</td>
+</tr>
 <tr>
 <td width="40%" valign="top">
 
@@ -185,6 +217,22 @@ Claude Code 的额度快用完了。按一下,对话就会带着目标和已修�
 <tr>
 <td width="40%" valign="top">
 
+<h3>机器人</h3>
+
+添加一个接收 Slack、GitHub 或 Linear 请求的机器人。你列出的人发起的请求会立即运行,否则每个请求都要等你批准。
+
+<a href="https://noyce.dev/docs">了解更多</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/bots.webp" type="image/webp"><img src="media/bots.poster.jpg" alt="自动化中的机器人标签页和 Add a bot 表单" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
 <h3>插件</h3>
 
 添加插件来提供配色主题、提示、终端智能体预设和面板。启用前,Noyce 会显示每个插件会添加什么、可以访问什么。
@@ -195,6 +243,70 @@ Claude Code 的额度快用完了。按一下,对话就会带着目标和已修�
 <td width="60%">
 
 <picture><source srcset="media/plugins.webp" type="image/webp"><img src="media/plugins.poster.jpg" alt="插件设置页,有两个已安装的插件和 Add a plugin 对话框" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>MCP 服务器</h3>
+
+只维护一份 MCP 服务器列表,Noyce 会把它加到每个对话中,无论由哪个智能体运行。
+
+<a href="https://noyce.dev/docs">了解更多</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/mcp.webp" type="image/webp"><img src="media/mcp.poster.jpg" alt="设置中的 MCP 服务器页面" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>项目信任</h3>
+
+为每个项目选择 Ask、Trust edits 或 Trust fully。选择 Trust fully 时,保存前会先显示警告。
+
+<a href="https://noyce.dev/docs">了解更多</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/trust.webp" type="image/webp"><img src="media/trust.poster.jpg" alt="先选择 Trust edits,再选择 Trust fully 并显示警告" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>报告问题</h3>
+
+在状态栏里发送错误报告或反馈。只有勾选才会附上日志,并且会先显示脱敏后的预览。
+
+<a href="https://noyce.dev/docs">了解更多</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/report.webp" type="image/webp"><img src="media/report.poster.jpg" alt="在报告问题表单中输入消息并勾选 Include Noyce logs" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>首次运行检查</h3>
+
+首次运行时,Noyce 会检查每个智能体命令行,并显示修复缺失步骤的命令。
+
+<a href="https://noyce.dev/docs">了解更多</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/onboarding.webp" type="image/webp"><img src="media/onboarding.poster.jpg" alt="首次运行设置正在检查已安装的智能体命令行" width="100%"></picture>
 
 </td>
 </tr>
@@ -219,14 +331,11 @@ Claude Code 的额度快用完了。按一下,对话就会带着目标和已修�
 ### 其他功能
 
 - **工作树。** 每个智能体都可以在自己的工作树中运行,分支显示在对话标题栏里。
-- **工作区与编辑器。** 最多九行九列的网格,可放置概览、文件、更改、Git、终端和浏览器面板,支持布局预设、带诊断的 Monaco 和 Quick Open。
-- **终端。** 工作区终端和智能体终端,用于原生提示和登录。
+- **对比。** 把一个请求同时发给两个智能体,各自在自己的工作树中运行,保留你更喜欢的答案。
+- **侧边对话。** 选中回复中的文字,在侧边对话里提问,不打扰主对话。
+- **活动流。** 汇总各工作树中智能体所做的事,需要你处理的条目排在最上面。
 - **浏览器面板与 Annotate。** 在桌面应用中,可在页面上标注笔记,并连同截图和元素代码一起发给智能体。
-- **机器人。** 机器人可以接收来自 Slack、GitHub 和 Linear 的请求。你列出的人发起的请求会立即运行,否则每个请求都要等你批准。GitLab、Bitbucket 和 Jira 是拉取请求与问题的集成,不是机器人。
-- **项目信任。** 按项目设置 Ask、Trust edits 或 Trust fully。
-- **MCP 服务器。** 一份 MCP 服务器列表,Noyce 会把它加到每个对话中。
 - **远程主机。** 用 `noyce host` 注册无界面主机,或通过 SSH 运行智能体。
-- **报告问题。** 状态栏里的旗标按钮会发送消息;只有勾选才会附上日志,并且会先显示脱敏后的预览。
 - **`noyce` 命令行。** 用脚本控制工作树、会话、工作者、计划任务和浏览器。
 
 ## 支持的智能体
