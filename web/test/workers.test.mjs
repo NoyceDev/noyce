@@ -70,7 +70,7 @@ test('a plan says how far it is and what each waiting worker waits for', () => {
   const p = plan([node('w1', 'completed'), node('w2', 'running'), node('w3', 'pending', { depends_on: ['w1', 'w2'] }), node('w4', 'pending'), node('w5', 'failed')]);
   assert.equal(planProgress(p), '1 of 5 workers done · 1 failed');
   assert.equal(planWorkerState(p, p.workers[2]), 'Waiting for earlier workers');
-  assert.equal(planWorkerState(p, p.workers[3]), 'Waiting for a free slot');
+  assert.equal(planWorkerState(p, p.workers[3]), 'Waiting for an open slot');
   assert.equal(planWorkerState(p, p.workers[1]), 'Working');
   assert.equal(planWorkerState({ ...p, state: 'draft' }, p.workers[3]), 'Not started');
   assert.equal(planWorkerStart(p, p.workers[2]), 'After Worker 1 and Worker 2');
