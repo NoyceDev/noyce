@@ -1598,8 +1598,8 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
             crate::api::activity_remote_command(db, &request).await
         }
         Some(
-            "repo_files" | "repo_file" | "save_repo_file" | "open_in_editor" | "lsp_diagnostics"
-            | "lsp_cancel",
+            "repo_files" | "repo_file" | "save_repo_file" | "open_in_editor" | "open_file"
+            | "reveal_file" | "lsp_diagnostics" | "lsp_cancel",
         ) => crate::workspace_files::remote_command(db, &request).await,
         Some("changes") => crate::session_changes::remote_command(db, &request).await,
         Some("artifacts") => crate::session_artifacts::remote_command(db, &request).await,

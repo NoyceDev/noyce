@@ -31,6 +31,7 @@ import {
   type FoldItem,
 } from './diff-nav';
 import { agentName } from './format';
+import { OpenExternalFile } from './OpenExternalFile';
 import { Icon } from './Icon';
 import { usePref } from './prefs';
 import { formatProofSummary, ProofSection } from './ProofSection';
@@ -959,7 +960,9 @@ export function DiffView({
           </details>
         )}
         {change.git?.binary ? (
-          <p className="ov-empty" style={{ padding: 16 }}>Binary file changed. A line diff is not available.</p>
+          change.state === 'deleted'
+          ? <p className="ov-empty" style={{ padding: 16 }}>Binary file deleted. A line diff is not available.</p>
+          : <OpenExternalFile source={source} sessionId={sessionId} path={change.file} what="Binary file changed. A line diff is not available. Noyce can't show this file type here." compact />
         ) : shortRows.length === 0 ? (
           <p className="ov-empty" style={{ padding: 16 }}>Diff is unavailable or too large to display inline.</p>
         ) : (

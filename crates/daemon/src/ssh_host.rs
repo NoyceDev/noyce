@@ -940,6 +940,9 @@ pub(crate) async fn files_command(db: &Db, session_id: &str, request: &Value) ->
             "lsp_cancel" => {
                 json!({"type": "lsp_cancel_ack", "request_id": request["request_id"], "cancelled": false})
             }
+            "open_file" | "reveal_file" => {
+                json!({"type": "error", "code": "remote", "message": "This file is on another machine, so Noyce cannot open it with an app on this computer. Save it to your device from the viewer, or open it in the workspace terminal."})
+            }
             "open_in_editor" => {
                 json!({"type": "error", "code": "remote", "message": "This file is on another machine, so an app on this computer cannot open it. Edit it here in Files, or in the workspace terminal."})
             }

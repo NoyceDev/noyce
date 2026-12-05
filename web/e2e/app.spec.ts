@@ -812,8 +812,10 @@ test('links in a reply never replace the app: files open in the file pane, web l
   await expect(page.locator('.sidebar, .titlebar').first()).toBeVisible();
   await text.getByRole('link', { name: 'the docs' }).click();
   expect(page.url()).toBe(before);
+  // Without the desktop app's browser there is no Noyce browser pane, so the link opens in a new tab.
+  const popup = page.waitForEvent('popup');
   await text.getByRole('link', { name: 'GitHub' }).click();
-  await expect(page.locator('[data-pane^="browser:"]')).toBeVisible();
+  await popup;
   expect(page.url()).toBe(before);
 });
 

@@ -38,6 +38,8 @@ import { useWorkspaceLayout } from '../ui/WorkspaceLayout';
 import { useDismissMenus } from '../ui/dismiss';
 import { OPEN_SETUP_EVENT, SetupChecklist, SetupWizard, focusWhenShown, useSetup } from '../ui/Onboarding';
 import { demoBackend, desktopBackend } from '../data/onboarding';
+import { installLinkClicks } from '../ui/links';
+import { LinkMenu } from '../ui/LinkMenu';
 import { freshState as freshSetupState, type StepId } from '../ui/setup-flow';
 
 type Route = { view: 'home' | 'chat' | 'insights' | 'automations' | 'compare'; chatId: string | null };
@@ -179,6 +181,7 @@ const LINK_TEXT: Record<string, string> = {
  */
 export function App({ source, embedded = false, setupDemo = false }: { source: Source; embedded?: boolean; setupDemo?: false | 'local' | 'wsl' }) {
   useDismissMenus();
+  useEffect(() => installLinkClicks(), []);
   const [link, setLink] = useState(source.connection?.state ?? 'ready');
   const [hostSnap, setHostSnap] = useState(() => ({
     name: source.connection?.desktopName || '',
@@ -680,6 +683,7 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
           }} />
       )}
       {toast &&<div className="toast" role="status" onAnimationEnd={() => setToast('')}>{toast}</div>}
+      <LinkMenu />
     </div>
   );
 }

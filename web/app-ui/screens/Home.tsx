@@ -329,7 +329,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
               {preview.kind === 'image' && preview.dataUrl && <img src={preview.dataUrl} alt={preview.name} style={{ maxWidth: '100%', maxHeight: '62vh', objectFit: 'contain' }} />}
               {preview.kind === 'pdf' && preview.dataUrl && <iframe title={preview.name} src={preview.dataUrl} sandbox="" style={{ width: '100%', height: '60vh', border: 0 }} />}
               {preview.kind === 'text' && <pre style={{ margin: 0, overflow: 'auto', maxHeight: '62vh', fontSize: 12 }}>{preview.content || ''}</pre>}
-              {preview.kind === 'binary' && <p className="small faint">Binary file preview unavailable.</p>}
+              {preview.kind === 'binary' && <p className="small faint">Noyce can't show this file type here. It is still attached, and the agent can read it once you send.</p>}
             </div>
           </div>
         )}
