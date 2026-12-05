@@ -2,14 +2,8 @@
 
 use super::*;
 
-impl Database {
-    /// Queries the latest quota pool snapshot for each distinct `(provider, limit_id, window)`.
-    ///
-    /// # Errors
-    /// Returns [`Error`] if query execution fails.
-    pub fn get_latest_quota_snapshots(&self) -> Result<Vec<QuotaSnapshot>, Error> {
-        let mut stmt = self.conn.prepare(
-            r#"
+/// The newest reading of each limit per account; served by `idx_quota_latest`.
+const LATEST_QUOTA_SQL: &str = r#"
             SELECT q1.provider, q1.limit_id, q1.window, q1.used_pct, q1.resets_at, q1.plan, q1.basis, q1.observed_at, q1.origin
             FROM quota_snapshot q1
             JOIN (
@@ -22,8 +16,15 @@ impl Database {
                 AND q1.origin = q2.origin
                 AND q1.observed_at = q2.max_obs
             ORDER BY q1.provider, q1.limit_id, q1.origin
-            "#,
-        )?;
+            "#;
+
+impl Database {
+    /// Queries the latest quota pool snapshot for each distinct `(provider, limit_id, window)`.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if query execution fails.
+    pub fn get_latest_quota_snapshots(&self) -> Result<Vec<QuotaSnapshot>, Error> {
+        let mut stmt = self.conn.prepare(LATEST_QUOTA_SQL)?;
 
         let rows = stmt.query_map([], |row| {
             let win_str: String = row.get(2)?;
@@ -248,7 +249,25 @@ impl Database {
 
 #[cfg(test)]
 mod tests {
-    use super::{Database, SourceCheckpoint};
+    use super::{Database, LATEST_QUOTA_SQL, SourceCheckpoint};
+
+    /// The latest-reading query runs several times a second, so it must stream from its index
+    /// instead of grouping the whole snapshot history in a temporary B-tree.
+    #[test]
+    fn latest_quota_query_reads_its_index_without_a_group_by_sort() {
+        let db = Database::open_in_memory().expect("db");
+        let plan: Vec<String> = db
+            .conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {LATEST_QUOTA_SQL}"))
+            .expect("plan")
+            .query_map([], |row| row.get::<_, String>(3))
+            .expect("rows")
+            .collect::<Result<_, _>>()
+            .expect("plan rows");
+        let plan = plan.join("\n");
+        assert!(plan.contains("COVERING INDEX idx_quota_latest"), "{plan}");
+        assert!(!plan.contains("TEMP B-TREE FOR GROUP BY"), "{plan}");
+    }
     use chrono::Utc;
     use noyce_core::TrustLevel;
 
