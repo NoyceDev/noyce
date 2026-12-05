@@ -69,7 +69,7 @@ try {
   // A fresh install opens the setup wizard; skip it so the rest of the app can be reached.
   const setup = page.locator('.setup-backdrop');
   if (await setup.isVisible().catch(() => false)) {
-    await setup.getByRole('button', { name: 'Close', exact: true }).click();
+    await setup.getByRole('button', { name: /^Close setup/ }).click();
     await setup.waitFor({ state: 'hidden', timeout: 10000 }).catch(() => {});
   }
   sh('screencapture', ['-x', path.join(out, '1-desktop-menu-bar.png')]);
