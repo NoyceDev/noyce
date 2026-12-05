@@ -3,7 +3,7 @@ import { clampBrowserBounds, EmbeddedBrowserController, isAllowedBrowserNavigati
 import { configureBrowserProfile, type BrowserProfile } from './browser-session';
 import { randomUUID } from 'node:crypto';
 import { mkdir, realpath, writeFile } from 'node:fs/promises';
-import { closeSync, existsSync, mkdirSync, openSync, renameSync, statSync } from 'node:fs';
+import { closeSync, existsSync, readFileSync, mkdirSync, openSync, renameSync, statSync } from 'node:fs';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { get, type IncomingMessage } from 'node:http';
 import * as path from 'node:path';
@@ -73,14 +73,17 @@ function noyceBinary(): string {
     : path.resolve(__dirname, '../../../target/debug', `noyce${extension}`);
 }
 
-// Offer once, on the first packaged launch, to put `noyce` on PATH for terminals (macOS and Linux).
+// Offer once to put `noyce` on PATH for terminals (macOS and Linux), on the second packaged launch:
+// the first launch belongs to the setup wizard, and two prompts at once is one too many.
 async function offerCliOnce(parent: BrowserWindow): Promise<void> {
   if (!app.isPackaged) return;
   const marker = path.join(app.getPath('userData'), 'cli-offered');
-  if (existsSync(marker)) return;
+  const state = existsSync(marker) ? readFileSync(marker, 'utf8').trim() : '';
+  if (state === 'offered') return;
   const status = await cliStatus(process.platform, app.getPath('home'), noyceBinary()).catch(() => null);
   if (!status?.supported || status.installed) return;
-  await writeFile(marker, new Date().toISOString()).catch(() => {});
+  if (state !== 'launched') { await writeFile(marker, 'launched').catch(() => {}); return; }
+  await writeFile(marker, 'offered').catch(() => {});
   const mac = process.platform === 'darwin';
   const { response } = await dialog.showMessageBox(parent, {
     type: 'question', buttons: ['Add command', 'Not now'], defaultId: 0, cancelId: 1,

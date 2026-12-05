@@ -43,10 +43,11 @@ setTimeout(() => {
 
 // The one-time "Use Noyce from your terminal?" offer is a sheet on macOS and blocks the window;
 // mark it as shown so the test drives Settings instead. (Its screenshot is not needed here.)
-for (const name of ['Noyce', 'noyce-desktop']) {
-  const dir = path.join(os.homedir(), 'Library', 'Application Support', name);
+// The desktop keeps its data under its pre-rename id, gnomcode-desktop.
+{
+  const dir = path.join(os.homedir(), 'Library', 'Application Support', 'gnomcode-desktop');
   mkdirSync(dir, { recursive: true });
-  writeFileSync(path.join(dir, 'cli-offered'), 'smoke test');
+  writeFileSync(path.join(dir, 'cli-offered'), 'offered');
 }
 
 const port = 9333;
@@ -65,6 +66,9 @@ try {
   if (!page) throw new Error('The app window never loaded the local console.');
   await page.locator('.titlebar').waitFor({ timeout: 60000 });
   await sleep(3000);
+  // A fresh install opens the setup wizard; skip it so the rest of the app can be reached.
+  const skip = page.getByRole('button', { name: 'Skip', exact: true });
+  if (await skip.isVisible().catch(() => false)) { await skip.click(); await sleep(1000); }
   sh('screencapture', ['-x', path.join(out, '1-desktop-menu-bar.png')]);
 
   // #580: the title bar reserves room for the traffic lights only outside full screen.

@@ -9,7 +9,7 @@ Fixes for the desktop app on macOS and Linux, and a way to uninstall cleanly.
 - The "This desktop is signed out" banner has a Close button, and stays closed on that device. Sign in later from Settings > Account.
 
 ### Fixes
-- The desktop app now adds the `noyce` command for terminals on macOS (`/usr/local/bin/noyce`, asking for your password if that folder needs it) and from the Linux zip (`~/.local/bin/noyce`). It offers this once on first launch, and Settings > General has an Add command button. The Debian package links `/usr/bin/noyce` itself.
+- The desktop app now adds the `noyce` command for terminals on macOS (`/usr/local/bin/noyce`, asking for your password if that folder needs it) and from the Linux zip (`~/.local/bin/noyce`). It offers this once, the next time you open Noyce after setup, and Settings > General has an Add command button. The Debian package links `/usr/bin/noyce` itself.
 - The macOS menu bar icon is menu bar size and follows the menu bar's light or dark look. The number of running sessions shows beside it.
 - In macOS full screen, the title bar no longer leaves an empty gap where the hidden window buttons would be.
 - The Include Noyce logs and Include device details checkboxes in Report a problem are checkboxes again, not full-width bars.
