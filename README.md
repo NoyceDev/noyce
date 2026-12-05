@@ -71,6 +71,38 @@ Every clip below is the real app running on made-up demo data.
 <tr>
 <td width="40%" valign="top">
 
+<h3>Workspace, editor and terminals</h3>
+
+Dock panes in a grid, jump to any file with Quick Open, edit in Monaco and run commands in a workspace terminal next to the chat.
+
+<a href="https://noyce.dev/docs">Learn more</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="docs/readme/media/workspace.webp" type="image/webp"><img src="docs/readme/media/workspace.poster.jpg" alt="Opening a file with Quick Open into the editor, with a workspace terminal below it" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>Git pane</h3>
+
+Stage changes, write a commit message and commit without leaving Noyce. Branches, stashes and recent commits sit in the same pane.
+
+<a href="https://noyce.dev/docs">Learn more</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="docs/readme/media/git.webp" type="image/webp"><img src="docs/readme/media/git.poster.jpg" alt="Staging a changed file in the Git pane and committing it with a message" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
 <h3>Limits and fallback</h3>
 
 Claude Code is close to its limit. One press moves the chat to Codex with a short briefing of the goal and the changed files.
@@ -183,6 +215,22 @@ Run a prompt on a schedule or when something happens on GitHub, and review what 
 <tr>
 <td width="40%" valign="top">
 
+<h3>Bots</h3>
+
+Add a bot that takes requests from Slack, GitHub or Linear. People you list run right away, or every request waits for your approval.
+
+<a href="https://noyce.dev/docs">Learn more</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="docs/readme/media/bots.webp" type="image/webp"><img src="docs/readme/media/bots.poster.jpg" alt="The Bots tab in Automations and the Add a bot form" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
 <h3>Plugins</h3>
 
 Add plugins for colour themes, prompts, terminal agent presets and panels. Noyce shows what each one adds and may access before it turns on.
@@ -193,6 +241,70 @@ Add plugins for colour themes, prompts, terminal agent presets and panels. Noyce
 <td width="60%">
 
 <picture><source srcset="docs/readme/media/plugins.webp" type="image/webp"><img src="docs/readme/media/plugins.poster.jpg" alt="The Plugins settings with two installed plugins and the Add a plugin dialog" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>MCP servers</h3>
+
+Keep one list of MCP servers and Noyce adds it to every chat, whichever agent runs it.
+
+<a href="https://noyce.dev/docs">Learn more</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="docs/readme/media/mcp.webp" type="image/webp"><img src="docs/readme/media/mcp.poster.jpg" alt="The MCP servers page in Settings" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>Project trust</h3>
+
+Choose Ask, Trust edits or Trust fully for each project. Trust fully shows a warning before you save it.
+
+<a href="https://noyce.dev/docs">Learn more</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="docs/readme/media/trust.webp" type="image/webp"><img src="docs/readme/media/trust.poster.jpg" alt="Choosing Trust edits, then Trust fully with its warning" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>Report a problem</h3>
+
+Send a bug report or feedback from the status bar. Logs are attached only if you tick them, and you see a redacted preview first.
+
+<a href="https://noyce.dev/docs">Learn more</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="docs/readme/media/report.webp" type="image/webp"><img src="docs/readme/media/report.poster.jpg" alt="Typing a message in the Report a problem form and ticking Include Noyce logs" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>First-run checks</h3>
+
+On first run Noyce checks each agent CLI and shows the command that fixes a missing step.
+
+<a href="https://noyce.dev/docs">Learn more</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="docs/readme/media/onboarding.webp" type="image/webp"><img src="docs/readme/media/onboarding.poster.jpg" alt="The first-run setup checking which agent CLIs are installed" width="100%"></picture>
 
 </td>
 </tr>
@@ -217,14 +329,11 @@ Open the same workspace from a phone or any browser through an end-to-end encryp
 ### Also included
 
 - **Worktrees.** Every agent can run in its own worktree, with its branch shown in the chat header.
-- **Workspace and editor.** A grid of up to nine rows and columns for the Overview, Files, Changes, Git, Terminal and Browser panes, layout presets, Monaco with diagnostics and Quick Open.
-- **Terminals.** A workspace terminal and an agent terminal for native prompts and sign-in.
+- **Compare.** Send one request to two agents, each in its own worktree, and keep the answer you prefer.
+- **Side chat.** Select text in a reply and ask a question in a side chat without disturbing the main one.
+- **Activity feed.** One feed of what agents did, across worktrees, with the items that need you at the top.
 - **Browser pane and Annotate.** In the desktop app, pin notes on a page and send them with a screenshot and the element code to the agent.
-- **Bots.** Bots that take requests from Slack, GitHub and Linear. People you list run right away, or every request waits for your approval. GitLab, Bitbucket and Jira are pull request and issue integrations, not bots.
-- **Project trust.** Ask, Trust edits or Trust fully, set per project.
-- **MCP servers.** One list of MCP servers that Noyce adds to every chat.
 - **Remote hosts.** Enroll a headless host with `noyce host`, or run agents over SSH.
-- **Report a problem.** A flag in the status bar sends a message, with logs only if you tick them, shown first with a redacted preview.
 - **The `noyce` CLI.** Script worktrees, sessions, workers, schedules and the browser.
 
 ## Works with
