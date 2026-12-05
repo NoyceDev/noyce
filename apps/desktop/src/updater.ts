@@ -66,12 +66,25 @@ export function verifyStagedInstaller(
   }
 }
 
+/**
+ * Arguments for the staged installer. The Windows setup (Inno Setup) runs without questions,
+ * shows its progress, closes Noyce if it still holds files, never restarts Windows, and starts
+ * Noyce again when it finishes (/RELAUNCH). Other installers are opened as they are.
+ */
+export function installerArguments(stagedPath: string, platform: NodeJS.Platform = process.platform): string[] {
+  if (platform === 'win32' && path.extname(stagedPath).toLowerCase() === '.exe') {
+    return ['/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/RELAUNCH'];
+  }
+  return [];
+}
+
 export function launchVerifiedInstaller(
   stagedPath: string,
   spawner: InstallerSpawner = (cmd, args, opts) => spawn(cmd, [...args], opts),
+  platform: NodeJS.Platform = process.platform,
 ): boolean {
   try {
-    const child = spawner(stagedPath, [], {
+    const child = spawner(stagedPath, installerArguments(stagedPath, platform), {
       detached: true,
       stdio: 'ignore',
       windowsHide: false,

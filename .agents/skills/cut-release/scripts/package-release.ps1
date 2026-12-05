@@ -5,14 +5,11 @@ $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "../../../..")).Path
 Set-Location $RepoRoot
 & python scripts/test-package-checksums.py
 if ($LASTEXITCODE -ne 0) { throw "Release checksum regression failed" }
-$SetupSource = Get-Content "scripts/Setup.cs" -Raw
-if ($SetupSource -notmatch 'AssemblyVersion\("(\d+\.\d+\.\d+)\.0"\)') { throw "Missing installer version" }
-$SourceVersion = $Matches[1]
+$SourceVersion = (Get-Content "apps/desktop/package.json" -Raw | ConvertFrom-Json).version
+if ($SourceVersion -notmatch '^\d+\.\d+\.\d+$') { throw "Missing desktop version" }
 if ($Version -and $Version -ne $SourceVersion) { throw "Bump all versions before packaging" }
 $Version = $SourceVersion
 $Cargo = (Get-Command cargo.exe -ErrorAction Stop).Source
-$Csc = Join-Path $env:WINDIR "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
-if (-not (Test-Path $Csc)) { throw ".NET Framework C# compiler is required" }
 $Out = Join-Path $RepoRoot "web/public/downloads"
 & powershell -NoProfile -File scripts/check-tray.ps1
 if ($LASTEXITCODE -ne 0) { throw "Native tray icon regression failed" }
@@ -65,45 +62,19 @@ Copy-Item "$Out/THIRD_PARTY_NOTICES.html" (Join-Path $DesktopStaging "THIRD_PART
 if ($LASTEXITCODE -ne 0) { throw "Electron runtime preparation failed" }
 & node apps/desktop/desktop-notices.cjs
 if ($LASTEXITCODE -ne 0) { throw "Desktop notices staging failed" }
-& npm run package --prefix apps/desktop
-if ($LASTEXITCODE -ne 0) { throw "Electron packaging failed" }
-$DesktopPackage=Join-Path $RepoRoot "apps/desktop/out/Noyce-win32-x64"
-$DesktopZip=Join-Path $DesktopStaging "desktop.zip"
-Compress-Archive -Path (Join-Path $DesktopPackage "*") -DestinationPath $DesktopZip -Force -CompressionLevel Optimal
-$CompilerArgs = @(
-    "/target:winexe", "/platform:x64", "/optimize+", "/win32icon:$RepoRoot/scripts/noyce.ico",
-    "/reference:System.Windows.Forms.dll", "/reference:System.Drawing.dll", "/reference:System.IO.Compression.dll",
-    "/resource:$NativeExe,noyce.exe", "/resource:$HookExe,noyce-hook.exe",
-    "/resource:$LegacyExe,gnomcode.exe", "/resource:$LegacyHookExe,gnomcode-hook.exe",
-    "/resource:$DesktopZip,desktop.zip",
-    "/resource:$RepoRoot/scripts/tray.ps1,tray.ps1", "/resource:$RepoRoot/scripts/noyce.ico,noyce.ico", "/resource:$RepoRoot/scripts/noyce-tray.ico,noyce-tray.ico",
-    "/resource:$RepoRoot/web/public/icons/noyce-512.png,noyce-mark.png",
-    "/resource:$RepoRoot/scripts/run-tray.vbs,run-tray.vbs", "/resource:$RepoRoot/scripts/open-console.vbs,open-console.vbs",
-    "/resource:$RepoRoot/scripts/open-dashboard.vbs,open-dashboard.vbs", "/resource:$RepoRoot/LICENSE,LICENSE",
-    "/resource:$RepoRoot/scripts/open-folder.ps1,open-folder.ps1",
-    "/resource:$RepoRoot/web/public/downloads/THIRD_PARTY_NOTICES.html,THIRD_PARTY_NOTICES.html",
-    "/out:$Out/Noyce-Setup.exe", "$RepoRoot/scripts/Setup.cs"
-)
-# Framework csc parses forward slashes in source paths as compiler switches.
-$CompilerArgs = @($CompilerArgs | ForEach-Object { if ($_.StartsWith('/')) { '/' + $_.Substring(1).Replace('/', '\') } else { $_.Replace('/', '\') } })
-& $Csc $CompilerArgs
-if ($LASTEXITCODE -ne 0) { throw "Native installer compilation failed" }
-$Checker = Join-Path ([IO.Path]::GetTempPath()) ("noyce-check-" + [Guid]::NewGuid().ToString("N") + ".exe")
+# The setup wizard (Inno Setup 6, apps/desktop/installer/windows). Set INNO_SETUP_COMPILER if ISCC.exe is not
+# in an Inno Setup 6 install folder or on PATH.
+Push-Location (Join-Path $RepoRoot "apps/desktop")
 try {
-    & $Csc "/out:$Checker" (Resolve-Path "$RepoRoot/scripts/check-installer-payload.cs").Path
-    if ($LASTEXITCODE -ne 0) { throw "Installer verification helper compilation failed" }
-    & $Checker "$Out/Noyce-Setup.exe" $NativeExe "$Out/THIRD_PARTY_NOTICES.html" "$Version.0" "$RepoRoot/LICENSE"
-    if ($LASTEXITCODE -ne 0) { throw "Installer payload verification failed" }
-} finally { Remove-Item $Checker -Force -ErrorAction SilentlyContinue }
-
-try {
-    & $Csc /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "/out:$Checker" (Resolve-Path "$RepoRoot/scripts/check-installer-options.cs").Path
-    if ($LASTEXITCODE -ne 0) { throw "Installer options checker compilation failed" }
-    & $Checker "$Out/Noyce-Setup.exe"
-    if ($LASTEXITCODE -ne 0) { throw "Installer options verification failed" }
-    & powershell -NoProfile -File "$RepoRoot/scripts/check-open-folder.ps1"
-    if ($LASTEXITCODE -ne 0) { throw "Explorer launcher verification failed" }
-} finally { Remove-Item $Checker -Force -ErrorAction SilentlyContinue }
+  & npm run make:windows
+  if ($LASTEXITCODE -ne 0) { throw "Windows installer build failed" }
+} finally { Pop-Location }
+Copy-Item (Join-Path $RepoRoot "apps/desktop/out/make/inno/x64/Noyce-Setup.exe") "$Out/Noyce-Setup.exe" -Force
+& powershell -NoProfile -ExecutionPolicy Bypass -File "$RepoRoot/apps/desktop/installer/windows/test-migrate-legacy.ps1"
+if ($LASTEXITCODE -ne 0) { throw "Installer migration checks failed" }
+# -Sandbox keeps the test away from a Noyce install already on this machine.
+& powershell -NoProfile -ExecutionPolicy Bypass -File "$RepoRoot/apps/desktop/installer/windows/test-installer.ps1" -Installer "$Out/Noyce-Setup.exe" -Sandbox
+if ($LASTEXITCODE -ne 0) { throw "Installer install and uninstall checks failed" }
 
 & python scripts/package-artifacts.py --windows-exe $NativeExe --windows-setup "$Out/Noyce-Setup.exe"
 if ($LASTEXITCODE -ne 0) { throw "Release archive and checksum generation failed" }

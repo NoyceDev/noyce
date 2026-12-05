@@ -28,11 +28,6 @@ function write(relPath, content) {
 }
 
 function getCurrentVersion() {
-  const setupCs = read("scripts/Setup.cs");
-  if (setupCs) {
-    const match = setupCs.match(/AssemblyVersion\("(\d+\.\d+\.\d+)\.?\d*"\)/);
-    if (match) return match[1];
-  }
   const cargoToml = read("Cargo.toml");
   if (cargoToml) {
     const match = cargoToml.match(/\[workspace\.package\][\s\S]*?version\s*=\s*"([^"]+)"/);
@@ -90,19 +85,6 @@ if (cargo) {
   );
   write(cargoPath, cargo);
   results.push({ file: cargoPath, detail: `[workspace.package] version = "${newVersion}"` });
-}
-
-// 2. scripts/Setup.cs
-const setupPath = "scripts/Setup.cs";
-let setup = read(setupPath);
-if (setup) {
-  setup = setup
-    .replace(/AssemblyVersion\("[^"]+"\)/g, `AssemblyVersion("${newVersion}.0")`)
-    .replace(/AssemblyFileVersion\("[^"]+"\)/g, `AssemblyFileVersion("${newVersion}.0")`)
-    .replace(/lblVer\.Text = "v[^ ]+  ·  64-bit Native";/, `lblVer.Text = "v${newVersion}  ·  64-bit Native";`)
-    .replace(/key\.SetValue\("DisplayVersion", "[^"]+"\);/, `key.SetValue("DisplayVersion", "${newVersion}");`);
-  write(setupPath, setup);
-  results.push({ file: setupPath, detail: `Assembly & GUI DisplayVersion -> "${newVersion}"` });
 }
 
 // 3. web/package.json

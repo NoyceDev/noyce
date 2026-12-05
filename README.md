@@ -57,11 +57,11 @@ npm install -g @noycedev/cli
 curl -fsSL https://noyce.dev/downloads/install.sh | bash
 ```
 
-Desktop ZIPs are available for macOS Intel/Apple Silicon and Linux x64, with a Debian/Ubuntu `.deb` installer. On Alpine/musl, use npm or the static musl archive; the shell installer currently targets glibc Linux. The npm package `noyce` installs one of seven platform packages (Windows x64 and arm64, macOS x64 and arm64, Linux x64, arm64 and x64 musl). CLI tarball archives (`darwin-aarch64`, `darwin-x86_64`, `linux-x86_64`, `linux-aarch64`, `linux-x86_64-musl`) and `SHA256SUMS` are also published on the [Releases page](https://github.com/NoyceDev/noyce/releases) and [Downloads](https://noyce.dev/downloads).
+On macOS, open the `.dmg` for your Mac (Apple Silicon or Intel) and drag Noyce to Applications; desktop ZIPs are also available for macOS and Linux x64, with a Debian/Ubuntu `.deb` installer. On Alpine/musl, use npm or the static musl archive; the shell installer currently targets glibc Linux. The npm package `noyce` installs one of seven platform packages (Windows x64 and arm64, macOS x64 and arm64, Linux x64, arm64 and x64 musl). CLI tarball archives (`darwin-aarch64`, `darwin-x86_64`, `linux-x86_64`, `linux-aarch64`, `linux-x86_64-musl`) and `SHA256SUMS` are also published on the [Releases page](https://github.com/NoyceDev/noyce/releases) and [Downloads](https://noyce.dev/downloads).
 
 ### Windows
 
-Download `Noyce-Setup.exe` or the `Noyce-v<version>-windows-x64.zip` archive from [Releases](https://github.com/NoyceDev/noyce/releases) or [Downloads](https://noyce.dev/downloads), or run:
+Download `Noyce-Setup.exe` or the `Noyce-v<version>-windows-x64.zip` archive from [Releases](https://github.com/NoyceDev/noyce/releases) or [Downloads](https://noyce.dev/downloads). Setup is a wizard: it shows the license, installs per user in `%LOCALAPPDATA%\Programs\Noyce` by default (no administrator prompt; you can pick another folder), and offers a desktop shortcut, starting Noyce at sign-in and the `noyce` command in PATH. It replaces an earlier Noyce install and keeps your data in `~/.noyce`. Uninstall from Settings > Apps > Installed apps. For scripted installs, run `Noyce-Setup.exe /VERYSILENT /TASKS="desktopicon,addtopath"`. Or run:
 
 ```powershell
 irm https://noyce.dev/downloads/install.ps1 | iex
@@ -111,7 +111,7 @@ What works in practice depends on your installed CLI version, authentication sta
 | :--- | :--- | :--- |
 | **Windows x64** | `Noyce-Setup.exe`, ZIP, `install.ps1`, npm | Verified locally & in CI (unsigned installer) |
 | **Windows ARM64** | CLI ZIP, npm | Static-runtime CLI; native ARM64 packed-install smoke tested |
-| **macOS (arm64, x64)** | Desktop ZIP, CLI `.tar.gz`, `install.sh`, npm | Built & smoke-tested in CI; unnotarized (Gatekeeper) |
+| **macOS (arm64, x64)** | Desktop `.dmg` and ZIP, CLI `.tar.gz`, `install.sh`, npm | Built & smoke-tested in CI; unnotarized (Gatekeeper) |
 | **Linux (x64, arm64)** | x64 desktop ZIP/DEB; CLI `.tar.gz`, `install.sh`, npm | Built & smoke-tested in CI; live DE tray/Wayland unverified |
 | **Android 8+** | Signed APK (phone companion) | Pairs with the desktop app; distributed outside the Play Store |
 

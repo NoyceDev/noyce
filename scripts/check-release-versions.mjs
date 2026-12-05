@@ -12,10 +12,8 @@ for(const [name,dependencyVersion] of Object.entries(shim.optionalDependencies))
  assert.equal(JSON.parse(await read(`npm/platform/${name.replace('@noycedev/cli-','')}/package.json`)).version,version,name);
 }
 assert.match(await read('Cargo.toml'),new RegExp('\\[workspace\\.package\\][\\s\\S]*?version = "'+version.replaceAll('.','\\.')+'"'));
-const setup=await read('scripts/Setup.cs');
-assert.ok(setup.includes(`AssemblyVersion("${version}.0")`));
-assert.ok(setup.includes(`"DisplayVersion", "${version}"`));
-assert.ok(setup.includes(`lblVer.Text = "v${version}`));
+// The Windows setup takes its version from apps/desktop/package.json at build time; it must not pin one.
+assert.doesNotMatch(await read('apps/desktop/installer/windows/noyce.iss'),/^AppVersion=\d/m,'Windows installer version must come from package.json');
 for(const extension of ['sh','ps1']) {
  const source=await read(`scripts/install.${extension}`);
  assert.equal(source,await read(`web/public/downloads/install.${extension}`),'public installer mirror');

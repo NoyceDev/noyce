@@ -30,7 +30,6 @@ node .agents/skills/cut-release/scripts/bump-version.mjs major
 | File | What Gets Updated |
 | :--- | :--- |
 | `Cargo.toml` | `[workspace.package] version = "X.Y.Z"` |
-| `scripts/Setup.cs` | `AssemblyVersion("X.Y.Z.0")`, `AssemblyFileVersion`, GUI badge `vX.Y.Z`, Windows Add/Remove Programs `DisplayVersion` |
 | `web/package.json` | `"version": "X.Y.Z"` |
 | `npm/package.json` | `"version": "X.Y.Z"` |
 | `npm/noyce/package.json` | `"version": "X.Y.Z"` |
@@ -62,7 +61,7 @@ npm run --prefix web release-pack
 This runs:
 1. `cargo.exe build -p noyce --release` (native 64-bit binary).
 2. Copies `target/release/noyce.exe` -> `web/public/downloads/noyce.exe`.
-3. `csc.exe` compiles `scripts/Setup.cs` -> `web/public/downloads/Noyce-Setup.exe` with embedded payload, 0.65x icon, and Windows Add or Remove Programs registration.
+3. `npm run make:windows` in `apps/desktop` packages the Electron app and compiles the Inno Setup 6 wizard (`apps/desktop/installer/windows/noyce.iss`, version from `apps/desktop/package.json`) -> `web/public/downloads/Noyce-Setup.exe`, then runs the migration test and a sandboxed install, reinstall and uninstall (`installer/windows/test-*.ps1`). Needs Inno Setup 6: install it, or set `INNO_SETUP_COMPILER` to `ISCC.exe`.
 4. `Compress-Archive` generates `web/public/downloads/Noyce-vX.Y.Z-windows-x64.zip`.
 5. `npm run build --prefix web` rebuilds Next.js static assets with the updated download routes.
 
@@ -101,7 +100,7 @@ This runs:
 5. **Post-Release Verification (Windows)**:
    - Smoke-test installer: `web/public/downloads/Noyce-Setup.exe`.
    - Verify Windows Settings -> "Installed apps" displays `Noyce` version `X.Y.Z`.
-   - Test `Noyce-Uninstall.exe` cleanly purges services, registry entries, and shortcuts.
+   - Uninstall from Settings > Apps and check the shortcuts, sign-in entry and PATH entry are gone and `~/.noyce` is untouched.
 
 6. **Finish the cross-platform release** (macOS/Linux binaries, npm packages, GitHub release, website, npm publish — everything that needs no secret, only an authenticated `gh`/`npm`/`vercel`):
    ```sh

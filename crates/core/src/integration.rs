@@ -99,13 +99,24 @@ pub fn is_own_status_line(command: &str) -> bool {
 /// Swaps a Gnomcode-era program path for its renamed sibling when `exists` says it is there.
 /// When there is no sibling (an npm install puts Noyce in a different package folder), the renamed
 /// program in `fallback_dir`, the folder of the running Noyce, is used instead.
+///
+/// A Noyce program path is only replaced when it is absolute and gone, which happens when an install
+/// moved (the Windows setup wizard replaces a Squirrel install under a different folder); it then
+/// points at the same program in `fallback_dir`.
 fn renamed_path(
     path: &str,
     exists: &impl Fn(&Path) -> bool,
     fallback_dir: Option<&Path>,
 ) -> Option<String> {
     let name = own_program_name(path)?;
-    let new_name = renamed_program(name)?;
+    let Some(new_name) = renamed_program(name) else {
+        if !Path::new(path).is_absolute() || exists(Path::new(path)) {
+            return None;
+        }
+        let fallback = fallback_dir?.join(name);
+        let fallback = fallback.to_string_lossy().into_owned();
+        return (fallback != path && exists(Path::new(&fallback))).then_some(fallback);
+    };
     let dir = &path[..path.len() - name.len()];
     let candidate = format!("{dir}{new_name}");
     if exists(Path::new(&candidate)) {
@@ -298,6 +309,48 @@ mod tests {
         );
         assert!(is_own_status_line(
             settings["statusLine"]["command"].as_str().unwrap()
+        ));
+    }
+
+    #[test]
+    fn points_a_moved_noyce_install_at_the_running_one() {
+        let gone = std::env::temp_dir()
+            .join("noyce-old-install")
+            .join("noyce-hook.exe");
+        let running = std::env::temp_dir().join("noyce-new-install");
+        let current = running.join("noyce-hook.exe");
+        let gone = gone.to_string_lossy().into_owned();
+        let mut settings = json!({
+            "hooks": {"PreToolUse": [{"hooks": [
+                {"type": "command", "command": gone, "args": ["hook"]},
+                {"type": "command", "command": "noyce-hook", "args": ["hook"]}
+            ]}]},
+            "statusLine": {"type": "command", "command": format!("\"{gone}\" statusline")}
+        });
+        let exists = |p: &Path| p == current.as_path();
+        assert!(rewrite_legacy_claude_settings(
+            &mut settings,
+            exists,
+            Some(&running)
+        ));
+        let current = current.to_string_lossy().into_owned();
+        assert_eq!(
+            settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
+            current.as_str()
+        );
+        assert_eq!(
+            settings["hooks"]["PreToolUse"][0]["hooks"][1]["command"], "noyce-hook",
+            "a program found on PATH is left alone"
+        );
+        assert_eq!(
+            settings["statusLine"]["command"],
+            format!("\"{current}\" statusline")
+        );
+        let exists = |p: &Path| p == Path::new(&current);
+        assert!(!rewrite_legacy_claude_settings(
+            &mut settings,
+            exists,
+            Some(&running)
         ));
     }
 

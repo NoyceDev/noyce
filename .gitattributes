@@ -3,6 +3,7 @@
 *.bat text eol=crlf
 *.jar binary
 *.png binary
+*.bmp binary
 *.ico binary
 *.icns binary
 *.db binary

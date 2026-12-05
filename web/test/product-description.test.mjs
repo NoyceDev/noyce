@@ -29,7 +29,7 @@ test('packages, store manifests and installers repeat the description word for w
     'pkg/scoop/noyce.json',
     'pkg/winget/noyce.yaml',
     'pkg/aur/PKGBUILD',
-    'scripts/Setup.cs',
+    'apps/desktop/installer/windows/noyce.iss',
     'web/public/manifest.webmanifest',
     'web/public/llms.txt',
     'web/public/.well-known/ai.txt',
@@ -50,7 +50,7 @@ test('the site and the README say the product was formerly Gnomcode', () => {
 });
 
 test('no retired product descriptions or names in user-facing files', () => {
-  const tracked = execFileSync('git', ['ls-files', 'README.md', 'docs', 'web/app', 'web/components', 'web/lib', 'web/content', 'web/public/llms.txt', 'web/public/.well-known', 'pkg', 'npm/noyce', 'scripts/Setup.cs', 'scripts/tray.ps1', 'crates/cli/src', 'apps/desktop/src'], { cwd: root, encoding: 'utf8' })
+  const tracked = execFileSync('git', ['ls-files', 'README.md', 'docs', 'web/app', 'web/components', 'web/lib', 'web/content', 'web/public/llms.txt', 'web/public/.well-known', 'pkg', 'npm/noyce', 'apps/desktop/installer/windows/noyce.iss', 'scripts/tray.ps1', 'crates/cli/src', 'apps/desktop/src'], { cwd: root, encoding: 'utf8' })
     .split('\n').filter((file) => file && !file.endsWith('docs/noyce-cutover.md'));
   const retired = /\bNoyce (IDE|ADE)\b|mission control for AI coding agents|Live mission control/i;
   const hits = tracked.filter((file) => retired.test(read(file)));

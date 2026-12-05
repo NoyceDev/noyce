@@ -12,7 +12,7 @@ export default function Page() {
     <DocPage
       path="/docs/updates"
       title="Update Noyce"
-      answer="Noyce checks noyce.dev for a new version when it starts and every 6 hours. On the Windows desktop app it downloads the installer in the background, verifies it, and installs it when you choose Restart to update or quit the app. On macOS and Linux, and for the CLI from npm, it tells you a new version is out and how to get it. Settings > About has Check now and the switch for automatic checks."
+      answer="Noyce checks noyce.dev for a new version when it starts and every 6 hours. On the Windows desktop app it downloads the installer in the background, verifies it, and installs it when you choose Restart to update or quit the app. Setup then runs without questions, shows its progress and opens Noyce again. On macOS and Linux, and for the CLI from npm, it tells you a new version is out and how to get it. Settings > About has Check now and the switch for automatic checks."
     >
       <section>
         <h2>{"Check for an update"}</h2>
