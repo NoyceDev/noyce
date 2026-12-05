@@ -164,3 +164,17 @@ test('sign-in failures explain connection, server and credential problems separa
   await submit.click();
   await expect(dialog.locator('.error')).toContainText('Check your email and password');
 });
+
+test('the signed-out banner can be closed, and stays closed after a reload', async ({ page, openApp }) => {
+  await page.route('**/api/v1/auth/session', (route) => route.request().method() === 'GET'
+    ? route.fulfill({ status: 200, contentType: 'application/json', json: { paired: false, email: null } })
+    : route.continue());
+  await openApp();
+  const banner = page.locator('.account-banner');
+  await expect(banner).toContainText('This desktop is signed out');
+  await banner.getByRole('button', { name: 'Close' }).click();
+  await expect(banner).toHaveCount(0);
+  await page.reload();
+  await expect(page.locator('.titlebar')).toBeVisible();
+  await expect(page.locator('.account-banner')).toHaveCount(0);
+});

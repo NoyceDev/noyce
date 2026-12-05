@@ -4,13 +4,14 @@
 
 <h2 align="center">Claude Code, Codex, Antigravity, OpenCode, 그리고 모든 CLI 에이전트를 나란히 실행하세요.</h2>
 
-<p align="center"><b><a href="https://github.com/NoyceDev/noyce/releases/latest">다운로드</a></b> &middot; <a href="https://noyce.dev">웹사이트</a> &middot; <a href="https://noyce.dev/docs">문서</a> &middot; <a href="https://noyce.dev/changelog">변경 내역</a></p>
+<p align="center"><b><a href="https://github.com/NoyceDev/noyce/releases/latest">다운로드</a></b> &middot; <a href="https://noyce.dev">웹사이트</a> &middot; <a href="https://noyce.dev/docs">문서</a> &middot; <a href="https://noyce.dev/changelog">변경 내역</a> &middot; <a href="https://discord.gg/PbGx9hz766">Discord</a></p>
 
 <p align="center">
   <a href="https://github.com/NoyceDev/noyce/releases/latest"><img src="https://img.shields.io/github/v/release/NoyceDev/noyce?color=ff4d00" alt="Latest release"></a>
   <a href="https://github.com/NoyceDev/noyce/releases"><img src="https://img.shields.io/github/downloads/NoyceDev/noyce/total?color=ff4d00" alt="Downloads"></a>
   <a href="https://github.com/NoyceDev/noyce/actions/workflows/ci.yml"><img src="https://github.com/NoyceDev/noyce/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache-2.0"></a>
+  <a href="https://discord.gg/PbGx9hz766"><img src="https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white" alt="Join the Noyce Discord"></a>
   <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-444" alt="Platforms: Windows, macOS, Linux, Android">
 </p>
 
@@ -363,8 +364,6 @@ Noyce는 설치되어 있는 공식 CLI를 실행합니다. 각 에이전트에�
 | **Linux x64** | deb, zip, CLI, npm | CI 빌드와 패키지 스모크 테스트 |
 | **Linux arm64** | CLI, npm | CI 네이티브 빌드 |
 | **Android 8+** | APK | 데스크톱 앱과 페어링 |
-
-실제 Mac, Linux 데스크톱, 휴대폰에서의 검증은 아직 되어 있지 않습니다. 전체 표와 알려진 제약은 다음 문서에 있습니다: [docs/PLATFORMS.md](../../docs/PLATFORMS.md).
 
 ## 개인정보와 신뢰
 

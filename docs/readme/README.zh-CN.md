@@ -4,13 +4,14 @@
 
 <h2 align="center">并排运行 Claude Code、Codex、Antigravity、OpenCode 和任何命令行智能体。</h2>
 
-<p align="center"><b><a href="https://github.com/NoyceDev/noyce/releases/latest">下载</a></b> &middot; <a href="https://noyce.dev">官网</a> &middot; <a href="https://noyce.dev/docs">文档</a> &middot; <a href="https://noyce.dev/changelog">更新日志</a></p>
+<p align="center"><b><a href="https://github.com/NoyceDev/noyce/releases/latest">下载</a></b> &middot; <a href="https://noyce.dev">官网</a> &middot; <a href="https://noyce.dev/docs">文档</a> &middot; <a href="https://noyce.dev/changelog">更新日志</a> &middot; <a href="https://discord.gg/PbGx9hz766">Discord</a></p>
 
 <p align="center">
   <a href="https://github.com/NoyceDev/noyce/releases/latest"><img src="https://img.shields.io/github/v/release/NoyceDev/noyce?color=ff4d00" alt="Latest release"></a>
   <a href="https://github.com/NoyceDev/noyce/releases"><img src="https://img.shields.io/github/downloads/NoyceDev/noyce/total?color=ff4d00" alt="Downloads"></a>
   <a href="https://github.com/NoyceDev/noyce/actions/workflows/ci.yml"><img src="https://github.com/NoyceDev/noyce/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache-2.0"></a>
+  <a href="https://discord.gg/PbGx9hz766"><img src="https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white" alt="Join the Noyce Discord"></a>
   <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-444" alt="Platforms: Windows, macOS, Linux, Android">
 </p>
 
@@ -363,8 +364,6 @@ Noyce 运行你已安装的官方命令行。每个智能体能做什么,取决�
 | **Linux x64** | deb、zip、CLI、npm | CI 构建和打包冒烟测试 |
 | **Linux arm64** | CLI、npm | CI 原生构建 |
 | **Android 8+** | APK | 与桌面应用配对 |
-
-目前还没有在真实的 Mac、Linux 桌面或手机上验证。完整矩阵和已知缺口见 [docs/PLATFORMS.md](../../docs/PLATFORMS.md).
 
 ## 隐私与信任
 

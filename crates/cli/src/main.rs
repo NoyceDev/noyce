@@ -94,6 +94,14 @@ enum Commands {
     /// Install noyce for your user. On Windows it also adds Desktop/Start Menu shortcuts and starts
     /// at sign-in; on macOS and Linux it copies `noyce` to ~/.local/bin only.
     Install,
+    /// Remove what Noyce added outside its own folder: the Claude Code hooks, status line and MCP
+    /// entry, and the `noyce` links on PATH. Prints how to remove the app for the way you installed it.
+    /// Your chats, settings and projects in the Noyce data folder stay unless you pass --purge.
+    Uninstall {
+        /// Also delete the Noyce data folder (chats, settings, projects, logs). This cannot be undone.
+        #[arg(long)]
+        purge: bool,
+    },
     /// Add or remove the optional Claude Code hooks (guardrail and phone approvals).
     Integrate {
         /// Agent to integrate (currently `claude`).
@@ -309,6 +317,7 @@ async fn main() -> Result<()> {
         Commands::Open { port } => cmd_daemon(&db_path, port, true).await,
         Commands::Dashboard { port } => cmd_daemon(&db_path, port, true).await,
         Commands::Install => cmd_install(&db_path),
+        Commands::Uninstall { purge } => cmd_uninstall(purge),
         Commands::Integrate {
             agent,
             remove,
@@ -841,6 +850,100 @@ fn cmd_integrate(agent: &str, remove: bool, approvals: bool, mcp: bool) -> Resul
             }
         );
     }
+    Ok(())
+}
+
+/// Undoes what Noyce set up outside its data folder, then says how to remove the program itself.
+fn cmd_uninstall(purge: bool) -> Result<()> {
+    let home = noyce_platform::user_home_dir();
+    let claude_dir = std::env::var("CLAUDE_CONFIG_DIR")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".claude"));
+    if claude_dir.join("settings.json").exists() {
+        if let Err(error) = cmd_integrate("claude", true, true, true) {
+            eprintln!(
+                "Could not remove Noyce from Claude Code's settings: {error:#}. Run `noyce integrate claude --remove --mcp` after fixing the file."
+            );
+        }
+    } else {
+        println!("Claude Code has no settings file; nothing of Noyce's to remove there.");
+    }
+
+    // Links and copies of `noyce` that Noyce itself created. A link elsewhere, or someone else's
+    // program with the same name, is left alone.
+    #[cfg(unix)]
+    for link in [
+        home.join(".local/bin/noyce"),
+        PathBuf::from("/usr/local/bin/noyce"),
+    ] {
+        let Ok(meta) = std::fs::symlink_metadata(&link) else {
+            continue;
+        };
+        let ours = if meta.file_type().is_symlink() {
+            std::fs::read_link(&link)
+                .map(|target| {
+                    let t = target.to_string_lossy();
+                    t.contains("Noyce.app/")
+                        || t.contains("noyce-desktop")
+                        || t.contains("/.local/share/noyce")
+                })
+                .unwrap_or(false)
+        } else {
+            // `noyce install` copies the binary to ~/.local/bin.
+            link.starts_with(home.join(".local/bin"))
+        };
+        if !ours {
+            println!(
+                "Left {} alone: it is not a link Noyce made.",
+                link.display()
+            );
+            continue;
+        }
+        match std::fs::remove_file(&link) {
+            Ok(()) => println!("Removed {}.", link.display()),
+            Err(error) => println!(
+                "Could not remove {} ({error}). Remove it with: sudo rm {}",
+                link.display(),
+                link.display()
+            ),
+        }
+    }
+
+    let data = noyce_platform::noyce_home();
+    if purge {
+        match std::fs::remove_dir_all(&data) {
+            Ok(()) => println!("Deleted the Noyce data folder {}.", data.display()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                println!("No Noyce data folder at {}.", data.display())
+            }
+            Err(error) => println!(
+                "Could not delete {} ({error}). Quit Noyce (tray menu > Quit) and run this again.",
+                data.display()
+            ),
+        }
+    } else {
+        println!(
+            "Kept your chats, settings and projects in {}. Run `noyce uninstall --purge` to delete them too.",
+            data.display()
+        );
+    }
+
+    println!();
+    println!("To remove the program itself:");
+    println!("  npm:     npm uninstall -g @noycedev/cli");
+    if cfg!(windows) {
+        println!("  Windows: Settings > Apps > Installed apps > Noyce > Uninstall");
+    } else if cfg!(target_os = "macos") {
+        println!(
+            "  macOS:   quit Noyce from the menu bar, then move Noyce from Applications to the Trash"
+        );
+    } else {
+        println!("  Debian or Ubuntu: sudo apt remove noyce-desktop");
+        println!("  Zip or install script: delete the folder you unpacked, or ~/.local/bin/noyce");
+    }
+    println!("Full guide: https://noyce.dev/docs/uninstall");
     Ok(())
 }
 

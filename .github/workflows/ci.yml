@@ -408,7 +408,14 @@ jobs:
           npm run typecheck
           npm run build
           node check-inputs.cjs
-          npx electron-forge make --arch ${{ matrix.arch }} --targets ${{ matrix.targets }}
+          # appdmg sometimes fails to detach its scratch volume on macOS runners ("hdiutil: detach failed"); one retry clears it.
+          npx electron-forge make --arch ${{ matrix.arch }} --targets ${{ matrix.targets }} || {
+            [[ "$RUNNER_OS" == "macOS" ]] || exit 1
+            echo "::warning::electron-forge make failed on macOS; retrying once after detaching leftover volumes."
+            for v in /Volumes/Noyce*; do [[ -d "$v" ]] && hdiutil detach -force "$v" || true; done
+            sleep 10
+            npx electron-forge make --arch ${{ matrix.arch }} --targets ${{ matrix.targets }}
+          }
           find out/make -maxdepth 4 -type f
       - name: Install, reinstall and uninstall the Windows setup
         if: runner.os == 'Windows'

@@ -2,7 +2,11 @@
 
 ## 2.0.1 - 2026-12-06
 
-Fixes for the desktop app on macOS and Linux.
+Fixes for the desktop app on macOS and Linux, and a way to uninstall cleanly.
+
+### Features
+- `noyce uninstall` removes Noyce's Claude Code hooks, status line and MCP entry and the `noyce` links on PATH, then says how to remove the app for your system. `--purge` also deletes your Noyce data. New guide: noyce.dev/docs/uninstall.
+- The "This desktop is signed out" banner has a Close button, and stays closed on that device. Sign in later from Settings > Account.
 
 ### Fixes
 - The desktop app now adds the `noyce` command for terminals on macOS (`/usr/local/bin/noyce`, asking for your password if that folder needs it) and from the Linux zip (`~/.local/bin/noyce`). It offers this once on first launch, and Settings > General has an Add command button. The Debian package links `/usr/bin/noyce` itself.

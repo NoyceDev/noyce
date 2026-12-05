@@ -4,13 +4,14 @@
 
 <h2 align="center">Execute Claude Code, Codex, Antigravity, OpenCode e qualquer agente de linha de comando lado a lado.</h2>
 
-<p align="center"><b><a href="https://github.com/NoyceDev/noyce/releases/latest">Baixar</a></b> &middot; <a href="https://noyce.dev">Site</a> &middot; <a href="https://noyce.dev/docs">Documentação</a> &middot; <a href="https://noyce.dev/changelog">Histórico de mudanças</a></p>
+<p align="center"><b><a href="https://github.com/NoyceDev/noyce/releases/latest">Baixar</a></b> &middot; <a href="https://noyce.dev">Site</a> &middot; <a href="https://noyce.dev/docs">Documentação</a> &middot; <a href="https://noyce.dev/changelog">Histórico de mudanças</a> &middot; <a href="https://discord.gg/PbGx9hz766">Discord</a></p>
 
 <p align="center">
   <a href="https://github.com/NoyceDev/noyce/releases/latest"><img src="https://img.shields.io/github/v/release/NoyceDev/noyce?color=ff4d00" alt="Latest release"></a>
   <a href="https://github.com/NoyceDev/noyce/releases"><img src="https://img.shields.io/github/downloads/NoyceDev/noyce/total?color=ff4d00" alt="Downloads"></a>
   <a href="https://github.com/NoyceDev/noyce/actions/workflows/ci.yml"><img src="https://github.com/NoyceDev/noyce/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache-2.0"></a>
+  <a href="https://discord.gg/PbGx9hz766"><img src="https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white" alt="Join the Noyce Discord"></a>
   <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-444" alt="Platforms: Windows, macOS, Linux, Android">
 </p>
 
@@ -363,8 +364,6 @@ As aprovações dependem do que o provedor expõe. Observar um agente não prova
 | **Linux x64** | deb, zip, CLI, npm | Build no CI e teste de fumaça do pacote |
 | **Linux arm64** | CLI, npm | Build nativo no CI |
 | **Android 8+** | APK | Faz par com o app de desktop |
-
-Ainda não há verificação em Macs, desktops Linux ou celulares físicos. A matriz completa e as limitações conhecidas estão em [docs/PLATFORMS.md](../../docs/PLATFORMS.md).
 
 ## Privacidade e confiança
 
