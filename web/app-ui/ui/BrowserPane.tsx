@@ -559,7 +559,7 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
       </div>}
       <div className="browser-address-wrap">
         <input ref={input} className="browser-address" type="text" aria-label="Address or search" placeholder="Search or enter an address" autoCapitalize="none" spellCheck={false} value={draft}
-          aria-autocomplete="list" aria-controls="browser-suggestions" aria-activedescendant={activeHit >= 0 ? `browser-suggestion-${activeHit}` : undefined}
+          aria-autocomplete="list" aria-controls={suggestions.length > 0 ? "browser-suggestions" : undefined} aria-activedescendant={activeHit >= 0 ? `browser-suggestion-${activeHit}` : undefined}
           onFocus={() => setFocused(true)} onBlur={() => { setFocused(false); setActiveHit(-1); }}
           onChange={(event) => { setDraft(event.target.value); setActiveHit(-1); }}
           onKeyDown={(event) => {

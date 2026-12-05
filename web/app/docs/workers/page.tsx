@@ -86,7 +86,7 @@ export default function Page() {
       </section>
       <section>
         <h2>{"One-task workers and plans"}</h2>
-        <p>{"Both live in the Workers pane. A one-task worker starts right away, and when it finishes Noyce runs your checks and can open and merge a pull request. A plan splits a job into several workers that start in order, a few at a time; a worker can wait for an earlier one and gets its report. Plan workers start exactly like one-task workers: the same agents, the same task and report files, your project trust setting, and on the lead chat's SSH machine when the lead chat runs on one. Plans list their workers as Working, Done, Waiting for a free slot or Waiting for earlier workers, and are never merged on their own. The orchestration guide covers plans."}</p>
+        <p>{"Both live in the Workers pane. A one-task worker starts right away, and when it finishes Noyce runs your checks and can open and merge a pull request. A plan splits a job into several workers that start in order, a few at a time; a worker can wait for an earlier one and gets its report. Plan workers start exactly like one-task workers: the same agents, the same task and report files, your project trust setting, and on the lead chat's SSH machine when the lead chat runs on one. Plans list their workers as Working, Done, Waiting for an open slot or Waiting for earlier workers, and are never merged on their own. The orchestration guide covers plans."}</p>
       </section>
       <section>
         <h2>Related reading</h2>

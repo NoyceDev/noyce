@@ -576,7 +576,12 @@ fn remote() -> Remote {
     sh(seed.path(), &["push", "-q", "-u", "origin", "main"]);
     let clone = || {
         let dir = tempfile::tempdir().expect("clone");
-        sh(dir.path(), &["clone", "-q", &url, "."]);
+        // Set before checkout: Windows runners default to core.autocrlf=true, which
+        // would check files out with CRLF and leave them looking modified.
+        sh(
+            dir.path(),
+            &["clone", "-q", "-c", "core.autocrlf=false", &url, "."],
+        );
         configure(dir.path());
         dir
     };

@@ -367,8 +367,8 @@ export function SlackSettings({ api }: { api: DesktopApi }) {
 
   return (
     <>
-      <section className="set-group">
-        <h2>Connection</h2>
+      <section className="set-group" aria-labelledby="slack-connection-title">
+        <h2 id="slack-connection-title">Connection</h2>
         <div className="set-card">
           <Row
             title="Status"

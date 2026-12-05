@@ -14,7 +14,9 @@ test('automations has three tabs, explains scheduled tasks, and the form says wh
   await expect(page.getByRole('heading', { name: 'Automations' })).toBeVisible();
   await expect(page.getByText('Let agents work without you starting each chat.')).toBeVisible();
   await expect(page.getByRole('tab')).toHaveText(['Scheduled tasks', 'Bots', 'Runs']);
-  await expect(page.getByText(/Write a prompt once and an agent runs it/)).toBeVisible();
+  // The intro under the heading, and the empty state's own example.
+  await expect(page.getByText(/Write a prompt once and an agent runs it on its own, on a schedule or when something happens on GitHub/)).toBeVisible();
+  await expect(page.getByText(/Write a prompt once and an agent runs it on a schedule, for example every morning/)).toBeVisible();
   expect((await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze()).violations).toEqual([]);
   await page.getByRole('button', { name: 'New scheduled task' }).click();
   const save = page.getByRole('button', { name: 'Save task', exact: true });
@@ -62,7 +64,8 @@ test('Run now starts at once without approval and a missing folder fails with th
   await page.getByLabel('Project folder').fill('Z:/noyce-missing-test-project');
   await page.getByLabel('What should the agent do?').fill('Run the project checks.');
   await page.getByRole('button', { name: 'Save task', exact: true }).click();
-  await expect(page.getByText('Missing project check')).toBeVisible();
+  // The "Saved ..." notice names the task too, so match the task's own title.
+  await expect(page.getByText('Missing project check', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Run now', exact: true }).click();
   await page.getByRole('tab', { name: /Runs/ }).click();
   await expect(page.getByText('Failed', { exact: true })).toBeVisible();
@@ -71,19 +74,35 @@ test('Run now starts at once without approval and a missing folder fails with th
   await expect(page.getByRole('link', { name: 'Open chat' })).toHaveCount(0);
 });
 
-test('bot setup creates a distinct worker run and decline cancels it before launch', async ({ page, openApp }) => {
+test('bot setup creates a distinct worker run and decline cancels it before launch', async ({ page, openApp, daemon }) => {
   await openApp('#/automations');
-  await page.getByRole('button', { name: 'Explore event inbox' }).click();
-  await page.getByLabel('Authorized repo or channel').fill('owner/test-project');
-  await page.getByLabel('Bot project folder').fill('Z:/noyce-missing-test-project');
-  await page.getByLabel('Bot task instructions').fill('Investigate the requested task and summarize your checks.');
-  await page.getByRole('button', { name: 'Save bot worker', exact: true }).click();
-  await expect(page.getByText(/Worker configured/)).toBeVisible();
-  await page.getByLabel('New bot task').fill('Review validation in the checkout form.');
-  await page.getByRole('button', { name: 'Create task for review' }).click();
-  await expect(page.getByText('Needs your approval', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Decline', exact: true }).click();
-  await expect(page.getByText('Stopped', { exact: true })).toBeVisible();
+  await page.getByRole('tab', { name: 'Bots' }).click();
+  await page.getByRole('button', { name: 'Add a bot' }).first().click();
+  const form = page.getByRole('form', { name: 'Add a bot' });
+  await form.getByLabel('Name', { exact: true }).fill('Checkout helper');
+  await form.getByLabel('Word that picks it').fill('checkout');
+  await form.getByRole('radio', { name: 'GitHub' }).check();
+  await form.getByLabel('Repositories').fill('owner/test-project');
+  await form.getByLabel('Project folder').fill('Z:/noyce-missing-test-project');
+  await form.getByLabel('GitHub usernames').fill('octocat');
+  await form.getByLabel('Instructions').fill('Investigate the requested task and summarize your checks.');
+  await form.getByRole('switch', { name: 'Ask me first' }).check();
+  await form.getByRole('button', { name: 'Save and turn on' }).click();
+  await expect(page.getByRole('article', { name: 'Checkout helper' })).toBeVisible();
+  // Requests normally arrive from GitHub; the daemon's own task command stands in for one.
+  const created = await page.request.post(`${daemon.base}/api/v1/command`, {
+    headers: { Authorization: `Bearer ${daemon.token}` },
+    data: { type: 'bot_task_create', connector: 'github', target: 'owner/test-project', event_id: 'owner-request-1', text: 'Review validation in the checkout form.' },
+  });
+  expect((await created.json()).type).toBe('bot_event_staged');
+  await page.getByRole('tab', { name: /Runs/ }).click();
+  // Other runs from earlier tests share this desktop, so stay inside this bot's own row.
+  const run = page.getByRole('list', { name: 'Runs' }).getByRole('listitem').filter({ hasText: 'Checkout helper' });
+  await expect(run.getByText('Needs you', { exact: true })).toBeVisible();
+  await expect(run).toContainText('Someone asked for this. Approve it to start, or decline.');
+  await run.getByRole('button', { name: 'Decline', exact: true }).click();
+  await expect(run.getByText('Stopped', { exact: true })).toBeVisible();
+  await expect(run.getByRole('button', { name: 'Approve and start' })).toHaveCount(0);
 });
 
 test('separate workspace shells and a second agent have independent pane identities', async ({ page, openApp }) => {
@@ -169,7 +188,11 @@ test('workspace shells group as tabs, End shell stops one after asking, and Over
   const first = page.getByRole('region', { name: 'Workspace terminal 1', exact: true });
   await first.getByRole('button', { name: 'End shell' }).click();
   await page.getByRole('alertdialog', { name: 'End Workspace terminal 1?' }).getByRole('button', { name: 'End shell' }).click();
-  await expect(first).toHaveCount(0);
+  // Shells are numbered by position, so the one left is now "Workspace terminal 1": check which
+  // shell is gone by its identity, not by its number.
+  await expect(page.locator('[data-pane="terminal:shell-1"]')).toHaveCount(0);
+  await expect(page.locator('[data-pane="terminal:shell-2"]')).toHaveCount(1);
+  await expect(page.getByRole('region', { name: /^Workspace terminal \d+$/ })).toHaveCount(1);
   expect(ended).toEqual(['shell-1']);
   // Closing a tab only hides the shell: nothing is sent to end it.
   await page.getByRole('button', { name: 'Add pane', exact: true }).click();
@@ -342,6 +365,9 @@ test('branch label opens a searchable picker and same-branch PR creation stays d
   await page.getByRole('region', { name: 'Session Git toolbar' }).locator('.st-git-btn').click();
   const picker = page.locator('[data-pane="git"]');
   await expect(picker).toBeVisible();
+  // Branches start folded; its header opens the search and puts the cursor in it.
+  await expect(picker.getByRole('button', { name: /^Branches/ })).toHaveAttribute('aria-expanded', 'false');
+  await picker.getByRole('button', { name: /^Branches/ }).click();
   await picker.getByLabel('Find or create a branch').fill('checkout');
   await expect(picker.getByRole('button', { name: 'feature/checkout', exact: true })).toBeVisible();
   await expect(picker.getByRole('button', { name: 'origin/review', exact: true })).toBeHidden();
@@ -387,6 +413,9 @@ test('dirty branch picker confirms recovery actions and creates a branch on a 39
   await trigger.click();
   const picker = page.locator('[data-pane="git"]');
   const search = picker.getByLabel('Find or create a branch');
+  // Branches start folded; its header opens the search and puts the cursor in it.
+  await expect(search).toHaveCount(0);
+  await picker.getByRole('button', { name: /^Branches/ }).click();
   await expect(search).toBeFocused();
   await search.fill('review');
   await expect(picker.getByRole('button', { name: 'review', exact: true })).toBeVisible();
@@ -410,6 +439,7 @@ test('dirty branch picker confirms recovery actions and creates a branch on a 39
   await page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row').first().click();
   await trigger.click();
   await expect(picker.getByRole('region', { name: 'Branches' })).toBeVisible();
+  await picker.getByRole('button', { name: /^Branches/ }).click();
   const search2 = picker.getByLabel('Find or create a branch');
   const box = (await picker.boundingBox())!;
   expect(box.x).toBeGreaterThanOrEqual(0);
@@ -452,9 +482,13 @@ test('another chat opens as a pane beside the main chat, and closing it leaves i
   // The same chat UI: its own transcript and composer, side by side with the main chat.
   await expect(pane.locator('.chat-scroll')).toBeVisible();
   await expect(pane.getByRole('textbox')).toBeVisible();
-  const [a, b] = [(await main.boundingBox())!, (await pane.boundingBox())!];
-  expect(b.x).toBeGreaterThan(a.x + a.width - 20);
-  expect(Math.abs(b.y - a.y)).toBeLessThan(20);
+  // Panes slide into place over 180ms, so measure once their boxes stop moving.
+  const sideBySide = async () => {
+    const [a, b] = [(await main.boundingBox())!, (await pane.boundingBox())!];
+    return { gap: b.x - (a.x + a.width), rise: Math.abs(b.y - a.y) };
+  };
+  await expect.poll(async () => (await sideBySide()).gap).toBeGreaterThan(-20);
+  expect((await sideBySide()).rise).toBeLessThan(20);
   // Neither transcript scrolls sideways.
   for (const scroller of await page.locator('.chat-scroll').all()) {
     expect(await scroller.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
@@ -579,6 +613,8 @@ test('two files remain visible and independently editable', async ({ page, openA
   await page.getByRole('region', { name: 'Session Git toolbar' }).locator('.st-git-btn').click();
   const gitPane = page.locator('[data-pane="git"]');
   await expect(gitPane.getByText(/Unsaved editor drafts in .*Save or discard them before switching branches\./)).toBeVisible();
+  // Branches start folded; open the list to check the switch is blocked.
+  await gitPane.getByRole('button', { name: /^Branches/ }).click();
   await expect(gitPane.getByRole('button', { name: 'feature', exact: true })).toBeDisabled();
   await gitPane.getByRole('button', { name: 'Close Git pane' }).click();
   await page.locator('[data-pane="file:a.ts"] .pane-drag-handle').dragTo(page.locator('[data-pane="file:b.ts"]'));

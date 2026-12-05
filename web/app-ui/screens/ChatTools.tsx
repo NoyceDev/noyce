@@ -551,6 +551,7 @@ export function FilesSection({ source, chat, onOpen }: { source: Source; chat: C
             loading={entries === null}
             error={hasNoFolder(error) ? '' : error}
             what="folder contents"
+            recovery={/not found|no such file|cannot find/i.test(error) ? (path ? 'This folder may have been moved or deleted. Go back, then retry.' : 'The project folder may have been moved or deleted. Restore it, then retry.') : undefined}
             onRetry={() => setRetryTick((n) => n + 1)}
             compact
             skeleton={<SkRows n={6} />}

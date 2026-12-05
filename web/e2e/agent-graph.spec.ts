@@ -38,9 +38,14 @@ function graph(expanded: boolean) {
 async function answerGraph(page: Page) {
   const seen: Record<string, unknown>[] = [];
   const decisions: Record<string, unknown>[] = [];
+  // The console decides a permission over its own approvals endpoint, not the command channel.
+  await page.route(/\/api\/v1\/approvals\/([^/]+)\/decision$/, async (route) => {
+    const id = decodeURIComponent(new URL(route.request().url()).pathname.split('/').at(-2) || '');
+    decisions.push({ id, ...(route.request().postDataJSON() as Record<string, unknown>) });
+    await route.fulfill({ json: { ok: true } });
+  });
   await page.route('**/api/v1/command', async (route) => {
     const body = route.request().postDataJSON() as Record<string, unknown>;
-    if (body?.type === 'approval') { decisions.push(body); return route.fulfill({ json: { type: 'approval_ack', id: body.id, decision: body.decision } }); }
     if (body?.type !== 'agent_graph') return route.continue();
     seen.push(body);
     const expanded = Boolean(body.expand && (body.expand as Record<string, number>).s1);
@@ -79,7 +84,7 @@ test('a permission is approved from its details', async ({ page, openApp }) => {
   await expect(details.getByText('npm run e2e')).toBeVisible();
   await details.getByRole('button', { name: 'Approve' }).click();
   await expect.poll(() => decisions.length).toBe(1);
-  expect(decisions[0]).toMatchObject({ type: 'approval', id: 'ap-1', decision: 'approve' });
+  expect(decisions[0]).toMatchObject({ id: 'ap-1', decision: 'allow', scope: 'once' });
 });
 
 test('arrow keys move between cards and Enter opens details', async ({ page, openApp }) => {
@@ -100,6 +105,8 @@ test('Show earlier turns asks for more and shows them', async ({ page, openApp }
   const { seen } = await answerGraph(page);
   await openApp();
   const pane = await openGraph(page);
+  // The graph opens zoomed on the card that needs you; Fit brings the folded turns into view.
+  await pane.getByRole('button', { name: 'Fit', exact: true }).click();
   await pane.getByRole('button', { name: 'Show 1 earlier turn' }).click();
   await expect(pane.locator('.ag-node', { hasText: 'An older turn' })).toBeVisible();
   expect(seen.at(-1)).toMatchObject({ expand: { s1: 2 } });

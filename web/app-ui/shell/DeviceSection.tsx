@@ -256,7 +256,7 @@ export function DeviceSection({ source }: { source: Source }) {
               </>
             )}
             {platform === 'ssh' && <SshPanel source={source} refreshKey={sshRefresh} onLoading={setLoading} />}
-            {output && <pre className="dev-output">{output}</pre>}
+            {output && <pre className="dev-output" tabIndex={0} role="region" aria-label="Device output">{output}</pre>}
           </div>
         </div>
       )}

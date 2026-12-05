@@ -71,8 +71,8 @@ for (const orientation of ['horizontal', 'vertical'] as const) {
     await expect(workspace).not.toHaveAttribute('data-resizing', 'true');
     await open.click();
     await expect(pane.getByRole('textbox', { name: 'Address or search' })).toHaveValue('http://localhost:3021/');
-    // Restore room for page content after the last narrow row size was saved.
-    await page.locator('.split-pane-divider[aria-orientation="horizontal"]').first().press('Home');
+    // Restore room for page content after the last narrow size was saved (a column when the pane was dragged beside the chat).
+    await page.locator(`.split-pane-divider[aria-orientation="${orientation}"]`).first().press('Home');
     await expect.poll(() => browserShown(page)).toBe(true);
   });
 }

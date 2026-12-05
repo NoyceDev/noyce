@@ -98,10 +98,10 @@ test('phone (390px): activity opens as a full-screen sheet and closes cleanly', 
 });
 
 test('desktop: error shows what/why/recovery and Retry recovers', async ({ page, openApp }) => {
-  let calls = 0;
+  // The toggle's badge also reads the feed, so a call count would be used up before the pane opens.
+  let failing = true;
   await page.route(/\/api\/v1\/activity\/feed/, async (route) => {
-    calls += 1;
-    if (calls <= 1) await route.fulfill({ status: 500, body: 'boom' });
+    if (failing) await route.fulfill({ status: 500, body: 'boom' });
     else await route.fulfill({ json: MOCK_FEED });
   });
   await openApp();
@@ -109,6 +109,7 @@ test('desktop: error shows what/why/recovery and Retry recovers', async ({ page,
   const pane = page.getByTestId('activity-pane');
   await expect(pane.getByText(/Could not load the activity feed/)).toBeVisible();
   await expect(pane.getByText('select Retry')).toBeVisible();
+  failing = false;
   await pane.getByRole('button', { name: 'Retry' }).click();
   await expect(pane.getByText('Refactor auth')).toBeVisible();
   await expect(pane.getByText(/Could not load the activity feed/)).toHaveCount(0);
@@ -141,7 +142,7 @@ test('desktop: clicking an item opens its chat', async ({ page, openApp }) => {
   await openApp();
   await page.getByTestId('activity-toggle').click();
   const pane = page.getByTestId('activity-pane');
-  await pane.getByRole('button', { name: /Refactor auth/ }).click();
+  await pane.getByRole('button', { name: /^Refactor auth/ }).click();
   await expect(page).toHaveURL(/s1/);
 });
 
@@ -185,12 +186,14 @@ test('desktop: rows dismiss one at a time, Clear all clears what the filters sho
   await expect(page.getByTestId('activity-toggle-count')).toHaveText('1');
   await toggle.click();
   const pane = page.getByTestId('activity-pane');
+  // The Dismissed notice names the chat too, so row checks stay inside the list.
+  const rows = pane.getByRole('list', { name: 'Activity items' });
 
   await pane.getByRole('button', { name: 'Dismiss: Fix CSS tokens' }).click();
-  await expect(pane.getByText('Fix CSS tokens')).toHaveCount(0);
+  await expect(rows.getByText('Fix CSS tokens')).toHaveCount(0);
   await expect(pane.getByRole('status').filter({ hasText: 'Dismissed Fix CSS tokens.' })).toBeVisible();
   await pane.getByRole('button', { name: 'Undo' }).click();
-  await expect(pane.getByText('Fix CSS tokens')).toBeVisible();
+  await expect(rows.getByText('Fix CSS tokens')).toBeVisible();
 
   await pane.getByRole('button', { name: 'Needs attention only' }).click();
   await pane.getByRole('button', { name: 'Clear all' }).click();
@@ -199,6 +202,6 @@ test('desktop: rows dismiss one at a time, Clear all clears what the filters sho
   await expect(page.getByTestId('activity-toggle-count')).toHaveCount(0);
   await pane.getByRole('button', { name: 'Clear filters' }).click();
   // Only the attention item was cleared; the edits row is still there.
-  await expect(pane.getByText('Fix CSS tokens')).toBeVisible();
-  await expect(pane.getByText('Refactor auth')).toHaveCount(0);
+  await expect(rows.getByText('Fix CSS tokens')).toBeVisible();
+  await expect(rows.getByText('Refactor auth')).toHaveCount(0);
 });

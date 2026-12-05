@@ -32,6 +32,14 @@ const diff = {
 
 async function openGit(page: Page, openApp: () => Promise<void>, handler: Handler, sent: Record<string, unknown>[] = []) {
   await page.setViewportSize({ width: 1280, height: 900 });
+  // Fixture chats were started outside Noyce, which cannot send them work. Agent actions (Resolve
+  // with agent, Fix with agent) need a chat Noyce runs, so the sessions list marks them managed.
+  await page.route(/\/api\/v1\/sessions\?/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const session of body.sessions || []) session.managed = true;
+    await route.fulfill({ response, json: body });
+  });
   await page.route('**/api/v1/command', async (route) => {
     const body = route.request().postDataJSON() as Record<string, unknown>;
     const reply = handler(body);

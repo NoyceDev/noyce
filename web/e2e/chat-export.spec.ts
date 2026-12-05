@@ -53,7 +53,9 @@ test('Copy as Markdown copies the whole chat and says how much', async ({ page, 
   await expect(page.getByRole('status').filter({ hasText: 'Copied the whole chat: 214 messages and 80 tool steps.' })).toBeVisible();
   await expect(menu).toBeHidden();
   expect(seen[0]).toMatchObject({ type: 'export_chat', brief: false });
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(MARKDOWN);
+  // The Windows clipboard turns each line break into CRLF when read back; the app writes LF.
+  const copied = (await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n/g, '\n');
+  expect(copied).toBe(MARKDOWN);
 });
 
 test('Copy handoff brief only asks for the brief', async ({ page, openApp }) => {

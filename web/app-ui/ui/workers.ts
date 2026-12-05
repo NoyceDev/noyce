@@ -213,7 +213,7 @@ export function planWorkerState(plan: Plan, worker: PlanWorker): string {
     if (plan.state === 'draft') return 'Not started';
     if (plan.state === 'cancelled') return 'Cancelled';
     const waitingOnOthers = (worker.depends_on ?? []).some((dep) => plan.workers.find((o) => o.id === dep)?.status !== 'completed');
-    return waitingOnOthers ? 'Waiting for earlier workers' : 'Waiting for a free slot';
+    return waitingOnOthers ? 'Waiting for earlier workers' : 'Waiting for an open slot';
   }
   return PLAN_WORKER_STATE[worker.status];
 }

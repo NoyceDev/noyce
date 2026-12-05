@@ -1444,7 +1444,10 @@ pub(crate) async fn pull(workspace: &Path) -> Result<Pulled> {
         };
         return Err(ActionError::new(
             "pull_failed",
-            format!("Could not pull from {upstream}: {reason}.{hint}"),
+            format!(
+                "Could not pull from {upstream}: {}.{hint}",
+                reason.trim_end().trim_end_matches('.')
+            ),
         ));
     }
     let after = git(&top, &["rev-parse", "HEAD"]).await?;

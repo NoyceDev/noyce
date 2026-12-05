@@ -200,7 +200,7 @@ export function SshPanel({ source, refreshKey, onLoading }: { source: Source; re
     setOutput('');
     try {
       const portNumber = port.trim() ? Number(port) : undefined;
-      const r = await source.command({ type: 'ssh_target_save', host: host.trim(), user: user.trim() || undefined, port: portNumber, cwd: cwd.trim() }, 'ssh_target_saved', 5000);
+      const r = await source.command({ type: 'ssh_target_save', host: host.trim(), user: user.trim() || undefined, port: portNumber, cwd: cwd.trim() }, 'ssh_target_saved', 20000);
       const saved = r.target as SshTarget | undefined;
       setTargets(Array.isArray(r.targets) ? r.targets as SshTarget[] : []);
       setHost(''); setUser(''); setPort('');
