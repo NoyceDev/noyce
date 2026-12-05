@@ -3,13 +3,14 @@ import { clampBrowserBounds, EmbeddedBrowserController, isAllowedBrowserNavigati
 import { configureBrowserProfile, type BrowserProfile } from './browser-session';
 import { randomUUID } from 'node:crypto';
 import { mkdir, realpath, writeFile } from 'node:fs/promises';
-import { closeSync, mkdirSync, openSync, renameSync, statSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, renameSync, statSync } from 'node:fs';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { get, type IncomingMessage } from 'node:http';
 import * as path from 'node:path';
 import { activationArguments, workspaceLaunchHash, desktopNotification, daemonEnvironment, isAllowedResource, isDaemonNavigation, trayBadgeName, trayTooltip, windowChrome } from './security';
 import { handleLinks } from './links';
 import { dataHome, readDaemon, daemonRequest } from './daemon-client';
+import { cliStatus, installCli } from './cli-path';
 import { formatTrayMenu, formatTrayTooltip, type TrayAction, type TrayItem, type TrayProvider, type TraySession } from './tray-menu';
 import {retainNotification,repairNotificationShortcut} from './notifications';
 import { launchVerifiedInstaller, parseUpdateStatus, verifyStagedInstaller, type DesktopUpdateStatus } from './updater';
@@ -65,11 +66,37 @@ function openDaemonLog(): number | null {
   } catch { return null; }
 }
 
-function spawnDaemonBinary(): { child: ChildProcess; exitedEarly: () => boolean } {
+function noyceBinary(): string {
   const extension = process.platform === 'win32' ? '.exe' : '';
-  const binary = app.isPackaged
+  return app.isPackaged
     ? path.join(process.resourcesPath, 'bin', `noyce${extension}`)
     : path.resolve(__dirname, '../../../target/debug', `noyce${extension}`);
+}
+
+// Offer once, on the first packaged launch, to put `noyce` on PATH for terminals (macOS and Linux).
+async function offerCliOnce(parent: BrowserWindow): Promise<void> {
+  if (!app.isPackaged) return;
+  const marker = path.join(app.getPath('userData'), 'cli-offered');
+  if (existsSync(marker)) return;
+  const status = await cliStatus(process.platform, app.getPath('home'), noyceBinary()).catch(() => null);
+  if (!status?.supported || status.installed) return;
+  await writeFile(marker, new Date().toISOString()).catch(() => {});
+  const mac = process.platform === 'darwin';
+  const { response } = await dialog.showMessageBox(parent, {
+    type: 'question', buttons: ['Add command', 'Not now'], defaultId: 0, cancelId: 1,
+    message: 'Use Noyce from your terminal?',
+    detail: `Adds the noyce command at ${status.linkPath}.${mac ? ' macOS may ask for your password.' : ''} You can do this later in Settings > General.`,
+  });
+  if (response !== 0) return;
+  try {
+    await installCli(process.platform, app.getPath('home'), noyceBinary());
+  } catch (error) {
+    await dialog.showMessageBox(parent, { type: 'warning', message: 'The noyce command was not added', detail: `${(error as Error).message} You can try again in Settings > General.` });
+  }
+}
+
+function spawnDaemonBinary(): { child: ChildProcess; exitedEarly: () => boolean } {
+  const binary = noyceBinary();
   let exited = false;
   const log = openDaemonLog();
   const child = spawn(binary, ['daemon'], {
@@ -126,8 +153,14 @@ async function refreshTray(url: string): Promise<void> {
   tray?.setToolTip(trayLimitsTooltip ?? trayStatusTooltip);
   if (tray) {
     const badge = trayBadgeName(status);
-    const resource = app.isPackaged ? process.resourcesPath : path.resolve(__dirname, '../../../scripts');
-    tray.setImage(path.join(resource, badge === 'noyce-tray.ico' ? badge : path.join('tray-badges', badge)));
+    if (process.platform === 'darwin') {
+      // macOS shows the running count as menu bar text beside the template icon, not as a badge image.
+      const count = badge.match(/^noyce-tray-(\d+|9plus)\.png$/)?.[1];
+      tray.setTitle(count ? ` ${count === '9plus' ? '9+' : count}` : '');
+    } else {
+      const resource = app.isPackaged ? process.resourcesPath : path.resolve(__dirname, '../../../scripts');
+      tray.setImage(path.join(resource, badge === 'noyce-tray.ico' ? badge : path.join('tray-badges', badge)));
+    }
   }
 }
 let currentDaemonUrl = '';
@@ -264,6 +297,11 @@ async function start(): Promise<void> {
     window.setIcon(iconImage);
   }
   const current = window;
+  // In macOS full screen the traffic lights are hidden, so the title bar must stop reserving room for them.
+  const sendFullScreen = (): void => { current.webContents.send('desktop:fullscreen', current.isFullScreen()); };
+  current.on('enter-full-screen', sendFullScreen);
+  current.on('leave-full-screen', sendFullScreen);
+  current.webContents.on('did-finish-load', sendFullScreen);
   current.once('ready-to-show', () => {
     if (!notify(process.argv) && !process.argv.includes('--background')) {
       showWindow();
@@ -419,6 +457,14 @@ async function start(): Promise<void> {
     if (extra.length !== 0 || typeof enabled !== 'boolean' || event.sender !== current.webContents || event.senderFrame !== current.webContents.mainFrame || !isDaemonNavigation(event.senderFrame.url, daemonPort)) throw new Error('Invalid IPC sender or login item state');
     return setLoginItemEnabled(enabled, app, process.execPath);
   });
+  ipcMain.handle('desktop:cli-status', (event, ...args: unknown[]) => {
+    if (args.length !== 0 || event.sender !== current.webContents || event.senderFrame !== current.webContents.mainFrame || !isDaemonNavigation(event.senderFrame.url, daemonPort)) throw new Error('Invalid IPC sender');
+    return cliStatus(process.platform, app.getPath('home'), noyceBinary());
+  });
+  ipcMain.handle('desktop:install-cli', (event, ...args: unknown[]) => {
+    if (args.length !== 0 || event.sender !== current.webContents || event.senderFrame !== current.webContents.mainFrame || !isDaemonNavigation(event.senderFrame.url, daemonPort)) throw new Error('Invalid IPC sender');
+    return installCli(process.platform, app.getPath('home'), noyceBinary());
+  });
   ipcMain.handle('desktop:choose-workspace', async (event, ...args: unknown[]) => {
     if (args.length !== 0 || event.sender !== current.webContents || event.senderFrame !== current.webContents.mainFrame || !isDaemonNavigation(event.senderFrame.url, daemonPort)) throw new Error('Invalid IPC sender');
     const result = await dialog.showOpenDialog(current, {title:'Choose workspace',properties:['openDirectory']});
@@ -474,9 +520,11 @@ async function start(): Promise<void> {
       request.end();
     });
   });
-  const iconName = process.platform === 'win32' ? 'noyce-tray.ico' : 'noyce-64.png';
+  // macOS menu bar icons are 18 pt template images (black and transparent, @2x picked up automatically);
+  // the 64 px app icon showed at full size there.
+  const iconName = process.platform === 'win32' ? 'noyce-tray.ico' : process.platform === 'darwin' ? 'noyce-trayTemplate.png' : 'noyce-64.png';
   const icon = app.isPackaged ? path.join(process.resourcesPath, iconName) :
-    path.resolve(__dirname, process.platform === 'win32' ? '../../../scripts/noyce-tray.ico' : '../../../web/public/icons/noyce-64.png');
+    path.resolve(__dirname, process.platform === 'win32' ? '../../../scripts/noyce-tray.ico' : process.platform === 'darwin' ? '../../../scripts/noyce-trayTemplate.png' : '../../../web/public/icons/noyce-64.png');
   try {
     tray = new Tray(icon);
     tray.setToolTip('Noyce');
@@ -492,6 +540,7 @@ async function start(): Promise<void> {
   if(!notify(process.argv) && !process.argv.includes('--background')) {
     showWindow();
   }
+  setTimeout(() => { void offerCliOnce(current); }, 4000);
   if (!tray) {
     void dialog.showMessageBox(current, { type: 'info', message: 'System tray unavailable', detail: 'Keep this window open to use Noyce. Closing it quits the desktop shell; the daemon keeps running.' });
   }

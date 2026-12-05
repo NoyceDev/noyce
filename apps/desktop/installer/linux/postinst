@@ -1,0 +1,8 @@
+#!/bin/sh
+# Put the bundled noyce command on PATH. Leaves an existing /usr/bin/noyce that is not a link alone.
+set -e
+target=/usr/lib/noyce-desktop/resources/bin/noyce
+if [ -L /usr/bin/noyce ] || [ ! -e /usr/bin/noyce ]; then
+  ln -sfn "$target" /usr/bin/noyce
+fi
+exit 0

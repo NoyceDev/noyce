@@ -1,7 +1,7 @@
 {
   "name": "noyce-desktop",
   "private": true,
-  "version": "2.0.0",
+  "version": "2.0.1",
   "main": "dist/main.js",
   "scripts": {
     "build": "tsc -p tsconfig.json",

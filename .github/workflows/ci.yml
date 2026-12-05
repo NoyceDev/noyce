@@ -421,6 +421,52 @@ jobs:
           path: apps/desktop/out/make/**/*
           if-no-files-found: error
 
+  desktop-mac-smoke:
+    if: inputs.package
+    needs: [package-desktop]
+    name: desktop smoke (macOS ${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            arch: arm64
+          - os: macos-15-intel
+            arch: x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v8
+        with:
+          name: desktop-${{ matrix.os }}-${{ matrix.arch }}
+          path: desktop-out
+      - name: Install the disk image the way a person does
+        shell: bash
+        run: |
+          dmg=$(find desktop-out -name '*.dmg' | head -1)
+          test -n "$dmg"
+          mount=$(hdiutil attach -nobrowse "$dmg" | tail -1 | cut -f3-)
+          cp -R "$mount/Noyce.app" /Applications/
+          hdiutil detach "$mount"
+          xattr -cr /Applications/Noyce.app
+          # The admin prompt cannot be answered on a runner, so make the default folder writable like on most Macs with Homebrew.
+          sudo mkdir -p /usr/local/bin && sudo chown "$USER" /usr/local/bin
+          rm -f /usr/local/bin/noyce
+      - name: Drive the installed app
+        shell: bash
+        run: |
+          # Installed beside the script so its ES module import resolves; no browser download is needed.
+          mkdir -p scripts/smoke/node_modules && npm i --prefix scripts/smoke --no-save --no-package-lock --silent playwright-core@1
+          node scripts/smoke/desktop-mac-smoke.mjs --app /Applications/Noyce.app --out smoke-shots --version "$(node -p "require('./web/package.json').version")"
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-mac-smoke-${{ matrix.arch }}
+          path: smoke-shots
+
   package-smoke:
     if: inputs.package
     needs: [package]
