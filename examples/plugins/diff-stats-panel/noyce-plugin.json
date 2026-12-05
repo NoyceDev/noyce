@@ -1,0 +1,14 @@
+{
+  "id": "diff-stats-panel",
+  "name": "Diff stats",
+  "version": "1.0.0",
+  "description": "A panel that shows which files the open chat changed and how many lines.",
+  "author": "Noyce examples",
+  "noyceVersion": ">=2.0.0",
+  "permissions": ["chat.read", "chat.changes.read", "theme.read"],
+  "contributes": {
+    "panels": [
+      { "id": "stats", "title": "Diff stats", "entry": "panel/index.html" }
+    ]
+  }
+}

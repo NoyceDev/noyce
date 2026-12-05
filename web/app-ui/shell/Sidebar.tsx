@@ -8,6 +8,7 @@ import type { Source } from '../data/source';
 import { dotState } from '../data/activity';
 import { ago } from '../ui/format';
 import { Icon } from '../ui/Icon';
+import { openProjectTrust } from '../ui/ProjectTrust';
 import { LoadingState, SkRows } from '../ui/Skeleton';
 import { usePref } from '../ui/prefs';
 import { badgeLabel, badgeTitle, type ConflictEntry } from '../ui/conflicts';
@@ -19,7 +20,9 @@ const STATES: [string, string][] = [['all', 'Any status'], ['running', 'Running'
 
 type Group = { project: string; chats: Chat[]; latest: number };
 
-export function Sidebar({ chats, projects, searchContent, width, view, chatId, onNavigate, onOpenChat, onSettings, onOpenJira, onNewChatIn, onArchive, onDeleteChats, source, onChanged, conflicts }:  {
+export function Sidebar({ collapsed = false, chats, projects, searchContent, width, view, chatId, onNavigate, onOpenChat, onSettings, onOpenJira, onNewChatIn, onArchive, onDeleteChats, source, onChanged, conflicts }:  {
+  /** True when the sidebar shows icons only; the nav rows then need a tooltip for their name. */
+  collapsed?: boolean;
   /** Predicted merge conflicts by worktree session id. */
   conflicts?: Map<string, ConflictEntry>;
   chats: Chat[] | null;
@@ -108,13 +111,13 @@ export function Sidebar({ chats, projects, searchContent, width, view, chatId, o
 
   return (
     <nav className="sidebar" style={{ width }} aria-label="Projects and chats">
-      <button type="button" className="nav-row" title="New chat" aria-label="New chat" aria-current={view === 'home' ? 'page' : undefined} onClick={() => onNavigate('home')}>
+      <button type="button" className="nav-row" title={collapsed ? "New chat" : undefined} aria-label="New chat" aria-current={view === 'home' ? 'page' : undefined} onClick={() => onNavigate('home')}>
         <Icon name="plus" size={18} /><span className="nav-label">New chat</span>
       </button>
-      <button type="button" className="nav-row" title="Insights" aria-label="Insights" aria-current={view === 'insights' ? 'page' : undefined} onClick={() => onNavigate('insights')}><Icon name="insights" size={18} /><span className="nav-label">Insights</span></button>
-      <button type="button" className="nav-row" title="Automations" aria-label="Automations" aria-current={view === 'automations' ? 'page' : undefined} onClick={() => onNavigate('automations')}><Icon name="clock" size={18} /><span className="nav-label">Automations</span></button>
+      <button type="button" className="nav-row" title={collapsed ? "Insights" : undefined} aria-label="Insights" aria-current={view === 'insights' ? 'page' : undefined} onClick={() => onNavigate('insights')}><Icon name="insights" size={18} /><span className="nav-label">Insights</span></button>
+      <button type="button" className="nav-row" title={collapsed ? "Automations" : undefined} aria-label="Automations" aria-current={view === 'automations' ? 'page' : undefined} onClick={() => onNavigate('automations')}><Icon name="clock" size={18} /><span className="nav-label">Automations</span></button>
       {source.desktop && onOpenJira && (
-        <button type="button" className="nav-row" title="Jira issues" aria-label="Jira issues" onClick={onOpenJira}><Icon name="issue" size={18} /><span className="nav-label">Jira issues</span></button>
+        <button type="button" className="nav-row" title={collapsed ? "Jira issues" : undefined} aria-label="Jira issues" onClick={onOpenJira}><Icon name="issue" size={18} /><span className="nav-label">Jira issues</span></button>
       )}
 
       <div className="sidebar-tree-wrap">
@@ -164,6 +167,9 @@ export function Sidebar({ chats, projects, searchContent, width, view, chatId, o
                 )}
                 {menuFor === g.project && byName.get(g.project) && (
                   <div className="menu folder-menu" role="menu" style={{ right: 4, top: 34, minWidth: 220 }}>
+                    <button type="button" role="menuitem" className="menu-item" onClick={() => { const p = byName.get(g.project)!; setMenuFor(null); openProjectTrust(p.folder, p.name); }}>
+                      <Icon name="shield" size={15} /><span className="grow">Project trust...</span>
+                    </button>
                     <button type="button" role="menuitem" className="menu-item" onClick={() => { const p = byName.get(g.project)!; setMenuFor(null); onArchive(p, !p.archived); }}>
                       <span className="grow">{byName.get(g.project)!.archived ? 'Restore project' : 'Archive project'}</span>
                     </button>
@@ -204,11 +210,11 @@ export function Sidebar({ chats, projects, searchContent, width, view, chatId, o
       </div>
       </div>
 
-      <button type="button" className="nav-row" title="Settings" aria-label="Settings" style={{ height: 40 }} onClick={onSettings}><Icon name="settings" size={18} /><span className="nav-label">Settings</span></button>
+      <button type="button" className="nav-row" title={collapsed ? "Settings" : undefined} aria-label="Settings" style={{ height: 40 }} onClick={onSettings}><Icon name="settings" size={18} /><span className="nav-label">Settings</span></button>
       {confirm && (
         <Confirm
           title={`Delete ${confirm.chats.length} ${confirm.chats.length === 1 ? 'chat' : 'chats'} in ${confirm.project}?`}
-          body="Their messages are removed from Noyce. Your usage totals stay the same, and the agents keep their own history."
+          body={`Their messages are removed from Noyce${confirm.chats.some((c) => c.state === 'running' || c.state === 'waiting') ? ', and any agent still running is stopped first' : ''}. Your usage totals stay the same. The agents keep their own history, and your repository files and worktrees stay in place.`}
           action="Delete chats"
           onCancel={() => setConfirm(null)}
           onConfirm={() => { onDeleteChats(confirm.chats); setConfirm(null); }}

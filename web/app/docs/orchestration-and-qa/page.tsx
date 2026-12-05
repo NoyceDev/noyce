@@ -4,7 +4,7 @@ import { pageMetadata } from "../../../lib/seo";
 export const metadata = pageMetadata(
   "/docs/orchestration-and-qa",
   "Tasks, DAG Orchestration & Embedded Browser | Noyce",
-  "Orchestrate parallel agent workers from GitHub, Linear and Jira tasks, run outside agents as workers, and drive Noyce via the scriptable CLI and an embedded Browser pane."
+  "Run parallel agent workers from GitHub, Linear and Jira tasks, add outside agents as workers, and drive Noyce from the CLI and the Browser pane."
 );
 
 export default function Page() {
@@ -17,6 +17,8 @@ export default function Page() {
       <section>
         <h2>Tasks &amp; DAG Worker Orchestration</h2>
         <p>Pull paginated GitHub and Linear tasks with forged-link stripping, and work from Jira issues, then start isolated worktrees from a task preview. The lead chat can run outside agents, including a generic CLI agent, as workers, and proof attachments carry a review state. Draft multi-step DAG worker plans with dependency edges, run workers in parallel, stop automatically on quota limits, and inspect per-worker provenance.</p>
+        <p>In a chat&apos;s Overview, select Workers to open the Workers pane, then select New plan. Describe the first worker&apos;s task, select Add another worker for each part of the job, and name the plan. From the second worker on, choose whether it starts Right away or After an earlier worker finishes. Run at once sets how many workers run together. Start plan saves the plan and starts it. With only one task, the same form starts a one-task worker instead; see the workers guide.</p>
+        <p>Each worker runs in its own worktree and chat, with any agent a one-task worker can run: Claude Code, Codex, Antigravity, OpenCode or a custom CLI agent. It gets its task in .noyce/worker/TASK.md and writes its report to .noyce/worker/REPORT.md. When the lead chat runs on an SSH machine, the plan&apos;s workers run there too. Noyce marks a worker Done when it writes its report or its agent goes idle after its turn, and Failed when its agent exits with an error, with the reason. Waiting workers then start on their own, and a worker that waited for another gets that worker&apos;s report with its task. The plan shows how many workers are done, each worker&apos;s state (Working, Done, Waiting for an open slot or Waiting for earlier workers), and ends as Done or Some workers failed. Select a worker to open its chat. A worker that failed shows why and a Retry button: it starts again on a new branch, the first try&apos;s branch stays for review, and workers that waited for it wait again. When a usage or budget limit is reached, no new workers start until you press Resume. Cancel plan stops the plan&apos;s running workers. A plan that was saved but never started shows Run.</p>
       </section>
       <section>
         <h2>Scriptable CLI</h2>
@@ -28,7 +30,7 @@ export default function Page() {
       </section>
       <section>
         <h2>Device QA</h2>
-        <p>Device QA controls for Android, iOS Simulator and a single desktop window exist in the desktop app but are still being verified end to end, so treat them as experimental.</p>
+        <p>Device QA controls for Android and the iOS Simulator exist in the desktop app but are still being verified end to end, so treat them as experimental. Capturing or controlling another app&apos;s window is not available in this version.</p>
       </section>
     </DocPage>
   );

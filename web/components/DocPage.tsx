@@ -85,6 +85,12 @@ export default function DocPage({
             <Link href="/docs/search-ai-coding-history">Search your chats</Link>
             <Link href="/docs/compare-ai-coding-agents">Compare agents</Link>
             <Link href="/docs/android-app">Android app</Link>
+            <Link href="/docs#integrations">Integrations</Link>
+            <Link href="/docs/worktrees">Worktrees</Link>
+            <Link href="/docs/workspace-layout">Workspace layout</Link>
+            <Link href="/docs/automations">Automations</Link>
+            <Link href="/docs/settings-reference">Settings reference</Link>
+            <Link href="/docs/cli-reference">CLI reference</Link>
             <Link href="/docs/faq">FAQ</Link>
           </nav>
         </section>

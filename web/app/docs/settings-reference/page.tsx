@@ -1,0 +1,103 @@
+import DocPage from "../../../components/DocPage";
+import { pageMetadata } from "../../../lib/seo";
+
+export const metadata = pageMetadata(
+  "/docs/settings-reference",
+  "Noyce Settings Reference: Every Section Explained | Noyce",
+  "What each Noyce settings section holds, from fallback order and hibernation to agent setup, plugins, attachments, diagnostics and updates."
+);
+
+export default function Page() {
+  return (
+    <DocPage
+      path="/docs/settings-reference"
+      title="Noyce Settings Reference"
+      answer="Settings opens from the sidebar. The desktop app and local console show General, Agents, Bitbucket, GitLab, Jira, Quick actions, Notifications, Slack, Devices and phone, Account, Appearance, Plugins, Advanced, Diagnostics and About. The website and phone show only Account, Devices and phone, Appearance, Notifications, Quick actions and Security; the rest is changed on the desktop."
+    >
+      <section>
+        <h2>{"General"}</h2>
+        <ul>
+          <li>{"When a limit runs out: Switch to the next agent (Ask me, Automatically or Never), Fallback order with a model per agent, and Warn 30 minutes before."}</li>
+          <li>{"Session hibernation: Auto-hibernate idle sessions stops idle agent processes to save memory, and Hibernate after picks 15 min, 30 min (the default), 60 min or 2 hr. Working sessions, pending approvals and queued messages are never hibernated. Text you are still typing is not tracked, so send or clear a draft first. A hibernated chat shows Hibernated and wakes when you use it; the chat menu also has Hibernate and Wake session."}</li>
+          <li>{"Desktop: Open at login starts Noyce when you sign in to the computer. Desktop app only."}</li>
+        </ul>
+      </section>
+      <section>
+        <h2>{"Agents"}</h2>
+        <ul>
+          <li>{"One group per agent with setup steps marked Done, Waiting, Optional, Needed or Not checked: Installed, Signed in, Noyce hook (Claude Code), Phone and console approvals (Codex and Antigravity), Exact limits (Claude Code) and First session seen. Exact limits has a Turn on button. Every other step that is not done shows the command to run in your own terminal, a Copy button and a line on what it does; Antigravity's install step has Open download page instead. After running a command, select Check again."}</li>
+          <li>{"Give agents Noyce tools: on by default. Agents started from Noyce can check limits, propose a handoff, attach proof and use the browser pane. Their own settings files are not changed."}</li>
+          <li>{"Let agents use the web: on by default. Agents started from Noyce can search the web and read web pages, in chats and in scheduled tasks. See Web search and page reading below for what each agent does."}</li>
+          <li>{"WSL: on Windows, each running WSL distribution with a Set up button that connects its Claude Code limits and approvals to Noyce."}</li>
+          <li>{"Trusted projects: folders where agents no longer ask for folder trust. Remove takes a folder off the list."}</li>
+          <li>{"Terminal agents: profiles for other coding CLIs, with presets for each known CLI; one that is not installed is marked Not installed and cannot be picked. Fill in Name, Executable and Arguments (one per line), and under Launch options a working folder, environment overrides, a resume command and an icon. Pick a Workspace folder, optionally Use a new worktree, then Save profile or Launch session."}</li>
+          <li>{"Workers: stop thresholds, stall time and the project check command for lead chat workers."}</li>
+        </ul>
+      </section>
+      <section>
+        <h2>{"Web search and page reading"}</h2>
+        <p>{"Let agents use the web, in Settings > Agents, applies to every chat Noyce starts: new, resumed, handed off, woken, compared, workers, plans, side chats and SSH remote chats. It also applies to scheduled tasks, which run with nobody there to answer a permission prompt."}</p>
+        <ul>
+          <li>{"Claude Code: in a chat, its own permission settings decide when it may search or read a page. In a scheduled task, Noyce allows its WebSearch and WebFetch tools. Off removes both tools everywhere."}</li>
+          <li>{"Codex: on asks for live search results, in chats and in scheduled tasks. Off turns its web search off, along with ChatGPT apps, whose search service can also reach the web."}</li>
+          <li>{"Antigravity: searches the web and reads pages on its own, in chats and in scheduled tasks. Noyce cannot turn this off."}</li>
+          <li>{"OpenCode: follows its own settings. Its webfetch tool is allowed by default, and its websearch tool depends on its provider. Noyce does not change either."}</li>
+          <li>{"Terminal agents: follow their own settings."}</li>
+        </ul>
+        <p>{"With this off, the browser pane that Noyce tools give agents opens only pages on this computer, such as localhost. Off does not stop an agent from running a command that reaches the internet, such as curl. Commands follow the project's trust setting."}</p>
+      </section>
+      <section>
+        <h2>{"Bitbucket, GitLab, Jira and Slack"}</h2>
+        <p>{"Each has a Setup guide button that opens its guide in your browser. Tokens are stored in owner-only files on this computer and never logged."}</p>
+      </section>
+      <section>
+        <h2>{"Quick actions and Notifications"}</h2>
+        <p>{"Quick actions holds the saved prompts you insert with /. Notifications chooses which events alert you; on a phone or browser it also has Notifications on this device and Send test."}</p>
+      </section>
+      <section>
+        <h2>{"Devices and phone"}</h2>
+        <p>{"Use this desktop from your phone lets any device signed in to your account open this desktop's chats. It needs you to sign in under Account first, and signing in does not turn it on. Signed-in devices lists other devices with Last seen and Remove."}</p>
+      </section>
+      <section>
+        <h2>{"Account"}</h2>
+        <ul>
+          <li>{"Sign in with Continue with GitHub or with email and password. Sign out ends it."}</li>
+          <li>{"What this desktop shares: Publish usage to your account (limits, spend and activity for your phone; chat text is never sent), Back up usage history, and Keep this computer awake for your phone. All three are off by default."}</li>
+          <li>{"On the website: Export my data downloads everything your account holds, and Delete my account removes it after you type your email to confirm. Chats on your desktop stay there."}</li>
+        </ul>
+      </section>
+      <section>
+        <h2>{"Appearance"}</h2>
+        <p>{"Mode: System, Light or Dark. High contrast. Accent color from a set or a custom color; Noyce adjusts it so text stays readable. Sidebar: Show scratch, temp and agent folders, and Show archived projects."}</p>
+      </section>
+      <section>
+        <h2>{"Plugins"}</h2>
+        <p>{"Add a plugin takes a plugin from a folder, a zip file or a git address and shows what it adds and may access before you turn it on. Each installed plugin has an on switch, Update and Remove. Themes from plugins are picked in Appearance. See the plugins guide."}</p>
+      </section>
+      <section>
+        <h2>{"Security"}</h2>
+        <p>{"On the website and phone, Lock this device adds an app lock. On the desktop, your computer's own sign-in protects Noyce."}</p>
+      </section>
+      <section>
+        <h2>{"Advanced"}</h2>
+        <ul>
+          <li>{"Plans: the monthly price of your Claude plan, ChatGPT plan and Google AI plan, used for Value in Insights."}</li>
+          <li>{"Data: Export usage (CSV) and Re-read agent logs when numbers look stale."}</li>
+          <li>{"Chat attachments: attachments are kept outside your projects in Noyce's folder and deleted with their chat or after 30 days. If older versions saved attachments in a project's .noyce/attachments folder, each project is listed with Move to Noyce and Delete. Both ask first."}</li>
+        </ul>
+      </section>
+      <section>
+        <h2>{"Diagnostics and About"}</h2>
+        <p>{"Diagnostics runs the same checks as noyce doctor, problems first, each marked OK, Needs attention or Problem with its To fix line, plus Check again and Handoff evals. About shows the version and where updates stand: Check now, Restart to update on Windows, Open downloads page on macOS and Linux, or the npm command to copy for an npm install. The switch below is Update automatically on Windows and Check for updates automatically elsewhere."}</p>
+      </section>
+      <section>
+        <h2>{"If a section does not load"}</h2>
+        <p>{"A section that cannot reach the desktop says Could not load this setting with the reason and a Retry button. On the website and phone, desktop-only sections say Open Noyce on your desktop, or connect to it, to change this."}</p>
+      </section>
+      <section>
+        <h2>Related reading</h2>
+        <p><a href="/docs/switch-when-limit-reached">When a limit runs out</a> · <a href="/docs/notifications">Notifications</a> · <a href="/docs/diagnostics">Diagnostics</a> · <a href="/docs/updates">Updates</a> · <a href="/docs/supported-agents">Supported agents</a></p>
+      </section>
+    </DocPage>
+  );
+}

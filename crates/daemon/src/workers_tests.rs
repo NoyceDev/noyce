@@ -631,6 +631,30 @@ async fn auto_merge_lead_goes_through_the_whole_pipeline_without_clicks() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auto_merge_never_merges_when_no_checks_ran() {
+    if !crate::isolated_home("workers::tests::auto_merge_never_merges_when_no_checks_ran") {
+        return;
+    }
+    let rig = rig(FINISH_AND_EXIT, 300);
+    rig.settings(|s| {
+        s.checks_command = String::new();
+        s.auto_merge_leads = vec!["lead-1".into()];
+    })
+    .await;
+    let worker = rig.start().await;
+    let done = rig
+        .until(&worker.id, "merge skipped", |w| {
+            w.steps[2].state == StepState::Skipped
+        })
+        .await;
+    assert_eq!(done.steps[0].state, StepState::Skipped);
+    assert_eq!(done.steps[1].state, StepState::Passed);
+    assert!(done.steps[2].detail.contains("No check command ran"));
+    assert!(rig.forge.merged.lock().expect("merged").is_empty());
+    rig.cleanup(&worker).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn invalid_requests_say_what_to_fix() {
     if !crate::isolated_home("workers::tests::invalid_requests_say_what_to_fix") {
         return;
@@ -673,4 +697,124 @@ async fn settings_validation_rejects_out_of_range_values() {
     assert_eq!(ok["ok"], true);
     let read = remote_command(&db, &json!({"type": "workers_settings"})).await;
     assert_eq!(read["settings"]["stop_pct"]["codex"], 70.0);
+}
+
+#[test]
+fn a_cut_off_first_message_is_sent_again_only_without_a_sign_it_arrived() {
+    let prompt = prompt_text();
+    let typed = format!("> {prompt}");
+    // Still in the input box: press Enter, do not type it twice.
+    assert_eq!(
+        unsent_step(
+            "generic-cli",
+            typed.as_bytes(),
+            &typed,
+            None,
+            false,
+            &prompt
+        ),
+        Unsent::Submit
+    );
+    // Echoed above the agent's answer, a turn in progress, or a report: it arrived.
+    let answered = format!("got: {prompt}\nworking...\n$ ");
+    assert_eq!(
+        unsent_step("generic-cli", b"$ ", &answered, None, false, &prompt),
+        Unsent::Arrived
+    );
+    assert_eq!(
+        unsent_step("codex", b"", "", Some(true), false, &prompt),
+        Unsent::Arrived
+    );
+    assert_eq!(
+        unsent_step("codex", b"", "", None, true, &prompt),
+        Unsent::Arrived
+    );
+    // No sign of it anywhere: send it once more.
+    assert_eq!(
+        unsent_step("codex", b"> ", "Welcome\n> ", Some(false), false, &prompt),
+        Unsent::Resend
+    );
+    assert_eq!(
+        plain_text(b"\x1b[1mgot\x1b[0m: \x1b]0;title\x07Read"),
+        "got: Read"
+    );
+}
+
+#[cfg(not(windows))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_finishes_or_fails_first_messages_it_cut_off() {
+    if !crate::isolated_home(
+        "workers::tests::a_restart_finishes_or_fails_first_messages_it_cut_off",
+    ) {
+        return;
+    }
+    const READS_A_LINE: &str = "echo ready; read line; echo \"got: $line\"; sleep 60";
+    let rig = rig(READS_A_LINE, 300);
+    let launch = |n: u32| {
+        let request = LaunchRequest {
+            agent: "generic-cli:stub".into(),
+            repo_path: rig.repo.to_string_lossy().into_owned(),
+            branch: format!("worker/restart-{n}"),
+        };
+        let host = rig.host.clone();
+        async move { host.launch(&request).await }
+    };
+    let ready = |id: String| async move {
+        for _ in 0..100 {
+            if probe_session(&id)
+                .await
+                .tail
+                .iter()
+                .any(|l| l.contains("ready"))
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+
+    // The message reached the agent before the restart: it is not sent twice.
+    let sent = launch(1).await.expect("launch");
+    ready(sent.session_id.clone()).await;
+    let record = noyce_pty::load_session_record(&sent.session_id).expect("record");
+    noyce_pty::send_input(&record, format!("{}\r", prompt_text()).as_bytes())
+        .await
+        .expect("typed");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    resume_first_message(&*rig.host, &sent.session_id, &sent.worktree.cwd)
+        .await
+        .expect("already there");
+    assert!(rig.host.prompts.lock().expect("prompts").is_empty());
+
+    // It never arrived: it is sent once more.
+    let unsent = launch(2).await.expect("launch");
+    ready(unsent.session_id.clone()).await;
+    resume_first_message(&*rig.host, &unsent.session_id, &unsent.worktree.cwd)
+        .await
+        .expect("sent again");
+    assert_eq!(
+        rig.host.prompts.lock().expect("prompts").as_slice(),
+        [prompt_text()]
+    );
+
+    // The agent closed meanwhile: a one-task worker still Starting fails with Retry.
+    rig.host.refuse_task.store(true, Ordering::SeqCst);
+    let worker = rig.start().await;
+    rig.supervisor
+        .host
+        .stop(&worker.session_id)
+        .await
+        .expect("stopped");
+    rig.supervisor.resume_task(&worker.id).await;
+    let failed = rig.supervisor.get(&worker.id).await.expect("worker");
+    assert_eq!(failed.state, WorkerState::Failed);
+    let why = failed.error.unwrap_or_default();
+    assert!(
+        why.contains("agent has closed since") && why.contains("Retry"),
+        "{why}"
+    );
+    rig.host.refuse_task.store(false, Ordering::SeqCst);
+    for id in [&sent.session_id, &unsent.session_id] {
+        let _ = rig.supervisor.host.stop(id).await;
+    }
 }

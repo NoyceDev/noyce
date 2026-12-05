@@ -281,14 +281,17 @@ pub(crate) async fn project_trusted(
     let db = std::sync::Arc::clone(db);
     let session_id = session_id.to_owned();
     let agent = agent.to_owned();
+    let tool = tool.to_owned();
     tokio::task::spawn_blocking(move || {
         let guard = db.blocking_lock();
         let Some(path) = approval_project_path(&guard, &agent, &session_id) else {
             return false;
         };
-        guard
-            .trusted_projects()
-            .is_ok_and(|paths| paths.contains(&path))
+        // The project's trust level already answers what it covers (edits, commands).
+        crate::project_trust::covers(std::path::Path::new(&path), &tool)
+            || guard
+                .trusted_projects()
+                .is_ok_and(|paths| paths.contains(&path))
     })
     .await
     .unwrap_or(false)
@@ -536,6 +539,228 @@ pub(crate) async fn notify_handler(
         .await;
     }
     Ok(Json(json!({"ok": true})))
+}
+
+/// How long a handoff proposal waits for an answer. No agent is blocked on it, so it can wait
+/// much longer than a tool prompt.
+pub const PROPOSAL_HOLD_SECS: u64 = 30 * 60;
+/// Longest idempotency key a handoff proposal accepts, in characters.
+pub const PROPOSAL_KEY_MAX: usize = 64;
+/// Longest reason a handoff proposal accepts, in characters.
+pub const PROPOSAL_REASON_MAX: usize = 300;
+/// How long an approved handoff keeps retrying while the agent finishes its current turn.
+const PROPOSAL_SWITCH_WINDOW: Duration = Duration::from_secs(10 * 60);
+const PROPOSAL_SWITCH_RETRY: Duration = Duration::from_secs(5);
+
+/// An agent's request to continue its work in another agent or model (`noyce_propose_handoff`).
+/// It is listed with the other approvals; only the person can approve it.
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
+pub struct HandoffProposal {
+    /// Session whose work moves.
+    pub session_id: String,
+    /// `claude-code`, `codex` or `antigravity`.
+    pub target_agent: String,
+    /// Model to continue with.
+    pub target_model: String,
+    /// Short reason shown to the person.
+    #[serde(default)]
+    pub reason: Option<String>,
+    /// Repeating a proposal with the same key does not create a second one.
+    pub idempotency_key: String,
+}
+
+impl HandoffProposal {
+    /// Checks every field and says what to change when one is wrong.
+    ///
+    /// # Errors
+    /// A message for the agent naming the field and its limits.
+    pub fn check(&self) -> Result<(), String> {
+        if self.session_id.trim().is_empty() || self.session_id.len() > 256 {
+            return Err(
+                "Missing session_id. Pass a session ID from noyce_session_status.".to_owned(),
+            );
+        }
+        if self.target_agent.trim().is_empty() {
+            return Err(
+                "Missing target_agent. Choose claude-code, codex or antigravity.".to_owned(),
+            );
+        }
+        if self.target_model.trim().is_empty() {
+            return Err("Missing target_model. Pass the model to continue with.".to_owned());
+        }
+        if crate::agent_for_model(&self.target_model, Some(&self.target_agent)).is_none() {
+            return Err(format!(
+                "Noyce cannot hand off to {} with model '{}'. Choose claude-code, codex or antigravity, with one of that agent's models (letters, digits and - _ . : /, 128 characters at most).",
+                self.target_agent, self.target_model
+            ));
+        }
+        let key = self.idempotency_key.chars().count();
+        if self.idempotency_key.trim().is_empty() {
+            return Err(format!(
+                "Missing idempotency_key. Pass any stable string of 1 to {PROPOSAL_KEY_MAX} characters."
+            ));
+        }
+        if key > PROPOSAL_KEY_MAX {
+            return Err(format!(
+                "idempotency_key is {key} characters long; use {PROPOSAL_KEY_MAX} or fewer."
+            ));
+        }
+        let reason = self.reason.as_deref().map_or(0, |r| r.chars().count());
+        if reason > PROPOSAL_REASON_MAX {
+            return Err(format!(
+                "reason is {reason} characters long; keep it to {PROPOSAL_REASON_MAX} or fewer."
+            ));
+        }
+        Ok(())
+    }
+
+    /// The line the person reads in the approval card.
+    fn summary(&self) -> String {
+        let target = format!("Hand off to {} ({})", self.target_agent, self.target_model);
+        let reason: String = self
+            .reason
+            .as_deref()
+            .unwrap_or_default()
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        match reason.trim() {
+            "" => target,
+            reason => format!("{target}: {reason}"),
+        }
+    }
+}
+
+/// Proposals already made, by session and idempotency key, with their approval id.
+fn proposals_made() -> std::sync::MutexGuard<'static, Vec<(String, String)>> {
+    static MADE: OnceLock<Mutex<Vec<(String, String)>>> = OnceLock::new();
+    MADE.get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+fn refuse(status: StatusCode, error: &str) -> axum::response::Response {
+    (status, Json(json!({ "error": error }))).into_response()
+}
+
+/// `POST /api/v1/handoff-proposals`: lists an agent's handoff proposal with the other approvals.
+/// Approving it switches the session to the proposed agent and model once the agent is free.
+pub(crate) async fn propose_handoff_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Json(proposal): Json<HandoffProposal>,
+) -> Result<axum::response::Response, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    if let Err(error) = proposal.check() {
+        return Ok(refuse(StatusCode::BAD_REQUEST, &error));
+    }
+    let agent = {
+        let guard = state.db.lock().await;
+        guard
+            .list_active_sessions(200)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|session| session.id == proposal.session_id)
+            .map(|session| session.agent.as_str().to_owned())
+    };
+    let Some(agent) = agent else {
+        return Ok(refuse(
+            StatusCode::NOT_FOUND,
+            "Session not found. Pass an active session ID from noyce_session_status.",
+        ));
+    };
+    let dedup = format!("{}\n{}", proposal.session_id, proposal.idempotency_key);
+    let mut made = proposals_made();
+    if let Some((_, id)) = made.iter().find(|(key, _)| *key == dedup) {
+        return Ok(Json(json!({
+            "status": "duplicate",
+            "approval_id": id,
+            "pending_approval": global().state(id) == Some(ApprovalState::Pending),
+            "permission_granted": false,
+        }))
+        .into_response());
+    }
+    let Ok(created) = global().create(
+        &agent,
+        &proposal.session_id,
+        "handoff_proposal",
+        &proposal.summary(),
+        PROPOSAL_HOLD_SECS,
+    ) else {
+        return Ok(refuse(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Too many requests are waiting for the user in Noyce. Retry after they answer some.",
+        ));
+    };
+    if made.len() >= 256 {
+        made.remove(0);
+    }
+    made.push((dedup, created.id.clone()));
+    drop(made);
+    let db = state.db.clone();
+    let held = created.clone();
+    tokio::spawn(async move {
+        crate::automation::notify_held_approval(&db, &held.agent, &held.session_id).await;
+        carry_out_handoff(db, held.id, proposal).await;
+    });
+    Ok(Json(json!({
+        "status": "pending_approval",
+        "approval_id": created.id,
+        "expires_at": created.expires_at,
+        "permission_granted": false,
+    }))
+    .into_response())
+}
+
+/// Waits for the person's answer and, when they approve, switches the session, retrying while
+/// the agent finishes its current turn. The outcome is left as a notice on the chat.
+async fn carry_out_handoff(
+    db: std::sync::Arc<tokio::sync::Mutex<noyce_store::Database>>,
+    id: String,
+    proposal: HandoffProposal,
+) {
+    if !matches!(
+        global().wait(&id).await,
+        Outcome::Allow | Outcome::AllowForProviderSession
+    ) {
+        return;
+    }
+    let target = format!("{} ({})", proposal.target_agent, proposal.target_model);
+    let deadline = tokio::time::Instant::now() + PROPOSAL_SWITCH_WINDOW;
+    let message = loop {
+        match crate::switch_session(
+            &db,
+            &proposal.session_id,
+            &proposal.target_model,
+            Some(&proposal.target_agent),
+        )
+        .await
+        {
+            Ok(_) => break format!("Handoff approved: this chat now continues in {target}."),
+            Err(crate::HandoffError::Busy | crate::HandoffError::NotReady)
+                if tokio::time::Instant::now() < deadline =>
+            {
+                tokio::time::sleep(PROPOSAL_SWITCH_RETRY).await;
+            }
+            Err(crate::HandoffError::Busy | crate::HandoffError::NotReady) => {
+                break format!(
+                    "Handoff to {target} was approved, but the agent stayed busy for 10 minutes, so Noyce did not switch. Pick the agent in the chat's composer when it is free."
+                );
+            }
+            Err(error) => {
+                break format!(
+                    "Handoff to {target} was approved, but the switch failed: {error}. Pick the agent in the chat's composer to switch instead."
+                );
+            }
+        }
+    };
+    crate::automation::notice(
+        &db,
+        &format!("handoff:{id}"),
+        &proposal.session_id,
+        &message,
+    )
+    .await;
 }
 
 /// Remote requests `approvals` (list) and `approval` (decide), already inside the E2EE channel.

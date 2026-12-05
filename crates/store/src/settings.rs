@@ -113,6 +113,75 @@ impl Database {
         Ok(())
     }
 
+    /// First-run setup progress (which step, which agents and project were picked), or `None`
+    /// when setup never ran on this desktop.
+    ///
+    /// # Errors
+    /// Returns [`Error`] on SQLite query failure or unreadable JSON.
+    pub fn onboarding_state(&self) -> Result<Option<serde_json::Value>, Error> {
+        let raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM desktop_preferences WHERE key='onboarding_state'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        raw.map(|text| serde_json::from_str(&text).map_err(Error::from))
+            .transpose()
+    }
+
+    /// Saves first-run setup progress.
+    ///
+    /// # Errors
+    /// Returns [`Error`] on SQLite write or serialization failure.
+    pub fn save_onboarding_state(&self, value: &serde_json::Value) -> Result<(), Error> {
+        self.conn.execute(
+            "INSERT INTO desktop_preferences(key,value) VALUES ('onboarding_state',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [serde_json::to_string(value)?],
+        )?;
+        Ok(())
+    }
+
+    /// True when Noyce itself has been used here: a chat started from Noyce, a project saved,
+    /// archived or given a trust level, or a chat renamed, hidden or queued. History read from the
+    /// agents' own logs does not count, so a new user with Claude Code or Codex history still
+    /// gets first-run setup.
+    ///
+    /// # Errors
+    /// Returns [`Error`] on SQLite query failure.
+    pub fn has_noyce_history(&self) -> Result<bool, Error> {
+        const TABLES: [&str; 6] = [
+            "conversation_member",
+            "archived_project",
+            "hidden_conversation",
+            "conversation_presentation",
+            "queued_message",
+            "scheduled_message",
+        ];
+        for table in TABLES {
+            let exists: bool = self.conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+                [table],
+                |row| row.get(0),
+            )?;
+            if exists
+                && self.conn.query_row(
+                    &format!("SELECT EXISTS(SELECT 1 FROM {table})"),
+                    [],
+                    |row| row.get::<_, bool>(0),
+                )?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM desktop_preferences WHERE key IN ('project_trust','trusted_projects') AND value NOT IN ('','[]','{}','null'))",
+            [],
+            |row| row.get::<_, bool>(0),
+        )?)
+    }
+
     /// Reads metadata-only quota notification episodes.
     ///
     /// # Errors
@@ -723,4 +792,45 @@ fn review_drafts_are_session_scoped_and_reject_stale_writes() {
     );
     db.delete_session_chat("a").expect("delete chat");
     assert_eq!(db.review_drafts("a").expect("read after deletion"), empty);
+}
+
+#[cfg(test)]
+#[test]
+fn onboarding_state_round_trips_and_only_noyce_use_marks_an_existing_install() {
+    let db = Database::open_in_memory().expect("database");
+    assert_eq!(db.onboarding_state().expect("read"), None);
+    assert!(!db.has_noyce_history().expect("empty"));
+    let state = serde_json::json!({"version": 1, "step": "project", "selected": ["claude"]});
+    db.save_onboarding_state(&state).expect("save");
+    assert_eq!(db.onboarding_state().expect("read"), Some(state));
+    // Chats read from an agent's own logs are not Noyce use.
+    db.conn
+        .execute_batch(
+            "INSERT INTO project(id, canonical_key, repo_root, name) VALUES ('p', 'p', '/code/p', 'p');
+             INSERT INTO session(id,agent,surface,project_id,state,started_at,last_event_at) VALUES ('claude:1','claude','cli','p','idle','2026-12-01T00:00:00Z','2026-12-01T00:00:00Z');",
+        )
+        .expect("outside history");
+    assert!(!db.has_noyce_history().expect("outside history only"));
+    // A saved trust level is a saved project.
+    db.conn
+        .execute(
+            "INSERT INTO desktop_preferences(key,value) VALUES ('project_trust','[{\"folder\":\"/code/p\",\"level\":\"edits\"}]')",
+            [],
+        )
+        .expect("trust");
+    assert!(db.has_noyce_history().expect("saved project"));
+    db.conn
+        .execute(
+            "DELETE FROM desktop_preferences WHERE key='project_trust'",
+            [],
+        )
+        .expect("clear");
+    // A chat started from Noyce.
+    db.conn
+        .execute(
+            "INSERT INTO conversation_member(host_id,conversation_id,position) VALUES ('h','h',0)",
+            [],
+        )
+        .expect("noyce chat");
+    assert!(db.has_noyce_history().expect("noyce chat"));
 }

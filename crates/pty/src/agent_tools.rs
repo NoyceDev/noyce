@@ -1,0 +1,825 @@
+//! Noyce's own tools (`noyce mcp-server`) for agents started from Noyce, attached to one launch
+//! through each agent's per-run option. The agent's settings files are never written: Claude
+//! Code reads a config file Noyce keeps in its data folder (`--mcp-config`, without
+//! `--strict-mcp-config`, so the person's own servers still load) and Codex takes `-c`
+//! overrides. Antigravity has no per-launch option, so a single `noyce` entry is kept in its MCP
+//! config (the file `agy mcp add` writes) while the setting is on and removed when it is off; the
+//! chat comes from `NOYCE_HOST_SESSION_ID` in the agent's environment, which Antigravity passes
+//! to the servers it starts. Attaching fails open: when the program path or a config file is
+//! unavailable the agent starts without the tools.
+
+use noyce_core::integration::MCP_KEY;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU8, Ordering};
+
+const UNKNOWN: u8 = 0;
+const ON: u8 = 1;
+const OFF: u8 = 2;
+static SETTING: AtomicU8 = AtomicU8::new(UNKNOWN);
+
+/// Records the "Give agents Noyce tools" setting for launches from this process. The session
+/// host sets it when it could read the setting; until then (tests, embedded hosts, an unreadable
+/// setting) nothing is attached and Antigravity's config is left alone.
+pub fn set_enabled(on: bool) {
+    SETTING.store(if on { ON } else { OFF }, Ordering::Relaxed);
+}
+
+fn enabled() -> bool {
+    SETTING.load(Ordering::Relaxed) == ON
+}
+
+/// Variable naming the Noyce chat host an attached server belongs to; `noyce mcp-server` uses it
+/// as the default browser-pane session.
+pub const SESSION_ENV: &str = "NOYCE_HOST_SESSION_ID";
+
+/// Environment for an agent launched for the chat host `session_id`, so `noyce` commands it runs
+/// (`noyce proof add`, `noyce browser`) know which chat started it. A WSL agent also gets the
+/// variable in `WSLENV`, appended to `forwarded` (the inherited list), so the Windows engine it
+/// runs through interop sees it too.
+#[must_use]
+pub fn launch_env(session_id: &str, wsl: bool, forwarded: Option<&str>) -> Vec<(String, String)> {
+    let mut env = vec![(SESSION_ENV.to_owned(), session_id.to_owned())];
+    if wsl {
+        let list = match forwarded.filter(|list| !list.is_empty()) {
+            Some(list)
+                if list
+                    .split(':')
+                    .any(|item| item.split('/').next() == Some(SESSION_ENV)) =>
+            {
+                list.to_owned()
+            }
+            Some(list) => format!("{list}:{SESSION_ENV}"),
+            None => SESSION_ENV.to_owned(),
+        };
+        env.push(("WSLENV".to_owned(), list));
+    }
+    env
+}
+
+/// [`launch_env`] for a launch of `session_id` in `repo` from this process.
+pub(crate) fn launch_env_for(session_id: &str, repo: &Path) -> Vec<(String, String)> {
+    launch_env(
+        session_id,
+        crate::wsl::target(repo).is_some(),
+        std::env::var("WSLENV").ok().as_deref(),
+    )
+}
+
+/// The `noyce mcp-server` process one launch should start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolServer {
+    /// Program the agent runs: the engine (or its windowless launcher), or for a WSL agent the
+    /// interop path of the Windows engine.
+    pub command: String,
+    /// Noyce chat (host) ID, passed as [`SESSION_ENV`].
+    pub session_id: String,
+    /// The agent runs inside WSL, so [`SESSION_ENV`] must be forwarded with `WSLENV`.
+    pub wsl: bool,
+}
+
+impl ToolServer {
+    fn env(&self) -> Vec<(&'static str, &str)> {
+        let mut env = vec![(SESSION_ENV, self.session_id.as_str())];
+        // The browser pane follows "Let agents use the web" for this launch too (a bot can turn
+        // it off for one run); the server cannot see the agent's own environment everywhere.
+        let web_off = !crate::web_enabled();
+        if web_off {
+            env.push((crate::WEB_ACCESS_ENV, "off"));
+        }
+        if self.wsl {
+            env.push((
+                "WSLENV",
+                if web_off {
+                    "NOYCE_HOST_SESSION_ID:NOYCE_WEB_ACCESS"
+                } else {
+                    SESSION_ENV
+                },
+            ));
+        }
+        env
+    }
+
+    /// The Claude Code `--mcp-config` document.
+    #[must_use]
+    pub fn claude_config(&self) -> Value {
+        let env: serde_json::Map<String, Value> = self
+            .env()
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), json!(value)))
+            .collect();
+        json!({"mcpServers": {MCP_KEY: {
+            "type": "stdio",
+            "command": self.command,
+            "args": ["mcp-server"],
+            "env": env,
+        }}})
+    }
+
+    /// Codex `-c` config overrides. Values are TOML; a JSON string is a valid TOML basic string.
+    #[must_use]
+    pub fn codex_args(&self) -> Vec<String> {
+        let toml = |value: &str| serde_json::to_string(value).unwrap_or_default();
+        let env = self
+            .env()
+            .into_iter()
+            .map(|(key, value)| format!("{key}={}", toml(value)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        vec![
+            "-c".into(),
+            format!("mcp_servers.{MCP_KEY}.command={}", toml(&self.command)),
+            "-c".into(),
+            format!("mcp_servers.{MCP_KEY}.args=[\"mcp-server\"]"),
+            "-c".into(),
+            format!("mcp_servers.{MCP_KEY}.env={{{env}}}"),
+        ]
+    }
+}
+
+/// The server for one launch, or `None` when `exe` (the running engine) is unknown or, for a
+/// WSL workspace, not on a drive WSL can reach. WSL agents run the Windows engine through
+/// interop, the same path `noyce integrate` writes for a distro.
+#[must_use]
+pub fn server_for(session_id: &str, repo: &Path, exe: Option<&Path>) -> Option<ToolServer> {
+    let Some(exe) = exe else {
+        tracing::warn!("Noyce tools not attached: the Noyce program path is unavailable");
+        return None;
+    };
+    let wsl = crate::wsl::target(repo).is_some();
+    let command = if wsl {
+        let Some(interop) = noyce_platform::wsl::windows_to_wsl_path(&exe.to_string_lossy()) else {
+            tracing::warn!("Noyce tools not attached: Noyce is not on a drive WSL can reach");
+            return None;
+        };
+        interop
+    } else {
+        noyce_platform::executables::hook_launcher(exe)
+            .to_string_lossy()
+            .into_owned()
+    };
+    Some(ToolServer {
+        command,
+        session_id: session_id.to_owned(),
+        wsl,
+    })
+}
+
+/// Whether the Claude settings this launch reads (`CLAUDE_CONFIG_DIR`, else `~/.claude`)
+/// already list Noyce's MCP server, added by `noyce integrate claude --mcp`.
+fn claude_registered() -> bool {
+    // Claude Code reads user-scope MCP servers from .claude.json (in CLAUDE_CONFIG_DIR when set,
+    // otherwise the home folder), which is where `noyce integrate claude --mcp` writes them.
+    let config_dir = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|dir| !dir.is_empty())
+        .map(std::path::PathBuf::from);
+    let path = noyce_core::integration::claude_user_config_path(
+        config_dir.as_deref(),
+        &noyce_platform::user_home_dir(),
+    );
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .is_some_and(|settings| noyce_core::integration::claude_settings_have_mcp_server(&settings))
+}
+
+/// How long a launch's Claude config file is kept when its session was never cleaned up.
+const KEEP_CONFIG: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 60 * 60);
+
+/// Where the Claude config for `session_id` lives under Noyce's data folder `home`.
+pub(crate) fn config_path(home: &Path, session_id: &str) -> std::path::PathBuf {
+    home.join("agent-tools").join(format!("{session_id}.json"))
+}
+
+/// Removes config files in `dir` last written before `cutoff` (sessions that ended without
+/// their record being removed). Best effort.
+fn prune(dir: &Path, cutoff: std::time::SystemTime) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let stale = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .is_ok_and(|modified| modified < cutoff);
+        if stale && entry.path().extension().is_some_and(|ext| ext == "json") {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Writes the Claude config for `session_id` into Noyce's data folder and returns the path the
+/// agent reads it from (the `/mnt/<drive>` form for a WSL agent). Files older than a week are
+/// pruned first; a session's own file goes when its record is removed.
+fn write_claude_config(session_id: &str, repo: &Path, config: &Value) -> Option<String> {
+    let path = config_path(&noyce_platform::noyce_home(), session_id);
+    if let (Some(dir), Some(cutoff)) = (
+        path.parent(),
+        std::time::SystemTime::now().checked_sub(KEEP_CONFIG),
+    ) {
+        prune(dir, cutoff);
+    }
+    let written = path
+        .parent()
+        .is_some_and(|dir| std::fs::create_dir_all(dir).is_ok())
+        && noyce_platform::write_private_file(&path, config.to_string().as_bytes()).is_ok();
+    if !written {
+        tracing::warn!("Noyce tools not attached: the agent tools config could not be written");
+        return None;
+    }
+    if crate::wsl::target(repo).is_some() {
+        noyce_platform::wsl::windows_to_wsl_path(&path.to_string_lossy())
+    } else {
+        Some(path.to_string_lossy().into_owned())
+    }
+}
+
+/// Arguments that attach `server` to one launch of `agent`; empty when the setting is off, the
+/// agent has no per-launch option, Claude already lists the server, or (fail open) there is no
+/// server or the Claude config could not be written.
+pub fn launch_args(
+    enabled: bool,
+    agent: &str,
+    server: Option<&ToolServer>,
+    claude_has_it: bool,
+    write_claude: impl FnOnce(&Value) -> Option<String>,
+) -> Vec<String> {
+    launch_args_with(
+        enabled,
+        agent,
+        server,
+        claude_has_it,
+        &crate::mcp_servers::Plan::default(),
+        write_claude,
+    )
+}
+
+/// [`launch_args`] plus the MCP servers Noyce manages (`managed`): Claude gets one config file
+/// holding both, Codex gets both sets of overrides. The managed servers are attached whatever
+/// the "Give agents Noyce tools" setting says.
+pub fn launch_args_with(
+    enabled: bool,
+    agent: &str,
+    server: Option<&ToolServer>,
+    claude_has_it: bool,
+    managed: &crate::mcp_servers::Plan,
+    write_claude: impl FnOnce(&Value) -> Option<String>,
+) -> Vec<String> {
+    let server = server.filter(|_| enabled);
+    match agent {
+        "claude" | "claude-code" => {
+            let mut servers = serde_json::Map::new();
+            if let Some(server) = server.filter(|_| !claude_has_it)
+                && let Some(Value::Object(own)) = server.claude_config().get("mcpServers")
+            {
+                servers.extend(own.clone());
+            }
+            servers.extend(managed.claude.clone());
+            if servers.is_empty() {
+                return Vec::new();
+            }
+            write_claude(&json!({ "mcpServers": servers }))
+                .map(|path| vec!["--mcp-config".to_owned(), path])
+                .unwrap_or_default()
+        }
+        "codex" => {
+            let mut args = server.map(ToolServer::codex_args).unwrap_or_default();
+            args.extend(managed.codex_args.iter().cloned());
+            args
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The server for a launch from this process when the setting is on.
+pub(crate) fn current_server(session_id: &str, repo: &Path) -> Option<ToolServer> {
+    if !enabled() {
+        return None;
+    }
+    server_for(session_id, repo, std::env::current_exe().ok().as_deref())
+}
+
+/// Antigravity's MCP server list (the file `agy mcp add` writes) for the home folder `home`.
+/// Antigravity reads it from the user's home folder whatever `GEMINI_HOME` says.
+#[must_use]
+pub fn antigravity_config(home: &Path) -> PathBuf {
+    home.join(".gemini").join("config").join("mcp_config.json")
+}
+
+/// Whether an Antigravity server entry is the one Noyce writes.
+fn is_own_entry(entry: &Value) -> bool {
+    entry
+        .get("command")
+        .and_then(Value::as_str)
+        .and_then(noyce_core::integration::own_program_name)
+        .is_some()
+        && entry.get("args") == Some(&json!(["mcp-server"]))
+}
+
+/// Adds Noyce's `noyce` entry running `command` (or with `None` removes it) in the text of
+/// Antigravity's MCP config. `Ok(None)` when nothing changes, which includes a `noyce` entry
+/// the person made for something else. Other entries and keys are kept; a `disabled` flag the
+/// person set on ours is kept too. An empty file counts as no servers.
+///
+/// # Errors
+/// When the text is not a JSON object with an object `mcpServers`, so it is left alone.
+pub fn edit_antigravity_config(
+    text: &str,
+    command: Option<&str>,
+) -> Result<Option<String>, &'static str> {
+    let mut root: Value = if text.trim().is_empty() {
+        json!({})
+    } else {
+        serde_json::from_str(text).map_err(|_| "it is not valid JSON")?
+    };
+    let root_map = root.as_object_mut().ok_or("it is not a JSON object")?;
+    let servers = root_map
+        .entry("mcpServers")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or("its mcpServers is not an object")?;
+    match (command, servers.get(MCP_KEY).map(is_own_entry)) {
+        (_, Some(false)) | (None, None) => return Ok(None),
+        (None, Some(true)) => {
+            servers.remove(MCP_KEY);
+        }
+        (Some(command), Some(true)) => {
+            let Some(entry) = servers.get_mut(MCP_KEY) else {
+                return Ok(None);
+            };
+            if entry["command"] == command {
+                return Ok(None);
+            }
+            entry["command"] = json!(command);
+        }
+        (Some(command), None) => {
+            servers.insert(
+                MCP_KEY.to_owned(),
+                json!({"command": command, "args": ["mcp-server"]}),
+            );
+        }
+    }
+    serde_json::to_string_pretty(&root)
+        .map(Some)
+        .map_err(|_| "it could not be written back")
+}
+
+/// Applies [`edit_antigravity_config`] to the file at `path`, replacing it atomically. A
+/// missing file is created only to add the entry; an unreadable or malformed one is left alone.
+fn sync_antigravity_file(path: &Path, command: Option<&str>) {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && command.is_some() => {
+            String::new()
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        Err(error) => {
+            tracing::warn!(%error, "Antigravity MCP config left alone: it could not be read");
+            return;
+        }
+    };
+    let updated = match edit_antigravity_config(&text, command) {
+        Ok(Some(updated)) => updated,
+        Ok(None) => return,
+        Err(why) => {
+            tracing::warn!("Antigravity MCP config left alone: {why}");
+            return;
+        }
+    };
+    let temp = path.with_extension("json.noyce-tmp");
+    let written = path
+        .parent()
+        .is_some_and(|dir| std::fs::create_dir_all(dir).is_ok())
+        && std::fs::write(&temp, updated).is_ok()
+        && std::fs::rename(&temp, path).is_ok();
+    if !written {
+        let _ = std::fs::remove_file(&temp);
+        tracing::warn!("Antigravity MCP config could not be updated");
+    }
+}
+
+/// The Antigravity config an agent working in `repo` reads: the user's home, or for a WSL
+/// workspace the distro home that holds it (`/home/<user>` or `/root`).
+fn antigravity_config_for(repo: &Path) -> Option<PathBuf> {
+    let Some((distro, cwd)) = crate::wsl::target(repo) else {
+        return Some(antigravity_config(&noyce_platform::user_home_dir()));
+    };
+    let share = noyce_platform::wsl::distro_share(&distro);
+    let mut parts = cwd.split('/').filter(|part| !part.is_empty());
+    let home = match parts.next() {
+        Some("home") => share.join("home").join(parts.next()?),
+        Some("root") => share.join("root"),
+        _ => return None,
+    };
+    Some(antigravity_config(&home))
+}
+
+/// Keeps Noyce's entry in the Antigravity config for a launch in `repo` in step with the
+/// setting: added when on, removed when off, untouched when the setting is unknown.
+pub(crate) fn sync_antigravity(session_id: &str, repo: &Path) {
+    let command = match SETTING.load(Ordering::Relaxed) {
+        ON => match current_server(session_id, repo) {
+            Some(server) => Some(server.command),
+            None => return,
+        },
+        OFF => None,
+        _ => return,
+    };
+    match antigravity_config_for(repo) {
+        Some(path) => sync_antigravity_file(&path, command.as_deref()),
+        None => tracing::warn!("Noyce tools not attached: the WSL home folder is unknown"),
+    }
+}
+
+/// Brings the managed MCP servers Noyce writes into Antigravity's MCP list (for a launch in
+/// `repo`) in step with `entries`: its earlier entries are replaced, the person's are kept. A
+/// missing file is created only to add entries; an unreadable or malformed one is left alone.
+pub(crate) fn sync_antigravity_managed(repo: &Path, entries: &serde_json::Map<String, Value>) {
+    let Some(path) = antigravity_config_for(repo) else {
+        return;
+    };
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && !entries.is_empty() => {
+            String::new()
+        }
+        Err(_) => return,
+    };
+    let updated = match crate::mcp_servers::edit_agy_list(&text, entries) {
+        Ok(Some(updated)) => updated,
+        Ok(None) => return,
+        Err(why) => {
+            tracing::warn!("Antigravity MCP list left alone: {why}");
+            return;
+        }
+    };
+    let temp = path.with_extension("json.noyce-tmp");
+    let written = path
+        .parent()
+        .is_some_and(|dir| std::fs::create_dir_all(dir).is_ok())
+        && std::fs::write(&temp, updated).is_ok()
+        && std::fs::rename(&temp, &path).is_ok();
+    if !written {
+        let _ = std::fs::remove_file(&temp);
+        tracing::warn!("Antigravity MCP list could not be updated");
+    }
+}
+
+/// Removes Noyce's entry from the Antigravity config in the home folder `home`, when the
+/// setting is turned off.
+pub fn remove_antigravity_entry(home: &Path) {
+    sync_antigravity_file(&antigravity_config(home), None);
+}
+
+/// Appends [`launch_args_with`] for a terminal launch of `agent` in `repo` (Noyce's tools and
+/// the managed MCP servers in scope); for Antigravity, brings its MCP config in step with the
+/// setting instead. The chat's record of what it got is written when the server list is known.
+pub(crate) fn attach(
+    mut launch: crate::LaunchCommand,
+    session_id: &str,
+    agent: &str,
+    repo: &Path,
+) -> crate::LaunchCommand {
+    let managed = crate::mcp_servers::current_plan(agent, repo, false);
+    if matches!(agent, "agy" | "antigravity") {
+        sync_antigravity(session_id, repo);
+        if let Some(plan) = &managed {
+            sync_antigravity_managed(repo, &plan.agy_file);
+            crate::mcp_servers::write_record(
+                session_id,
+                &crate::mcp_servers::record_for(agent, plan, enabled()),
+            );
+        }
+        return launch;
+    }
+    let mut plan = managed.clone().unwrap_or_default();
+    let tools_agent = matches!(agent, "claude" | "claude-code" | "codex");
+    let server = if enabled() && tools_agent {
+        current_server(session_id, repo)
+    } else {
+        None
+    };
+    if tools_agent {
+        // A WSL agent reads the distro's settings, which `integrate --mcp` from Windows never writes.
+        let claude_has_it = enabled()
+            && agent != "codex"
+            && crate::wsl::target(repo).is_none()
+            && claude_registered();
+        let args = launch_args_with(
+            enabled(),
+            agent,
+            server.as_ref(),
+            claude_has_it,
+            &plan,
+            |config| write_claude_config(session_id, repo, config),
+        );
+        if agent != "codex" && !plan.claude.is_empty() && args.is_empty() {
+            // The config file could not be written, so nothing from it reaches the agent.
+            for attached in std::mem::take(&mut plan.attached) {
+                plan.skipped.push(crate::mcp_servers::Skipped {
+                    name: attached.name,
+                    reason: "Noyce could not write the agent's MCP config file in its data folder. Check that the folder is writable and there is free disk space, then start the chat again.".to_owned(),
+                });
+            }
+        }
+        launch.arguments.extend(args);
+    }
+    if managed.is_some() {
+        crate::mcp_servers::write_record(
+            session_id,
+            &crate::mcp_servers::record_for(agent, &plan, server.is_some()),
+        );
+    }
+    launch
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn server(wsl: bool) -> ToolServer {
+        ToolServer {
+            command: r"C:\Program Files\Noyce\noyce-hook.exe".into(),
+            session_id: "host-1".into(),
+            wsl,
+        }
+    }
+
+    #[test]
+    fn claude_gets_an_mcp_config_file_only_when_on_and_not_already_registered() {
+        let s = server(false);
+        let mut seen = None;
+        let args = launch_args(true, "claude", Some(&s), false, |config| {
+            seen = Some(config.clone());
+            Some("/data/agent-tools/host-1.json".into())
+        });
+        assert_eq!(args, ["--mcp-config", "/data/agent-tools/host-1.json"]);
+        assert!(!args.iter().any(|a| a == "--strict-mcp-config"));
+        let entry = &seen.expect("config")["mcpServers"]["noyce"];
+        assert_eq!(entry["command"], s.command);
+        assert_eq!(entry["args"], json!(["mcp-server"]));
+        assert_eq!(entry["env"][SESSION_ENV], "host-1");
+        assert!(entry["env"].get("WSLENV").is_none());
+
+        let writes = std::cell::Cell::new(0);
+        let write = |_: &Value| {
+            writes.set(writes.get() + 1);
+            Some("x".to_owned())
+        };
+        assert!(launch_args(false, "claude", Some(&s), false, write).is_empty());
+        assert!(launch_args(true, "claude", Some(&s), true, write).is_empty());
+        assert_eq!(
+            writes.get(),
+            0,
+            "no config file when off or already registered"
+        );
+    }
+
+    #[test]
+    fn codex_gets_config_overrides_only_when_on() {
+        let s = server(false);
+        let args = launch_args(true, "codex", Some(&s), false, |_| None);
+        assert_eq!(
+            args,
+            [
+                "-c",
+                r#"mcp_servers.noyce.command="C:\\Program Files\\Noyce\\noyce-hook.exe""#,
+                "-c",
+                r#"mcp_servers.noyce.args=["mcp-server"]"#,
+                "-c",
+                r#"mcp_servers.noyce.env={NOYCE_HOST_SESSION_ID="host-1"}"#,
+            ]
+        );
+        assert!(launch_args(false, "codex", Some(&s), false, |_| None).is_empty());
+        // Codex has no duplicate to avoid: the override replaces a same-named entry.
+        assert_eq!(launch_args(true, "codex", Some(&s), true, |_| None), args);
+    }
+
+    #[test]
+    fn fails_open_without_a_server_or_a_config_file() {
+        assert!(launch_args(true, "claude", None, false, |_| Some("x".into())).is_empty());
+        assert!(launch_args(true, "codex", None, false, |_| None).is_empty());
+        assert!(launch_args(true, "claude", Some(&server(false)), false, |_| None).is_empty());
+        assert!(server_for("host-1", Path::new("."), None).is_none());
+        assert!(
+            server_for(
+                "host-1",
+                Path::new(r"\\wsl.localhost\Ubuntu\home\a\p"),
+                Some(Path::new("/opt/noyce/noyce"))
+            )
+            .is_none(),
+            "a WSL agent cannot run an engine off a Windows drive"
+        );
+    }
+
+    #[test]
+    fn stale_config_files_are_pruned_and_fresh_ones_kept() {
+        let home = tempfile::tempdir().expect("home");
+        let old = config_path(home.path(), "old-host");
+        let fresh = config_path(home.path(), "fresh-host");
+        std::fs::create_dir_all(old.parent().expect("dir")).expect("dir");
+        std::fs::write(&old, "{}").expect("old");
+        std::fs::write(&fresh, "{}").expect("fresh");
+        let now = std::time::SystemTime::now();
+        std::fs::File::options()
+            .write(true)
+            .open(&old)
+            .expect("open")
+            .set_modified(now - KEEP_CONFIG - std::time::Duration::from_secs(60))
+            .expect("age");
+        prune(old.parent().expect("dir"), now - KEEP_CONFIG);
+        assert!(!old.exists());
+        assert!(fresh.exists());
+    }
+
+    #[test]
+    fn launched_agents_know_their_chat_and_wsl_forwards_it() {
+        assert_eq!(
+            launch_env("host-1", false, Some("X")),
+            [(SESSION_ENV.to_owned(), "host-1".to_owned())]
+        );
+        let wslenv = |forwarded| launch_env("host-1", true, forwarded)[1].1.clone();
+        assert_eq!(wslenv(None), SESSION_ENV);
+        assert_eq!(wslenv(Some("")), SESSION_ENV);
+        assert_eq!(
+            wslenv(Some("USERPROFILE/p")),
+            "USERPROFILE/p:NOYCE_HOST_SESSION_ID"
+        );
+        assert_eq!(
+            wslenv(Some("NOYCE_HOST_SESSION_ID:A")),
+            "NOYCE_HOST_SESSION_ID:A"
+        );
+    }
+
+    fn managed() -> crate::mcp_servers::Plan {
+        let mut plan = crate::mcp_servers::Plan::default();
+        plan.claude.insert(
+            "github".into(),
+            json!({"type": "stdio", "command": "npx", "args": [], "env": {}}),
+        );
+        plan.codex_args = vec!["-c".into(), r#"mcp_servers.github.command="npx""#.into()];
+        plan
+    }
+
+    #[test]
+    fn claude_gets_one_config_file_with_noyce_tools_and_managed_servers() {
+        let s = server(false);
+        let plan = managed();
+        let mut seen = None;
+        let args = launch_args_with(true, "claude", Some(&s), false, &plan, |config| {
+            seen = Some(config.clone());
+            Some("/data/agent-tools/host-1.json".into())
+        });
+        assert_eq!(args, ["--mcp-config", "/data/agent-tools/host-1.json"]);
+        let servers = seen.expect("config")["mcpServers"].clone();
+        assert!(servers.get("noyce").is_some() && servers.get("github").is_some());
+
+        // Tools off, or Claude already lists Noyce: the managed servers still go in.
+        for (enabled, has_it) in [(false, false), (true, true)] {
+            let mut seen = None;
+            let args = launch_args_with(enabled, "claude", Some(&s), has_it, &plan, |config| {
+                seen = Some(config.clone());
+                Some("x".into())
+            });
+            assert_eq!(args, ["--mcp-config", "x"]);
+            let servers = seen.expect("config")["mcpServers"].clone();
+            assert!(servers.get("noyce").is_none(), "{servers}");
+            assert!(servers.get("github").is_some());
+        }
+        // Nothing to attach: no file.
+        let empty = crate::mcp_servers::Plan::default();
+        assert!(
+            launch_args_with(false, "claude", Some(&s), false, &empty, |_| Some(
+                "x".into()
+            ))
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn codex_gets_noyce_and_managed_overrides() {
+        let s = server(false);
+        let plan = managed();
+        let args = launch_args_with(true, "codex", Some(&s), false, &plan, |_| None);
+        assert_eq!(args.len(), 8);
+        assert_eq!(args[6..], plan.codex_args[..]);
+        assert_eq!(
+            launch_args_with(false, "codex", Some(&s), false, &plan, |_| None),
+            plan.codex_args
+        );
+        assert!(
+            launch_args_with(true, "opencode", Some(&s), false, &plan, |_| Some(
+                "x".into()
+            ))
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn other_agents_get_nothing() {
+        let s = server(false);
+        for agent in ["agy", "antigravity", "opencode", "generic-cli:x"] {
+            assert!(launch_args(true, agent, Some(&s), false, |_| Some("x".into())).is_empty());
+        }
+    }
+
+    #[test]
+    fn wsl_agents_run_the_engine_through_interop_and_forward_the_session() {
+        let s = server_for(
+            "host-1",
+            Path::new(r"\\wsl.localhost\Ubuntu\home\a\p"),
+            Some(Path::new(r"C:\Program Files\Noyce\noyce.exe")),
+        )
+        .expect("server");
+        assert_eq!(s.command, "/mnt/c/Program Files/Noyce/noyce.exe");
+        assert!(s.wsl);
+        assert_eq!(
+            s.claude_config()["mcpServers"]["noyce"]["env"]["WSLENV"],
+            SESSION_ENV
+        );
+        assert!(s.codex_args()[5].contains(r#"WSLENV="NOYCE_HOST_SESSION_ID""#));
+    }
+
+    const HOOK: &str = r"C:\N\noyce-hook.exe";
+
+    #[test]
+    fn antigravity_entry_is_added_to_an_empty_or_missing_server_list() {
+        for text in ["", "  \n", "{}"] {
+            let out = edit_antigravity_config(text, Some(HOOK))
+                .expect("ok")
+                .expect("changed");
+            let value: Value = serde_json::from_str(&out).expect("json");
+            assert_eq!(
+                value,
+                json!({"mcpServers": {"noyce": {"command": HOOK, "args": ["mcp-server"]}}})
+            );
+        }
+    }
+
+    #[test]
+    fn antigravity_edit_keeps_other_entries_and_keys() {
+        let text = r#"{"theme":"x","mcpServers":{"fs":{"command":"npx","args":["-y","fs"],"disabled":true}}}"#;
+        let added = edit_antigravity_config(text, Some(HOOK))
+            .expect("ok")
+            .expect("changed");
+        let value: Value = serde_json::from_str(&added).expect("json");
+        assert_eq!(value["theme"], "x");
+        assert_eq!(value["mcpServers"]["fs"]["disabled"], true);
+        assert_eq!(value["mcpServers"]["noyce"]["command"], HOOK);
+        // Idempotent, then removed without touching the rest.
+        assert_eq!(edit_antigravity_config(&added, Some(HOOK)), Ok(None));
+        let removed = edit_antigravity_config(&added, None)
+            .expect("ok")
+            .expect("changed");
+        assert_eq!(
+            serde_json::from_str::<Value>(&removed).expect("json"),
+            serde_json::from_str::<Value>(text).expect("json")
+        );
+        assert_eq!(edit_antigravity_config(&removed, None), Ok(None));
+    }
+
+    #[test]
+    fn antigravity_edit_updates_our_path_but_never_a_foreign_noyce_entry() {
+        let ours = r#"{"mcpServers":{"noyce":{"command":"C:\\old\\noyce.exe","args":["mcp-server"],"disabled":true}}}"#;
+        let moved = edit_antigravity_config(ours, Some(HOOK))
+            .expect("ok")
+            .expect("changed");
+        let value: Value = serde_json::from_str(&moved).expect("json");
+        assert_eq!(value["mcpServers"]["noyce"]["command"], HOOK);
+        assert_eq!(
+            value["mcpServers"]["noyce"]["disabled"], true,
+            "the person's choice stays"
+        );
+        let foreign = r#"{"mcpServers":{"noyce":{"command":"node","args":["mine.js"]}}}"#;
+        assert_eq!(edit_antigravity_config(foreign, Some(HOOK)), Ok(None));
+        assert_eq!(edit_antigravity_config(foreign, None), Ok(None));
+    }
+
+    #[test]
+    fn malformed_antigravity_config_is_left_alone() {
+        for text in ["{not json", "[]", r#"{"mcpServers":[]}"#] {
+            assert!(edit_antigravity_config(text, Some(HOOK)).is_err(), "{text}");
+        }
+        let dir = tempfile::tempdir().expect("dir");
+        let path = antigravity_config(dir.path());
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&path, "{not json").expect("write");
+        sync_antigravity_file(&path, Some(HOOK));
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), "{not json");
+        // A missing file is created to add the entry, and nothing is created to remove it.
+        let other = tempfile::tempdir().expect("dir");
+        sync_antigravity_file(&antigravity_config(other.path()), None);
+        assert!(!antigravity_config(other.path()).exists());
+        sync_antigravity_file(&antigravity_config(other.path()), Some(HOOK));
+        let written = std::fs::read_to_string(antigravity_config(other.path())).expect("read");
+        assert!(written.contains("mcp-server"));
+    }
+
+    #[test]
+    fn wsl_antigravity_config_lives_in_the_distro_home() {
+        let config = antigravity_config_for(Path::new(r"\\wsl.localhost\Ubuntu\home\me\proj"))
+            .expect("home");
+        assert!(config.ends_with(Path::new("home/me/.gemini/config/mcp_config.json")));
+        assert!(antigravity_config_for(Path::new(r"\\wsl.localhost\Ubuntu\srv\proj")).is_none());
+    }
+}

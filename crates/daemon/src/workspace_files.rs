@@ -14,7 +14,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 use tokio::sync::Mutex;
 
-const MAX_LIST_ENTRIES: usize = 200;
+pub(crate) const MAX_LIST_ENTRIES: usize = 200;
 static SAVE_LOCK: StdMutex<()> = StdMutex::new(());
 
 /// Query parameters for listing a directory inside a workspace.
@@ -60,7 +60,7 @@ impl FileAccessError {
         }
     }
 
-    fn message(&self) -> &'static str {
+    pub(crate) fn message(&self) -> &'static str {
         match self {
             Self::BadPath(msg) => msg,
             Self::Conflict => "File changed on disk. Review the latest version before saving.",
@@ -70,7 +70,10 @@ impl FileAccessError {
     }
 }
 
-fn validate_relative_path(raw: &str, allow_empty: bool) -> Result<PathBuf, FileAccessError> {
+pub(crate) fn validate_relative_path(
+    raw: &str,
+    allow_empty: bool,
+) -> Result<PathBuf, FileAccessError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed == "." {
         return if allow_empty {
@@ -257,9 +260,9 @@ fn list_workspace_files_recursive(
 }
 
 /// Largest file the editor saves; bigger files are only previewed.
-const MAX_SAVE_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_SAVE_BYTES: usize = 1024 * 1024;
 
-fn revision(bytes: &[u8]) -> String {
+pub(crate) fn revision(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -444,6 +447,80 @@ pub(crate) fn preview_workspace_file(root: &Path, rel_raw: &str) -> Result<Value
     Ok(out)
 }
 
+/// Builds the same preview as [`preview_workspace_file`] from bytes read elsewhere (a file on
+/// an SSH host): `bytes` is the start of the file, at least the read budget long.
+pub(crate) fn preview_from_bytes(rel_display: &str, size: u64, bytes: &[u8]) -> Value {
+    use noyce_core::file_preview::{PreviewKind, classify, encode_base64, read_budget};
+    let name = rel_display
+        .rsplit('/')
+        .next()
+        .unwrap_or(rel_display)
+        .to_owned();
+    let policy = classify(&name, &bytes[..bytes.len().min(8 * 1024)]);
+    let (budget, truncated) = read_budget(&policy, size);
+    let take = |limit: u64| {
+        &bytes[..bytes
+            .len()
+            .min(usize::try_from(limit).unwrap_or(usize::MAX))]
+    };
+    let mut out = json!({
+        "path": rel_display,
+        "name": name,
+        "size": size,
+        "kind": policy.kind,
+        "mime_type": policy.mime_type,
+        "language": policy.language,
+        "truncated": truncated,
+    });
+    if policy.is_inline_binary() {
+        if budget > 0 || size == 0 {
+            out["data_url"] = json!(format!(
+                "data:{};base64,{}",
+                policy.mime_type,
+                encode_base64(take(budget))
+            ));
+        }
+    } else {
+        let mut bytes = take(budget).to_vec();
+        if truncated {
+            while !bytes.is_empty()
+                && std::str::from_utf8(&bytes).is_err_and(|e| e.error_len().is_none())
+            {
+                bytes.pop();
+            }
+        }
+        let lossy = std::str::from_utf8(&bytes).is_err();
+        out["content"] = json!(String::from_utf8_lossy(&bytes));
+        out["lossy"] = json!(lossy || policy.kind == PreviewKind::Binary);
+        if !truncated && !lossy && policy.kind != PreviewKind::Binary {
+            out["revision"] = json!(revision(&bytes));
+        }
+    }
+    out
+}
+
+/// Whether a file of this name and content may be edited and saved as text.
+pub(crate) fn editable_text(name: &str, current: &[u8]) -> Result<(), FileAccessError> {
+    use noyce_core::file_preview::{PreviewKind, classify};
+    if current.len() > MAX_SAVE_BYTES || std::str::from_utf8(current).is_err() {
+        return Err(FileAccessError::BadPath(
+            "Only complete UTF-8 text files can be edited",
+        ));
+    }
+    let head = &current[..current.len().min(8 * 1024)];
+    if !matches!(
+        classify(name, head).kind,
+        PreviewKind::Text
+            | PreviewKind::Code
+            | PreviewKind::Markdown
+            | PreviewKind::Json
+            | PreviewKind::Csv
+    ) {
+        return Err(FileAccessError::BadPath("Only text files can be edited"));
+    }
+    Ok(())
+}
+
 /// Previews a chat attachment already confined to Noyce's attachment folder
 /// ([`crate::attachments::resolve_reference`]). The reply keeps the path the chat message named
 /// and is marked `attachment` (read-only: it is not a workspace file).
@@ -466,6 +543,10 @@ pub(crate) fn resolve_session_workspace(
 ) -> Result<PathBuf, &'static str> {
     if session_id.trim().is_empty() || session_id.len() > 128 {
         return Err("Invalid session");
+    }
+    // A remote chat in scope: its folder on the SSH target (git runs there).
+    if let Some(folder) = crate::ssh_host::scoped_folder() {
+        return Ok(folder);
     }
     let hosted = noyce_pty::list_active_sessions();
     if let Some(record) = hosted.iter().find(|r| r.session_id == session_id) {
@@ -570,6 +651,10 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
     let Some(session_id) = request.get("session_id").and_then(Value::as_str) else {
         return json!({"type": "error", "message": "Missing session"});
     };
+    // A chat whose agent runs on an SSH target: its files are on that host.
+    if let Some(reply) = crate::ssh_host::files_command(db, session_id, request).await {
+        return reply;
+    }
     let rel_path = request
         .get("path")
         .and_then(Value::as_str)

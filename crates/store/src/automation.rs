@@ -218,6 +218,22 @@ impl Database {
             .map_err(Into::into)
     }
 
+    /// Finds the conversation that owns a scheduled message, so a caller that only knows the
+    /// message ID (the CLI's `schedule cancel`) can still act on it.
+    ///
+    /// # Errors
+    /// Returns [`Error`] on SQLite failure.
+    pub fn scheduled_message_conversation(&self, id: &str) -> Result<Option<String>, Error> {
+        self.conn
+            .query_row(
+                "SELECT conversation_id FROM scheduled_message WHERE id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
     /// Cancels and erases pending messages when chat history is deleted.
     pub fn cancel_conversation_schedules(&self, conversation: &str) -> Result<(), Error> {
         let root = self.conversation_id(conversation)?;

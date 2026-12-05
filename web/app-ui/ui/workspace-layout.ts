@@ -6,9 +6,9 @@ export type ToolLayout = { dock: DockEdge; split: boolean; order: ToolName[] };
 
 export const toolNames = ['file', 'diff', 'terminal'] as const;
 export type ToolName = typeof toolNames[number];
-export type WorkspacePane = Pane | ToolName | 'git' | `terminal:${string}` | `file:${string}` | `browser:${string}`;
+export type WorkspacePane = Pane | ToolName | 'git' | 'workers' | `terminal:${string}` | `file:${string}` | `browser:${string}` | `chat:${string}` | `pr:${string}` | `graph:${string}` | `plugin:${string}`;
 export const GRID_LIMIT = 9;
-const isPane = (value: unknown): value is WorkspacePane => typeof value === 'string' && (value === 'git' || workspacePanes.includes(value as Pane | ToolName) || /^(terminal|file|browser):[^\x00-\x1f]{1,1024}$/.test(value));
+const isPane = (value: unknown): value is WorkspacePane => typeof value === 'string' && (value === 'git' || value === 'workers' || workspacePanes.includes(value as Pane | ToolName) || /^(terminal|file|browser|chat|pr|graph|plugin):[^\x00-\x1f]{1,1024}$/.test(value));
 export const workspacePanes = ['chat', 'overview', ...toolNames] as const;
 
 export type SplitTree = { tabs: WorkspacePane[] } | {
@@ -131,6 +131,79 @@ export function dockOverview(edge: DockEdge, ratio: number): Layout {
 }
 
 export const defaultLayout: Layout = dockOverview('right', 0.3);
+
+/**
+ * Moves Overview to `edge` at `ratio` and leaves every other pane where it is. Only when the grid
+ * has no room for Overview on that edge (nine columns or rows already) is the default grid used.
+ */
+export function redockOverview(layout: Layout, edge: DockEdge, rawRatio: number): Layout {
+  const fresh = dockOverview(edge, rawRatio);
+  const ratio = fresh.tree.ratio;
+  const withTools = (grid: GridModel): Layout => ({ ...fresh, ...(layout.tools && { tools: layout.tools }), grid });
+  const held = layout.grid.cells.find((cell) => cell.tabs.includes('overview'));
+  // Drop Overview's own column weight before the grid is compacted, so the others keep their shares.
+  const rowColWeights = layout.grid.rowColWeights.map((weights, row) => {
+    if (!held || held.tabs.length > 1 || row < held.row || row >= held.row + held.rowSpan) return [...weights];
+    const index = rowCells(layout.grid, row).indexOf(held);
+    return index >= 0 && weights.length > 1 ? weights.filter((_, i) => i !== index) : [...weights];
+  });
+  const cells = layout.grid.cells
+    .map((cell) => ({ ...cell, tabs: cell.tabs.filter((tab) => tab !== 'overview') }))
+    .filter((cell) => cell.tabs.length > 0);
+  if (!cells.length) return withTools(fresh.grid);
+  const rest = normalizeGrid({ ...layout.grid, rowColWeights, cells });
+  const rows = [...new Set(rest.cells.map((cell) => cell.row))].length;
+  const widest = Math.max(...Array.from({ length: rows }, (_, row) => rowCells(rest, row).length));
+  const overview: GridCell = { row: 0, col: 0, rowSpan: 1, colSpan: 1, tabs: ['overview'] };
+
+  if (edge === 'left' || edge === 'right') {
+    if (widest >= GRID_LIMIT) return withTools(fresh.grid);
+    const maxCol = Math.max(...rest.cells.map((cell) => cell.col));
+    const shifted = rest.cells.map((cell) => ({ ...cell, col: edge === 'left' ? cell.col + 1 : cell.col }));
+    Object.assign(overview, { rowSpan: rows, col: edge === 'left' ? 0 : Math.min(GRID_LIMIT - 1, maxCol + 1) });
+    const grid: GridModel = { ...rest, cells: edge === 'left' ? [overview, ...shifted] : [...shifted, overview] };
+    grid.rowColWeights = rest.rowWeights.map((_, row) => {
+      if (row >= rows) return rest.rowColWeights[row] ?? [1];
+      const old = normalizeWeights(rest.rowColWeights[row]?.length ? rest.rowColWeights[row] : [1]);
+      let next = 0;
+      return rowCells(grid, row).map((cell) => (cell === overview ? ratio : (old[next++] ?? 1 / old.length) * (1 - ratio)));
+    });
+    return withTools(grid);
+  }
+
+  if (rows >= GRID_LIMIT) return withTools(fresh.grid);
+  const top = edge === 'top';
+  const moved = rest.cells.map((cell) => ({ ...cell, row: top ? cell.row + 1 : cell.row }));
+  overview.row = top ? 0 : rows;
+  const heights = normalizeWeights(rest.rowWeights.slice(0, rows)).map((h) => h * (1 - ratio));
+  const used = top ? [ratio, ...heights] : [...heights, ratio];
+  const usedCols = top ? [[1], ...rest.rowColWeights.slice(0, rows)] : [...rest.rowColWeights.slice(0, rows), [1]];
+  const pad = Math.max(0, 3 - used.length);
+  return withTools({
+    rowWeights: [...used, ...Array(pad).fill(0.3)],
+    rowColWeights: [...usedCols.map((weights) => [...weights]), ...Array.from({ length: pad }, () => [1])],
+    cells: top ? [overview, ...moved] : [...moved, overview],
+  });
+}
+
+/** Tool panes are the file, diff and terminal views, including every open file and terminal. */
+export function isToolPane(pane: WorkspacePane): boolean {
+  return pane === 'file' || pane === 'diff' || pane === 'terminal' || pane.startsWith('file:') || pane.startsWith('terminal:');
+}
+
+/**
+ * Puts the open tool panes on one side of the chat: grouped as tabs, or side by side when `split`.
+ * Every other pane keeps its place.
+ */
+export function dockToolPanes(layout: Layout, tools: readonly WorkspacePane[], edge: DockEdge, split: boolean): Layout {
+  const open = tools.filter((pane) => isToolPane(pane) && layout.grid.cells.some((cell) => cell.tabs.includes(pane)));
+  if (!open.length) return layout;
+  const beside = (from: Layout, pane: WorkspacePane, target: WorkspacePane, side: DockEdge) =>
+    (side === 'left' || side === 'right' ? besideAsEqual(from, pane, target, side) : movePane(from, pane, target, side));
+  let next = beside(layout, open[0], 'chat', edge);
+  for (let i = 1; i < open.length; i++) next = split ? beside(next, open[i], open[i - 1], 'right') : movePane(next, open[i], open[0], 'tab');
+  return next;
+}
 
 function parseSplitTree(value: unknown): SplitTree | undefined {
   const panes = new Set<WorkspacePane>();
@@ -647,6 +720,25 @@ export function movePane(layout: Layout, pane: WorkspacePane, target: WorkspaceP
   return { ...layout, version: 4, grid: normalizeGrid(grid) };
 }
 
+/** Cells covering a grid row, left to right: the order of that row's column weights. */
+function rowCells(grid: GridModel, row: number): GridCell[] {
+  return grid.cells.filter((cell) => cell.row <= row && cell.row + cell.rowSpan > row).sort((a, b) => a.col - b.col);
+}
+
+/** Places `pane` beside `target` and gives the two equal halves of the target's old width. */
+function besideAsEqual(layout: Layout, pane: WorkspacePane, target: WorkspacePane, side: 'left' | 'right' = 'right'): Layout {
+  const before = layout.grid.cells.find((cell) => cell.tabs.includes(target));
+  const moved = movePane(layout, pane, target, side);
+  const cell = moved.grid.cells.find((item) => item.tabs.includes(pane));
+  if (!before || !cell || cell.tabs.length !== 1 || cell.row !== before.row) return moved;
+  const index = rowCells(layout.grid, before.row).findIndex((item) => item.tabs.includes(target));
+  const old = layout.grid.rowColWeights[before.row] ?? [];
+  if (index < 0 || old.length !== rowCells(layout.grid, before.row).length || rowCells(moved.grid, cell.row).length !== old.length + 1) return moved;
+  const half = old[index] / 2;
+  const weights = [...old.slice(0, index), half, half, ...old.slice(index + 1)];
+  return { ...moved, grid: { ...moved.grid, rowColWeights: moved.grid.rowColWeights.map((row, i) => (i === cell.row ? normalizeWeights(weights) : row)) } };
+}
+
 /** Register resource instances once; moving a view never creates its resource. */
 export function ensurePanes(layout: Layout, panes: readonly WorkspacePane[]): Layout {
   const missing = panes.filter((pane) => isPane(pane) && !layout.grid.cells.some((cell) => cell.tabs.includes(pane)));
@@ -659,6 +751,12 @@ export function ensurePanes(layout: Layout, panes: readonly WorkspacePane[]): La
   let next = { ...layout, grid };
   const opened = new Set(panes.filter((pane) => !missing.includes(pane)));
   for (const pane of missing) {
+    // Another chat opens beside the main chat (or the last chat pane), so two agents read side by side.
+    if (pane.startsWith('chat:')) {
+      next = besideAsEqual(next, pane, [...opened].filter((tab) => tab.startsWith('chat:')).at(-1) ?? 'chat');
+      opened.add(pane);
+      continue;
+    }
     const terminalGroup = pane.startsWith('terminal:') ? next.grid.cells.find((cell) => cell.tabs.some((tab) => opened.has(tab) && (tab === 'terminal' || tab.startsWith('terminal:')))) : undefined;
     if (terminalGroup) {
       next = movePane(next, pane, terminalGroup.tabs.find((tab) => opened.has(tab))!, 'tab');

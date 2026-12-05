@@ -1,17 +1,23 @@
 // The message box. The agent picker shows every provider's limits where you choose.
-// Attach files, "/" for quick actions, "@" to mention a file, and send later all live here,
+// Attach files, "/" for quick actions and the agent's skills and commands, "@" to mention a file, and send later all live here,
 // and behave the same on desktop, web and phone because they go through the Source.
 import { Select, SelectOption } from '../ui/Select';
 import { validateAttachmentFiles } from './sources';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { limitsForOrigin, noLimitsText, originName, originOfDistro } from '../data/limits-origin';
 import type { Model, Project, ProviderLimits, ProviderProfile, Source } from '../data/source';
+import { useDataChanged } from '../data/changes';
 import { leftTone, when, reason } from '../ui/format';
 import { Icon } from '../ui/Icon';
-import { SkRows } from '../ui/Skeleton';
+import { LoadingState, SkRows } from '../ui/Skeleton';
+import { commandsRecovery, filterSlash, slashOptions, slashQuery, type AgentCommand, type QuickAction } from './slash-menu';
+import { usePluginContributions } from '../data/plugins';
 import { useConnectionRevision } from '../ui/live';
+import { loadTargets, REMOTE_AGENTS, startable, targetLabel, type SshTarget } from './RemoteSession';
+import { COMPOSER_HANDOFF, type ComposerHandoff } from '../ui/annotate';
+import { insertQuote } from '../ui/side-chat';
 
-function effortLabel(value: string): string {
+export function effortLabel(value: string): string {
   return ({ low: 'Light', xhigh: 'Extra high' } as Record<string, string>)[value]
     ?? value[0].toUpperCase() + value.slice(1);
 }
@@ -30,6 +36,60 @@ function leftText(p: ProviderLimits, model?: string | null): string | null {
   return pct == null ? p.note : `${Math.round(pct)}% left`;
 }
 
+/** What each profile's sign-in check found, in plain words, with what to do about it. */
+export function profileState(p: ProviderProfile): { label: string; help: string } {
+  switch (p.sign_in) {
+    case 'signed_in': return { label: 'Signed in', help: '' };
+    case 'signed_out': return { label: 'Not signed in', help: `This folder has no sign-in yet. Start the agent's CLI once with ${p.env_var || 'its config variable'} set to this folder and sign in, then start the chat.` };
+    case 'unavailable': return { label: 'Folder not found', help: 'Noyce cannot find this config folder, so a chat with this profile will not start. Create the folder, or remove the profile and add it again with the right path.' };
+    default: return { label: 'Sign-in status unknown', help: 'Noyce cannot check sign-in for this folder, for example a folder inside WSL. You can still start the chat; if the agent asks you to sign in, sign in there.' };
+  }
+}
+
+/** Reads a recording as base64, without the "data:...;base64," prefix. */
+function audioBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).replace(/^data:[^,]*,/, ''));
+    reader.onerror = () => reject(new Error('Could not read the recording.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+/** Why the microphone could not start, and what to do about it. */
+function micError(cause: unknown): string {
+  const name = cause instanceof DOMException ? cause.name : '';
+  if (name === 'NotAllowedError' || name === 'SecurityError') return 'Noyce is not allowed to use the microphone. Allow microphone access for Noyce in your system or browser settings, then try again.';
+  if (name === 'NotFoundError') return 'No microphone was found. Connect one, then try again.';
+  if (name === 'NotReadableError') return 'The microphone is in use by another app. Close that app, then try again.';
+  return `Could not start the microphone: ${cause instanceof Error ? cause.message : 'no answer'}. Check that a microphone is connected, then try again.`;
+}
+
+/**
+ * Gives every attached file its own name. Pasted screenshots all arrive as "image.png", so they
+ * become "Image 1.png", "Image 2.png"; another file with a name already in use gets " (2)".
+ */
+function uniqueNames(existing: File[], incoming: File[]): File[] {
+  const taken = new Set(existing.map((f) => f.name.toLowerCase()));
+  const rename = (file: File, name: string) => new File([file], name, { type: file.type, lastModified: file.lastModified });
+  return incoming.map((file) => {
+    const ext = /\.([^.]+)$/.exec(file.name)?.[1] ?? '';
+    const generic = file.type.startsWith('image/') && /^image\.[a-z0-9]+$/i.test(file.name);
+    let name = file.name;
+    if (generic) {
+      for (let n = 1; ; n++) { name = `Image ${n}.${ext}`; if (!taken.has(name.toLowerCase())) break; }
+    } else if (taken.has(name.toLowerCase())) {
+      const stem = ext ? file.name.slice(0, -(ext.length + 1)) : file.name;
+      for (let n = 2; ; n++) { name = `${stem} (${n})${ext ? `.${ext}` : ''}`; if (!taken.has(name.toLowerCase())) break; }
+    }
+    taken.add(name.toLowerCase());
+    return name === file.name ? file : rename(file, name);
+  });
+}
+
+/** Longest single recording; dictation stops and transcribes on its own after this. */
+const MAX_RECORDING_MS = 120_000;
+
 function AttachmentThumb({ file }: { file: File }) {
   const [url, setUrl] = useState<string | null>(null);
   useEffect(() => {
@@ -42,17 +102,28 @@ function AttachmentThumb({ file }: { file: File }) {
   return <Icon name="file" size={14} />;
 }
 
-/** Where a new chat runs: this computer, or a WSL distribution on it. */
-export interface Target { distro: string | null; label: string }
+/** Where a new chat runs: this computer, a WSL distribution on it, or an SSH target that passed Test. */
+export interface Target {
+  distro: string | null;
+  label: string;
+  /** An SSH target: its project folder there, and the agents its last Test found. */
+  ssh?: { id: string; folder: string; agents: string[] };
+}
 
 export interface SendOptions { files: File[]; dueAt?: number; effort?: string; profileId?: string; signal?: AbortSignal }
 
-type QuickAction = { id: string; label: string; prompt: string };
-
 // Unsent text per chat. It outlives the box, so a list refresh that rebuilds the chat never loses a draft.
 const drafts = new Map<string, string>();
+// Boxes that take the focus, with the cursor after their draft, as soon as they appear.
+const focusOnOpen = new Set<string>();
 
-export function Composer({ source, limits, agent, model = null, onAgent, project, placeholder, onSend, onPreviewFile, running = false, onStop, chips = true, projects = [], onProject, onBrowse, busy = false, sendBlocked = false, mention, target, onTarget, canSchedule = false, effortOnLaunch = false, effortChat, draftKey = 'new', origin }: {
+/** Starts a chat's box with this text (e.g. a side chat's quote) and focuses it when it appears. */
+export function seedComposer(draftKey: string, text: string): void {
+  if (text) drafts.set(draftKey, text); else drafts.delete(draftKey);
+  focusOnOpen.add(draftKey);
+}
+
+export function Composer({ source, limits, agent, model = null, onAgent, project, placeholder, onSend, onPreviewFile, running = false, onStop, stopping = false, chips = true, projects = [], onProject, onBrowse, busy = false, sendBlocked = false, mention, target, onTarget, canSchedule = false, effortOnLaunch = false, effortChat, draftKey = 'new', origin, sessionId }: {
   source: Source;
   limits: ProviderLimits[] | null;
   agent: string;
@@ -65,6 +136,8 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   onPreviewFile?: (file: File) => void;
   running?: boolean;
   onStop?: () => void;
+  /** The stop request is on its way: the button waits for it instead of sending another. */
+  stopping?: boolean;
   /** Where a new chat runs; hidden inside an existing chat. */
   chips?: boolean;
   projects?: Project[];
@@ -84,6 +157,8 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   effortChat?: string;
   /** Which chat the unsent text belongs to. */
   draftKey?: string;
+  /** The open chat, so the "/" menu can list its project's skills and commands. */
+  sessionId?: string;
 }) {
   const [text, setTextState] = useState(() => drafts.get(draftKey) ?? '');
   const [sending, setSending] = useState(false);
@@ -96,7 +171,14 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   useEffect(() => {
     const el = area.current;
     if (el && text && !el.value) el.value = text;
+    if (el && focusOnOpen.delete(draftKey)) {
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+    }
   }, []);
+  // Where the cursor was when the box last had it, so a quote goes there; null means the end.
+  const caret = useRef<{ start: number; end: number } | null>(null);
+  const keepCaret = () => { const el = area.current; if (el) caret.current = { start: el.selectionStart, end: el.selectionEnd }; };
   const [files, setFiles] = useState<File[]>([]);
   const [fileError, setFileError] = useState('');
   const [dragging, setDragging] = useState(false);
@@ -105,12 +187,21 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const [menu, setMenu] = useState<'agent' | 'folder' | 'target' | 'later' | 'effort' | 'profile' | 'dictate' | null>(null);
   const [dictModel, setDictModel] = useState('whisper-tiny-en');
   const [dictRecording, setDictRecording] = useState(false);
+  const [dictBusy, setDictBusy] = useState(false);
   const [dictDraft, setDictDraft] = useState('');
   const [dictError, setDictError] = useState('');
+  // Dictation shows only when the daemon has a local speech engine to turn audio into text.
+  const [dictAvailable, setDictAvailable] = useState(false);
+  const recorder = useRef<{ media: MediaRecorder; chunks: Blob[]; discard: boolean; timer: number } | null>(null);
   const [usage, setUsage] = useState(false);
   const [actions, setActions] = useState<QuickAction[] | null>(null);
+  const [agentCommands, setAgentCommands] = useState<{ key: string; items: AgentCommand[] | null; error: string }>({ key: '', items: null, error: '' });
+  const [slashActive, setSlashActive] = useState(-1);
+  const [slashDismissed, setSlashDismissed] = useState<string | null>(null);
+  const slashId = useId();
   const [mentions, setMentions] = useState<string[]>([]);
   const [distros, setDistros] = useState<{ name: string; label: string }[] | null>(null);
+  const [sshHosts, setSshHosts] = useState<{ ready: { target: SshTarget; agents: string[]; folder: string }[]; notReady: number } | null>(null);
   const [later, setLater] = useState('');
   const [models, setModels] = useState<Model[]>([]);
   const [modelsError, setModelsError] = useState('');
@@ -121,6 +212,9 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const [profileRoot, setProfileRoot] = useState('');
   const [profileError, setProfileError] = useState('');
   const [profileSaving, setProfileSaving] = useState(false);
+  // Remove runs once: the ref stops a second press that lands before the button is disabled.
+  const profileRemoving = useRef('');
+  const [removingProfile, setRemovingProfile] = useState('');
   const profileTrigger = useRef<HTMLButtonElement>(null);
   const [effortChoice, setEffortChoice] = useState<{ agent: string; model: string; value: string }>();
   const [effortError, setEffortError] = useState('');
@@ -129,15 +223,20 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const box = useRef<HTMLDivElement>(null);
   const area = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
-  const runOrigin = origin ?? originOfDistro(target?.distro);
+  const runOrigin = origin ?? (target?.ssh ? `ssh:${target.ssh.id}` : originOfDistro(target?.distro));
   const runWhere = target?.label || originName(runOrigin);
   const agentCard = limits?.find((p) => p.provider === agent) || null;
   const current = limitsForOrigin(limits, agent, runOrigin);
   const currentLeft = current ? leftText(current, model) : agentCard ? noLimitsText(agentCard.name, runWhere) : null;
   // One agent row per provider; extra accounts show only in the limits popover.
   const agentCards = (limits || []).filter((p, i, all) => all.findIndex((q) => q.provider === p.provider) === i);
+  // Agent presets from plugins that are on (Settings > Plugins); each starts its approved command.
+  const pluginAgents = usePluginContributions(source).agents;
   const currentModel = models.find((m) => m.agent === agent && m.id === model) || null;
   const connectionRevision = useConnectionRevision(source.connection);
+  // A profile added or removed anywhere shows in the picker at once.
+  const [profilesHeard, setProfilesHeard] = useState(0);
+  useDataChanged(source, ['profiles'], () => setProfilesHeard((n) => n + 1));
   const connected = !source.connection || source.connection.state === 'ready';
 
   const levels = effortOnLaunch || effortChat ? currentModel?.reasoningEffort?.levels ?? [] : [];
@@ -191,8 +290,12 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     let active = true;
     source.command({ type: 'generic_clis' }, 'generic_clis', 5000)
       .then((reply) => {
-        if (active && Array.isArray(reply.specs)) {
-          setGenericClis((reply.specs as { id: string; label: string; binary: string; installed: boolean }[]).filter((s) => s.installed));
+        // The daemon answers with `clis` of { id, name, binary, installed } (older builds: `specs` with `label`).
+        const raw = Array.isArray(reply.clis) ? reply.clis : Array.isArray(reply.specs) ? reply.specs : null;
+        if (active && raw) {
+          setGenericClis((raw as { id: string; name?: string; label?: string; binary: string; installed: boolean }[])
+            .filter((s) => s.installed)
+            .map((s) => ({ id: s.id, label: s.name || s.label || s.binary, binary: s.binary, installed: s.installed })));
         }
       })
       .catch(() => undefined);
@@ -207,7 +310,79 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
       })
       .catch(() => undefined);
     return () => { active = false; };
-  }, [source, chips, connectionRevision]);
+  }, [source, chips, connectionRevision, profilesHeard]);
+
+  useEffect(() => {
+    setDictAvailable(false);
+    if (!connected) return;
+    let active = true;
+    source.command({ type: 'dictation_status' }, 'dictation_status', 5000)
+      .then((reply) => {
+        if (!active) return;
+        setDictAvailable(reply.engine_available === true);
+        const model = (reply.config as { model?: unknown } | undefined)?.model;
+        if (typeof model === 'string' && model) setDictModel(model);
+      })
+      .catch(() => undefined);
+    return () => { active = false; };
+  }, [source, connectionRevision]);
+
+  // A recording never outlives the message box: leaving stops the microphone.
+  useEffect(() => () => {
+    const live = recorder.current;
+    if (!live) return;
+    live.discard = true;
+    window.clearTimeout(live.timer);
+    if (live.media.state !== 'inactive') live.media.stop();
+  }, []);
+
+  const startDictation = async () => {
+    setDictError('');
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setDictError('This window cannot record audio. Update Noyce, or type your message instead.');
+      return;
+    }
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (cause) {
+      setDictError(micError(cause));
+      return;
+    }
+    const media = new MediaRecorder(stream);
+    const live = { media, chunks: [] as Blob[], discard: false, timer: 0 };
+    media.ondataavailable = (e) => { if (e.data.size > 0) live.chunks.push(e.data); };
+    media.onstop = () => {
+      stream.getTracks().forEach((track) => track.stop());
+      window.clearTimeout(live.timer);
+      if (recorder.current === live) recorder.current = null;
+      setDictRecording(false);
+      if (live.discard) return;
+      const blob = new Blob(live.chunks, { type: media.mimeType || 'audio/webm' });
+      if (blob.size === 0) { setDictError('Nothing was recorded. Check that your microphone is not muted, then try again.'); return; }
+      setDictBusy(true);
+      void audioBase64(blob)
+        .then((audio) => source.command({ type: 'dictation_transcribe', target: 'composer', audio, mime: blob.type }, 'dictation_transcript', 120000))
+        .then((r) => {
+          const said = typeof r.transcript === 'string' ? r.transcript.trim() : '';
+          if (said) setDictDraft(said);
+          else setDictError('No speech was heard in the recording. Speak closer to the microphone and try again.');
+        })
+        .catch((cause: Error) => setDictError(`Could not transcribe the recording: ${reason(cause, 'Noyce did not answer')}. Try again, or type your message.`))
+        .finally(() => setDictBusy(false));
+    };
+    live.timer = window.setTimeout(() => { if (media.state !== 'inactive') media.stop(); }, MAX_RECORDING_MS);
+    recorder.current = live;
+    media.start();
+    setDictRecording(true);
+  };
+
+  const stopDictation = (discard: boolean) => {
+    const live = recorder.current;
+    if (!live) { setDictRecording(false); return; }
+    live.discard = discard;
+    if (live.media.state !== 'inactive') live.media.stop();
+  };
 
   const agentProfiles = profiles.filter((p) => p.agent === agent);
   const selectedProfile = agentProfiles.find((p) => p.id === profileId);
@@ -239,6 +414,9 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   };
 
   const removeProfile = async (id: string): Promise<boolean> => {
+    if (profileRemoving.current) return false;
+    profileRemoving.current = id;
+    setRemovingProfile(id);
     setProfileError('');
     try {
       await source.command({ type: 'delete_profile', id }, 'delete_profile_ack', 5000);
@@ -246,8 +424,11 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
       if (profileId === id) setProfileId(undefined);
       return true;
     } catch (cause) {
-      setProfileError(cause instanceof Error ? cause.message : 'Could not delete profile.');
+      setProfileError(`Could not remove this profile${cause instanceof Error && cause.message ? `: ${cause.message.replace(/\.$/, '')}` : ''}. Nothing changed; try again.`);
       return false;
+    } finally {
+      profileRemoving.current = '';
+      setRemovingProfile('');
     }
   };
 
@@ -276,8 +457,40 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const put = (value: string) => {
     const el = area.current;
     if (el) { el.value = value; el.setSelectionRange(value.length, value.length); }
+    caret.current = null;
     setText(value);
   };
+
+  // The browser pane's Annotate hands its notes to this box: sent through onSend like a typed
+  // message, or placed in the box with their pictures attached so they can be checked first.
+  useEffect(() => {
+    const onHandoff = (event: Event) => {
+      const detail = (event as CustomEvent<ComposerHandoff>).detail;
+      if (!detail || detail.key !== draftKey || detail.result) return;
+      if (detail.mode === 'quote') {
+        // Quote from the selection toolbar: at the cursor, keeping what is typed, cursor after it.
+        const placed = insertQuote(area.current?.value ?? text, detail.text, caret.current);
+        put(placed.text);
+        const el = area.current;
+        if (el) { el.focus(); el.setSelectionRange(placed.caret, placed.caret); }
+        caret.current = { start: placed.caret, end: placed.caret };
+        detail.result = Promise.resolve(true);
+        return;
+      }
+      if (detail.mode === 'fill') {
+        put(text.trim() ? `${text.trimEnd()}\n\n${detail.text}` : detail.text);
+        addFiles(detail.files);
+        area.current?.focus();
+        detail.result = Promise.resolve(true);
+        return;
+      }
+      if (sendBlocked) { detail.result = Promise.reject(new Error('The chat cannot take messages until its setup step is done. Finish the step shown in the chat, then send the notes again.')); return; }
+      if (busy || sending) { detail.result = Promise.reject(new Error('The message box is still sending something else. Wait for it to finish, then send the notes again.')); return; }
+      detail.result = Promise.resolve(onSend(detail.text, { files: detail.files })).then((ok) => ok !== false);
+    };
+    window.addEventListener(COMPOSER_HANDOFF, onHandoff);
+    return () => window.removeEventListener(COMPOSER_HANDOFF, onHandoff);
+  });
 
   // Grow with the text up to the CSS max height.
   useEffect(() => {
@@ -287,14 +500,33 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     el.style.height = `${el.scrollHeight}px`;
   }, [text]);
 
-  // "/" at the start lists quick actions; "@word" at the end lists files.
-  const slash = /^\/(\S*)$/.exec(text);
+  // "/" at the start lists quick actions and the agent's skills and commands; "@word" at the end lists files.
+  const slashText = slashQuery(text);
+  const slash = slashText !== null && slashDismissed !== text;
   const at = /(?:^|\s)@([^\s@]*)$/.exec(text);
   useEffect(() => {
     if (slash && actions === null) {
       source.command({ type: 'quick_actions', action: 'get' }, 'quick_actions').then((r) => setActions((r.actions as QuickAction[]) || [])).catch(() => setActions([]));
     }
   }, [slash, actions, source]);
+  // The agent's own skills and commands depend on the agent, the chat's folder and where it runs.
+  const commandsKey = [agent, sessionId ?? '', sessionId ? '' : project ?? '', target?.distro ?? ''].join('\n');
+  useEffect(() => {
+    if (!slash || !connected || agentCommands.key === commandsKey) return;
+    setAgentCommands({ key: commandsKey, items: null, error: '' });
+    const where = sessionId ? { session_id: sessionId } : { folder: project };
+    source.command({ type: 'agent_commands', agent, ...where, distro: target?.distro || undefined }, 'agent_commands', 15000)
+      .then((r) => setAgentCommands((c) => c.key === commandsKey ? { key: commandsKey, items: Array.isArray(r.items) ? r.items as AgentCommand[] : [], error: '' } : c))
+      .catch((e: Error) => setAgentCommands((c) => c.key === commandsKey ? { key: commandsKey, items: null, error: reason(e, 'the desktop did not answer') } : c));
+  }, [slash, connected, commandsKey, agentCommands.key, source]);
+  const commandsReady = agentCommands.key === commandsKey;
+  const slashGroups = filterSlash(slashText ?? '', actions, commandsReady ? agentCommands.items : null);
+  const slashChoices = slash ? slashOptions(slashGroups) : [];
+  const commandsLoading = slash && connected && !(commandsReady && (agentCommands.items || agentCommands.error));
+  const commandsError = slash && commandsReady ? agentCommands.error : '';
+  const showSlash = slash && (slashChoices.length > 0 || actions?.length === 0 || commandsLoading || Boolean(commandsError));
+  useEffect(() => { setSlashActive(-1); }, [slashText, agentCommands.items]);
+  const pickSlash = (value: string) => { put(value); setSlashActive(-1); area.current?.focus(); };
   const query = at?.[1] ?? null;
   useEffect(() => {
     if (query === null || !mention) { setMentions([]); return; }
@@ -302,11 +534,17 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     mention(query).then((list) => live && setMentions(list.slice(0, 30))).catch(() => live && setMentions([]));
     return () => { live = false; };
   }, [query, mention]);
-  const shownActions = slash ? (actions || []).filter((a) => a.label.toLowerCase().includes(slash[1].toLowerCase())) : [];
 
   useEffect(() => {
     if (menu === 'target' && distros === null) {
       source.command({ type: 'wsl_distros' }, 'wsl_distros').then((r) => setDistros((r.distros as { name: string; label: string }[]) || [])).catch(() => setDistros([]));
+    }
+    // SSH targets are read each time the menu opens: a Test in Devices may have just passed.
+    if (menu === 'target') {
+      loadTargets(source).then(({ targets, checks }) => {
+        const ready = targets.map((t) => ({ target: t, agents: startable(checks[t.id]), folder: checks[t.id]?.folder || t.cwd })).filter((t) => t.agents.length > 0);
+        setSshHosts({ ready, notReady: targets.length - ready.length });
+      }).catch(() => setSshHosts({ ready: [], notReady: 0 }));
     }
   }, [menu, distros, source]);
 
@@ -314,7 +552,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     if (incoming.length === 0) return;
     const { accepted, errors } = validateAttachmentFiles(files, incoming);
     setFileError(errors.join(' '));
-    if (accepted.length > 0) setFiles((prev) => [...prev, ...accepted]);
+    if (accepted.length > 0) setFiles((prev) => [...prev, ...uniqueNames(prev, accepted)]);
   };
 
   const send = async (dueAt?: number) => {
@@ -351,11 +589,13 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           <div className="label menu-head"><span className="grow">Agent</span><button type="button" className="menu-close" aria-label="Close menu" onClick={() => { setMenu(null); setUsage(false); }}><Icon name="close" size={16} /></button></div>
           {agentCards.map((card) => {
             const p = limitsForOrigin(limits, card.provider, runOrigin);
-            const sub = p ? leftText(p) : noLimitsText(card.name, runWhere);
+            const missing = Boolean(target?.ssh && !target.ssh.agents.includes(card.provider));
+            const sub = missing ? `Not found on ${target?.label}` : p ? leftText(p) : noLimitsText(card.name, runWhere);
             return (
-            <button key={card.provider} type="button" role="menuitemradio" aria-checked={card.provider === agent} className="menu-item" data-active={card.provider === agent} onClick={() => { onAgent(card.provider, null); if (card.provider === agent) setMenu(null); setUsage(false); }}>
+            <button key={card.provider} type="button" role="menuitemradio" aria-checked={card.provider === agent} className="menu-item" data-active={card.provider === agent} disabled={missing}
+              title={missing ? `Install it on ${target?.label}, then press Test for that machine in Devices.` : undefined} onClick={() => { onAgent(card.provider, null); if (card.provider === agent) setMenu(null); setUsage(false); }}>
               <span className="grow">{card.name}{p?.plan && <span className="sub"> {p.plan}</span>}</span>
-              {sub && <span className={`sub left ${leftTone(p?.headline?.leftPct ?? null)}`}>{sub}</span>}
+              {sub && <span className={`sub left ${leftTone(p?.headline?.leftPct ?? null)}`} title={sub}>{missing || /% left$/.test(sub) ? sub : 'No reading yet'}</span>}
               <span style={{ width: 16, color: 'var(--accent)' }}>{card.provider === agent && !model && <Icon name="check" />}</span>
             </button>
             );
@@ -370,10 +610,45 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
               </button>
             ))}</div>];
           })}
-          {genericClis.length > 0 && (
+          {!target?.ssh && pluginAgents.length > 0 && (
             <>
               <hr />
-              <div className="label">Generic CLIs (raw terminal)</div>
+              <div className="label">From plugins</div>
+              {pluginAgents.map((a) => {
+                const picked = agent === a.agent;
+                return (
+                  <button key={a.agent} type="button" role="menuitemradio" aria-checked={picked} className="menu-item" data-active={picked} disabled={!a.installed}
+                    title={a.installed ? `Runs ${a.command_line}` : `${a.label} is not installed. Install it so ${a.command_line.split(' ')[0]} runs in a terminal, then reopen this menu.`}
+                    onClick={() => { onAgent(a.agent, null); setMenu(null); setUsage(false); }}>
+                    <span className="grow ellipsis">{a.label}{!a.installed && <span className="sub"> Not installed</span>}</span>
+                    <span style={{ width: 16, color: 'var(--accent)' }}>{picked && <Icon name="check" />}</span>
+                  </button>
+                );
+              })}
+            </>
+          )}
+          {target?.ssh && (() => {
+            const shown = new Set(agentCards.map((c) => c.provider));
+            const more = REMOTE_AGENTS.filter((a) => !shown.has(a.agent) && target.ssh?.agents.includes(a.agent));
+            return more.length > 0 && (
+              <>
+                <hr />
+                <div className="label">Also found on {target.label}</div>
+                {more.map((a) => (
+                  <button key={a.agent} type="button" role="menuitemradio" aria-checked={agent === a.agent} className="menu-item" data-active={agent === a.agent}
+                    title={`Runs ${a.cli} on ${target.label}. Your first message is typed into it once it starts.`}
+                    onClick={() => { onAgent(a.agent, null); setMenu(null); setUsage(false); }}>
+                    <span className="grow ellipsis">{a.name}</span>
+                    <span style={{ width: 16, color: 'var(--accent)' }}>{agent === a.agent && <Icon name="check" />}</span>
+                  </button>
+                ))}
+              </>
+            );
+          })()}
+          {!target?.ssh && genericClis.length > 0 && (
+            <>
+              <hr />
+              <div className="label">Other agents (run in a terminal)</div>
               {genericClis.map((g) => {
                 const agentId = g.id === 'opencode' ? 'opencode' : `generic-cli:${g.binary}`;
                 const picked = agent === agentId;
@@ -417,7 +692,8 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
       {menu === 'folder' && (
         <div className="menu" role="menu" aria-label="Folder" style={{ ...menuStyle, width: 320, maxHeight: 360, overflowY: 'auto' }}>
           <div className="label">Run in</div>
-          {projects.length === 0 && <div className="foot">No recent project folders.</div>}
+          {target?.ssh && <div className="foot">On {target.label} the agent runs in {target.ssh.folder}, the folder saved for that machine. To use another folder, add the machine again with it in a chat's Overview, under Devices.</div>}
+          {!target?.ssh && projects.length === 0 && <div className="foot">No recent project folders.</div>}
           {projects.map((p) => (
             <button key={p.folder} type="button" role="menuitemradio" aria-checked={p.folder === project} className="menu-item" data-active={p.folder === project} title={p.folder} onClick={() => { onProject?.(p); setMenu(null); }}>
               <Icon name="folder" /><span className="grow ellipsis">{p.name}</span>
@@ -435,7 +711,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
       {menu === 'target' && (
         <div className="menu" role="menu" aria-label="Runs on" style={{ ...menuStyle, width: 280 }}>
           <div className="label">Runs on</div>
-          <button type="button" role="menuitemradio" aria-checked={!target?.distro} className="menu-item" data-active={!target?.distro} onClick={() => { onTarget?.({ distro: null, label: 'This computer' }); setMenu(null); }}>
+          <button type="button" role="menuitemradio" aria-checked={!target?.distro && !target?.ssh} className="menu-item" data-active={!target?.distro && !target?.ssh} onClick={() => { onTarget?.({ distro: null, label: 'This computer' }); setMenu(null); }}>
             <Icon name="computer" /><span className="grow">This computer</span>
           </button>
           {distros === null && <SkRows n={2} icon={false} />}
@@ -445,6 +721,14 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             </button>
           ))}
           {distros?.length === 0 && <div className="foot">No WSL distributions on this computer.</div>}
+          {sshHosts?.ready.map(({ target: t, agents: ready, folder }) => (
+            <button key={t.id} type="button" role="menuitemradio" aria-checked={target?.ssh?.id === t.id} className="menu-item" data-active={target?.ssh?.id === t.id} title={`${targetLabel(t)}:${folder}`}
+              onClick={() => { onTarget?.({ distro: null, label: targetLabel(t), ssh: { id: t.id, folder, agents: ready } }); setMenu(null); }}>
+              <Icon name="terminal" /><span className="grow ellipsis">{targetLabel(t)}</span><span className="sub">SSH</span>
+            </button>
+          ))}
+          {sshHosts && sshHosts.notReady > 0 && <div className="foot">{sshHosts.notReady === 1 ? '1 SSH machine is' : `${sshHosts.notReady} SSH machines are`} not ready. Press Test on it in a chat's Overview, under Devices.</div>}
+          {sshHosts && sshHosts.ready.length + sshHosts.notReady === 0 && <div className="foot">To run agents on another machine over SSH, add it in a chat's Overview, under Devices.</div>}
         </div>
       )}
 
@@ -457,17 +741,32 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
         </form>
       )}
 
-      {(shownActions.length > 0 || (slash && actions?.length === 0)) && (
-        <div className="menu" role="listbox" aria-label="Quick actions" style={{ ...menuStyle, width: 340 }}>
-          <div className="label">Quick actions</div>
-          {shownActions.map((a) => (
-            <button key={a.id} type="button" role="option" aria-selected="false" className="menu-item" onClick={() => { put(a.prompt); area.current?.focus(); }}>
-              <span className="grow ellipsis">{a.label}</span>
+      {showSlash && (() => {
+        let index = 0;
+        const option = (key: string, label: string, detail: string, value: string) => {
+          const i = index++;
+          return (
+            <button key={key} id={`${slashId}-${i}`} type="button" role="option" aria-selected={slashActive === i} data-active={slashActive === i} data-slash-index={i}
+              className="menu-item slash-item" title={detail || undefined} onClick={() => pickSlash(value)}>
+              <span className="grow"><span className="ellipsis">{label}</span>{detail && <span className="sub ellipsis">{detail}</span>}</span>
             </button>
-          ))}
-          {actions?.length === 0 && <div className="foot">No quick actions yet. Add them in Settings.</div>}
-        </div>
-      )}
+          );
+        };
+        return (
+          <div className="menu slash-menu" id={slashId} role="listbox" aria-label="Quick actions, skills and commands" style={{ ...menuStyle, width: 400 }}>
+            {(slashGroups.actions.length > 0 || actions?.length === 0) && <div className="label">Quick actions</div>}
+            {slashGroups.actions.map((a) => option(`a:${a.id}`, a.label, '', a.prompt))}
+            {actions?.length === 0 && <div className="foot">No quick actions yet. Add them in Settings.</div>}
+            {slashGroups.skills.length > 0 && <div className="label">Skills</div>}
+            {slashGroups.skills.map((c) => option(`s:${c.name}`, `/${c.name}`, c.description, c.insert))}
+            {slashGroups.commands.length > 0 && <div className="label">Commands</div>}
+            {slashGroups.commands.map((c) => option(`c:${c.name}`, `/${c.name}`, c.description, c.insert))}
+            <LoadingState loading={commandsLoading} error={commandsError || undefined} what="this agent's skills and commands" compact
+              recovery={commandsRecovery(commandsError)} onRetry={() => setAgentCommands({ key: '', items: null, error: '' })}
+              skeleton={<SkRows n={2} icon={false} />} />
+          </div>
+        );
+      })()}
       {mentions.length > 0 && at && (
         <div className="menu mention-menu" role="listbox" aria-label="Files" style={{ ...menuStyle, width: 360 }}>
           <div className="label">Files</div>
@@ -508,7 +807,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
         {dragging && <div className="composer-drop" aria-hidden="true">Drop files to attach</div>}
         {chips && (
           <div className="chips">
-            <button type="button" className="chip" aria-haspopup="menu" aria-expanded={menu === 'target'} onClick={() => setMenu(menu === 'target' ? null : 'target')}><Icon name={target?.distro ? 'terminal' : 'computer'} size={15} /><span className="ellipsis">{target?.label || 'This computer'}</span><Icon name="chevronDown" size={13} /></button>
+            <button type="button" className="chip" aria-haspopup="menu" aria-expanded={menu === 'target'} onClick={() => setMenu(menu === 'target' ? null : 'target')}><Icon name={target?.distro || target?.ssh ? 'terminal' : 'computer'} size={15} /><span className="ellipsis">{target?.label || 'This computer'}</span><Icon name="chevronDown" size={13} /></button>
             <button type="button" className="chip" aria-haspopup="menu" aria-expanded={menu === 'folder'} onClick={() => setMenu(menu === 'folder' ? null : 'folder')}><Icon name="folder" size={15} /><span className="ellipsis">{projects.find((p) => p.folder === project)?.name || (project ? project.split(/[\\/]/).filter(Boolean).pop() : 'Choose a folder')}</span><Icon name="chevronDown" size={13} /></button>
           </div>
         )}
@@ -536,12 +835,29 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           ref={area}
           rows={1}
           placeholder={placeholder}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => { setText(e.target.value); keepCaret(); }}
+          onSelect={keepCaret}
+          onBlur={keepCaret}
           onPaste={(e) => { const pasted = Array.from(e.clipboardData.files); if (pasted.length) { e.preventDefault(); addFiles(pasted); } }}
+          aria-controls={showSlash ? slashId : undefined}
+          aria-activedescendant={showSlash && slashActive >= 0 ? `${slashId}-${slashActive}` : undefined}
           onKeyDown={(e) => {
+            if (showSlash && !e.nativeEvent.isComposing) {
+              const count = slashChoices.length;
+              if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && count > 0) {
+                e.preventDefault();
+                const next = slashActive < 0 ? (e.key === 'ArrowDown' ? 0 : count - 1) : (slashActive + (e.key === 'ArrowDown' ? 1 : -1) + count) % count;
+                setSlashActive(next);
+                box.current?.querySelector(`[data-slash-index="${next}"]`)?.scrollIntoView({ block: 'nearest' });
+                return;
+              }
+              if (e.key === 'Tab' && !e.shiftKey && count > 0) { e.preventDefault(); pickSlash(slashChoices[Math.max(slashActive, 0)]); return; }
+              if (e.key === 'Escape') { e.preventDefault(); setSlashDismissed(text); return; }
+            }
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault();
-              if (shownActions.length === 1) { put(shownActions[0].prompt); return; }
+              if (showSlash && slashActive >= 0 && slashChoices[slashActive]) { pickSlash(slashChoices[slashActive]); return; }
+              if (showSlash && slashChoices.length === 1) { pickSlash(slashChoices[0]); return; }
               send();
             }
           }}
@@ -550,7 +866,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
         <div className="bar">
           <button type="button" className="icon-btn" aria-label="Attach files" onClick={() => picker.current?.click()}><Icon name="attach" size={17} /></button>
           <button type="button" className="model-btn" aria-haspopup="menu" aria-expanded={menu === 'agent'} onClick={() => setMenu(menu === 'agent' ? null : 'agent')}>
-            <span className="ellipsis">{agentCard?.name || 'Choose an agent'}{(currentModel || model) && <span className="sub"> {currentModel?.name || model}</span>}</span>
+            <span className="ellipsis">{agentCard?.name || pluginAgents.find((a) => a.agent === agent)?.label || genericClis.find((g) => (g.id === 'opencode' ? 'opencode' : `generic-cli:${g.binary}`) === agent)?.label || 'Choose an agent'}{(currentModel || model) && <span className="sub"> {currentModel?.name || model}</span>}</span>
             {currentLeft && <span className="sub ellipsis" data-testid="agent-limit">· {currentLeft}</span>}
             <Icon name="chevronDown" size={14} />
           </button>
@@ -571,53 +887,58 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             {effortError && <p className="error" role="alert">{effortError}</p>}
             <button type="button" className="btn" disabled={effortSaving} onClick={() => { setMenu(null); effortTrigger.current?.focus(); }}>Done</button>
           </div>}
-          {chips && !agent.startsWith('generic-cli:') && <button type="button" className="btn sm profile-btn" ref={profileTrigger}
+          {chips && !agent.startsWith('generic-cli:') && !target?.ssh && <button type="button" className="btn sm profile-btn" ref={profileTrigger}
             aria-label={selectedProfile ? `Profile: ${selectedProfile.label}` : 'Profile'}
             aria-haspopup="dialog" aria-expanded={menu === 'profile'} onClick={() => setMenu(menu === 'profile' ? null : 'profile')}>
             <Icon name="user" size={16} /><span className="profile-label">{selectedProfile ? `Profile: ${selectedProfile.label}` : 'Profile'}</span>
           </button>}
-          {menu === 'profile' && chips && <div role="dialog" aria-label="Provider profile"
-            className="menu effort-menu" style={menuStyle}>
-            <label className="label">Account profile
+          {menu === 'profile' && chips && <div role="dialog" aria-label="Account profile"
+            className="menu effort-menu profile-pop" style={menuStyle}>
+            <p className="profile-intro">Run this agent with another sign-in, such as a work account. Each profile is its own config folder where the agent's CLI keeps its login. <a href="https://noyce.dev/docs/account-profiles" target="_blank" rel="noopener noreferrer">Learn more</a></p>
+            <label className="profile-field"><span>Profile for this chat</span>
               <Select aria-label="Account profile" value={selectedProfile?.id ?? ''} disabled={profileSaving}
                 onValueChange={(nextValue) => setProfileId(nextValue || undefined)}>
-                <SelectOption value="">Default CLI home</SelectOption>
+                <SelectOption value="">Default sign-in</SelectOption>
                 {agentProfiles.map((p) => (
                   <SelectOption key={p.id} value={p.id}>
-                    {p.label} ({p.sign_in === 'signed_in' ? 'Signed in' : p.sign_in === 'signed_out' ? 'Sign in via CLI' : p.sign_in})
+                    {p.label} ({profileState(p).label})
                   </SelectOption>
                 ))}
               </Select>
             </label>
-            {selectedProfile && <div className="row" style={{ gap: 8, alignItems: 'center' }}>
-              <span className="faint small ellipsis">{selectedProfile.config_root}</span>
-              <button type="button" className="btn sm" onClick={() => { void removeProfile(selectedProfile.id); }}>Remove</button>
+            {selectedProfile && profileState(selectedProfile).help && <p className="faint small" role="status">{profileState(selectedProfile).help}</p>}
+            <p className="faint small">A chat keeps the profile it starts with, also when it resumes. To use another account, start a new chat.</p>
+            {selectedProfile && <div className="profile-current">
+              <span className="faint small ellipsis" title={selectedProfile.config_root}>{selectedProfile.config_root}</span>
+              <button type="button" className="btn sm outline" disabled={removingProfile !== ''} onClick={() => { void removeProfile(selectedProfile.id); }}>{removingProfile === selectedProfile.id ? 'Removing...' : 'Remove'}</button>
             </div>}
-            <div style={{ borderTop: '1px solid var(--border)', paddingTop: 8, marginTop: 4, display: 'grid', gap: 'var(--s2)' }}>
-              <label className="label">New profile label
-                <input type="text" placeholder="e.g. Work" value={profileLabel} onChange={(e) => setProfileLabel(e.target.value)} disabled={profileSaving} />
+            <div className="profile-new" role="group" aria-label="Add a profile">
+              <div className="profile-new-head">Add a profile</div>
+              <label className="profile-field"><span>Name</span>
+                <input type="text" placeholder="Work" value={profileLabel} onChange={(e) => setProfileLabel(e.target.value)} disabled={profileSaving} />
               </label>
-              <label className="label">Config root path
-                <input type="text" placeholder="e.g. C:\Users\you\.claude-work" value={profileRoot} onChange={(e) => setProfileRoot(e.target.value)} disabled={profileSaving} />
+              <label className="profile-field"><span>Config folder</span>
+                <input type="text" placeholder="C:\Users\you\.claude-work" value={profileRoot} onChange={(e) => setProfileRoot(e.target.value)} disabled={profileSaving} />
               </label>
-              <div className="row" style={{ gap: 8 }}>
-                <button type="button" className="btn sm" disabled={profileSaving || !profileLabel.trim() || !profileRoot.trim()}
-                  onClick={() => { void saveProfile(); }}>Add profile</button>
-                <button type="button" className="btn sm" disabled={profileSaving}
+              <div className="profile-actions">
+                <button type="button" className="btn outline" disabled={profileSaving}
                   onClick={() => { setMenu(null); profileTrigger.current?.focus(); }}>Done</button>
+                <button type="button" className="btn primary" disabled={profileSaving || !profileLabel.trim() || !profileRoot.trim()}
+                  title={!profileLabel.trim() || !profileRoot.trim() ? 'Enter a name and a config folder first' : undefined}
+                  onClick={() => { void saveProfile(); }}>{profileSaving ? 'Adding...' : 'Add profile'}</button>
               </div>
             </div>
             {profileError && <p className="error" role="alert">{profileError}</p>}
           </div>}
           <span className="grow" />
-          <button type="button" className="btn sm dictate-btn" aria-haspopup="dialog" aria-expanded={menu === 'dictate'}
+          {dictAvailable && <button type="button" className="btn sm dictate-btn" aria-haspopup="dialog" aria-expanded={menu === 'dictate'}
             aria-label={dictRecording ? 'Recording...' : 'Dictate'} onClick={() => setMenu(menu === 'dictate' ? null : 'dictate')}>
             <Icon name="mic" size={16} /><span className="dictate-label">{dictRecording ? 'Recording...' : 'Dictate'}</span>
-          </button>
-          {menu === 'dictate' && (
+          </button>}
+          {menu === 'dictate' && dictAvailable && (
             <div role="dialog" aria-label="Local dictation" className="menu effort-menu" style={menuStyle}>
               <label className="label">Local speech model
-                <Select aria-label="Local speech model" value={dictModel} onValueChange={(nextValue) => {
+                <Select aria-label="Local speech model" value={dictModel} disabled={dictRecording || dictBusy} onValueChange={(nextValue) => {
                   const next = nextValue;
                   setDictModel(next);
                   setDictError('');
@@ -630,19 +951,11 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
               </label>
               <div className="row" style={{ gap: 'var(--s2)' }}>
                 {!dictRecording ? (
-                  <button type="button" className="btn sm primary" onClick={() => { setDictError(''); setDictRecording(true); }}>Press to talk</button>
+                  <button type="button" className="btn sm primary" disabled={dictBusy} onClick={() => { void startDictation(); }}>{dictBusy ? 'Transcribing...' : 'Press to talk'}</button>
                 ) : (
                   <>
-                    <button type="button" className="btn sm primary" onClick={() => {
-                      setDictRecording(false);
-                      void source.command({ type: 'dictation_transcribe', target: 'composer', sample_text: 'Run cargo test on the workspace' }, 'dictation_transcript')
-                        .then((r) => setDictDraft(typeof r.transcript === 'string' ? r.transcript : ''))
-                        .catch((err: Error) => setDictError(err.message));
-                    }}>Stop &amp; transcribe</button>
-                    <button type="button" className="btn sm" onClick={() => {
-                      setDictRecording(false);
-                      void source.command({ type: 'dictation_transcribe', target: 'composer', cancelled: true }, 'dictation_cancelled').catch(() => undefined);
-                    }}>Cancel</button>
+                    <button type="button" className="btn sm primary" onClick={() => stopDictation(false)}>Stop &amp; transcribe</button>
+                    <button type="button" className="btn sm" onClick={() => stopDictation(true)}>Cancel</button>
                   </>
                 )}
               </div>
@@ -653,7 +966,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
                 </>
               )}
               {dictError && <p className="error" role="alert">{dictError}</p>}
-              <button type="button" className="btn sm" onClick={() => setMenu(null)}>Done</button>
+              <button type="button" className="btn sm" onClick={() => { stopDictation(true); setMenu(null); }}>Done</button>
             </div>
           )}
           {canSchedule && text.trim() && (
@@ -663,7 +976,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             <button type="button" className="btn sm" aria-label="Cancel upload" onClick={() => abortRef.current?.abort()}>Cancel</button>
           )}
           {running && !text.trim() && files.length === 0 && onStop ? (
-            <button type="button" className="send stop" aria-label="Stop the agent" onClick={onStop}><span className="stop-square" /></button>
+            <button type="button" className="send stop" aria-label={stopping ? 'Stopping...' : 'Stop the agent'} title={stopping ? 'Stopping...' : undefined} disabled={stopping} onClick={onStop}><span className="stop-square" /></button>
           ) : (
             <button type="button" className="send" aria-label={running ? 'Queue message' : 'Send'} disabled={(!text.trim() && files.length === 0) || busy || sending || sendBlocked} onClick={() => send()}><Icon name="send" size={17} /></button>
           )}

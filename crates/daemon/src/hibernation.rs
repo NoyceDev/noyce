@@ -375,6 +375,20 @@ pub(crate) async fn wake_session_inner(
         (saved, superseded(&db, id), routed_elsewhere)
     };
     let Some(saved) = saved else {
+        // A second press, or another device that woke it a moment earlier: the agent is already
+        // running again, so this wake is done rather than an error.
+        let awake = {
+            let db = db.lock().await;
+            let sessions = db.list_active_sessions(usize::MAX).unwrap_or_default();
+            let hosted = noyce_pty::list_active_sessions();
+            crate::remote::conversation_host(&db, id, &sessions, &hosted)
+                .ok()
+                .flatten()
+                .is_some()
+        };
+        if awake {
+            return Ok((false, None, String::new()));
+        }
         return Err((
             StatusCode::NOT_FOUND,
             "Could not wake this session because it is not hibernated. Refresh the session list or start a new chat."

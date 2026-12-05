@@ -166,6 +166,13 @@
 .pm-prose ul, .pm-prose ol { margin: 0 0 16px; padding-left: 22px; }
 .pm-prose li { margin-bottom: 6px; }
 .pm-prose li::marker { color: var(--pm-text-3); }
+.pm-prose pre { max-width: 100%; overflow-x: auto; margin: 0 0 20px; padding: 16px 18px; border: 1px solid var(--pm-line); border-radius: 8px; font: 13px/1.6 var(--pm-mono); color: var(--pm-text-2); white-space: pre; }
+.pm-prose pre code { font: inherit; }
+.pm-prose { min-width: 0; }
+.pm-prose table { width: 100%; margin: 0 0 24px; border-collapse: collapse; font-size: 14.5px; line-height: 1.6; color: var(--pm-text-2); }
+.pm-prose th, .pm-prose td { padding: 10px 12px 10px 0; border-bottom: 1px solid var(--pm-line); text-align: left; vertical-align: top; overflow-wrap: break-word; }
+.pm-prose th { color: var(--pm-text); font-weight: 500; }
+.pm-prose td code, .pm-prose th code { overflow-wrap: anywhere; }
 .pm-prose a:not(.pm-btn):not(.pm-dl) { color: var(--pm-text); text-decoration: underline; text-decoration-color: rgb(255 122 61 / .55); text-underline-offset: 3px; transition: text-decoration-color .2s var(--pm-ease); }
 .pm-prose a:not(.pm-btn):not(.pm-dl):hover { text-decoration-color: var(--pm-orange-text); }
 .pm-prose :not(pre, .pm-copy) > code { padding: 2px 6px; border-radius: 6px; background: rgb(255 241 224 / .07); color: var(--pm-text); font: .88em var(--pm-mono); }

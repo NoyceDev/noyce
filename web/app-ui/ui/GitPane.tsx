@@ -1,10 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import type { Change, Chat, GitBranch, GitBranchDetail, GitLogEntry, GitStashEntry, Source } from '../data/source';
+import type { Change, Chat, GitBranch, GitBranchDetail, GitLogEntry, GitStashEntry, Reply, Source } from '../data/source';
+import { commandReply } from '../data/source';
 import { Confirm } from './Confirm';
+import { GitConflicts } from './GitConflicts';
+import { GitHunks } from './GitHunks';
+import {
+  authorshipText, discardFileText, forcePushText, hookPrompt, plural,
+  type Authorship, type ForcePreview, type HookFailure, type PullResult, type RepoState,
+} from './git-actions';
 import { ago } from './format';
+import { diffStats } from '../data/local';
 import { Icon } from './Icon';
 import { forgeLabels, type ForgeKind } from '../shell/forge';
 import { PaneDragHandle } from './WorkspaceLayout';
+import { buildFeedbackPrompt, threadLocation, type PrView, type ReviewThread } from './pr-review';
+import type { CheckState } from './pr-loop-helpers';
 
 interface PrCheck { name: string; status: string; conclusion: string; details_url: string }
 interface PrReview { author: string; state: string; body: string }
@@ -50,6 +60,7 @@ export function GitPane({
   onOpenDiff,
   onRefresh,
   onSendFeedback,
+  onOpenPr,
   onStashesCount,
   onToast,
   onClose,
@@ -66,11 +77,17 @@ export function GitPane({
   onOpenDiff: (c: Change) => void;
   onRefresh: () => void;
   onSendFeedback?: (text: string) => Promise<boolean>;
+  /** Opens the pull request in its own workspace tab. */
+  onOpenPr?: (number: number) => void;
   onStashesCount?: (count: number) => void;
   onToast: (m: string) => void;
   onClose: () => void;
 }) {
   const branchSearchRef = useRef<HTMLInputElement>(null);
+  const branchToggleRef = useRef<HTMLButtonElement>(null);
+  // Branches starts collapsed: the list is long and most visits are for Changes or Push.
+  const [branchesOpen, setBranchesOpen] = useState(false);
+  const focusSearchOnOpen = useRef(false);
   const [branches, setBranches] = useState<string[] | null>(null);
   const [branchDetails, setBranchDetails] = useState<GitBranchDetail[]>([]);
   const [checkoutDirty, setCheckoutDirty] = useState<boolean | null>(null);
@@ -95,8 +112,25 @@ export function GitPane({
   const [prBase, setPrBase] = useState('main');
   const [selectedChecks, setSelectedChecks] = useState<Record<number, boolean>>({});
   const [selectedReviews, setSelectedReviews] = useState<Record<number, boolean>>({});
+  // Review threads (file, line, hunk) for the existing pull request, read with pr_review_view.
+  const [prThreads, setPrThreads] = useState<ReviewThread[]>([]);
+  const [threadsError, setThreadsError] = useState('');
+  const [selectedThreads, setSelectedThreads] = useState<Record<string, boolean>>({});
+  const [prDraft, setPrDraft] = useState(false);
   const [confirmMerge, setConfirmMerge] = useState(false);
   const lastReason = useRef('');
+  // Line staging, discard, pull, amend, force push, conflicts and hook failures.
+  const [openLines, setOpenLines] = useState<string | null>(null);
+  const [discardTarget, setDiscardTarget] = useState<Change | null>(null);
+  const [repoState, setRepoState] = useState<RepoState | null>(null);
+  const [hookFailure, setHookFailure] = useState<HookFailure | null>(null);
+  const [hookSent, setHookSent] = useState(false);
+  const [amendMode, setAmendMode] = useState(false);
+  const [amendPushed, setAmendPushed] = useState('');
+  const [written, setWritten] = useState<{ written: Authorship; staged: boolean } | null>(null);
+  const [pullResult, setPullResult] = useState<PullResult | null>(null);
+  const [forcePreview, setForcePreview] = useState<ForcePreview | null>(null);
+  const [progress, setProgress] = useState('');
 
   const branch = worktreeBranch || gitBranch?.name || '';
   const isDetached = branch === 'HEAD (detached)' || branch === '';
@@ -114,11 +148,17 @@ export function GitPane({
   const loadAll = useCallback(async () => {
     setError('');
     setBranchesFailed(false);
-    const [bRes, sRes, lRes] = await Promise.allSettled([
+    const [bRes, sRes, lRes, rRes] = await Promise.allSettled([
       source.command({ type: 'git_branches', session_id: chat.id }, 'git_branches'),
       source.command({ type: 'git_stashes', session_id: chat.id }, 'git_stashes'),
       source.command({ type: 'git_log', session_id: chat.id, limit: 20 }, 'git_log'),
+      source.command({ type: 'git_repo_state', session_id: chat.id }, 'git_repo_state'),
     ]);
+    // A desktop without this request leaves the panel as it was rather than showing an error.
+    if (rRes.status === 'fulfilled') {
+      const state = rRes.value.state as RepoState | undefined;
+      setRepoState(state?.operation ? state : null);
+    }
     if (bRes.status === 'fulfilled') {
       const list = Array.isArray(bRes.value.branches) ? bRes.value.branches.filter((x): x is string => typeof x === 'string') : [];
       setBranches(list);
@@ -150,10 +190,23 @@ export function GitPane({
   }, [loadAll]);
 
   useEffect(() => {
-    // Focusing the search on a phone would raise the on-screen keyboard over the sections.
+    // Opening the pane lands on the collapsed Branches header, so Enter or Space opens the list.
+    // Skipped on a phone, where focus would scroll the sheet for no gain.
+    if (typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 760px)').matches) return;
+    branchToggleRef.current?.focus();
+  }, [focusSearchSeq, chat.id]);
+
+  useEffect(() => {
+    if (!branchesOpen || !focusSearchOnOpen.current) return;
+    focusSearchOnOpen.current = false;
     if (typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 760px)').matches) return;
     branchSearchRef.current?.focus();
-  }, [focusSearchSeq, chat.id]);
+  }, [branchesOpen]);
+
+  const toggleBranches = () => {
+    focusSearchOnOpen.current = !branchesOpen;
+    setBranchesOpen((v) => !v);
+  };
 
   useEffect(() => {
     setPr(null);
@@ -168,26 +221,51 @@ export function GitPane({
   );
   const canCreateBranch = Boolean(branches && queryTrimmed && !branches.includes(queryTrimmed));
 
-  const runAction = async (req: Record<string, unknown>, fallback: string): Promise<boolean> => {
+  /** Runs one request, shows `working` while it runs, and reports the result or the reason. */
+  const runRequest = async (
+    req: Record<string, unknown>,
+    fallback: string,
+    working = 'Working...',
+    replyType = 'git_action_ack',
+    timeoutMs = 60000,
+  ): Promise<Reply | null> => {
     setBusy(true);
+    setProgress(working);
     setError('');
     try {
-      const reply = await source.command({ ...req, session_id: chat.id }, 'git_action_ack', 60000);
+      const reply = await source.command({ ...req, session_id: chat.id }, replyType, timeoutMs);
       onToast(typeof reply.message === 'string' ? reply.message : fallback);
       onRefresh();
       await loadAll();
-      return true;
+      return reply;
     } catch (cause) {
       const reason = cause instanceof Error ? cause.message : 'The desktop returned no error details.';
       lastReason.current = reason;
+      const reply = commandReply(cause);
       // Refresh first: loading clears the error line, and the reason must stay visible.
       await loadAll();
+      if (reply?.code === 'hook_failed') {
+        setHookFailure({ hook: typeof reply.hook === 'string' ? reply.hook : 'commit', output: typeof reply.output === 'string' ? reply.output : '', message: reason });
+        setHookSent(false);
+        return null;
+      }
+      if (reply?.code === 'amend_pushed') {
+        setAmendPushed(reason);
+        return null;
+      }
+      if (reply?.code === 'conflicts' && reply.conflict && typeof reply.conflict === 'object') {
+        setRepoState(reply.conflict as RepoState);
+      }
       setError(reason);
-      return false;
+      return null;
     } finally {
       setBusy(false);
+      setProgress('');
     }
   };
+
+  const runAction = async (req: Record<string, unknown>, fallback: string, working?: string): Promise<boolean> =>
+    (await runRequest(req, fallback, working)) !== null;
 
   const selectBranch = (name: string, create: boolean) => {
     if (draftNames || busy) return;
@@ -202,14 +280,26 @@ export function GitPane({
     });
   };
 
+  const handleAmend = async (allowPushed: boolean) => {
+    if (busy) return;
+    const ok = await runAction(
+      { type: 'git_amend', message: commitMsg.trim() || null, staged_only: hasStaged || changes.length === 0, allow_pushed: allowPushed },
+      'Amended the last commit.',
+      'Amending the last commit...',
+    );
+    if (ok) { setCommitMsg(''); setWritten(null); setHookFailure(null); setAmendMode(false); }
+  };
+
   const handleCommit = async (push: boolean) => {
+    if (amendMode) { void handleAmend(false); return; }
     const trimmed = commitMsg.trim();
     if (!trimmed || busy) return;
     const ok = await runAction(
       { type: 'git_commit', message: trimmed, staged_only: hasStaged, push },
       push ? 'Committed and pushed.' : 'Committed.',
+      push ? 'Committing and pushing...' : 'Committing...',
     );
-    if (ok) { setCommitMsg(''); return; }
+    if (ok) { setCommitMsg(''); setWritten(null); setHookFailure(null); return; }
     // The commit itself landed; only the push failed. Keep the work, clear the box, offer Push.
     if (push && /push failed/i.test(lastReason.current)) {
       setCommitMsg('');
@@ -218,8 +308,57 @@ export function GitPane({
   };
 
   const handlePush = async () => {
-    const ok = await runAction({ type: 'git_push' }, 'Pushed to origin.');
+    const ok = await runAction({ type: 'git_push' }, 'Pushed to origin.', 'Pushing...');
     if (ok) setPushPending(false);
+  };
+
+  const handlePull = async () => {
+    setPullResult(null);
+    const reply = await runRequest({ type: 'git_pull' }, 'Pulled.', 'Pulling...', 'git_pull_result', 150000);
+    if (reply?.pull && typeof reply.pull === 'object') setPullResult(reply.pull as PullResult);
+  };
+
+  const checkForcePush = async () => {
+    setBusy(true);
+    setProgress('Checking the remote before force pushing...');
+    setError('');
+    try {
+      const reply = await source.command({ type: 'git_force_push_preview', session_id: chat.id }, 'git_force_push_preview', 90000);
+      setForcePreview(reply.preview as ForcePreview);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not check the remote. Try again.');
+    } finally {
+      setBusy(false);
+      setProgress('');
+    }
+  };
+
+  const writeMessage = async () => {
+    if (busy) return;
+    setBusy(true);
+    setProgress('Asking the agent to write a commit message. This can take up to a minute...');
+    setError('');
+    try {
+      const reply = await source.command({ type: 'git_write_commit_message', session_id: chat.id }, 'git_commit_message', 70000);
+      if (typeof reply.message === 'string') setCommitMsg(reply.message);
+      setWritten({ written: reply.written as Authorship, staged: reply.staged === true });
+    } catch (cause) {
+      setError(`Could not write a commit message. ${cause instanceof Error ? cause.message : 'The desktop did not answer.'} Type one yourself, or try again.`);
+    } finally {
+      setBusy(false);
+      setProgress('');
+    }
+  };
+
+  const fixHookWithAgent = async () => {
+    if (!onSendFeedback || !hookFailure) return;
+    setBusy(true);
+    try {
+      if (await onSendFeedback(hookPrompt(hookFailure))) setHookSent(true);
+      else setError('The agent did not take the message. Check the chat, then try again.');
+    } finally {
+      setBusy(false);
+    }
   };
 
   const loadPr = async () => {
@@ -232,12 +371,16 @@ export function GitPane({
     setPrBase('main');
     setSelectedChecks({});
     setSelectedReviews({});
+    setPrThreads([]);
+    setThreadsError('');
+    setSelectedThreads({});
     try {
       const reply = await source.command({ type: 'git_pr_status', session_id: chat.id }, 'git_pr_status', 30000);
       const status = reply.pr as PrStatusData | undefined;
       if (status) {
         setPr(status);
         if (status.existing_pr?.base_branch) setPrBase(status.existing_pr.base_branch);
+        if (status.existing_pr) void loadThreads(status.existing_pr.number);
       } else {
         setError('Could not read pull request status. GitHub returned no details. Check that the gh CLI is signed in, then try again.');
       }
@@ -248,20 +391,43 @@ export function GitPane({
     }
   };
 
+  const loadThreads = async (number: number) => {
+    try {
+      const reply = await source.command({ type: 'pr_review_view', session_id: chat.id, number }, 'pr_review_view', 45000);
+      const view = reply.pr as PrView | undefined;
+      setPrThreads(view?.threads ?? []);
+    } catch (cause) {
+      setThreadsError(`Could not read the review threads. ${cause instanceof Error ? cause.message : 'Check your connection, then refresh.'}`);
+    }
+  };
+
+  const openThreads = prThreads.filter((t) => !t.is_resolved);
+  const anySelected = Object.values(selectedChecks).some(Boolean) || Object.values(selectedReviews).some(Boolean) || Object.values(selectedThreads).some(Boolean);
+
   const sendPrFeedback = async () => {
     if (!onSendFeedback || !pr) return;
-    const lines: string[] = [];
-    pr.checks.forEach((c, idx) => {
-      if (selectedChecks[idx]) lines.push(`- CI check \`${c.name}\`: ${c.conclusion || c.status}${c.details_url ? ` (${c.details_url})` : ''}`);
+    const checks = pr.checks.filter((_, idx) => selectedChecks[idx]).map((c) => ({
+      name: c.name,
+      state: (/^(FAILURE|ERROR|TIMED_OUT|FAILED|CANCELLED)$/i.test(c.conclusion) ? 'failed' : 'passed') as CheckState,
+      conclusion: c.conclusion || c.status,
+      details_url: c.details_url,
+    }));
+    const reviews = pr.reviews.filter((_, idx) => selectedReviews[idx]);
+    const threads = openThreads.filter((t) => selectedThreads[t.id]);
+    if (!checks.length && !reviews.length && !threads.length) return;
+    const prompt = buildFeedbackPrompt({
+      forge: pr.forge === 'gitlab' || pr.forge === 'bitbucket' ? pr.forge : 'github',
+      number: pr.existing_pr?.number ?? null,
+      branch: pr.branch,
+      threads,
+      reviews,
+      checks,
+      logs: {},
     });
-    pr.reviews.forEach((r, idx) => {
-      if (selectedReviews[idx]) lines.push(`- Review by @${r.author} (${r.state}, untrusted external text): ${r.body}`);
-    });
-    if (lines.length === 0) return;
     setBusy(true);
     try {
-      const ok = await onSendFeedback(`PR #${pr.existing_pr?.number ?? ''} checks and review feedback:\n${lines.join('\n')}`);
-      if (ok) { setSelectedChecks({}); setSelectedReviews({}); }
+      const ok = await onSendFeedback(prompt);
+      if (ok) { setSelectedChecks({}); setSelectedReviews({}); setSelectedThreads({}); }
     } finally {
       setBusy(false);
     }
@@ -276,7 +442,11 @@ export function GitPane({
     try {
       const reply = await source.command({ type: 'git_commit_diff', session_id: chat.id, sha: entry.sha }, 'git_commit_diff', 30000);
       const diff = typeof reply.diff === 'string' ? reply.diff : '';
-      onOpenDiff({ file: `${entry.sha} ${entry.subject}`, added: 0, removed: 0, patch: diff, countsKnown: false });
+      // The totals across every file the commit touched.
+      const files = diffStats(diff);
+      const added = files.reduce((sum, file) => sum + file.added, 0);
+      const removed = files.reduce((sum, file) => sum + file.removed, 0);
+      onOpenDiff({ file: `${entry.sha} ${entry.subject}`, added, removed, patch: diff });
     } catch (cause) {
       setError(`Could not load diff for ${entry.sha}. ${cause instanceof Error ? cause.message : 'Try again.'}`);
     } finally {
@@ -301,14 +471,35 @@ export function GitPane({
       <div className="git-pane-body">
         {error && <div className="notice git-pane-error" role="alert"><span className="grow">{error}</span>{branchesFailed && <button type="button" className="btn sm outline" onClick={() => void loadAll()}>Retry</button>}</div>}
         {draftNames && <p className="error small" role="status">Unsaved editor drafts in {draftNames}. Save or discard them before switching branches.</p>}
+        {busy && progress && <p className="git-progress small" role="status" aria-live="polite"><span className="git-progress-dot" aria-hidden="true" />{progress}</p>}
+        {repoState?.operation && (
+          <GitConflicts
+            source={source}
+            chatId={chat.id}
+            state={repoState}
+            onSendToAgent={onSendFeedback}
+            onDone={(message) => { onToast(message); onRefresh(); void loadAll(); }}
+            onState={setRepoState}
+          />
+        )}
 
-        {/* 1. Branches (on top, search focused) */}
+        {/* 1. Branches: collapsed by default; the whole header toggles the search and list. */}
         <section className="git-section" aria-label="Branches">
-          <div className="git-section-head">
-            <h3 className="ov-label">Branches</h3>
-            {branch && <span className="small faint mono ellipsis">{branch}</span>}
-          </div>
-          {!switchTarget ? (
+          <h3 className="git-collapse-h">
+            <button
+              ref={branchToggleRef}
+              type="button"
+              className="git-collapse"
+              aria-expanded={branchesOpen || Boolean(switchTarget)}
+              aria-controls={branchesOpen || switchTarget ? 'git-branches-body' : undefined}
+              onClick={toggleBranches}
+            >
+              <span className="git-collapse-chev" aria-hidden="true"><Icon name="chevronDown" size={14} /></span>
+              <span className="git-collapse-label">Branches</span>
+              <span className="git-collapse-current mono ellipsis grow" title={branch || branchDetails.find((d) => d.current)?.name || undefined}>{branch || branchDetails.find((d) => d.current)?.name || ''}</span>
+            </button>
+          </h3>
+          {!(branchesOpen || switchTarget) ? null : <div id="git-branches-body" className="git-section">{!switchTarget ? (
             <>
               <input
                 ref={branchSearchRef}
@@ -341,7 +532,7 @@ export function GitPane({
                       disabled={isCurrent || busy || Boolean(draftNames)}
                       onClick={() => selectBranch(name, false)}
                     >
-                      <span className="grow ellipsis mono">{name}</span>
+                      <span className="grow ellipsis mono" title={name}>{name}</span>
                       {detail && (detail.ahead > 0 || detail.behind > 0) && (
                         <span className="sub tabular mono">{detail.behind}&darr; {detail.ahead}&uarr;</span>
                       )}
@@ -408,7 +599,7 @@ export function GitPane({
                 </div>
               )}
             </div>
-          )}
+          )}</div>}
         </section>
 
         {/* 2. Changes */}
@@ -420,41 +611,99 @@ export function GitPane({
             <p className="small faint">Working tree clean.</p>
           ) : (
             <>
-              <div className="git-list" role="list">
+              <div className={`git-list${openLines ? ' has-open' : ''}`} role="list">
                 {changes.map((c) => {
                   const staged = Boolean(c.git?.staged);
+                  const linesOpen = openLines === c.file;
                   return (
-                    <div key={c.file} className="git-change-row" role="listitem">
-                      <button
-                        type="button"
-                        className="btn sm git-stage-btn"
-                        disabled={busy}
-                        aria-label={staged ? `Unstage ${c.file}` : `Stage ${c.file}`}
-                        onClick={() => void runAction({ type: staged ? 'git_unstage' : 'git_stage', path: c.file }, staged ? `Unstaged ${c.file}.` : `Staged ${c.file}.`)}
-                      >
-                        {staged ? 'Unstage' : 'Stage'}
-                      </button>
-                      <button type="button" className="menu-item grow ellipsis git-file-btn" onClick={() => onOpenDiff(c)}>
-                        <span className="ellipsis mono">{c.file}</span>
-                        <span className="sub">{staged ? 'Staged' : c.state === 'new' ? 'New' : 'Modified'}</span>
-                      </button>
+                    <div key={c.file} className="git-change-item" role="listitem">
+                      <div className="git-change-row">
+                        <button
+                          type="button"
+                          className="btn sm git-stage-btn"
+                          disabled={busy}
+                          aria-label={staged ? `Unstage ${c.file}` : `Stage ${c.file}`}
+                          onClick={() => void runAction({ type: staged ? 'git_unstage' : 'git_stage', path: c.file }, staged ? `Unstaged ${c.file}.` : `Staged ${c.file}.`)}
+                        >
+                          {staged ? 'Unstage' : 'Stage'}
+                        </button>
+                        <button type="button" className="menu-item grow ellipsis git-file-btn" title={c.file} onClick={() => onOpenDiff(c)}>
+                          <span className="ellipsis mono">{c.file}</span>
+                          <span className="sub">{staged ? (c.git?.unstaged ? 'Partly staged' : 'Staged') : c.state === 'new' ? 'New' : 'Modified'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn git-lines-btn"
+                          aria-expanded={linesOpen}
+                          aria-label={`${linesOpen ? 'Hide' : 'Choose'} lines of ${c.file}`}
+                          title="Stage, unstage or discard single hunks and lines"
+                          onClick={() => setOpenLines(linesOpen ? null : c.file)}
+                        >
+                          <span className="git-collapse-chev" aria-hidden="true"><Icon name="chevronDown" size={14} /></span>
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn git-discard-btn"
+                          disabled={busy}
+                          aria-label={`Discard changes to ${c.file}`}
+                          title="Discard changes to this file"
+                          onClick={() => setDiscardTarget(c)}
+                        >
+                          <Icon name="trash" size={14} />
+                        </button>
+                      </div>
+                      {linesOpen && (
+                        <GitHunks
+                          source={source}
+                          chatId={chat.id}
+                          path={c.file}
+                          disabled={busy}
+                          onChanged={() => { onRefresh(); void loadAll(); }}
+                          onToast={onToast}
+                        />
+                      )}
                     </div>
                   );
                 })}
               </div>
-              <form className="git-commit-form" onSubmit={(e) => { e.preventDefault(); void handleCommit(false); }}>
-                <input
-                  type="text"
-                  aria-label="Commit message"
-                  placeholder={hasStaged ? 'Commit message (staged files)' : 'Commit message (all changes)'}
-                  value={commitMsg}
-                  disabled={busy}
-                  onChange={(e) => setCommitMsg(e.target.value)}
-                />
-                <div className="row-actions">
-                  <button type="submit" className="btn primary sm" disabled={busy || !commitMsg.trim()}>
-                    {busy ? 'Committing...' : 'Commit'}
-                  </button>
+            </>
+          )}
+          {hookFailure && (
+            <div className="git-hook-fail" role="alert">
+              <strong className="small">{hookFailure.message}</strong>
+              <pre className="git-hook-output" tabIndex={0} aria-label={`Output of the ${hookFailure.hook} hook`}>{hookFailure.output}</pre>
+              <div className="row-actions">
+                {onSendFeedback && <button type="button" className="btn primary sm" disabled={busy} onClick={() => void fixHookWithAgent()}>Fix with agent</button>}
+                <button type="button" className="btn ghost sm" disabled={busy} onClick={() => { setHookFailure(null); setHookSent(false); }}>Dismiss</button>
+              </div>
+              {!onSendFeedback && <p className="small">This chat runs outside Noyce, so Noyce cannot send the hook output to its agent. Fix the problems yourself, or paste the output into the agent's own window, then commit again.</p>}
+              {hookSent && <p className="small" role="status">Sent to the agent. When it says it is done, commit again.</p>}
+            </div>
+          )}
+          {(changes.length > 0 || (amendMode && commits.length > 0)) && (
+            <form className="git-commit-form" onSubmit={(e) => { e.preventDefault(); void handleCommit(false); }}>
+              <textarea
+                rows={2}
+                aria-label="Commit message"
+                placeholder={amendMode ? 'New message (leave empty to keep the current one)' : hasStaged ? 'Commit message (staged files)' : 'Commit message (all changes)'}
+                value={commitMsg}
+                disabled={busy}
+                onChange={(e) => setCommitMsg(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); void handleCommit(false); } }}
+              />
+              {written && (() => {
+                const said = authorshipText(written.written, written.staged);
+                return (
+                  <p className="small faint git-written" role="status">
+                    <span className={`git-written-tag${written.written.source === 'template' ? ' template' : ''}`}>{said.tag}</span> {said.text}
+                  </p>
+                );
+              })()}
+              <div className="row-actions">
+                <button type="submit" className="btn primary sm" disabled={busy || (!amendMode && !commitMsg.trim())}>
+                  {amendMode ? 'Amend' : 'Commit'}
+                </button>
+                {!amendMode && (
                   <button
                     type="button"
                     className="btn sm"
@@ -464,10 +713,25 @@ export function GitPane({
                   >
                     Commit and push
                   </button>
-                </div>
-                {pushBlockedReason && <p id="git-push-hint" className="small faint">{pushBlockedReason}</p>}
-              </form>
-            </>
+                )}
+                {changes.length > 0 && (
+                  <button type="button" className="btn ghost sm" disabled={busy} title="Ask this chat's agent to write a message from the changes" onClick={() => void writeMessage()}>
+                    Write message
+                  </button>
+                )}
+              </div>
+              {commits.length > 0 && (
+                <label className="check-item small git-amend-toggle">
+                  <input className="control-check" type="checkbox" checked={amendMode} disabled={busy} onChange={(e) => setAmendMode(e.target.checked)} />
+                  <span>Amend last commit{commits[0] ? <> (<span className="mono">{commits[0].sha}</span> {commits[0].subject})</> : null}</span>
+                </label>
+              )}
+              {amendMode && <p className="small faint">Amend replaces the last commit with one that also has {hasStaged ? 'the staged changes' : changes.length > 0 ? 'all current changes' : 'no new changes'}{commitMsg.trim() ? ' and the new message' : ''}.</p>}
+              {pushBlockedReason && !amendMode && <p id="git-push-hint" className="small faint">{pushBlockedReason}</p>}
+            </form>
+          )}
+          {changes.length === 0 && !amendMode && commits.length > 0 && (
+            <button type="button" className="btn ghost sm git-amend-open" disabled={busy} onClick={() => setAmendMode(true)}>Edit the last commit message</button>
           )}
         </section>
 
@@ -478,6 +742,16 @@ export function GitPane({
           </div>
           {pushPending && <p className="notice small" role="status">Your commit was saved, but the push failed. Check your remote access, then push again.</p>}
           <div className="row-actions">
+            <button
+              type="button"
+              className="btn sm outline"
+              disabled={busy || Boolean(pushBlockedReason) || Boolean(repoState?.operation)}
+              aria-describedby={pushBlockedReason ? 'git-push-hint-2' : undefined}
+              title="Fetch the tracked branch and bring its commits in, rebasing or merging as your git config says"
+              onClick={() => void handlePull()}
+            >
+              Pull
+            </button>
             <button
               type="button"
               className="btn sm outline"
@@ -498,6 +772,36 @@ export function GitPane({
             </button>
           </div>
           {pushBlockedReason && <p id="git-push-hint-2" className="small faint">{pushBlockedReason}</p>}
+          {pullResult && (
+            <div className="git-pull-result" role="status">
+              <p className="small">{pullResult.message}</p>
+              {pullResult.incoming.length > 0 && (
+                <ul className="git-incoming" aria-label="Commits that came in">
+                  {pullResult.incoming.map((c) => (
+                    <li key={c.sha} className="small">
+                      <span className="mono sub">{c.sha}</span> <span className="ellipsis">{c.subject}</span> <span className="sub">{c.author}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {pullResult.incoming_count > pullResult.incoming.length && <p className="small faint">And {plural(pullResult.incoming_count - pullResult.incoming.length, 'more commit')}.</p>}
+              <button type="button" className="btn ghost sm" onClick={() => setPullResult(null)}>Dismiss</button>
+            </div>
+          )}
+          {!pushBlockedReason && (
+            <div className="git-force">
+              <button
+                type="button"
+                className="btn sm danger git-force-btn"
+                disabled={busy || Boolean(repoState?.operation)}
+                title="Replace the remote branch with yours. Noyce checks the remote first and refuses if someone pushed since."
+                onClick={() => void checkForcePush()}
+              >
+                Force push...
+              </button>
+              <span className="small faint">Only after an amend or rebase. Checks the remote first.</span>
+            </div>
+          )}
           {pr && (
             <div className="git-pr">
               <p className="small">
@@ -509,6 +813,7 @@ export function GitPane({
                   <p className="small">
                     Existing {fl.shortLabel} <b>{fl.numberPrefix}{pr.existing_pr.number}</b> ({pr.existing_pr.is_draft && pr.existing_pr.state === 'OPEN' ? 'DRAFT' : pr.existing_pr.state}):{' '}
                     <a href={pr.existing_pr.url} target="_blank" rel="noopener noreferrer">{pr.existing_pr.title || pr.existing_pr.url}</a>
+                    {onOpenPr && <>{' '}<button type="button" className="btn ghost sm git-pr-open-tab" onClick={() => onOpenPr(pr.existing_pr!.number)} title="Read the diff, threads and checks, reply, resolve and review in a workspace tab">Open in tab</button></>}
                   </p>
                   {pr.approvals && (
                     <p className="small">
@@ -544,12 +849,30 @@ export function GitPane({
                       ))}
                     </div>
                   )}
+                  {threadsError && <p className="small faint" role="status">{threadsError}</p>}
+                  {openThreads.length > 0 && (
+                    <div>
+                      <div className="ov-label">Open review threads</div>
+                      {openThreads.map((t) => (
+                        <label key={t.id} className="check-item small git-pr-check git-pr-thread">
+                          <input className="control-check" type="checkbox" checked={Boolean(selectedThreads[t.id])} onChange={(e) => setSelectedThreads((v) => ({ ...v, [t.id]: e.target.checked }))} />
+                          <span className="grow">
+                            <span className="mono git-pr-thread-loc">{threadLocation(t)}</span>{' '}
+                            {t.comments[0] && <><b>@{t.comments[0].author}</b>: {t.comments[0].body.split('\n')[0]}</>}
+                            {t.comments.length > 1 && <span className="faint"> ({t.comments.length - 1} {t.comments.length === 2 ? 'reply' : 'replies'})</span>}
+                          </span>
+                        </label>
+                      ))}
+                      {prThreads.length > openThreads.length && <p className="small faint">{prThreads.length - openThreads.length} resolved {prThreads.length - openThreads.length === 1 ? 'thread is' : 'threads are'} hidden. Open the {fl.shortLabel} in a tab to see them.</p>}
+                    </div>
+                  )}
                   <div className="row-actions">
-                    {onSendFeedback && (pr.checks.length > 0 || pr.reviews.length > 0) && (
+                    {onSendFeedback && (pr.checks.length > 0 || pr.reviews.length > 0 || openThreads.length > 0) && (
                       <button
                         type="button"
                         className="btn primary sm"
-                        disabled={busy || (!Object.values(selectedChecks).some(Boolean) && !Object.values(selectedReviews).some(Boolean))}
+                        disabled={busy || !anySelected}
+                        title="Sends the selected items with file, line and diff context, marked as text written by other people"
                         onClick={() => void sendPrFeedback()}
                       >
                         Send selected to agent
@@ -630,7 +953,7 @@ export function GitPane({
                   onSubmit={(e) => {
                     e.preventDefault();
                     if (!prBase.trim() || prBase.trim() === pr.branch || !prTitle.trim()) return;
-                    void runAction({ type: 'git_open_pr', title: prTitle, body: prBody, base: prBase }, `${fl.requestLabel} opened.`).then((ok) => { if (ok) void loadPr(); });
+                    void runAction({ type: 'git_open_pr', title: prTitle, body: prBody, base: prBase, draft: prDraft }, `${prDraft ? 'Draft ' + fl.requestLabel.toLowerCase() : fl.requestLabel} opened.`).then((ok) => { if (ok) void loadPr(); });
                   }}
                 >
                   <label className="small">Target branch
@@ -642,11 +965,15 @@ export function GitPane({
                   <label className="small">{fl.shortLabel} description
                     <textarea rows={3} value={prBody} disabled={busy} placeholder="Changes and verification" onChange={(e) => setPrBody(e.target.value)} />
                   </label>
+                  <label className="check-item small">
+                    <input className="control-check" type="checkbox" checked={prDraft} disabled={busy} onChange={(e) => setPrDraft(e.target.checked)} />
+                    <span>Create as draft{pr.forge === 'gitlab' ? ' (adds "Draft:" to the title)' : ''}. Reviewers are not asked until you mark it ready.</span>
+                  </label>
                   {prBase.trim() === pr.branch && <p className="error small" role="status">Choose a target branch different from the source branch.</p>}
                   {!pr.remote && <p className="small faint">Add an origin remote to open a pull request.</p>}
                   <div className="row-actions">
                     <button type="submit" className="btn primary sm" disabled={busy || !pr.remote || !prTitle.trim() || !prBase.trim() || prBase.trim() === pr.branch}>
-                      {busy ? 'Creating...' : `Create ${fl.requestLabel.toLowerCase()}`}
+                      {busy ? 'Creating...' : `Create ${prDraft ? 'draft ' : ''}${fl.requestLabel.toLowerCase()}`}
                     </button>
                   </div>
                 </form>
@@ -708,6 +1035,54 @@ export function GitPane({
         </section>
       </div>
 
+      {discardTarget && (() => {
+        const text = discardFileText(discardTarget);
+        return (
+          <Confirm
+            title={text.title}
+            body={text.body}
+            action={text.action}
+            onCancel={() => setDiscardTarget(null)}
+            onConfirm={() => {
+              const target = discardTarget;
+              setDiscardTarget(null);
+              if (openLines === target.file) setOpenLines(null);
+              void runAction({ type: 'git_discard_file', path: target.file, old_path: target.git?.oldPath ?? null }, `Discarded ${target.file}.`, 'Discarding...');
+            }}
+          />
+        );
+      })()}
+      {amendPushed && (
+        <Confirm
+          title="Amend a commit that is already pushed?"
+          body={amendPushed}
+          action="Amend anyway"
+          onCancel={() => setAmendPushed('')}
+          onConfirm={() => { setAmendPushed(''); void handleAmend(true); }}
+        />
+      )}
+      {forcePreview && (
+        <Confirm
+          title={`Force push ${forcePreview.branch} to ${forcePreview.upstream}?`}
+          body={forcePushText(forcePreview)}
+          action="Force push"
+          onCancel={() => setForcePreview(null)}
+          onConfirm={() => {
+            const expected = forcePreview.expected;
+            setForcePreview(null);
+            void runAction({ type: 'git_force_push', expected }, 'Force pushed.', 'Force pushing...');
+          }}
+        >
+          {forcePreview.replaced.length > 0 && (
+            <ul className="git-incoming git-replaced" aria-label={`Commits removed from ${forcePreview.upstream}`}>
+              {forcePreview.replaced.map((c) => (
+                <li key={c.sha} className="small"><span className="mono sub">{c.sha}</span> <span className="ellipsis">{c.subject}</span> <span className="sub">{c.author}</span></li>
+              ))}
+              {forcePreview.replaced_count > forcePreview.replaced.length && <li className="small faint">And {plural(forcePreview.replaced_count - forcePreview.replaced.length, 'more commit')}.</li>}
+            </ul>
+          )}
+        </Confirm>
+      )}
       {dropTarget && (
         <Confirm
           title={`Drop ${dropTarget.reference}?`}

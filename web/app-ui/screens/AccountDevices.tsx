@@ -5,6 +5,7 @@ import { Confirm } from '../ui/Confirm';
 import { ago } from '../ui/format';
 import { LoadingState, SkSettings } from '../ui/Skeleton';
 import { Group, Row } from './Settings';
+import { useDataChanged, type ChangeFeed } from '../data/changes';
 
 // Matches the window the desktop picker uses to call a desktop online.
 const ONLINE_MS = 3 * 60 * 1000;
@@ -15,7 +16,7 @@ type Directory = { owner: string; desktops: Desktop[]; devices: Device[]; mine: 
 type Pending = { kind: 'desktop'; item: Desktop } | { kind: 'device'; item: Device };
 
 /** The account's desktops and the phones and browsers paired with them, each removable from here. */
-export function AccountDevices() {
+export function AccountDevices({ source }: { source?: ChangeFeed } = {}) {
   const [dir, setDir] = useState<Directory | null>(null);
   const [error, setError] = useState('');
   const [pending, setPending] = useState<Pending | null>(null);
@@ -41,9 +42,11 @@ export function AccountDevices() {
     }
   }, []);
   useEffect(() => { void load(); }, [load]);
+  // A desktop that admits or drops a phone says so over the Remote link: the list updates at once.
+  useDataChanged(source, ['devices'], () => void load(), 400);
 
   const remove = async (target: Pending) => {
-    if (!dir) return;
+    if (!dir || busy) return;
     setBusy(true);
     const query = target.kind === 'desktop'
       ? supabase.from('spawnt_desktops').delete().eq('user_id', dir.owner).eq('id', target.item.id)
@@ -87,10 +90,11 @@ export function AccountDevices() {
         <Confirm
           title={`Remove ${pending.item.name}?`}
           body={pending.kind === 'desktop'
-            ? 'It leaves this list, and every phone and browser paired with it loses access. If that computer is still signed in, it adds itself back the next time Noyce starts there; sign out on it to remove it for good.'
+            ? 'Every phone and browser paired with it loses access. If Noyce is still running and signed in on that computer, it comes back to this list within a few seconds. To remove it for good, sign out of Noyce on that computer or turn off phone access there.'
             : 'It loses access to your desktops right away. If it is still signed in to your account it can pair again; sign out on it to stop that.'}
           action="Remove"
-          onConfirm={() => void remove(pending)}
+          busyAction="Removing..."
+          onConfirm={() => remove(pending)}
           onCancel={() => setPending(null)}
         />
       )}

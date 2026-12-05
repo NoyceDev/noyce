@@ -95,6 +95,8 @@ pub(super) async fn command_handler(
     }
     let mut response = if matches!(kind, "browser_agent" | "browser_poll" | "browser_reply") {
         crate::browser_commands::handle(request.clone()).await
+    } else if kind.starts_with("plugin_") {
+        crate::plugins::local_command(&state.bearer_token, request.clone()).await
     } else if kind == "browser_library" {
         tokio::task::spawn_blocking(move || browser_library(&state.db.blocking_lock(), &request))
             .await

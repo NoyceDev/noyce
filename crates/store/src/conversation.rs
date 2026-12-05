@@ -196,6 +196,16 @@ impl Database {
         native: Option<&str>,
     ) -> Result<(), Error> {
         let root = self.conversation_id(id)?;
+        // The new host may already have a row of its own (its launch was recorded before it
+        // joined this chat); that placeholder gives way so the host can join.
+        if new_host != root {
+            self.conn.execute(
+                "DELETE FROM conversation_member WHERE host_id=?1 AND conversation_id=?1
+                 AND NOT EXISTS (SELECT 1 FROM conversation_member other
+                                 WHERE other.conversation_id=?1 AND other.host_id<>?1)",
+                [new_host],
+            )?;
+        }
         if self.conversation_target(id)?.is_some() {
             self.conn.execute("UPDATE conversation_member SET host_id=?2 WHERE conversation_id=?1 AND position=(SELECT MAX(position) FROM conversation_member WHERE conversation_id=?1)",params![root,new_host])?;
         } else {
@@ -219,6 +229,21 @@ impl Database {
     /// Returns an error if the local mapping cannot be read.
     pub fn conversation_id(&self, id: &str) -> Result<String, Error> {
         Ok(self.conn.query_row("SELECT conversation_id FROM conversation_member WHERE host_id=?1 OR native_id=?1 OR conversation_id=?1 LIMIT 1", [id], |row| row.get(0)).optional()?.unwrap_or_else(|| id.to_owned()))
+    }
+
+    /// The native session observed for one Noyce host, once the daemon has bound it.
+    ///
+    /// # Errors
+    /// Returns an error if the mapping cannot be read.
+    pub fn host_native_id(&self, host: &str) -> Result<Option<String>, Error> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT native_id FROM conversation_member WHERE host_id=?1 AND native_id IS NOT NULL",
+                [host],
+                |row| row.get(0),
+            )
+            .optional()?)
     }
 
     /// Records a unique observed native-to-host binding without replacing history.
@@ -500,6 +525,34 @@ mod tests {
             status: None,
         })
         .expect("message");
+    }
+
+    #[test]
+    fn a_resumed_host_already_recorded_on_its_own_joins_the_chat() {
+        let db = Database::open_in_memory().expect("database");
+        db.save_conversation_launch("run-1", "claude-code", "/w", None)
+            .expect("first launch");
+        db.bind_conversation_host("run-1", "claude-code:native-1")
+            .expect("bind");
+        // The resumed host's launch is recorded before it joins the earlier chat.
+        db.save_conversation_launch("run-2", "claude-code", "/w", None)
+            .expect("second launch");
+        db.reattach_conversation("run-1", "run-2", Some("claude-code:native-1"))
+            .expect("reattach");
+        assert_eq!(db.conversation_id("run-2").expect("id"), "run-1");
+        assert_eq!(
+            db.conversation_target("run-1")
+                .expect("target")
+                .map(|t| t.0),
+            Some("run-2".to_owned())
+        );
+        // A host that is the root of a chat with other members is never dropped.
+        db.save_conversation_launch("root", "codex", "/w", None)
+            .expect("root");
+        db.continue_conversation("root", "next").expect("continue");
+        db.reattach_conversation("run-1", "root", None)
+            .expect_err("a chat's root is not moved");
+        assert_eq!(db.conversation_id("next").expect("id"), "root");
     }
 
     #[test]

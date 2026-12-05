@@ -1,8 +1,10 @@
 // One icon set: 24px grid, 1.6 stroke, round joins. Never emoji or text glyphs.
 const PATHS: Record<string, string> = {
   plus: 'M12 5v14M5 12h14',
+  shield: 'M12 3l7 3v6c0 4.2-3 7.6-7 9-4-1.4-7-4.8-7-9V6z',
   minus: 'M5 12h14',
   download: 'M12 4v11M7.5 11l4.5 4.5 4.5-4.5M5 20h14',
+  export: 'M12 15V4M7.5 8.5 12 4l4.5 4.5M5 13v7h14v-7',
   sidebar: 'M3 4h18v16H3zM9 4v16',
   'overview-left': 'M3 4h18v16H3zM9 4v16',
   'overview-right': 'M3 4h18v16H3zM15 4v16',
@@ -12,6 +14,7 @@ const PATHS: Record<string, string> = {
   grip: 'M9 6h.01M9 12h.01M9 18h.01M15 6h.01M15 12h.01M15 18h.01',
   back: 'M19 12H5M11 6l-6 6 6 6',
   forward: 'M5 12h14M13 6l6 6-6 6',
+  graph: 'M3 6a2 2 0 1 0 4 0 2 2 0 0 0-4 0zM17 12a2 2 0 1 0 4 0 2 2 0 0 0-4 0zM3 18a2 2 0 1 0 4 0 2 2 0 0 0-4 0zM7 6.5c5 0 5 5.5 10 5.5M7 17.5c5 0 5-5.5 10-5.5',
   search: 'M11 5a6 6 0 1 0 0 12 6 6 0 0 0 0-12zM20 20l-4.5-4.5',
   insights: 'M4 19V9M10 19V5M16 19v-7M22 19H2',
   clock: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM12 8v4l3 2',
@@ -30,6 +33,7 @@ const PATHS: Record<string, string> = {
   computer: 'M3 5h18v12H3zM8 21h8',
   home: 'M4 11l8-7 8 7v9H4z',
   chats: 'M4 5h16v11H9l-5 4z',
+  quote: 'M10 7H5v5h4c0 2.5-1.5 4-4 4.5M19 7h-5v5h4c0 2.5-1.5 4-4 4.5',
   close: 'M6 6l12 12M18 6L6 18',
   copy: 'M8 8h12v12H8zM4 16V4h12',
   diff: 'M8 4v16M16 4v16M4 12h16',
@@ -48,6 +52,13 @@ const PATHS: Record<string, string> = {
   activity: 'M3 12h4l3-7 4 14 3-7h4',
   issue: 'M12 3l9 9-9 9-9-9zM12 8l4 4-4 4-4-4z',
   refresh: 'M20 12a8 8 0 1 1-2.3-5.6L20 9m0-5v5h-5',
+  // Names the Overview rows already asked for but that had no path (they rendered blank).
+  open: 'M3 5h18v14H3zM3 9h18M6.5 7h.01M9 7h.01',
+  apps: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
+  compare: 'M6 4a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM18 16a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM6 8v4a2 2 0 0 0 2 2h8a2 2 0 0 1 2 2',
+  pointer: 'M5 3l13 6.5-5.5 1.8L10.7 17z M13 11.5l5 5',
+  info: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 11v6M12 7.5v.01',
+  globe: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3.5 9h17M3.5 15h17M12 3c-2.4 2.6-3.6 5.6-3.6 9s1.2 6.4 3.6 9M12 3c2.4 2.6 3.6 5.6 3.6 9s-1.2 6.4-3.6 9',
 };
 
 export function Icon({ name, size = 16 }: { name: keyof typeof PATHS | string; size?: number }) {

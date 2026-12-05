@@ -98,7 +98,7 @@ export default function LandingPage() {
             <Link className="pm-btn pm-btn-primary pm-btn-lg" href="/downloads">{downloadLabel}</Link>
             <a className="pm-btn pm-btn-ghost pm-btn-lg" href="#demo">Try the live demo</a>
           </div>
-          <p className="pm-hero-note">Formerly {branding.formerName}. Free and open source under Apache-2.0. Windows, macOS, Linux and Android.</p>
+          <p className="pm-hero-note">Formerly {branding.formerName}. Open source under Apache-2.0. Windows, macOS, Linux and Android.</p>
         </div>
         <div className="pm-hero-shot pm-width">
           <div className="pm-glow" aria-hidden="true" />
@@ -163,7 +163,7 @@ export default function LandingPage() {
       <section className="pm-downloads pm-width" id="download" aria-labelledby="downloads-title">
         <div className="pm-section-head">
           <h2 id="downloads-title">Download {NAME}.</h2>
-          <p>Free and open source. Pick your platform.</p>
+          <p>Open source under Apache-2.0. Pick your platform.</p>
         </div>
         <div><PlatformDownloads /></div>
       </section>

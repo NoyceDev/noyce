@@ -35,6 +35,8 @@ async function prepareBrowser(page: Page, width = 1440) {
   });
 }
 
+// The Overview's one Browser row ("Browser", then what is open or "Not open"); with no pane yet it opens the worktree preview.
+const browserRow = (page: Page) => page.getByRole('complementary', { name: 'Overview' }).getByRole('button', { name: /^Browser\b/ });
 const browserShown = (page: Page) => page.evaluate(() =>
   [...(window as unknown as { __browserVisible: Map<string, boolean> }).__browserVisible.values()].some(Boolean));
 
@@ -44,7 +46,7 @@ for (const orientation of ['horizontal', 'vertical'] as const) {
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await openApp();
     await page.locator('.chat-row').first().click();
-    const open = page.getByRole('button', { name: /Open worktree preview/ });
+    const open = browserRow(page);
     const pane = page.getByRole('region', { name: 'Browser preview' });
     await open.click();
     await expect.poll(() => browserShown(page)).toBe(true);
@@ -69,8 +71,8 @@ for (const orientation of ['horizontal', 'vertical'] as const) {
     await expect(workspace).not.toHaveAttribute('data-resizing', 'true');
     await open.click();
     await expect(pane.getByRole('textbox', { name: 'Address or search' })).toHaveValue('http://localhost:3021/');
-    // Restore room for page content after the last narrow row size was saved.
-    await page.locator('.split-pane-divider[aria-orientation="horizontal"]').first().press('Home');
+    // Restore room for page content after the last narrow size was saved (a column when the pane was dragged beside the chat).
+    await page.locator(`.split-pane-divider[aria-orientation="${orientation}"]`).first().press('Home');
     await expect.poll(() => browserShown(page)).toBe(true);
   });
 }
@@ -93,7 +95,7 @@ for (const width of [1440, 390]) {
     const pane = page.getByRole('region', { name: 'Browser preview' });
     const address = pane.getByRole('textbox', { name: 'Address or search' });
     if (phone) await page.getByRole('button', { name: 'Show overview', exact: true }).click();
-    await page.getByRole('button', { name: /Open worktree preview/ }).click();
+    await browserRow(page).click();
     await expect(address).toHaveValue('http://localhost:3021/');
     await expect.poll(() => browserShown(page)).toBe(true);
 
@@ -126,19 +128,19 @@ for (const width of [1440, 390]) {
     await page.reload();
     if (phone) {
       await page.getByRole('button', { name: 'Show overview', exact: true }).click();
-      await page.getByRole('complementary', { name: 'Overview' }).getByRole('button', { name: 'Browser preview', exact: true }).click();
+      await browserRow(page).click();
     }
     await expect(address).toHaveValue('http://localhost:4175/demo');
     if (phone) await pane.getByRole('button', { name: 'Tabs (3)', exact: true }).click();
     await expect(strip.locator('.browser-tab button:first-child')).toHaveText(['localhost:3021', 'localhost:5173', 'localhost:4175']);
-    await strip.getByRole('button', { name: 'Close tab 3, localhost:4175' }).click();
+    await strip.getByRole('button', { name: 'Close tab: localhost:4175' }).click();
     if (phone) await strip.getByRole('button', { name: 'localhost:5173', exact: true }).click();
     await expect(address).toHaveValue('http://localhost:5173/second');
     if (phone) {
       await pane.getByRole('button', { name: 'Close preview' }).click();
       await expect(pane).toBeHidden();
       await page.getByRole('button', { name: 'Show overview', exact: true }).click();
-      await page.getByRole('complementary', { name: 'Overview' }).getByRole('button', { name: 'Browser preview', exact: true }).click();
+      await browserRow(page).click();
       await expect(address).toHaveValue('http://localhost:5173/second');
     }
   });
@@ -214,11 +216,11 @@ for (const width of [1440, 390]) {
     // On a phone the session changes load when the overview opens, not when the chat opens.
     if (phone) await page.getByRole('button', { name: 'Show overview', exact: true }).click();
     await changes;
-    await page.getByRole('button', { name: /Open worktree preview/ }).click();
+    await browserRow(page).click();
     const reopen = async () => {
       if (!phone) return;
       await page.getByRole('button', { name: 'Show overview', exact: true }).click();
-      await page.getByRole('complementary', { name: 'Overview' }).getByRole('button', { name: 'Browser preview', exact: true }).click();
+      await browserRow(page).click();
     };
     await expect(address).toHaveValue(`http://localhost:3021/${width}`);
     const tools = async (item: string) => {
@@ -350,7 +352,7 @@ for (const [width, height] of [[1440, 900], [390, 844]]) {
     if (phone) await page.getByRole('button', { name: 'Chats', exact: true }).click();
     await page.locator('.chat-row').first().click();
     if (phone) await page.getByRole('button', { name: 'Show overview', exact: true }).click();
-    await page.getByRole('button', { name: /Open worktree preview/ }).click();
+    await browserRow(page).click();
     const pane = page.getByRole('region', { name: 'Browser preview' });
     await pane.getByRole('button', { name: 'Browser tools' }).click();
     const menu = page.getByRole('menu', { name: 'Browser tools' });

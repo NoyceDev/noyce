@@ -8,7 +8,7 @@ node_modules/
 dist/
 web/build/
 web/.next/
-web/.next-review/
+web/.next-*/
 web/web-test-results/
 
 # Tauri

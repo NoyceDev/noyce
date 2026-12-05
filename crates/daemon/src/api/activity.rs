@@ -65,6 +65,13 @@ pub struct ActivityItem {
     /// Structured what/why/next_step guidance for attention items.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attention: Option<ActivityAttention>,
+    /// How many events of this chat this row stands for, when repeats were grouped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<usize>,
+    /// `(id, timestamp)` of every feed item folded into this row; dismissing the row
+    /// dismisses each of them.
+    #[serde(skip)]
+    pub members: Vec<(String, String)>,
 }
 
 /// Paginated response for `GET /api/v1/activity/feed`.
@@ -84,7 +91,24 @@ pub struct ActivityFeedResponse {
     pub worktrees: Vec<String>,
     /// Distinct agent slugs available for filtering.
     pub agents: Vec<String>,
+    /// Open items that need the person, among those matching the agent and worktree
+    /// filters. Dismissed and resolved items are not counted.
+    pub attention: usize,
 }
+
+/// Dismissed feed items: item id to the item time it had when it was dismissed. An item is
+/// hidden while its time is not newer, so an item that comes back with a new time (a chat
+/// that waits again, a session that fails again) shows again.
+pub type ActivityDismissals = HashMap<String, String>;
+
+fn is_dismissed(item: &ActivityItem, dismissed: &ActivityDismissals) -> bool {
+    dismissed
+        .get(&item.id)
+        .is_some_and(|at| ts_millis(&item.timestamp) <= ts_millis(at))
+}
+
+/// History kinds whose repeats in one chat fold into a single row with a count.
+const GROUPED_KINDS: [&str; 2] = ["approval_requested", "error_logged"];
 
 fn worktree_label(
     session_id: &str,
@@ -146,6 +170,8 @@ fn history_from_events(
             target: target.to_owned(),
             needs_attention: false,
             attention: None,
+            repeat: None,
+            members: Vec::new(),
         };
         match raw_kind.as_str() {
             "prompt" => {
@@ -224,6 +250,8 @@ fn items_from_sessions(
             target: "chat".to_owned(),
             needs_attention: attention.is_some(),
             attention,
+            repeat: None,
+            members: Vec::new(),
         };
 
         out.push(make(
@@ -283,6 +311,166 @@ fn items_from_sessions(
     out
 }
 
+/// Rows for scheduled runs that wait for the person (an agent question or a usage limit) and
+/// chats past a spending limit. Worked out from current state on every read, so each row goes
+/// away by itself once the run moves on, the chat is resumed or the limit is changed.
+fn live_items(
+    runs: &[crate::automation_runs::AutomationRun],
+    hits: &[crate::spend_watch::Hit],
+) -> Vec<ActivityItem> {
+    let row = |id: String,
+               kind: &str,
+               timestamp: &str,
+               agent: &str,
+               session_id: &str,
+               title: &str,
+               project: &str,
+               attention: ActivityAttention| ActivityItem {
+        id,
+        kind: kind.to_owned(),
+        timestamp: timestamp.to_owned(),
+        agent: agent.to_owned(),
+        session_id: session_id.to_owned(),
+        session_title: title.to_owned(),
+        worktree: project.to_owned(),
+        project: project.to_owned(),
+        summary: attention.what.clone(),
+        files_changed: None,
+        target: "chat".to_owned(),
+        needs_attention: true,
+        attention: Some(attention),
+        repeat: None,
+        members: Vec::new(),
+    };
+    let mut out = Vec::new();
+    for run in runs.iter().filter(|run| run.status.active()) {
+        let Some(reason) = run.needs_you.as_deref() else {
+            continue;
+        };
+        let project = std::path::Path::new(&run.request.repo)
+            .file_name()
+            .map_or_else(
+                || run.request.repo.clone(),
+                |name| name.to_string_lossy().into_owned(),
+            );
+        let session = run.native_id.as_deref().unwrap_or(&run.session_id);
+        let (kind, what, next_step) = if run.limit_hit {
+            (
+                "run_limit",
+                format!(
+                    "“{}” paused: the agent reached its usage limit",
+                    run.request.name
+                ),
+                "Open Automations, then Runs, and choose Resume when it resets, or stop the run.",
+            )
+        } else {
+            (
+                "run_waiting",
+                format!("“{}” is waiting for you", run.request.name),
+                "Open the chat to answer, or stop the run in Automations, then Runs.",
+            )
+        };
+        out.push(row(
+            format!("run-{}", run.id),
+            kind,
+            &run.updated_at,
+            &run.request.agent,
+            session,
+            &run.request.name,
+            &project,
+            ActivityAttention {
+                what,
+                why: reason.to_owned(),
+                next_step: next_step.to_owned(),
+            },
+        ));
+    }
+    for hit in hits.iter().filter(|hit| !hit.stop || !hit.resumed) {
+        let (kind, what, why, next_step) = if hit.stop && hit.outside {
+            (
+                "spend_warn",
+                format!("“{}” passed your ${:.2} stop limit", hit.title, hit.limit),
+                format!(
+                    "It has cost ${:.2}. Noyce is not running this chat, so it cannot end its turns.",
+                    hit.cost
+                ),
+                "Stop it where it runs, or raise the limit in Insights.",
+            )
+        } else if hit.stop {
+            (
+                "spend_stop",
+                format!("“{}” reached your ${:.2} limit", hit.title, hit.limit),
+                format!(
+                    "It has cost ${:.2}. Noyce ends its turns until you choose.",
+                    hit.cost
+                ),
+                "Open the chat and choose Resume to let it go on, or raise the limit in Insights.",
+            )
+        } else {
+            (
+                "spend_warn",
+                format!("“{}” passed your ${:.2} warning", hit.title, hit.limit),
+                format!("It has cost ${:.2} so far and keeps going.", hit.cost),
+                "Open the chat to check on it, or change your limits in Insights.",
+            )
+        };
+        out.push(row(
+            format!("{kind}-{}-{}", hit.chat, hit.rule_id),
+            kind,
+            &hit.at,
+            &hit.agent,
+            &hit.chat,
+            &hit.title,
+            "",
+            ActivityAttention {
+                what,
+                why,
+                next_step: next_step.to_owned(),
+            },
+        ));
+    }
+    out
+}
+
+/// Rows for bots that are listening but lost their connection; each row clears itself once the
+/// connection works again or the bots are turned off.
+fn bot_items(lost: &[crate::bot_inbound::LostConnection]) -> Vec<ActivityItem> {
+    lost.iter()
+        .map(|lost| {
+            let what = format!("{} bots can't connect", lost.label);
+            ActivityItem {
+                id: format!("bot-offline-{}", lost.kind),
+                kind: "bot_offline".to_owned(),
+                timestamp: lost.since.clone(),
+                agent: "bot".to_owned(),
+                session_id: format!("bot:{}", lost.kind),
+                session_title: lost.bots.join(", "),
+                worktree: String::new(),
+                project: String::new(),
+                summary: what.clone(),
+                files_changed: None,
+                target: "automations".to_owned(),
+                needs_attention: true,
+                attention: Some(ActivityAttention {
+                    what,
+                    why: format!(
+                        "{} Requests to {} are not received until it works again.",
+                        lost.error,
+                        lost.bots.join(", ")
+                    ),
+                    next_step: if lost.recovery.is_empty() {
+                        "Open Automations, then Bots, and choose Test.".to_owned()
+                    } else {
+                        lost.recovery.clone()
+                    },
+                }),
+                repeat: None,
+                members: Vec::new(),
+            }
+        })
+        .collect()
+}
+
 /// Parses a stored RFC 3339 timestamp to epoch milliseconds so mixed offsets and fraction
 /// lengths sort correctly. Unparseable values sort oldest.
 fn ts_millis(ts: &str) -> i64 {
@@ -291,14 +479,40 @@ fn ts_millis(ts: &str) -> i64 {
         .unwrap_or(i64::MIN)
 }
 
-/// Builds, filters, sorts, and paginates the unified activity feed.
-pub(crate) fn build_activity_feed(
+#[cfg(test)]
+/// Every feed row matching `query`, newest first, with dismissed items removed and repeated
+/// history events of one chat grouped. Also returns the worktree and agent facets.
+fn matching_activity_items(
     events: &[ActivityFeedRow],
     sessions: &[ActivitySessionRow],
     approvals: &[noyce_core::approval::Approval],
     worktrees: &HashMap<String, crate::worktree_session::WorktreeRecord>,
+    dismissed: &ActivityDismissals,
     query: &ActivityFeedQuery,
-) -> ActivityFeedResponse {
+) -> (Vec<ActivityItem>, BTreeSet<String>, BTreeSet<String>) {
+    matching_items_with_live(
+        events,
+        sessions,
+        approvals,
+        worktrees,
+        dismissed,
+        query,
+        &[],
+    )
+}
+
+/// [`matching_activity_items`] plus `live` rows worked out from current state elsewhere
+/// (scheduled runs and spending limits), which clear on their own when that state moves on.
+#[allow(clippy::too_many_arguments)]
+fn matching_items_with_live(
+    events: &[ActivityFeedRow],
+    sessions: &[ActivitySessionRow],
+    approvals: &[noyce_core::approval::Approval],
+    worktrees: &HashMap<String, crate::worktree_session::WorktreeRecord>,
+    dismissed: &ActivityDismissals,
+    query: &ActivityFeedQuery,
+    live: &[ActivityItem],
+) -> (Vec<ActivityItem>, BTreeSet<String>, BTreeSet<String>) {
     let mut all: Vec<ActivityItem> = Vec::new();
     let pending_sessions: BTreeSet<&str> =
         approvals.iter().map(|a| a.session_id.as_str()).collect();
@@ -330,24 +544,38 @@ pub(crate) fn build_activity_feed(
         )
         .unwrap_or_else(chrono::Utc::now)
         .to_rfc3339();
+        // A bot request comes from someone in Slack, GitHub or Linear before any chat exists.
+        let bot = a.agent == "bot";
         all.push(ActivityItem {
             id: format!("appr-{}", a.id),
-            kind: "approval_waiting".to_owned(),
+            kind: if bot { "bot_request" } else { "approval_waiting" }.to_owned(),
             timestamp: ts,
             agent: a.agent.clone(),
             session_id: a.session_id.clone(),
-            session_title: title,
-            worktree,
-            project,
+            session_title: if bot { "Bot request".to_owned() } else { title },
+            worktree: if bot { String::new() } else { worktree },
+            project: if bot { String::new() } else { project },
             summary: what.clone(),
             files_changed: None,
-            target: "chat".to_owned(),
+            target: if bot { "automations" } else { "chat" }.to_owned(),
             needs_attention: true,
-            attention: Some(ActivityAttention {
-                what,
-                why: format!("Tool `{}` requires your permission before running.", a.tool),
-                next_step: "Open the chat to allow once or deny this request.".to_owned(),
+            attention: Some(if bot {
+                ActivityAttention {
+                    what,
+                    why: "Someone asked a bot for work. Nothing runs until you approve it."
+                        .to_owned(),
+                    next_step: "Approve or decline it in the approvals bar, or in Automations, then Runs. Declining sends a polite reply."
+                        .to_owned(),
+                }
+            } else {
+                ActivityAttention {
+                    what,
+                    why: format!("Tool `{}` requires your permission before running.", a.tool),
+                    next_step: "Open the chat to allow once or deny this request.".to_owned(),
+                }
             }),
+            repeat: None,
+            members: Vec::new(),
         });
     }
 
@@ -359,6 +587,17 @@ pub(crate) fn build_activity_feed(
 
     // 3. Session lifecycle rows
     all.extend(items_from_sessions(sessions, worktrees, &pending_sessions));
+
+    // 4. Scheduled runs and spending limits that need the person, unless the chat already has
+    // a row asking for them.
+    for item in live {
+        if !all
+            .iter()
+            .any(|row| row.needs_attention && row.session_id == item.session_id)
+        {
+            all.push(item.clone());
+        }
+    }
 
     // Collect distinct filter facets before applying filters.
     let mut worktree_set = BTreeSet::new();
@@ -386,6 +625,7 @@ pub(crate) fn build_activity_feed(
 
     let mut filtered: Vec<ActivityItem> = all
         .into_iter()
+        .filter(|item| !is_dismissed(item, dismissed))
         .filter(|item| {
             if let Some(agent) = agent_filter
                 && !item.agent.eq_ignore_ascii_case(agent)
@@ -409,6 +649,62 @@ pub(crate) fn build_activity_feed(
             .then_with(|| b.id.cmp(&a.id))
     });
 
+    // Fold repeated history events of one chat into its newest row.
+    let mut grouped: Vec<ActivityItem> = Vec::with_capacity(filtered.len());
+    let mut groups: HashMap<(String, String), usize> = HashMap::new();
+    for mut item in filtered {
+        let member = (item.id.clone(), item.timestamp.clone());
+        if GROUPED_KINDS.contains(&item.kind.as_str()) {
+            let key = (item.session_id.clone(), item.kind.clone());
+            if let Some(&idx) = groups.get(&key) {
+                let row = &mut grouped[idx];
+                row.repeat = Some(row.repeat.unwrap_or(1) + 1);
+                row.members.push(member);
+                continue;
+            }
+            groups.insert(key, grouped.len());
+        }
+        item.members = vec![member];
+        grouped.push(item);
+    }
+    (grouped, worktree_set, agent_set)
+}
+
+#[cfg(test)]
+/// Builds, filters, sorts, and paginates the unified activity feed.
+pub(crate) fn build_activity_feed(
+    events: &[ActivityFeedRow],
+    sessions: &[ActivitySessionRow],
+    approvals: &[noyce_core::approval::Approval],
+    worktrees: &HashMap<String, crate::worktree_session::WorktreeRecord>,
+    dismissed: &ActivityDismissals,
+    query: &ActivityFeedQuery,
+) -> ActivityFeedResponse {
+    feed_with_live(
+        events,
+        sessions,
+        approvals,
+        worktrees,
+        dismissed,
+        query,
+        &[],
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn feed_with_live(
+    events: &[ActivityFeedRow],
+    sessions: &[ActivitySessionRow],
+    approvals: &[noyce_core::approval::Approval],
+    worktrees: &HashMap<String, crate::worktree_session::WorktreeRecord>,
+    dismissed: &ActivityDismissals,
+    query: &ActivityFeedQuery,
+    live: &[ActivityItem],
+) -> ActivityFeedResponse {
+    let (filtered, worktree_set, agent_set) = matching_items_with_live(
+        events, sessions, approvals, worktrees, dismissed, query, live,
+    );
+    let attention = filtered.iter().filter(|i| i.needs_attention).count();
     let total = filtered.len();
     let page = query.page.unwrap_or(1).max(1);
     let limit = query.limit.unwrap_or(30).clamp(1, 100);
@@ -424,7 +720,110 @@ pub(crate) fn build_activity_feed(
         has_more,
         worktrees: worktree_set.into_iter().collect(),
         agents: agent_set.into_iter().collect(),
+        attention,
     }
+}
+
+/// Everything the feed is built from, read in one pass.
+struct FeedSources {
+    events: Vec<ActivityFeedRow>,
+    sessions: Vec<ActivitySessionRow>,
+    approvals: Vec<noyce_core::approval::Approval>,
+    worktrees: HashMap<String, crate::worktree_session::WorktreeRecord>,
+    dismissed: ActivityDismissals,
+    live: Vec<ActivityItem>,
+}
+
+fn agent_filter(agent: Option<&str>) -> Option<String> {
+    agent
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"))
+        .map(str::to_ascii_lowercase)
+}
+
+async fn feed_sources(
+    db: &Arc<Mutex<Database>>,
+    agent: Option<&str>,
+) -> Result<FeedSources, noyce_store::Error> {
+    let agent = agent_filter(agent);
+    let (events, sessions, dismissed, live) = {
+        let db = db.lock().await;
+        (
+            db.list_activity_feed_rows(500, agent.as_deref())?,
+            db.list_activity_sessions(200, agent.as_deref())?,
+            db.list_activity_dismissals()?.into_iter().collect(),
+            live_items(
+                &crate::automation_runs::load(&db).unwrap_or_default(),
+                &crate::spend_watch::hits(&db),
+            )
+            .into_iter()
+            .chain(bot_items(&crate::bot_inbound::lost_connections(&db)))
+            .collect(),
+        )
+    };
+    Ok(FeedSources {
+        events,
+        sessions,
+        approvals: crate::approvals::global().pending(),
+        worktrees: crate::worktree_session::record_index(&crate::worktree_session::managed_root()),
+        dismissed,
+        live,
+    })
+}
+
+async fn activity_feed(
+    db: &Arc<Mutex<Database>>,
+    query: &ActivityFeedQuery,
+) -> Result<ActivityFeedResponse, noyce_store::Error> {
+    let src = feed_sources(db, query.agent.as_deref()).await?;
+    Ok(feed_with_live(
+        &src.events,
+        &src.sessions,
+        &src.approvals,
+        &src.worktrees,
+        &src.dismissed,
+        query,
+        &src.live,
+    ))
+}
+
+/// Dismisses feed rows: the rows named in `ids`, or with `ids` empty every row matching
+/// `query` (Clear all). Grouped rows dismiss all their events. Returns the undo batch id and
+/// how many rows were dismissed.
+async fn dismiss_activity(
+    db: &Arc<Mutex<Database>>,
+    ids: &[String],
+    query: &ActivityFeedQuery,
+) -> Result<(String, usize), noyce_store::Error> {
+    let src = feed_sources(db, query.agent.as_deref()).await?;
+    let (rows, _, _) = matching_items_with_live(
+        &src.events,
+        &src.sessions,
+        &src.approvals,
+        &src.worktrees,
+        &src.dismissed,
+        query,
+        &src.live,
+    );
+    let chosen: Vec<&ActivityItem> = rows
+        .iter()
+        .filter(|row| ids.is_empty() || ids.contains(&row.id))
+        .collect();
+    let members: Vec<(String, String)> = chosen
+        .iter()
+        .flat_map(|row| row.members.iter().cloned())
+        .collect();
+    let mut bytes = [0_u8; 8];
+    let _ = getrandom::fill(&mut bytes);
+    let batch = format!(
+        "dismiss-{}-{}",
+        chrono::Utc::now().timestamp_millis(),
+        bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    );
+    if !members.is_empty() {
+        db.lock().await.dismiss_activity_items(&members, &batch)?;
+    }
+    Ok((batch, chosen.len()))
 }
 
 pub(super) async fn activity_feed_handler(
@@ -433,26 +832,121 @@ pub(super) async fn activity_feed_handler(
     Query(params): Query<ActivityFeedQuery>,
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
-    let (events, sessions) = {
-        let db = state.db.lock().await;
-        let agent = params
-            .agent
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"))
-            .map(str::to_ascii_lowercase);
-        let events = db
-            .list_activity_feed_rows(500, agent.as_deref())
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        let sessions = db
-            .list_activity_sessions(200, agent.as_deref())
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        (events, sessions)
-    };
-    let approvals = crate::approvals::global().pending();
-    let worktrees = crate::worktree_session::record_index(&crate::worktree_session::managed_root());
-    let feed = build_activity_feed(&events, &sessions, &approvals, &worktrees, &params);
+    let feed = activity_feed(&state.db, &params)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(feed))
+}
+
+/// Body for `POST /api/v1/activity/dismiss`: `ids` to dismiss single rows, or no `ids` and
+/// the feed filters to clear every row they show.
+#[derive(Debug, Deserialize, Default)]
+pub struct ActivityDismissRequest {
+    /// Feed row ids to dismiss. Empty means every row matching the filters below.
+    #[serde(default)]
+    pub ids: Vec<String>,
+    /// Agent filter, as in the feed query.
+    pub agent: Option<String>,
+    /// Worktree filter, as in the feed query.
+    pub worktree: Option<String>,
+    /// Attention-only filter, as in the feed query.
+    #[serde(default)]
+    pub needs_attention: bool,
+}
+
+impl ActivityDismissRequest {
+    fn query(&self) -> ActivityFeedQuery {
+        ActivityFeedQuery {
+            agent: self.agent.clone(),
+            worktree: self.worktree.clone(),
+            needs_attention: self.needs_attention,
+            page: None,
+            limit: None,
+        }
+    }
+}
+
+pub(super) async fn activity_dismiss_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Json(body): Json<ActivityDismissRequest>,
+) -> Result<impl IntoResponse, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    let (batch, dismissed) = dismiss_activity(&state.db, &body.ids, &body.query())
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(
+        json!({ "ok": true, "batch": batch, "dismissed": dismissed }),
+    ))
+}
+
+pub(super) async fn activity_undo_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> Result<impl IntoResponse, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    let batch = body["batch"]
+        .as_str()
+        .filter(|b| !b.is_empty())
+        .ok_or(StatusCode::BAD_REQUEST)?;
+    let restored = state
+        .db
+        .lock()
+        .await
+        .undo_activity_dismissal(batch)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(json!({ "ok": true, "restored": restored })))
+}
+
+/// Remote (phone and web console) commands for the feed: `activity_feed`,
+/// `activity_dismiss` and `activity_undo`, answering with the same shapes as the REST routes.
+pub async fn activity_remote_command(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
+    let kind = request["type"].as_str().unwrap_or("");
+    let failed = |what: &str| json!({"type": "error", "message": format!("Noyce could not {what}. Check that the desktop app is running, then try again.")});
+    match kind {
+        "activity_feed" => {
+            let query = ActivityFeedQuery {
+                agent: request["agent"].as_str().map(str::to_owned),
+                worktree: request["worktree"].as_str().map(str::to_owned),
+                needs_attention: request["needs_attention"].as_bool().unwrap_or(false),
+                page: request["page"]
+                    .as_u64()
+                    .and_then(|p| usize::try_from(p).ok()),
+                limit: request["limit"]
+                    .as_u64()
+                    .and_then(|l| usize::try_from(l).ok()),
+            };
+            match activity_feed(db, &query).await {
+                Ok(feed) => {
+                    let mut out = serde_json::to_value(feed).unwrap_or_else(|_| json!({}));
+                    out["type"] = json!("activity_feed");
+                    out
+                }
+                Err(_) => failed("load the activity feed"),
+            }
+        }
+        "activity_dismiss" => {
+            let body: ActivityDismissRequest =
+                serde_json::from_value(request.clone()).unwrap_or_default();
+            match dismiss_activity(db, &body.ids, &body.query()).await {
+                Ok((batch, dismissed)) => {
+                    json!({"type": "activity_dismiss_ack", "batch": batch, "dismissed": dismissed})
+                }
+                Err(_) => failed("dismiss that activity"),
+            }
+        }
+        "activity_undo" => {
+            let Some(batch) = request["batch"].as_str().filter(|b| !b.is_empty()) else {
+                return json!({"type": "error", "message": "Nothing to undo."});
+            };
+            match db.lock().await.undo_activity_dismissal(batch) {
+                Ok(restored) => json!({"type": "activity_undo_ack", "restored": restored}),
+                Err(_) => failed("restore that activity"),
+            }
+        }
+        _ => json!({"type": "error", "message": "Unsupported activity request."}),
+    }
 }
 
 #[cfg(test)]
@@ -517,7 +1011,14 @@ mod tests {
         approvals: &[noyce_core::approval::Approval],
         q: ActivityFeedQuery,
     ) -> ActivityFeedResponse {
-        build_activity_feed(events, sessions, approvals, &HashMap::new(), &q)
+        build_activity_feed(
+            events,
+            sessions,
+            approvals,
+            &HashMap::new(),
+            &HashMap::new(),
+            &q,
+        )
     }
 
     #[test]
@@ -745,6 +1246,7 @@ mod tests {
             &sessions,
             &[],
             &worktrees,
+            &HashMap::new(),
             &ActivityFeedQuery {
                 worktree: Some("feat/activity-feed".to_owned()),
                 ..Default::default()
@@ -761,6 +1263,7 @@ mod tests {
             &sessions,
             &[],
             &worktrees,
+            &HashMap::new(),
             &ActivityFeedQuery {
                 agent: Some("claude-code".to_owned()),
                 ..Default::default()
@@ -768,5 +1271,381 @@ mod tests {
         );
         assert!(by_agent.items.iter().all(|i| i.agent == "claude-code"));
         assert!(!by_agent.items.is_empty());
+    }
+
+    fn dismissed_of(items: &[ActivityItem]) -> ActivityDismissals {
+        items
+            .iter()
+            .flat_map(|i| i.members.iter().cloned())
+            .collect()
+    }
+
+    #[test]
+    fn waiting_resolves_when_answered_and_dismissal_holds_until_it_waits_again() {
+        let waiting = vec![sample_session(
+            "w",
+            "codex",
+            "awaiting_approval",
+            "2026-12-02T10:00:00+00:00",
+        )];
+        let attention = ActivityFeedQuery {
+            needs_attention: true,
+            ..Default::default()
+        };
+        let open = feed(&[], &waiting, &[], ActivityFeedQuery { ..attention });
+        assert_eq!(open.total, 1);
+        assert_eq!(open.attention, 1);
+
+        // Answered anywhere: the session moves on and the item is no longer open.
+        let answered = vec![sample_session(
+            "w",
+            "codex",
+            "thinking",
+            "2026-12-02T10:01:00+00:00",
+        )];
+        let res = feed(
+            &[],
+            &answered,
+            &[],
+            ActivityFeedQuery {
+                needs_attention: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!((res.total, res.attention), (0, 0));
+
+        // Dismissed while still waiting: hidden from the feed and the count.
+        let (rows, _, _) = matching_activity_items(
+            &[],
+            &waiting,
+            &[],
+            &HashMap::new(),
+            &HashMap::new(),
+            &ActivityFeedQuery {
+                needs_attention: true,
+                ..Default::default()
+            },
+        );
+        let dismissed = dismissed_of(&rows);
+        let hidden = build_activity_feed(
+            &[],
+            &waiting,
+            &[],
+            &HashMap::new(),
+            &dismissed,
+            &ActivityFeedQuery {
+                needs_attention: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!((hidden.total, hidden.attention), (0, 0));
+
+        // It waits again later: a new state time, so it shows and counts again.
+        let again = vec![sample_session(
+            "w",
+            "codex",
+            "awaiting_approval",
+            "2026-12-02T12:00:00+00:00",
+        )];
+        let back = build_activity_feed(
+            &[],
+            &again,
+            &[],
+            &HashMap::new(),
+            &dismissed,
+            &ActivityFeedQuery {
+                needs_attention: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!((back.total, back.attention), (1, 1));
+        assert_eq!(back.items[0].id, "wait-w");
+    }
+
+    #[test]
+    fn clear_all_dismisses_only_what_the_filters_show() {
+        let sessions = vec![
+            sample_session("a", "claude-code", "idle", "2026-12-02T10:00:00+00:00"),
+            sample_session("b", "codex", "idle", "2026-12-02T11:00:00+00:00"),
+        ];
+        let only_codex = ActivityFeedQuery {
+            agent: Some("codex".to_owned()),
+            ..Default::default()
+        };
+        let (rows, _, _) = matching_activity_items(
+            &[],
+            &sessions,
+            &[],
+            &HashMap::new(),
+            &HashMap::new(),
+            &only_codex,
+        );
+        let dismissed = dismissed_of(&rows);
+        let all = feed_with(&sessions, &dismissed);
+        assert!(all.items.iter().all(|i| i.agent == "claude-code"));
+        assert_eq!(all.total, 2, "{:?}", all.items);
+        // Undo: dropping the batch's records brings everything back.
+        assert_eq!(feed_with(&sessions, &HashMap::new()).total, 4);
+    }
+
+    fn feed_with(
+        sessions: &[ActivitySessionRow],
+        dismissed: &ActivityDismissals,
+    ) -> ActivityFeedResponse {
+        build_activity_feed(
+            &[],
+            sessions,
+            &[],
+            &HashMap::new(),
+            dismissed,
+            &ActivityFeedQuery::default(),
+        )
+    }
+
+    #[test]
+    fn repeated_errors_of_one_chat_fold_into_one_row_and_dismiss_together() {
+        let events: Vec<_> = (1..=3)
+            .map(|n| {
+                sample_event(
+                    n,
+                    "s1",
+                    "codex",
+                    "alpha",
+                    &format!("2026-12-02T10:0{n}:00+00:00"),
+                    "error",
+                    "tool failed",
+                )
+            })
+            .collect();
+        let res = feed(&events, &[], &[], ActivityFeedQuery::default());
+        assert_eq!(res.total, 1);
+        assert_eq!(res.items[0].repeat, Some(3));
+        let (rows, _, _) = matching_activity_items(
+            &events,
+            &[],
+            &[],
+            &HashMap::new(),
+            &HashMap::new(),
+            &ActivityFeedQuery::default(),
+        );
+        assert_eq!(rows[0].members.len(), 3);
+        let after = build_activity_feed(
+            &events,
+            &[],
+            &[],
+            &HashMap::new(),
+            &dismissed_of(&rows),
+            &ActivityFeedQuery::default(),
+        );
+        assert_eq!(after.total, 0);
+    }
+
+    #[test]
+    fn dismissals_persist_in_the_database_and_undo_restores_them() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("noyce.db");
+        let sessions = vec![sample_session(
+            "s",
+            "codex",
+            "idle",
+            "2026-12-02T10:00:00+00:00",
+        )];
+        let (rows, _, _) = matching_activity_items(
+            &[],
+            &sessions,
+            &[],
+            &HashMap::new(),
+            &HashMap::new(),
+            &ActivityFeedQuery::default(),
+        );
+        let members: Vec<_> = rows.iter().flat_map(|r| r.members.clone()).collect();
+        {
+            let db = Database::open(&path).expect("db");
+            db.dismiss_activity_items(&members, "b1").expect("dismiss");
+        }
+        // A restart: the dismissal is read back from disk and still hides the rows.
+        let db = Database::open(&path).expect("reopen");
+        let dismissed: ActivityDismissals = db
+            .list_activity_dismissals()
+            .expect("list")
+            .into_iter()
+            .collect();
+        assert_eq!(feed_with(&sessions, &dismissed).total, 0);
+        assert_eq!(db.undo_activity_dismissal("b1").expect("undo"), 2);
+        let restored: ActivityDismissals = db
+            .list_activity_dismissals()
+            .expect("list")
+            .into_iter()
+            .collect();
+        assert_eq!(feed_with(&sessions, &restored).total, 2);
+    }
+
+    fn run(
+        status: &str,
+        needs_you: Option<&str>,
+        limit_hit: bool,
+    ) -> crate::automation_runs::AutomationRun {
+        serde_json::from_value(serde_json::json!({
+            "id": "run-1", "source": "job", "source_id": "job-1", "event_key": "now:1",
+            "name": "Morning tests", "repo": "/code/shop", "agent": "codex", "prompt": "Run the tests",
+            "budget_usd": null, "session_id": "host-1", "approval_id": null, "status": status,
+            "created_at": "2026-12-04T09:00:00Z", "updated_at": "2026-12-04T09:05:00Z",
+            "error": null, "saw_busy": true, "needs_you": needs_you, "limit_hit": limit_hit,
+        }))
+        .expect("run")
+    }
+
+    fn hit(stop: bool, resumed: bool) -> crate::spend_watch::Hit {
+        crate::spend_watch::Hit {
+            chat: "chat-1".into(),
+            title: "Fix login".into(),
+            agent: "antigravity".into(),
+            rule_id: if stop { "spend-stop" } else { "spend-warn" }.into(),
+            stop,
+            limit: 5.0,
+            cost: 5.4,
+            at: "2026-12-04T10:00:00Z".into(),
+            resumed,
+            stopped_at: None,
+            outside: false,
+        }
+    }
+
+    fn live_feed(live: &[ActivityItem]) -> ActivityFeedResponse {
+        feed_with_live(
+            &[],
+            &[],
+            &[],
+            &HashMap::new(),
+            &HashMap::new(),
+            &ActivityFeedQuery::default(),
+            live,
+        )
+    }
+
+    #[test]
+    fn a_scheduled_run_waiting_for_you_needs_you_until_it_moves_on() {
+        let waiting = live_items(
+            &[run(
+                "running",
+                Some("The agent is asking permission."),
+                false,
+            )],
+            &[],
+        );
+        let feed = live_feed(&waiting);
+        assert_eq!(feed.attention, 1);
+        assert_eq!(feed.items[0].kind, "run_waiting");
+        assert_eq!(feed.items[0].session_id, "host-1");
+        // Answered, or finished: the row is gone without anyone dismissing it.
+        assert!(live_items(&[run("running", None, false)], &[]).is_empty());
+        assert!(live_items(&[run("completed", Some("stale"), false)], &[]).is_empty());
+    }
+
+    #[test]
+    fn a_scheduled_run_paused_on_a_limit_says_how_to_resume() {
+        let rows = live_items(
+            &[run(
+                "running",
+                Some("The agent reached its usage limit."),
+                true,
+            )],
+            &[],
+        );
+        let feed = live_feed(&rows);
+        assert_eq!(feed.attention, 1);
+        assert_eq!(feed.items[0].kind, "run_limit");
+        assert!(
+            feed.items[0]
+                .attention
+                .as_ref()
+                .expect("guidance")
+                .next_step
+                .contains("Resume when it resets")
+        );
+        assert!(live_items(&[run("stopped", None, true)], &[]).is_empty());
+    }
+
+    #[test]
+    fn a_spending_warning_shows_and_counts() {
+        let feed = live_feed(&live_items(&[], &[hit(false, false)]));
+        assert_eq!(feed.attention, 1);
+        assert_eq!(feed.items[0].kind, "spend_warn");
+        assert!(feed.items[0].summary.contains("$5.00"));
+    }
+
+    #[test]
+    fn a_spending_stop_shows_until_the_chat_is_resumed() {
+        let feed = live_feed(&live_items(&[], &[hit(true, false)]));
+        assert_eq!(feed.attention, 1);
+        assert_eq!(feed.items[0].kind, "spend_stop");
+        assert!(feed.items[0].summary.contains("reached your $5.00 limit"));
+        assert_eq!(live_feed(&live_items(&[], &[hit(true, true)])).attention, 0);
+    }
+
+    #[test]
+    fn bot_requests_and_lost_bot_connections_need_you_until_handled() {
+        let mut request = sample_approval("a-bot", "bot-task-1");
+        request.agent = "bot".to_owned();
+        request.tool = "Bot request".to_owned();
+        request.summary = "Reviewer asked by @sam in #eng: why is CI red?".to_owned();
+        let lost = vec![crate::bot_inbound::LostConnection {
+            kind: "slack",
+            label: "Slack",
+            bots: vec!["Reviewer".to_owned()],
+            error: "Slack rejected the token.".to_owned(),
+            recovery: "Paste a fresh token in Settings, Slack.".to_owned(),
+            since: "2026-12-04T10:00:00+00:00".to_owned(),
+        }];
+        let query = ActivityFeedQuery {
+            needs_attention: true,
+            ..ActivityFeedQuery::default()
+        };
+        let live = bot_items(&lost);
+        let open = feed_with_live(
+            &[],
+            &[],
+            std::slice::from_ref(&request),
+            &HashMap::new(),
+            &HashMap::new(),
+            &query,
+            &live,
+        );
+        assert_eq!(open.attention, 2);
+        let asked = open
+            .items
+            .iter()
+            .find(|i| i.kind == "bot_request")
+            .expect("request row");
+        assert_eq!(asked.target, "automations");
+        assert!(asked.summary.starts_with("Reviewer asked by @sam"));
+        let offline = open
+            .items
+            .iter()
+            .find(|i| i.kind == "bot_offline")
+            .expect("offline row");
+        assert_eq!(offline.summary, "Slack bots can't connect");
+        assert!(
+            offline
+                .attention
+                .as_ref()
+                .is_some_and(|a| a.next_step.contains("fresh token"))
+        );
+        // A bot request that runs without approval adds nothing while it works.
+        let mut working = run("running", None, false);
+        working.request.source = "bot".to_owned();
+        assert!(live_items(&[working], &[]).is_empty());
+        // Approved or declined, and connected again: both rows are gone on the next read.
+        let handled = feed_with_live(
+            &[],
+            &[],
+            &[],
+            &HashMap::new(),
+            &HashMap::new(),
+            &query,
+            &bot_items(&[]),
+        );
+        assert_eq!(handled.attention, 0);
+        assert!(handled.items.is_empty());
     }
 }

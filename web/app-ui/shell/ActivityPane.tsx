@@ -1,4 +1,6 @@
 // Unified cross-worktree activity feed pane (desktop dockable side pane, phone full-screen sheet).
+// It works like a notification list: rows can be dismissed one by one or all at once (with Undo),
+// and the dismissals live in the desktop's database so every device sees the same list.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ActivityFeedPage, ActivityItem, Source } from '../data/source';
 import { agentName, ago, reason } from '../ui/format';
@@ -6,20 +8,27 @@ import { Icon } from '../ui/Icon';
 import { Select, SelectOption } from '../ui/Select';
 import { LoadingState, SkRows } from '../ui/Skeleton';
 import { useRefreshOnReturn } from '../ui/live';
+import { useDataChanged } from '../data/changes';
+import { useBusy } from '../ui/busy';
+import { isUnread, kindMeta, rowDetail, rowDot } from '../ui/activity-feed';
 
-const KIND_BADGE: Record<string, { label: string; tone: 'neutral' | 'warn' | 'danger' | 'ok' }> = {
-  started: { label: 'Started', tone: 'neutral' },
-  approval_waiting: { label: 'Approval needed', tone: 'warn' },
-  input_waiting: { label: 'Waiting for you', tone: 'warn' },
-  finished: { label: 'Finished', tone: 'ok' },
-  failed: { label: 'Failed', tone: 'danger' },
-  approval_requested: { label: 'Approval asked', tone: 'neutral' },
-  error_logged: { label: 'Error logged', tone: 'neutral' },
-  files_changed: { label: 'Edits', tone: 'neutral' },
-};
+export { kindMeta } from '../ui/activity-feed';
 
-export function kindMeta(kind: string): { label: string; tone: 'neutral' | 'warn' | 'danger' | 'ok' } {
-  return KIND_BADGE[kind] || { label: kind.charAt(0).toUpperCase() + kind.slice(1).replace(/_/g, ' '), tone: 'neutral' };
+const SEEN_KEY = 'noyce-activity-seen';
+const UNDO_MS = 6000;
+
+function readSeen(): number | null {
+  try {
+    const raw = window.localStorage.getItem(SEEN_KEY);
+    const at = raw ? Number(raw) : NaN;
+    return Number.isFinite(at) ? at : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSeen(at: number) {
+  try { window.localStorage.setItem(SEEN_KEY, String(at)); } catch { /* private mode: new-item marks are a nicety */ }
 }
 
 export function ActivityPane({
@@ -27,30 +36,43 @@ export function ActivityPane({
   onOpenChat,
   onOpenDiff,
   onClose,
+  onChanged,
 }: {
   source: Source;
   onOpenChat: (chatId: string) => void;
   onOpenDiff?: (chatId: string) => void;
   onClose: () => void;
+  /** Called after a dismiss, Clear all or Undo so the top-bar count can refresh. */
+  onChanged?: () => void;
 }) {
   const [agent, setAgent] = useState('all');
   const [worktree, setWorktree] = useState('all');
   const [needsAttention, setNeedsAttention] = useState(false);
-  const [page, setPage] = useState(1);
   const [feed, setFeed] = useState<ActivityFeedPage | null>(null);
   const [items, setItems] = useState<ActivityItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState('');
+  const [actionError, setActionError] = useState('');
+  const [undo, setUndo] = useState<{ batch: string; text: string } | null>(null);
   // Filter options only ever grow, so choosing one filter never hides the others.
   const [agentOptions, setAgentOptions] = useState<string[]>([]);
   const [worktreeOptions, setWorktreeOptions] = useState<string[]>([]);
+  // Items newer than the last time the pane was opened are marked new.
+  const [seenAt] = useState(readSeen);
   const latest = useRef(0);
   const pageRef = useRef(1);
   const paneRef = useRef<HTMLElement>(null);
   const isPhone = typeof window !== 'undefined' && window.matchMedia('(max-width: 760px)').matches;
   const supported = !!source.activityFeed;
+  const canDismiss = !!source.dismissActivity;
+  const filtered = agent !== 'all' || worktree !== 'all' || needsAttention;
+
+  useEffect(() => {
+    writeSeen(Date.now());
+    return () => writeSeen(Date.now());
+  }, []);
 
   // Loads page 1, or the next page when `append`. A refresh re-reads every page already shown
   // so older items stay visible. Only the most recent request may write state.
@@ -88,7 +110,6 @@ export function ActivityPane({
         setFeed(res);
         setItems(merged);
         pageRef.current = res.page;
-        setPage(res.page);
         const grow = (prev: string[], next: string[]) => (next.every((n) => prev.includes(n)) ? prev : [...new Set([...prev, ...next])].sort());
         setAgentOptions((prev) => grow(prev, res.agents));
         setWorktreeOptions((prev) => grow(prev, res.worktrees));
@@ -107,7 +128,7 @@ export function ActivityPane({
     [source, agent, worktree, needsAttention],
   );
 
-  const resetAndLoad = () => { pageRef.current = 1; setPage(1); };
+  const resetPage = () => { pageRef.current = 1; };
 
   useEffect(() => {
     pageRef.current = 1;
@@ -123,6 +144,18 @@ export function ActivityPane({
   }, [load, supported]);
 
   useRefreshOnReturn(() => void load(false));
+  // A chat deleted or answered anywhere, or a dismiss on another device, shows here at once.
+  useDataChanged(source, ['activity', 'chats', 'approvals', 'worktrees'], () => void load(false));
+  // Agent progress shows as it is stored, not on the next five-second check.
+  useDataChanged(source, ['messages'], () => void load(false), 800);
+  const busy = useBusy();
+
+  // The Undo offer goes away by itself after a few seconds.
+  useEffect(() => {
+    if (!undo) return undefined;
+    const timer = window.setTimeout(() => setUndo(null), UNDO_MS);
+    return () => window.clearTimeout(timer);
+  }, [undo]);
 
   // Phone sheet behaves as a modal dialog: focus moves in, Escape closes, focus returns.
   useEffect(() => {
@@ -138,6 +171,11 @@ export function ActivityPane({
   }, [isPhone, onClose]);
 
   const handleOpen = (item: ActivityItem) => {
+    // Bot rows have no chat yet: they open Automations, where requests and bots live.
+    if (item.target === 'automations') {
+      window.location.hash = '#/automations';
+      return;
+    }
     if (item.target === 'diff' && onOpenDiff) {
       onOpenDiff(item.session_id);
       return;
@@ -145,9 +183,56 @@ export function ActivityPane({
     onOpenChat(item.session_id);
   };
 
-  const attentionCount = items.filter((i) => i.needs_attention).length;
-  const agents = agentOptions;
-  const worktrees = worktreeOptions;
+  const dismiss = async (item: ActivityItem) => {
+    if (!source.dismissActivity) return;
+    setActionError('');
+    // Keep keyboard focus in the list: the next row (or the previous one) takes it.
+    const rows = [...(paneRef.current?.querySelectorAll<HTMLButtonElement>('.activity-row-main') || [])];
+    const at = rows.findIndex((b) => b.dataset.id === item.id);
+    const next = rows[at + 1] || rows[at - 1];
+    // Hide the row at once; a failure brings it back with the reload and says why.
+    setItems((prev) => prev.filter((i) => i.id !== item.id));
+    next?.focus();
+    try {
+      const res = await source.dismissActivity({ ids: [item.id], agent, worktree, needsAttention });
+      setUndo({ batch: res.batch, text: `Dismissed ${item.session_title}.` });
+    } catch (e) {
+      setActionError(`Could not dismiss that item: ${reason(e as Error, 'the desktop did not answer')}. It is still in the list; try again.`);
+    }
+    void load(false);
+    onChanged?.();
+  };
+
+  const clearAll = () => busy.run('clear', async () => {
+    if (!source.dismissActivity) return;
+    setActionError('');
+    try {
+      const res = await source.dismissActivity({ agent, worktree, needsAttention });
+      setItems([]);
+      resetPage();
+      if (res.dismissed > 0) setUndo({ batch: res.batch, text: `Cleared ${res.dismissed} ${res.dismissed === 1 ? 'item' : 'items'}.` });
+    } catch (e) {
+      setActionError(`Could not clear the list: ${reason(e as Error, 'the desktop did not answer')}. Nothing was removed; try again.`);
+    }
+    void load(false);
+    onChanged?.();
+  });
+
+  const undoLast = async () => {
+    if (!undo || !source.undoActivityDismiss) return;
+    const { batch } = undo;
+    setUndo(null);
+    try {
+      await source.undoActivityDismiss(batch);
+    } catch (e) {
+      setActionError(`Could not bring those items back: ${reason(e as Error, 'the desktop did not answer')}.`);
+    }
+    void load(false);
+    onChanged?.();
+  };
+
+  const total = feed?.total ?? 0;
+  const attentionCount = feed?.attention ?? items.filter((i) => i.needs_attention).length;
 
   return (
     <aside
@@ -160,52 +245,48 @@ export function ActivityPane({
       data-testid="activity-pane"
     >
       <header className="activity-head">
-        <div className="activity-title-row">
-          <h2 className="activity-title">Activity</h2>
-          {feed && (
-            <span className="activity-count">
-              <span aria-hidden="true">{feed.total}</span>
-              <span className="sr-only">{feed.total} {feed.total === 1 ? 'item' : 'items'}</span>
-            </span>
-          )}
-          {attentionCount > 0 && (
-            <span className="activity-badge tone-warn" data-testid="activity-attention-count">
-              {attentionCount} needs you
-            </span>
-          )}
-        </div>
-        <div className="activity-head-actions">
+        <h2 className="activity-title">Activity</h2>
+        {feed && total > 0 && (
+          <span className="activity-count">
+            <span aria-hidden="true">{total}</span>
+            <span className="sr-only">{total} {total === 1 ? 'item' : 'items'}</span>
+          </span>
+        )}
+        {attentionCount > 0 && (
+          <span className="activity-needs" data-testid="activity-attention-count">
+            {attentionCount} need{attentionCount === 1 ? 's' : ''} you
+          </span>
+        )}
+        <span className="grow" />
+        {canDismiss && (
           <button
             type="button"
-            className="icon-btn"
-            aria-label="Refresh activity"
-            title="Refresh activity"
-            onClick={() => void load(false)}
+            className="btn ghost sm"
+            disabled={items.length === 0 || busy.busy('clear')}
+            title={filtered ? 'Dismiss everything these filters show' : 'Dismiss everything in the list'}
+            onClick={() => void clearAll()}
           >
-            <Icon name="refresh" size={16} />
+            {busy.busy('clear') ? 'Clearing...' : 'Clear all'}
           </button>
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label="Close activity"
-            title="Close activity"
-            onClick={onClose}
-          >
-            <Icon name="close" size={16} />
-          </button>
-        </div>
+        )}
+        <button type="button" className="icon-btn" aria-label="Refresh activity" title="Refresh activity" onClick={() => void load(false)}>
+          <Icon name="refresh" size={16} />
+        </button>
+        <button type="button" className="icon-btn" aria-label="Close activity" title="Close activity" onClick={onClose}>
+          <Icon name="close" size={16} />
+        </button>
       </header>
 
-      {supported && <div className="activity-filters" role="region" aria-label="Activity filters">
-        <div className="activity-filter-row">
+      {supported && (
+        <div className="activity-filters" role="region" aria-label="Activity filters">
           <Select
             className="activity-select"
             aria-label="Filter by agent"
             value={agent}
-            onValueChange={(v) => { setAgent(v); resetAndLoad(); }}
+            onValueChange={(v) => { setAgent(v); resetPage(); }}
           >
             <SelectOption value="all">All agents</SelectOption>
-            {agents.map((a) => (
+            {agentOptions.map((a) => (
               <SelectOption key={a} value={a}>{agentName(a)}</SelectOption>
             ))}
           </Select>
@@ -213,34 +294,32 @@ export function ActivityPane({
             className="activity-select"
             aria-label="Filter by worktree"
             value={worktree}
-            onValueChange={(v) => { setWorktree(v); resetAndLoad(); }}
+            onValueChange={(v) => { setWorktree(v); resetPage(); }}
           >
             <SelectOption value="all">All worktrees</SelectOption>
-            {worktrees.map((w) => (
+            {worktreeOptions.map((w) => (
               <SelectOption key={w} value={w}>{w}</SelectOption>
             ))}
           </Select>
-        </div>
-        <div className="activity-filter-row">
           <button
             type="button"
-            className="pill-btn"
+            className="pill-btn activity-chip"
             aria-pressed={needsAttention}
-            onClick={() => { setNeedsAttention((v) => !v); resetAndLoad(); }}
+            onClick={() => { setNeedsAttention((v) => !v); resetPage(); }}
           >
             Needs attention only
           </button>
-          {(agent !== 'all' || worktree !== 'all' || needsAttention) && (
+          {filtered && (
             <button
               type="button"
               className="btn ghost sm"
-              onClick={() => { setAgent('all'); setWorktree('all'); setNeedsAttention(false); resetAndLoad(); }}
+              onClick={() => { setAgent('all'); setWorktree('all'); setNeedsAttention(false); resetPage(); }}
             >
-              Clear
+              Clear filters
             </button>
           )}
         </div>
-      </div>}
+      )}
 
       <div className="activity-body" aria-busy={loading || refreshing} data-pending={refreshing && !loading ? 'true' : undefined}>
         {!supported && (
@@ -260,21 +339,25 @@ export function ActivityPane({
             recovery="Check that Noyce is running, then select Retry."
             onRetry={() => void load(false)}
             skeleton={<SkRows n={6} />}
+            compact
           />
         )}
         {supported && error && items.length > 0 && (
-          <p className="activity-empty-sub" role="status">The items below are from the last successful load and may be out of date.</p>
+          <p className="activity-note" role="status">The items below are from the last successful load and may be out of date.</p>
         )}
+        {actionError && <p className="activity-note activity-action-error" role="alert">{actionError}</p>}
 
         {supported && !loading && !error && items.length === 0 && (
           <div className="activity-empty" role="status">
             <p className="activity-empty-title">
-              {agent !== 'all' || worktree !== 'all' || needsAttention ? 'No activity matches these filters.' : 'No activity yet.'}
+              {filtered ? 'No activity matches these filters.' : 'Nothing to show.'}
             </p>
             <p className="activity-empty-sub">
               {needsAttention
                 ? 'Nothing is waiting for your approval, input, or recovery right now.'
-                : 'Start an agent session or clear filters to see recent events across worktrees.'}
+                : filtered
+                  ? 'Clear filters to see everything, or wait for new events.'
+                  : 'New events from your agents across all worktrees show here. Items you dismiss or clear stay hidden until something new happens.'}
             </p>
           </div>
         )}
@@ -284,39 +367,39 @@ export function ActivityPane({
             {items.map((item) => {
               const meta = kindMeta(item.kind);
               const when = ago(item.timestamp);
+              const fresh = isUnread(item, seenAt);
               return (
-                <li key={item.id} className={`activity-item${item.needs_attention ? ' is-attention' : ''}`}>
-                  <div className="activity-item-top">
-                    <span className={`activity-badge tone-${meta.tone}`}>{meta.label}</span>
-                    <span className="activity-meta ellipsis">{agentName(item.agent)}</span>
-                    <span className="activity-sep" aria-hidden="true">·</span>
-                    <span className="activity-meta ellipsis" title={item.worktree}>{item.worktree}</span>
-                    <span className="spacer" />
-                    <span className="activity-time">{when === 'now' ? 'now' : `${when} ago`}</span>
-                  </div>
-
-                  <button
-                    type="button"
-                    className="activity-item-btn"
-                    onClick={() => handleOpen(item)}
-                  >
-                    <span className="activity-item-title ellipsis">{item.session_title}</span>
-                    <span className="sr-only">{item.target === 'diff' ? ', open diff' : ', open chat'}</span>
+                <li
+                  key={item.id}
+                  className={`activity-row${item.needs_attention ? ' is-attention' : ''}${fresh ? ' is-unread' : ''}`}
+                  data-tone={meta.tone}
+                >
+                  <button type="button" className="activity-row-main" data-id={item.id} onClick={() => handleOpen(item)}>
+                    <span className={`dot ${rowDot(item)}`} aria-hidden="true" />
+                    <span className="activity-row-text">
+                      <span className="activity-row-line">
+                        <span className="activity-row-title ellipsis" title={item.session_title}>{item.session_title}</span>
+                        <span className="activity-row-time">{when === 'now' ? 'now' : when ? `${when} ago` : ''}</span>
+                      </span>
+                      <span className="activity-row-detail ellipsis" title={item.summary}>{rowDetail(item, agentName(item.agent))}</span>
+                      {item.needs_attention && item.attention && (
+                        <span className="activity-row-next">{item.attention.why} {item.attention.next_step}</span>
+                      )}
+                    </span>
+                    <span className="sr-only">
+                      {fresh ? ', new' : ''}{item.needs_attention ? ', needs you' : ''}{item.target === 'diff' ? ', open diff' : item.target === 'automations' ? ', open Automations' : ', open chat'}
+                    </span>
                   </button>
-                  {!item.needs_attention && <div className="activity-item-summary">{item.summary}</div>}
-
-                  {item.files_changed !== undefined && item.files_changed > 0 && (
-                    <div className="activity-item-files">
-                      {item.files_changed} {item.files_changed === 1 ? 'edit' : 'edits'} · Open diff
-                    </div>
-                  )}
-
-                  {item.needs_attention && item.attention && (
-                    <div className="activity-attention-box">
-                      <div><strong>What:</strong> {item.attention.what}</div>
-                      <div><strong>Why:</strong> {item.attention.why}</div>
-                      <div><strong>Next step:</strong> {item.attention.next_step}</div>
-                    </div>
+                  {canDismiss && (
+                    <button
+                      type="button"
+                      className="icon-btn activity-row-dismiss"
+                      aria-label={`Dismiss: ${item.session_title}`}
+                      title="Dismiss"
+                      onClick={() => void dismiss(item)}
+                    >
+                      <Icon name="close" size={14} />
+                    </button>
                   )}
                 </li>
               );
@@ -337,6 +420,13 @@ export function ActivityPane({
           </div>
         )}
       </div>
+
+      {undo && (
+        <div className="activity-undo" role="status">
+          <span className="grow ellipsis">{undo.text}</span>
+          <button type="button" className="btn sm" onClick={() => void undoLast()}>Undo</button>
+        </div>
+      )}
     </aside>
   );
 }

@@ -13,6 +13,9 @@ import {
   type JiraSessionLink,
 } from '../ui/jira';
 
+/** Agents a Jira issue can start, in the order the picker offers them. */
+const ISSUE_AGENTS: Array<[string, string]> = [['claude-code', 'Claude Code'], ['codex', 'Codex'], ['antigravity', 'Antigravity']];
+
 export function JiraPicker({
   source,
   projects,
@@ -43,6 +46,7 @@ export function JiraPicker({
   const [issues, setIssues] = useState<JiraIssue[] | null>(null);
   const [selected, setSelected] = useState<JiraIssue | null>(null);
   const [folder, setFolder] = useState(() => projects[0]?.folder || '');
+  const [agent, setAgent] = useState(ISSUE_AGENTS[0][0]);
   const [loading, setLoading] = useState(false);
   const [starting, setStarting] = useState<'' | 'chat' | 'worktree' | 'link'>('');
   const [error, setError] = useState('');
@@ -156,7 +160,7 @@ export function JiraPicker({
     setActionError(null);
     let chatId = '';
     try {
-      chatId = await source.launch('claude-code', targetFolder, undefined, {
+      chatId = await source.launch(agent, targetFolder, undefined, {
         worktree,
         ...(worktree ? { branch: branchNameForIssue(issue.key) } : {}),
       });
@@ -319,6 +323,10 @@ export function JiraPicker({
                   {projects.length === 0
                     ? <SelectOption value="">No projects yet</SelectOption>
                     : projects.map((p) => <SelectOption key={p.id} value={p.folder}>{p.name}</SelectOption>)}
+                </Select>
+                <label className="set-desc" htmlFor="jira-agent-select">Agent</label>
+                <Select id="jira-agent-select" aria-label="Agent" value={agent} onValueChange={(next) => { setAgent(next); setActionError(null); }}>
+                  {ISSUE_AGENTS.map(([id, name]) => <SelectOption key={id} value={id}>{name}</SelectOption>)}
                 </Select>
                 <span className="faint jira-branch-hint">Branch: {branchNameForIssue(selected.key)}</span>
               </div>

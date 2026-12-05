@@ -73,6 +73,10 @@ pub(crate) async fn find(
     if id.is_empty() || id.len() > 128 {
         return Err(WorktreeError::NotFound);
     }
+    // A chat on an SSH target: its worktree is on that host.
+    if let Some(found) = crate::ssh_host::scoped_record(id) {
+        return found;
+    }
     let mut candidates = vec![id.to_owned()];
     {
         let guard = db.lock().await;
@@ -92,6 +96,7 @@ pub(crate) async fn find(
 /// Points the conversation back at the original repository once the worktree is gone, so a
 /// later resume does not look for a folder that no longer exists.
 async fn restore_launch_repo(db: &Mutex<Database>, id: &str, record: &WorktreeRecord) {
+    crate::ssh_host::forget_worktree(db, id).await;
     let guard = db.lock().await;
     if let (Ok(Some((host, _, _))), Ok(Some(launch))) =
         (guard.conversation_target(id), guard.conversation_launch(id))
@@ -401,13 +406,31 @@ pub(crate) async fn setup_retry_handler(
 
 /// E2EE Remote worktree requests and the `session_changes` alias.
 pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
+    let Some(id) = request.get("session_id").and_then(Value::as_str) else {
+        return json!({"type":"error","message":"Choose a session first."});
+    };
+    // A chat on an SSH target: git runs on that host (see `ssh_host`).
+    crate::ssh_host::scoped_for(db, id, chat_command(db, request, id)).await
+}
+
+async fn chat_command(db: &Arc<Mutex<Database>>, request: &Value, id: &str) -> Value {
     let kind = request
         .get("type")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let Some(id) = request.get("session_id").and_then(Value::as_str) else {
-        return json!({"type":"error","message":"Choose a session first."});
-    };
+    if crate::ssh_host::scoped_folder().is_some()
+        && matches!(
+            kind,
+            "worktree_move"
+                | "worktree_ports"
+                | "worktree_archive"
+                | "worktree_recover"
+                | "worktree_setup_consent"
+                | "worktree_setup_retry"
+        )
+    {
+        return json!({"type": "error", "code": "remote", "message": "This chat runs on another machine, and this worktree action works only for worktrees on this computer. Merge, discard or open a pull request from Actions instead; Devices lists the machine's worktrees."});
+    }
     if kind == "worktree_ports" {
         let root = wt::managed_root();
         let record = match find(db, &root, id).await {
@@ -483,6 +506,9 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             Err(error) => json!({"type": "error", "message": error.to_string()}),
         };
     }
+    if crate::git_actions::KINDS.contains(&kind) || kind == "git_write_commit_message" {
+        return git_pane_command(db, request, kind, id).await;
+    }
     if matches!(
         kind,
         "git_pr_status"
@@ -528,8 +554,77 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             reply["action"] = json!(action.name());
             reply
         }
-        Err(error) => json!({"type":"error","message":error.to_string()}),
+        Err(error) => crate::git_actions::error_from_worktree(&error).reply(),
     }
+}
+
+/// The repository a Git pane request acts on: the chat's folder, or with `"target": "base"`
+/// the original repository of the chat's worktree (where a worktree merge runs). The path
+/// always comes from Noyce's own records, never from the request.
+async fn git_pane_workspace(
+    db: &Arc<Mutex<Database>>,
+    request: &Value,
+    id: &str,
+) -> Result<(std::path::PathBuf, Option<WorktreeRecord>), String> {
+    if request.get("target").and_then(Value::as_str) == Some("base") {
+        let record = find(db, &wt::managed_root(), id)
+            .await
+            .map_err(|error| error.to_string())?;
+        return Ok((std::path::PathBuf::from(&record.repo), Some(record)));
+    }
+    let guard = db.lock().await;
+    crate::workspace_files::resolve_session_workspace(&guard, id)
+        .map(|path| (path, None))
+        .map_err(str::to_owned)
+}
+
+/// Partial staging, discard, pull, amend, force push, conflicts and agent-written messages.
+async fn git_pane_command(
+    db: &Arc<Mutex<Database>>,
+    request: &Value,
+    kind: &str,
+    id: &str,
+) -> Value {
+    let (workspace, record) = match git_pane_workspace(db, request, id).await {
+        Ok(found) => found,
+        Err(message) => return json!({"type": "error", "message": message}),
+    };
+    if kind == "git_write_commit_message" {
+        return match crate::commit_writer::commit_message(db, Some(id), &workspace).await {
+            Ok((message, written, staged)) => json!({
+                "type": "git_commit_message",
+                "session_id": id,
+                "message": message,
+                "written": written,
+                "staged": staged,
+            }),
+            Err(message) => json!({"type": "error", "message": message}),
+        };
+    }
+    let mut reply = crate::git_actions::command(&workspace, id, kind, request).await;
+    // A worktree merge that was continued to the end still needs its worktree cleaned up, the
+    // same way a merge without conflicts does.
+    if kind == "git_continue"
+        && record.is_some()
+        && reply["type"] == "git_action_ack"
+        && crate::git_actions::repo_state(&workspace)
+            .await
+            .is_ok_and(|state| state.operation.is_none())
+    {
+        match perform(db, &wt::managed_root(), id, Action::Merge, "gh", wt::in_use).await {
+            Ok(outcome) => reply["message"] = json!(outcome.message),
+            Err(error) => {
+                let done = reply["message"]
+                    .as_str()
+                    .unwrap_or("Merge finished.")
+                    .to_owned();
+                reply["message"] = json!(format!(
+                    "{done} Noyce could not remove the worktree yet: {error} Use Merge into the project again to finish."
+                ));
+            }
+        }
+    }
+    reply
 }
 
 /// Sends a metadata-only Slack event naming the real project and agent.
@@ -692,7 +787,11 @@ async fn git_remote_command(
             let title = request.get("title").and_then(Value::as_str);
             let body = request.get("body").and_then(Value::as_str);
             let base = request.get("base").and_then(Value::as_str);
-            match wt::git_open_pr_with_draft(&workspace, "gh", title, body, base).await {
+            let as_draft = request
+                .get("draft")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            match wt::git_open_pr_as(&workspace, "gh", title, body, base, as_draft).await {
                 Ok(url) => {
                     notify_pr_opened(
                         db,
@@ -786,7 +885,7 @@ async fn git_remote_command(
             }
             body
         }
-        Err(error) => json!({"type": "error", "message": error.to_string()}),
+        Err(error) => crate::git_actions::error_from_worktree(&error).reply(),
     }
 }
 
@@ -808,7 +907,8 @@ async fn session_changes(db: &Arc<Mutex<Database>>, request: &Value, id: &str) -
     }
     if let Ok(record) = find(db, &wt::managed_root(), id).await {
         reply["branch"] = json!(record.branch);
-        reply["worktree_exists"] = json!(Path::new(&record.path).exists());
+        // On the host for a chat on an SSH target.
+        reply["worktree_exists"] = json!(crate::ssh_host::is_dir(Path::new(&record.path)).await);
     }
     reply
 }

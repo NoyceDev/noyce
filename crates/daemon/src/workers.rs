@@ -26,7 +26,7 @@ const SETTINGS_KEY: &str = "agent_workers_settings";
 /// Where a worker finds its task and writes its report, relative to its worktree. The folder is
 /// already kept out of Git status by Noyce.
 const TASK_FILE: &str = ".noyce/worker/TASK.md";
-const REPORT_FILE: &str = ".noyce/worker/REPORT.md";
+pub(crate) const REPORT_FILE: &str = ".noyce/worker/REPORT.md";
 /// Report path relative to the project folder, for the `.gnomcode` fallback of workers started before the rename.
 const REPORT_IN_PROJECT_DIR: &str = "worker/REPORT.md";
 const MAX_TASK_CHARS: usize = 4000;
@@ -365,7 +365,7 @@ const SIGNED_OUT: &str = "Claude is not signed in on this computer. Run `claude`
 
 /// True when a Claude terminal is sitting on its first-run theme or sign-in screen, which never
 /// takes a task until a person finishes it.
-fn is_claude_first_run(agent: &str, tail: &[String]) -> bool {
+pub(crate) fn is_claude_first_run(agent: &str, tail: &[String]) -> bool {
     const MARKERS: [&str; 5] = [
         "choose the text style",
         "syntax theme:",
@@ -392,6 +392,14 @@ fn tail_of(screen: &str) -> Vec<String> {
 impl Host for LiveHost {
     fn launch<'a>(&'a self, request: &'a LaunchRequest) -> HostFuture<'a, Launched> {
         Box::pin(async move {
+            // The lead chat runs on an SSH target: the worker starts there, in its own worktree.
+            if let Some(started) = crate::ssh_host::scoped_launch(&self.db, &request.agent).await {
+                let (session_id, worktree) = started?;
+                return Ok(Launched {
+                    session_id,
+                    worktree,
+                });
+            }
             let session_id = if let Some(profile) = request.agent.strip_prefix("generic-cli:") {
                 let launch = crate::api::LaunchSessionRequest {
                     agent: "generic-cli".to_owned(),
@@ -449,6 +457,16 @@ impl Host for LiveHost {
 
     fn send_task<'a>(&'a self, session_id: &'a str, text: &'a str) -> HostFuture<'a, ()> {
         Box::pin(async move {
+            if let Some(sent) = crate::ssh_host::type_task(&self.db, session_id, text).await {
+                return sent;
+            }
+            // Chat handoff covers Claude Code, Codex and Antigravity; OpenCode and custom CLI
+            // agents get the message typed into their terminal.
+            if let Ok(record) = noyce_pty::load_session_record(session_id)
+                && crate::agent_for_model("@default", Some(&record.agent)).is_none()
+            {
+                return type_into_terminal(session_id, text).await;
+            }
             let mut last = String::new();
             for _ in 0..90 {
                 match crate::deliver_conversation_prompt(&self.db, session_id, text).await {
@@ -469,7 +487,180 @@ impl Host for LiveHost {
     }
 
     fn stop<'a>(&'a self, session_id: &'a str) -> HostFuture<'a, ()> {
-        Box::pin(async move { stop_session_fully(session_id).await })
+        Box::pin(async move {
+            if let Some(ended) = crate::ssh_host::end_remote(&self.db, session_id).await {
+                return ended;
+            }
+            stop_session_fully(session_id).await
+        })
+    }
+}
+
+/// Types `text` and Enter into a terminal agent once it has drawn its screen and gone quiet,
+/// for agents the chat handoff does not cover.
+async fn type_into_terminal(session_id: &str, text: &str) -> Result<(), String> {
+    const QUIET: Duration = Duration::from_millis(1500);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
+    let mut cursor: Option<u64> = None;
+    let mut changed = tokio::time::Instant::now();
+    let record = loop {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let record = noyce_pty::load_session_record(session_id)
+            .ok()
+            .filter(|record| noyce_pty::is_pid_alive(record.host_pid))
+            .ok_or("The agent closed before it could take the task.")?;
+        if let Ok(output) = noyce_pty::terminal_output(&record, cursor, None, None).await {
+            let next = output.get("cursor").and_then(Value::as_u64);
+            if next != cursor {
+                cursor = next;
+                changed = tokio::time::Instant::now();
+            }
+        }
+        let now = tokio::time::Instant::now();
+        if cursor.unwrap_or(0) > 0 && now.duration_since(changed) >= QUIET {
+            break record;
+        }
+        if now >= deadline {
+            return Err(
+                "The agent did not show a ready screen within 90 seconds, so the task was not typed in."
+                    .to_owned(),
+            );
+        }
+    };
+    let typed = text.replace(['\r', '\n', '\x1b'], " ");
+    noyce_pty::send_input(&record, typed.as_bytes())
+        .await
+        .map_err(|e| format!("The task could not be typed into the agent ({e})."))?;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    noyce_pty::send_input(&record, b"\r")
+        .await
+        .map_err(|e| format!("The task could not be typed into the agent ({e})."))
+}
+
+/// What to do with a first message that was still being sent when Noyce stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unsent {
+    /// It sits typed in the agent's input box: press Enter.
+    Submit,
+    /// The agent already has it.
+    Arrived,
+    /// There is no sign of it: send it once more.
+    Resend,
+}
+
+/// Decides what a restart does with a first message it may have cut off. `snapshot` is the
+/// agent's current screen as terminal bytes and `seen` the plain text of what it showed. Typing
+/// the message again is safe only when the screen proves it was not sent already: not waiting
+/// in the input box, not echoed, no turn in progress and no report written.
+pub(crate) fn unsent_step(
+    agent: &str,
+    snapshot: &[u8],
+    seen: &str,
+    busy: Option<bool>,
+    reported: bool,
+    prompt: &str,
+) -> Unsent {
+    if noyce_pty::composer_has_unsubmitted_prompt(agent, snapshot, prompt) {
+        return Unsent::Submit;
+    }
+    let squash = |text: &str| {
+        text.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
+    };
+    let needle: String = squash(prompt).chars().take(48).collect();
+    if reported || busy == Some(true) || squash(seen).contains(&needle) {
+        Unsent::Arrived
+    } else {
+        Unsent::Resend
+    }
+}
+
+/// Terminal output without its escape sequences, for matching text.
+fn plain_text(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '\x1b' {
+            out.push(ch);
+            continue;
+        }
+        match chars.next() {
+            // CSI: parameters, then one final character.
+            Some('[') => {
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        break;
+                    }
+                }
+            }
+            // OSC: up to BEL or the string terminator.
+            Some(']') => {
+                while let Some(c) = chars.next() {
+                    if c == '\x07' || (c == '\x1b' && chars.next_if_eq(&'\\').is_some()) {
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Finishes a first message that a restart left being sent, for a one-task or plan worker
+/// whose agent runs in `cwd`. Ok once the agent has it: already, after pressing Enter on it,
+/// or after sending it once more. Err with a plain reason and what to do otherwise. Call it on
+/// the lead chat's host for a remote worker (`ssh_host::scoped_session`).
+pub(crate) async fn resume_first_message(
+    host: &dyn Host,
+    session_id: &str,
+    cwd: &str,
+) -> Result<(), String> {
+    let Some(record) = noyce_pty::load_session_record(session_id)
+        .ok()
+        .filter(|record| noyce_pty::is_pid_alive(record.host_pid))
+    else {
+        return Err("Noyce restarted before the task reached the agent, and the agent has closed since. Select Retry to start the worker again.".to_owned());
+    };
+    let bytes = |reply: &Value| -> Vec<u8> {
+        reply
+            .get("data")
+            .and_then(Value::as_array)
+            .map(|data| {
+                data.iter()
+                    .filter_map(|b| b.as_u64().and_then(|b| u8::try_from(b).ok()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let now = noyce_pty::terminal_output(&record, None, None, None)
+        .await
+        .unwrap_or(Value::Null);
+    let early = noyce_pty::terminal_output(&record, Some(1), None, None)
+        .await
+        .unwrap_or(Value::Null);
+    let seen = format!(
+        "{}\n{}",
+        now["screen"].as_str().unwrap_or_default(),
+        plain_text(&bytes(&early))
+    );
+    let busy = noyce_pty::turn_busy(&record).await;
+    let reported = read_report_in(cwd).await.is_some();
+    let prompt = prompt_text();
+    let cut_off = |why: String| {
+        format!(
+            "Noyce restarted while handing the task to the agent and could not finish: {why} Open the worker's chat to see it, then select Retry."
+        )
+    };
+    match unsent_step(&record.agent, &bytes(&now), &seen, busy, reported, &prompt) {
+        Unsent::Arrived => Ok(()),
+        Unsent::Submit => noyce_pty::send_input(&record, b"\r")
+            .await
+            .map_err(|e| cut_off(format!("Enter could not be pressed ({e})."))),
+        Unsent::Resend => host.send_task(session_id, &prompt).await.map_err(cut_off),
     }
 }
 
@@ -618,13 +809,20 @@ fn first_line(text: &str, max: usize) -> String {
         .collect()
 }
 
-fn read_report(worktree: &WorktreeRecord) -> Option<String> {
-    let text = std::fs::read_to_string(crate::project_dir::read_path(
-        Path::new(&worktree.cwd),
-        REPORT_IN_PROJECT_DIR,
-    ))
-    .ok()?;
-    let text = noyce_core::redact::redact_chat_content(text.trim());
+async fn read_report(worktree: &WorktreeRecord) -> Option<String> {
+    read_report_in(&worktree.cwd).await
+}
+
+/// The report a worker wrote in its folder `cwd`, redacted; plan workers write the same file.
+pub(crate) async fn read_report_in(cwd: &str) -> Option<String> {
+    // A worker on an SSH target has only the current folder name there.
+    let path = if crate::ssh_host::scoped_folder().is_some() {
+        Path::new(cwd).join(REPORT_FILE)
+    } else {
+        crate::project_dir::read_path(Path::new(cwd), REPORT_IN_PROJECT_DIR)
+    };
+    let bytes = crate::ssh_host::read_file(&path).await.ok()?;
+    let text = noyce_core::redact::redact_chat_content(String::from_utf8_lossy(&bytes).trim());
     (!text.is_empty()).then_some(text)
 }
 
@@ -636,7 +834,8 @@ fn task_file(task: &str, worktree: &WorktreeRecord) -> String {
     )
 }
 
-fn prompt_text() -> String {
+/// The first message every worker gets, plan workers too: read the task file, write the report.
+pub(crate) fn prompt_text() -> String {
     format!(
         "Read {TASK_FILE} in this folder and do the task it describes. When you finish, write your final report to {REPORT_FILE}."
     )
@@ -793,7 +992,7 @@ impl Supervisor {
             digest: 0,
             seen_busy: false,
         };
-        if let Err(error) = write_task_file(&launched.worktree, &task) {
+        if let Err(error) = write_task_file(&launched.worktree, &task).await {
             let _ = self.host.stop(&launched.session_id).await;
             return Err(StartError::Failed(format!(
                 "The task file could not be written into the worker's worktree ({error}). The worker was stopped. Check free disk space and folder permissions, then start it again."
@@ -831,6 +1030,39 @@ impl Supervisor {
         .await;
     }
 
+    /// Settles a worker whose first message a restart cut off (still Starting): Running once the
+    /// agent has it, Failed with the reason and Retry otherwise.
+    pub(crate) async fn resume_task(&self, id: &str) {
+        let Some(worker) = self.get(id).await else {
+            return;
+        };
+        if worker.state != WorkerState::Starting {
+            return;
+        }
+        let resumed = resume_first_message(&*self.host, &worker.session_id, &worker.worktree.cwd);
+        let sent = self.on_host(id, resumed).await;
+        self.update(id, |w| {
+            if w.state != WorkerState::Starting {
+                return;
+            }
+            match &sent {
+                Ok(()) => w.state = WorkerState::Running,
+                Err(why) => {
+                    w.state = WorkerState::Failed;
+                    w.finished_at = Some(now_string());
+                    w.error = Some(why.clone());
+                }
+            }
+        })
+        .await;
+    }
+
+    /// Runs `work` for a worker whose chat runs on an SSH target on that host (see `ssh_host`).
+    async fn on_host<F: Future>(&self, id: &str, work: F) -> F::Output {
+        let session = self.get(id).await.map(|w| w.session_id).unwrap_or_default();
+        crate::ssh_host::scoped_session(&self.db, &session, work).await
+    }
+
     /// Looks at every live worker once.
     pub(crate) async fn tick(&self) {
         let ids: Vec<String> = {
@@ -848,6 +1080,10 @@ impl Supervisor {
 
     /// One observation of a worker: detect finish, failure, stall or recovery from stall.
     pub(crate) async fn evaluate(&self, id: &str) {
+        self.on_host(id, self.evaluate_here(id)).await;
+    }
+
+    async fn evaluate_here(&self, id: &str) {
         let Some(worker) = self.get(id).await else {
             return;
         };
@@ -863,7 +1099,7 @@ impl Supervisor {
             let minutes = load_settings(&guard).stall_minutes.max(0.0);
             Duration::from_secs_f64(minutes * 60.0)
         };
-        let report = read_report(&worker.worktree);
+        let report = read_report(&worker.worktree).await;
         let digest = digest_of(&probe.tail);
         let changed = probe.alive && digest != worker.digest;
         let last_output = if changed {
@@ -1032,7 +1268,21 @@ impl Supervisor {
                 tokio::spawn(async move { me.open_pr(&id).await });
             } else if auto && step("pr") == StepState::Passed && step("merge") == StepState::Pending
             {
-                tokio::spawn(async move { me.merge(&id).await });
+                // Merging without a review is only allowed when checks really ran and passed:
+                // skipped checks stop at the open pull request.
+                if step("checks") == StepState::Passed {
+                    tokio::spawn(async move { me.merge(&id).await });
+                } else {
+                    tokio::spawn(async move {
+                        me.finish_step(
+                            &id,
+                            "merge",
+                            StepState::Skipped,
+                            "No check command ran, so this pull request was opened but not merged. Add a check command in Settings > Workers to allow automatic merging, or merge it yourself after a review.".into(),
+                        )
+                        .await;
+                    });
+                }
             }
         })
     }
@@ -1094,6 +1344,10 @@ impl Supervisor {
 
     /// Runs the project checks in the worker's worktree.
     pub(crate) async fn run_checks(&self, id: &str) {
+        self.on_host(id, self.run_checks_here(id)).await;
+    }
+
+    async fn run_checks_here(&self, id: &str) {
         if !self.claim(id, "checks").await {
             return;
         }
@@ -1103,7 +1357,7 @@ impl Supervisor {
         let configured = load_settings(&*self.db.lock().await).checks_command;
         let path = worker.worktree.path.clone();
         let command = if configured.trim().is_empty() {
-            detect_checks(Path::new(&path))
+            detect_checks(Path::new(&path)).await
         } else {
             Some(configured.trim().to_owned())
         };
@@ -1157,6 +1411,10 @@ impl Supervisor {
 
     /// Commits the worker's changes, pushes the branch and opens a pull request.
     pub(crate) async fn open_pr(&self, id: &str) {
+        self.on_host(id, self.open_pr_here(id)).await;
+    }
+
+    async fn open_pr_here(&self, id: &str) {
         let precondition = self
             .get(id)
             .await
@@ -1214,6 +1472,10 @@ impl Supervisor {
 
     /// Merges the worker's pull request. Only runs on a click or with auto-merge on for the lead.
     pub(crate) async fn merge(&self, id: &str) {
+        self.on_host(id, self.merge_here(id)).await;
+    }
+
+    async fn merge_here(&self, id: &str) {
         let ready = self
             .get(id)
             .await
@@ -1297,20 +1559,34 @@ enum Outcome {
     Unchanged,
 }
 
-fn write_task_file(worktree: &WorktreeRecord, task: &str) -> std::io::Result<()> {
+async fn write_task_file(worktree: &WorktreeRecord, task: &str) -> std::io::Result<()> {
+    write_task_text(worktree, task_file(task, worktree)).await
+}
+
+/// Writes `content` as the worker's task file, on the host when the lead chat is remote.
+pub(crate) async fn write_task_text(
+    worktree: &WorktreeRecord,
+    content: String,
+) -> std::io::Result<()> {
+    if let Some(written) =
+        crate::ssh_host::scoped_write_task(&worktree.cwd, TASK_FILE, content.clone()).await
+    {
+        return written;
+    }
     let root = Path::new(&worktree.cwd);
     crate::project_dir::migrate(root);
     let file = root.join(TASK_FILE);
     if let Some(parent) = file.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(file, task_file(task, worktree))?;
+    std::fs::write(file, content)?;
     // Keeps the task and report out of the branch the pull request is made from.
     let _ = crate::git_exclude::ensure_noyce_excluded(root);
     Ok(())
 }
 
-fn agent_label(db: &Database, agent: &str) -> String {
+/// The agent's display name: a saved CLI profile's own name, or the built-in agent's.
+pub(crate) fn agent_label(db: &Database, agent: &str) -> String {
     if let Some(profile) = agent.strip_prefix("generic-cli:")
         && let Ok(rows) = db.generic_cli_profiles()
         && let Some(row) = rows.iter().find(|r| r["id"].as_str() == Some(profile))
@@ -1322,26 +1598,31 @@ fn agent_label(db: &Database, agent: &str) -> String {
         "claude" | "claude-code" => "Claude Code".to_owned(),
         "codex" => "Codex".to_owned(),
         "antigravity" => "Antigravity".to_owned(),
+        "opencode" => "OpenCode".to_owned(),
         other => other.to_owned(),
     }
 }
 
-fn detect_checks(worktree: &Path) -> Option<String> {
-    if let Ok(raw) = std::fs::read_to_string(worktree.join("package.json"))
-        && serde_json::from_str::<Value>(&raw)
+async fn detect_checks(worktree: &Path) -> Option<String> {
+    if let Ok(raw) = crate::ssh_host::read_file(&worktree.join("package.json")).await
+        && serde_json::from_slice::<Value>(&raw)
             .ok()
             .is_some_and(|v| v["scripts"]["test"].is_string())
     {
         return Some("npm test".to_owned());
     }
-    worktree
-        .join("Cargo.toml")
-        .is_file()
+    crate::ssh_host::path_exists(&worktree.join("Cargo.toml"))
+        .await
         .then(|| "cargo test".to_owned())
 }
 
 /// Runs a shell command line in `dir`; returns whether it passed and its last output lines.
 async fn run_shell(command: &str, dir: &Path) -> Result<(bool, String), String> {
+    // A worker on an SSH target runs its checks there.
+    if let Some(ran) = crate::ssh_host::scoped_shell(command, dir, CHECK_TIMEOUT).await {
+        let (passed, stdout, stderr) = ran?;
+        return Ok((passed, shell_tail(&stdout, stderr.as_bytes())));
+    }
     let mut cmd = if cfg!(windows) {
         let mut c = tokio::process::Command::new("cmd");
         c.args(["/C", command]);
@@ -1360,15 +1641,22 @@ async fn run_shell(command: &str, dir: &Path) -> Result<(bool, String), String> 
         .await
         .map_err(|_| "it ran longer than 30 minutes and was cancelled.".to_owned())?
         .map_err(|e| e.to_string())?;
+    Ok((
+        output.status.success(),
+        shell_tail(&output.stdout, &output.stderr),
+    ))
+}
+
+/// The last 20 non-empty lines of a command's output, redacted.
+fn shell_tail(stdout: &[u8], stderr: &[u8]) -> String {
     let text = format!(
         "{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
+        String::from_utf8_lossy(stdout),
+        String::from_utf8_lossy(stderr)
     );
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
     let keep = lines.len().saturating_sub(20);
-    let tail = noyce_core::redact::redact_chat_content(&lines[keep..].join("\n"));
-    Ok((output.status.success(), tail))
+    noyce_core::redact::redact_chat_content(&lines[keep..].join("\n"))
 }
 
 // ---- background loop and commands -------------------------------------------------------------
@@ -1378,7 +1666,7 @@ pub(crate) fn spawn(db: Arc<Mutex<Database>>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let supervisor = Supervisor::live(&db);
         // A restart interrupts any step that was running; make it due again.
-        {
+        let cut_off: Vec<String> = {
             let _store = STORE.lock().await;
             let guard = db.lock().await;
             let mut all = load_all(&guard);
@@ -1390,6 +1678,15 @@ pub(crate) fn spawn(db: Arc<Mutex<Database>>) -> tokio::task::JoinHandle<()> {
                 }
             }
             save_all(&guard, &all);
+            all.into_iter()
+                .filter(|w| w.state == WorkerState::Starting)
+                .map(|w| w.id)
+                .collect()
+        };
+        // It also cuts off first messages still being sent: finish or fail each one.
+        for id in cut_off {
+            let supervisor = supervisor.clone();
+            tokio::spawn(async move { supervisor.resume_task(&id).await });
         }
         let mut ticker = tokio::time::interval(Duration::from_secs(2));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -1464,6 +1761,7 @@ fn agent_choices(db: &Database) -> Vec<Value> {
         noyce_core::AgentId::ClaudeCode,
         noyce_core::AgentId::Codex,
         noyce_core::AgentId::Antigravity,
+        noyce_core::AgentId::OpenCode,
     ] {
         let id = agent.as_str();
         let binary = if id == "claude-code" { "claude" } else { id };
@@ -1514,29 +1812,41 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
         }
         "workers_start" => {
             let lead = text("lead_id").to_owned();
-            let repo = {
-                let guard = db.lock().await;
-                crate::workspace_files::resolve_session_workspace(&guard, &lead)
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .unwrap_or_default()
-            };
-            let supervisor = Supervisor::live(db);
-            start_reply(
+            // A lead chat on an SSH target starts its workers on that host.
+            let start = async {
+                let repo = {
+                    let guard = db.lock().await;
+                    crate::workspace_files::resolve_session_workspace(&guard, &lead)
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                };
+                let supervisor = Supervisor::live(db);
                 supervisor
                     .start(StartRequest {
-                        lead_id: lead,
+                        lead_id: lead.clone(),
                         agent: text("agent").to_owned(),
                         task: text("task").to_owned(),
                         repo_path: repo,
                     })
-                    .await,
+                    .await
+            };
+            start_reply(
+                crate::ssh_host::scoped_session(db, &lead, start).await,
                 "workers_start",
             )
         }
-        "workers_retry" => start_reply(
-            Supervisor::live(db).retry(text("id")).await,
-            "workers_retry",
-        ),
+        "workers_retry" => {
+            let supervisor = Supervisor::live(db);
+            let lead = supervisor
+                .get(text("id"))
+                .await
+                .map(|w| w.lead_id)
+                .unwrap_or_default();
+            start_reply(
+                crate::ssh_host::scoped_session(db, &lead, supervisor.retry(text("id"))).await,
+                "workers_retry",
+            )
+        }
         "workers_stop" => match Supervisor::live(db).stop(text("id")).await {
             Ok(worker) => {
                 json!({"type": "workers_stop", "ok": true, "worker": worker_json(&worker)})

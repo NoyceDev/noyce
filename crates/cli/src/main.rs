@@ -9,6 +9,7 @@
 
 mod ctl;
 mod evals;
+mod export;
 mod integrate;
 
 use anyhow::{Context, Result};
@@ -90,7 +91,8 @@ enum Commands {
         #[arg(long, default_value_t = 41738)]
         port: u16,
     },
-    /// Install noyce to the local system, create Desktop/Start Menu shortcuts, and configure autostart.
+    /// Install noyce for your user. On Windows it also adds Desktop/Start Menu shortcuts and starts
+    /// at sign-in; on macOS and Linux it copies `noyce` to ~/.local/bin only.
     Install,
     /// Add or remove the optional Claude Code hooks (guardrail and phone approvals).
     Integrate {
@@ -102,7 +104,9 @@ enum Commands {
         /// Do not install the approval hooks (phone and console approve/deny).
         #[arg(long)]
         no_approvals: bool,
-        /// Also register or remove the `noyce mcp-server` entry in `mcpServers`.
+        /// Also add (or with --remove, remove) the Noyce MCP server in Claude Code's user config
+        /// (~/.claude.json), for Claude Code sessions started outside Noyce. Sessions Noyce
+        /// starts get it without this.
         #[arg(long)]
         mcp: bool,
     },
@@ -118,7 +122,7 @@ enum Commands {
     Limits {
         /// `enable`, `disable`, `status` or `check` (fetch once and print).
         action: String,
-        /// Provider (`claude`).
+        /// Provider (`claude` or `antigravity`).
         provider: String,
         /// With `enable claude`: do not run the official `claude` CLI to refresh an expiring sign-in.
         #[arg(long)]
@@ -141,7 +145,8 @@ enum Commands {
     },
     /// Launch an agent in a workspace using an independently owned PTY session.
     Launch {
-        /// Agent to launch (claude, codex, agy).
+        /// Agent to launch: claude (or claude-code), codex, antigravity (or agy), opencode,
+        /// terminal (or shell), or generic-cli:<program> for another CLI on your PATH.
         agent: String,
         /// Repository directory (defaults to current working directory).
         #[arg(short, long)]
@@ -174,7 +179,8 @@ enum Commands {
     Resume {
         /// Session ID to resume.
         session_id: String,
-        /// Optional resume prompt instruction.
+        /// Prompt sent on resume. Only `continue` (the default) is accepted, so no chat text is
+        /// stored while the session waits.
         #[arg(short, long)]
         prompt: Option<String>,
     },
@@ -331,6 +337,10 @@ async fn main() -> Result<()> {
         Commands::Worktree { action, opts } => {
             exit_ctl(ctl::run_ctl(ctl::CtlCommand::Worktree(action), opts).await)
         }
+        Commands::Session {
+            action: ctl::SessionAction::Export(args),
+            opts,
+        } => exit_ctl(export::run(args, opts).await),
         Commands::Session { action, opts } => {
             exit_ctl(ctl::run_ctl(ctl::CtlCommand::Session(action), opts).await)
         }
@@ -365,6 +375,7 @@ async fn main() -> Result<()> {
             env,
         } => {
             cmd_pty_host(
+                &db_path,
                 &session_id,
                 &agent,
                 &repo,
@@ -727,18 +738,6 @@ fn cmd_statusline(origin: Option<&str>) {
     println!("{}", line.join(" · "));
 }
 
-/// On Windows, hooks and the status line run through the windowless `noyce-hook.exe` beside
-/// the engine when it is installed, so GUI agents never flash a console window; elsewhere the
-/// engine runs them itself.
-fn hook_launcher(exe: &std::path::Path) -> std::path::PathBuf {
-    let shim = exe.with_file_name("noyce-hook.exe");
-    if cfg!(windows) && shim.is_file() {
-        shim
-    } else {
-        exe.to_path_buf()
-    }
-}
-
 /// Noyce owns the status line only when it (or Gnomcode before the rename) installed it.
 fn is_noyce_status_line(settings: &serde_json::Value) -> bool {
     settings
@@ -763,13 +762,12 @@ fn cmd_integrate(agent: &str, remove: bool, approvals: bool, mcp: bool) -> Resul
         }
         _ => None,
     };
-    let config_dir = std::env::var("CLAUDE_CONFIG_DIR")
+    let custom_dir = std::env::var("CLAUDE_CONFIG_DIR")
         .ok()
         .filter(|s| !s.trim().is_empty())
-        .map_or_else(
-            || noyce_platform::user_home_dir().join(".claude"),
-            PathBuf::from,
-        );
+        .map(PathBuf::from);
+    let home = noyce_platform::user_home_dir();
+    let config_dir = custom_dir.clone().unwrap_or_else(|| home.join(".claude"));
     std::fs::create_dir_all(&config_dir)?;
     let path = config_dir.join("settings.json");
     let mut settings: serde_json::Value = if path.exists() {
@@ -785,14 +783,21 @@ fn cmd_integrate(agent: &str, remove: bool, approvals: bool, mcp: bool) -> Resul
     // Integrating a WSL distro from Windows writes the interop path the distro can run.
     let exe = match noyce_core::env::var("HOOK_EXE") {
         Ok(path) if !path.trim().is_empty() => path,
-        _ => hook_launcher(&std::env::current_exe()?)
+        _ => noyce_platform::executables::hook_launcher(&std::env::current_exe()?)
             .to_string_lossy()
             .into_owned(),
     };
     integrate::apply_hooks(&mut settings, &exe, remove, approvals)?;
-    if mcp {
-        integrate::apply_mcp_server(&mut settings, &exe, remove)?;
-    }
+    let mcp_change = if mcp {
+        // Older versions wrote the entry into settings.json, which Claude Code never reads
+        // MCP servers from: drop it, and register in the user config Claude Code does read.
+        integrate::apply_mcp_server(&mut settings, &exe, true)?;
+        let user_config =
+            noyce_core::integration::claude_user_config_path(custom_dir.as_deref(), &home);
+        Some((integrate_user_mcp(&user_config, &exe, remove)?, user_config))
+    } else {
+        None
+    };
     let status_line = if remove {
         if is_noyce_status_line(&settings) {
             settings
@@ -823,6 +828,9 @@ fn cmd_integrate(agent: &str, remove: bool, approvals: bool, mcp: bool) -> Resul
         "Claude Code guardrail hook {}. Limits status line {status_line}.",
         if remove { "removed" } else { "installed" }
     );
+    if let Some((change, path)) = mcp_change {
+        println!("{}", change.describe(&path));
+    }
     if !remove {
         println!(
             "{}",
@@ -834,6 +842,47 @@ fn cmd_integrate(agent: &str, remove: bool, approvals: bool, mcp: bool) -> Resul
         );
     }
     Ok(())
+}
+
+/// Adds or removes Noyce's MCP server in Claude Code's user config (`.claude.json`), keeping
+/// everything else in that file. Writes only when something changes, through a temporary file
+/// so the config is never left half-written, and keeps one backup from before Noyce changed it.
+fn integrate_user_mcp(path: &Path, exe: &str, remove: bool) -> Result<integrate::McpChange> {
+    let mut config: serde_json::Value = match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).with_context(|| {
+            format!(
+                "Claude Code's user config ({}) is not valid JSON, so the Noyce MCP server was not changed. Open Claude Code once to repair it, or fix the file, then retry.",
+                path.display()
+            )
+        })?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+        Err(error) => {
+            return Err(error).with_context(|| {
+                format!("Could not read Claude Code's user config ({}). Check its permissions, then retry.", path.display())
+            });
+        }
+    };
+    anyhow::ensure!(
+        config.is_object(),
+        "Claude Code's user config ({}) is not a JSON object, so the Noyce MCP server was not changed. Fix the file, then retry.",
+        path.display()
+    );
+    let change = integrate::change_mcp_server(&mut config, exe, remove)?;
+    if change.changed() {
+        let backup = path.with_file_name(".claude.json.noyce.bak");
+        if path.exists() && !backup.exists() {
+            std::fs::copy(path, &backup)?;
+        }
+        let staged = path.with_file_name(".claude.json.noyce-tmp");
+        std::fs::write(&staged, serde_json::to_vec_pretty(&config)?)?;
+        std::fs::rename(&staged, path).with_context(|| {
+            format!(
+                "Could not save Claude Code's user config ({}). Close Claude Code, then retry.",
+                path.display()
+            )
+        })?;
+    }
+    Ok(change)
 }
 
 fn cmd_status(db_path: &std::path::Path, limit: usize) -> Result<()> {
@@ -1078,9 +1127,7 @@ async fn cmd_doctor(db_path: &std::path::Path, network: bool, json: bool) -> Res
             println!("         Fix: {fix}");
         }
     }
-    println!(
-        "\nProvider setup with live checks: console Settings > Providers (#settings/providers)."
-    );
+    println!("\nAgent setup with live checks: in the Noyce app, open Settings > Agents.");
 
     println!("\nDetected Agent Log Roots:");
     let roots = discover_agent_roots();
@@ -1156,7 +1203,8 @@ async fn cmd_daemon(db_path: &std::path::Path, port: u16, open: bool) -> Result<
                 return Ok(());
             }
             return Err(anyhow::anyhow!(
-                "daemon is already running but daemon.json could not be read"
+                "Another Noyce daemon is already running, but its connection file (daemon.json in {}) could not be read. Quit the Noyce app (or stop the other `noyce daemon`), then run this again.",
+                noyce_home().display()
             ));
         }
         Err(e) => return Err(e.into()),
@@ -1171,6 +1219,7 @@ async fn cmd_daemon(db_path: &std::path::Path, port: u16, open: bool) -> Result<
     let _automation_handle = orchestrator.spawn_automation();
     let _conflicts_handle = orchestrator.spawn_conflicts();
     let _workers_handle = orchestrator.spawn_workers();
+    let _orchestration_handle = orchestrator.spawn_orchestration();
     let _vendor_limits_handle = noyce_daemon::vendor_limits::spawn(orchestrator.db());
     let remote = Arc::new(noyce_daemon::remote::RemoteManager::new());
     let restore_remote = remote.clone();
@@ -1570,17 +1619,19 @@ async fn cmd_switch(session_id: &str, model: &str, db_path: &Path) -> Result<()>
 async fn cmd_resume(session_id: &str, prompt: Option<String>, db_path: &Path) -> Result<()> {
     anyhow::ensure!(
         prompt.as_deref().is_none_or(|p| p == "continue"),
-        "Only the default resume prompt is supported"
+        "Only the resume prompt `continue` is supported, because Noyce does not store chat text while a session waits. Run the command again without --prompt."
     );
     println!("[WAIT] Arming resume queue for session {}...", session_id);
     let db = noyce_store::Database::open(db_path)?;
     let target = db
         .get_session_focus_target(session_id)?
-        .context("Session not found")?;
+        .context("No session has that ID. Run `noyce session list` to see session IDs.")?;
     let agent = match target.agent.as_str() {
         "claude-code" => noyce_core::AgentId::ClaudeCode,
         "codex" => noyce_core::AgentId::Codex,
-        _ => anyhow::bail!("Agent does not support resume"),
+        other => anyhow::bail!(
+            "{other} sessions cannot be resumed on a limit reset; only Claude Code and Codex sessions can. Start a new session instead."
+        ),
     };
     let cwd = target.repo_root.context(
         "Session has no recorded folder to resume in (Codex chats, temporary and unassigned sessions cannot be resumed)",
@@ -1620,7 +1671,9 @@ async fn cmd_policy(set: Option<String>, db_path: &Path) -> Result<()> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn cmd_pty_host(
+    db_path: &Path,
     session_id: &str,
     agent: &str,
     repo: &Path,
@@ -1636,8 +1689,44 @@ async fn cmd_pty_host(
             (!k.is_empty()).then(|| (k.to_owned(), v.to_owned()))
         })
         .collect();
+    // "Give agents Noyce tools": when the setting cannot be read the agent still starts, without
+    // them, and Antigravity's config is left as it is.
+    // "Let agents use the web" is on unless the setting says otherwise; a launch (a bot request
+    // from a channel open to everyone) may still turn it off for this agent.
+    let mut web = true;
+    match Database::open(db_path).and_then(|db| db.get_feature_toggles()) {
+        Ok(toggles) => {
+            noyce_pty::agent_tools::set_enabled(toggles.agent_tools_enabled);
+            web = toggles.agent_web_enabled;
+        }
+        Err(error) => {
+            tracing::warn!("Noyce tools not attached: the setting could not be read: {error}");
+        }
+    }
+    noyce_pty::set_web_enabled(noyce_pty::web_allowed(web, &env_pairs));
+    // MCP servers Noyce manages (Settings > MCP servers); unreadable means none are attached.
+    match Database::open(db_path)
+        .and_then(|db| db.conn_query_pref(noyce_pty::mcp_servers::PREF_KEY))
+    {
+        Ok(saved) => noyce_pty::mcp_servers::set_configured(
+            saved
+                .and_then(|text| serde_json::from_str(&text).ok())
+                .unwrap_or_default(),
+        ),
+        Err(error) => {
+            tracing::warn!("MCP servers not attached: the list could not be read: {error}");
+        }
+    }
     // Opt-in protocol mode (ADR 0057) applies to new launches only; the terminal stays the default.
-    if resume_session.is_none() && noyce_pty::protocol_host::protocol_approvals_enabled(agent) {
+    // A run nobody is watching (a scheduled task) takes the terminal with its own permission
+    // arguments: protocol mode would hold each tool call for an answer that never comes.
+    let unattended = env_pairs
+        .iter()
+        .any(|(key, _)| key == noyce_pty::UNATTENDED_ENV);
+    if resume_session.is_none()
+        && !unattended
+        && noyce_pty::protocol_host::protocol_approvals_enabled(agent)
+    {
         let daemon: noyce_pty::protocol_host::DaemonEndpoint = std::sync::Arc::new(|| {
             noyce_daemon::approvals::client::Endpoint::from_daemon_info()
                 .map(|endpoint| (endpoint.port, endpoint.token))
@@ -1680,33 +1769,57 @@ enum HostAction {
     },
 }
 
+const HOST_UNREACHABLE: &str =
+    "Could not reach the Noyce daemon. Open the Noyce app (or run `noyce daemon`), then retry.";
+
+/// Reads a daemon reply to `noyce host`, turning a refusal into the daemon's own explanation.
+async fn daemon_reply(response: reqwest::Response) -> Result<serde_json::Value> {
+    let status = response.status();
+    let text = response.text().await.unwrap_or_default();
+    let body: serde_json::Value = serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
+    if status.is_success() {
+        anyhow::ensure!(
+            !body.is_null(),
+            "The Noyce daemon sent a reply this CLI could not read. Update Noyce so the CLI and app match, then retry."
+        );
+        return Ok(body);
+    }
+    if let Some(error) = body["error"].as_str() {
+        anyhow::bail!("{error}");
+    }
+    anyhow::bail!(
+        "The Noyce daemon refused the request (HTTP {status}). Run `noyce doctor` to check the setup, then retry."
+    )
+}
+
 async fn cmd_host(action: HostAction) -> Result<()> {
-    let endpoint = noyce_daemon::approvals::client::Endpoint::from_daemon_info().context(
-        "Noyce daemon is not running (daemon.json not found). Start with `noyce daemon`.",
-    )?;
+    let endpoint = noyce_daemon::approvals::client::Endpoint::from_daemon_info()
+        .context(ctl::DAEMON_NOT_RUNNING)?;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
         .build()?;
     let base = format!("http://127.0.0.1:{}", endpoint.port);
     match action {
         HostAction::Status => {
-            let devices: serde_json::Value = client
-                .get(format!("{base}/api/v1/remote/devices"))
-                .bearer_auth(&endpoint.token)
-                .send()
-                .await?
-                .error_for_status()?
-                .json()
-                .await?;
-            let caps: serde_json::Value = client
-                .post(format!("{base}/api/v1/command"))
-                .bearer_auth(&endpoint.token)
-                .json(&serde_json::json!({"type": "host_capabilities"}))
-                .send()
-                .await?
-                .error_for_status()?
-                .json()
-                .await?;
+            let devices = daemon_reply(
+                client
+                    .get(format!("{base}/api/v1/remote/devices"))
+                    .bearer_auth(&endpoint.token)
+                    .send()
+                    .await
+                    .context(HOST_UNREACHABLE)?,
+            )
+            .await?;
+            let caps = daemon_reply(
+                client
+                    .post(format!("{base}/api/v1/command"))
+                    .bearer_auth(&endpoint.token)
+                    .json(&serde_json::json!({"type": "host_capabilities"}))
+                    .send()
+                    .await
+                    .context(HOST_UNREACHABLE)?,
+            )
+            .await?;
             println!(
                 "{}",
                 serde_json::to_string_pretty(&serde_json::json!({
@@ -1722,38 +1835,41 @@ async fn cmd_host(action: HostAction) -> Result<()> {
                     "Refusing implicit enrollment. Pass `--confirm` to enable remote access on this host."
                 );
             }
-            let res: serde_json::Value = client
-                .post(format!("{base}/api/v1/remote/devices"))
-                .bearer_auth(&endpoint.token)
-                .json(&serde_json::json!({"type": "enable_account_access", "remote_access_confirmed": true}))
-                .send()
-                .await?
-                .error_for_status()?
-                .json()
-                .await?;
+            let res = daemon_reply(
+                client
+                    .post(format!("{base}/api/v1/remote/devices"))
+                    .bearer_auth(&endpoint.token)
+                    .json(&serde_json::json!({"type": "enable_account_access", "remote_access_confirmed": true}))
+                    .send()
+                    .await
+                    .context(HOST_UNREACHABLE)?,
+            )
+            .await?;
             println!("{}", serde_json::to_string_pretty(&res)?);
         }
         HostAction::Revoke { device } => {
             if let Some(device_id) = device {
-                let res: serde_json::Value = client
-                    .post(format!("{base}/api/v1/remote/devices"))
-                    .bearer_auth(&endpoint.token)
-                    .json(&serde_json::json!({"type": "remove_device", "device_id": device_id}))
-                    .send()
-                    .await?
-                    .error_for_status()?
-                    .json()
-                    .await?;
+                let res = daemon_reply(
+                    client
+                        .post(format!("{base}/api/v1/remote/devices"))
+                        .bearer_auth(&endpoint.token)
+                        .json(&serde_json::json!({"type": "remove_device", "device_id": device_id}))
+                        .send()
+                        .await
+                        .context(HOST_UNREACHABLE)?,
+                )
+                .await?;
                 println!("{}", serde_json::to_string_pretty(&res)?);
             } else {
-                let revoked: serde_json::Value = client
-                    .post(format!("{base}/api/v1/remote/revoke"))
-                    .bearer_auth(&endpoint.token)
-                    .send()
-                    .await?
-                    .error_for_status()?
-                    .json()
-                    .await?;
+                let revoked = daemon_reply(
+                    client
+                        .post(format!("{base}/api/v1/remote/revoke"))
+                        .bearer_auth(&endpoint.token)
+                        .send()
+                        .await
+                        .context(HOST_UNREACHABLE)?,
+                )
+                .await?;
                 println!("{}", serde_json::to_string_pretty(&revoked)?);
             }
         }
@@ -1764,6 +1880,22 @@ async fn cmd_host(action: HostAction) -> Result<()> {
 #[cfg(test)]
 mod host_cli_tests {
     use super::*;
+
+    #[test]
+    fn proof_session_prefers_the_flag_then_env_then_the_launching_chat() {
+        let db = Database::open_in_memory().expect("db");
+        db.bind_conversation_host("host-1", "claude-code:native-1")
+            .expect("bind");
+        let resolve = |explicit, session, host| {
+            resolve_proof_session(&db, explicit, session, host).expect("resolved")
+        };
+        assert_eq!(resolve(Some("flag"), Some("env"), Some("host-1")), "flag");
+        assert_eq!(resolve(None, Some("env"), Some("host-1")), "env");
+        assert_eq!(resolve(None, None, Some("host-1")), "claude-code:native-1");
+        // Before Noyce links the chat to the agent's history, proof goes under the chat itself.
+        assert_eq!(resolve(None, Some(" "), Some("host-new")), "host-new");
+        assert!(resolve_proof_session(&db, None, None, None).is_err());
+    }
 
     #[test]
     fn host_subcommand_parses_status_enroll_and_revoke() {
@@ -1826,7 +1958,8 @@ enum ProofCommands {
         /// Evidence kind: screenshot, test, log, or trace.
         #[arg(long, default_value = "log")]
         kind: String,
-        /// Owning session ID (defaults to NOYCE_SESSION_ID or most recent active session).
+        /// Owning session ID (defaults to NOYCE_SESSION_ID, then the Noyce chat that started
+        /// this agent, then the most recent active session).
         #[arg(long)]
         session: Option<String>,
         /// Optional short label for the proof item.
@@ -1841,7 +1974,8 @@ enum ProofCommands {
     },
     /// List proof attachments and review summary for a session.
     List {
-        /// Owning session ID (defaults to NOYCE_SESSION_ID or most recent active session).
+        /// Owning session ID (defaults to NOYCE_SESSION_ID, then the Noyce chat that started
+        /// this agent, then the most recent active session).
         #[arg(long)]
         session: Option<String>,
         /// Print machine-readable JSON output.
@@ -1865,20 +1999,38 @@ enum ProofCommands {
 }
 
 fn resolve_cli_proof_session(db: &Database, explicit: Option<&str>) -> Result<String> {
-    if let Some(s) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+    resolve_proof_session(
+        db,
+        explicit,
+        noyce_core::env::var("SESSION_ID").ok().as_deref(),
+        std::env::var(noyce_pty::agent_tools::SESSION_ENV)
+            .ok()
+            .as_deref(),
+    )
+}
+
+/// `--session`, else `NOYCE_SESSION_ID`, else the chat that started this agent
+/// (`NOYCE_HOST_SESSION_ID`, resolved like the MCP server does), else the most recent session.
+fn resolve_proof_session(
+    db: &Database,
+    explicit: Option<&str>,
+    session_env: Option<&str>,
+    host_env: Option<&str>,
+) -> Result<String> {
+    fn given(value: Option<&str>) -> Option<&str> {
+        value.map(str::trim).filter(|s| !s.is_empty())
+    }
+    if let Some(s) = given(explicit).or_else(|| given(session_env)) {
         return Ok(s.to_string());
     }
-    if let Ok(env_id) = noyce_core::env::var("SESSION_ID") {
-        let trimmed = env_id.trim();
-        if !trimmed.is_empty() {
-            return Ok(trimmed.to_string());
-        }
+    if let Some(host) = given(host_env) {
+        return Ok(noyce_daemon::mcp_server::chat_session(db, host));
     }
     if let Some(latest) = db.list_active_sessions(1)?.into_iter().next() {
         return Ok(latest.id);
     }
     anyhow::bail!(
-        "Could not determine which session to attach proof to because no --session flag was passed, NOYCE_SESSION_ID is unset, and no active sessions exist. Pass --session <id> and retry."
+        "Could not determine which session to attach proof to because no --session flag was passed, NOYCE_SESSION_ID and NOYCE_HOST_SESSION_ID are unset, and no active sessions exist. Pass --session <id> and retry."
     )
 }
 

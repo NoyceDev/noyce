@@ -299,24 +299,35 @@ impl AccountDevices {
         let state = self.state.lock().await;
         let desktop = state.desktop.clone();
         drop(state);
-        client.post(format!("{}/rest/v1/spawnt_desktops?on_conflict=user_id,id",auth.base_url))
-            .header("apikey",&auth.public_key).bearer_auth(&auth.access_token)
-            .header("Prefer","resolution=ignore-duplicates,return=minimal")
-            .json(&json!({"user_id":auth.user_id,"id":desktop,"name":format!("Desktop {}",&desktop[28..]),"remote_enabled":false}))
-            .send().await.map_err(|_|RemoteError::Relay)?.error_for_status().map_err(|_|RemoteError::Relay)?;
-        client
-            .patch(format!(
-                "{}/rest/v1/spawnt_desktops?user_id=eq.{}&id=eq.{desktop}",
-                auth.base_url, auth.user_id
-            ))
-            .header("apikey", &auth.public_key)
-            .bearer_auth(&auth.access_token)
-            .json(&json!({"remote_enabled":enabled}))
-            .send()
-            .await
-            .map_err(|_| RemoteError::Relay)?
-            .error_for_status()
-            .map_err(|_| RemoteError::Relay)?;
+        let published: Result<(), RemoteError> = async {
+            client.post(format!("{}/rest/v1/spawnt_desktops?on_conflict=user_id,id",auth.base_url))
+                .header("apikey",&auth.public_key).bearer_auth(&auth.access_token)
+                .header("Prefer","resolution=ignore-duplicates,return=minimal")
+                .json(&json!({"user_id":auth.user_id,"id":desktop,"name":format!("Desktop {}",&desktop[28..]),"remote_enabled":false}))
+                .send().await.map_err(|_|RemoteError::Relay)?.error_for_status().map_err(|_|RemoteError::Relay)?;
+            client
+                .patch(format!(
+                    "{}/rest/v1/spawnt_desktops?user_id=eq.{}&id=eq.{desktop}",
+                    auth.base_url, auth.user_id
+                ))
+                .header("apikey", &auth.public_key)
+                .bearer_auth(&auth.access_token)
+                .json(&json!({"remote_enabled":enabled}))
+                .send()
+                .await
+                .map_err(|_| RemoteError::Relay)?
+                .error_for_status()
+                .map_err(|_| RemoteError::Relay)?;
+            Ok(())
+        }
+        .await;
+        if let Err(error) = published {
+            // Phones cannot connect until the account says Remote is on: do not show it as on here.
+            if enabled {
+                self.disconnect_owner(&auth.user_id).await?;
+            }
+            return Err(error);
+        }
         let mut state = self.state.lock().await;
         if state.owner == auth.user_id && state.desktop == desktop {
             state.remote_enabled = enabled;
@@ -331,23 +342,25 @@ impl AccountDevices {
         auth: &CloudAuth,
         device_id: &str,
     ) -> Result<(), RemoteError> {
+        // The directory row is what admits a device, so it goes first, under the state lock: a
+        // poll that read the row while it still existed would otherwise admit the device again
+        // right after it left the list. If the delete fails, nothing changes and the caller says so.
         let mut state = self.state.lock().await;
-        let _ = close_device(&mut state, device_id).await;
-        state.approved.remove(device_id);
-        save_state(&state).await?;
-        let desktop = state.desktop.clone();
-        drop(state);
-
-        let _ = client
+        client
             .delete(format!(
                 "{}/rest/v1/spawnt_device_requests?user_id=eq.{}&desktop_id=eq.{}&id=eq.{}",
-                auth.base_url, auth.user_id, desktop, device_id
+                auth.base_url, auth.user_id, state.desktop, device_id
             ))
             .header("apikey", &auth.public_key)
             .bearer_auth(&auth.access_token)
             .send()
-            .await;
-
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|_| RemoteError::Relay)?;
+        let _ = close_device(&mut state, device_id).await;
+        state.approved.remove(device_id);
+        save_state(&state).await?;
+        drop(state);
         self.changed.notify_one();
         Ok(())
     }
@@ -358,8 +371,16 @@ impl AccountDevices {
         auth: &CloudAuth,
         db: Arc<Mutex<Database>>,
     ) -> Result<(), RemoteError> {
+        let before: Vec<String> = self.state.lock().await.approved.keys().cloned().collect();
         let result = self.poll_inner(client, auth, db).await;
-        self.state.lock().await.directory_error = result.is_err();
+        let mut state = self.state.lock().await;
+        state.directory_error = result.is_err();
+        let after: Vec<String> = state.approved.keys().cloned().collect();
+        drop(state);
+        // A device paired, revoked on the account or timed out: open device lists update at once.
+        if before != after {
+            crate::changes::notify(crate::changes::DEVICES, Vec::new());
+        }
         result
     }
 

@@ -1,0 +1,415 @@
+// Agents on SSH targets: the saved targets with what their last Test found, the bar a remote
+// chat shows (connection, tmux, reattach) and the Devices panel that adds and tests targets,
+// lists agents still running there and removes worktrees. Rust does the work (ssh_remote.rs).
+import { useCallback, useEffect, useId, useState } from 'react';
+import type { Source } from '../data/source';
+import { useDataChanged } from '../data/changes';
+import { useBusy } from '../ui/busy';
+import { Icon } from '../ui/Icon';
+import { Confirm } from '../ui/Confirm';
+import { SkRows } from '../ui/Skeleton';
+import { Select, SelectOption } from '../ui/Select';
+import { ago, reason } from '../ui/format';
+
+export interface SshTarget { id: string; host: string; user?: string | null; port?: number | null; cwd: string }
+export interface SshCheck {
+  reachable: boolean;
+  checked_at: string;
+  agents: { id: string; path: string }[];
+  tmux?: string | null;
+  git: boolean;
+  folder?: string | null;
+  folder_exists: boolean;
+  git_repo: boolean;
+  system?: string | null;
+  error_code?: string | null;
+  error?: string | null;
+}
+interface SshTunnel { id: string; target_id: string; host: string; local_port: number; remote_port: number; status: 'active' | 'stale' }
+export interface RemoteChat {
+  session_id: string;
+  target_id: string;
+  agent: string;
+  folder: string;
+  tmux: string | null;
+  worktree?: { path: string; branch: string } | null;
+  title: string;
+  state: 'connected' | 'reconnecting' | 'detached' | 'disconnected' | 'ended';
+  note?: string | null;
+  attempts: number;
+}
+
+/**
+ * Agents Noyce can start on a remote host, by the CLI the check finds there (same list as
+ * AGENTS in ssh_remote.rs). `resume` says whether End can be undone with Resume.
+ */
+export const REMOTE_AGENTS: { agent: string; cli: string; name: string; resume: boolean }[] = [
+  { agent: 'claude-code', cli: 'claude', name: 'Claude Code', resume: true },
+  { agent: 'codex', cli: 'codex', name: 'Codex', resume: true },
+  { agent: 'antigravity', cli: 'agy', name: 'Antigravity', resume: false },
+  { agent: 'opencode', cli: 'opencode', name: 'OpenCode', resume: false },
+  { agent: 'generic-cli:aider', cli: 'aider', name: 'Aider', resume: false },
+  { agent: 'generic-cli:goose', cli: 'goose', name: 'Goose', resume: false },
+  { agent: 'generic-cli:cline', cli: 'cline', name: 'Cline', resume: false },
+  { agent: 'generic-cli:gemini', cli: 'gemini', name: 'Gemini CLI', resume: false },
+];
+
+/** A chat whose agent runs on an SSH target (ids made by ssh_remote.rs). */
+export function isRemoteChat(chat: { id: string; hostedId?: string; agent: string }): boolean {
+  return chat.agent === 'generic-cli' && /^ssh-\d+$/.test(chat.hostedId || chat.id);
+}
+
+export function targetLabel(t: SshTarget): string {
+  const who = t.user ? `${t.user}@${t.host}` : t.host;
+  return t.port && t.port !== 22 ? `${who}:${t.port}` : who;
+}
+
+/** Remote agents this target can start, from its last Test. */
+export function startable(check: SshCheck | undefined): string[] {
+  if (!check?.reachable || !check.folder_exists) return [];
+  return REMOTE_AGENTS.filter((a) => check.agents.some((found) => found.id === a.cli)).map((a) => a.agent);
+}
+
+export async function loadTargets(source: Source): Promise<{ targets: SshTarget[]; checks: Record<string, SshCheck>; tunnels: SshTunnel[] }> {
+  const r = await source.command({ type: 'ssh_targets' }, 'ssh_targets', 10000);
+  return {
+    targets: Array.isArray(r.targets) ? r.targets as SshTarget[] : [],
+    checks: r.checks && typeof r.checks === 'object' ? r.checks as Record<string, SshCheck> : {},
+    tunnels: Array.isArray(r.tunnels) ? r.tunnels as SshTunnel[] : [],
+  };
+}
+
+const STATE_TEXT: Record<RemoteChat['state'], string> = {
+  connected: 'Connected',
+  reconnecting: 'Reconnecting',
+  detached: 'Detached',
+  disconnected: 'Disconnected',
+  ended: 'Ended',
+};
+
+/**
+ * The bar under a remote chat: where it runs, whether the connection is up, and Detach,
+ * Reattach and End. Shown instead of the message box, since the agent takes input in its terminal.
+ */
+export function RemoteChatBar({ source, sessionId, onOpenTerminal, onChanged }: { source: Source; sessionId: string; onOpenTerminal: () => void; onChanged?: () => void }) {
+  const [info, setInfo] = useState<{ session: RemoteChat | null; host: string | null; client: boolean; resumable: boolean; agentName: string } | null>(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState('');
+  const [ending, setEnding] = useState(false);
+  const load = useCallback(() => source.command({ type: 'ssh_session', session_id: sessionId }, 'ssh_session', 10000)
+    .then((r) => setInfo({ session: (r.session as RemoteChat | null) ?? null, host: typeof r.host === 'string' ? r.host : null, client: Boolean(r.client_running), resumable: Boolean(r.resumable), agentName: typeof r.agent_name === 'string' ? r.agent_name : 'The agent' }))
+    .catch((e: Error) => setError(`Could not read the connection state: ${reason(e, 'no answer')}.`)), [source, sessionId]);
+  useEffect(() => {
+    void load();
+    const timer = window.setInterval(() => void load(), 3000);
+    return () => window.clearInterval(timer);
+  }, [load]);
+  const run = (kind: 'ssh_reattach' | 'ssh_resume' | 'ssh_detach' | 'ssh_end', reply: string, label: string) => {
+    setBusy(label);
+    setError('');
+    source.command({ type: kind, session_id: sessionId }, reply, 60000)
+      .then(() => { void load(); onChanged?.(); if (kind === 'ssh_reattach' || kind === 'ssh_resume') onOpenTerminal(); })
+      .catch((e: Error) => setError(reason(e, `${label} did not finish`)))
+      .finally(() => setBusy(''));
+  };
+  if (!info) return <div className="watch-bar" role="status"><span className="grow">Reading the connection...</span></div>;
+  const s = info.session;
+  if (!s) return <div className="watch-bar" role="status"><span className="grow">This chat ran on an SSH target, but Noyce no longer has its connection details.</span></div>;
+  const host = info.host || 'the remote host';
+  const kept = s.tmux ? 'Kept running in tmux, so closing Noyce or a network drop does not stop it.' : 'Runs without tmux: it stops when this connection closes.';
+  const state = s.state === 'connected' && !info.client ? 'reconnecting' : s.state;
+  const detail = state === 'connected' ? kept
+    : state === 'reconnecting' ? `The connection dropped. Noyce is reconnecting${s.attempts ? ` (try ${s.attempts})` : ''}; the agent keeps running on ${host}.${s.note ? ` ${s.note}` : ''}`
+      : state === 'detached' ? (s.note || `Detached. The agent keeps running on ${host}. Reattach to see its terminal again.`)
+        : state === 'disconnected' ? (s.note || `Not connected. The agent may still run on ${host} in tmux. Reattach to try again.`)
+          : `${s.note || 'The remote agent ended.'}${info.resumable ? ` Resume starts ${info.agentName} again in this folder and reopens its most recent conversation there.` : ` ${info.agentName} cannot reopen a conversation from the command line, so start a new chat to continue.`}`;
+  return (
+    <div className="watch-bar remote-bar" role="status" aria-live="polite">
+      <span className="grow">
+        <span className="remote-state" data-state={state}><span className="remote-dot" aria-hidden="true" />{STATE_TEXT[state]}</span>
+        {' '}Runs on <strong>{host}</strong> in {s.folder}{s.worktree ? ` (worktree branch ${s.worktree.branch})` : ''}. {detail}
+        {error && <span className="error" role="alert"> {error}</span>}
+      </span>
+      {state !== 'ended' && <button type="button" className="btn" onClick={onOpenTerminal}>Open agent terminal</button>}
+      {s.tmux && (state === 'detached' || state === 'disconnected' || state === 'reconnecting') && (
+        <button type="button" className="btn primary" disabled={Boolean(busy)} onClick={() => run('ssh_reattach', 'ssh_reattached', 'Reattach')}>{busy === 'Reattach' ? 'Reattaching...' : 'Reattach'}</button>
+      )}
+      {s.tmux && state === 'connected' && (
+        <button type="button" className="btn" disabled={Boolean(busy)} title="Closes the connection here. The agent keeps running on the host." onClick={() => run('ssh_detach', 'ssh_detached', 'Detach')}>{busy === 'Detach' ? 'Detaching...' : 'Detach'}</button>
+      )}
+      {state === 'ended' && info.resumable && (
+        <button type="button" className="btn primary" disabled={Boolean(busy)} onClick={() => run('ssh_resume', 'ssh_resumed', 'Resume')}>{busy === 'Resume' ? 'Resuming...' : 'Resume'}</button>
+      )}
+      {state !== 'ended' && <button type="button" className="btn" disabled={Boolean(busy)} onClick={() => setEnding(true)}>{busy === 'End' ? 'Ending...' : 'End agent'}</button>}
+      {ending && <Confirm title="End the remote agent?" body={s.tmux ? `This stops the agent on ${host} and closes its tmux session. Its files and any worktree stay there.` : `This closes the connection, which stops the agent on ${host}. Its files stay there.`}
+        action="End agent" onCancel={() => setEnding(false)} onConfirm={() => { setEnding(false); run('ssh_end', 'ssh_ended', 'End'); }} />}
+    </div>
+  );
+}
+
+
+interface RunningAgent { name: string; session_id: string; title?: string | null; state?: string | null; attached: boolean; known: boolean }
+interface Worktree { path: string; branch?: string | null; main: boolean; noyce: boolean; session_id?: string | null }
+
+/** The SSH tab of Devices: targets with Test, running remote agents, worktrees and port forwards. */
+export function SshPanel({ source, refreshKey, onLoading }: { source: Source; refreshKey: number; onLoading?: (loading: boolean) => void }) {
+  const uid = useId();
+  const [targets, setTargets] = useState<SshTarget[] | null>(null);
+  const [checks, setChecks] = useState<Record<string, SshCheck>>({});
+  const [tunnels, setTunnels] = useState<SshTunnel[]>([]);
+  const [testing, setTesting] = useState<string[]>([]);
+  const [host, setHost] = useState('');
+  const [user, setUser] = useState('');
+  const [port, setPort] = useState('');
+  const [cwd, setCwd] = useState('');
+  const [error, setError] = useState('');
+  const [output, setOutput] = useState('');
+  const [open, setOpen] = useState<{ id: string; kind: 'agents' | 'worktrees' } | null>(null);
+  const [agents, setAgents] = useState<RunningAgent[] | null>(null);
+  const [worktrees, setWorktrees] = useState<Worktree[] | null>(null);
+  const [listNote, setListNote] = useState('');
+  const [confirm, setConfirm] = useState<null | { title: string; body: string; action: string; run: () => void }>(null);
+  const [forwardTarget, setForwardTarget] = useState('');
+  const [localPort, setLocalPort] = useState('18080');
+  const [remotePort, setRemotePort] = useState('3000');
+
+  const load = useCallback(() => {
+    onLoading?.(true);
+    return loadTargets(source)
+      .then((r) => { setTargets(r.targets); setChecks(r.checks); setTunnels(r.tunnels); setForwardTarget((v) => v || r.targets[0]?.id || ''); })
+      .catch((e: Error) => { setError(`Could not load SSH targets: ${reason(e, 'no answer')}.`); setTargets((t) => t ?? []); })
+      .finally(() => onLoading?.(false));
+  }, [source, onLoading]);
+  useEffect(() => { void load(); }, [load, refreshKey]);
+  // A target saved or removed on another device shows here at once.
+  useDataChanged(source, ['ssh'], () => void load());
+
+  const test = (id: string) => {
+    setTesting((list) => [...list, id]);
+    setError('');
+    source.command({ type: 'ssh_check', target_id: id }, 'ssh_check', 45000)
+      .then((r) => setChecks((c) => ({ ...c, [id]: r.check as SshCheck })))
+      .catch((e: Error) => setError(`Test did not finish: ${reason(e, 'no answer')}.`))
+      .finally(() => setTesting((list) => list.filter((item) => item !== id)));
+  };
+
+  // Adding or removing a target runs once per press; a double click never saves it twice.
+  const busy = useBusy();
+  const add = () => busy.run('add', async () => {
+    setError('');
+    setOutput('');
+    try {
+      const portNumber = port.trim() ? Number(port) : undefined;
+      const r = await source.command({ type: 'ssh_target_save', host: host.trim(), user: user.trim() || undefined, port: portNumber, cwd: cwd.trim() }, 'ssh_target_saved', 20000);
+      const saved = r.target as SshTarget | undefined;
+      setTargets(Array.isArray(r.targets) ? r.targets as SshTarget[] : []);
+      setHost(''); setUser(''); setPort('');
+      if (saved) { setForwardTarget((v) => v || saved.id); test(saved.id); }
+    } catch (e) {
+      setError(`Could not add the target: ${reason(e, 'no answer')}. Nothing was saved; check the address and try again.`);
+    }
+  });
+
+  const remove = (t: SshTarget) => setConfirm({
+    title: `Remove ${targetLabel(t)}?`,
+    body: 'Noyce forgets this target and closes its port forwards. Agents already running there keep running; nothing on that machine is deleted.',
+    action: 'Remove target',
+    run: () => {
+      void busy.run(`remove:${t.id}`, () => source.command({ type: 'ssh_target_delete', id: t.id }, 'ssh_target_deleted', 5000)
+        .then(() => load())
+        .catch((e: Error) => setError(`Could not remove the target: ${reason(e, 'no answer')}. It is still listed; try again.`)));
+    },
+  });
+
+  const showList = (id: string, kind: 'agents' | 'worktrees') => {
+    if (open?.id === id && open.kind === kind) { setOpen(null); return; }
+    setOpen({ id, kind });
+    setListNote('');
+    setAgents(null);
+    setWorktrees(null);
+    const request = kind === 'agents' ? { type: 'ssh_sessions', target_id: id } : { type: 'ssh_worktrees', target_id: id };
+    source.command(request, request.type, 45000)
+      .then((r) => {
+        if (kind === 'agents') {
+          if (r.tmux === false) setListNote('tmux is not installed there, so no agent keeps running after a disconnect.');
+          setAgents(Array.isArray(r.sessions) ? r.sessions as RunningAgent[] : []);
+        } else {
+          if (typeof r.note === 'string') setListNote(r.note);
+          setWorktrees(Array.isArray(r.worktrees) ? r.worktrees as Worktree[] : []);
+        }
+      })
+      .catch((e: Error) => { setListNote(reason(e, 'The host did not answer')); setAgents([]); setWorktrees([]); });
+  };
+
+  const reattach = (a: RunningAgent) => {
+    setError('');
+    source.command({ type: 'ssh_reattach', session_id: a.session_id }, 'ssh_reattached', 60000)
+      .then(() => { setOutput(`Reattached "${a.title || a.name}". Open that chat to see its terminal.`); if (open) showList(open.id, 'agents'); })
+      .catch((e: Error) => setError(`Could not reattach: ${reason(e, 'no answer')}.`));
+  };
+
+  const endAgent = (a: RunningAgent, t: SshTarget) => setConfirm({
+    title: 'End this remote agent?',
+    body: `This stops "${a.title || a.name}" on ${targetLabel(t)} and closes its tmux session. Its files stay there.`,
+    action: 'End agent',
+    run: () => {
+      source.command({ type: 'ssh_end', session_id: a.session_id }, 'ssh_ended', 60000)
+        .then(() => { setAgents((list) => (list || []).filter((item) => item.session_id !== a.session_id)); })
+        .catch((e: Error) => setError(`Could not end the agent: ${reason(e, 'no answer')}.`));
+    },
+  });
+
+  const removeWorktree = (w: Worktree, t: SshTarget, force = false) => {
+    setError('');
+    source.command({ type: 'ssh_worktree_remove', target_id: t.id, path: w.path, force }, 'ssh_worktree_removed', 120000)
+      .then(() => { setWorktrees((list) => (list || []).filter((item) => item.path !== w.path)); setOutput(`Removed the worktree ${w.path}.${w.branch ? ` The branch ${w.branch} stays, so no commits are lost.` : ''}`); })
+      .catch((e: Error) => {
+        if (!force && /not committed/.test(e.message)) {
+          setConfirm({ title: 'Delete uncommitted changes?', body: `${w.path} has changes that are not committed. Removing it deletes them on ${targetLabel(t)}.`, action: 'Remove anyway', run: () => removeWorktree(w, t, true) });
+        } else setError(`Could not remove the worktree: ${reason(e, 'no answer')}.`);
+      });
+  };
+
+  const forward = () => {
+    setError('');
+    source.command({ type: 'ssh_tunnel_open', target_id: forwardTarget, local_port: Number(localPort), remote_port: Number(remotePort) }, 'ssh_tunnel_opened', 15000)
+      .then(() => load())
+      .catch((e: Error) => setError(`Could not forward the port: ${reason(e, 'no answer')}.`));
+  };
+  const closeTunnel = (id: string) => source.command({ type: 'ssh_tunnel_close', id }, 'ssh_tunnel_closed', 5000).then(() => load()).catch((e: Error) => setError(`Could not close the forward: ${reason(e, 'no answer')}.`));
+
+  const portOk = !port.trim() || (/^\d+$/.test(port.trim()) && Number(port) >= 1 && Number(port) <= 65535);
+  const missing = !host.trim() ? 'Enter the host name or an alias from your SSH config.' : !cwd.trim() ? 'Enter the project folder on that machine, for example ~/code/app.' : !portOk ? 'The port is a number from 1 to 65535.' : '';
+  const portsValid = [localPort, remotePort].every((v) => /^\d+$/.test(v) && Number(v) >= 1 && Number(v) <= 65535);
+
+  return (
+    <>
+      {error && <p className="error" role="alert">{error}</p>}
+      {targets === null && <SkRows n={2} />}
+      {targets?.length === 0 && <p className="dev-note">No SSH targets yet. Add a machine below; Noyce connects with your own SSH config, keys and ssh-agent.</p>}
+      {(targets || []).map((t) => {
+        const c = checks[t.id];
+        const busy = testing.includes(t.id);
+        const found = c?.agents.map((a) => REMOTE_AGENTS.find((r) => r.cli === a.id)?.name || a.id) || [];
+        return (
+          <div key={t.id} className="dev-card ssh-card">
+            <div className="dev-item">
+              <Icon name="terminal" size={16} />
+              <span className="grow"><strong>{targetLabel(t)}</strong><br /><span className="faint small">{c?.folder || t.cwd}</span></span>
+              <button type="button" className="btn sm outline" disabled={busy} onClick={() => test(t.id)}>{busy ? 'Testing...' : 'Test'}</button>
+              <button type="button" className="icon-btn" aria-label={`Remove ${targetLabel(t)}`} title="Remove target" onClick={() => remove(t)}><Icon name="trash" size={14} /></button>
+            </div>
+            {!c && !busy && <p className="dev-note">Not tested yet. Press Test to check the connection and what is installed there.</p>}
+            {c && (
+              <dl className="ssh-facts">
+                <dt>Connection</dt>
+                <dd><span className="remote-state" data-state={c.reachable ? 'connected' : 'disconnected'}><span className="remote-dot" aria-hidden="true" />{c.reachable ? 'Reachable' : 'Not reachable'}</span> <span className="faint">checked {ago(c.checked_at) === 'now' ? 'just now' : `${ago(c.checked_at)} ago`}</span></dd>
+                {c.reachable && <>
+                  <dt>Agents</dt>
+                  <dd>{found.length ? found.join(', ') : 'None found. Install Claude Code or Codex there, then press Test.'}</dd>
+                  <dt>tmux</dt>
+                  <dd>{c.tmux ? 'Found: agents keep running after a disconnect' : 'Not found: agents stop when the connection closes'}</dd>
+                  <dt>Folder</dt>
+                  <dd>{!c.folder_exists ? 'Not found on that machine. Create it there or add the target again with the right folder.' : c.git_repo ? 'Found, git repository' : 'Found, not a git repository (no worktrees or changes)'}</dd>
+                </>}
+              </dl>
+            )}
+            {c?.error && <p className="dev-note ssh-error" role="alert">{c.error}</p>}
+            {c?.reachable && (
+              <div className="ov-actions">
+                <button type="button" className="btn sm outline" aria-expanded={open?.id === t.id && open.kind === 'agents'} onClick={() => showList(t.id, 'agents')}>Running agents</button>
+                {c.git_repo && <button type="button" className="btn sm outline" aria-expanded={open?.id === t.id && open.kind === 'worktrees'} onClick={() => showList(t.id, 'worktrees')}>Worktrees</button>}
+              </div>
+            )}
+            {open?.id === t.id && (
+              <div className="ssh-list" aria-label={open.kind === 'agents' ? 'Agents running on this host' : 'Worktrees on this host'}>
+                {listNote && <p className="dev-note">{listNote}</p>}
+                {open.kind === 'agents' && agents === null && <SkRows n={1} icon={false} />}
+                {open.kind === 'agents' && agents?.length === 0 && !listNote && <p className="dev-note">No Noyce agents are running there.</p>}
+                {open.kind === 'agents' && agents?.filter((a) => a.known).map((a) => (
+                  <div key={a.name} className="dev-item">
+                    <span className="grow small">{a.title || a.name}<span className="faint">{a.attached ? ' (connected)' : ' (detached)'}</span></span>
+                    {!a.attached && <button type="button" className="btn sm outline" onClick={() => reattach(a)}>Reattach</button>}
+                    <button type="button" className="btn sm outline" onClick={() => endAgent(a, t)}>End</button>
+                  </div>
+                ))}
+                {open.kind === 'agents' && (agents || []).some((a) => !a.known) && (
+                  <p className="dev-note">{(agents || []).filter((a) => !a.known).length} more Noyce sessions there belong to no chat on this computer. To stop one, run <code>tmux kill-session -t NAME</code> on that machine: {(agents || []).filter((a) => !a.known).map((a) => a.name).join(', ')}.</p>
+                )}
+                {open.kind === 'worktrees' && worktrees === null && <SkRows n={1} icon={false} />}
+                {open.kind === 'worktrees' && worktrees?.filter((w) => !w.main).length === 0 && !listNote && <p className="dev-note">No worktrees besides the main folder.</p>}
+                {open.kind === 'worktrees' && worktrees?.filter((w) => !w.main).map((w) => (
+                  <div key={w.path} className="dev-item">
+                    <span className="grow small" title={w.path}>{w.branch || 'detached'}<br /><span className="faint">{w.path}</span></span>
+                    <button type="button" className="btn sm outline" onClick={() => setConfirm({ title: 'Remove this worktree?', body: `This deletes the folder ${w.path} on ${targetLabel(t)}.${w.branch ? ` The branch ${w.branch} stays, so its commits are kept.` : ''}`, action: 'Remove worktree', run: () => removeWorktree(w, t) })}>Remove</button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })}
+
+      <form className="ov-form ov-form-sep" aria-label="Add SSH target" onSubmit={(e) => { e.preventDefault(); if (!missing) void add(); }}>
+        <p className="ov-subhead">Add a machine</p>
+        <div className="ov-field">
+          <label className="ov-field-label" htmlFor={`${uid}-host`}>Host</label>
+          <input id={`${uid}-host`} type="text" value={host} onChange={(e) => setHost(e.target.value)} placeholder="devbox.example.com or an SSH config alias" spellCheck={false} autoCapitalize="off" />
+        </div>
+        <div className="ov-field-pair ov-field-pair-wide">
+          <div className="ov-field">
+            <label className="ov-field-label" htmlFor={`${uid}-user`}>User <span className="faint">(optional)</span></label>
+            <input id={`${uid}-user`} type="text" value={user} onChange={(e) => setUser(e.target.value)} placeholder="From your SSH config" spellCheck={false} autoCapitalize="off" />
+          </div>
+          <div className="ov-field">
+            <label className="ov-field-label" htmlFor={`${uid}-port`}>Port <span className="faint">(optional)</span></label>
+            <input id={`${uid}-port`} type="text" inputMode="numeric" value={port} onChange={(e) => setPort(e.target.value)} placeholder="22" />
+          </div>
+        </div>
+        <div className="ov-field">
+          <label className="ov-field-label" htmlFor={`${uid}-cwd`}>Project folder on that machine</label>
+          <input id={`${uid}-cwd`} type="text" value={cwd} onChange={(e) => setCwd(e.target.value)} placeholder="~/code/app" spellCheck={false} autoCapitalize="off" />
+        </div>
+        <div className="ov-actions">
+          <button type="submit" className="btn sm primary" disabled={Boolean(missing) || busy.busy('add')} aria-describedby={missing ? `${uid}-hint` : undefined}>{busy.busy('add') ? 'Adding...' : 'Add and test'}</button>
+        </div>
+        {missing && <p className="ov-field-hint" id={`${uid}-hint`}>{missing}</p>}
+      </form>
+
+      {targets && targets.length > 0 && (
+        <form className="ov-form ov-form-sep" aria-label="Forward a port" onSubmit={(e) => { e.preventDefault(); if (forwardTarget && portsValid) forward(); }}>
+          <p className="ov-subhead">Forward a port</p>
+          <p className="ov-field-hint">Open a dev server running on the remote machine at localhost on this computer.</p>
+          <div className="ov-field">
+            <label className="ov-field-label" htmlFor={`${uid}-target`}>Machine</label>
+            <Select id={`${uid}-target`} aria-label="Machine" value={forwardTarget} onValueChange={setForwardTarget}>
+              {targets.map((t) => <SelectOption key={t.id} value={t.id}>{targetLabel(t)}</SelectOption>)}
+            </Select>
+          </div>
+          <div className="ov-field-pair">
+            <div className="ov-field">
+              <label className="ov-field-label" htmlFor={`${uid}-rport`}>Port there</label>
+              <input id={`${uid}-rport`} type="number" min={1} max={65535} value={remotePort} onChange={(e) => setRemotePort(e.target.value)} />
+            </div>
+            <div className="ov-field">
+              <label className="ov-field-label" htmlFor={`${uid}-lport`}>Port here</label>
+              <input id={`${uid}-lport`} type="number" min={1024} max={65535} value={localPort} onChange={(e) => setLocalPort(e.target.value)} />
+            </div>
+          </div>
+          <div className="ov-actions">
+            <button type="submit" className="btn sm outline" disabled={!forwardTarget || !portsValid}>Forward port</button>
+          </div>
+          {!portsValid && <p className="ov-field-hint">Ports are numbers from 1 to 65535; the port here must be 1024 or higher.</p>}
+        </form>
+      )}
+      {tunnels.map((tun) => (
+        <div key={tun.id} className="dev-item">
+          <span className="grow small">localhost:{tun.local_port} to {tun.host}:{tun.remote_port} ({tun.status === 'active' ? 'open' : 'closed'})</span>
+          <button type="button" className="btn sm outline" onClick={() => { void closeTunnel(tun.id); }}>Close</button>
+        </div>
+      ))}
+      {output && <p className="dev-note" role="status">{output}</p>}
+      {confirm && <Confirm title={confirm.title} body={confirm.body} action={confirm.action} onCancel={() => setConfirm(null)} onConfirm={() => { const go = confirm.run; setConfirm(null); go(); }} />}
+    </>
+  );
+}

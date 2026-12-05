@@ -206,6 +206,24 @@ impl Database {
         )?)
     }
 
+    /// A session's API-equivalent cost with its trust label, judged as the session list does:
+    /// estimated when every usage record has a price, otherwise unknown and no number.
+    ///
+    /// # Errors
+    /// Returns an error when usage records cannot be read.
+    pub fn session_cost(&self, id: &str) -> Result<(Option<f64>, TrustLevel), Error> {
+        let (records, unpriced, total): (i64, i64, f64) = self.conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(CASE WHEN cost_basis = 'unknown' THEN 1 ELSE 0 END), 0), COALESCE(SUM(CASE WHEN cost_basis = 'unknown' THEN 0 ELSE cost_usd END), 0.0) FROM usage_record WHERE session_id=?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        Ok(if records == 0 || unpriced > 0 {
+            (None, TrustLevel::Unknown)
+        } else {
+            (Some(total), TrustLevel::Estimated)
+        })
+    }
+
     /// Latest activity kind and tool name, plus the time of the latest user message, for the
     /// chat live state.
     ///
@@ -245,7 +263,8 @@ impl Database {
             "#,
         )?;
 
-        let limit_i64 = i64::try_from(limit).unwrap_or(50);
+        // `usize::MAX` means every session; a limit too big for SQLite must not shrink to a page.
+        let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
         let rows = stmt.query_map(params![limit_i64], |row| {
             let agent_str: String = row.get(1)?;
             // Rows from unknown or removed agents stay stored but are never relabeled.
@@ -316,6 +335,29 @@ impl Database {
             params![session_id, cwd],
         )?;
         Ok(())
+    }
+
+    /// Sessions that ran in exactly `folder` (separators and case ignored) and started at or
+    /// after `since` (RFC 3339, UTC).
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the lookup fails.
+    pub fn sessions_started_in_folder(
+        &self,
+        folder: &str,
+        since: &str,
+    ) -> Result<Vec<String>, Error> {
+        let folder = folder
+            .replace('\\', "/")
+            .trim_end_matches('/')
+            .to_lowercase();
+        let mut statement = self.conn.prepare(
+            "SELECT id FROM session WHERE rtrim(lower(replace(cwd, '\\', '/')), '/') = ?1 AND started_at >= ?2 ORDER BY started_at",
+        )?;
+        let ids = statement
+            .query_map(params![folder, since], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(ids)
     }
 
     /// Gives sessions of `project_id` that have no recorded folder the project's folder. Only valid
@@ -493,7 +535,7 @@ impl Database {
         count_params.extend(live_hosted_ids.iter().cloned().map(Into::into));
         let total_count: i64 = self.conn.query_row(
             &format!(r#"SELECT COUNT(*) FROM session s
-               WHERE (?4 IS NULL OR s.project_id = ?4) AND s.surface <> 'cloud' AND s.parent_session_id IS NULL AND s.id NOT GLOB 'codex:ctc_*' AND s.id NOT GLOB 'codex:ctco_*' AND s.id NOT GLOB 'codex:fc_*' AND s.id NOT GLOB 'codex:call_*' AND s.id NOT GLOB 'codex:rs_*' AND s.id NOT GLOB 'codex:msg_*' AND (?1 = 'all' OR s.agent = ?1)
+               WHERE (?4 IS NULL OR s.project_id = ?4) AND s.surface <> 'cloud' AND s.parent_session_id IS NULL AND s.id NOT GLOB 'codex:ctc_*' AND s.id NOT GLOB 'codex:ctco_*' AND s.id NOT GLOB 'codex:fc_*' AND s.id NOT GLOB 'codex:call_*' AND s.id NOT GLOB 'codex:rs_*' AND s.id NOT GLOB 'codex:msg_*' AND NOT EXISTS (SELECT 1 FROM hidden_conversation hc WHERE hc.id = s.id) AND (?1 = 'all' OR s.agent = ?1)
                  AND (?2 = 'all'
                    OR (?2 = 'ended' AND s.state = 'ended')
                    OR (?2 = 'awaiting_approval' AND s.state = 'awaiting_approval' AND julianday(s.last_event_at) >= julianday(?5))
@@ -509,7 +551,7 @@ impl Database {
                 SELECT s.*, p.name AS project_name,
                     CASE WHEN ({child_page} OR {hosted_tool_page} OR s.state = 'awaiting_approval' AND julianday(s.last_event_at) >= julianday(?7) OR (s.state IN ('thinking','tool') AND julianday(s.last_event_at) >= julianday(?8))) THEN 1 ELSE 0 END AS active_rank
                 FROM session s JOIN project p ON s.project_id = p.id
-                WHERE (?4 IS NULL OR s.project_id = ?4) AND s.surface <> 'cloud' AND s.parent_session_id IS NULL AND s.id NOT GLOB 'codex:ctc_*' AND s.id NOT GLOB 'codex:ctco_*' AND s.id NOT GLOB 'codex:fc_*' AND s.id NOT GLOB 'codex:call_*' AND s.id NOT GLOB 'codex:rs_*' AND s.id NOT GLOB 'codex:msg_*' AND (?1 = 'all' OR s.agent = ?1)
+                WHERE (?4 IS NULL OR s.project_id = ?4) AND s.surface <> 'cloud' AND s.parent_session_id IS NULL AND s.id NOT GLOB 'codex:ctc_*' AND s.id NOT GLOB 'codex:ctco_*' AND s.id NOT GLOB 'codex:fc_*' AND s.id NOT GLOB 'codex:call_*' AND s.id NOT GLOB 'codex:rs_*' AND s.id NOT GLOB 'codex:msg_*' AND NOT EXISTS (SELECT 1 FROM hidden_conversation hc WHERE hc.id = s.id) AND (?1 = 'all' OR s.agent = ?1)
                   AND (?2 = 'all'
                     OR (?2 = 'ended' AND s.state = 'ended')
                    OR (?2 = 'awaiting_approval' AND s.state = 'awaiting_approval' AND julianday(s.last_event_at) >= julianday(?7))
@@ -907,6 +949,31 @@ mod tests {
         assert_eq!(rows[0].id, "antigravity:recent");
     }
 
+    #[test]
+    fn unbounded_active_session_list_returns_every_session() {
+        let mut db = Database::open_in_memory().expect("db");
+        let project = Project::from_origin(None, "/w", None);
+        let now = Utc::now();
+        let sessions: Vec<Session> = (0..60)
+            .map(|i| Session {
+                id: format!("claude-code:s{i}"),
+                agent: AgentId::ClaudeCode,
+                surface: Surface::Cli,
+                project_id: project.id.clone(),
+                parent_session_id: None,
+                model: None,
+                title: None,
+                state: SessionState::Idle,
+                pid: None,
+                started_at: now - chrono::Duration::minutes(i),
+                last_event_at: now - chrono::Duration::minutes(i),
+            })
+            .collect();
+        commit_sessions(&mut db, &project, &sessions);
+        assert_eq!(db.list_active_sessions(usize::MAX).expect("all").len(), 60);
+        assert_eq!(db.list_active_sessions(10).expect("page").len(), 10);
+    }
+
     fn commit_sessions(db: &mut Database, project: &Project, sessions: &[Session]) {
         db.commit_batch(
             std::slice::from_ref(project),
@@ -1035,6 +1102,66 @@ mod tests {
         commit_sessions(&mut db, &project, &[session(Surface::Cli)]);
         let (rows, _) = db.list_sessions_paginated(None, None, 0, 10).expect("rows");
         assert_eq!(rows[0].surface, "desktop_app");
+    }
+
+    #[test]
+    fn deleted_chats_leave_every_list_and_stay_gone_after_a_rescan() {
+        let mut db = Database::open_in_memory().expect("database");
+        let project = Project::from_origin(None, "fixture", None);
+        let now = Utc::now();
+        let session = |id: &str| Session {
+            id: id.to_owned(),
+            agent: AgentId::ClaudeCode,
+            surface: Surface::Cli,
+            project_id: project.id.clone(),
+            parent_session_id: None,
+            model: None,
+            title: None,
+            state: SessionState::Idle,
+            pid: None,
+            started_at: now,
+            last_event_at: now,
+        };
+        let checkpoint = SourceCheckpoint {
+            file_path: "fixture".to_owned(),
+            last_read_offset: 0,
+            file_size: 0,
+            fingerprint: "fixture".to_owned(),
+            last_ingested_at: now,
+        };
+        db.commit_batch(
+            std::slice::from_ref(&project),
+            &[session("claude:kept"), session("claude:gone")],
+            &[],
+            &[],
+            &[],
+            &checkpoint,
+        )
+        .expect("commit");
+        db.hide_conversation("claude:gone").expect("delete");
+        let listed = |db: &Database| {
+            let (rows, total) = db
+                .list_sessions_filtered_with_hosts(None, None, None, &[], 0, 10)
+                .expect("list");
+            (
+                rows.into_iter().map(|row| row.id).collect::<Vec<_>>(),
+                total,
+            )
+        };
+        assert_eq!(listed(&db), (vec!["claude:kept".to_owned()], 1));
+        // The agent's own history is read again (the next sweep, or a restart): still gone.
+        db.commit_batch(
+            std::slice::from_ref(&project),
+            &[session("claude:gone")],
+            &[],
+            &[],
+            &[],
+            &checkpoint,
+        )
+        .expect("rescan");
+        assert_eq!(listed(&db), (vec!["claude:kept".to_owned()], 1));
+        let activity = db.list_activity_sessions(10, None).expect("activity");
+        assert!(activity.iter().all(|row| row.session_id != "claude:gone"));
     }
 
     #[test]
@@ -1296,6 +1423,42 @@ mod tests {
             )
             .expect("count");
         assert_eq!(remaining, 1, "no user data is deleted");
+    }
+
+    #[test]
+    fn sessions_in_a_folder_match_any_separator_and_case_after_a_time() {
+        let db = heatmap_db(&["2026-11-10T10:00:00Z"]);
+        let project = Project::from_origin(None, "/work/app", None);
+        db.conn
+            .execute(
+                "INSERT OR IGNORE INTO project(id,canonical_key,repo_root,name) VALUES (?1,?2,?3,?4)",
+                rusqlite::params![project.id, project.canonical_key, project.repo_root, project.name],
+            )
+            .expect("project");
+        for (id, started, cwd) in [
+            (
+                "codex:run",
+                "2026-11-11T00:00:10.5+00:00",
+                "C:\\Home\\checkouts\\run-1\\repo",
+            ),
+            (
+                "codex:before",
+                "2026-11-10T23:00:00+00:00",
+                "C:/Home/checkouts/run-1/repo",
+            ),
+            ("codex:chat", "2026-11-11T00:00:12+00:00", "C:/Home/repo"),
+        ] {
+            db.conn
+                .execute(
+                    "INSERT INTO session(id,agent,surface,project_id,state,started_at,last_event_at,cwd) VALUES (?1,'codex','cli',?2,'idle',?3,?3,?4)",
+                    rusqlite::params![id, project.id, started, cwd],
+                )
+                .expect("session");
+        }
+        let found = db
+            .sessions_started_in_folder("c:/home/checkouts/run-1/repo/", "2026-11-11T00:00:05")
+            .expect("lookup");
+        assert_eq!(found, ["codex:run"]);
     }
 
     #[test]

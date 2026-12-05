@@ -131,3 +131,55 @@ export function bookmarkFor(tab, time) {
   if (!allowedBrowserUrl(tab.url)) return null;
   return { url: tab.url, title: tab.title || siteLabel(tab.url), favicon: tab.favicon, time };
 }
+
+/** App UI the page view must not cover: dialogs, menus, open disclosures and a divider being dragged. */
+const coverSelector = '.modal-backdrop, dialog[open], .menu, details[open] > :not(summary), .chat-workspace[data-resizing="true"]';
+
+/**
+ * Whether app UI overlaps the page area. The page is a native view drawn above the whole app, so
+ * it is hidden while a dialog or menu would be under it.
+ * @param {Element} target
+ * @param {ParentNode} [root]
+ * @param {(element: Element) => { visibility: string, position: string }} [styleOf]
+ */
+export function paneCovered(target, root = document, styleOf = (element) => getComputedStyle(element)) {
+  const bounds = target.getBoundingClientRect();
+  return [...root.querySelectorAll(coverSelector)].some((element) => {
+    // A closed <details> still lays out its popup (Chromium hides it with content-visibility, not
+    // display), so a closed menu has a real size although nothing is drawn. Counting it kept the page
+    // hidden behind the closed chat menus of the sidebar rows, leaving the page area blank.
+    if (element.closest('details:not([open])')) return false;
+    if (typeof element.checkVisibility === 'function' && !element.checkVisibility({ visibilityProperty: true })) return false;
+    const style = styleOf(element);
+    if (style.visibility === 'hidden' || (element.parentElement?.matches('details')
+      && style.position !== 'absolute' && style.position !== 'fixed')) return false;
+    const rect = element.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 && rect.x < bounds.right && rect.right > bounds.x
+      && rect.y < bounds.bottom && rect.bottom > bounds.y;
+  });
+}
+
+/** @typedef {{ id: string, url: string, request?: number, hidden?: boolean }} BrowserView */
+
+/**
+ * Browser panes after Close preview. The pane is hidden, not removed: its tabs and their pages stay
+ * as they were, and the next Browser preview shows them again.
+ * @template {BrowserView} T @param {T[]} views @param {string} id @returns {T[]}
+ */
+export function hideBrowserView(views, id) {
+  return views.map((view) => view.id === id && !view.hidden ? { ...view, hidden: true } : view);
+}
+
+/**
+ * Browser panes after opening the browser: the pane with `id` (else the first) is shown again, with
+ * the address as a new request when there is one. A new pane with `id` is added when there is none
+ * yet, or when `fresh` asks for another pane.
+ * @param {BrowserView[]} views @param {string | undefined} url @param {string} id @param {boolean} [fresh] @returns {BrowserView[]}
+ */
+export function showBrowserView(views, url, id, fresh = false) {
+  const existing = fresh ? undefined : views.find((view) => view.id === id) ?? views[0];
+  if (!existing) return [...views, { id, url: url ?? '' }];
+  return views.map((view) => view !== existing ? view
+    : url !== undefined ? { id: view.id, url, request: (view.request ?? 0) + 1 }
+      : view.hidden ? { ...view, hidden: false } : view);
+}

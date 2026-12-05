@@ -1,12 +1,17 @@
 // Home: a greeting, at most two ways to pick up where you left off, and the message box.
 import { Select, SelectOption } from '../ui/Select';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { dotState } from '../data/activity';
-import type { Chat, Project, ProviderLimits, Source } from '../data/source';
+import type { Chat, Model, Project, ProviderLimits, ProviderProfile, Source } from '../data/source';
+import { useDataChanged } from '../data/changes';
 import { Mark } from '../ui/Icon';
-import { Composer, type SendOptions, type Target } from '../shell/Composer';
-import { FolderBrowser, previewLocalFile, withAttachments, type Preview } from './ChatTools';
+import { Composer, effortLabel, profileState, type SendOptions, type Target } from '../shell/Composer';
+import { attachmentPayload, FolderBrowser, previewLocalFile, withAttachments, type Preview } from './ChatTools';
 import { reason } from '../ui/format';
+import { Confirm } from '../ui/Confirm';
+import { REMOTE_AGENTS } from '../shell/RemoteSession';
+import { ProjectTrustDialog, loadTrust } from '../ui/ProjectTrust';
+import type { TrustState } from '../ui/project-trust';
 
 /** A Linux path inside a WSL distribution, as the Windows share path the agent launcher takes. */
 function wslFolder(distro: string, path: string): string {
@@ -14,13 +19,17 @@ function wslFolder(distro: string, path: string): string {
   return clean.startsWith('/') ? `${wslRoot(distro)}${clean.slice(1).replace(/\//g, '\\')}` : clean;
 }
 
+const AGENT_NAMES: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' };
+
 /** The Windows share root of a WSL distribution. */
 function wslRoot(distro: string): string {
   return `\\\\wsl.localhost\\${distro}\\`;
 }
 
-export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, onLaunched, onCompare, startIn = null }: {
+export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, onLaunched, onCompare, startIn = null, checklist }: {
   source: Source;
+  /** What first-run setup still lacks, shown under the greeting until it is done or hidden. */
+  checklist?: ReactNode;
   startIn?: Project | null;
   name: string | null;
   chats: Chat[] | null;
@@ -41,15 +50,44 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
   const nativePicker = source.kind === 'local' && typeof window !== 'undefined' && Boolean((window as unknown as { noyceDesktop?: { chooseWorkspace?: unknown } }).noyceDesktop?.chooseWorkspace);
   const useFolder = (path: string) => setFolder({ id: path, name: path.split(/[\\/]/).filter(Boolean).pop() || path, folder: path, archived: false });
 
+  // A project added or archived anywhere updates the picker at once.
+  const [projectsHeard, setProjectsHeard] = useState(0);
+  useDataChanged(source, ['projects'], () => setProjectsHeard((n) => n + 1));
   useEffect(() => {
     source.projects().then((list) => {
       setProjects(list.filter((p) => !p.archived));
       setFolder((f) => f ?? list[0] ?? null);
     }).catch(() => undefined);
-  }, [source]);
+  }, [source, projectsHeard]);
 
   const [model, setModel] = useState<string | null>(null);
-  const [compareWith, setCompareWith] = useState('');
+  const [compareWith, setCompareWithState] = useState('');
+  // The second agent's own model, thinking effort and account profile: the first agent's
+  // choices belong to another provider, so they cannot carry over.
+  const [compareModel, setCompareModel] = useState('');
+  const [compareEffort, setCompareEffort] = useState('');
+  const [compareProfile, setCompareProfile] = useState('');
+  const [models, setModels] = useState<Model[]>([]);
+  const [profiles, setProfiles] = useState<ProviderProfile[]>([]);
+  const setCompareWith = (next: string) => {
+    setCompareWithState(next);
+    setCompareModel('');
+    setCompareEffort('');
+    setCompareProfile('');
+  };
+  useEffect(() => {
+    if (!compareWith) return;
+    let active = true;
+    source.models().then((list) => { if (active) setModels(list); }).catch(() => undefined);
+    source.command({ type: 'profiles' }, 'profiles', 5000)
+      .then((reply) => { if (active && Array.isArray(reply.profiles)) setProfiles(reply.profiles as ProviderProfile[]); })
+      .catch(() => undefined);
+    return () => { active = false; };
+  }, [source, compareWith]);
+  const compareModels = models.filter((m) => m.agent === compareWith);
+  const compareLevels = target.distro ? [] : compareModels.find((m) => m.id === compareModel)?.reasoningEffort?.levels ?? [];
+  const compareProfiles = profiles.filter((p) => p.agent === compareWith);
+  const compareName = AGENT_NAMES[compareWith] ?? compareWith;
   const [worktree, setWorktree] = useState(false);
   const [preview, setPreview] = useState<Preview | null>(null);
   const waiting = (chats || []).find((c) => c.state === 'waiting');
@@ -59,17 +97,89 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
   // did not reach it, sending again reuses them instead of starting another agent.
   const launched = useRef<{ key: string; ids: string[]; sent?: string[] } | null>(null);
 
+  // A remote host without tmux: the person chooses whether to start without it.
+  const [noTmux, setNoTmux] = useState<{ text: string; files: File[]; message: string } | null>(null);
+  /**
+   * Starts the agent on the SSH target; the first message starts its session. Attached files
+   * are copied to the host first. With Compare on, a second agent starts on the same host, each
+   * in its own worktree there.
+   */
+  const startRemote = async (text: string, persistent: boolean, files: File[]) => {
+    const ssh = target.ssh;
+    if (!ssh) return false;
+    setBusy(true);
+    setError('');
+    try {
+      const attachments = files.length > 0 ? await attachmentPayload(files) : undefined;
+      const compare = Boolean(compareWith && compareWith !== agent && onCompare);
+      const launch = async (id: string, m: string | undefined, isolate: boolean) => {
+        const r = await source.command({ type: 'ssh_launch', target_id: ssh.id, agent: id, model: m, prompt: text, worktree: isolate, persistent, attachments }, 'ssh_launched', 120000);
+        if (typeof r.session_id !== 'string') throw new Error('Noyce did not return the new chat');
+        return r.session_id;
+      };
+      const first = await launch(agent, model ?? undefined, worktree || compare);
+      if (compare && onCompare) {
+        const secondModel = compareModels.some((m) => m.id === compareModel) ? compareModel : undefined;
+        let second: string;
+        try {
+          second = await launch(compareWith, secondModel, true);
+        } catch (e) {
+          onLaunched(first);
+          throw new Error(`The first agent started, but the second did not: ${reason(e, 'no answer')}`);
+        }
+        onCompare(first, second);
+        return true;
+      }
+      onLaunched(first);
+      return true;
+    } catch (e) {
+      const message = reason(e, 'The remote agent did not start');
+      if (persistent && /tmux is not installed/.test(message)) setNoTmux({ text, files, message });
+      else setError(`${message}.`);
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Project trust for a folder nobody chose a level for yet: resolves once the person picks.
+  const [trustAsk, setTrustAsk] = useState<{ folder: string; name: string; state: TrustState; resolve: (go: boolean) => void } | null>(null);
+  const trustChosen = async (where: string, name: string): Promise<boolean> => {
+    let state: TrustState;
+    try {
+      state = await loadTrust(source, { folder: where });
+    } catch {
+      // An older or unreachable desktop: start as before; the launch reports a real problem.
+      return true;
+    }
+    if (state.level !== null) return true;
+    return new Promise((resolve) => setTrustAsk({ folder: where, name, state, resolve }));
+  };
+
   const start = async (text: string, { files, effort, profileId }: SendOptions) => {
+    if (target.ssh) {
+      const remote = REMOTE_AGENTS.find((a) => a.agent === agent);
+      const name = remote?.name ?? AGENT_NAMES[agent] ?? agent;
+      if (compareWith && !target.ssh.agents.includes(compareWith)) { setError(`${AGENT_NAMES[compareWith] ?? compareWith} was not found on ${target.label} at the last Test. Compare with an agent found there, or turn Compare off.`); return false; }
+      if (!remote) { setError(`Noyce cannot start ${name} on another machine. Pick an agent listed under ${target.label} in the agent menu.`); return false; }
+      if (!target.ssh.agents.includes(agent)) { setError(`${name} was not found on ${target.label} at the last Test. Install ${remote.cli} there and press Test in Devices, or pick an agent the menu lists as found there.`); return false; }
+      return startRemote(text, true, files);
+    }
     if (!folder) {
       setError('Choose a folder for the new chat first.');
       return false;
     }
+    const where = target.distro ? wslFolder(target.distro, folder.folder) : folder.folder;
+    // The first chat in a folder asks once how much its agents may do without asking.
+    if (!launched.current && !(await trustChosen(where, folder.name))) return false;
     setBusy(true);
     setError('');
     try {
-      const where = target.distro ? wslFolder(target.distro, folder.folder) : folder.folder;
       const compare = Boolean(compareWith && compareWith !== agent && onCompare);
-      const key = JSON.stringify([where, agent, model, compare ? compareWith : '', worktree]);
+      const secondModel = compareModels.some((m) => m.id === compareModel) ? compareModel : undefined;
+      const secondEffort = secondModel && compareLevels.includes(compareEffort) ? compareEffort : undefined;
+      const secondProfile = compareProfiles.some((p) => p.id === compareProfile) ? compareProfile : undefined;
+      const key = JSON.stringify([where, agent, model, compare ? [compareWith, secondModel, secondEffort, secondProfile] : '', worktree]);
       const reuse = launched.current?.key === key ? launched.current.ids : [];
       const sent = new Set(launched.current?.key === key ? launched.current.sent || [] : []);
       const deliver = async (id: string) => {
@@ -86,7 +196,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
         // Two agents, one request, each in its own worktree so neither touches your files.
         const first = reuse[0] || await source.launch(agent, where, model ?? undefined, { worktree: true, effort, profileId });
         if (first) launched.current = { key, ids: [first] };
-        const second = reuse[1] || await source.launch(compareWith as Chat['agent'], where, undefined, { worktree: true });
+        const second = reuse[1] || await source.launch(compareWith as Chat['agent'], where, secondModel, { worktree: true, effort: secondEffort, ...(secondProfile ? { profileId: secondProfile } : {}) });
         if (first && second) launched.current = { key, ids: [first, second] };
         if (!first || !second) throw new Error(`${first ? 'The second agent' : 'The first agent'} did not start. Check that both are installed and signed in, and that the folder is a git project.`);
         await Promise.all([first, second].map(deliver));
@@ -128,6 +238,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
             </button>
           )}
         </div>
+        {checklist}
       </div>
       <div className="composer-wrap">
         <div className="row-actions" style={{ justifyContent: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
@@ -136,7 +247,36 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
               Compare with
               <Select value={compareWith} onValueChange={setCompareWith} aria-label="Compare with another agent">
                 <SelectOption value="">Off</SelectOption>
-                {(['claude-code', 'codex', 'antigravity'] as const).filter((a) => a !== agent).map((a) => <SelectOption key={a} value={a}>{a === 'claude-code' ? 'Claude Code' : a === 'codex' ? 'Codex' : 'Antigravity'}</SelectOption>)}
+                {target.ssh
+                  ? target.ssh.agents.filter((a) => a !== agent).map((a) => <SelectOption key={a} value={a}>{REMOTE_AGENTS.find((r) => r.agent === a)?.name ?? AGENT_NAMES[a] ?? a}</SelectOption>)
+                  : (['claude-code', 'codex', 'antigravity'] as const).filter((a) => a !== agent).map((a) => <SelectOption key={a} value={a}>{AGENT_NAMES[a]}</SelectOption>)}
+              </Select>
+            </label>
+          )}
+          {onCompare && compareWith && compareModels.length > 0 && (
+            <label className="compare-pick faint small">
+              {compareName} model
+              <Select value={compareModel} onValueChange={(next) => { setCompareModel(next); setCompareEffort(''); }} aria-label={`Model for ${compareName}`}>
+                <SelectOption value="">Default</SelectOption>
+                {compareModels.map((m) => <SelectOption key={m.id} value={m.id}>{m.name}</SelectOption>)}
+              </Select>
+            </label>
+          )}
+          {onCompare && compareWith && compareLevels.length > 0 && !target.ssh && (
+            <label className="compare-pick faint small">
+              {compareName} effort
+              <Select value={compareEffort} onValueChange={setCompareEffort} aria-label={`Thinking effort for ${compareName}`}>
+                <SelectOption value="">Provider default</SelectOption>
+                {compareLevels.map((level) => <SelectOption key={level} value={level}>{effortLabel(level)}</SelectOption>)}
+              </Select>
+            </label>
+          )}
+          {onCompare && compareWith && compareProfiles.length > 0 && !target.ssh && (
+            <label className="compare-pick faint small">
+              {compareName} profile
+              <Select value={compareProfile} onValueChange={setCompareProfile} aria-label={`Account profile for ${compareName}`}>
+                <SelectOption value="">Default sign-in</SelectOption>
+                {compareProfiles.map((p) => <SelectOption key={p.id} value={p.id}>{p.label} ({profileState(p).label})</SelectOption>)}
               </Select>
             </label>
           )}
@@ -153,18 +293,20 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
           target={target}
           onTarget={(t) => {
             // A folder belongs to where it was picked: another target needs its own.
-            if (t.distro !== target.distro) { setFolder(null); launched.current = null; }
+            if (t.distro !== target.distro || t.ssh?.id !== target.ssh?.id) { setFolder(null); launched.current = null; }
+            // On a machine without the picked agent, switch to one its last Test found.
+            if (t.ssh && !t.ssh.agents.includes(agent) && t.ssh.agents[0]) { onAgent(t.ssh.agents[0]); setModel(null); }
             setTarget(t);
           }}
           limits={limits}
           agent={agent}
           model={model}
-          effortOnLaunch={!target.distro}
+          effortOnLaunch={!target.distro && !target.ssh}
           onAgent={(provider, m) => { onAgent(provider); setModel(m); }}
-          project={folder?.folder ?? null}
-          projects={target.distro ? [] : projects}
+          project={target.ssh ? target.ssh.folder : folder?.folder ?? null}
+          projects={target.distro || target.ssh ? [] : projects}
           onProject={setFolder}
-          onBrowse={() => {
+          onBrowse={target.ssh ? undefined : () => {
             if (nativePicker && !target.distro) source.chooseFolder().then((path) => path && useFolder(path)).catch((e: Error) => setError(`Could not open the folder picker: ${reason(e, 'no answer')}. Type the folder instead.`));
             else setBrowsing(true);
           }}
@@ -191,6 +333,10 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
             </div>
           </div>
         )}
+        {noTmux && <Confirm title="Start without tmux?" body={noTmux.message} action="Start without tmux" tone="primary"
+          onCancel={() => setNoTmux(null)} onConfirm={() => { const { text, files } = noTmux; setNoTmux(null); void startRemote(text, false, files); }} />}
+        {trustAsk && <ProjectTrustDialog source={source} folder={trustAsk.folder} name={trustAsk.name} mode="first" initial={trustAsk.state}
+          onCancel={() => { trustAsk.resolve(false); setTrustAsk(null); }} onDone={() => { trustAsk.resolve(true); setTrustAsk(null); }} />}
         {browsing && <FolderBrowser source={source} start={target.distro ? wslRoot(target.distro) : undefined} onClose={() => setBrowsing(false)} onPick={(path) => { useFolder(path); setBrowsing(false); }} />}
       </div>
     </main>

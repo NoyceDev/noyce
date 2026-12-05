@@ -3,6 +3,9 @@
 //! Enforces explicit user authorization of a single non-sensitive test window for a short TTL,
 //! validates target identity on every operation (rejecting stale focus, overlays, or replacement
 //! windows), and exposes immediate revoke/emergency stop.
+//!
+//! No capture or input backend exists yet: `desktop_qa_action` checks the authorization and
+//! then answers with a plain "not available" error, and the app shows no Desktop tab.
 
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
@@ -12,6 +15,8 @@ use std::sync::LazyLock;
 use tokio::sync::Mutex;
 
 const SESSION_TTL_MINUTES: i64 = 10;
+/// What `desktop_qa_action` answers: this version cannot capture a window or send it input.
+const WINDOW_CONTROL_UNAVAILABLE: &str = "Window capture and input are not available in this version. To show the agent a window, take a screenshot and attach it in the message box.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct DesktopWindowInfo {
@@ -215,16 +220,9 @@ pub(crate) async fn remote_command(request: &Value) -> Value {
                 session.active = false;
                 return json!({"type":"error","message":msg});
             }
-            let action = request
-                .get("action")
-                .and_then(Value::as_str)
-                .unwrap_or("capture");
-            json!({
-                "type": "desktop_qa_action_ack",
-                "session_id": session_id,
-                "action": action,
-                "window_id": session.window_id,
-            })
+            // Nothing captures the window or sends input yet. Say so instead of acknowledging
+            // an action that did not happen.
+            json!({"type":"error","message":WINDOW_CONTROL_UNAVAILABLE})
         }
         "desktop_qa_stop" => {
             let emergency = request.get("emergency").and_then(Value::as_bool) == Some(true);
@@ -299,6 +297,15 @@ mod tests {
         .await;
         assert_eq!(perm["type"], "error");
         assert!(perm["message"].as_str().unwrap().contains("Missing OS"));
+
+        let capture = remote_command(&json!({
+            "type": "desktop_qa_action",
+            "session_id": "qa-1",
+            "action": "capture"
+        }))
+        .await;
+        assert_eq!(capture["type"], "error");
+        assert_eq!(capture["message"], WINDOW_CONTROL_UNAVAILABLE);
 
         let stopped = remote_command(&json!({
             "type": "desktop_qa_stop",

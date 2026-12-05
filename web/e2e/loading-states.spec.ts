@@ -56,20 +56,18 @@ test('sidebar shows row skeletons while chats load and respects reduced motion',
   await expect(page.locator('.sidebar .sk-rows')).toHaveCount(0);
 });
 
-test('automations shows the reason and a styled Retry when the limits and recovery lists fail', async ({ page, openApp }) => {
+test('spending limits in Insights show the reason and a Retry when they fail to load', async ({ page, openApp }) => {
   let attempt = 0;
   await page.route('**/api/v1/rules', (route) => {
     attempt += 1;
     return attempt === 1 ? fail(route, 'rules unavailable') : route.fulfill({ json: [] });
   });
-  await openApp('#/automations');
-  await page.getByRole('button', { name: 'Manage limits & recovery' }).click();
-  const alert = page.locator('.load-error[role="alert"]').filter({ hasText: 'spending rules' });
-  await expect(alert).toBeVisible();
-  await expect(alert).toContainText('Could not load spending rules');
-  await alert.getByRole('button', { name: /Retry/ }).click();
+  await openApp('#/insights');
+  const alert = page.locator('.spend-limits [role="alert"]');
+  await expect(alert).toContainText('Could not load your spending limits');
+  await alert.getByRole('button', { name: 'Retry' }).click();
   await expect(alert).toHaveCount(0);
-  await expect(page.getByText('No spending rules.')).toBeVisible();
+  await expect(page.getByLabel('Warning amount in dollars')).toBeEnabled();
 });
 
 test('chat shows a chat skeleton while messages load, then the reason and a styled Retry that recovers', async ({ page, openApp }) => {

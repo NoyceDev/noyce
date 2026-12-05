@@ -66,10 +66,10 @@ test('Settings > Slack connects, searches channels, toggles events, and sends a 
 
   await expect(page.getByText('Not connected')).toBeVisible();
   await page.locator('#slack-secret-input').fill('xoxb-mock-token-12345');
-  await page.getByRole('button', { name: 'Test connection' }).click();
+  await page.getByRole('region', { name: 'Connection' }).getByRole('button', { name: 'Test connection' }).click();
   await expect(page.getByText('Connection verified for Acme Eng.')).toBeVisible();
 
-  await page.getByRole('button', { name: 'Save' }).click();
+  await page.getByRole('region', { name: 'Connection' }).getByRole('button', { name: 'Save' }).click();
   await expect(page.getByText('Connected to Acme Eng')).toBeVisible();
 
   // Searchable channel picker (styled popover, no native select).
@@ -105,7 +105,7 @@ test('Settings > Slack works at 390px phone width', async ({ page, openApp }) =>
   await page.getByRole('button', { name: 'Settings' }).click();
   await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Slack' }).click();
   await expect(page.getByRole('heading', { name: 'Slack' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Test connection' })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Connection' }).getByRole('button', { name: 'Test connection' })).toBeVisible();
 });
 
 const baseState = {
@@ -222,7 +222,7 @@ test('Settings > Slack explains bare HTTP failures and Retry runs the request ag
   });
   await openSlack(page, openApp);
 
-  await page.getByRole('button', { name: 'Test connection' }).click();
+  await page.getByRole('region', { name: 'Connection' }).getByRole('button', { name: 'Test connection' }).click();
   const alert = page.getByRole('alert').filter({ hasText: 'hit a problem' });
   await expect(alert).toContainText('HTTP 500');
   await expect(alert).toContainText('Try again');
@@ -232,7 +232,7 @@ test('Settings > Slack explains bare HTTP failures and Retry runs the request ag
   const notFound = page.getByRole('alert').filter({ hasText: 'could not find' });
   await expect(notFound).toContainText('restart Noyce');
   await expect(notFound.getByRole('button', { name: 'Retry' })).toHaveCount(0);
-  await page.getByRole('button', { name: 'Test connection' }).click();
+  await page.getByRole('region', { name: 'Connection' }).getByRole('button', { name: 'Test connection' }).click();
   await expect(page.getByText('Connection verified for Acme Eng.')).toBeVisible();
 });
 

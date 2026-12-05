@@ -1,10 +1,17 @@
 //! Agent launch validation, independent session hosting, and terminal sessions.
 
 pub mod acp_approvals;
+pub mod agent_tools;
+mod claude_trust;
 pub mod codex_app_server;
+pub mod mcp_servers;
 pub mod protocol_host;
+mod web_access;
 mod worktree_ports;
 pub mod wsl;
+pub use web_access::{
+    WEB_ACCESS_ENV, set_web_enabled, web_access_env, web_allowed, web_args, web_enabled,
+};
 pub use worktree_ports::worktree_lane;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -165,6 +172,167 @@ pub fn attachment_access_args(agent: &str, repo: &Path, dir: &Path) -> Vec<Strin
     vec!["--add-dir".to_owned(), path]
 }
 
+/// Environment key a launch sets to start an agent for a run nobody is watching (a scheduled
+/// task). The value is `edits` or `commands`; see [`unattended_args`].
+pub const UNATTENDED_ENV: &str = "NOYCE_UNATTENDED_ACCESS";
+
+/// Agent arguments for a run nobody is watching, so it never stops at a permission prompt.
+/// The run works in its own worktree, which is also the agent's working folder.
+///
+/// - `edits`: Claude Code may edit files inside the folder and is refused everything else
+///   without a prompt (`dontAsk`); Codex runs in its `workspace-write` sandbox (commands can
+///   write only inside the folder, no network) and never asks; Antigravity accepts edits.
+/// - `commands`: as `edits`, and Claude Code may also run commands, Codex's sandbox gets
+///   network access, and Antigravity approves every tool.
+///
+/// Any other value, or another agent, adds nothing.
+#[must_use]
+pub fn unattended_args(agent: &str, access: &str) -> Vec<String> {
+    let commands = match access {
+        "edits" => false,
+        "commands" => true,
+        _ => return Vec::new(),
+    };
+    let args: &[&str] = match (agent, commands) {
+        ("claude" | "claude-code", false) => &[
+            "--permission-mode",
+            "dontAsk",
+            "--allowedTools",
+            "Edit(./**)",
+        ],
+        ("claude" | "claude-code", true) => &[
+            "--permission-mode",
+            "dontAsk",
+            "--allowedTools",
+            "Edit(./**)",
+            "Bash",
+        ],
+        ("codex", false) => &[
+            "--sandbox",
+            "workspace-write",
+            "--ask-for-approval",
+            "never",
+        ],
+        ("codex", true) => &[
+            "--sandbox",
+            "workspace-write",
+            "--ask-for-approval",
+            "never",
+            "-c",
+            "sandbox_workspace_write.network_access=true",
+        ],
+        ("agy" | "antigravity", false) => &["--mode", "accept-edits"],
+        ("agy" | "antigravity", true) => &["--dangerously-skip-permissions"],
+        _ => &[],
+    };
+    args.iter().map(|arg| (*arg).to_owned()).collect()
+}
+
+fn with_unattended_access(
+    mut launch: LaunchCommand,
+    agent: &str,
+    access: Option<&str>,
+) -> LaunchCommand {
+    if let Some(access) = access {
+        launch.arguments.extend(unattended_args(agent, access));
+    }
+    launch
+}
+
+/// Environment key a launch sets to start an agent with its project's trust level, `edits` or
+/// `full`. Someone is watching these chats, so see [`project_trust_args`] rather than
+/// [`unattended_args`]. A run that sets [`UNATTENDED_ENV`] ignores it.
+pub const PROJECT_TRUST_ENV: &str = "NOYCE_PROJECT_TRUST";
+
+/// Looks up the trust level (`edits`/`full`) of the project a launch works in, given the host
+/// id, the agent and the folder. The daemon installs it; `None` means Ask (no flags).
+pub type ProjectTrustResolver = fn(&str, &str, &Path) -> Option<String>;
+
+static PROJECT_TRUST: std::sync::OnceLock<ProjectTrustResolver> = std::sync::OnceLock::new();
+
+/// Installs how launches in this process find their project's trust level. First call wins.
+pub fn set_project_trust_resolver(resolver: ProjectTrustResolver) {
+    let _ = PROJECT_TRUST.set(resolver);
+}
+
+/// Agent arguments for a chat someone watches in a trusted project (Project trust).
+/// Checked against the CLIs' own help (claude 2.1.240, codex 0.172, agy 1.5.24):
+///
+/// - `edits`: Claude Code accepts file edits in its folder (`acceptEdits`) and still asks
+///   before commands; Codex works in its `workspace-write` sandbox and asks only to go past
+///   it (`on-request`; it has no edits-only mode, so sandboxed commands run without asking);
+///   Antigravity accepts edits (`--mode accept-edits`).
+/// - `full`: as `edits`, and Claude Code may run any command (`Bash`), Codex's sandboxed
+///   commands may use the network, and Antigravity approves every tool.
+///
+/// `ask`, any other value, or an agent without a permission system Noyce can set (OpenCode,
+/// whose default already allows everything, and any other CLI) adds nothing.
+#[must_use]
+pub fn project_trust_args(agent: &str, level: &str) -> Vec<String> {
+    let full = match level {
+        "edits" => false,
+        "full" => true,
+        _ => return Vec::new(),
+    };
+    let args: &[&str] = match (agent, full) {
+        ("claude" | "claude-code", false) => &["--permission-mode", "acceptEdits"],
+        // `--allowedTools` takes several values: the option after it ends the list, so a
+        // first message that follows the arguments is never read as a tool name.
+        ("claude" | "claude-code", true) => {
+            &["--allowedTools", "Bash", "--permission-mode", "acceptEdits"]
+        }
+        ("codex", false) => &[
+            "--sandbox",
+            "workspace-write",
+            "--ask-for-approval",
+            "on-request",
+        ],
+        ("codex", true) => &[
+            "--sandbox",
+            "workspace-write",
+            "--ask-for-approval",
+            "on-request",
+            "-c",
+            "sandbox_workspace_write.network_access=true",
+        ],
+        ("agy" | "antigravity", _) => {
+            return unattended_args(agent, if full { "commands" } else { "edits" });
+        }
+        _ => &[],
+    };
+    args.iter().map(|arg| (*arg).to_owned()).collect()
+}
+
+/// A launch with its project's trust arguments; an unattended run keeps only its own.
+fn with_project_trust(
+    mut launch: LaunchCommand,
+    agent: &str,
+    unattended: Option<&str>,
+    trust: Option<&str>,
+) -> LaunchCommand {
+    if let (None, Some(level)) = (unattended, trust) {
+        launch.arguments.extend(project_trust_args(agent, level));
+    }
+    launch
+}
+
+/// The trust entry a launch adds, unless the caller already chose one or the run is unattended.
+fn project_trust_env(
+    session_id: &str,
+    agent: &str,
+    repo: &Path,
+    env: &[(String, String)],
+) -> Option<(String, String)> {
+    if env
+        .iter()
+        .any(|(key, _)| key == UNATTENDED_ENV || key == PROJECT_TRUST_ENV)
+    {
+        return None;
+    }
+    let level = PROJECT_TRUST.get()?(session_id, agent, repo)?;
+    Some((PROJECT_TRUST_ENV.to_owned(), level))
+}
+
 fn attachment_key_path(sessions: &Path, host: &str) -> PathBuf {
     sessions.join(format!("{host}.attachments"))
 }
@@ -194,19 +362,28 @@ fn attachment_folder_key_in(sessions: &Path, host: &str) -> String {
 
 /// Appends [`attachment_access_args`] for this chat's attachment folder, creating it first so
 /// the agent accepts it. If the folder cannot be made the agent still starts and asks before
-/// reading an attachment instead.
+/// reading an attachment instead. A run nobody is watching (`unattended`) gets no attachments,
+/// and a second folder made Antigravity write "here" files into it instead of the worktree.
 fn with_attachment_access(
     mut launch: LaunchCommand,
     session_id: &str,
     agent: &str,
     repo: &Path,
+    unattended: bool,
 ) -> LaunchCommand {
+    if unattended {
+        return launch;
+    }
     let dir = noyce_platform::session_attachments_dir_in(
         &noyce_platform::attachments_root(),
         &attachment_folder_key_in(&sessions_dir(), session_id),
     );
     let args = attachment_access_args(agent, repo, &dir);
     if !args.is_empty() && std::fs::create_dir_all(&dir).is_ok() {
+        // Claude Code asks about every new `--add-dir` folder; this one is Noyce's own.
+        if matches!(agent, "claude" | "claude-code") && wsl::target(repo).is_none() {
+            claude_trust::trust_attachments_folder();
+        }
         launch.arguments.extend(args);
     }
     launch
@@ -376,6 +553,15 @@ fn remove_session_files(path: &Path) {
     let _ = fs::remove_file(path);
     let _ = fs::remove_file(path.with_extension("pty.log"));
     let _ = fs::remove_file(path.with_extension("attachments"));
+    // The launch's Noyce tools config sits beside the sessions folder, in Noyce's data folder.
+    let sessions = path.parent().filter(|dir| dir.ends_with("sessions"));
+    if let (Some(home), Some(id)) = (
+        sessions.and_then(Path::parent),
+        path.file_stem().and_then(|stem| stem.to_str()),
+    ) {
+        let _ = fs::remove_file(agent_tools::config_path(home, id));
+        let _ = fs::remove_file(mcp_servers::record_path(home, id));
+    }
 }
 
 /// Why a hosted agent ended, so the chat can say what happened.
@@ -529,6 +715,7 @@ fn prune_old_exit_info(dir: &Path) {
                 .is_some_and(|age| age > EXIT_INFO_MAX_AGE)
         {
             let _ = fs::remove_file(&path);
+            let _ = fs::remove_file(dir.join(format!("{id}.lastwords")));
         }
     }
 }
@@ -924,10 +1111,30 @@ pub async fn run_pty_host_with_env(
     } else {
         None
     };
+    let unattended = env_overrides
+        .iter()
+        .find(|(key, _)| key == UNATTENDED_ENV)
+        .map(|(_, value)| value.clone());
+    let trust = env_overrides
+        .iter()
+        .find(|(key, _)| key == PROJECT_TRUST_ENV)
+        .map(|(_, value)| value.clone());
     let child_cwd = custom.as_ref().map_or(repo, |launch| launch.cwd.as_path());
-    let env_overrides = custom
+    let mut child_env = custom
         .as_ref()
-        .map_or(env_overrides, |launch| launch.env.as_slice());
+        .map_or(env_overrides, |launch| launch.env.as_slice())
+        .to_vec();
+    // `noyce` commands the agent runs (`noyce proof add`) know which chat started it.
+    child_env.extend(agent_tools::launch_env_for(session_id, repo));
+    // Values the managed MCP servers' entries refer to (`${NOYCE_MCP_...}`).
+    if custom.is_none() && override_command.is_none() {
+        child_env.extend(
+            mcp_servers::current_plan(agent, repo, false)
+                .map(|plan| plan.env)
+                .unwrap_or_default(),
+        );
+    }
+    let env_overrides = child_env.as_slice();
     let token = {
         let mut bytes = [0u8; 32];
         getrandom::fill(&mut bytes).map_err(|e| Error::Process(e.to_string()))?;
@@ -954,8 +1161,28 @@ pub async fn run_pty_host_with_env(
         } else if let Some((c, a)) = override_command {
             (c.to_owned(), a.iter().map(|s| (*s).to_owned()).collect())
         } else {
-            let launch = with_attachment_access(
-                launch_with_effort(agent, repo, model, resume_id, effort)?,
+            let launch = agent_tools::attach(
+                with_attachment_access(
+                    with_unattended_access(
+                        with_project_trust(
+                            web_access::with_web_access(
+                                launch_with_effort(agent, repo, model, resume_id, effort)?,
+                                agent,
+                                unattended.is_some(),
+                                env_overrides,
+                            ),
+                            agent,
+                            unattended.as_deref(),
+                            trust.as_deref(),
+                        ),
+                        agent,
+                        unattended.as_deref(),
+                    ),
+                    session_id,
+                    agent,
+                    repo,
+                    unattended.is_some(),
+                ),
                 session_id,
                 agent,
                 repo,
@@ -1006,8 +1233,28 @@ pub async fn run_pty_host_with_env(
         } else if let Some((c, a)) = override_command {
             (c.to_owned(), a.iter().map(|s| (*s).to_owned()).collect())
         } else {
-            let launch = with_attachment_access(
-                launch_with_effort(agent, repo, model, resume_id, effort)?,
+            let launch = agent_tools::attach(
+                with_attachment_access(
+                    with_unattended_access(
+                        with_project_trust(
+                            web_access::with_web_access(
+                                launch_with_effort(agent, repo, model, resume_id, effort)?,
+                                agent,
+                                unattended.is_some(),
+                                env_overrides,
+                            ),
+                            agent,
+                            unattended.as_deref(),
+                            trust.as_deref(),
+                        ),
+                        agent,
+                        unattended.as_deref(),
+                    ),
+                    session_id,
+                    agent,
+                    repo,
+                    unattended.is_some(),
+                ),
                 session_id,
                 agent,
                 repo,
@@ -1242,6 +1489,7 @@ pub(crate) async fn serve_host(parts: HostParts<'_>) -> Result<(), Error> {
     save_session_record(&record)?;
 
     let last_ctrl_c = Arc::new(Mutex::new(None));
+    let final_screen = Arc::clone(&scrollback);
     let state = Arc::new(HostState {
         agent: agent.to_owned(),
         token,
@@ -1308,7 +1556,56 @@ pub(crate) async fn serve_host(parts: HostParts<'_>) -> Result<(), Error> {
     }
     write_exit_info(&session_id_clean, &exit);
     remove_session_record(&session_id_clean);
+    let words = (exit.reason == ExitReason::Exited)
+        .then(|| {
+            final_screen
+                .lock()
+                .ok()
+                .and_then(|output| last_error_line(&output.screen_rows()))
+        })
+        .flatten();
+    write_last_words(&sessions_dir(), &session_id_clean, words.as_deref());
     Ok(())
+}
+
+/// The agent's own error line from its final screen, such as Codex's
+/// "Error: account/read failed: ...", so a run that ends can say why.
+fn last_error_line(rows: &[String]) -> Option<String> {
+    rows.iter()
+        .map(|row| row.trim())
+        .filter(|row| !row.is_empty())
+        .rev()
+        .take(12)
+        .find_map(|row| {
+            let at = row.to_lowercase().find("error")?;
+            Some(row[at..].chars().take(300).collect())
+        })
+}
+
+fn write_last_words(dir: &Path, session_id: &str, words: Option<&str>) {
+    if !valid_session_id(session_id) {
+        return;
+    }
+    let path = dir.join(format!("{session_id}.lastwords"));
+    match words {
+        Some(words) => {
+            let _ = noyce_platform::write_private_file(&path, words.as_bytes());
+        }
+        None => {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+/// The error line an agent showed as it quit by itself, if it showed one.
+#[must_use]
+pub fn read_last_words(session_id: &str) -> Option<String> {
+    if !valid_session_id(session_id) {
+        return None;
+    }
+    fs::read_to_string(sessions_dir().join(format!("{session_id}.lastwords")))
+        .ok()
+        .filter(|words| !words.trim().is_empty())
 }
 
 fn valid_loopback_headers(headers: &HeaderMap) -> bool {
@@ -1494,7 +1791,11 @@ fn permission_marks(agent: &str) -> &'static [&'static str] {
 fn trust_marks(agent: &str) -> &'static [&'static str] {
     match agent {
         "claude" | "claude-code" => &["yes, i trust this folder"],
-        "codex" => &["do you trust the contents of this directory"],
+        // Codex 0.172 and later: "Folder access ... Trust this folder? ... 1. Trust and continue".
+        "codex" => &[
+            "do you trust the contents of this directory",
+            "trust this folder?",
+        ],
         _ => &["do you trust the contents of this project?"],
     }
 }
@@ -1507,6 +1808,7 @@ fn setup_marks(agent: &str) -> (&'static [&'static str], &'static [&'static str]
             &[
                 "hooks are new or changed",
                 "do you trust the contents of this directory",
+                "trust this folder?",
                 "skip until next version",
                 "enter to submit answer",
             ],
@@ -1584,7 +1886,7 @@ fn affirmative_selected(text: &str, from: usize) -> bool {
         .any(|(at, mark)| {
             let rest = text[at + mark.len_utf8()..].trim_start();
             let rest = rest.strip_prefix("1.").map_or(rest, str::trim_start);
-            rest.starts_with("yes")
+            rest.starts_with("yes") || rest.starts_with("trust and continue")
         })
 }
 
@@ -1816,12 +2118,19 @@ fn composer_has_unsubmitted_prompt_from_rows(
     let Some(pos) = marker_pos else {
         return false;
     };
-    bottom[pos..].contains(&needle)
+    // Claude Code folds a long paste into "[Pasted text #1 +10 lines]" in the composer.
+    let folded = matches!(agent, "claude" | "claude-code")
+        && prompt.trim().lines().count() > 1
+        && bottom[pos..].contains("[pasted text #");
+    bottom[pos..].contains(&needle) || folded
 }
 
 #[derive(Debug, Deserialize)]
 struct RetryEnterRequest {
     prompt: String,
+    /// Paste the prompt again when the screen proves it never arrived.
+    #[serde(default)]
+    resend: bool,
 }
 
 fn authorize_loopback(headers: &HeaderMap, expected_token: &str) -> Result<(), StatusCode> {
@@ -1893,10 +2202,59 @@ async fn host_retry_enter_handler(
                 &payload.prompt,
             )
         });
-    if !confirmed {
+    if confirmed {
+        return send_enter_with_ack(&state).await;
+    }
+    let lost = payload.resend
+        && !state.protocol
+        && state.scrollback.lock().is_ok_and(|output| {
+            prompt_never_arrived(
+                &state.agent,
+                &output.screen_rows(),
+                output.len(),
+                &payload.prompt,
+            )
+        });
+    if !lost {
         return StatusCode::CONFLICT;
     }
-    send_enter_with_ack(&state).await
+    let pasted = send_keys_with_ack(
+        &state,
+        format!("\x1b[200~{}\x1b[201~", payload.prompt).as_bytes(),
+    )
+    .await;
+    if pasted != StatusCode::OK {
+        return pasted;
+    }
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    if state.agent == "codex" {
+        let _ = send_keys_with_ack(&state, b"\x1b[F").await;
+    }
+    match send_enter_with_ack(&state).await {
+        StatusCode::OK => StatusCode::ACCEPTED,
+        other => other,
+    }
+}
+
+/// True when the agent sits at its ready prompt and its screen shows no trace of `prompt`:
+/// a paste sent while the agent was still drawing its start-up (Antigravity redraws for a
+/// news banner) can vanish without a sign. Whitespace is ignored so wrapped rows still match.
+fn prompt_never_arrived(agent: &str, rows: &[String], bytes_len: usize, prompt: &str) -> bool {
+    if startup_needs_setup_from_rows(agent, rows, bytes_len) {
+        return false;
+    }
+    let squash = |text: &str| -> String {
+        text.chars()
+            .filter(|c| !c.is_whitespace())
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let needle: String = squash(prompt).chars().take(16).collect();
+    if needle.chars().count() < 3 {
+        return false;
+    }
+    let recent = screen_text_from_rows(rows);
+    last_ready(agent, &recent).is_some() && !squash(&rows.join("")).contains(&needle)
 }
 
 async fn host_confirm_model_switch_handler(
@@ -2224,7 +2582,23 @@ async fn launch_session_with_resume_and_env(
     let ports = tokio::task::spawn_blocking(move || worktree_ports::environment(&workspace))
         .await
         .map_err(|_| Error::Process("Could not assign development ports because the allocation task stopped. Retry the launch.".into()))??;
-    let env_overrides = env_overrides.iter().chain(&ports).collect::<Vec<_>>();
+    // The project's trust level (it may read the folder's git files, so off the async thread).
+    let trust = {
+        let (id, agent, repo, env) = (
+            session_id.to_owned(),
+            agent.to_owned(),
+            repo.to_owned(),
+            env_overrides.to_vec(),
+        );
+        tokio::task::spawn_blocking(move || project_trust_env(&id, &agent, &repo, &env))
+            .await
+            .unwrap_or_default()
+    };
+    let env_overrides = env_overrides
+        .iter()
+        .chain(&ports)
+        .chain(&trust)
+        .collect::<Vec<_>>();
     let exe = std::env::current_exe().map_err(Error::Io)?;
 
     let mut args = vec![
@@ -2377,6 +2751,26 @@ pub async fn retry_enter(record: &SessionRecord, prompt: &str) -> Result<bool, E
     match response.status() {
         StatusCode::OK => Ok(true),
         StatusCode::CONFLICT => Ok(false),
+        other => Err(Error::Process(format!("retry-enter status {other}"))),
+    }
+}
+
+/// Pastes `prompt` again only if the host's screen shows the agent ready with no trace of it
+/// (`Ok(false)` otherwise, including when the prompt still waits for Enter, which is pressed).
+///
+/// # Errors
+/// Returns [`Error`] if the host cannot be reached or rejects authentication.
+pub async fn resend_lost_prompt(record: &SessionRecord, prompt: &str) -> Result<bool, Error> {
+    let response = host_client()?
+        .post(format!("http://127.0.0.1:{}/retry-enter", record.port))
+        .bearer_auth(&record.token)
+        .json(&serde_json::json!({ "prompt": prompt, "resend": true }))
+        .send()
+        .await
+        .map_err(|e| Error::Process(e.to_string()))?;
+    match response.status() {
+        StatusCode::ACCEPTED => Ok(true),
+        StatusCode::OK | StatusCode::CONFLICT => Ok(false),
         other => Err(Error::Process(format!("retry-enter status {other}"))),
     }
 }
@@ -3137,6 +3531,13 @@ mod tests {
         let moved = b"Quick safety check\r\n   No, exit\r\n > Yes, I trust this folder\r\n Enter to confirm";
         assert_eq!(trust("claude-code", moved), Some(true));
         assert_eq!(trust("claude-code", CLAUDE_READY), None);
+        // Codex 0.172 asks in other words, with "Trust and continue" first.
+        let folder_access = "  Folder access\r\n  C:\\work\\app\r\n  Trust this folder? Codex can read, edit, and run files here, subject to your permission settings.\r\n\u{203a} 1. Trust and continue\r\n  2. Back to Agent Command Center\r\n  enter continue \u{b7} esc back";
+        assert_eq!(
+            blocker("codex", folder_access.as_bytes()),
+            Some(SetupBlocker::TrustFolder)
+        );
+        assert_eq!(trust("codex", folder_access.as_bytes()), Some(true));
         let codex = "Do you trust the contents of this directory?\r\n\u{203a} 1. Yes, continue\r\n  2. No, quit";
         assert_eq!(
             blocker("codex", codex.as_bytes()),
@@ -3688,6 +4089,106 @@ mod tests {
     }
 
     #[test]
+    fn unattended_runs_get_non_blocking_permission_arguments_per_agent() {
+        // Checked against the CLIs' own help: claude 2.1.x `--permission-mode` choices include
+        // dontAsk; codex 0.172 `--sandbox`/`--ask-for-approval`; agy 1.5 `--mode accept-edits`.
+        let edits = |agent| unattended_args(agent, "edits");
+        let commands = |agent| unattended_args(agent, "commands");
+        assert_eq!(
+            edits("claude-code"),
+            [
+                "--permission-mode",
+                "dontAsk",
+                "--allowedTools",
+                "Edit(./**)"
+            ]
+        );
+        assert_eq!(commands("claude").last().map(String::as_str), Some("Bash"));
+        assert_eq!(
+            edits("codex"),
+            [
+                "--sandbox",
+                "workspace-write",
+                "--ask-for-approval",
+                "never"
+            ]
+        );
+        assert!(commands("codex").contains(&"sandbox_workspace_write.network_access=true".into()));
+        assert!(!commands("codex").iter().any(|arg| arg.contains("danger")));
+        assert_eq!(edits("antigravity"), ["--mode", "accept-edits"]);
+        assert!(unattended_args("claude", "anything").is_empty());
+        assert!(unattended_args("opencode", "edits").is_empty());
+        // Only a run that asks for it gets them; an ordinary chat launch is unchanged.
+        let repo = tempfile::tempdir().unwrap();
+        let base = launch_command("codex", repo.path(), None).unwrap();
+        assert_eq!(with_unattended_access(base.clone(), "codex", None), base);
+        assert_eq!(
+            with_unattended_access(base, "codex", Some("edits")).arguments,
+            edits("codex")
+        );
+    }
+
+    #[test]
+    fn project_trust_levels_map_to_each_agents_own_permission_arguments() {
+        // Someone watches these chats, so nothing is refused silently (no `dontAsk`) and
+        // Codex may still ask to go past its sandbox (`on-request`, never `never`).
+        let edits = |agent| project_trust_args(agent, "edits");
+        let full = |agent| project_trust_args(agent, "full");
+        assert_eq!(edits("claude-code"), ["--permission-mode", "acceptEdits"]);
+        assert_eq!(
+            full("claude"),
+            ["--allowedTools", "Bash", "--permission-mode", "acceptEdits"]
+        );
+        assert_eq!(
+            edits("codex"),
+            [
+                "--sandbox",
+                "workspace-write",
+                "--ask-for-approval",
+                "on-request"
+            ]
+        );
+        assert!(full("codex").contains(&"sandbox_workspace_write.network_access=true".into()));
+        for agent in ["codex", "claude", "agy"] {
+            for args in [edits(agent), full(agent)] {
+                assert!(
+                    !args
+                        .iter()
+                        .any(|arg| arg.contains("bypass") || arg == "dontAsk")
+                );
+                assert!(!args.iter().any(|arg| arg == "danger-full-access"));
+            }
+        }
+        assert_eq!(edits("antigravity"), ["--mode", "accept-edits"]);
+        assert_eq!(full("agy"), ["--dangerously-skip-permissions"]);
+        for agent in ["opencode", "generic-cli:aider", "terminal"] {
+            assert!(edits(agent).is_empty() && full(agent).is_empty(), "{agent}");
+        }
+        assert!(project_trust_args("claude", "ask").is_empty());
+        assert!(project_trust_args("claude", "commands").is_empty());
+
+        // Trust adds to an attended launch; an unattended run keeps only its own arguments.
+        let repo = tempfile::tempdir().unwrap();
+        let base = launch_command("claude", repo.path(), Some("opus")).unwrap();
+        assert_eq!(with_project_trust(base.clone(), "claude", None, None), base);
+        let trusted = with_project_trust(base.clone(), "claude", None, Some("full"));
+        assert_eq!(trusted.arguments[..2], ["--model", "opus"]);
+        assert_eq!(trusted.arguments[2..], full("claude")[..]);
+        assert_eq!(
+            with_project_trust(base, "claude", Some("edits"), Some("full")).arguments,
+            ["--model", "opus"]
+        );
+        // A caller's own choice, or an unattended run, is never second-guessed by the lookup.
+        let env = |key: &str| vec![(key.to_owned(), "edits".to_owned())];
+        for key in [UNATTENDED_ENV, PROJECT_TRUST_ENV] {
+            assert_eq!(
+                project_trust_env("h", "claude", repo.path(), &env(key)),
+                None
+            );
+        }
+    }
+
+    #[test]
     fn rejects_unknown_agent_and_nonexistent_workspace() {
         let repo = tempfile::tempdir().unwrap();
         assert!(launch_command("unknown", repo.path(), None).is_err());
@@ -3951,12 +4452,77 @@ mod tests {
             CLAUDE_READY,
             "fix the build"
         ));
+        let mut folded = CLAUDE_READY.to_vec();
+        folded.extend_from_slice(b" [Pasted text #1 +10 lines]");
+        assert!(composer_has_unsubmitted_prompt(
+            "claude-code",
+            &folded,
+            "fix the build\nand run the tests"
+        ));
+        assert!(!composer_has_unsubmitted_prompt(
+            "claude-code",
+            &folded,
+            "fix the build"
+        ));
         let mut dialog_with_prompt = CLAUDE_TRUST.to_vec();
         dialog_with_prompt.extend_from_slice(b"\r\n> fix the build");
         assert!(!composer_has_unsubmitted_prompt(
             "claude-code",
             &dialog_with_prompt,
             "fix the build"
+        ));
+    }
+
+    #[test]
+    fn the_last_error_an_agent_printed_is_kept() {
+        let rows = [
+            "Unsent draft:".to_owned(),
+            "Create a file named quit-codex-03Error: account/read failed: workspace routing discovery failed (code -32603)".to_owned(),
+            String::new(),
+        ];
+        assert_eq!(
+            last_error_line(&rows).as_deref(),
+            Some("Error: account/read failed: workspace routing discovery failed (code -32603)")
+        );
+        assert_eq!(last_error_line(&["? for shortcuts".to_owned()]), None);
+        let dir = tempfile::tempdir().expect("dir");
+        write_last_words(dir.path(), "run-a", Some("Error: x"));
+        assert!(dir.path().join("run-a.lastwords").exists());
+        write_last_words(dir.path(), "run-a", None);
+        assert!(!dir.path().join("run-a.lastwords").exists());
+    }
+
+    #[test]
+    fn a_prompt_lost_during_start_up_is_seen_only_when_absent() {
+        let ready = |extra: &str| {
+            vec![
+                "  Antigravity CLI 1.5.24".to_owned(),
+                format!("> {extra}"),
+                "? for shortcuts      accept-edits".to_owned(),
+            ]
+        };
+        let prompt = "Write a 300 word summary of this project";
+        assert!(prompt_never_arrived(
+            "antigravity",
+            &ready(""),
+            4000,
+            prompt
+        ));
+        assert!(!prompt_never_arrived(
+            "antigravity",
+            &ready("Write a 300 word sum"),
+            4000,
+            prompt
+        ));
+        let mut wrapped = ready("");
+        wrapped.insert(1, "> Write a 300 wo".to_owned());
+        wrapped.insert(2, "rd summary of this project".to_owned());
+        assert!(!prompt_never_arrived("antigravity", &wrapped, 4000, prompt));
+        assert!(!prompt_never_arrived(
+            "antigravity",
+            &["Antigravity CLI 1.5.24".to_owned()],
+            4000,
+            prompt
         ));
     }
 
@@ -3992,7 +4558,8 @@ mod tests {
                 headers.clone(),
                 State(Arc::clone(&state)),
                 Json(RetryEnterRequest {
-                    prompt: "fix the build".into()
+                    prompt: "fix the build".into(),
+                    resend: false,
                 })
             )
             .await,
@@ -4014,6 +4581,7 @@ mod tests {
                     State(state),
                     Json(RetryEnterRequest {
                         prompt: "fix the build".into(),
+                        resend: false,
                     }),
                 )
                 .await
@@ -4137,6 +4705,22 @@ mod attachment_access_tests {
             attachment_folder_key_in(sessions.path(), "host-b"),
             "host-b"
         );
+    }
+
+    #[test]
+    fn removing_a_session_removes_its_agent_tools_config() {
+        let home = tempfile::tempdir().unwrap();
+        let record = home.path().join("sessions").join("host-c.json");
+        let config = agent_tools::config_path(home.path(), "host-c");
+        let other = agent_tools::config_path(home.path(), "host-d");
+        fs::create_dir_all(record.parent().unwrap()).unwrap();
+        fs::create_dir_all(config.parent().unwrap()).unwrap();
+        for file in [&record, &config, &other] {
+            fs::write(file, "{}").unwrap();
+        }
+        remove_session_files(&record);
+        assert!(!record.exists() && !config.exists());
+        assert!(other.exists());
     }
 
     #[test]

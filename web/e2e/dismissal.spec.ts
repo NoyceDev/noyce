@@ -23,6 +23,17 @@ for (const width of [1440, 390]) {
     const selectors = ['.titlebar .chat-actions'];
     if (width === 1440) selectors.push('.titlebar .move-workspace-pane', '.add-pane', '.chat-approval-settings');
     for (const selector of selectors) {
+      if (selector === '.add-pane') {
+        // The Add pane menu is a button with a popup, not a details element.
+        const trigger = page.getByRole('button', { name: 'Add pane', exact: true });
+        await trigger.click();
+        await expect(trigger).toHaveAttribute('aria-expanded', 'true');
+        await expect(page.getByRole('group', { name: 'Add pane' })).toBeVisible();
+        await page.mouse.click(2, 2);
+        await expect(trigger).toHaveAttribute('aria-expanded', 'false');
+        await expect(page.getByRole('group', { name: 'Add pane' })).toHaveCount(0);
+        continue;
+      }
       const menu = page.locator(selector).first();
       await menu.locator(':scope > summary').click();
       await expect(menu).toHaveAttribute('open', '');

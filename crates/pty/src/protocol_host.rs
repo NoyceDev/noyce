@@ -182,18 +182,20 @@ fn kind_for(agent: &str) -> Result<Kind, Error> {
 fn wsl_protocol_command(
     repo: &Path,
     name: &str,
-    subcommand: &str,
+    arguments: &[String],
+    env: &[(String, String)],
 ) -> Result<Option<std::process::Command>, Error> {
     let Some((distro, cwd)) = crate::wsl::target(repo) else {
         return Ok(None);
     };
-    let wrapped = crate::wsl::wrap(
+    let wrapped = crate::wsl::wrap_with_env(
         &distro,
         &cwd,
         &LaunchCommand {
             executable: name.to_owned(),
-            arguments: vec![subcommand.to_owned()],
+            arguments: arguments.to_vec(),
         },
+        env,
     )?;
     let mut command = std::process::Command::new(wrapped.executable);
     command.args(wrapped.arguments);
@@ -227,13 +229,53 @@ pub async fn run_protocol_host(
         Kind::Acp => ("agy", "acp"),
     };
     debug_assert_eq!(launch.executable, name);
-    let mut command = if let Some(std_command) = wsl_protocol_command(repo, name, subcommand)? {
+    // Noyce's tools: Codex takes root `-c` overrides before the subcommand; Antigravity reads
+    // its own MCP config, which is brought in step with the setting first.
+    // The managed MCP servers in scope go the same way for Codex, and in `session/new` for ACP.
+    let managed = crate::mcp_servers::current_plan(agent, repo, true);
+    let plan = managed.clone().unwrap_or_default();
+    let tools = crate::agent_tools::current_server(session_id, repo);
+    let mut arguments = match kind {
+        Kind::Codex => {
+            let mut args = tools
+                .as_ref()
+                .map(crate::agent_tools::ToolServer::codex_args)
+                .unwrap_or_default();
+            args.extend(plan.codex_args.iter().cloned());
+            // "Let agents use the web": a root `-c` like the others.
+            args.extend(crate::web_args(agent, false, crate::web_enabled()));
+            args
+        }
+        Kind::Acp => {
+            crate::agent_tools::sync_antigravity(session_id, repo);
+            // Servers come in `session/new` here, so entries a terminal launch wrote go first.
+            if managed.is_some() {
+                crate::agent_tools::sync_antigravity_managed(repo, &serde_json::Map::new());
+            }
+            crate::mcp_servers::set_acp_servers(plan.acp.clone());
+            Vec::new()
+        }
+    };
+    if managed.is_some() {
+        crate::mcp_servers::write_record(
+            session_id,
+            &crate::mcp_servers::record_for(agent, &plan, tools.is_some()),
+        );
+    }
+    arguments.push(subcommand.to_owned());
+    let mut env = crate::agent_tools::launch_env_for(session_id, repo);
+    env.extend(plan.env.iter().cloned());
+    let mut command = if let Some(std_command) = wsl_protocol_command(repo, name, &arguments, &env)?
+    {
         tokio::process::Command::from(std_command)
     } else {
         let mut command = tokio::process::Command::from(
             noyce_platform::executables::background_agent_command(name),
         );
-        command.arg(subcommand).current_dir(repo);
+        command
+            .args(&arguments)
+            .envs(env.iter().map(|(key, value)| (key, value)))
+            .current_dir(repo);
         command
     };
     command
@@ -397,6 +439,18 @@ async fn response_to<R: AsyncBufRead + Unpin>(
     lines: &mut tokio::io::Lines<R>,
     id: u64,
 ) -> Result<Value, Error> {
+    reply_to(lines, id).await?.map_err(rejected)
+}
+
+fn rejected(error: Value) -> Error {
+    Error::Process(format!("agent rejected start-up: {error}"))
+}
+
+/// [`response_to`], handing back the agent's error object instead of failing on it.
+async fn reply_to<R: AsyncBufRead + Unpin>(
+    lines: &mut tokio::io::Lines<R>,
+    id: u64,
+) -> Result<Result<Value, Value>, Error> {
     while let Some(line) = lines
         .next_line()
         .await
@@ -407,12 +461,86 @@ async fn response_to<R: AsyncBufRead + Unpin>(
         };
         if message.get("method").is_none() && message.get("id") == Some(&json!(id)) {
             if let Some(error) = message.get("error") {
-                return Err(Error::Process(format!("agent rejected start-up: {error}")));
+                return Ok(Err(error.clone()));
             }
-            return Ok(message.get("result").cloned().unwrap_or(Value::Null));
+            return Ok(Ok(message.get("result").cloned().unwrap_or(Value::Null)));
         }
     }
     Err(Error::Process("agent exited during start-up".to_owned()))
+}
+
+/// Shown when Antigravity needs a sign-in Noyce cannot do for the person.
+const AGY_NOT_SIGNED_IN: &str = "Antigravity is not signed in on this computer. Open a terminal, run agy and sign in, then start the chat again.";
+
+/// How long Antigravity may take to sign in with its saved credentials (about 12 seconds seen).
+const ACP_SIGN_IN_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Whether an ACP error asks the client to authenticate first.
+fn needs_sign_in(error: &Value) -> bool {
+    let message = error_text(error).to_ascii_lowercase();
+    ["authenticat", "sign in", "signed in", "login"]
+        .iter()
+        .any(|hint| message.contains(hint))
+}
+
+/// The ACP auth method that reuses the person's saved CLI sign-in: Google personal OAuth.
+/// Methods that need an API key, a business login or cloud credentials are never chosen.
+fn saved_sign_in_method(init: &Value) -> Option<String> {
+    let ids: Vec<&str> = init
+        .get("authMethods")?
+        .as_array()?
+        .iter()
+        .filter_map(|method| method.get("id").and_then(Value::as_str))
+        .collect();
+    ids.iter()
+        .find(|id| **id == "oauth-personal")
+        .or_else(|| {
+            ids.iter().find(|id| {
+                let id = id.to_ascii_lowercase();
+                id.contains("oauth") && !id.contains("business") && !id.contains("enterprise")
+            })
+        })
+        .map(|id| (*id).to_owned())
+}
+
+/// Opens an ACP session: `initialize`, then `session/new`. When the agent asks for sign-in it
+/// is authenticated with the person's saved sign-in and `session/new` is retried once; an agent
+/// that would need an interactive sign-in ends the launch with [`AGY_NOT_SIGNED_IN`].
+async fn open_acp_session<R, W>(
+    wire: &mut Wire<W>,
+    lines: &mut tokio::io::Lines<R>,
+    cwd: &str,
+) -> Result<Value, Error>
+where
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    acp_approvals::send_initialize(&mut wire.out, 1).await?;
+    let init = response_to(lines, 1).await?;
+    let params = json!({"cwd": cwd, "mcpServers": crate::mcp_servers::acp_servers()});
+    let id = wire.request("session/new", params.clone()).await?;
+    match reply_to(lines, id).await? {
+        Ok(session) => return Ok(session),
+        Err(error) if !needs_sign_in(&error) => return Err(rejected(error)),
+        Err(_) => {}
+    }
+    let not_signed_in = || Error::Process(AGY_NOT_SIGNED_IN.to_owned());
+    let method = saved_sign_in_method(&init).ok_or_else(not_signed_in)?;
+    let id = wire
+        .request("authenticate", json!({"methodId": method}))
+        .await?;
+    if !matches!(
+        tokio::time::timeout(ACP_SIGN_IN_WAIT, reply_to(lines, id)).await,
+        Ok(Ok(Ok(_)))
+    ) {
+        return Err(not_signed_in());
+    }
+    let id = wire.request("session/new", params).await?;
+    match reply_to(lines, id).await? {
+        Ok(session) => Ok(session),
+        Err(error) if needs_sign_in(&error) => Err(not_signed_in()),
+        Err(error) => Err(rejected(error)),
+    }
 }
 
 fn safe_model(model: &str) -> bool {
@@ -461,12 +589,7 @@ where
                 .map(str::to_owned)
         }
         Kind::Acp => {
-            acp_approvals::send_initialize(&mut wire.out, 1).await?;
-            response_to(&mut lines, 1).await?;
-            let id = wire
-                .request("session/new", json!({"cwd": ctx.cwd, "mcpServers": []}))
-                .await?;
-            let result = response_to(&mut lines, id).await?;
+            let result = open_acp_session(&mut wire, &mut lines, &ctx.cwd).await?;
             let session = result
                 .get("sessionId")
                 .and_then(Value::as_str)
@@ -789,7 +912,7 @@ mod tests {
     fn wsl_protocol_hosts_use_the_wsl_wrapper() {
         let repo = Path::new(r"\\wsl.localhost\Ubuntu-22.04\home\a\p");
         for (name, sub) in [("codex", "app-server"), ("agy", "acp")] {
-            let command = super::wsl_protocol_command(repo, name, sub)
+            let command = super::wsl_protocol_command(repo, name, &[sub.to_owned()], &[])
                 .expect("valid")
                 .expect("wsl");
             assert_eq!(command.get_program(), "wsl.exe");
@@ -813,14 +936,163 @@ mod tests {
             assert!(command.get_current_dir().is_none());
         }
         assert!(
-            super::wsl_protocol_command(Path::new("relative"), "codex", "app-server")
-                .expect("ok")
-                .is_none()
+            super::wsl_protocol_command(
+                Path::new("relative"),
+                "codex",
+                &["app-server".into()],
+                &[]
+            )
+            .expect("ok")
+            .is_none()
         );
     }
 
     use super::*;
     use tokio::io::{AsyncBufReadExt, BufReader, duplex};
+
+    /// Runs [`open_acp_session`] against a fake ACP agent whose answer to each request comes
+    /// from `answer(method, session_new_count)`; returns the outcome and the requests seen.
+    async fn open_against(answer: fn(&str, u32) -> Value) -> (Result<Value, Error>, Vec<String>) {
+        let (host_out, agent_in) = duplex(64 * 1024);
+        let (mut agent_out, host_in) = duplex(64 * 1024);
+        let agent = tokio::spawn(async move {
+            let mut lines = BufReader::new(agent_in).lines();
+            let (mut seen, mut news) = (Vec::new(), 0);
+            while let Ok(Some(line)) = lines.next_line().await {
+                let request: Value = serde_json::from_str(&line).expect("json");
+                let method = request["method"].as_str().unwrap_or_default().to_owned();
+                news += u32::from(method == "session/new");
+                let mut reply = answer(&method, news);
+                reply["jsonrpc"] = json!("2.0");
+                reply["id"] = request["id"].clone();
+                agent_out
+                    .write_all(format!("{reply}\n").as_bytes())
+                    .await
+                    .expect("write");
+                let method_id = request["params"]["methodId"].as_str().unwrap_or_default();
+                seen.push(format!(
+                    "{method}{}",
+                    if method_id.is_empty() {
+                        String::new()
+                    } else {
+                        format!(":{method_id}")
+                    }
+                ));
+            }
+            seen
+        });
+        let mut wire = Wire {
+            out: host_out,
+            next_id: 1,
+        };
+        let mut lines = BufReader::new(host_in).lines();
+        let result = open_acp_session(&mut wire, &mut lines, "C:/work").await;
+        drop(wire);
+        drop(lines);
+        (result, agent.await.expect("agent"))
+    }
+
+    fn agy_init() -> Value {
+        json!({"result": {"authMethods": [
+            {"id": "gemini-api-key", "name": "Gemini API key"},
+            {"id": "oauth-business", "name": "Log in with Gemini Enterprise"},
+            {"id": "oauth-personal", "name": "Log in with Google"}
+        ]}})
+    }
+
+    fn sign_in_required() -> Value {
+        json!({"error": {"code": -32000, "message": "Authentication required"}})
+    }
+
+    #[tokio::test]
+    async fn acp_session_opens_without_sign_in_when_none_is_needed() {
+        let (result, seen) = open_against(|method, _| match method {
+            "initialize" => agy_init(),
+            _ => json!({"result": {"sessionId": "s1"}}),
+        })
+        .await;
+        assert_eq!(result.expect("session")["sessionId"], "s1");
+        assert_eq!(seen, ["initialize", "session/new"]);
+    }
+
+    #[tokio::test]
+    async fn acp_signs_in_with_the_saved_google_login_then_retries_once() {
+        let (result, seen) = open_against(|method, news| match (method, news) {
+            ("initialize", _) => agy_init(),
+            ("session/new", 1) => sign_in_required(),
+            ("authenticate", _) => json!({"result": {}}),
+            _ => json!({"result": {"sessionId": "s2"}}),
+        })
+        .await;
+        assert_eq!(result.expect("session")["sessionId"], "s2");
+        assert_eq!(
+            seen,
+            [
+                "initialize",
+                "session/new",
+                "authenticate:oauth-personal",
+                "session/new"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn acp_that_cannot_sign_in_ends_with_a_clear_message() {
+        let failing: [fn(&str, u32) -> Value; 3] = [
+            // The saved sign-in is refused.
+            |method, _| match method {
+                "initialize" => agy_init(),
+                "authenticate" => json!({"error": {"code": -32000, "message": "login failed"}}),
+                _ => sign_in_required(),
+            },
+            // Signing in seems to work but the agent still asks for it.
+            |method, _| match method {
+                "initialize" => agy_init(),
+                "authenticate" => json!({"result": {}}),
+                _ => sign_in_required(),
+            },
+            // Only an API key is offered: never chosen.
+            |method, _| match method {
+                "initialize" => json!({"result": {"authMethods": [{"id": "gemini-api-key"}]}}),
+                _ => sign_in_required(),
+            },
+        ];
+        for answer in failing {
+            let (result, seen) = open_against(answer).await;
+            let error = result.expect_err("not signed in").to_string();
+            assert!(error.contains(AGY_NOT_SIGNED_IN), "{error}");
+            assert!(!seen.iter().any(|request| request.contains("api-key")));
+            assert!(
+                seen.iter()
+                    .filter(|request| *request == "session/new")
+                    .count()
+                    <= 2
+            );
+        }
+    }
+
+    #[test]
+    fn wsl_protocol_agents_get_their_chat_in_the_environment() {
+        let repo = Path::new(r"\\wsl.localhost\Ubuntu\home\a\p");
+        let env = crate::agent_tools::launch_env("host-1", true, None);
+        let command = wsl_protocol_command(repo, "agy", &["acp".to_owned()], &env)
+            .expect("valid")
+            .expect("wsl");
+        let args: Vec<String> = command
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let at = args.iter().position(|a| a == "env").expect("env");
+        assert_eq!(
+            args[at + 1..],
+            [
+                "NOYCE_HOST_SESSION_ID=host-1",
+                "WSLENV=NOYCE_HOST_SESSION_ID",
+                "agy",
+                "acp"
+            ]
+        );
+    }
 
     fn feed(composer: &mut Composer, bytes: &[u8]) -> (Vec<String>, String) {
         let mut echo = Vec::new();

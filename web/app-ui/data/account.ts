@@ -6,7 +6,7 @@ import { forgetDevice } from '../../lib/remote-device';
 import { removeDevicePushBeforeSignOut } from '../../lib/notifications';
 import { RemoteLink } from './remote';
 import { chatFromRow, limitsFromViews, type RawProvider, type RawSession, type RawWindow } from './local';
-import { CHAT_PAGE, catalogModels, isHiddenProject, projectTotals, type ProviderModels, type Agent, type Approval, type Change, type Chat, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust, nothingToStop } from './source';
+import { CHAT_PAGE, catalogModels, isHiddenProject, projectTotals, type ProviderModels, type ActivityDismissRequest, type ActivityFeedPage, type ActivityFeedQuery, activityDismissBody, type Agent, type Approval, type Change, type Chat, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust, nothingToStop } from './source';
 import { diffStats } from './local';
 
 type Snapshot = {
@@ -54,6 +54,25 @@ export class AccountSource implements Source {
 
   get live(): boolean {
     return this.link.state === 'ready';
+  }
+
+  /**
+   * Changes the desktop announces over the live link, plus one "reload everything" each time
+   * the link comes back, since changes made while it was down were not heard.
+   */
+  onDataChanged(fn: (change: { topics: string[]; deleted?: string[]; chats?: string[] }) => void): () => void {
+    let wasLive = this.live;
+    const stopLink = this.link.onChange(() => {
+      const live = this.live;
+      if (live && !wasLive) fn({ topics: ['*'] });
+      wasLive = live;
+    });
+    const stopNotices = this.link.onDataChanged((change) => {
+      // A deleted chat must not come back from the last list this phone kept.
+      if (change.deleted.length && this.liveChats) this.liveChats = this.liveChats.filter((c) => !change.deleted.includes(c.id) && !change.deleted.includes(c.hostedId || ''));
+      fn(change);
+    });
+    return () => { stopLink(); stopNotices(); };
   }
 
   /** The newest snapshot for the selected desktop (or newest desktop), cached for 20 seconds. */
@@ -173,7 +192,30 @@ export class AccountSource implements Source {
   async approvals(): Promise<Approval[]> {
     if (!this.live) return [];
     const reply = await this.link.request({ type: 'approvals' }, 'approvals');
-    return ((reply.items as { id: string; session_id: string; summary?: string; tool?: string; native_session_scope?: string }[]) || []).map((i) => ({ id: i.id, chatId: i.session_id, summary: i.summary || i.tool || 'The agent wants to continue', nativeSessionScope: i.native_session_scope }));
+    return ((reply.items as { id: string; session_id: string; summary?: string; tool?: string; agent?: string; native_session_scope?: string }[]) || []).map((i) => ({ id: i.id, chatId: i.session_id, summary: i.summary || i.tool || 'The agent wants to continue', nativeSessionScope: i.native_session_scope, bot: i.agent === 'bot' }));
+  }
+
+  // The desktop's Activity feed, through the same Remote dispatcher the desktop app uses, so
+  // dismissals and Clear all are shared between the phone, the web console and the desktop.
+  async activityFeed(query: ActivityFeedQuery = {}): Promise<ActivityFeedPage> {
+    const reply = await this.link.request({
+      type: 'activity_feed',
+      ...(query.agent && query.agent !== 'all' ? { agent: query.agent } : {}),
+      ...(query.worktree && query.worktree !== 'all' ? { worktree: query.worktree } : {}),
+      needs_attention: Boolean(query.needsAttention),
+      page: query.page || 1,
+      limit: query.limit || 30,
+    }, 'activity_feed');
+    return reply as unknown as ActivityFeedPage;
+  }
+
+  async dismissActivity(request: ActivityDismissRequest): Promise<{ batch: string; dismissed: number }> {
+    const reply = await this.link.request({ type: 'activity_dismiss', ...activityDismissBody(request) }, 'activity_dismiss_ack');
+    return { batch: String(reply.batch || ''), dismissed: Number(reply.dismissed) || 0 };
+  }
+
+  async undoActivityDismiss(batch: string): Promise<void> {
+    await this.link.request({ type: 'activity_undo', batch }, 'activity_undo_ack');
   }
 
   async decide(id: string, allow: boolean, always: boolean | "provider_session"): Promise<void> {
@@ -213,8 +255,9 @@ export class AccountSource implements Source {
     throw new Error('Archive projects from the desktop app.');
   }
 
-  async deleteChat(): Promise<void> {
-    throw new Error('Delete chats from the desktop app.');
+  async deleteChat(id: string): Promise<void> {
+    // The same delete the desktop runs: a running agent is stopped first.
+    await this.command({ type: 'chat_presentation', session_id: id, action: 'delete' }, 'chat_presentation_ack');
   }
 
   async suggestion(current: Agent): Promise<Agent | null> {

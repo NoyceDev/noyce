@@ -7,6 +7,7 @@ import { remoteRequestParts } from '../../lib/remote-upload.mjs';
 import { supabase } from '../../lib/supabase';
 import { parseHostCapabilities, pickActiveHost, type HostCapabilities, type PairedHost } from './host-selection';
 import { ago } from '../ui/format';
+import { CommandError } from './source';
 
 export type LinkState = 'signed-out' | 'finding' | 'no-desktop' | 'approving' | 'connecting' | 'ready' | 'offline';
 
@@ -63,6 +64,7 @@ export class RemoteLink {
   capabilities: HostCapabilities | null = null;
   reason = '';
   private listeners = new Set<() => void>();
+  private changeListeners = new Set<(change: { topics: string[]; deleted: string[]; chats?: string[] }) => void>();
   private socket: WebSocket | null = null;
   private channel: Sealed | null = null;
   private waiters: Waiter[] = [];
@@ -79,6 +81,12 @@ export class RemoteLink {
   onChange(fn: () => void): () => void {
     this.listeners.add(fn);
     return () => this.listeners.delete(fn);
+  }
+
+  /** Change notices the desktop pushes over the link (see data/changes.ts); older desktops send none. */
+  onDataChanged(fn: (change: { topics: string[]; deleted: string[]; chats?: string[] }) => void): () => void {
+    this.changeListeners.add(fn);
+    return () => this.changeListeners.delete(fn);
   }
 
   /** Rebuilds the link now (the Reconnect button). */
@@ -169,6 +177,14 @@ export class RemoteLink {
   }
 
   private deliver(reply: Reply) {
+    // Not an answer to any request: the desktop telling this device that its data changed.
+    if (reply.type === 'changed') {
+      const topics = Array.isArray(reply.topics) ? reply.topics.map(String) : [];
+      const deleted = Array.isArray(reply.deleted) ? reply.deleted.map(String) : [];
+      const chats = Array.isArray(reply.chats) ? reply.chats.map(String) : undefined;
+      if (topics.length) this.changeListeners.forEach((fn) => fn({ topics, deleted, chats }));
+      return;
+    }
     if (reply.type === 'error') {
       // The desktop names the request an error answers; older desktops do not, so fall back to
       // the oldest request rather than leave it waiting.
@@ -176,7 +192,7 @@ export class RemoteLink {
       const waiter = named >= 0 ? this.waiters.splice(named, 1)[0] : typeof reply.request_type === 'string' ? undefined : this.waiters.shift();
       if (waiter) {
         clearTimeout(waiter.timer);
-        waiter.reject(new Error(typeof reply.message === 'string' ? reply.message : 'Your desktop refused that.'));
+        waiter.reject(new CommandError(reply));
       }
       return;
     }

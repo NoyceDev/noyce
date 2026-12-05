@@ -3,6 +3,10 @@
 //! Checks `{baseUrl}/downloads/latest.json` on daemon start and every 6 hours unless opted out,
 //! downloads verified installers in the background, and fails open on any error. Never executes
 //! an installer automatically; Electron installs only on explicit user click or quit.
+//!
+//! Only a desktop install whose platform has an installer in the manifest downloads one. A copy
+//! installed from npm, or a desktop with no installer for its platform (macOS and Linux today),
+//! still compares versions and reports a newer one with how to get it, never "up to date".
 
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
@@ -10,8 +14,8 @@ use std::time::Duration;
 
 use chrono::Utc;
 use noyce_core::update::{
-    UPDATE_CHECK_INTERVAL_SECS, UpdateManifest, UpdateStateKind, UpdateStatus,
-    is_allowed_release_url, is_newer_version, platform_target, safe_asset_filename,
+    NPM_UPDATE_COMMAND, UPDATE_CHECK_INTERVAL_SECS, UpdateManifest, UpdateMethod, UpdateStateKind,
+    UpdateStatus, is_allowed_release_url, is_newer_version, platform_target, safe_asset_filename,
     verify_ed25519_hex, verify_sha256_hex,
 };
 use noyce_platform::noyce_home;
@@ -28,11 +32,69 @@ static UPDATE_STATE: OnceLock<Arc<RwLock<UpdateStatus>>> = OnceLock::new();
 #[must_use]
 pub(crate) fn shared_state() -> &'static Arc<RwLock<UpdateStatus>> {
     UPDATE_STATE.get_or_init(|| {
-        Arc::new(RwLock::new(UpdateStatus::initial(
-            env!("CARGO_PKG_VERSION"),
-            true,
+        Arc::new(RwLock::new(with_method(
+            UpdateStatus::initial(env!("CARGO_PKG_VERSION"), true),
+            current_method(),
         )))
     })
+}
+
+/// How a copy whose executable is at `exe` on `os` updates. The npm launcher runs the binary
+/// from its platform package under `node_modules`; Windows desktop installs update in the app;
+/// every other copy is pointed at the downloads page.
+pub(crate) fn update_method_for(os: &str, exe: Option<&Path>) -> UpdateMethod {
+    if exe.is_some_and(|path| {
+        path.components()
+            .any(|part| part.as_os_str() == "node_modules")
+    }) {
+        return UpdateMethod::Npm;
+    }
+    if os == "windows" {
+        UpdateMethod::InApp
+    } else {
+        UpdateMethod::Download
+    }
+}
+
+fn current_method() -> UpdateMethod {
+    update_method_for(
+        std::env::consts::OS,
+        std::env::current_exe().ok().as_deref(),
+    )
+}
+
+fn downloads_page() -> String {
+    noyce_core::branding::branding().map_or_else(
+        || "https://noyce.dev/downloads".to_owned(),
+        |b| format!("{}/downloads", b.base_url.trim_end_matches('/')),
+    )
+}
+
+/// Records how this copy updates, with the page or command that does it.
+fn with_method(mut status: UpdateStatus, method: UpdateMethod) -> UpdateStatus {
+    status.method = method;
+    status.update_url = (method == UpdateMethod::Download).then(downloads_page);
+    status.update_command = (method == UpdateMethod::Npm).then(|| NPM_UPDATE_COMMAND.to_owned());
+    status
+}
+
+/// A newer version exists but nothing is downloaded: the person updates by `method`.
+fn available_status(
+    current_version: &str,
+    available_version: &str,
+    checked_at: &str,
+    method: UpdateMethod,
+) -> UpdateStatus {
+    with_method(
+        UpdateStatus {
+            state: UpdateStateKind::Available,
+            current_version: current_version.to_owned(),
+            available_version: Some(available_version.to_owned()),
+            last_checked_at: Some(checked_at.to_owned()),
+            ..UpdateStatus::initial(current_version, true)
+        },
+        method,
+    )
 }
 
 /// Starts the fail-open startup + 6-hour background update checker.
@@ -57,7 +119,11 @@ pub fn spawn(db: Arc<Mutex<Database>>) -> JoinHandle<()> {
             let mut next = check_and_stage_update(
                 &client,
                 &state,
-                enabled,
+                Check {
+                    enabled,
+                    manual: false,
+                    method: current_method(),
+                },
                 manifest_override.as_deref(),
                 &updates_dir,
                 env!("CARGO_PKG_VERSION"),
@@ -69,7 +135,8 @@ pub fn spawn(db: Arc<Mutex<Database>>) -> JoinHandle<()> {
     })
 }
 
-/// Triggers an immediate update check using the persisted opt-out preference.
+/// Checks now because the person asked. With automatic updates off it still checks the
+/// version, but downloads nothing.
 pub(crate) async fn check_now(db: &Arc<Mutex<Database>>) -> UpdateStatus {
     let enabled = is_update_enabled(db).await;
     let state = Arc::clone(shared_state());
@@ -81,15 +148,20 @@ pub(crate) async fn check_now(db: &Arc<Mutex<Database>>) -> UpdateStatus {
     };
     let updates_dir = noyce_home().join("updates");
     let manifest_override = manifest_override_from_env();
-    let next = check_and_stage_update(
+    let mut next = check_and_stage_update(
         &client,
         &state,
-        enabled,
+        Check {
+            enabled,
+            manual: true,
+            method: current_method(),
+        },
         manifest_override.as_deref(),
         &updates_dir,
         env!("CARGO_PKG_VERSION"),
     )
     .await;
+    next.auto_update_enabled = enabled;
     *state.write().await = next.clone();
     next
 }
@@ -131,18 +203,31 @@ fn default_manifest_url() -> Option<String> {
     noyce_core::branding::branding().map(|b| format!("{}/downloads/latest.json", b.base_url))
 }
 
+/// One update check: whether automatic updates are on, whether the person asked for it, and
+/// how this copy updates.
+#[derive(Debug, Clone, Copy)]
+struct Check {
+    enabled: bool,
+    manual: bool,
+    method: UpdateMethod,
+}
+
 async fn check_and_stage_update(
     client: &reqwest::Client,
     state: &Arc<RwLock<UpdateStatus>>,
-    enabled: bool,
+    check: Check,
     manifest_override: Option<&str>,
     updates_dir: &Path,
     current_version: &str,
 ) -> UpdateStatus {
-    if !enabled {
-        return UpdateStatus::initial(current_version, false);
+    if !check.enabled && !check.manual {
+        return with_method(UpdateStatus::initial(current_version, false), check.method);
     }
     let now = Utc::now().to_rfc3339();
+    // Every failure keeps saying how this copy updates.
+    let fail_open = |current: &str, at: &str, message: &str| {
+        with_method(fail_open(current, at, message), check.method)
+    };
     let Some(manifest_url) = manifest_override
         .map(str::to_owned)
         .or_else(default_manifest_url)
@@ -172,47 +257,52 @@ async fn check_and_stage_update(
     };
 
     // Adopt a republished relay URL on every successful fetch, even when this desktop is
-    // already up to date, so a relay migration doesn't need a new release to reach it.
-    crate::remote::set_manifest_relay_url(manifest.remote_relay_url.clone());
+    // already up to date, so a relay migration doesn't need a new release to reach it. A
+    // manifest older than this build (the site not yet redeployed for this release) still
+    // names the relay of an earlier release, so it never overrides the one bundled here.
+    crate::remote::set_manifest_relay_url(
+        manifest
+            .remote_relay_url
+            .clone()
+            .filter(|_| manifest_relay_applies(current_version, &manifest.version)),
+    );
 
     if !is_newer_version(current_version, &manifest.version) {
-        return UpdateStatus {
-            state: UpdateStateKind::UpToDate,
-            current_version: current_version.to_owned(),
-            available_version: None,
-            downloaded_path: None,
-            sha256: None,
-            auto_update_enabled: true,
-            last_checked_at: Some(now),
-            last_error: None,
-        };
+        return with_method(
+            UpdateStatus {
+                last_checked_at: Some(now),
+                ..UpdateStatus::initial(current_version, true)
+            },
+            check.method,
+        );
     }
 
-    let Some(target) = platform_target(std::env::consts::OS, std::env::consts::ARCH) else {
-        return UpdateStatus {
-            state: UpdateStateKind::Available,
-            current_version: current_version.to_owned(),
-            available_version: Some(manifest.version),
-            downloaded_path: None,
-            sha256: None,
-            auto_update_enabled: true,
-            last_checked_at: Some(now),
-            last_error: None,
-        };
+    // Only an in-app install downloads an installer; npm and download-page installs are told
+    // the version and how to get it.
+    if check.method != UpdateMethod::InApp {
+        return available_status(current_version, &manifest.version, &now, check.method);
+    }
+    // No installer for this platform in the manifest: the newer version is still real, so
+    // point at the downloads page rather than reporting this copy as current.
+    let Some(asset) = platform_target(std::env::consts::OS, std::env::consts::ARCH)
+        .and_then(|target| manifest.platforms.get(target))
+    else {
+        return available_status(
+            current_version,
+            &manifest.version,
+            &now,
+            UpdateMethod::Download,
+        );
     };
-
-    let Some(asset) = manifest.platforms.get(target) else {
-        return UpdateStatus {
-            state: UpdateStateKind::UpToDate,
-            current_version: current_version.to_owned(),
-            available_version: None,
-            downloaded_path: None,
-            sha256: None,
-            auto_update_enabled: true,
-            last_checked_at: Some(now),
-            last_error: None,
-        };
-    };
+    // Asked by hand with automatic updates off: report the version, download nothing.
+    if !check.enabled {
+        return available_status(
+            current_version,
+            &manifest.version,
+            &now,
+            UpdateMethod::InApp,
+        );
+    }
 
     if !url_is_trusted(&asset.url, manifest_override) {
         return fail_open(current_version, &now, "Update asset URL rejected.");
@@ -240,13 +330,7 @@ async fn check_and_stage_update(
         let mut guard = state.write().await;
         *guard = UpdateStatus {
             state: UpdateStateKind::Downloading,
-            current_version: current_version.to_owned(),
-            available_version: Some(manifest.version.clone()),
-            downloaded_path: None,
-            sha256: None,
-            auto_update_enabled: true,
-            last_checked_at: Some(now.clone()),
-            last_error: None,
+            ..available_status(current_version, &manifest.version, &now, check.method)
         };
     }
 
@@ -343,13 +427,14 @@ fn ready_status(
 ) -> UpdateStatus {
     UpdateStatus {
         state: UpdateStateKind::Ready,
-        current_version: current_version.to_owned(),
-        available_version: Some(available_version.to_owned()),
         downloaded_path: Some(path.to_string_lossy().into_owned()),
         sha256: Some(sha256.to_ascii_lowercase()),
-        auto_update_enabled: true,
-        last_checked_at: Some(checked_at.to_owned()),
-        last_error: None,
+        ..available_status(
+            current_version,
+            available_version,
+            checked_at,
+            UpdateMethod::InApp,
+        )
     }
 }
 
@@ -357,14 +442,16 @@ fn fail_open(current_version: &str, checked_at: &str, message: &str) -> UpdateSt
     tracing::warn!("update check failed open: {message}");
     UpdateStatus {
         state: UpdateStateKind::Error,
-        current_version: current_version.to_owned(),
-        available_version: None,
-        downloaded_path: None,
-        sha256: None,
-        auto_update_enabled: true,
         last_checked_at: Some(checked_at.to_owned()),
         last_error: Some(message.to_owned()),
+        ..UpdateStatus::initial(current_version, true)
     }
+}
+
+/// Whether a manifest's relay URL may replace the bundled one: only when the manifest is
+/// for this version or a newer one.
+fn manifest_relay_applies(current_version: &str, manifest_version: &str) -> bool {
+    !is_newer_version(manifest_version, current_version)
 }
 
 #[cfg(test)]
@@ -373,6 +460,241 @@ mod tests {
     use axum::{Router, routing::get};
     use serde_json::json;
     use sha2::{Digest, Sha256};
+
+    fn background(enabled: bool, method: UpdateMethod) -> Check {
+        Check {
+            enabled,
+            manual: false,
+            method,
+        }
+    }
+
+    #[test]
+    fn install_method_comes_from_where_the_binary_lives() {
+        let npm = Path::new("/usr/lib/node_modules/@noycedev/cli-linux-x64/bin/noyce");
+        assert_eq!(update_method_for("linux", Some(npm)), UpdateMethod::Npm);
+        let npm_win = Path::new(
+            r"C:\Users\a\AppData\Roaming\npm\node_modules\@noycedev\cli-win32-x64\bin\noyce.exe",
+        );
+        // Path parsing follows the host OS; on Windows the npm path must still read as npm.
+        if cfg!(windows) {
+            assert_eq!(
+                update_method_for("windows", Some(npm_win)),
+                UpdateMethod::Npm
+            );
+        }
+        let desktop_win =
+            Path::new(r"C:\Users\a\AppData\Local\noyce\app-2.0.0\resources\bin\noyce.exe");
+        assert_eq!(
+            update_method_for("windows", Some(desktop_win)),
+            UpdateMethod::InApp
+        );
+        let mac = Path::new("/Applications/Noyce.app/Contents/Resources/bin/noyce");
+        assert_eq!(
+            update_method_for("macos", Some(mac)),
+            UpdateMethod::Download
+        );
+        let deb = Path::new("/usr/lib/noyce/resources/bin/noyce");
+        assert_eq!(
+            update_method_for("linux", Some(deb)),
+            UpdateMethod::Download
+        );
+        assert_eq!(update_method_for("linux", None), UpdateMethod::Download);
+    }
+
+    /// Serves `/latest.json` naming `version` with an installer for this machine's platform,
+    /// and counts installer downloads.
+    async fn manifest_server(
+        version: &'static str,
+        with_this_platform: bool,
+    ) -> (
+        String,
+        Arc<std::sync::atomic::AtomicUsize>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let base = format!(
+            "http://127.0.0.1:{}",
+            listener.local_addr().expect("addr").port()
+        );
+        let installer = b"MZ-installer";
+        let sha: String = Sha256::digest(installer)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let target =
+            platform_target(std::env::consts::OS, std::env::consts::ARCH).unwrap_or("linux-x64");
+        let key = if with_this_platform {
+            target
+        } else {
+            "none-such"
+        };
+        let manifest = json!({
+            "version": version,
+            "platforms": { key: { "url": format!("{base}/Noyce-Setup.exe"), "sha256": sha } }
+        });
+        let downloads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = Arc::clone(&downloads);
+        let app = Router::new()
+            .route(
+                "/latest.json",
+                get(move || {
+                    let manifest = manifest.clone();
+                    async move { axum::Json(manifest) }
+                }),
+            )
+            .route(
+                "/Noyce-Setup.exe",
+                get(move || {
+                    counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    async move { installer.as_slice() }
+                }),
+            );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
+        (format!("{base}/latest.json"), downloads, server)
+    }
+
+    #[tokio::test]
+    async fn npm_and_download_page_installs_hear_of_a_newer_version_without_downloading() {
+        let (url, downloads, server) = manifest_server("9.9.9", true).await;
+        let client = reqwest::Client::new();
+        let temp = tempfile::tempdir().expect("tempdir");
+        let state = Arc::new(RwLock::new(UpdateStatus::initial("2.0.0", true)));
+
+        let npm = check_and_stage_update(
+            &client,
+            &state,
+            background(true, UpdateMethod::Npm),
+            Some(&url),
+            temp.path(),
+            "2.0.0",
+        )
+        .await;
+        assert_eq!(npm.state, UpdateStateKind::Available);
+        assert_eq!(npm.available_version.as_deref(), Some("9.9.9"));
+        assert_eq!(npm.method, UpdateMethod::Npm);
+        assert_eq!(npm.update_command.as_deref(), Some(NPM_UPDATE_COMMAND));
+        assert!(npm.downloaded_path.is_none());
+
+        let page = check_and_stage_update(
+            &client,
+            &state,
+            background(true, UpdateMethod::Download),
+            Some(&url),
+            temp.path(),
+            "2.0.0",
+        )
+        .await;
+        assert_eq!(page.state, UpdateStateKind::Available);
+        assert_eq!(page.method, UpdateMethod::Download);
+        assert!(
+            page.update_url
+                .as_deref()
+                .is_some_and(|u| u.ends_with("/downloads"))
+        );
+        assert!(page.downloaded_path.is_none());
+
+        assert_eq!(downloads.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(
+            std::fs::read_dir(temp.path())
+                .expect("dir")
+                .next()
+                .is_none(),
+            "nothing is staged"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn up_to_date_only_after_the_manifest_says_so() {
+        let (url, _, server) = manifest_server("2.0.0", false).await;
+        let client = reqwest::Client::new();
+        let temp = tempfile::tempdir().expect("tempdir");
+        let state = Arc::new(RwLock::new(UpdateStatus::initial("2.0.0", true)));
+        for method in [
+            UpdateMethod::InApp,
+            UpdateMethod::Npm,
+            UpdateMethod::Download,
+        ] {
+            let status = check_and_stage_update(
+                &client,
+                &state,
+                background(true, method),
+                Some(&url),
+                temp.path(),
+                "2.0.0",
+            )
+            .await;
+            assert_eq!(status.state, UpdateStateKind::UpToDate);
+            assert!(status.last_checked_at.is_some());
+            assert_eq!(status.method, method);
+        }
+        // An unreachable server is an error, never "up to date".
+        let offline = check_and_stage_update(
+            &client,
+            &state,
+            background(true, UpdateMethod::Npm),
+            Some("http://127.0.0.1:9/latest.json"),
+            temp.path(),
+            "2.0.0",
+        )
+        .await;
+        assert_eq!(offline.state, UpdateStateKind::Error);
+        assert_eq!(offline.method, UpdateMethod::Npm);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn an_in_app_install_with_no_installer_for_its_platform_is_sent_to_the_downloads_page() {
+        let (url, downloads, server) = manifest_server("9.9.9", false).await;
+        let client = reqwest::Client::new();
+        let temp = tempfile::tempdir().expect("tempdir");
+        let state = Arc::new(RwLock::new(UpdateStatus::initial("2.0.0", true)));
+        let status = check_and_stage_update(
+            &client,
+            &state,
+            background(true, UpdateMethod::InApp),
+            Some(&url),
+            temp.path(),
+            "2.0.0",
+        )
+        .await;
+        assert_eq!(status.state, UpdateStateKind::Available);
+        assert_eq!(status.available_version.as_deref(), Some("9.9.9"));
+        assert_eq!(status.method, UpdateMethod::Download);
+        assert!(status.update_url.is_some());
+        assert_eq!(downloads.load(std::sync::atomic::Ordering::SeqCst), 0);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_manual_check_with_automatic_updates_off_reports_but_never_downloads() {
+        let (url, downloads, server) = manifest_server("9.9.9", true).await;
+        let client = reqwest::Client::new();
+        let temp = tempfile::tempdir().expect("tempdir");
+        let state = Arc::new(RwLock::new(UpdateStatus::initial("2.0.0", false)));
+        let manual = Check {
+            enabled: false,
+            manual: true,
+            method: UpdateMethod::InApp,
+        };
+        let status =
+            check_and_stage_update(&client, &state, manual, Some(&url), temp.path(), "2.0.0").await;
+        assert_eq!(status.state, UpdateStateKind::Available);
+        assert_eq!(status.method, UpdateMethod::InApp);
+        assert!(status.downloaded_path.is_none());
+        assert_eq!(downloads.load(std::sync::atomic::Ordering::SeqCst), 0);
+        server.abort();
+    }
+
+    #[test]
+    fn an_older_manifest_never_replaces_the_bundled_relay() {
+        assert!(!manifest_relay_applies("2.0.0", "1.5.0"));
+        assert!(manifest_relay_applies("2.0.0", "2.0.0"));
+        assert!(manifest_relay_applies("2.0.0", "2.1.0"));
+    }
 
     // RFC 8032 test vector 1: public key and signature only, no private key.
     #[test]
@@ -461,7 +783,7 @@ mod tests {
         let disabled = check_and_stage_update(
             &client,
             &state,
-            false,
+            background(false, UpdateMethod::InApp),
             Some(&format!("{base}/good.json")),
             temp.path(),
             "0.9.4",
@@ -473,7 +795,7 @@ mod tests {
         let tampered = check_and_stage_update(
             &client,
             &state,
-            true,
+            background(true, UpdateMethod::InApp),
             Some(&format!("{base}/bad.json")),
             temp.path(),
             "0.9.4",
@@ -486,7 +808,7 @@ mod tests {
         let ready = check_and_stage_update(
             &client,
             &state,
-            true,
+            background(true, UpdateMethod::InApp),
             Some(&format!("{base}/good.json")),
             temp.path(),
             "0.9.4",

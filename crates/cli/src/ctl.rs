@@ -21,9 +21,28 @@ pub(crate) struct CtlGlobalOpts {
     /// Confirm mutating/destructive operations non-interactively.
     #[arg(long, short = 'y', global = true)]
     pub yes: bool,
-    /// HTTP request timeout in milliseconds.
-    #[arg(long, global = true, default_value_t = 10_000)]
-    pub timeout_ms: u64,
+    /// HTTP request timeout in milliseconds (default 10000; 35000 for browser actions).
+    #[arg(long, global = true)]
+    pub timeout_ms: Option<u64>,
+}
+
+/// Shown when no daemon has published its address (`daemon.json`) on this machine.
+pub(crate) const DAEMON_NOT_RUNNING: &str = "The Noyce daemon is not running, so this command has nothing to talk to. Open the Noyce app, or run `noyce daemon` in another terminal, then retry.";
+
+const DEFAULT_TIMEOUT_MS: u64 = 10_000;
+/// The daemon waits up to 30 s for the app to run a browser action; wait longer than that so
+/// its own clear "expired" reply arrives instead of a bare CLI timeout.
+const BROWSER_TIMEOUT_MS: u64 = 35_000;
+
+impl CtlGlobalOpts {
+    fn timeout_for(&self, command: &str) -> Duration {
+        let default = if command == "browser_agent" {
+            BROWSER_TIMEOUT_MS
+        } else {
+            DEFAULT_TIMEOUT_MS
+        };
+        Duration::from_millis(self.timeout_ms.unwrap_or(default).clamp(100, 120_000))
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -48,7 +67,8 @@ pub(crate) enum WorktreeAction {
         #[arg(long)]
         session: String,
     },
-    /// Recover a missing worktree directory.
+    /// Reconcile a worktree changed outside Noyce: forget it if its folder was deleted (files are
+    /// not restored), or record its new branch.
     Recover {
         #[arg(long)]
         session: String,
@@ -77,6 +97,8 @@ pub(crate) enum SessionAction {
         #[arg(long)]
         session: String,
     },
+    /// Export a whole chat as Markdown (for a manual handoff to another agent).
+    Export(crate::export::ExportArgs),
 }
 
 #[derive(Debug, Subcommand)]
@@ -115,26 +137,46 @@ pub(crate) enum ScheduleAction {
         #[arg(long)]
         session: String,
     },
-    /// Schedule a prompt for a session.
+    /// Schedule a prompt to send to a session after a delay.
     Create {
         #[arg(long)]
         session: String,
         #[arg(long)]
         prompt: String,
-        #[arg(long, default_value_t = 60)]
+        /// Seconds from now until the prompt is sent (1 to one year).
+        #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u64).range(1..=MAX_SCHEDULE_DELAY_SECONDS))]
         delay_seconds: u64,
     },
-    /// Cancel a scheduled prompt.
+    /// Cancel a scheduled prompt by the ID that `schedule create` or `schedule list` shows.
     Cancel {
         #[arg(long)]
         id: String,
+        /// Conversation the prompt belongs to (found from the ID when omitted).
+        #[arg(long)]
+        session: Option<String>,
     },
+}
+
+/// The daemon accepts delivery times up to 366 days ahead; stay inside that.
+const MAX_SCHEDULE_DELAY_SECONDS: u64 = 365 * 86_400;
+
+/// A fresh scheduled-message ID in the form the daemon accepts (letters, digits, `-`).
+fn new_schedule_id() -> String {
+    let nanos = chrono::Utc::now()
+        .timestamp_nanos_opt()
+        .unwrap_or_default()
+        .unsigned_abs();
+    format!("cli-{nanos:x}-{:x}", std::process::id())
 }
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum TargetAction {
-    /// List approved workspaces.
-    Workspaces,
+    /// List the folders you can open as a workspace: your home folder's subfolders, or --path's.
+    Workspaces {
+        /// Folder to list (defaults to your home folder).
+        #[arg(long)]
+        path: Option<String>,
+    },
     /// List provider account profiles.
     Profiles,
     /// List GitHub or Linear tasks.
@@ -158,8 +200,8 @@ pub(crate) enum BrowserAction {
 pub(crate) struct BrowserArgs {
     /// Browser action to request.
     pub action: BrowserAction,
-    /// ID of the chat open in Noyce Desktop.
-    #[arg(long)]
+    /// ID of the chat open in Noyce Desktop (defaults to the chat that started this agent).
+    #[arg(long, env = "NOYCE_HOST_SESSION_ID")]
     pub session: String,
     /// HTTP or HTTPS address for opening a tab.
     #[arg(long, required_if_eq("action", "open"))]
@@ -243,6 +285,7 @@ pub(crate) fn build_request(cmd: &CtlCommand) -> (Value, bool) {
                 json!({"type": "resume_session", "session_id": session}),
                 false,
             ),
+            SessionAction::Export(args) => (crate::export::request(args), false),
         },
         CtlCommand::Worker(action) => match action {
             WorkerAction::List => (json!({"type": "orchestration_list"}), false),
@@ -278,21 +321,35 @@ pub(crate) fn build_request(cmd: &CtlCommand) -> (Value, bool) {
                 session,
                 prompt,
                 delay_seconds,
-            } => (
-                json!({
-                    "type": "schedule",
-                    "session_id": session,
-                    "prompt": prompt,
-                    "delay_seconds": delay_seconds,
-                }),
-                false,
-            ),
-            ScheduleAction::Cancel { id } => {
-                (json!({"type": "cancel_schedule", "schedule_id": id}), true)
+            } => {
+                let delay = i64::try_from(*delay_seconds).unwrap_or(i64::MAX);
+                (
+                    json!({
+                        "type": "schedule",
+                        "session_id": session,
+                        "id": new_schedule_id(),
+                        "text": prompt,
+                        "due_at": chrono::Utc::now().timestamp().saturating_add(delay),
+                    }),
+                    false,
+                )
+            }
+            ScheduleAction::Cancel { id, session } => {
+                let mut payload = json!({"type": "cancel_schedule", "id": id});
+                if let Some(session) = session {
+                    payload["session_id"] = json!(session);
+                }
+                (payload, true)
             }
         },
         CtlCommand::Target(action) => match action {
-            TargetAction::Workspaces => (json!({"type": "workspaces"}), false),
+            TargetAction::Workspaces { path } => {
+                let mut payload = json!({"type": "workspaces"});
+                if let Some(path) = path {
+                    payload["path"] = json!(path);
+                }
+                (payload, false)
+            }
             TargetAction::Profiles => (json!({"type": "profiles"}), false),
             TargetAction::Tasks { provider, session } => {
                 let mut payload = json!({"type": "tasks", "provider": provider});
@@ -337,12 +394,12 @@ pub(crate) async fn execute_against(
             json!({
                 "ok": false,
                 "command": command_name,
-                "error": "Mutating operation requires --yes or --dry-run",
+                "error": "This command changes data. Add --yes to run it, or --dry-run to print the request without sending it.",
             }),
         );
     }
 
-    let timeout = Duration::from_millis(opts.timeout_ms.clamp(100, 120_000));
+    let timeout = opts.timeout_for(&command_name);
     let client = match reqwest::Client::builder()
         .timeout(timeout)
         .no_proxy()
@@ -368,9 +425,19 @@ pub(crate) async fn execute_against(
     {
         Ok(r) => r,
         Err(e) => {
+            let error = if e.is_timeout() {
+                format!(
+                    "The Noyce daemon did not answer within {} ms. Retry with a larger --timeout-ms, or restart the Noyce app if it keeps happening.",
+                    timeout.as_millis()
+                )
+            } else {
+                format!(
+                    "Could not reach the Noyce daemon: {e}. Open the Noyce app (or run `noyce daemon`) and retry."
+                )
+            };
             return (
                 EXIT_DAEMON_UNAVAILABLE_OR_TIMEOUT,
-                json!({"ok": false, "command": command_name, "error": format!("Daemon request failed: {e}")}),
+                json!({"ok": false, "command": command_name, "error": error}),
             );
         }
     };
@@ -431,7 +498,7 @@ pub(crate) async fn run_ctl(cmd: CtlCommand, opts: CtlGlobalOpts) -> i32 {
             json!({
                 "ok": false,
                 "command": payload.get("type").and_then(Value::as_str).unwrap_or("unknown"),
-                "error": "Noyce daemon is not running (daemon.json not found)",
+                "error": DAEMON_NOT_RUNNING,
             }),
         )
     };
@@ -464,7 +531,7 @@ mod tests {
             json: true,
             dry_run: false,
             yes: false,
-            timeout_ms: 1000,
+            timeout_ms: Some(1000),
         }
     }
 
@@ -531,7 +598,7 @@ mod tests {
             }
         });
         let mut fast = default_opts();
-        fast.timeout_ms = 100;
+        fast.timeout_ms = Some(100);
         let (code, _) = execute_against(
             &format!("http://127.0.0.1:{port2}"),
             "tok",
@@ -572,5 +639,91 @@ mod tests {
         assert_eq!(code, EXIT_OK);
         assert_eq!(env["ok"], true);
         assert_eq!(env["data"]["type"], "profiles");
+    }
+
+    #[test]
+    fn schedule_requests_carry_what_the_daemon_reads() {
+        let before = chrono::Utc::now().timestamp();
+        let (create, confirm) = build_request(&CtlCommand::Schedule(ScheduleAction::Create {
+            session: "chat-1".into(),
+            prompt: "run the tests".into(),
+            delay_seconds: 90,
+        }));
+        assert!(!confirm);
+        assert_eq!(create["type"], "schedule");
+        assert_eq!(create["session_id"], "chat-1");
+        assert_eq!(create["text"], "run the tests");
+        let due = create["due_at"].as_i64().expect("due_at");
+        assert!((before + 90..=chrono::Utc::now().timestamp() + 90).contains(&due));
+        // The daemon accepts 1 to 128 letters, digits, '-' or '_'.
+        let id = create["id"].as_str().expect("id");
+        assert!(!id.is_empty() && id.len() <= 128);
+        assert!(
+            id.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+        );
+
+        let (cancel, confirm) = build_request(&CtlCommand::Schedule(ScheduleAction::Cancel {
+            id: id.to_owned(),
+            session: None,
+        }));
+        assert!(confirm);
+        assert_eq!(cancel, json!({"type": "cancel_schedule", "id": id}));
+        let (cancel, _) = build_request(&CtlCommand::Schedule(ScheduleAction::Cancel {
+            id: id.to_owned(),
+            session: Some("chat-1".into()),
+        }));
+        assert_eq!(cancel["session_id"], "chat-1");
+    }
+
+    #[test]
+    fn schedule_delay_is_checked_before_sending() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Cli {
+            #[command(subcommand)]
+            action: ScheduleAction,
+        }
+        let parse = |delay: &str| {
+            Cli::try_parse_from([
+                "schedule",
+                "create",
+                "--session",
+                "s",
+                "--prompt",
+                "p",
+                "--delay-seconds",
+                delay,
+            ])
+        };
+        assert!(parse("0").is_err());
+        assert!(parse("31536001").is_err());
+        assert!(parse("60").is_ok());
+    }
+
+    #[test]
+    fn browser_waits_longer_than_the_daemon_and_workspaces_take_a_path() {
+        let opts = default_opts();
+        let defaults = CtlGlobalOpts {
+            timeout_ms: None,
+            ..opts
+        };
+        assert!(defaults.timeout_for("browser_agent") > Duration::from_secs(30));
+        assert_eq!(defaults.timeout_for("profiles"), Duration::from_secs(10));
+        let explicit = CtlGlobalOpts {
+            timeout_ms: Some(2_000),
+            ..defaults
+        };
+        assert_eq!(
+            explicit.timeout_for("browser_agent"),
+            Duration::from_secs(2)
+        );
+        let (payload, _) = build_request(&CtlCommand::Target(TargetAction::Workspaces {
+            path: Some("/home/me/src".into()),
+        }));
+        assert_eq!(
+            payload,
+            json!({"type": "workspaces", "path": "/home/me/src"})
+        );
     }
 }

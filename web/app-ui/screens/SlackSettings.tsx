@@ -7,6 +7,7 @@ import { PasswordInput } from '../ui/PasswordInput';
 import { SkRows } from '../ui/Skeleton';
 import { explainServiceError } from '../ui/service-error';
 import { Row, Segmented, Switch } from './Settings';
+import { SlackSocketSettings } from './automations/SlackSocketSettings';
 import {
   DEFAULT_SLACK_EVENTS as DEFAULT_EVENTS,
   EMPTY_SLACK_SETTINGS as EMPTY_SETTINGS,
@@ -366,8 +367,8 @@ export function SlackSettings({ api }: { api: DesktopApi }) {
 
   return (
     <>
-      <section className="set-group">
-        <h2>Connection</h2>
+      <section className="set-group" aria-labelledby="slack-connection-title">
+        <h2 id="slack-connection-title">Connection</h2>
         <div className="set-card">
           <Row
             title="Status"
@@ -627,6 +628,8 @@ export function SlackSettings({ api }: { api: DesktopApi }) {
         </div>
         {renderNotice('notifications')}
       </section>
+
+      <SlackSocketSettings api={api} />
     </>
   );
 }

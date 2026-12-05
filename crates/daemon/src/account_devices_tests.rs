@@ -217,43 +217,209 @@ fn in_temp_home(test: &str) -> bool {
     false
 }
 
+/// A stub account directory holding one device row. Each DELETE of a device row waits for
+/// `release`, then answers `delete_status`; a successful one removes the row.
+struct Directory {
+    auth: Arc<CloudAuth>,
+    delete_seen: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+    server: tokio::task::JoinHandle<()>,
+}
+
+async fn directory(owner: &str, device: &Request, delete_status: u16) -> Directory {
+    let rows = Arc::new(Mutex::new(vec![
+        json!({"id": device.id, "public_key": device.public_key, "name": device.name, "revoked": false, "state": "approved"}),
+    ]));
+    let delete_seen = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let (seen, gate) = (delete_seen.clone(), release.clone());
+    let app = axum::Router::new().fallback(axum::routing::any(
+        move |request: axum::extract::Request| {
+            let (rows, seen, gate) = (rows.clone(), seen.clone(), gate.clone());
+            async move {
+                let rows_uri = request.uri().to_string().contains("spawnt_device_requests");
+                let method = request.method().clone();
+                let mut status = 200;
+                if method == axum::http::Method::DELETE && rows_uri {
+                    seen.notify_one();
+                    gate.notified().await;
+                    status = delete_status;
+                    if delete_status < 300 {
+                        rows.lock().await.clear();
+                    }
+                }
+                let body = if method != axum::http::Method::GET {
+                    json!({})
+                } else if rows_uri {
+                    Value::Array(rows.lock().await.clone())
+                } else {
+                    json!([{"remote_enabled": true}])
+                };
+                (
+                    axum::http::StatusCode::from_u16(status).expect("status"),
+                    axum::Json(body),
+                )
+            }
+        },
+    ));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("cloud fixture");
+    let address = listener.local_addr().expect("address");
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.expect("serve");
+    });
+    Directory {
+        auth: Arc::new(CloudAuth {
+            user_id: owner.into(),
+            access_token: "synthetic".into(),
+            public_key: "synthetic".into(),
+            base_url: format!("http://{address}"),
+        }),
+        delete_seen,
+        release,
+        server,
+    }
+}
+
+/// Devices with `device` approved and Remote on, as after a directory poll admitted it.
+async fn devices_with(owner: &str, device: &Request) -> Arc<AccountDevices> {
+    let mut state = load_state(owner).await.expect("load");
+    state.account_access = true;
+    state.remote_enabled = true;
+    state.approved.insert(device.id.clone(), device.clone());
+    save_state(&state).await.expect("save");
+    let devices = Arc::new(AccountDevices::default());
+    *devices.state.lock().await = state;
+    devices
+}
+
+fn listed(view: &Value, id: &str) -> bool {
+    view["devices"]
+        .as_array()
+        .is_some_and(|devices| devices.iter().any(|device| device["id"] == id))
+}
+
 #[tokio::test]
 async fn remove_device_deletes_approved_connection_and_persists() {
     if !in_temp_home("remove_device_deletes_approved_connection_and_persists") {
         return;
     }
     let owner = "30000000-0000-0000-0000-000000000003";
-    let devices = AccountDevices::default();
-    devices.enable_account_access(owner).await.expect("enable");
-    let device_id = "e".repeat(32);
-    let request = Request {
-        id: device_id.clone(),
-        public_key: "f".repeat(64),
-        name: "Phone browser 1234".into(),
-        revoked: false,
-        offer: None,
-        state: String::new(),
-        last_connected_at: None,
-    };
-    let mut state = load_state(owner).await.expect("load");
-    state.remote_enabled = true;
-    assert!(state.admit(&request));
-    save_state(&state).await.expect("save");
+    let device = phone('e', Some(chrono::Utc::now().timestamp()));
+    let devices = devices_with(owner, &device).await;
+    let cloud = directory(owner, &device, 204).await;
+    cloud.release.notify_one();
+    devices
+        .remove_device(&reqwest::Client::new(), &cloud.auth, &device.id)
+        .await
+        .expect("remove device");
+    cloud.server.abort();
 
+    assert!(!listed(&devices.view().await, &device.id));
+    let updated = load_state(owner).await.expect("reload");
+    assert!(!updated.approved.contains_key(&device.id));
+}
+
+#[tokio::test]
+async fn a_poll_during_the_directory_delete_does_not_bring_the_removed_device_back() {
+    if !in_temp_home("a_poll_during_the_directory_delete_does_not_bring_the_removed_device_back") {
+        return;
+    }
+    let owner = "70000000-0000-0000-0000-000000000007";
+    let device = phone('a', Some(chrono::Utc::now().timestamp()));
+    let devices = devices_with(owner, &device).await;
+    let cloud = directory(owner, &device, 204).await;
+    let remove = tokio::spawn({
+        let (devices, auth, id) = (devices.clone(), cloud.auth.clone(), device.id.clone());
+        async move {
+            devices
+                .remove_device(&reqwest::Client::new(), &auth, &id)
+                .await
+        }
+    });
+    // The background directory poll runs every 5 s; here it lands while the delete is in flight.
+    cloud.delete_seen.notified().await;
+    let poll = tokio::spawn({
+        let (devices, auth) = (devices.clone(), cloud.auth.clone());
+        let db = Arc::new(Mutex::new(Database::open_in_memory().expect("database")));
+        async move { devices.poll(&reqwest::Client::new(), &auth, db).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    cloud.release.notify_one();
+    remove.await.expect("remove task").expect("remove device");
+    poll.await.expect("poll task").expect("poll");
+    cloud.server.abort();
+
+    assert!(
+        !listed(&devices.view().await, &device.id),
+        "Settings reloads the list right after Remove: the device must already be gone"
+    );
+    assert!(
+        !load_state(owner)
+            .await
+            .expect("reload")
+            .approved
+            .contains_key(&device.id)
+    );
+}
+
+#[tokio::test]
+async fn a_failed_directory_delete_reports_the_error_and_keeps_the_device_listed() {
+    if !in_temp_home("a_failed_directory_delete_reports_the_error_and_keeps_the_device_listed") {
+        return;
+    }
+    let owner = "80000000-0000-0000-0000-000000000008";
+    let device = phone('c', Some(chrono::Utc::now().timestamp()));
+    let devices = devices_with(owner, &device).await;
+    let cloud = directory(owner, &device, 500).await;
+    cloud.release.notify_one();
+    assert!(
+        devices
+            .remove_device(&reqwest::Client::new(), &cloud.auth, &device.id)
+            .await
+            .is_err(),
+        "a row left in the directory admits the device again: the removal must fail loudly"
+    );
+    cloud.server.abort();
+    assert!(
+        listed(&devices.view().await, &device.id),
+        "the list shows what is still true: the device can still connect"
+    );
+    assert!(
+        load_state(owner)
+            .await
+            .expect("reload")
+            .approved
+            .contains_key(&device.id)
+    );
+}
+
+#[tokio::test]
+async fn turning_phone_access_on_while_the_account_is_unreachable_leaves_it_off() {
+    if !in_temp_home("turning_phone_access_on_while_the_account_is_unreachable_leaves_it_off") {
+        return;
+    }
+    let owner = "90000000-0000-0000-0000-000000000009";
+    let devices = AccountDevices::default();
     let auth = CloudAuth {
         user_id: owner.into(),
         access_token: "synthetic".into(),
         public_key: "synthetic".into(),
         base_url: "http://127.0.0.1:9".into(),
     };
-    let client = reqwest::Client::new();
-    devices
-        .remove_device(&client, &auth, &device_id)
-        .await
-        .expect("remove device");
-
-    let updated = load_state(owner).await.expect("reload");
-    assert!(!updated.approved.contains_key(&device_id));
+    assert!(
+        devices
+            .set_account_access(&reqwest::Client::new(), &auth, true)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        devices.view().await["account_access"],
+        false,
+        "phones cannot connect, so the switch must not read on"
+    );
+    assert!(!load_state(owner).await.expect("reload").account_access);
 }
 
 fn phone(id: char, last_connected_at: Option<i64>) -> Request {

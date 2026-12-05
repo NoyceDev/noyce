@@ -1,0 +1,2631 @@
+//! Agents, worktrees and changes on SSH targets (`24-ssh`).
+//!
+//! A remote chat is a terminal chat whose program is the person's own `ssh -t`: the agent
+//! runs on the remote host, in the project folder there, inside tmux when the host has it,
+//! so a closed app or a dropped network does not end it. Noyce watches the local ssh client
+//! and reattaches to the tmux session when the connection comes back. Remote git status and
+//! diffs are read over ssh, so the Changes list shows what the agent did on that host.
+//!
+//! Every remote command runs as `sh -lc '<script>' sh <args>`: arguments are passed as
+//! single-quoted words, never spliced into the script, and a login shell gives the same
+//! PATH the person has when they sign in there.
+
+use crate::ssh::{
+    SSH_MISSING, SshTarget, build_ssh_args, classify, hide_window, label, load_targets, ssh_program,
+};
+use noyce_store::Database;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::Duration;
+use tokio::sync::Mutex as AsyncMutex;
+
+type Db = Arc<AsyncMutex<Database>>;
+
+const CHECKS_KEY: &str = "ssh_target_checks";
+const SESSIONS_KEY: &str = "ssh_sessions";
+/// Separates sections of a remote script's output from anything a login profile prints.
+const MARK: char = '\u{1e}';
+/// Git's empty tree, the diff base of a repository with no commits yet.
+const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_DIFF_BYTES: usize = 1_048_576;
+/// How long Noyce keeps trying to reconnect a dropped remote agent before it stops and
+/// leaves a Reattach button.
+const RECONNECT_FOR: Duration = Duration::from_secs(30 * 60);
+
+/// How the first message reaches an agent on a remote host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FirstMessage {
+    /// As the CLI's own prompt argument (`claude "<text>"`, `codex "<text>"`).
+    Argument,
+    /// Typed into its terminal once the agent has drawn its screen and gone quiet.
+    Typed,
+}
+
+/// One agent Noyce starts on a remote host, with the launch shape of its CLI.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct RemoteAgent {
+    /// The agent id the app uses (`claude-code`, `generic-cli:aider`).
+    pub id: &'static str,
+    /// The executable looked up on the host.
+    pub cli: &'static str,
+    pub name: &'static str,
+    /// Takes `--model <id>` (the same flag Noyce passes on this computer).
+    pub model_flag: bool,
+    pub first_message: FirstMessage,
+    /// Arguments that reopen the agent's most recent conversation in the folder; empty when
+    /// the CLI cannot do that without a conversation id Noyce cannot read on the host.
+    pub resume: &'static [&'static str],
+}
+
+/// Every agent Noyce runs, as it starts on a remote host.
+pub(crate) const AGENTS: &[RemoteAgent] = &[
+    RemoteAgent {
+        id: "claude-code",
+        cli: "claude",
+        name: "Claude Code",
+        model_flag: true,
+        first_message: FirstMessage::Argument,
+        resume: &["--continue"],
+    },
+    RemoteAgent {
+        id: "codex",
+        cli: "codex",
+        name: "Codex",
+        model_flag: true,
+        first_message: FirstMessage::Argument,
+        resume: &["resume", "--last"],
+    },
+    RemoteAgent {
+        id: "antigravity",
+        cli: "agy",
+        name: "Antigravity",
+        model_flag: true,
+        first_message: FirstMessage::Typed,
+        resume: &[],
+    },
+    RemoteAgent {
+        id: "opencode",
+        cli: "opencode",
+        name: "OpenCode",
+        model_flag: true,
+        first_message: FirstMessage::Typed,
+        resume: &[],
+    },
+    RemoteAgent {
+        id: "generic-cli:aider",
+        cli: "aider",
+        name: "Aider",
+        model_flag: false,
+        first_message: FirstMessage::Typed,
+        resume: &[],
+    },
+    RemoteAgent {
+        id: "generic-cli:goose",
+        cli: "goose",
+        name: "Goose",
+        model_flag: false,
+        first_message: FirstMessage::Typed,
+        resume: &[],
+    },
+    RemoteAgent {
+        id: "generic-cli:cline",
+        cli: "cline",
+        name: "Cline",
+        model_flag: false,
+        first_message: FirstMessage::Typed,
+        resume: &[],
+    },
+    RemoteAgent {
+        id: "generic-cli:gemini",
+        cli: "gemini",
+        name: "Gemini CLI",
+        model_flag: false,
+        first_message: FirstMessage::Typed,
+        resume: &[],
+    },
+];
+
+/// The remote launch shape for an app agent id (older short ids included).
+pub(crate) fn remote_agent(id: &str) -> Option<&'static RemoteAgent> {
+    let id = match id {
+        "claude" => "claude-code",
+        "agy" => "antigravity",
+        "generic-cli:opencode" => "opencode",
+        other => other,
+    };
+    AGENTS.iter().find(|agent| agent.id == id)
+}
+
+/// The arguments one start passes: model, then the first message when the CLI takes it.
+pub(crate) fn launch_words(
+    agent: &RemoteAgent,
+    model: Option<&str>,
+    prompt: Option<&str>,
+) -> Vec<String> {
+    let mut words = Vec::new();
+    if let Some(model) = model.filter(|_| agent.model_flag) {
+        words.extend(["--model".to_owned(), model.to_owned()]);
+    }
+    if let Some(prompt) = prompt.filter(|_| agent.first_message == FirstMessage::Argument) {
+        if prompt.starts_with('-') {
+            words.push("--".to_owned());
+        }
+        words.push(prompt.to_owned());
+    }
+    words
+}
+
+/// "Let agents use the web" for an agent started on a remote host, where someone watches the
+/// chat (`noyce_pty::web_args`). An unreadable setting keeps the default, on.
+async fn web_words(db: &Db, agent: &RemoteAgent) -> Vec<String> {
+    let allow = db
+        .lock()
+        .await
+        .get_feature_toggles()
+        .map_or(true, |toggles| toggles.agent_web_enabled);
+    noyce_pty::web_args(agent.id, false, allow)
+}
+
+/// Commands this module answers.
+pub(crate) fn handles(kind: &str) -> bool {
+    matches!(
+        kind,
+        "ssh_check"
+            | "ssh_launch"
+            | "ssh_session"
+            | "ssh_sessions"
+            | "ssh_reattach"
+            | "ssh_resume"
+            | "ssh_detach"
+            | "ssh_end"
+            | "ssh_worktrees"
+            | "ssh_worktree_remove"
+    )
+}
+
+// ---------------------------------------------------------------------------------------
+// Pure helpers: quoting, scripts, naming and parsing.
+// ---------------------------------------------------------------------------------------
+
+/// Quotes one word for a POSIX shell. Plain words stay readable; anything else is wrapped in
+/// single quotes, with each `'` written as `'\''`.
+pub(crate) fn sh_quote(value: &str) -> String {
+    if !value.is_empty()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_./=:@,+%".contains(&b))
+    {
+        return value.to_owned();
+    }
+    format!("'{}'", value.replace('\'', r"'\''"))
+}
+
+/// The remote command line: `sh -lc '<script>' sh '<arg>'...`.
+pub(crate) fn remote_sh(script: &str, args: &[&str]) -> String {
+    let mut line = format!("sh -lc {} sh", sh_quote(script));
+    for arg in args {
+        line.push(' ');
+        line.push_str(&sh_quote(arg));
+    }
+    line
+}
+
+/// Expands a leading `~` in `$1` to the remote home folder, into `$d`.
+pub(crate) const RESOLVE_DIR: &str =
+    r#"case $1 in "~") d=$HOME;; "~/"*) d=$HOME/${1#"~/"};; *) d=$1;; esac"#;
+
+fn check_script() -> String {
+    format!(
+        r#"printf '\036NOYCE-CHECK\036\n'
+{RESOLVE_DIR}
+printf 'folder=%s\n' "$d"
+for a in {agents}; do p=$(command -v "$a" 2>/dev/null) && printf 'agent=%s=%s\n' "$a" "$p"; done
+p=$(command -v tmux 2>/dev/null) && printf 'tmux=%s\n' "$p"
+command -v git >/dev/null 2>&1 && echo git=yes
+if [ -d "$d" ]; then echo folder_exists=yes; git -C "$d" rev-parse --is-inside-work-tree >/dev/null 2>&1 && echo git_repo=yes; fi
+printf 'system=%s\n' "$(uname -sm 2>/dev/null)"
+exit 0"#,
+        agents = AGENTS.iter().map(|a| a.cli).collect::<Vec<_>>().join(" ")
+    )
+}
+
+/// `$1` folder, `$2` tmux session name (empty: no tmux), `$3` the agent command line.
+fn launch_script() -> String {
+    format!(
+        r#"{RESOLVE_DIR}
+cd "$d" 2>/dev/null || {{ printf 'Noyce: the folder %s was not found on this host.\n' "$d" >&2; exit 97; }}
+if [ -n "$2" ]; then exec tmux new-session -A -s "$2" "$3" \; set-option -t "$2" status off; fi
+eval "exec $3""#
+    )
+}
+
+const ATTACH_SCRIPT: &str = r#"exec tmux attach-session -t "=$1""#;
+const HAS_SESSION_SCRIPT: &str = r#"tmux has-session -t "=$1" 2>/dev/null"#;
+pub(crate) const KILL_SCRIPT: &str = r#"tmux kill-session -t "=$1""#;
+const LIST_SCRIPT: &str = r#"command -v tmux >/dev/null 2>&1 || { echo NOYCE-NO-TMUX; exit 0; }
+printf '\036NOYCE-LIST\036\n'
+tmux list-sessions -F '#{session_created} #{session_attached} #{session_name}' 2>/dev/null
+exit 0"#;
+
+/// `$1` folder, `$2` session id, `$3` branch. Same layout and branch as a local worktree:
+/// `~/.noyce/worktrees/checkouts/<session>/<repo>` on branch `noyce/<session>`.
+fn worktree_add_script() -> String {
+    format!(
+        r#"{RESOLVE_DIR}
+cd "$d" 2>/dev/null || exit 97
+top=$(git rev-parse --show-toplevel 2>/dev/null) || exit 90
+rel=$(git rev-parse --show-prefix 2>/dev/null)
+base=$(git -C "$top" rev-parse --verify -q HEAD) || exit 91
+git -C "$top" symbolic-ref -q HEAD >/dev/null || exit 92
+git -C "$top" show-ref --verify --quiet "refs/heads/$3" && exit 93
+wt="$HOME/.noyce/worktrees/checkouts/$2/$(basename "$top")"
+[ -e "$wt" ] && exit 96
+mkdir -p "$(dirname "$wt")" || exit 94
+git -C "$top" worktree add -q -b "$3" "$wt" "$base" 1>&2 || exit 95
+cwd=$wt
+if [ -n "$rel" ] && [ -d "$wt/$rel" ]; then cwd=$wt/${{rel%/}}; fi
+b=$(git -C "$top" symbolic-ref --short -q HEAD)
+printf '\036NOYCE-WT\036\npath=%s\ncwd=%s\nbase=%s\nrepo=%s\nbranch=%s\n' "$wt" "$cwd" "$base" "$top" "$b""#
+    )
+}
+
+fn worktree_list_script() -> String {
+    format!(
+        r#"{RESOLVE_DIR}
+cd "$d" 2>/dev/null || exit 97
+git rev-parse --git-dir >/dev/null 2>&1 || exit 90
+printf '\036NOYCE-WT\036\n'
+git worktree list --porcelain"#
+    )
+}
+
+/// `$1` folder, `$2` worktree path, `$3` `yes` to remove even with uncommitted work.
+pub(crate) fn worktree_remove_script() -> String {
+    format!(
+        r#"{RESOLVE_DIR}
+cd "$d" 2>/dev/null || exit 97
+if [ "$3" = yes ]; then git worktree remove --force "$2" || exit 1; else git worktree remove "$2" || exit 1; fi
+case $2 in */.noyce/worktrees/checkouts/*) rmdir "$(dirname "$2")" 2>/dev/null;; esac
+exit 0"#
+    )
+}
+
+/// `$1` folder, `$2` diff base, `$3` one path or empty. Prints the repository root, the
+/// status (`-z`), the diff and whole-file diffs of new files, each after a marker.
+/// `$1` folder, `$2` diff base, `$3` one file (empty for all), `$4` lines of context (empty
+/// for git's default, digits only), `$5` the file's name before a rename (empty for none).
+fn changes_script() -> String {
+    format!(
+        r#"{RESOLVE_DIR}
+cd "$d" 2>/dev/null || exit 97
+git rev-parse --is-inside-work-tree >/dev/null 2>&1 || exit 90
+top=$(git rev-parse --show-toplevel) && cd "$top" || exit 97
+b=$2
+git rev-parse --verify -q "$b^{{commit}}" >/dev/null || b={EMPTY_TREE}
+u=
+case $4 in ''|*[!0-9]*) ;; *) u="--unified=$4";; esac
+printf '\036NOYCE-TOP\036%s' "$top"
+printf '\036NOYCE-STATUS\036'
+if [ -n "$3" ]; then git status --porcelain=v1 -z --branch -uall -- "$3" ${{5:+"$5"}}; else git status --porcelain=v1 -z --branch -uall; fi | head -c 1048576
+printf '\036NOYCE-DIFF\036'
+if [ -n "$3" ]; then git diff --no-ext-diff --no-textconv $u "$b" -- "$3" ${{5:+"$5"}}; else git diff --no-ext-diff --no-textconv "$b"; fi | head -c {over}
+printf '\036NOYCE-NEW\036'
+if [ -n "$3" ]; then git ls-files --others --exclude-standard -- "$3"; else git ls-files --others --exclude-standard; fi | head -n 300 | while IFS= read -r f; do
+  [ -f "$f" ] && [ "$(wc -c < "$f")" -le 262144 ] && git diff --no-index --no-ext-diff --no-textconv -- /dev/null "$f"
+done | head -c 786432
+exit 0"#,
+        over = MAX_DIFF_BYTES + 1
+    )
+}
+
+/// The tmux session that keeps one remote chat's agent alive.
+pub(crate) fn tmux_name(session_id: &str) -> String {
+    format!("noyce-{session_id}")
+}
+
+/// The chat a Noyce tmux session belongs to, from its name.
+pub(crate) fn session_of_tmux(name: &str) -> Option<&str> {
+    name.strip_prefix("noyce-")
+        .filter(|id| id.starts_with("ssh-") && valid_id(id))
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+/// One running tmux session on a host, from `tmux list-sessions`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct TmuxSession {
+    pub name: String,
+    pub created: Option<i64>,
+    pub attached: bool,
+}
+
+/// Parses `LIST_SCRIPT` output; `None` when the host has no tmux. Each line is
+/// `<created> <attached> <name>`: tmux prints a tab in a format as `_`, so the numbers come
+/// first and the name, which may hold spaces, is the rest of the line.
+pub(crate) fn parse_tmux_list(stdout: &str) -> Option<Vec<TmuxSession>> {
+    let start = stdout.find("\u{1e}NOYCE-LIST\u{1e}")?;
+    Some(
+        stdout[start..]
+            .lines()
+            .skip(1)
+            .filter_map(|line| {
+                let mut parts = line.splitn(3, ' ');
+                let created = parts.next()?.trim().parse().ok();
+                let attached = parts.next()?.trim().parse::<u32>().ok()? > 0;
+                let name = parts.next()?.trim();
+                if name.is_empty() {
+                    return None;
+                }
+                Some(TmuxSession {
+                    name: name.to_owned(),
+                    created,
+                    attached,
+                })
+            })
+            .collect(),
+    )
+}
+
+/// An agent CLI found on a host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct FoundAgent {
+    pub id: String,
+    pub path: String,
+}
+
+/// What the last Test found on a target.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct TargetCheck {
+    pub reachable: bool,
+    pub checked_at: String,
+    #[serde(default)]
+    pub agents: Vec<FoundAgent>,
+    #[serde(default)]
+    pub tmux: Option<String>,
+    #[serde(default)]
+    pub git: bool,
+    /// The project folder with `~` expanded.
+    #[serde(default)]
+    pub folder: Option<String>,
+    #[serde(default)]
+    pub folder_exists: bool,
+    #[serde(default)]
+    pub git_repo: bool,
+    #[serde(default)]
+    pub system: Option<String>,
+    #[serde(default)]
+    pub error_code: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+impl TargetCheck {
+    fn agent_path(&self, executable: &str) -> Option<&str> {
+        self.agents
+            .iter()
+            .find(|a| a.id == executable)
+            .map(|a| a.path.as_str())
+    }
+}
+
+/// Parses `check_script` output. `None` when the marker is missing (the script did not run).
+pub(crate) fn parse_check(stdout: &str, checked_at: &str) -> Option<TargetCheck> {
+    let start = stdout.find("\u{1e}NOYCE-CHECK\u{1e}")?;
+    let mut check = TargetCheck {
+        reachable: true,
+        checked_at: checked_at.to_owned(),
+        ..TargetCheck::default()
+    };
+    for line in stdout[start..].lines().skip(1) {
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let value = value.trim_end_matches('\r');
+        match key {
+            "folder" => check.folder = Some(value.to_owned()),
+            "agent" => {
+                if let Some((id, path)) = value.split_once('=')
+                    && AGENTS.iter().any(|a| a.cli == id)
+                    && path.starts_with('/')
+                {
+                    check.agents.push(FoundAgent {
+                        id: id.to_owned(),
+                        path: path.to_owned(),
+                    });
+                }
+            }
+            "tmux" if value.starts_with('/') => check.tmux = Some(value.to_owned()),
+            "git" => check.git = value == "yes",
+            "folder_exists" => check.folder_exists = value == "yes",
+            "git_repo" => check.git_repo = value == "yes",
+            "system" if !value.trim().is_empty() => check.system = Some(value.trim().to_owned()),
+            _ => {}
+        }
+    }
+    Some(check)
+}
+
+/// Text of the `key=` line after `marker` (worktree add reply).
+fn field<'a>(stdout: &'a str, marker: &str, key: &str) -> Option<&'a str> {
+    let start = stdout.find(marker)?;
+    stdout[start..].lines().skip(1).find_map(|line| {
+        line.strip_prefix(key)
+            .and_then(|rest| rest.strip_prefix('='))
+            .map(|v| v.trim_end_matches('\r'))
+    })
+}
+
+/// One `git worktree list --porcelain` entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct WorktreeEntry {
+    pub path: String,
+    pub branch: Option<String>,
+    pub head: Option<String>,
+    /// The repository's main working tree, which cannot be removed.
+    pub main: bool,
+    /// Made by Noyce for a chat.
+    pub noyce: bool,
+    /// The chat it was made for, when Noyce made it.
+    pub session_id: Option<String>,
+}
+
+pub(crate) fn parse_worktrees(stdout: &str) -> Vec<WorktreeEntry> {
+    let Some(start) = stdout.find("\u{1e}NOYCE-WT\u{1e}") else {
+        return Vec::new();
+    };
+    let mut out: Vec<WorktreeEntry> = Vec::new();
+    for line in stdout[start..].lines().skip(1) {
+        let line = line.trim_end_matches('\r');
+        if let Some(path) = line.strip_prefix("worktree ") {
+            let session_id = path
+                .split("/.noyce/worktrees/checkouts/")
+                .nth(1)
+                .and_then(|rest| rest.split('/').next())
+                .filter(|id| valid_id(id))
+                .map(str::to_owned);
+            out.push(WorktreeEntry {
+                path: path.to_owned(),
+                branch: None,
+                head: None,
+                main: out.is_empty(),
+                noyce: session_id.is_some(),
+                session_id,
+            });
+        } else if let Some(entry) = out.last_mut() {
+            if let Some(branch) = line.strip_prefix("branch ") {
+                entry.branch = Some(branch.trim_start_matches("refs/heads/").to_owned());
+            } else if let Some(head) = line.strip_prefix("HEAD ") {
+                entry.head = Some(head.to_owned());
+            }
+        }
+    }
+    out
+}
+
+/// The agent's command line on the host, as shell words.
+pub(crate) fn agent_command_line(path: &str, args: &[String]) -> String {
+    std::iter::once(path)
+        .chain(args.iter().map(String::as_str))
+        .map(sh_quote)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// `ssh` arguments for the interactive agent terminal: a forced PTY, and no escape
+/// character, so typing `~.` in the chat terminal cannot drop the connection.
+pub(crate) fn interactive_args(target: &SshTarget, remote: String) -> Vec<String> {
+    let mut args = vec!["-t".to_owned(), "-e".to_owned(), "none".to_owned()];
+    args.extend(build_ssh_args(target));
+    args.push(remote);
+    args
+}
+
+/// How the chat's workspace is written: `ssh://user@host:port/folder`. It is not a local
+/// path, so local file tools find nothing there instead of showing another folder.
+pub(crate) fn workspace_label(target: &SshTarget, folder: &str) -> String {
+    let port = target
+        .port
+        .filter(|port| *port != 22)
+        .map(|port| format!(":{port}"))
+        .unwrap_or_default();
+    let folder = if folder.starts_with('/') {
+        folder.to_owned()
+    } else {
+        format!("/{folder}")
+    };
+    format!("ssh://{}{port}{folder}", crate::ssh::destination(target))
+}
+
+fn install_hint(executable: &str, host: &str) -> String {
+    let how = match executable {
+        "claude" => "with `curl -fsSL https://claude.ai/install.sh | bash`",
+        "codex" => "with `npm install -g @openai/codex`",
+        "opencode" => "with `curl -fsSL https://opencode.ai/install | bash`",
+        "aider" => "with `python -m pip install aider-install && aider-install`",
+        "gemini" => "with `npm install -g @google/gemini-cli`",
+        "agy" => "with the Antigravity CLI for Linux",
+        _ => "by following its install guide",
+    };
+    format!(
+        "{executable} was not found on {host}. Noyce looks on the PATH of a login shell there. Install it on {host} {how} (or add its folder to PATH in ~/.profile), then press Test in Devices and start the chat again."
+    )
+}
+
+fn tmux_missing(host: &str) -> String {
+    format!(
+        "tmux is not installed on {host}, so the agent would stop when Noyce closes or the network drops. Install tmux on {host} (for example `sudo apt install tmux` or `brew install tmux`) and start again, or start without tmux: the agent then runs only while this connection stays open."
+    )
+}
+
+pub(crate) fn valid_rel_path(path: &str) -> bool {
+    !path.is_empty()
+        && !path.contains('\0')
+        && Path::new(path)
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+}
+
+// ---------------------------------------------------------------------------------------
+// Running ssh.
+// ---------------------------------------------------------------------------------------
+
+#[derive(Debug)]
+pub(crate) enum RunError {
+    /// No ssh client on this computer.
+    Missing,
+    /// The connection itself failed (ssh exit 255): code and plain message.
+    Connection(&'static str, String),
+    /// The remote command failed with this exit code and stderr.
+    Remote(i32, String),
+}
+
+impl RunError {
+    pub(crate) fn reply(&self) -> Value {
+        match self {
+            Self::Missing => {
+                json!({"type": "error", "code": "ssh_missing", "message": SSH_MISSING})
+            }
+            Self::Connection(code, message) => {
+                json!({"type": "error", "code": code, "message": message})
+            }
+            Self::Remote(_, stderr) => json!({
+                "type": "error",
+                "code": "remote_failed",
+                "message": format!("The command failed on the remote host: {}", last_line(stderr)),
+            }),
+        }
+    }
+}
+
+fn last_line(text: &str) -> String {
+    text.lines()
+        .map(str::trim)
+        .rfind(|line| !line.is_empty())
+        .unwrap_or("no error text")
+        .chars()
+        .take(240)
+        .collect()
+}
+
+/// Runs one remote script over ssh and returns its stdout.
+async fn run(
+    target: &SshTarget,
+    script: &str,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<String, RunError> {
+    let ran = run_raw(target, script, args, None, timeout).await?;
+    match ran.code {
+        0 => Ok(String::from_utf8_lossy(&ran.stdout).into_owned()),
+        code => Err(RunError::Remote(code, ran.stderr)),
+    }
+}
+
+/// What a remote script printed and how it exited.
+#[derive(Debug)]
+pub(crate) struct Ran {
+    pub code: i32,
+    pub stdout: Vec<u8>,
+    pub stderr: String,
+}
+
+/// `ssh` options that share one connection between the short commands Noyce runs on a
+/// host (git status, file reads, checks), so dozens of them stay fast. The interactive agent
+/// and terminal connections do not use it, so one dropping does not take the others with it.
+/// The socket lives in Noyce's folder; Windows OpenSSH has no multiplexing.
+pub(crate) fn mux_args() -> Vec<String> {
+    static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
+    let dir = DIR.get_or_init(|| {
+        if cfg!(windows) {
+            return None;
+        }
+        let dir = noyce_platform::noyce_home().join("ssh-mux");
+        // A Unix socket path holds about 104 bytes; `%C` adds 41.
+        if dir.as_os_str().len() > 60 || std::fs::create_dir_all(&dir).is_err() {
+            return None;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        }
+        Some(dir)
+    });
+    dir.as_ref().map_or_else(Vec::new, |dir| mux_options(dir))
+}
+
+pub(crate) fn mux_options(dir: &Path) -> Vec<String> {
+    vec![
+        "-o".to_owned(),
+        "ControlMaster=auto".to_owned(),
+        "-o".to_owned(),
+        format!("ControlPath={}/%C", dir.display()),
+        "-o".to_owned(),
+        "ControlPersist=60".to_owned(),
+    ]
+}
+
+/// Runs one remote script over the shared connection, feeding it `stdin`, and returns its
+/// raw output. Only a failed connection is an error; the script's own exit code is in `Ran`.
+pub(crate) async fn run_raw(
+    target: &SshTarget,
+    script: &str,
+    args: &[&str],
+    stdin: Option<Vec<u8>>,
+    timeout: Duration,
+) -> Result<Ran, RunError> {
+    use tokio::io::AsyncWriteExt as _;
+    let Some(program) = ssh_program() else {
+        return Err(RunError::Missing);
+    };
+    let mut ssh_args = mux_args();
+    ssh_args.extend(build_ssh_args(target));
+    ssh_args.push(remote_sh(script, args));
+    let mut command = std::process::Command::new(program);
+    command
+        .args(&ssh_args)
+        .stdin(if stdin.is_some() {
+            std::process::Stdio::piped()
+        } else {
+            std::process::Stdio::null()
+        })
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    hide_window(&mut command);
+    let mut command = tokio::process::Command::from(command);
+    command.kill_on_drop(true);
+    let work = async {
+        let mut child = command.spawn()?;
+        if let (Some(bytes), Some(mut pipe)) = (stdin, child.stdin.take()) {
+            pipe.write_all(&bytes).await?;
+            pipe.shutdown().await?;
+        }
+        child.wait_with_output().await
+    };
+    let output = match tokio::time::timeout(timeout, work).await {
+        Ok(Ok(output)) => output,
+        Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(RunError::Missing);
+        }
+        Ok(Err(error)) => {
+            return Err(RunError::Connection(
+                "ssh_failed",
+                format!(
+                    "Noyce could not run ssh ({error}). Check that the OpenSSH client is installed, then try again."
+                ),
+            ));
+        }
+        Err(_) => {
+            return Err(RunError::Connection(
+                "unreachable",
+                format!(
+                    "{} did not answer within {} seconds. Check that the machine is on and your network or VPN works, then try again.",
+                    label(target),
+                    timeout.as_secs()
+                ),
+            ));
+        }
+    };
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    match output.status.code() {
+        Some(255) | None => {
+            let (code, message) = classify(target, &stderr);
+            Err(RunError::Connection(code, message))
+        }
+        Some(code) => Ok(Ran {
+            code,
+            stdout: output.stdout,
+            stderr,
+        }),
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Stored state: last checks and remote chats.
+// ---------------------------------------------------------------------------------------
+
+pub(crate) fn load_checks(db: &Database) -> BTreeMap<String, TargetCheck> {
+    db.conn_query_pref(CHECKS_KEY)
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_check(db: &Database, target_id: &str, check: &TargetCheck) {
+    let mut checks = load_checks(db);
+    checks.insert(target_id.to_owned(), check.clone());
+    if let Ok(raw) = serde_json::to_string(&checks) {
+        let _ = db.conn_execute_pref(CHECKS_KEY, &raw);
+    }
+}
+
+/// Drops a target's last check (it was edited or deleted).
+pub(crate) fn forget_check(db: &Database, target_id: &str) {
+    let mut checks = load_checks(db);
+    if checks.remove(target_id).is_some()
+        && let Ok(raw) = serde_json::to_string(&checks)
+    {
+        let _ = db.conn_execute_pref(CHECKS_KEY, &raw);
+    }
+}
+
+/// A worktree Noyce made on a remote host for one chat.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RemoteWorktree {
+    pub path: String,
+    pub branch: String,
+    pub base_commit: String,
+    pub repo: String,
+    /// Branch the worktree was cut from, the merge target.
+    #[serde(default)]
+    pub base_branch: String,
+}
+
+/// One chat whose agent runs on an SSH target.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RemoteSession {
+    pub session_id: String,
+    pub target_id: String,
+    pub agent: String,
+    /// Where the agent runs on the host (the worktree when there is one).
+    pub folder: String,
+    /// tmux session name; `None` when it runs only while connected.
+    pub tmux: Option<String>,
+    #[serde(default)]
+    pub worktree: Option<RemoteWorktree>,
+    pub title: String,
+    pub started_at: String,
+    /// When the current ssh client was started.
+    pub attached_at: String,
+    /// `connected`, `reconnecting`, `detached`, `disconnected` or `ended`.
+    pub state: String,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub attempts: u32,
+}
+
+fn load_sessions(db: &Database) -> Vec<RemoteSession> {
+    db.conn_query_pref(SESSIONS_KEY)
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn store_sessions(db: &Database, sessions: &[RemoteSession]) -> Result<(), String> {
+    let raw = serde_json::to_string(sessions).map_err(|e| e.to_string())?;
+    db.conn_execute_pref(SESSIONS_KEY, &raw)
+        .map_err(|e| e.to_string())
+}
+
+pub(crate) async fn find_session(
+    db: &AsyncMutex<Database>,
+    id: &str,
+) -> Option<(RemoteSession, Option<SshTarget>)> {
+    let guard = db.lock().await;
+    let session = load_sessions(&guard)
+        .into_iter()
+        .find(|s| s.session_id == id)?;
+    let target = load_targets(&guard)
+        .into_iter()
+        .find(|t| t.id == session.target_id);
+    Some((session, target))
+}
+
+/// Remote chats that have a worktree on their host, each with its saved target.
+pub(crate) async fn worktree_sessions(
+    db: &AsyncMutex<Database>,
+) -> Vec<(RemoteSession, Option<SshTarget>)> {
+    let guard = db.lock().await;
+    let targets = load_targets(&guard);
+    load_sessions(&guard)
+        .into_iter()
+        .filter(|s| s.worktree.is_some())
+        .map(|s| {
+            let target = targets.iter().find(|t| t.id == s.target_id).cloned();
+            (s, target)
+        })
+        .collect()
+}
+
+pub(crate) async fn update_session(
+    db: &AsyncMutex<Database>,
+    id: &str,
+    change: impl FnOnce(&mut RemoteSession),
+) {
+    let guard = db.lock().await;
+    let mut sessions = load_sessions(&guard);
+    if let Some(session) = sessions.iter_mut().find(|s| s.session_id == id) {
+        change(session);
+        if let Err(error) = store_sessions(&guard, &sessions) {
+            tracing::warn!(%error, "could not save a remote chat");
+        }
+    }
+}
+
+/// The remote chat record, for the session changes list.
+/// `request` is the session changes request: `path`, and for one file `context` (lines of
+/// unchanged text around each change) and `old_path` (its name before a rename).
+pub(crate) async fn changes_for(db: &Db, session_id: &str, request: &Value) -> Option<Value> {
+    let (session, target) = find_session(db, session_id).await?;
+    let Some(target) = target else {
+        return Some(
+            json!({"type": "error", "message": "This chat ran on an SSH target that was removed from Devices, so its changes cannot be read."}),
+        );
+    };
+    Some(remote_changes(&target, &session, &ChangesQuery::from_request(request)).await)
+}
+
+/// Largest `context` the diff pane may ask for, as for a local chat.
+const MAX_DIFF_CONTEXT: u64 = 1_000_000;
+
+/// What one remote changes request reads.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct ChangesQuery<'a> {
+    pub path: Option<&'a str>,
+    pub context: Option<u64>,
+    pub old_path: Option<&'a str>,
+}
+
+impl<'a> ChangesQuery<'a> {
+    pub(crate) fn from_request(request: &'a Value) -> Self {
+        let path = request.get("path").and_then(Value::as_str);
+        Self {
+            path,
+            // Context and the old name only describe one file's diff.
+            context: request
+                .get("context")
+                .and_then(Value::as_u64)
+                .filter(|_| path.is_some())
+                .map(|lines| lines.min(MAX_DIFF_CONTEXT)),
+            old_path: request
+                .get("old_path")
+                .and_then(Value::as_str)
+                .filter(|old| path.is_some_and(|path| path != *old)),
+        }
+    }
+
+    /// The script's `$3`, `$4` and `$5`; `None` when a path would leave the repository.
+    pub(crate) fn script_args(&self) -> Option<[String; 3]> {
+        if self.path.is_some_and(|p| !valid_rel_path(p))
+            || self.old_path.is_some_and(|p| !valid_rel_path(p))
+        {
+            return None;
+        }
+        Some([
+            self.path.unwrap_or_default().to_owned(),
+            self.context.map(|n| n.to_string()).unwrap_or_default(),
+            self.old_path.unwrap_or_default().to_owned(),
+        ])
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Commands.
+// ---------------------------------------------------------------------------------------
+
+pub(crate) async fn remote_command(db: &Db, request: &Value) -> Value {
+    let kind = request.get("type").and_then(Value::as_str).unwrap_or("");
+    match kind {
+        "ssh_check" => {
+            let Some(target) = target_from(db, request).await else {
+                return no_target();
+            };
+            let check = run_check(&target).await;
+            save_check(&*db.lock().await, &target.id, &check);
+            json!({"type": "ssh_check", "target_id": target.id, "check": check})
+        }
+        "ssh_launch" => launch(db, request).await,
+        "ssh_session" => {
+            let Some(id) = request.get("session_id").and_then(Value::as_str) else {
+                return json!({"type": "error", "message": "Choose a chat first."});
+            };
+            resume_watchers(db).await;
+            match find_session(db, id).await {
+                Some((session, target)) => {
+                    let connected = noyce_pty::load_session_record(id)
+                        .is_ok_and(|record| noyce_pty::is_pid_alive(record.host_pid));
+                    json!({
+                        "type": "ssh_session",
+                        "session_id": id,
+                        "resumable": remote_agent(&session.agent).is_some_and(|a| !a.resume.is_empty()),
+                        "agent_name": remote_agent(&session.agent).map(|a| a.name),
+                        "session": session,
+                        "host": target.as_ref().map(label),
+                        "client_running": connected,
+                    })
+                }
+                None => json!({"type": "ssh_session", "session_id": id, "session": null}),
+            }
+        }
+        "ssh_sessions" => {
+            let Some(target) = target_from(db, request).await else {
+                return no_target();
+            };
+            let saved: Vec<RemoteSession> = load_sessions(&*db.lock().await)
+                .into_iter()
+                .filter(|s| s.target_id == target.id)
+                .collect();
+            match run(&target, LIST_SCRIPT, &[], CHECK_TIMEOUT).await {
+                Ok(stdout) => {
+                    let Some(running) = parse_tmux_list(&stdout) else {
+                        return json!({"type": "ssh_sessions", "target_id": target.id, "tmux": false, "sessions": []});
+                    };
+                    let sessions: Vec<Value> = running
+                        .into_iter()
+                        .filter_map(|tmux| {
+                            let id = session_of_tmux(&tmux.name)?.to_owned();
+                            let chat = saved.iter().find(|s| s.session_id == id);
+                            Some(json!({
+                                "name": tmux.name,
+                                "session_id": id,
+                                "created": tmux.created,
+                                "attached": tmux.attached,
+                                "title": chat.map(|c| c.title.clone()),
+                                "state": chat.map(|c| c.state.clone()),
+                                "known": chat.is_some(),
+                            }))
+                        })
+                        .collect();
+                    json!({"type": "ssh_sessions", "target_id": target.id, "tmux": true, "sessions": sessions})
+                }
+                Err(error) => error.reply(),
+            }
+        }
+        "ssh_reattach" => {
+            let Some(id) = request.get("session_id").and_then(Value::as_str) else {
+                return json!({"type": "error", "message": "Choose a chat first."});
+            };
+            reattach(db, id).await
+        }
+        "ssh_resume" => {
+            let Some(id) = request.get("session_id").and_then(Value::as_str) else {
+                return json!({"type": "error", "message": "Choose a chat first."});
+            };
+            resume(db, id).await
+        }
+        "ssh_detach" => {
+            let Some(id) = request.get("session_id").and_then(Value::as_str) else {
+                return json!({"type": "error", "message": "Choose a chat first."});
+            };
+            let Some((session, _)) = find_session(db, id).await else {
+                return not_remote();
+            };
+            if session.tmux.is_none() {
+                return json!({"type": "error", "message": "This agent runs without tmux, so detaching would stop it. Use End to stop it."});
+            }
+            update_session(db, id, |s| {
+                s.state = "detached".into();
+                s.note = None;
+            })
+            .await;
+            stop_client(id).await;
+            json!({"type": "ssh_detached", "session_id": id})
+        }
+        "ssh_end" => {
+            let Some(id) = request.get("session_id").and_then(Value::as_str) else {
+                return json!({"type": "error", "message": "Choose a chat first."});
+            };
+            end(db, id).await
+        }
+        "ssh_worktrees" => {
+            let Some(target) = target_from(db, request).await else {
+                return no_target();
+            };
+            match run(
+                &target,
+                &worktree_list_script(),
+                &[&target.cwd],
+                CHECK_TIMEOUT,
+            )
+            .await
+            {
+                Ok(stdout) => {
+                    json!({"type": "ssh_worktrees", "target_id": target.id, "worktrees": parse_worktrees(&stdout)})
+                }
+                Err(RunError::Remote(90, _)) => {
+                    json!({"type": "ssh_worktrees", "target_id": target.id, "worktrees": [], "note": format!("{} is not a git repository, so it has no worktrees.", target.cwd)})
+                }
+                Err(RunError::Remote(97, _)) => {
+                    json!({"type": "error", "message": format!("The folder {} was not found on {}. Change the project folder for this target.", target.cwd, label(&target))})
+                }
+                Err(error) => error.reply(),
+            }
+        }
+        "ssh_worktree_remove" => remove_worktree(db, request).await,
+        _ => json!({"type": "error", "message": "Unsupported SSH command."}),
+    }
+}
+
+fn no_target() -> Value {
+    json!({"type": "error", "message": "That SSH target was not found. Add it again in Devices."})
+}
+
+fn not_remote() -> Value {
+    json!({"type": "error", "message": "This chat does not run on an SSH target."})
+}
+
+async fn target_from(db: &Db, request: &Value) -> Option<SshTarget> {
+    let id = request.get("target_id").and_then(Value::as_str)?;
+    load_targets(&*db.lock().await)
+        .into_iter()
+        .find(|t| t.id == id)
+}
+
+/// Connects and reports what the host has: agents, tmux, git and the project folder.
+async fn run_check(target: &SshTarget) -> TargetCheck {
+    let now = chrono::Utc::now().to_rfc3339();
+    let failed = |code: &str, message: String| TargetCheck {
+        reachable: false,
+        checked_at: now.clone(),
+        error_code: Some(code.to_owned()),
+        error: Some(message),
+        ..TargetCheck::default()
+    };
+    match run(target, &check_script(), &[&target.cwd], CHECK_TIMEOUT).await {
+        Ok(stdout) => parse_check(&stdout, &now).unwrap_or_else(|| {
+            failed(
+                "ssh_failed",
+                format!(
+                    "{} answered, but the checks did not run. Noyce needs a POSIX `sh` on that machine.",
+                    label(target)
+                ),
+            )
+        }),
+        Err(RunError::Missing) => failed("ssh_missing", SSH_MISSING.to_owned()),
+        Err(RunError::Connection(code, message)) => failed(code, message),
+        Err(RunError::Remote(code, stderr)) => failed(
+            "ssh_failed",
+            format!(
+                "{} answered, but the checks failed (exit {code}): {}",
+                label(target),
+                last_line(&stderr)
+            ),
+        ),
+    }
+}
+
+fn refuse(code: &str, message: impl Into<String>) -> Value {
+    json!({"type": "error", "code": code, "message": message.into()})
+}
+
+pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
+    let Some(target) = target_from(db, request).await else {
+        return no_target();
+    };
+    let host = label(&target);
+    let wanted = request
+        .get("agent")
+        .and_then(Value::as_str)
+        .unwrap_or("claude-code");
+    let Some(agent) = remote_agent(wanted) else {
+        return refuse(
+            "agent_unsupported",
+            "Noyce does not know how to start that agent on a remote host. Pick another agent in the message box.",
+        );
+    };
+    let persistent = request
+        .get("persistent")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let isolate = request
+        .get("worktree")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let model = request
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|m| !m.is_empty());
+    if model.is_some_and(|m| m.starts_with('-') || m.len() > 120 || m.chars().any(char::is_control))
+    {
+        return refuse("bad_model", "That model name is not valid.");
+    }
+    let prompt = request
+        .get("prompt")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|p| !p.is_empty());
+    if prompt.is_some_and(|p| p.len() > 16_000 || p.contains('\0')) {
+        return refuse(
+            "bad_prompt",
+            "The first message is too long to start a remote agent with. Shorten it, then send the rest in the agent terminal.",
+        );
+    }
+
+    // Always look again right before starting: the agent, tmux and the folder must be there.
+    let check = run_check(&target).await;
+    save_check(&*db.lock().await, &target.id, &check);
+    if !check.reachable {
+        return refuse(
+            check.error_code.as_deref().unwrap_or("ssh_failed"),
+            check.error.clone().unwrap_or_default(),
+        );
+    }
+    let folder = check.folder.clone().unwrap_or_else(|| target.cwd.clone());
+    if !check.folder_exists {
+        return refuse(
+            "folder_missing",
+            format!(
+                "The folder {folder} does not exist on {host}. Create it there, or change the project folder of this target in Devices."
+            ),
+        );
+    }
+    let Some(agent_path) = check.agent_path(agent.cli).map(str::to_owned) else {
+        return refuse("agent_missing", install_hint(agent.cli, &host));
+    };
+    if persistent && check.tmux.is_none() {
+        return refuse("tmux_missing", tmux_missing(&host));
+    }
+    if isolate && !check.git_repo {
+        return refuse(
+            "not_git",
+            format!(
+                "{folder} on {host} is not a git repository, so Noyce cannot make a worktree there. Start without Isolate in worktree, or run `git init` there first."
+            ),
+        );
+    }
+
+    let stamp = chrono::Utc::now();
+    let id = format!("ssh-{}", stamp.timestamp_nanos_opt().unwrap_or_default());
+    // Attached files go to the host first, so the first message can name them there.
+    let attachments = request
+        .get("attachments")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    let paths = match crate::ssh_host::upload_attachments(&target, &id, attachments).await {
+        Ok(paths) => paths,
+        Err(message) => return refuse("attachment_failed", message),
+    };
+    let prompt_text = crate::ssh_host::with_attachments(prompt, &paths);
+    let prompt = prompt_text.as_deref();
+    let worktree = if isolate {
+        match create_worktree(&target, &folder, &id).await {
+            Ok(tree) => Some(tree),
+            Err(reply) => return reply,
+        }
+    } else {
+        None
+    };
+    let run_in = worktree
+        .as_ref()
+        .map_or_else(|| folder.clone(), |(_, cwd)| cwd.clone());
+    let worktree = worktree.map(|(tree, _)| tree);
+    let tmux = persistent.then(|| tmux_name(&id));
+    // The project's trust (Project trust) goes first, before the first message.
+    let mut words = crate::project_trust::args_for(agent.id, &workspace_label(&target, &folder));
+    words.extend(web_words(db, agent).await);
+    words.extend(launch_words(agent, model, prompt));
+    let line = agent_command_line(&agent_path, &words);
+    let remote = remote_sh(
+        &launch_script(),
+        &[&run_in, tmux.as_deref().unwrap_or(""), &line],
+    );
+    let workspace = workspace_label(&target, &run_in);
+    let record = match start_client(&id, &target, &workspace, remote).await {
+        Ok(record) => record,
+        Err(message) => {
+            if let Some(tree) = &worktree {
+                let _ = run(
+                    &target,
+                    &worktree_remove_script(),
+                    &[&folder, &tree.path, "yes"],
+                    CHECK_TIMEOUT,
+                )
+                .await;
+            }
+            return refuse("launch_failed", message);
+        }
+    };
+
+    let title = format!("{} on {}", agent.name, target.host);
+    let started_at = chrono::DateTime::parse_from_rfc3339(&record.started_at)
+        .map_or(stamp, |time| time.to_utc());
+    let session = RemoteSession {
+        session_id: id.clone(),
+        target_id: target.id.clone(),
+        agent: agent.id.to_owned(),
+        folder: run_in.clone(),
+        tmux: tmux.clone(),
+        worktree: worktree.clone(),
+        title: title.clone(),
+        started_at: started_at.to_rfc3339(),
+        attached_at: chrono::Utc::now().to_rfc3339(),
+        state: "connected".into(),
+        note: None,
+        attempts: 0,
+    };
+    let saved = {
+        let mut guard = db.lock().await;
+        let mut sessions = load_sessions(&guard);
+        sessions.push(session);
+        store_sessions(&guard, &sessions)
+            .map_err(|_| ())
+            .and_then(|()| {
+                save_chat_rows(
+                    &mut guard,
+                    &target,
+                    &id,
+                    &title,
+                    &workspace,
+                    &folder,
+                    record.child_pid,
+                    started_at,
+                    true,
+                )
+                .map_err(|_| ())
+            })
+    };
+    if saved.is_err() {
+        let _ = noyce_pty::stop_session(&id).await;
+        if let Some(name) = &tmux {
+            let _ = run(&target, KILL_SCRIPT, &[name], CHECK_TIMEOUT).await;
+        }
+        return refuse(
+            "storage",
+            "The remote chat could not be saved because local storage failed. Restart Noyce and retry.",
+        );
+    }
+    ensure_watcher(db, &id);
+    let typed = prompt.filter(|_| agent.first_message == FirstMessage::Typed);
+    if let Some(text) = typed {
+        tokio::spawn(type_first_message(id.clone(), text.to_owned()));
+    }
+    json!({
+        "type": "ssh_launched",
+        "agent": agent.id,
+        "first_message": typed.map(|_| "typed"),
+        "session_id": id,
+        "host": host,
+        "folder": run_in,
+        "tmux": tmux,
+        "worktree": worktree.is_some(),
+        "worktree_branch": worktree.as_ref().map(|t| t.branch.clone()),
+        "worktree_path": worktree.as_ref().map(|t| t.path.clone()),
+    })
+}
+
+/// Starts the local terminal host whose program is `ssh -t <target> <remote>`.
+pub(crate) async fn start_client(
+    id: &str,
+    target: &SshTarget,
+    workspace: &str,
+    remote: String,
+) -> Result<noyce_pty::SessionRecord, String> {
+    let program = ssh_program().ok_or_else(|| SSH_MISSING.to_owned())?;
+    let launch = noyce_pty::GenericLaunch {
+        command: noyce_pty::LaunchCommand {
+            executable: program,
+            arguments: interactive_args(target, remote),
+        },
+        cwd: local_cwd(),
+        env: Vec::new(),
+    };
+    noyce_pty::launch_generic_session(id, Path::new(workspace), &launch)
+        .await
+        .map_err(|error| {
+            format!("Noyce could not open the terminal for the ssh connection ({error}). Restart Noyce and try again.")
+        })
+}
+
+/// The local folder the ssh client runs in. It touches nothing there.
+fn local_cwd() -> PathBuf {
+    let home = noyce_platform::user_home_dir();
+    if home.is_dir() {
+        home
+    } else {
+        std::env::temp_dir()
+    }
+}
+
+/// Writes the project, the chat row and its first activity, like a CLI chat.
+#[allow(clippy::too_many_arguments)]
+fn save_chat_rows(
+    db: &mut Database,
+    target: &SshTarget,
+    id: &str,
+    title: &str,
+    workspace: &str,
+    folder: &str,
+    pid: u32,
+    started_at: chrono::DateTime<chrono::Utc>,
+    first: bool,
+) -> Result<(), noyce_store::Error> {
+    use noyce_core::{
+        ActivityEvent, ActivityKind, AgentId, Project, Session, SessionState, Surface,
+    };
+    // Keyed by host and folder so every chat in that folder groups as one project. It has no
+    // local folder, so it is never offered as a place to start a local agent.
+    let mut project = Project::from_origin(
+        Some(&format!(
+            "ssh://{}{}",
+            crate::ssh::destination(target),
+            folder
+        )),
+        "",
+        None,
+    );
+    project.repo_root = String::new();
+    let session = Session {
+        id: id.to_owned(),
+        agent: AgentId::GenericCli,
+        surface: Surface::Cli,
+        project_id: project.id.clone(),
+        parent_session_id: None,
+        model: None,
+        title: Some(noyce_core::redact::redact_chat_content(title)),
+        state: SessionState::Idle,
+        pid: Some(pid),
+        started_at,
+        last_event_at: chrono::Utc::now(),
+    };
+    let now = chrono::Utc::now();
+    let activity = ActivityEvent {
+        session_id: id.to_owned(),
+        timestamp: now,
+        kind: ActivityKind::ToolStart,
+        tool_name: None,
+        summary_redacted: Some(if first {
+            format!("Remote agent started on {}", label(target))
+        } else {
+            format!("Reconnected to {}", label(target))
+        }),
+        duration_ms: None,
+    };
+    let checkpoint = noyce_store::SourceCheckpoint {
+        file_path: id.to_owned(),
+        last_read_offset: 0,
+        file_size: 0,
+        fingerprint: id.to_owned(),
+        last_ingested_at: now,
+    };
+    db.commit_batch(
+        std::slice::from_ref(&project),
+        std::slice::from_ref(&session),
+        &[],
+        std::slice::from_ref(&activity),
+        &[],
+        &checkpoint,
+    )?;
+    if first {
+        db.save_conversation_launch(id, "generic-cli", workspace, None)?;
+        db.record_session_cwd(id, workspace)?;
+    }
+    Ok(())
+}
+
+async fn create_worktree(
+    target: &SshTarget,
+    folder: &str,
+    id: &str,
+) -> Result<(RemoteWorktree, String), Value> {
+    let branch = format!("noyce/{id}");
+    let host = label(target);
+    match run(
+        target,
+        &worktree_add_script(),
+        &[folder, id, &branch],
+        Duration::from_secs(120),
+    )
+    .await
+    {
+        Ok(stdout) => {
+            let marker = "\u{1e}NOYCE-WT\u{1e}";
+            let (Some(path), Some(cwd), Some(base), Some(repo)) = (
+                field(&stdout, marker, "path"),
+                field(&stdout, marker, "cwd"),
+                field(&stdout, marker, "base"),
+                field(&stdout, marker, "repo"),
+            ) else {
+                return Err(refuse(
+                    "worktree_failed",
+                    format!(
+                        "{host} made no worktree and gave no reason. Run `git worktree list` there to check."
+                    ),
+                ));
+            };
+            Ok((
+                RemoteWorktree {
+                    path: path.to_owned(),
+                    branch,
+                    base_commit: base.to_owned(),
+                    repo: repo.to_owned(),
+                    base_branch: field(&stdout, marker, "branch")
+                        .unwrap_or_default()
+                        .to_owned(),
+                },
+                cwd.to_owned(),
+            ))
+        }
+        Err(RunError::Remote(code, stderr)) => {
+            let message = match code {
+                90 => format!(
+                    "{folder} on {host} is not a git repository, so Noyce cannot make a worktree there."
+                ),
+                91 => format!(
+                    "The repository in {folder} on {host} has no commits yet. Make a first commit there, then try again."
+                ),
+                92 => format!(
+                    "The repository in {folder} on {host} is not on a branch (detached HEAD). Check out a branch there, then try again."
+                ),
+                93 => format!(
+                    "The branch {branch} already exists on {host}. Try again to get a new one."
+                ),
+                96 => format!(
+                    "A worktree folder for this chat already exists on {host}. Remove it in Devices, then try again."
+                ),
+                97 => format!("The folder {folder} was not found on {host}."),
+                _ => format!(
+                    "git could not make the worktree on {host}: {}",
+                    last_line(&stderr)
+                ),
+            };
+            Err(refuse("worktree_failed", message))
+        }
+        Err(error) => Err(error.reply()),
+    }
+}
+
+async fn reattach(db: &Db, id: &str) -> Value {
+    let Some((session, target)) = find_session(db, id).await else {
+        return not_remote();
+    };
+    let Some(target) = target else {
+        return refuse(
+            "no_target",
+            "The SSH target of this chat was removed from Devices. Add it again to reattach.",
+        );
+    };
+    let Some(name) = session.tmux.clone() else {
+        return refuse(
+            "no_tmux",
+            "This agent ran without tmux, so it stopped when the connection closed. Start a new chat to continue.",
+        );
+    };
+    if noyce_pty::load_session_record(id).is_ok_and(|r| noyce_pty::is_pid_alive(r.host_pid)) {
+        update_session(db, id, |s| {
+            s.state = "connected".into();
+            s.note = None;
+        })
+        .await;
+        ensure_watcher(db, id);
+        return json!({"type": "ssh_reattached", "session_id": id, "already": true});
+    }
+    match run(&target, HAS_SESSION_SCRIPT, &[&name], CHECK_TIMEOUT).await {
+        Ok(_) => {}
+        Err(RunError::Remote(..)) => {
+            mark_ended(
+                db,
+                id,
+                &session,
+                "The agent is no longer running on the host.",
+            )
+            .await;
+            return refuse(
+                "ended",
+                format!(
+                    "The agent is no longer running on {}. Its tmux session ended. Start a new chat to continue.",
+                    label(&target)
+                ),
+            );
+        }
+        Err(error) => return error.reply(),
+    }
+    match attach(db, id, &target, &session, &name).await {
+        Ok(()) => {
+            ensure_watcher(db, id);
+            json!({"type": "ssh_reattached", "session_id": id})
+        }
+        Err(message) => refuse("launch_failed", message),
+    }
+}
+
+/// Starts a new ssh client attached to the chat's tmux session and marks the chat live.
+async fn attach(
+    db: &Db,
+    id: &str,
+    target: &SshTarget,
+    session: &RemoteSession,
+    name: &str,
+) -> Result<(), String> {
+    let workspace = workspace_label(target, &session.folder);
+    let record = start_client(id, target, &workspace, remote_sh(ATTACH_SCRIPT, &[name])).await?;
+    let started_at = chrono::DateTime::parse_from_rfc3339(&session.started_at)
+        .map_or_else(|_| chrono::Utc::now(), |time| time.to_utc());
+    {
+        let mut guard = db.lock().await;
+        let _ = save_chat_rows(
+            &mut guard,
+            target,
+            id,
+            &session.title,
+            &workspace,
+            session
+                .worktree
+                .as_ref()
+                .map_or(&session.folder, |tree| &tree.repo),
+            record.child_pid,
+            started_at,
+            false,
+        );
+    }
+    update_session(db, id, |s| {
+        s.state = "connected".into();
+        s.note = None;
+        s.attempts = 0;
+        s.attached_at = chrono::Utc::now().to_rfc3339();
+    })
+    .await;
+    Ok(())
+}
+
+/// Starts the agent again in the chat's folder, reopening its most recent conversation there.
+async fn resume(db: &Db, id: &str) -> Value {
+    let Some((session, target)) = find_session(db, id).await else {
+        return not_remote();
+    };
+    let Some(target) = target else {
+        return refuse(
+            "no_target",
+            "The SSH target of this chat was removed from Devices. Add it again to resume.",
+        );
+    };
+    let host = label(&target);
+    let Some(agent) = remote_agent(&session.agent) else {
+        return refuse(
+            "no_resume",
+            "Noyce does not know how to resume this agent. Start a new chat.",
+        );
+    };
+    if agent.resume.is_empty() {
+        return refuse(
+            "no_resume",
+            format!(
+                "{} cannot reopen its last conversation from the command line without a conversation id, and Noyce cannot read that id on {host}. Start a new chat in this folder.",
+                agent.name
+            ),
+        );
+    }
+    if noyce_pty::load_session_record(id).is_ok_and(|r| noyce_pty::is_pid_alive(r.host_pid)) {
+        return refuse(
+            "running",
+            "This agent is still connected. Use Open agent terminal to talk to it.",
+        );
+    }
+    if let Some(name) = &session.tmux {
+        match run(&target, HAS_SESSION_SCRIPT, &[name], CHECK_TIMEOUT).await {
+            // Still running in tmux: reattach rather than start a second copy.
+            Ok(_) => return reattach(db, id).await,
+            Err(RunError::Remote(..)) => {}
+            Err(error) => return error.reply(),
+        }
+    }
+    let check = run_check(&target).await;
+    save_check(&*db.lock().await, &target.id, &check);
+    if !check.reachable {
+        return refuse(
+            check.error_code.as_deref().unwrap_or("ssh_failed"),
+            check.error.clone().unwrap_or_default(),
+        );
+    }
+    let Some(agent_path) = check.agent_path(agent.cli).map(str::to_owned) else {
+        return refuse("agent_missing", install_hint(agent.cli, &host));
+    };
+    let tmux = check.tmux.is_some().then(|| tmux_name(id));
+    let mut words: Vec<String> = agent.resume.iter().map(|w| (*w).to_owned()).collect();
+    let project = session
+        .worktree
+        .as_ref()
+        .map_or(session.folder.as_str(), |tree| tree.repo.as_str());
+    words.extend(crate::project_trust::args_for(
+        agent.id,
+        &workspace_label(&target, project),
+    ));
+    words.extend(web_words(db, agent).await);
+    let line = agent_command_line(&agent_path, &words);
+    let remote = remote_sh(
+        &launch_script(),
+        &[&session.folder, tmux.as_deref().unwrap_or(""), &line],
+    );
+    let workspace = workspace_label(&target, &session.folder);
+    let record = match start_client(id, &target, &workspace, remote).await {
+        Ok(record) => record,
+        Err(message) => return refuse("launch_failed", message),
+    };
+    let started_at = chrono::DateTime::parse_from_rfc3339(&session.started_at)
+        .map_or_else(|_| chrono::Utc::now(), |time| time.to_utc());
+    {
+        let mut guard = db.lock().await;
+        let _ = save_chat_rows(
+            &mut guard,
+            &target,
+            id,
+            &session.title,
+            &workspace,
+            session
+                .worktree
+                .as_ref()
+                .map_or(&session.folder, |tree| &tree.repo),
+            record.child_pid,
+            started_at,
+            false,
+        );
+    }
+    update_session(db, id, |s| {
+        s.state = "connected".into();
+        s.note = None;
+        s.attempts = 0;
+        s.tmux = tmux.clone();
+        s.attached_at = chrono::Utc::now().to_rfc3339();
+    })
+    .await;
+    ensure_watcher(db, id);
+    json!({"type": "ssh_resumed", "session_id": id, "tmux": tmux})
+}
+
+/// Wraps text for typing into a terminal: a bracketed paste when the agent asked for one, so
+/// line breaks stay inside the message, else one line.
+pub(crate) fn typed_message(text: &str, bracketed: bool) -> String {
+    if bracketed {
+        format!("\x1b[200~{}\x1b[201~", text.replace('\x1b', ""))
+    } else {
+        text.replace('\x1b', "")
+            .split(['\r', '\n'])
+            .filter(|line| !line.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+/// Types the first message into an agent that does not take it as an argument, once the
+/// agent has drawn its screen and its output has been quiet for a moment.
+pub(crate) async fn type_first_message(id: String, text: String) {
+    const QUIET: Duration = Duration::from_millis(1500);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    let mut cursor: Option<u64> = None;
+    let mut bracketed = false;
+    let mut changed = tokio::time::Instant::now();
+    let record = loop {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let Ok(record) = noyce_pty::load_session_record(&id) else {
+            return;
+        };
+        if !noyce_pty::is_pid_alive(record.host_pid) {
+            return;
+        }
+        if let Ok(output) = noyce_pty::terminal_output(&record, cursor, None, None).await {
+            let next = output.get("cursor").and_then(Value::as_u64);
+            if next != cursor {
+                cursor = next;
+                changed = tokio::time::Instant::now();
+            }
+            if let Some(bytes) = output.get("data").and_then(Value::as_array) {
+                let data: Vec<u8> = bytes
+                    .iter()
+                    .filter_map(|b| b.as_u64().and_then(|b| u8::try_from(b).ok()))
+                    .collect();
+                let data = String::from_utf8_lossy(&data);
+                if data.contains("\x1b[?2004h") {
+                    bracketed = true;
+                } else if data.contains("\x1b[?2004l") {
+                    bracketed = false;
+                }
+            }
+        }
+        let now = tokio::time::Instant::now();
+        if cursor.unwrap_or(0) > 0 && now.duration_since(changed) >= QUIET {
+            break record;
+        }
+        if now >= deadline {
+            tracing::warn!(%id, "remote agent never went quiet; first message not typed");
+            return;
+        }
+    };
+    let message = typed_message(&text, bracketed);
+    for chunk in message.as_bytes().chunks(1024) {
+        if noyce_pty::send_input(&record, chunk).await.is_err() {
+            return;
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let _ = noyce_pty::send_input(&record, b"\r").await;
+}
+
+pub(crate) async fn end(db: &Db, id: &str) -> Value {
+    let Some((session, target)) = find_session(db, id).await else {
+        return not_remote();
+    };
+    if let (Some(name), Some(target)) = (&session.tmux, &target) {
+        match run(target, KILL_SCRIPT, &[name], CHECK_TIMEOUT).await {
+            // A missing session (exit 1) has already ended.
+            Ok(_) | Err(RunError::Remote(..)) => {}
+            Err(error) => {
+                let mut reply = error.reply();
+                reply["message"] = json!(format!(
+                    "{} The agent may still be running there; Noyce will end it when you press End again after the host is back.",
+                    reply["message"].as_str().unwrap_or_default()
+                ));
+                return reply;
+            }
+        }
+    }
+    mark_ended(db, id, &session, "You ended the remote agent.").await;
+    stop_client(id).await;
+    json!({"type": "ssh_ended", "session_id": id})
+}
+
+/// Stops the local ssh client and waits (up to 5 seconds) for it to exit, so a Reattach or
+/// Resume right after does not find it still running.
+async fn stop_client(id: &str) {
+    let _ = noyce_pty::stop_session(id).await;
+    for _ in 0..50 {
+        if !noyce_pty::load_session_record(id).is_ok_and(|r| noyce_pty::is_pid_alive(r.host_pid)) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+async fn mark_ended(db: &Db, id: &str, session: &RemoteSession, note: &str) {
+    update_session(db, id, |s| {
+        s.state = "ended".into();
+        s.note = Some(note.to_owned());
+    })
+    .await;
+    let end = chrono::Utc::now();
+    let duration = chrono::DateTime::parse_from_rfc3339(&session.started_at)
+        .map_or(0, |start| (end - start.to_utc()).num_milliseconds().max(0));
+    let summary = format!("{} {note}", session.title);
+    if db
+        .lock()
+        .await
+        .finish_generic_cli_session(id, end, &summary, duration)
+        .is_err()
+    {
+        tracing::warn!("could not record the end of a remote chat");
+    }
+}
+
+async fn remove_worktree(db: &Db, request: &Value) -> Value {
+    let Some(target) = target_from(db, request).await else {
+        return no_target();
+    };
+    let Some(path) = request
+        .get("path")
+        .and_then(Value::as_str)
+        .filter(|p| p.starts_with('/') && !p.chars().any(char::is_control))
+    else {
+        return json!({"type": "error", "message": "Choose a worktree to remove."});
+    };
+    let force = request
+        .get("force")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    // Only a listed, non-main worktree can be removed.
+    let listed = match run(
+        &target,
+        &worktree_list_script(),
+        &[&target.cwd],
+        CHECK_TIMEOUT,
+    )
+    .await
+    {
+        Ok(stdout) => parse_worktrees(&stdout),
+        Err(error) => return error.reply(),
+    };
+    let Some(entry) = listed.iter().find(|w| w.path == path) else {
+        return json!({"type": "error", "message": "That worktree is no longer listed on the host. Refresh the list."});
+    };
+    if entry.main {
+        return json!({"type": "error", "message": "That is the repository's main folder, not a worktree, so it cannot be removed here."});
+    }
+    if let Some(id) = &entry.session_id
+        && let Some((session, _)) = find_session(db, id).await
+        && matches!(session.state.as_str(), "connected" | "reconnecting")
+    {
+        return json!({"type": "error", "message": "An agent is still working in this worktree. End that chat first."});
+    }
+    match run(
+        &target,
+        &worktree_remove_script(),
+        &[&target.cwd, path, if force { "yes" } else { "no" }],
+        Duration::from_secs(120),
+    )
+    .await
+    {
+        Ok(_) => json!({
+            "type": "ssh_worktree_removed",
+            "target_id": target.id,
+            "path": path,
+            "branch": entry.branch,
+        }),
+        Err(RunError::Remote(_, stderr))
+            if stderr.contains("modified or untracked") || stderr.contains("--force") =>
+        {
+            json!({"type": "error", "code": "dirty", "message": "This worktree has changes that are not committed. Remove it anyway to delete them, or commit them on the host first."})
+        }
+        Err(RunError::Remote(_, stderr)) => json!({
+            "type": "error",
+            "message": format!("git could not remove the worktree: {}", last_line(&stderr)),
+        }),
+        Err(error) => error.reply(),
+    }
+}
+
+/// The text after `MARK NOYCE-<name> MARK`, up to the next mark.
+fn section<'a>(stdout: &'a str, name: &str) -> &'a str {
+    let marker = format!("{MARK}NOYCE-{name}{MARK}");
+    stdout.find(&marker).map_or("", |start| {
+        let rest = &stdout[start + marker.len()..];
+        rest.find(MARK).map_or(rest, |end| &rest[..end])
+    })
+}
+
+/// Remote `git status` and diff in the shape the Changes list reads.
+async fn remote_changes(
+    target: &SshTarget,
+    session: &RemoteSession,
+    query: &ChangesQuery<'_>,
+) -> Value {
+    let Some([path_arg, context_arg, old_arg]) = query.script_args() else {
+        return json!({"type": "error", "message": "Invalid path"});
+    };
+    let path = query.path;
+    let base = session
+        .worktree
+        .as_ref()
+        .map_or("HEAD", |tree| tree.base_commit.as_str());
+    let stdout = match run(
+        target,
+        &changes_script(),
+        &[&session.folder, base, &path_arg, &context_arg, &old_arg],
+        CHECK_TIMEOUT,
+    )
+    .await
+    {
+        Ok(stdout) => stdout,
+        Err(RunError::Remote(90, _)) => {
+            return json!({"type": "error", "message": "Not a git repository"});
+        }
+        Err(RunError::Remote(97, _)) => {
+            return json!({"type": "error", "message": format!("The folder {} is gone from {}.", session.folder, label(target))});
+        }
+        Err(error) => return error.reply(),
+    };
+    let top = section(&stdout, "TOP").to_owned();
+    let (git_branch, mut entries) =
+        noyce_core::gitchanges::parse_status(section(&stdout, "STATUS"));
+    // Asked with the old name too, status lists it as deleted; the pane wants the one file.
+    if let Some(path) = path {
+        entries.retain(|entry| entry.path == path || entry.old_path.as_deref() == Some(path));
+    }
+    let mut diff = section(&stdout, "DIFF").to_owned();
+    let truncated = diff.len() > MAX_DIFF_BYTES;
+    if truncated {
+        diff.clear();
+    } else {
+        diff.push_str(section(&stdout, "NEW"));
+    }
+    let counts: std::collections::HashMap<String, noyce_core::gitchanges::FileCount> =
+        noyce_core::gitchanges::per_file_counts(&diff)
+            .into_iter()
+            .map(|count| (count.path.clone(), count))
+            .collect();
+    let files: Vec<Value> = entries
+        .iter()
+        .map(|entry| {
+            let count = counts.get(&entry.path);
+            json!({
+                "path": entry.path,
+                "old_path": entry.old_path,
+                "state": entry.state(),
+                "staged": entry.staged(),
+                "unstaged": entry.unstaged(),
+                "added": count.map_or(0, |c| c.added),
+                "removed": count.map_or(0, |c| c.removed),
+                "binary": count.is_some_and(|c| c.binary),
+                "counted": count.is_some(),
+            })
+        })
+        .collect();
+    let status = entries
+        .iter()
+        .map(|entry| format!("{}{} {}", entry.index, entry.worktree, entry.path))
+        .collect::<Vec<_>>()
+        .join("\n");
+    json!({
+        "type": "changes",
+        "session_id": session.session_id,
+        "repo": format!("{}:{}", label(target), if top.is_empty() { &session.folder } else { &top }),
+        "diff": diff,
+        "status": status,
+        "lossy": false,
+        "truncated": truncated,
+        "files": files,
+        "git_branch": git_branch,
+        "remote": true,
+        "branch": session.worktree.as_ref().map(|tree| tree.branch.clone()),
+    })
+}
+
+// ---------------------------------------------------------------------------------------
+// Keeping remote agents connected.
+// ---------------------------------------------------------------------------------------
+
+fn watchers() -> &'static Mutex<HashSet<String>> {
+    static WATCHERS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    WATCHERS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+/// Watches a remote chat's ssh client once per chat.
+fn ensure_watcher(db: &Db, id: &str) {
+    if !watchers()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(id.to_owned())
+    {
+        return;
+    }
+    let db = Arc::clone(db);
+    let id = id.to_owned();
+    tokio::spawn(async move {
+        watch(&db, &id).await;
+        watchers()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&id);
+    });
+}
+
+/// Starts watchers for remote chats that should be live (after an app or daemon restart).
+pub(crate) async fn resume_watchers(db: &Db) {
+    let ids: Vec<String> = load_sessions(&*db.lock().await)
+        .into_iter()
+        .filter(|s| matches!(s.state.as_str(), "connected" | "reconnecting"))
+        .map(|s| s.session_id)
+        .collect();
+    for id in ids {
+        ensure_watcher(db, &id);
+    }
+}
+
+/// What ended the local ssh client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClientEnd {
+    /// Stop or Detach in Noyce.
+    Stopped,
+    /// ssh lost the connection (exit 255), or the client vanished without a code.
+    ConnectionLost,
+    /// The remote command finished: the agent ended or the person detached tmux.
+    Finished,
+}
+
+pub(crate) fn client_end(exit: Option<&noyce_pty::ExitInfo>, attached_at: &str) -> ClientEnd {
+    let current = exit.filter(|info| {
+        match (
+            chrono::DateTime::parse_from_rfc3339(&info.at),
+            chrono::DateTime::parse_from_rfc3339(attached_at),
+        ) {
+            (Ok(at), Ok(attached)) => at >= attached,
+            _ => true,
+        }
+    });
+    match current {
+        Some(info) if info.reason == noyce_pty::ExitReason::Stopped => ClientEnd::Stopped,
+        Some(info) if info.exit_code.is_some_and(|code| code != 255) => ClientEnd::Finished,
+        _ => ClientEnd::ConnectionLost,
+    }
+}
+
+async fn wait_for_client_exit(id: &str) {
+    loop {
+        match noyce_pty::load_session_record(id) {
+            Ok(record) if noyce_pty::is_pid_alive(record.host_pid) => {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            _ => break,
+        }
+    }
+    // The host writes why it ended just before it removes its record.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+}
+
+async fn watch(db: &Db, id: &str) {
+    loop {
+        wait_for_client_exit(id).await;
+        let Some((session, target)) = find_session(db, id).await else {
+            return;
+        };
+        if matches!(
+            session.state.as_str(),
+            "detached" | "ended" | "disconnected"
+        ) {
+            return;
+        }
+        let end = client_end(noyce_pty::read_exit_info(id).as_ref(), &session.attached_at);
+        let (Some(name), Some(target)) = (session.tmux.clone(), target) else {
+            mark_ended(
+                db,
+                id,
+                &session,
+                match end {
+                    ClientEnd::ConnectionLost => {
+                        "The connection closed, and without tmux the agent stopped with it."
+                    }
+                    _ => "The remote agent ended.",
+                },
+            )
+            .await;
+            return;
+        };
+        if end == ClientEnd::Stopped {
+            update_session(db, id, |s| {
+                s.state = "detached".into();
+                s.note = None;
+            })
+            .await;
+            return;
+        }
+        let host = label(&target);
+        let deadline = tokio::time::Instant::now() + RECONNECT_FOR;
+        let mut delay = Duration::from_secs(2);
+        loop {
+            match run(&target, HAS_SESSION_SCRIPT, &[&name], CHECK_TIMEOUT).await {
+                Ok(_) if end == ClientEnd::Finished => {
+                    // tmux still runs but its client left on purpose (tmux detach).
+                    update_session(db, id, |s| {
+                        s.state = "detached".into();
+                        s.note = Some(format!(
+                            "Detached from tmux. The agent keeps running on {host}."
+                        ));
+                    })
+                    .await;
+                    return;
+                }
+                Ok(_) => match attach(db, id, &target, &session, &name).await {
+                    Ok(()) => break,
+                    Err(message) => {
+                        update_session(db, id, |s| {
+                            s.state = "disconnected".into();
+                            s.note = Some(message);
+                        })
+                        .await;
+                        return;
+                    }
+                },
+                Err(RunError::Remote(..)) => {
+                    mark_ended(db, id, &session, &format!("The agent on {host} ended.")).await;
+                    return;
+                }
+                Err(RunError::Missing) => {
+                    update_session(db, id, |s| {
+                        s.state = "disconnected".into();
+                        s.note = Some(SSH_MISSING.to_owned());
+                    })
+                    .await;
+                    return;
+                }
+                Err(RunError::Connection(_, message)) => {
+                    if tokio::time::Instant::now() >= deadline {
+                        update_session(db, id, |s| {
+                            s.state = "disconnected".into();
+                            s.note = Some(format!(
+                                "Noyce stopped trying after 30 minutes. {message} The agent keeps running on {host} in tmux; press Reattach when the host is back."
+                            ));
+                        })
+                        .await;
+                        return;
+                    }
+                    update_session(db, id, |s| {
+                        s.state = "reconnecting".into();
+                        s.attempts += 1;
+                        s.note = Some(message);
+                    })
+                    .await;
+                    tokio::time::sleep(delay).await;
+                    delay = (delay * 2).min(Duration::from_secs(30));
+                    // Detach or End pressed while waiting.
+                    if find_session(db, id)
+                        .await
+                        .is_none_or(|(s, _)| matches!(s.state.as_str(), "detached" | "ended"))
+                    {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn target() -> SshTarget {
+        SshTarget {
+            id: "t1".into(),
+            host: "devbox".into(),
+            user: Some("dev".into()),
+            port: Some(2222),
+            cwd: "~/my project".into(),
+        }
+    }
+
+    /// Runs a remote command line through a local `sh -c`, as the remote login shell would.
+    #[cfg(unix)]
+    fn local_sh(line: &str) -> std::process::Output {
+        std::process::Command::new("sh")
+            .args(["-c", line])
+            .output()
+            .expect("sh")
+    }
+
+    #[test]
+    fn quoting_keeps_spaces_quotes_and_dollars_literal() {
+        assert_eq!(sh_quote("plain/path-1.txt"), "plain/path-1.txt");
+        assert_eq!(sh_quote(""), "''");
+        assert_eq!(sh_quote("my project"), "'my project'");
+        assert_eq!(sh_quote("it's"), r"'it'\''s'");
+        assert_eq!(sh_quote("$(rm -rf /)"), "'$(rm -rf /)'");
+        assert_eq!(sh_quote("~/x"), "'~/x'");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remote_lines_survive_a_real_shell_with_hostile_arguments() {
+        let hostile = [
+            "a b",
+            "it's \"quoted\"",
+            "$(touch /tmp/noyce-should-not-exist)",
+            "back\\slash;`id`",
+            "new\nline",
+        ];
+        let line = remote_sh(r#"for a in "$@"; do printf '[%s]' "$a"; done"#, &hostile);
+        let out = local_sh(&line);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let expected: String = hostile.iter().map(|a| format!("[{a}]")).collect();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), expected);
+        assert!(!Path::new("/tmp/noyce-should-not-exist").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folder_tilde_expands_on_the_host_only() {
+        let script = format!("{RESOLVE_DIR}\nprintf '%s' \"$d\"");
+        let out = local_sh(&format!(
+            "HOME=/home/dev; export HOME; {}",
+            remote_sh(&script, &["~/my project"])
+        ));
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "/home/dev/my project");
+        let out = local_sh(&remote_sh(&script, &["/srv/it's here"]));
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "/srv/it's here");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn launch_script_runs_the_agent_line_in_the_folder() {
+        let dir = tempfile::tempdir().expect("dir");
+        let folder = dir.path().join("with space's");
+        std::fs::create_dir(&folder).expect("folder");
+        let line = agent_command_line("printf", &["%s|%s".to_owned()]);
+        // No tmux name: the agent line runs directly, in the folder.
+        let out = local_sh(&remote_sh(
+            &format!(
+                "{}; pwd",
+                launch_script().replace("eval \"exec $3\"", "eval \"$3\"")
+            ),
+            &[&folder.to_string_lossy(), "", &format!("{line} a 'b c'")],
+        ));
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.starts_with("a|b c"), "{text}");
+        assert!(text.trim_end().ends_with("with space's"), "{text}");
+        let missing = local_sh(&remote_sh(
+            &launch_script(),
+            &["/no/such/folder", "", "true"],
+        ));
+        assert_eq!(missing.status.code(), Some(97));
+    }
+
+    fn line_for(id: &str, model: Option<&str>, prompt: Option<&str>) -> String {
+        let agent = remote_agent(id).expect("known agent");
+        agent_command_line(
+            &format!("/home/dev/bin/{}", agent.cli),
+            &launch_words(agent, model, prompt),
+        )
+    }
+
+    fn resume_for(id: &str) -> String {
+        let agent = remote_agent(id).expect("known agent");
+        let words: Vec<String> = agent.resume.iter().map(|w| (*w).to_owned()).collect();
+        agent_command_line(agent.cli, &words)
+    }
+
+    #[test]
+    fn agent_lines_quote_model_and_prompt() {
+        assert_eq!(
+            line_for("claude-code", Some("opus"), Some("fix it's bug")),
+            r"/home/dev/bin/claude --model opus 'fix it'\''s bug'"
+        );
+        assert_eq!(
+            line_for("codex", None, Some("-v please")),
+            "/home/dev/bin/codex -- '-v please'"
+        );
+    }
+
+    #[test]
+    fn every_agent_has_its_own_launch_and_resume_shape() {
+        // Same flags Noyce passes when it starts these agents on this computer
+        // (`noyce_pty::launch_command`): `--model` for the four main agents, nothing for the
+        // generic CLIs. Claude Code and Codex take the first message as their prompt argument;
+        // the others get it typed into their terminal.
+        let cases = [
+            (
+                "claude-code",
+                "/home/dev/bin/claude --model m 'hi there'",
+                "claude --continue",
+            ),
+            (
+                "codex",
+                "/home/dev/bin/codex --model m 'hi there'",
+                "codex resume --last",
+            ),
+            ("antigravity", "/home/dev/bin/agy --model m", "agy"),
+            ("opencode", "/home/dev/bin/opencode --model m", "opencode"),
+            ("generic-cli:aider", "/home/dev/bin/aider", "aider"),
+            ("generic-cli:goose", "/home/dev/bin/goose", "goose"),
+            ("generic-cli:cline", "/home/dev/bin/cline", "cline"),
+            ("generic-cli:gemini", "/home/dev/bin/gemini", "gemini"),
+        ];
+        for (id, launch, resume) in cases {
+            assert_eq!(line_for(id, Some("m"), Some("hi there")), launch, "{id}");
+            assert_eq!(resume_for(id), resume, "{id}");
+        }
+        assert_eq!(remote_agent("claude").map(|a| a.id), Some("claude-code"));
+        assert_eq!(remote_agent("agy").map(|a| a.id), Some("antigravity"));
+        assert_eq!(
+            remote_agent("generic-cli:opencode").map(|a| a.id),
+            Some("opencode")
+        );
+        assert!(remote_agent("terminal").is_none());
+        assert!(remote_agent("generic-cli:rm").is_none());
+        // The check probes every agent's CLI.
+        for agent in AGENTS {
+            assert!(check_script().contains(agent.cli), "{}", agent.cli);
+            assert!(!install_hint(agent.cli, "box").contains('\u{2014}'));
+        }
+    }
+
+    #[test]
+    fn typed_messages_keep_lines_only_inside_a_bracketed_paste() {
+        assert_eq!(
+            typed_message("fix\nthe bug\x1b[201~", true),
+            "\x1b[200~fix\nthe bug[201~\x1b[201~"
+        );
+        assert_eq!(typed_message("fix\r\n\nthe bug", false), "fix the bug");
+    }
+
+    #[test]
+    fn interactive_args_force_a_tty_and_strict_host_keys() {
+        let args = interactive_args(&target(), "sh -lc true".into());
+        assert_eq!(&args[..3], ["-t", "-e", "none"]);
+        assert!(args.contains(&"StrictHostKeyChecking=yes".to_owned()));
+        assert!(args.contains(&"BatchMode=yes".to_owned()));
+        assert!(args.contains(&"2222".to_owned()));
+        assert_eq!(args.last().map(String::as_str), Some("sh -lc true"));
+        assert_eq!(args[args.len() - 2], "dev@devbox");
+    }
+
+    #[test]
+    fn tmux_names_round_trip_and_reject_foreign_sessions() {
+        let name = tmux_name("ssh-1733");
+        assert_eq!(name, "noyce-ssh-1733");
+        assert_eq!(session_of_tmux(&name), Some("ssh-1733"));
+        assert_eq!(session_of_tmux("work"), None);
+        assert_eq!(session_of_tmux("noyce-claude-1"), None);
+        assert_eq!(session_of_tmux("noyce-ssh-1;rm"), None);
+    }
+
+    #[test]
+    fn tmux_list_parsing_handles_no_server_and_no_tmux() {
+        assert_eq!(parse_tmux_list("NOYCE-NO-TMUX\n"), None);
+        let list = parse_tmux_list(
+            "motd\n\u{1e}NOYCE-LIST\u{1e}\n1733300000 1 noyce-ssh-1\n1733300001 0 my work\n",
+        )
+        .expect("tmux");
+        assert_eq!(list.len(), 2);
+        assert!(list[0].attached);
+        assert_eq!(list[0].created, Some(1_733_300_000));
+        assert_eq!(list[1].name, "my work");
+        assert!(!list[1].attached);
+        assert_eq!(
+            parse_tmux_list("\u{1e}NOYCE-LIST\u{1e}\n"),
+            Some(Vec::new())
+        );
+    }
+
+    #[test]
+    fn check_parsing_reads_agents_tmux_and_folder() {
+        let out = "Welcome!\n\u{1e}NOYCE-CHECK\u{1e}\nfolder=/home/dev/my project\nagent=claude=/home/dev/.local/bin/claude\nagent=codex=codex: aliased\ntmux=/usr/bin/tmux\ngit=yes\nfolder_exists=yes\ngit_repo=yes\nsystem=Linux x86_64\n";
+        let check = parse_check(out, "2026-12-04T00:00:00Z").expect("check");
+        assert!(check.reachable);
+        assert_eq!(check.folder.as_deref(), Some("/home/dev/my project"));
+        assert_eq!(check.agents.len(), 1, "a non-path answer is not an install");
+        assert_eq!(
+            check.agent_path("claude"),
+            Some("/home/dev/.local/bin/claude")
+        );
+        assert_eq!(check.tmux.as_deref(), Some("/usr/bin/tmux"));
+        assert!(check.git && check.folder_exists && check.git_repo);
+        assert_eq!(check.system.as_deref(), Some("Linux x86_64"));
+        assert!(parse_check("no marker", "x").is_none());
+    }
+
+    #[test]
+    fn worktree_list_marks_main_and_noyce_worktrees() {
+        let out = "\u{1e}NOYCE-WT\u{1e}\nworktree /srv/app\nHEAD aaa\nbranch refs/heads/main\n\nworktree /home/dev/.noyce/worktrees/checkouts/ssh-42/app\nHEAD bbb\nbranch refs/heads/noyce/ssh-42\n\nworktree /srv/other wt\nHEAD ccc\ndetached\n";
+        let list = parse_worktrees(out);
+        assert_eq!(list.len(), 3);
+        assert!(list[0].main && !list[0].noyce);
+        assert_eq!(list[1].branch.as_deref(), Some("noyce/ssh-42"));
+        assert_eq!(list[1].session_id.as_deref(), Some("ssh-42"));
+        assert!(list[1].noyce && !list[1].main);
+        assert_eq!(list[2].path, "/srv/other wt");
+        assert_eq!(list[2].branch, None);
+    }
+
+    #[test]
+    fn worktree_fields_are_read_after_the_marker() {
+        let out = "noise path=/wrong\n\u{1e}NOYCE-WT\u{1e}\npath=/h/.noyce/worktrees/checkouts/ssh-1/app\ncwd=/h/.noyce/worktrees/checkouts/ssh-1/app/sub\n";
+        let marker = "\u{1e}NOYCE-WT\u{1e}";
+        assert_eq!(
+            field(out, marker, "path"),
+            Some("/h/.noyce/worktrees/checkouts/ssh-1/app")
+        );
+        assert!(field(out, marker, "cwd").is_some_and(|cwd| cwd.ends_with("/sub")));
+        assert_eq!(field(out, marker, "base"), None);
+    }
+
+    #[test]
+    fn workspace_labels_name_the_host() {
+        assert_eq!(
+            workspace_label(&target(), "/home/dev/my project"),
+            "ssh://dev@devbox:2222/home/dev/my project"
+        );
+        let plain = SshTarget {
+            port: None,
+            user: None,
+            ..target()
+        };
+        assert_eq!(workspace_label(&plain, "srv"), "ssh://devbox/srv");
+    }
+
+    #[test]
+    fn client_end_tells_a_drop_from_a_stop_and_a_finish() {
+        let at = "2026-12-04T10:00:00+00:00";
+        let info = |reason, code, when: &str| noyce_pty::ExitInfo {
+            reason,
+            at: when.into(),
+            resumed: false,
+            resume_error: None,
+            exit_code: code,
+        };
+        use noyce_pty::ExitReason::{Exited, HostLost, Stopped};
+        let later = "2026-12-04T10:05:00+00:00";
+        assert_eq!(
+            client_end(Some(&info(Stopped, None, later)), at),
+            ClientEnd::Stopped
+        );
+        assert_eq!(
+            client_end(Some(&info(Exited, Some(255), later)), at),
+            ClientEnd::ConnectionLost
+        );
+        assert_eq!(
+            client_end(Some(&info(HostLost, None, later)), at),
+            ClientEnd::ConnectionLost
+        );
+        assert_eq!(
+            client_end(Some(&info(Exited, Some(0), later)), at),
+            ClientEnd::Finished
+        );
+        // An exit recorded before this attach belongs to the previous connection.
+        assert_eq!(
+            client_end(
+                Some(&info(Stopped, Some(0), "2026-12-04T09:00:00+00:00")),
+                at
+            ),
+            ClientEnd::ConnectionLost
+        );
+        assert_eq!(client_end(None, at), ClientEnd::ConnectionLost);
+    }
+
+    #[test]
+    fn hints_say_what_to_install_without_em_dashes() {
+        let hint = install_hint("claude", "dev@devbox");
+        assert!(hint.contains("curl -fsSL https://claude.ai/install.sh | bash"));
+        assert!(tmux_missing("dev@devbox").contains("sudo apt install tmux"));
+        for text in [hint, tmux_missing("x")] {
+            assert!(!text.contains('\u{2014}'));
+        }
+    }
+
+    #[test]
+    fn rejects_paths_that_leave_the_repository() {
+        assert!(valid_rel_path("src/main.rs"));
+        assert!(valid_rel_path("dir with space/it's.rs"));
+        assert!(!valid_rel_path("../etc/passwd"));
+        assert!(!valid_rel_path("/etc/passwd"));
+        assert!(!valid_rel_path(""));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn changes_script_reads_a_real_repository_with_odd_names() {
+        let dir = tempfile::tempdir().expect("dir");
+        let repo = dir.path().join("my repo");
+        std::fs::create_dir(&repo).expect("repo");
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .output()
+                .expect("git");
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "t@example.com"]);
+        git(&["config", "user.name", "T"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(repo.join("a file.txt"), "one\n").expect("write");
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "init"]);
+        std::fs::write(repo.join("a file.txt"), "one\ntwo\n").expect("write");
+        std::fs::write(repo.join("it's new.txt"), "fresh\n").expect("write");
+        let out = local_sh(&remote_sh(
+            &changes_script(),
+            &[&repo.to_string_lossy(), "HEAD", ""],
+        ));
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains("\u{1e}NOYCE-STATUS\u{1e}## main"),
+            "{stdout}"
+        );
+        assert!(stdout.contains("+two"), "{stdout}");
+        assert!(stdout.contains("+fresh"), "{stdout}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn changes_for_one_file_forward_context_and_the_old_name() {
+        let dir = tempfile::tempdir().expect("dir");
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).expect("repo");
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .output()
+                .expect("git");
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "t@example.com"]);
+        git(&["config", "user.name", "T"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        let long: String = (1..=40).map(|n| format!("line {n}\n")).collect();
+        std::fs::write(repo.join("long.txt"), &long).expect("write");
+        std::fs::write(repo.join("before it's.txt"), &long).expect("write");
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "init"]);
+        // Two changes far apart: two hunks usually, one hunk from line 1 for the whole file.
+        std::fs::write(
+            repo.join("long.txt"),
+            long.replace("line 3\n", "line three\n")
+                .replace("line 38\n", "line 38   \n"),
+        )
+        .expect("write");
+        git(&["mv", "before it's.txt", "after it's.txt"]);
+        let read = |request: Value| {
+            let query = ChangesQuery::from_request(&request);
+            let [path, context, old] = query.script_args().expect("valid");
+            let out = local_sh(&remote_sh(
+                &changes_script(),
+                &[&repo.to_string_lossy(), "HEAD", &path, &context, &old],
+            ));
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            section(&String::from_utf8_lossy(&out.stdout), "DIFF").to_owned()
+        };
+        let hunks = |diff: &str| diff.lines().filter(|l| l.starts_with("@@ ")).count();
+        let short = read(json!({"path": "long.txt"}));
+        assert_eq!(
+            hunks(&short),
+            2,
+            "three lines of context by default: {short}"
+        );
+        // What the diff pane asks for to unfold unchanged lines: one hunk from line 1 on both
+        // sides, the shape it accepts, with the whitespace-only change kept for its toggle.
+        let whole = read(json!({"path": "long.txt", "context": 1_000_000_u64}));
+        assert_eq!(hunks(&whole), 1, "{whole}");
+        assert!(whole.contains("\n@@ -1,40 +1,40 @@"), "{whole}");
+        assert!(
+            whole.contains(" line 1\n") && whole.contains(" line 40\n"),
+            "{whole}"
+        );
+        assert!(whole.contains("\n+line 38   \n"), "{whole}");
+        let renamed = read(json!({"path": "after it's.txt", "old_path": "before it's.txt"}));
+        assert!(renamed.contains("rename from before it's.txt"), "{renamed}");
+        assert!(renamed.contains("rename to after it's.txt"), "{renamed}");
+
+        assert_eq!(
+            ChangesQuery::from_request(&json!({"path": "a", "context": 5_000_000_u64})).context,
+            Some(MAX_DIFF_CONTEXT)
+        );
+        // Context and the old name only describe one file.
+        assert_eq!(
+            ChangesQuery::from_request(&json!({"context": 9, "old_path": "x"})),
+            ChangesQuery::default()
+        );
+        assert!(
+            ChangesQuery::from_request(&json!({"path": "a", "old_path": "../a"}))
+                .script_args()
+                .is_none()
+        );
+        assert!(
+            ChangesQuery::from_request(&json!({"path": "/etc/passwd"}))
+                .script_args()
+                .is_none()
+        );
+    }
+}

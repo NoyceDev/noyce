@@ -25,7 +25,9 @@ pub use browser::{Bookmark, BrowserVisit};
 mod conversation;
 
 mod chat;
+mod graph;
 pub use chat::{ChatSearchFilters, ChatSearchHit, ChatSearchPage, QueuedMessage, escape_fts_query};
+pub use graph::{ConversationMemberRow, GraphMark};
 mod ingest;
 mod pricing;
 mod projects;

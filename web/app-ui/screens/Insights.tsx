@@ -1,11 +1,13 @@
 // Insights: what you spent and how much your plans were worth. Totals read as a sentence,
 // not stat tiles; the heatmap and tables carry the detail.
-import { useEffect, useMemo, useState } from 'react';
+import { type ReactNode, useEffect, useMemo, useState } from 'react';
 import { heatSlice, type Span } from '../ui/heat';
 import type { Insights as Data, ProviderLimits, Range, Source } from '../data/source';
 import { compact, leftTone, money, when } from '../ui/format';
 import { Segmented } from './Settings';
 import { LoadingState, SkInsights, SkLimits } from '../ui/Skeleton';
+import { SpendingRules } from './automations/SpendingRules';
+import { useDataChanged } from '../data/changes';
 
 const RANGES: [Range, string][] = [['today', 'Today'], ['7d', '7 days'], ['30d', '30 days'], ['all', 'All time']];
 const SPANS: [Span, string][] = [['6m', '6 months'], ['1y', 'Year']];
@@ -17,7 +19,7 @@ function trustChip(w: ProviderLimits['windows'][number]): string | null {
   return w.basis === 'exact' ? null : w.basis === 'estimated' ? 'Estimated' : null;
 }
 
-function Limits({ limits, error, onRetry }: { limits: ProviderLimits[] | null; error?: string; onRetry?: () => void }) {
+function Limits({ limits, error, onRetry, children }: { limits: ProviderLimits[] | null; error?: string; onRetry?: () => void; children?: ReactNode }) {
   return (
     <aside className="limits-col" aria-labelledby="limits-title">
       <h2 id="limits-title">Limits</h2>
@@ -32,7 +34,7 @@ function Limits({ limits, error, onRetry }: { limits: ProviderLimits[] | null; e
       {limits?.map((p) => (
         <section key={`${p.provider}:${p.account ?? ''}`} className="limit-card" aria-label={p.account ? `${p.name} ${p.account}` : p.name}>
           <div className="limit-head"><b>{p.name}</b>{p.account && <span className="faint small">{p.account}</span>}{p.plan && <span className="faint small">{p.plan}</span>}</div>
-          {p.windows.length === 0 && <p className="faint small">{p.note === 'No reading yet' ? 'No reading yet. Run the agent once, or turn on its limits source in Settings > Providers.' : p.note || 'No limits reported yet.'}</p>}
+          {p.windows.length === 0 && <p className="faint small">{p.note === 'No reading yet' ? 'No reading yet. Run the agent once, or turn on its limits source in Settings > Agents.' : p.note || 'No limits reported yet.'}</p>}
           {p.windows.map((w, i) => (
             <div key={i} className="limit-row">
               <div className="limit-line"><span className="grow">{w.label}</span><span className={`left ${leftTone(w.leftPct)}`}>{w.leftPct == null ? 'Not reported' : `${Math.round(w.leftPct)}% left`}</span>{w.leftPct != null && trustChip(w) && <span className="faint small">{trustChip(w)}</span>}</div>
@@ -45,6 +47,7 @@ function Limits({ limits, error, onRetry }: { limits: ProviderLimits[] | null; e
         </section>
       ))}
       {limits && <p className="faint small">Run-out times are estimates at your current pace.</p>}
+      {children}
     </aside>
   );
 }
@@ -68,6 +71,10 @@ export function Insights({ source, limits, limitsError, onRetryLimits }: { sourc
     source.insights(range).then((result) => { if (current) setData(result); }).catch((e: unknown) => { if (current) setError(e instanceof Error && e.message ? e.message : 'the desktop did not answer'); });
     return () => { current = false; };
   }, [source, range, reload]);
+  // A chat or project changed anywhere: refresh the numbers in place, without blanking them.
+  useDataChanged(source, ['chats', 'projects'], () => {
+    source.insights(range).then(setData).catch(() => undefined);
+  }, 400);
 
   return (
     <main className="panel page" aria-labelledby="insights-title">
@@ -131,7 +138,7 @@ export function Insights({ source, limits, limitsError, onRetryLimits }: { sourc
           </>
         )}
         </div>
-        <Limits limits={limits} error={limitsError} onRetry={onRetryLimits} />
+        <Limits limits={limits} error={limitsError} onRetry={onRetryLimits}>{source.desktop && <SpendingRules api={source.desktop} />}</Limits>
         </div>
       </div>
     </main>

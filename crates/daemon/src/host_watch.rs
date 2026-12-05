@@ -3,7 +3,8 @@
 //! notification goes out without anyone opening that chat or its terminal.
 //!
 //! Each host already judges its own screen (`/health` reports `setup`); this only asks every few
-//! seconds and remembers the answer. Nothing here answers a question.
+//! seconds and remembers the answer. The only question answered here is folder trust, and only
+//! in a project the person trusted (Project trust).
 
 use noyce_pty::SetupBlocker;
 use noyce_store::Database;
@@ -80,6 +81,20 @@ pub(crate) async fn poll(db: &Arc<Mutex<Database>>) {
             Ok(blocker) => blocker,
             Err(_) => previous.get(&record.session_id).copied(),
         };
+        // A trusted project already answered the agent's folder question (Project trust).
+        if blocker == Some(SetupBlocker::TrustFolder)
+            && crate::project_trust::answers_folder_question(&record.repo_path)
+            && noyce_pty::confirm_trust(record).await.unwrap_or(false)
+        {
+            tracing::info!(agent = %record.agent, "folder trust answered for a trusted project");
+            continue;
+        }
+        // Claude Code asking about Noyce's own attachments folder (never any other folder).
+        if blocker == Some(SetupBlocker::Setup)
+            && crate::session_setup::answer_attachment_folder(record).await
+        {
+            continue;
+        }
         if let Some(blocker) = blocker {
             now.insert(record.session_id.clone(), blocker);
         }

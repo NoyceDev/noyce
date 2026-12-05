@@ -125,6 +125,12 @@ pub(super) async fn save_profile(
 }
 
 pub(super) fn load(db: &Database, id: Option<&str>) -> Result<Profile, &'static str> {
+    // A plugin's agent preset: only while the plugin is on and its command is the approved one.
+    if let Some(plugin_agent) = id.filter(|id| id.starts_with("plugin:")) {
+        return crate::plugins::agent_profile(plugin_agent).ok_or(
+            "This plugin agent is turned off or changed since you approved it. Open Settings > Plugins, turn the plugin on and review it, then try again.",
+        );
+    }
     let rows = db.generic_cli_profiles().map_err(|_| STORE_ERROR)?;
     let row = rows
         .into_iter()

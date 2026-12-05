@@ -1,5 +1,9 @@
+import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from './fixtures';
 import type { Page } from '@playwright/test';
+
+// The Overview has one Workers row; it opens the Workers pane, which lists one-task workers
+// (workers_*) and plans (orchestration_*) together, with New plan as its one main button.
 
 const step = (name: string, state: string, detail = '') => ({ name, state, detail });
 const base = {
@@ -29,16 +33,21 @@ function workersFixture() {
 const agents = [
   { id: 'claude-code', name: 'Claude Code', installed: true, provider: 'claude-code', used_pct: 20, stop_pct: 90, blocked: false },
   { id: 'codex', name: 'Codex', installed: true, provider: 'codex', used_pct: 90, stop_pct: 85, blocked: true },
+  { id: 'generic-cli:stub', name: 'Stub CLI', installed: true, provider: 'generic-cli:stub', used_pct: null, stop_pct: 90, blocked: false },
 ];
 
-async function mockWorkers(page: Page, seen: Record<string, unknown>[]) {
+type Seen = Record<string, unknown>[];
+
+/** Answers worker and plan commands. A plan saved through the form comes back running on Run. */
+async function mockWorkers(page: Page, seen: Seen, singles = workersFixture()) {
+  let plans: Record<string, unknown>[] = [];
   await page.route('**/api/v1/command', async (route) => {
     const req = route.request().postDataJSON() as Record<string, unknown> | null;
     const type = String(req?.type ?? '');
-    if (!type.startsWith('workers_')) { await route.continue(); return; }
+    if (!type.startsWith('workers_') && !type.startsWith('orchestration_')) { await route.continue(); return; }
     seen.push(req as Record<string, unknown>);
     const json = (body: unknown) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
-    if (type === 'workers_list') return json({ type, workers: workersFixture(), agents, auto_merge: false });
+    if (type === 'workers_list') return json({ type, workers: singles, agents, auto_merge: false });
     if (type === 'workers_of') return json({ type, worker_of: null });
     if (type === 'workers_start') {
       if (req?.agent === 'codex') {
@@ -48,51 +57,85 @@ async function mockWorkers(page: Page, seen: Record<string, unknown>[]) {
     }
     if (type === 'workers_stop') return json({ type, ok: true, worker: { ...workersFixture()[0], state: 'stopped' } });
     if (type === 'workers_step') return json({ type, ok: true });
+    if (type === 'orchestration_list') return json({ type, plans });
+    if (type === 'orchestration_create') {
+      const workers = (req?.workers as Record<string, unknown>[]).map((w) => ({ ...w, status: 'pending', dispatched: false }));
+      const plan = { id: 'plan-1', title: req?.title, repo_path: req?.repo_path, max_concurrency: req?.max_concurrency, spent_usd: 0, state: 'draft', workers };
+      plans = [plan];
+      return json({ type: 'orchestration_ack', plan });
+    }
+    if (type === 'orchestration_run' && req?.retry) {
+      const plan = plans[0] as { workers: Record<string, unknown>[] };
+      const running = { ...plan, state: 'running', workers: plan.workers.map((w) => (w.id === req.retry
+        ? { ...w, status: 'running', error: null, attempt: 1, session_id: 'orch-plan-1-w1-2', worktree_branch: 'orch/plan-1-w1-2' }
+        : { ...w, status: w.status === 'skipped' ? 'pending' : w.status, error: w.status === 'skipped' ? null : w.error })) };
+      plans = [running];
+      return json({ type: 'orchestration_ack', plan: running });
+    }
+    if (type === 'orchestration_run') {
+      const plan = plans[0] as { workers: Record<string, unknown>[] };
+      const running = { ...plan, state: 'running', workers: plan.workers.map((w, i) => (i === 0
+        ? { ...w, status: 'running', dispatched: true, session_id: 'orch-plan-1-w1', worktree_branch: 'orch/plan-1-w1', output_summary: 'Checked 2 files' }
+        : w)) };
+      plans = [running];
+      return json({ type: 'orchestration_ack', plan: running });
+    }
+    if (type === 'orchestration_cancel') {
+      const plan = plans[0] as { workers: Record<string, unknown>[] };
+      plans = [{ ...plan, state: 'cancelled', workers: plan.workers.map((w) => ({ ...w, status: w.status === 'running' ? 'cancelled' : w.status })) }];
+      return json({ type: 'orchestration_ack', plan: plans[0] });
+    }
     return json({ type: 'error', message: 'Unexpected worker command.' });
   });
+  /** Changes the saved plans, as the daemon would between two reads. */
+  return { updatePlans: (change: (list: Record<string, unknown>[]) => Record<string, unknown>[]) => { plans = change(plans); } };
 }
 
-async function openLead(page: Page, openApp: () => Promise<void>, phone: boolean) {
+async function openWorkers(page: Page, openApp: () => Promise<void>, phone: boolean) {
   await openApp();
   if (phone) await page.getByRole('button', { name: 'Show sidebar' }).click();
   const row = page.locator('.chat-row').first();
   await expect(row).toBeVisible();
   await row.click();
   if (phone) await page.getByRole('button', { name: 'Show overview' }).click();
-  return page.getByRole('complementary', { name: 'Overview' });
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  // Orchestration is not a row of its own any more: it is part of Workers.
+  await expect(overview.getByRole('button', { name: /^Orchestration/ })).toHaveCount(0);
+  await overview.getByRole('button', { name: /^Workers/ }).click();
+  const pane = page.getByRole('region', { name: 'Workers' });
+  await expect(pane).toBeVisible();
+  return { overview, pane };
 }
 
-test.describe('Lead chat workers', () => {
-  test('desktop: list, refusal with alternative, stop, and pipeline click', async ({ page, openApp }) => {
-    const seen: Record<string, unknown>[] = [];
+test.describe('Workers', () => {
+  test('desktop: one row, one pane, one-task workers with refusal, stop and pipeline', async ({ page, openApp }) => {
+    const seen: Seen = [];
     await mockWorkers(page, seen);
-    const overview = await openLead(page, openApp, false);
+    const { overview, pane } = await openWorkers(page, openApp, false);
 
-    await overview.getByRole('button', { name: /^Workers/ }).click();
-    await expect(overview.getByRole('button', { name: /^Workers.*2 running/ })).toBeVisible();
+    await expect(overview.getByRole('button', { name: /^Workers: Running 2/ })).toBeVisible();
+    await expect(pane).toContainText('Hand parts of a job to other agents. Each worker runs in its own worktree; Noyce starts the next ones as earlier ones finish.');
+    await expect(pane.getByRole('button', { name: 'New plan' })).toBeVisible();
 
-    const fieldLeft = (await page.getByLabel('Task').boundingBox())!.x;
-    const switchLeft = (await page.getByRole('switch', { name: 'Merge finished workers automatically' }).boundingBox())!.x;
-    expect(Math.abs(switchLeft - fieldLeft)).toBeLessThan(2);
-
-    const running = page.getByRole('article', { name: 'Codex worker' });
+    const running = pane.getByRole('article', { name: 'Codex worker' });
     await expect(running).toContainText('Running');
     await expect(running).toContainText('Editing src/export.ts');
     await expect(running).toContainText('3m');
     await expect(running).toContainText('72% used');
     await expect(running).toContainText('worker/add-the-export-button-1a2b3c');
-    const stalled = page.getByRole('article', { name: 'Antigravity worker' });
+    const stalled = pane.getByRole('article', { name: 'Antigravity worker' });
     await expect(stalled).toContainText('Stalled');
     await expect(stalled).toContainText('No new output for a while.');
     await expect(stalled.getByRole('button', { name: 'Retry' })).toBeVisible();
 
-    // The picker says up front that Codex is past its stop.
-    await page.getByRole('combobox', { name: 'Worker agent' }).click();
+    // One task: the form starts a worker. The picker says up front that Codex is past its stop.
+    await pane.getByRole('button', { name: 'New plan' }).click();
+    await pane.getByRole('combobox', { name: 'Agent' }).click();
     await expect(page.getByRole('option', { name: /Codex \(90% used, over its 85% stop\)/ })).toBeVisible();
     await page.getByRole('option', { name: /Codex/ }).click();
-    await page.getByLabel('Task').fill('Write the changelog');
-    await page.getByRole('button', { name: 'Start worker' }).click();
-    const refusal = page.getByRole('alert').filter({ hasText: 'Not started: over the stop threshold.' });
+    await pane.getByLabel('Task', { exact: true }).fill('Write the changelog');
+    await pane.getByRole('button', { name: 'Start worker' }).click();
+    const refusal = pane.getByRole('alert').filter({ hasText: 'Not started: over the stop threshold.' });
     await expect(refusal).toContainText('90% used');
     await expect(refusal).toContainText('85%');
     await refusal.getByRole('button', { name: /Use Claude Code \(20% used\)/ }).click();
@@ -101,7 +144,7 @@ test.describe('Lead chat workers', () => {
     await running.getByRole('button', { name: 'Stop' }).click();
     await expect.poll(() => seen.some((r) => r.type === 'workers_stop' && r.id === 'w-run')).toBe(true);
 
-    const done = page.getByRole('article', { name: 'Claude Code worker' }).filter({ hasText: 'Fix the flaky test' });
+    const done = pane.getByRole('article', { name: 'Claude Code worker' }).filter({ hasText: 'Fix the flaky test' });
     await expect(done.getByRole('list', { name: 'After it finished' })).toContainText('Project checks');
     await expect(done).toContainText('`npm test` passed in 12s.');
     await expect(done.getByRole('button', { name: 'Merge' })).toHaveCount(0);
@@ -109,22 +152,92 @@ test.describe('Lead chat workers', () => {
     await expect.poll(() => seen.some((r) => r.type === 'workers_step' && r.step === 'pr' && r.id === 'w-done')).toBe(true);
   });
 
+  test('desktop: two tasks make a plan that starts in order, opens worker chats and cancels', async ({ page, openApp }) => {
+    const seen: Seen = [];
+    await mockWorkers(page, seen, []);
+    const { overview, pane } = await openWorkers(page, openApp, false);
+    await expect(overview.getByRole('button', { name: /^Workers: None yet/ })).toBeVisible();
+    await expect(pane).toContainText('No workers yet. Choose New plan to hand off the first task.');
+
+    await pane.getByRole('button', { name: 'New plan' }).click();
+    await pane.getByLabel('Task', { exact: true }).fill('Audit API routes');
+    await pane.getByRole('button', { name: 'Add another worker' }).click();
+    await pane.getByLabel('Plan name').fill('Parallel check');
+    await pane.getByLabel('Worker 2 task').fill('Write tests for the routes');
+    await pane.getByRole('combobox', { name: 'Worker 2 starts' }).click();
+    await page.getByRole('option', { name: 'After worker 1 finishes' }).click();
+    // A plan runs any agent a one-task worker can, custom CLI agents too, with a note on how
+    // Noyce sees them finish.
+    await pane.getByRole('combobox', { name: 'Agent' }).click();
+    await page.getByRole('option', { name: 'Stub CLI' }).click();
+    await expect(pane.getByRole('note')).toContainText('Stub CLI is a custom CLI agent, so Noyce can tell it finished only when it writes its report');
+    await pane.getByRole('button', { name: 'Start plan' }).click();
+    await expect.poll(() => seen.find((r) => r.type === 'orchestration_create')?.workers).toEqual([
+      expect.objectContaining({ id: 'w1', prompt: 'Audit API routes', depends_on: [], agent: 'generic-cli:stub' }),
+      expect.objectContaining({ id: 'w2', prompt: 'Write tests for the routes', depends_on: ['w1'], agent: 'generic-cli:stub' }),
+    ]);
+    await expect.poll(() => seen.some((r) => r.type === 'orchestration_run' && r.plan_id === 'plan-1')).toBe(true);
+
+    const plan = pane.getByRole('article', { name: 'Plan Parallel check' });
+    await expect(plan).toContainText('0 of 2 workers done');
+    await expect(plan).toContainText('Waiting for earlier workers');
+    await expect(plan).toContainText('Its report: Checked 2 files');
+    await expect(plan.getByRole('button', { name: 'Worker 1: Working. Open its chat.' })).toBeVisible();
+    await expect(overview.getByRole('button', { name: /^Workers: Running 1/ })).toBeVisible();
+
+    const axe = await new AxeBuilder({ page }).include('[data-pane="workers"]').include('.overview').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
+    expect(axe.violations).toEqual([]);
+
+    await plan.getByRole('button', { name: 'Cancel plan' }).click();
+    await expect(plan).toContainText('Cancelled');
+  });
+
+  test('a plan worker cut off by a restart says why and starts again with Retry', async ({ page, openApp }) => {
+    const seen: Seen = [];
+    const why = 'Noyce restarted before the task reached the agent, and the agent has closed since. Select Retry to start the worker again.';
+    const mock = await mockWorkers(page, seen, []);
+    const { pane } = await openWorkers(page, openApp, false);
+    await pane.getByRole('button', { name: 'New plan' }).click();
+    await pane.getByLabel('Task', { exact: true }).fill('First part');
+    await pane.getByRole('button', { name: 'Add another worker' }).click();
+    await pane.getByLabel('Plan name').fill('Restart check');
+    await pane.getByLabel('Worker 2 task').fill('Second part');
+    await pane.getByRole('combobox', { name: 'Worker 2 starts' }).click();
+    await page.getByRole('option', { name: 'After worker 1 finishes' }).click();
+    await pane.getByRole('button', { name: 'Start plan' }).click();
+    const plan = pane.getByRole('article', { name: 'Plan Restart check' });
+    await expect(plan).toBeVisible();
+
+    // The daemon restarted, found worker 1's agent gone, and failed it; worker 2 was skipped.
+    mock.updatePlans((list) => list.map((p) => ({
+      ...p, state: 'partial_failed',
+      workers: (p.workers as Record<string, unknown>[]).map((w) => (w.id === 'w1'
+        ? { ...w, status: 'failed', output_summary: null, error: why }
+        : { ...w, status: 'skipped', error: 'Upstream dependency did not complete' })),
+    })));
+    await pane.getByRole('button', { name: /^Refresh/ }).click();
+    await expect(plan).toContainText(why);
+    await expect(plan.getByRole('button', { name: 'Retry Worker 2' })).toHaveCount(0);
+    await plan.getByRole('button', { name: 'Retry Worker 1' }).click();
+    await expect.poll(() => seen.some((r) => r.type === 'orchestration_run' && r.plan_id === 'plan-1' && r.retry === 'w1')).toBe(true);
+    await expect(pane).toContainText('Worker 1 is starting again on a new branch.');
+    await expect(plan.getByRole('button', { name: 'Retry Worker 1' })).toHaveCount(0);
+    await expect(plan).not.toContainText(why);
+  });
+
   test('a Claude worker that is not signed in says so and hides the terminal text', async ({ page, openApp }) => {
     await mockWorkers(page, []);
-    const overview = await openLead(page, openApp, false);
-    await overview.getByRole('button', { name: /^Workers/ }).click();
-    const card = page.getByRole('article', { name: 'Claude Code worker' }).filter({ hasText: 'Add the launch doc' });
+    const { pane } = await openWorkers(page, openApp, false);
+    const card = pane.getByRole('article', { name: 'Claude Code worker' }).filter({ hasText: 'Add the launch doc' });
     await expect(card).toContainText('Claude is not signed in on this computer. Run `claude` once in a terminal to sign in, then retry.');
     await expect(card).not.toContainText('Syntax theme');
   });
 
-  test('phone (390px): workers fit without horizontal overflow', async ({ page, openApp }) => {
+  test('phone (390px): the Workers pane fits without horizontal overflow', async ({ page, openApp }) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    const seen: Record<string, unknown>[] = [];
-    await mockWorkers(page, seen);
-    const overview = await openLead(page, openApp, true);
-    await overview.getByRole('button', { name: /^Workers/ }).click();
-    await expect(page.getByRole('article', { name: 'Codex worker' })).toBeVisible();
+    await mockWorkers(page, []);
+    const { pane } = await openWorkers(page, openApp, true);
+    await expect(pane.getByRole('article', { name: 'Codex worker' })).toBeVisible();
     const fits = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1);
     expect(fits).toBe(true);
   });

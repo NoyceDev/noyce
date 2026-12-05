@@ -12,6 +12,8 @@ import {
   resizeGridColumn,
   resizeGridRow,
   ensurePanes,
+  redockOverview,
+  dockToolPanes,
 } from '../app-ui/ui/workspace-layout.ts';
 
 test('full 9x9 layouts preserve 81 independent panes and report real resize spans', () => {
@@ -216,4 +218,68 @@ test('narrow desktop reduction limits columns to 2 without mutating saved grid',
   for (const cell of compact.cells) {
     assert.ok(cell.w >= 15, `expected cell width >= 15% in 2-col mode, got ${cell.w}`);
   }
+});
+
+test('another chat opens beside the main chat with an equal share, and survives persistence', () => {
+  const open = ['chat', 'overview', 'chat:other'];
+  const layout = ensurePanes(defaultLayout, open);
+  const restored = readLayout(JSON.stringify(layout));
+  assert.equal(restored.grid.cells.filter((cell) => cell.tabs.includes('chat:other')).length, 1);
+  const cells = computeGridLayout(restored.grid, new Set(open), 9).cells;
+  const main = cells.find((cell) => cell.tabs.includes('chat'));
+  const other = cells.find((cell) => cell.tabs.includes('chat:other'));
+  assert.equal(other.y, main.y);
+  assert.ok(Math.abs(other.x - (main.x + main.w)) < 0.001, 'right of the main chat');
+  assert.ok(Math.abs(other.w - main.w) < 0.001, 'same width as the main chat');
+  // A second chat pane goes right of the first one.
+  const more = ensurePanes(restored, [...open, 'chat:third']);
+  const third = computeGridLayout(more.grid, new Set([...open, 'chat:third']), 9).cells.find((cell) => cell.tabs.includes('chat:third'));
+  const first = computeGridLayout(more.grid, new Set([...open, 'chat:third']), 9).cells.find((cell) => cell.tabs.includes('chat:other'));
+  assert.ok(Math.abs(third.x - (first.x + first.w)) < 0.001);
+});
+
+test('moving Overview to another edge keeps every other pane where it was', () => {
+  const open = ['chat', 'overview', 'git', 'file:a.ts', 'terminal:x'];
+  const start = ensurePanes(defaultLayout, open);
+  const place = (layout) => Object.fromEntries(computeGridLayout(layout.grid, new Set(open)).cells.flatMap((cell) => cell.tabs.map((tab) => [tab, cell])));
+  const before = place(start);
+  for (const edge of ['left', 'top', 'bottom', 'right']) {
+    const moved = redockOverview(start, edge, 0.3);
+    const after = place(moved);
+    // Same panes, same row order and left-to-right order among the panes that are not Overview.
+    assert.deepEqual(Object.keys(after).sort(), Object.keys(before).sort());
+    const order = (cells) => open.filter((pane) => pane !== 'overview').sort((a, b) => cells[a].y - cells[b].y || cells[a].x - cells[b].x);
+    assert.deepEqual(order(after), order(before));
+    assert.deepEqual(readLayout(JSON.stringify(moved)), moved);
+    const overview = after.overview;
+    if (edge === 'left') assert.equal(overview.x, 0);
+    if (edge === 'right') assert.ok(Math.abs(overview.x + overview.w - 100) < 0.01);
+    if (edge === 'top') assert.equal(overview.y, 0);
+    if (edge === 'bottom') assert.ok(Math.abs(overview.y + overview.h - 100) < 0.01);
+  }
+});
+
+test('docking tools moves only the open tool panes beside the chat', () => {
+  const open = ['chat', 'overview', 'git', 'file:a.ts', 'terminal:x'];
+  const start = ensurePanes(defaultLayout, open);
+  const cells = (layout) => computeGridLayout(layout.grid, new Set(open)).cells;
+  const grouped = dockToolPanes(start, ['file:a.ts', 'terminal:x'], 'left', false);
+  const group = cells(grouped).find((cell) => cell.tabs.includes('file:a.ts'));
+  assert.deepEqual(group.tabs, ['file:a.ts', 'terminal:x']);
+  const chat = cells(grouped).find((cell) => cell.tabs.includes('chat'));
+  assert.ok(group.x < chat.x && group.y === chat.y);
+  const split = dockToolPanes(start, ['file:a.ts', 'terminal:x'], 'bottom', true);
+  const [file, terminal] = ['file:a.ts', 'terminal:x'].map((pane) => cells(split).find((cell) => cell.tabs.includes(pane)));
+  assert.notEqual(file, terminal);
+  assert.ok(file.y > cells(split).find((cell) => cell.tabs.includes('chat')).y);
+  // Git is not a tool pane and stays open.
+  assert.ok(cells(split).some((cell) => cell.tabs.includes('git')));
+});
+
+test('the Workers pane opens beside the chat and keeps its place after a reload', () => {
+  const layout = ensurePanes(defaultLayout, ['chat', 'overview', 'workers']);
+  assert.equal(layout.grid.cells.filter((cell) => cell.tabs.includes('workers')).length, 1);
+  const restored = readLayout(JSON.stringify(layout));
+  assert.deepEqual(restored.grid, layout.grid);
+  assert.equal(computeGridLayout(restored.grid, new Set(['chat', 'overview', 'workers']), 9).cells.length, 3);
 });

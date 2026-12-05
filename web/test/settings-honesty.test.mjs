@@ -1,0 +1,86 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import { checkRank, checkStatus, codeSegments, stepAction, stepState } from '../app-ui/ui/setup-steps.ts';
+import { autoUpdateCopy, describeUpdate, NPM_UPDATE } from '../app-ui/ui/update-status.ts';
+
+const source = (file) => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
+
+test('diagnostics statuses read as plain words with their own tone and icon', () => {
+  assert.deepEqual(checkStatus('ok'), { tone: 'ok', label: 'OK', icon: 'check' });
+  assert.deepEqual(checkStatus('warn'), { tone: 'warn', label: 'Needs attention', icon: 'info' });
+  assert.deepEqual(checkStatus('fail'), { tone: 'fail', label: 'Problem', icon: 'close' });
+  const order = ['ok', 'warn', 'fail', 'ok'].map((s, i) => ({ s, i })).sort((a, b) => checkRank(a.s) - checkRank(b.s) || a.i - b.i).map((x) => x.s);
+  assert.deepEqual(order, ['fail', 'warn', 'ok', 'ok']);
+});
+
+test('fix lines show backticked commands as code', () => {
+  assert.deepEqual(codeSegments('Run `noyce integrate claude` to install them.'), [
+    { code: false, text: 'Run ' }, { code: true, text: 'noyce integrate claude' }, { code: false, text: ' to install them.' },
+  ]);
+  assert.deepEqual(codeSegments('An odd ` backtick'), [{ code: false, text: 'An odd ` backtick' }]);
+});
+
+test('diagnostics read the summary and fix the doctor sends', () => {
+  const settings = source('app-ui/screens/Settings.tsx');
+  assert.match(settings, /c\.summary/);
+  assert.match(settings, /c\.fix/);
+  assert.doesNotMatch(settings, /c\.detail \|\| c\.message/);
+});
+
+const step = (over) => ({ id: 'installed', label: 'CLI installed', note: '', state: 'todo', optional: false, ...over });
+
+test('every unfinished setup step offers an action', () => {
+  assert.deepEqual(stepAction(step({ id: 'limits', optional: true, command: 'noyce limits enable claude' }), 'Claude Code'), { kind: 'limits' });
+  const hook = stepAction(step({ id: 'integrated', command: 'noyce integrate claude' }), 'Claude Code');
+  assert.equal(hook.kind, 'command');
+  assert.equal(hook.command, 'noyce integrate claude');
+  assert.match(hook.what, /terminal/);
+  const login = stepAction(step({ id: 'signed_in', command: 'claude  (then type /login)' }), 'Claude Code');
+  assert.equal(login.command, 'claude', 'the instruction in brackets is not copied');
+  assert.match(login.what, /then type \/login/);
+  const agy = stepAction(step({ command: 'Download Antigravity from https://antigravity.google/download' }), 'Antigravity');
+  assert.deepEqual(agy.kind, 'link');
+  assert.equal(agy.href, 'https://antigravity.google/download');
+  assert.equal(stepAction(step({ state: 'done', command: 'x' }), 'Codex').kind, 'none');
+  assert.equal(stepState(step({ state: 'unknown' })).label, 'Not checked');
+  assert.equal(stepState(step({})).label, 'Needed');
+});
+
+test('about never claims the latest version before a check, and names the right way to update', () => {
+  const base = { current_version: '2.0.0', available_version: null, auto_update_enabled: true };
+  assert.match(describeUpdate({ ...base, state: 'up_to_date' }, false).text, /Not checked yet/);
+  assert.match(describeUpdate({ ...base, state: 'up_to_date', last_checked_at: '2026-12-04T10:00:00Z' }, false).text, /latest version/);
+  const err = describeUpdate({ ...base, state: 'error', last_error: 'Update server unreachable.' }, false);
+  assert.ok(err.error);
+  assert.doesNotMatch(err.text, /latest/);
+
+  const npm = describeUpdate({ ...base, state: 'available', available_version: '2.1.0', method: 'npm', update_command: NPM_UPDATE }, false);
+  assert.match(npm.text, /Noyce 2\.1\.0 is available/);
+  assert.deepEqual(npm.action, { kind: 'command', command: 'npm install -g @noycedev/cli@latest' });
+
+  const mac = describeUpdate({ ...base, state: 'available', available_version: '2.1.0', method: 'download', update_url: 'https://noyce.dev/downloads' }, true);
+  assert.match(mac.text, /Noyce 2\.1\.0 is available/);
+  assert.deepEqual(mac.action, { kind: 'link', href: 'https://noyce.dev/downloads' });
+
+  const win = describeUpdate({ ...base, state: 'ready', available_version: '2.1.0', method: 'in_app' }, true);
+  assert.deepEqual(win.action, { kind: 'restart' });
+  assert.equal(describeUpdate({ ...base, state: 'downloading', available_version: '2.1.0' }, true).action.kind, 'check', 'no restart before the installer is verified');
+  assert.match(autoUpdateCopy('npm').desc, /npm/);
+  assert.match(autoUpdateCopy('in_app').desc, /downloads new versions/);
+});
+
+test('fixed wording: resume button name, presets that are not installed, no fake cloud sandbox, PR triggers off', () => {
+  const runs = source('app-ui/screens/automations/RunsTab.tsx');
+  assert.match(runs, /Resume when it resets/);
+  assert.doesNotMatch(runs, /Continue when it resets/);
+  // Pull request triggers can only be saved once GitHub is signed in, and say how to fix it.
+  const tasks = source('app-ui/screens/automations/ScheduledTasksTab.tsx');
+  assert.match(tasks, /bots\/setup/);
+  assert.match(source('app-ui/screens/automations/scheduleForm.ts'), /Sign in to GitHub first/);
+  const presets = source('app-ui/screens/GenericCliSettings.tsx');
+  assert.doesNotMatch(presets, / \? unavailable/);
+  assert.match(presets, /Not installed/);
+  const devices = source('app-ui/shell/DeviceSection.tsx');
+  assert.doesNotMatch(devices, /cloud_env_provision|Start sandbox|0\.08/);
+});

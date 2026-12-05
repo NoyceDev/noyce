@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import type { DesktopApi, Source } from '../data/source';
+import { useDataChanged } from '../data/changes';
 import { Select, SelectOption } from '../ui/Select';
 
 type Profile = {
@@ -23,6 +24,9 @@ export function GenericCliSettings({ api, source, onLaunched }: { api: DesktopAp
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  // Profiles saved or removed anywhere reload the list (never the form being edited).
+  const [heard, setHeard] = useState(0);
+  useDataChanged(source, ['settings'], () => setHeard((n) => n + 1));
 
   useEffect(() => {
     let active = true;
@@ -30,7 +34,7 @@ export function GenericCliSettings({ api, source, onLaunched }: { api: DesktopAp
       if (active) { setProfiles(result.profiles); setPresets(result.presets); }
     }).catch(() => { if (active) setError('Could not load CLI profiles because the desktop did not answer. Reopen Settings and retry.'); });
     return () => { active = false; };
-  }, [api]);
+  }, [api, heard]);
 
   const edit = (item: Profile) => {
     setProfile(item);
@@ -89,7 +93,7 @@ export function GenericCliSettings({ api, source, onLaunched }: { api: DesktopAp
           {profiles.map((item) => <SelectOption key={item.id} value={item.id}>{item.name}</SelectOption>)}
         </Select>
         {!profile.id && <div className="cli-profile-actions" aria-label="CLI presets">
-          {presets.map((item) => <button className="btn sm" key={item.id} type="button" disabled={busy || !item.installed} title={item.installed ? undefined : 'Install this CLI on PATH, then reopen Settings.'} onClick={() => edit({ ...blank, name: item.name, command: item.binary })}>{item.name}{!item.installed && ' ? unavailable'}</button>)}
+          {presets.map((item) => <button className="btn sm" key={item.id} type="button" disabled={busy || !item.installed} title={item.installed ? undefined : `${item.name} is not installed. Install it so ${item.binary} runs from a terminal, then reopen Settings.`} onClick={() => edit({ ...blank, name: item.name, command: item.binary })}>{item.name}{!item.installed && <span className="faint"> · Not installed</span>}</button>)}
         </div>}
         <label htmlFor="cli-name">Name</label>
         <input id="cli-name" value={profile.name} onChange={(event) => setProfile({ ...profile, name: event.target.value })} />

@@ -162,9 +162,13 @@ pub fn resolve_agent_executable(name: &str) -> Option<(String, Vec<String>)> {
 }
 
 /// Parent-session environment variables removed when launching Claude Code.
+///
+/// `CLAUDE_CODE_ENTRYPOINT` leaks in when Noyce is started from an editor terminal
+/// (`claude-vscode`); the child then tags its transcript as an IDE chat and Noyce cannot link it.
 pub const CLAUDE_PARENT_ENV_VARS: &[&str] = &[
     "CLAUDECODE",
     "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_CODE_ENTRYPOINT",
     "CLAUDE_CODE_SESSION_ID",
 ];
 
@@ -185,6 +189,19 @@ pub fn background_agent_command(name: &str) -> std::process::Command {
         command.creation_flags(0x0800_0000);
     }
     command
+}
+
+/// On Windows, hooks, the status line and the MCP server run through the windowless
+/// `noyce-hook.exe` beside the engine when it is installed, so GUI agents never flash a console
+/// window; elsewhere the engine runs them itself.
+#[must_use]
+pub fn hook_launcher(exe: &Path) -> std::path::PathBuf {
+    let shim = exe.with_file_name("noyce-hook.exe");
+    if cfg!(windows) && shim.is_file() {
+        shim
+    } else {
+        exe.to_path_buf()
+    }
 }
 
 /// Resolves official CLI executables, including Windows npm packages, without a shell.
@@ -599,6 +616,7 @@ mod tests {
             [
                 "CLAUDECODE",
                 "CLAUDE_CODE_CHILD_SESSION",
+                "CLAUDE_CODE_ENTRYPOINT",
                 "CLAUDE_CODE_SESSION_ID"
             ]
         );

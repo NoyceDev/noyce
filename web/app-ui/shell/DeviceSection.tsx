@@ -1,8 +1,10 @@
 import { Select, SelectOption } from '../ui/Select';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useId, useState, type KeyboardEvent } from 'react';
 import type { Source } from '../data/source';
 import { Icon } from '../ui/Icon';
 import { LoadingState, SkRows } from '../ui/Skeleton';
+import { SectionHelp } from '../ui/SectionHelp';
+import { SshPanel } from './RemoteSession';
 
 interface AndroidDevice {
   serial: string;
@@ -18,73 +20,26 @@ interface IosSimulator {
   runtime: string;
 }
 
-interface DesktopWindow {
-  window_id: string;
-  title: string;
-  process_name: string;
-}
+type Platform = 'android' | 'ios' | 'ssh';
 
-interface SshTarget {
-  id: string;
-  host: string;
-  user?: string | null;
-  port?: number | null;
-  cwd: string;
-}
-
-interface SshTunnel {
-  id: string;
-  target_id: string;
-  host: string;
-  local_port: number;
-  remote_port: number;
-  status: 'active' | 'stale';
-}
-
-interface CloudEnv {
-  id: string;
-  provider: string;
-  region: string;
-  state: 'active' | 'orphaned' | 'torn_down';
-  cost_basis: string;
-  estimated_hourly_usd: number;
-  access_bind: string;
-}
-
-interface McpGatewayItem {
-  id: string;
-  server: string;
-  tool: string;
-  risk: string;
-  summary: string;
-  status: string;
-}
+/** One line per tab: what the target is and what it needs, in plain words. */
+const PLATFORMS: { id: Platform; label: string; what: string; help: string }[] = [
+  { id: 'android', label: 'Android', what: 'Android devices', help: 'Read recent logs and the on-screen layout from an Android phone or emulator. Needs adb (Android platform tools) and USB debugging turned on.' },
+  { id: 'ios', label: 'iOS', what: 'iOS Simulators', help: "Launch your app and read its logs in an iOS Simulator. Needs a Mac with Xcode and your app's bundle ID." },
+  { id: 'ssh', label: 'SSH', what: 'SSH targets', help: 'Run agents on a machine you reach over SSH: add it, press Test, then pick it under Runs on in the message box. Noyce uses your own SSH config and keys. You can also forward a port to open a dev server running there.' },
+];
 
 export function DeviceSection({ source }: { source: Source }) {
+  const uid = useId();
   const [open, setOpen] = useState(false);
-  const [platform, setPlatform] = useState<'android' | 'ios' | 'desktop' | 'ssh' | 'cloud' | 'mcp'>('android');
-  const [cloudEnvs, setCloudEnvs] = useState<CloudEnv[] | null>(null);
-  const [cloudPreview, setCloudPreview] = useState<string>('');
-  const [mcpItems, setMcpItems] = useState<McpGatewayItem[] | null>(null);
-  const [mcpPreview, setMcpPreview] = useState<string>('');
-  const [sshTargets, setSshTargets] = useState<SshTarget[] | null>(null);
-  const [sshTunnels, setSshTunnels] = useState<SshTunnel[]>([]);
-  const [sshHost, setSshHost] = useState('');
-  const [sshUser, setSshUser] = useState('');
-  const [sshCwd, setSshCwd] = useState('/workspace');
-  const [sshTargetId, setSshTargetId] = useState('');
-  const [localPort, setLocalPort] = useState('18080');
-  const [remotePort, setRemotePort] = useState('3000');
+  const [platform, setPlatform] = useState<Platform>('android');
+  const [sshRefresh, setSshRefresh] = useState(0);
   const [devices, setDevices] = useState<AndroidDevice[] | null>(null);
   const [serial, setSerial] = useState('');
-  const [pkg, setPkg] = useState('dev.gnomcode.app');
+  const [bundleId, setBundleId] = useState('');
   const [sims, setSims] = useState<IosSimulator[] | null>(null);
   const [udid, setUdid] = useState('');
   const [iosUnsupported, setIosUnsupported] = useState('');
-  const [windows, setWindows] = useState<DesktopWindow[] | null>(null);
-  const [winId, setWinId] = useState('');
-  const [winCapNote, setWinCapNote] = useState('');
-  const [winAuthorized, setWinAuthorized] = useState(false);
   const [unavailable, setUnavailable] = useState('');
   const [error, setError] = useState('');
   const [output, setOutput] = useState('');
@@ -137,55 +92,9 @@ export function DeviceSection({ source }: { source: Source }) {
           setSims((prev) => prev ?? []);
         })
         .finally(() => setLoading(false));
-    } else if (platform === 'desktop') {
-      source.command({ type: 'desktop_qa_windows' }, 'desktop_qa_windows', 10000)
-        .then((reply) => {
-          const cap = reply.capability as { supported?: boolean; note?: string } | undefined;
-          setWinCapNote(cap?.note || '');
-          const list = Array.isArray(reply.windows) ? (reply.windows as DesktopWindow[]) : [];
-          setWindows(list);
-          if (list[0]?.window_id) setWinId((prev) => prev || list[0].window_id);
-        })
-        .catch((cause) => {
-          setError(cause instanceof Error ? cause.message : 'Could not list desktop windows');
-          setWindows((prev) => prev ?? []);
-        })
-        .finally(() => setLoading(false));
-    } else if (platform === 'ssh') {
-      source.command({ type: 'ssh_targets' }, 'ssh_targets', 10000)
-        .then((reply) => {
-          const list = Array.isArray(reply.targets) ? (reply.targets as SshTarget[]) : [];
-          setSshTargets(list);
-          setSshTunnels(Array.isArray(reply.tunnels) ? (reply.tunnels as SshTunnel[]) : []);
-          if (list[0]?.id) setSshTargetId((prev) => prev || list[0].id);
-        })
-        .catch((cause) => {
-          setError(cause instanceof Error ? cause.message : 'Could not load SSH targets');
-          setSshTargets((prev) => prev ?? []);
-        })
-        .finally(() => setLoading(false));
-    } else if (platform === 'cloud') {
-      source.command({ type: 'cloud_env_list' }, 'cloud_env_list', 10000)
-        .then((reply) => {
-          const list = Array.isArray(reply.envs) ? (reply.envs as CloudEnv[]) : [];
-          setCloudEnvs(list);
-        })
-        .catch((cause) => {
-          setError(cause instanceof Error ? cause.message : 'Could not load cloud environments');
-          setCloudEnvs((prev) => prev ?? []);
-        })
-        .finally(() => setLoading(false));
     } else {
-      source.command({ type: 'mcp_gateway_list' }, 'mcp_gateway_list', 10000)
-        .then((reply) => {
-          const list = Array.isArray(reply.items) ? (reply.items as McpGatewayItem[]) : [];
-          setMcpItems(list);
-        })
-        .catch((cause) => {
-          setError(cause instanceof Error ? cause.message : 'Could not load MCP gateway items');
-          setMcpItems((prev) => prev ?? []);
-        })
-        .finally(() => setLoading(false));
+      // The SSH panel loads its own list and reports while it loads.
+      setSshRefresh((n) => n + 1);
     }
   }, [source, platform]);
 
@@ -201,7 +110,6 @@ export function DeviceSection({ source }: { source: Source }) {
       const reply = await source.command({
         type: 'android_action',
         serial,
-        package: pkg.trim(),
         action,
       }, 'android_action_ack', 15000);
       if (action === 'logs' && Array.isArray(reply.lines)) {
@@ -222,7 +130,7 @@ export function DeviceSection({ source }: { source: Source }) {
       const reply = await source.command({
         type: 'ios_action',
         udid,
-        bundle_id: pkg.trim(),
+        bundle_id: bundleId.trim() || undefined,
         action,
       }, 'ios_action_ack', 15000);
       if (action === 'logs' && Array.isArray(reply.lines)) {
@@ -235,314 +143,121 @@ export function DeviceSection({ source }: { source: Source }) {
     }
   };
 
-  const authorizeWindow = async () => {
-    const win = windows?.find((w) => w.window_id === winId);
-    if (!win) return;
-    setError('');
-    try {
-      await source.command({
-        type: 'desktop_qa_authorize',
-        window_id: win.window_id,
-        window_title: win.title,
-        process_name: win.process_name,
-      }, 'desktop_qa_authorized', 5000);
-      setWinAuthorized(true);
-      setOutput(`Authorized ${win.title} for 10 minutes.`);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not authorize window');
-    }
-  };
-
-  const captureWindow = async () => {
-    setError('');
-    try {
-      const reply = await source.command({
-        type: 'desktop_qa_action',
-        action: 'capture',
-      }, 'desktop_qa_action_ack', 5000);
-      setOutput(`Captured scoped window ${String(reply.window_id || '')}.`);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Desktop QA capture failed');
-    }
-  };
-
-  const emergencyStopWindow = async () => {
-    setError('');
-    try {
-      await source.command({ type: 'desktop_qa_stop', emergency: true }, 'desktop_qa_stopped', 5000);
-      setWinAuthorized(false);
-      setOutput('Emergency stop triggered. Desktop QA revoked.');
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not stop Desktop QA');
-    }
-  };
-
-  const saveSshTarget = async (): Promise<boolean> => {
-    setError('');
-    try {
-      const reply = await source.command({
-        type: 'ssh_target_save',
-        host: sshHost.trim(),
-        user: sshUser.trim() || undefined,
-        cwd: sshCwd.trim(),
-      }, 'ssh_target_saved', 5000);
-      const list = Array.isArray(reply.targets) ? (reply.targets as SshTarget[]) : [];
-      setSshTargets(list);
-      const saved = reply.target as SshTarget | undefined;
-      if (saved?.id) setSshTargetId(saved.id);
-      setSshHost('');
-      setOutput(`Saved SSH target ${saved?.host || ''}.`);
-      return true;
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not save SSH target');
-      return false;
-    }
-  };
-
-  const openSshTunnel = async (): Promise<boolean> => {
-    if (!sshTargetId) return false;
-    setError('');
-    try {
-      await source.command({
-        type: 'ssh_tunnel_open',
-        target_id: sshTargetId,
-        local_port: Number(localPort),
-        remote_port: Number(remotePort),
-      }, 'ssh_tunnel_opened', 10000);
-      loadDevices();
-      return true;
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not open loopback tunnel');
-      return false;
-    }
-  };
-
-  const closeSshTunnel = async (id: string) => {
-    setError('');
-    try {
-      await source.command({ type: 'ssh_tunnel_close', id }, 'ssh_tunnel_closed', 5000);
-      loadDevices();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not close tunnel');
-    }
-  };
-
-  const previewCloudEnv = async () => {
-    setError('');
-    try {
-      const reply = await source.command({ type: 'cloud_env_preview', provider: 'sandbox', region: 'iad', ttl_minutes: 60, budget_usd: 0.5 }, 'cloud_env_preview', 5000);
-      setCloudPreview(`EST $${String(reply.estimated_total_usd ?? '0.08')}/60m · bind ${String(reply.access_bind ?? '127.0.0.1')} · ${String(reply.retained_data ?? '')}`);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not preview cloud sandbox');
-    }
-  };
-
-  const provisionCloudEnv = async () => {
-    setError('');
-    try {
-      await source.command({ type: 'cloud_env_provision', idempotency_key: `ui-${crypto.randomUUID().slice(0, 12)}`, provider: 'sandbox', region: 'iad', ttl_minutes: 60, budget_usd: 0.5 }, 'cloud_env_provisioned', 5000);
-      loadDevices();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not provision cloud sandbox');
-    }
-  };
-
-  const teardownCloudEnv = async (id: string) => {
-    setError('');
-    try {
-      await source.command({ type: 'cloud_env_teardown', id }, 'cloud_env_torn_down', 5000);
-      loadDevices();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not tear down cloud sandbox');
-    }
-  };
-
-  const previewMcpRegistration = async () => {
-    setError('');
-    try {
-      const reply = await source.command({ type: 'mcp_preview_registration', agent: 'claude', server_name: 'noyce' }, 'mcp_preview_registration', 5000);
-      setMcpPreview(`Apply via CLI: ${String(reply.apply_command ?? 'noyce integrate claude --mcp')}`);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not preview MCP registration');
-    }
-  };
-
-  const authorizeMcpItem = async (id: string, allow: boolean) => {
-    setError('');
-    try {
-      await source.command({ type: 'mcp_gateway_authorize', id, allow }, 'mcp_gateway_authorized', 5000);
-      loadDevices();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not decide MCP gateway request');
-    }
+  const tabIndex = PLATFORMS.findIndex((p) => p.id === platform);
+  const current = PLATFORMS[tabIndex];
+  const choosePlatform = (next: Platform) => { setPlatform(next); setOutput(''); };
+  const onTabKey = (e: KeyboardEvent<HTMLButtonElement>) => {
+    const last = PLATFORMS.length - 1;
+    const next = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? (tabIndex === last ? 0 : tabIndex + 1)
+      : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? (tabIndex === 0 ? last : tabIndex - 1)
+        : e.key === 'Home' ? 0 : e.key === 'End' ? last : -1;
+    if (next < 0) return;
+    e.preventDefault();
+    choosePlatform(PLATFORMS[next].id);
+    document.getElementById(`${uid}-tab-${PLATFORMS[next].id}`)?.focus();
   };
 
   return (
     <div>
       <button type="button" className="ov-row" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
         <Icon name="apps" /><span className="grow">Devices</span>
-        <span className="meta">{platform === 'android' ? 'Android' : platform === 'ios' ? 'iOS' : platform === 'ssh' ? 'SSH' : platform === 'cloud' ? 'Cloud' : platform === 'mcp' ? 'MCP' : 'Desktop'}</span>
+        <span className="meta">{current.label}</span>
+        <Icon name={open ? 'chevronDown' : 'chevronRight'} size={14} />
       </button>
       {open && (
-        <div style={{ display: 'grid', gap: 8, padding: '6px 4px 10px' }}>
-          <div className="row" style={{ gap: 'var(--s2)', alignItems: 'center', flexWrap: 'wrap' }}>
-            <button type="button" className="btn sm" aria-pressed={platform === 'android'} onClick={() => { setPlatform('android'); setOutput(''); }}>Android</button>
-            <button type="button" className="btn sm" aria-pressed={platform === 'ios'} onClick={() => { setPlatform('ios'); setOutput(''); }}>iOS</button>
-            <button type="button" className="btn sm" aria-pressed={platform === 'desktop'} onClick={() => { setPlatform('desktop'); setOutput(''); }}>Desktop</button>
-            <button type="button" className="btn sm" aria-pressed={platform === 'ssh'} onClick={() => { setPlatform('ssh'); setOutput(''); }}>SSH</button>
-            <button type="button" className="btn sm" aria-pressed={platform === 'cloud'} onClick={() => { setPlatform('cloud'); setOutput(''); }}>Cloud</button>
-            <button type="button" className="btn sm" aria-pressed={platform === 'mcp'} onClick={() => { setPlatform('mcp'); setOutput(''); }}>MCP</button>
-            <span className="grow" />
-            <button type="button" className="btn sm" disabled={loading} onClick={loadDevices}>Refresh</button>
+        <div className="ov-sec-body">
+          <SectionHelp doc="devices-and-targets" topic="Devices">
+            Let agents test on things outside this window: phones, simulators and remote machines. Pick a type to see what it needs.
+          </SectionHelp>
+          <div className="dev-tabs-row">
+            <div className="dev-tabs" role="tablist" aria-label="Device type">
+              {PLATFORMS.map((p) => (
+                <button
+                  key={p.id}
+                  id={`${uid}-tab-${p.id}`}
+                  type="button"
+                  role="tab"
+                  className="dev-tab"
+                  aria-selected={platform === p.id}
+                  aria-controls={`${uid}-panel`}
+                  tabIndex={platform === p.id ? 0 : -1}
+                  onKeyDown={onTabKey}
+                  onClick={() => choosePlatform(p.id)}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+            <button type="button" className="icon-btn dev-refresh" aria-label={`Refresh ${current.what}`} title={`Refresh ${current.what}`} disabled={loading} onClick={loadDevices}>
+              <Icon name="refresh" size={14} />
+            </button>
           </div>
-          <LoadingState
-            loading={loading}
-            error={error}
-            what={platform === 'android' ? 'Android devices' : platform === 'ios' ? 'iOS Simulators' : platform === 'ssh' ? 'SSH targets' : platform === 'cloud' ? 'cloud environments' : platform === 'mcp' ? 'MCP approvals' : 'desktop windows'}
-            onRetry={loadDevices}
-            compact
-            skeleton={<SkRows n={2} />}
-          />
-          {platform === 'android' && (
-            <>
-              {unavailable && <p className="ov-empty">{unavailable}</p>}
-              {devices && devices.length === 0 && !unavailable && !error && (
-                <p className="ov-empty">No Android devices or emulators connected.</p>
-              )}
-              {devices && devices.length > 0 && (
-                <>
-                  <Select aria-label="Android device" style={{ minHeight: 28 }} value={serial} onValueChange={setSerial}>
-                    {devices.map((d) => (
-                      <SelectOption key={d.serial} value={d.serial}>{d.serial} ({d.kind}, {d.state})</SelectOption>
-                    ))}
-                  </Select>
-                  <input type="text" aria-label="Owned test package" value={pkg} onChange={(e) => setPkg(e.target.value)} placeholder="dev.gnomcode.app" />
-                  <div className="row" style={{ gap: 'var(--s2)' }}>
-                    <button type="button" className="btn sm" disabled={!serial} onClick={() => { void runAndroid('logs'); }}>Logs</button>
-                    <button type="button" className="btn sm" disabled={!serial} onClick={() => { void runAndroid('ui_tree'); }}>UI tree</button>
-                  </div>
-                </>
-              )}
-            </>
-          )}
-          {platform === 'ios' && (
-            <>
-              {iosUnsupported && <p className="ov-empty">{iosUnsupported}</p>}
-              {!iosUnsupported && sims && sims.length === 0 && !error && (
-                <p className="ov-empty">No iOS Simulators available.</p>
-              )}
-              {sims && sims.length > 0 && (
-                <>
-                  <Select aria-label="iOS Simulator" style={{ minHeight: 28 }} value={udid} onValueChange={setUdid}>
-                    {sims.map((s) => (
-                      <SelectOption key={s.udid} value={s.udid}>{s.name} ({s.state})</SelectOption>
-                    ))}
-                  </Select>
-                  <input type="text" aria-label="Owned bundle ID" value={pkg} onChange={(e) => setPkg(e.target.value)} placeholder="dev.gnomcode.app" />
-                  <div className="row" style={{ gap: 'var(--s2)' }}>
-                    <button type="button" className="btn sm" disabled={!udid} onClick={() => { void runIos('launch'); }}>Launch</button>
-                    <button type="button" className="btn sm" disabled={!udid} onClick={() => { void runIos('logs'); }}>Logs</button>
-                  </div>
-                </>
-              )}
-            </>
-          )}
-          {platform === 'desktop' && (
-            <>
-              {winCapNote && <p className="faint small" style={{ margin: 0 }}>{winCapNote}</p>}
-              {windows && windows.length === 0 && !error && (
-                <p className="ov-empty">No eligible desktop test windows found.</p>
-              )}
-              {windows && windows.length > 0 && (
-                <>
-                  <Select aria-label="Desktop test window" style={{ minHeight: 28 }} value={winId} onValueChange={(nextValue) => { setWinId(nextValue); setWinAuthorized(false); }}>
-                    {windows.map((w) => (
-                      <SelectOption key={w.window_id} value={w.window_id}>{w.title} ({w.process_name})</SelectOption>
-                    ))}
-                  </Select>
-                  <div className="row" style={{ gap: 'var(--s2)', flexWrap: 'wrap' }}>
-                    <button type="button" className="btn sm" disabled={!winId} onClick={() => { void authorizeWindow(); }}>Authorize 10m</button>
-                    {winAuthorized && (
-                      <>
-                        <button type="button" className="btn sm" onClick={() => { void captureWindow(); }}>Capture</button>
-                        <button type="button" className="btn sm" onClick={() => { void emergencyStopWindow(); }}>Emergency stop</button>
-                      </>
-                    )}
-                  </div>
-                </>
-              )}
-            </>
-          )}
-          {platform === 'ssh' && (
-            <>
-              <div style={{ display: 'grid', gap: 'var(--s2)' }}>
-                <input type="text" aria-label="SSH host" value={sshHost} onChange={(e) => setSshHost(e.target.value)} placeholder="devbox.example.com" />
-                <div className="row" style={{ gap: 'var(--s2)' }}>
-                  <input type="text" aria-label="SSH user" value={sshUser} onChange={(e) => setSshUser(e.target.value)} placeholder="user (optional)" style={{ flex: 1 }} />
-                  <input type="text" aria-label="Remote workspace path" value={sshCwd} onChange={(e) => setSshCwd(e.target.value)} placeholder="/workspace" style={{ flex: 1 }} />
-                </div>
-                <button type="button" className="btn sm" disabled={!sshHost.trim()} onClick={() => { void saveSshTarget(); }}>Add SSH target</button>
-              </div>
-              {sshTargets && sshTargets.length > 0 && (
-                <>
-                  <Select aria-label="Saved SSH target" style={{ minHeight: 28 }} value={sshTargetId} onValueChange={setSshTargetId}>
-                    {sshTargets.map((t) => (
-                      <SelectOption key={t.id} value={t.id}>{t.user ? `${t.user}@${t.host}` : t.host} ({t.cwd})</SelectOption>
-                    ))}
-                  </Select>
-                  <div className="row" style={{ gap: 'var(--s2)' }}>
-                    <input type="number" aria-label="Local loopback port" value={localPort} onChange={(e) => setLocalPort(e.target.value)} style={{ width: 90 }} />
-                    <input type="number" aria-label="Remote port" value={remotePort} onChange={(e) => setRemotePort(e.target.value)} style={{ width: 90 }} />
-                    <button type="button" className="btn sm" disabled={!sshTargetId} onClick={() => { void openSshTunnel(); }}>Forward 127.0.0.1</button>
-                  </div>
-                </>
-              )}
-              {sshTunnels.map((tun) => (
-                <div key={tun.id} className="row" style={{ gap: 'var(--s2)', alignItems: 'center' }}>
-                  <span className="grow small">127.0.0.1:{tun.local_port} -&gt; {tun.host}:{tun.remote_port} ({tun.status})</span>
-                  <button type="button" className="btn sm" onClick={() => { void closeSshTunnel(tun.id); }}>Close</button>
-                </div>
-              ))}
-            </>
-          )}
-          {platform === 'cloud' && (
-            <>
-              <div className="row" style={{ gap: 'var(--s2)', flexWrap: 'wrap' }}>
-                <button type="button" className="btn sm" onClick={() => { void previewCloudEnv(); }}>Preview cost &amp; TTL</button>
-                <button type="button" className="btn sm" onClick={() => { void provisionCloudEnv(); }}>Provision sandbox</button>
-              </div>
-              {cloudPreview && <p className="faint small" style={{ margin: 0 }}>{cloudPreview}</p>}
-              {(cloudEnvs || []).filter((e) => e.state !== 'torn_down').map((env) => (
-                <div key={env.id} className="row" style={{ gap: 'var(--s2)', alignItems: 'center' }}>
-                  <span className="grow small">{env.provider} ({env.region}) · {env.state} · {env.cost_basis.toUpperCase()}</span>
-                  <button type="button" className="btn sm" onClick={() => { void teardownCloudEnv(env.id); }}>Teardown</button>
-                </div>
-              ))}
-            </>
-          )}
-          {platform === 'mcp' && (
-            <>
-              <div className="row" style={{ gap: 'var(--s2)', flexWrap: 'wrap' }}>
-                <button type="button" className="btn sm" onClick={() => { void previewMcpRegistration(); }}>Preview registration</button>
-              </div>
-              {mcpPreview && <p className="faint small" style={{ margin: 0 }}>{mcpPreview}</p>}
-              {mcpItems && mcpItems.length === 0 && !error && (
-                <p className="ov-empty">No pending MCP tool approvals.</p>
-              )}
-              {(mcpItems || []).map((item) => (
-                <div key={item.id} className="row" style={{ gap: 'var(--s2)', alignItems: 'center' }}>
-                  <span className="grow small">{item.summary} ({item.status})</span>
-                  {item.status === 'pending' && (
-                    <>
-                      <button type="button" className="btn sm" onClick={() => { void authorizeMcpItem(item.id, true); }}>Approve</button>
-                      <button type="button" className="btn sm" onClick={() => { void authorizeMcpItem(item.id, false); }}>Deny</button>
-                    </>
-                  )}
-                </div>
-              ))}
-            </>
-          )}
-          {output && <pre style={{ margin: 0, fontSize: '0.78em', overflow: 'auto', maxHeight: 110 }}>{output}</pre>}
+          <div className="dev-panel" role="tabpanel" id={`${uid}-panel`} aria-labelledby={`${uid}-tab-${platform}`}>
+            <p className="dev-tab-help">{current.help}</p>
+            <LoadingState
+              loading={loading}
+              error={error}
+              what={current.what}
+              onRetry={loadDevices}
+              compact
+              skeleton={<SkRows n={2} />}
+            />
+            {platform === 'android' && (
+              <>
+                {unavailable && <p className="dev-note">{unavailable}</p>}
+                {devices && devices.length === 0 && !unavailable && !error && (
+                  <p className="dev-note">No Android phone or emulator is connected. Plug in a phone with USB debugging on, or start an emulator, then press Refresh.</p>
+                )}
+                {devices && devices.length > 0 && (
+                  <>
+                    <div className="ov-field">
+                      <label className="ov-field-label" htmlFor={`${uid}-android`}>Device</label>
+                      <Select id={`${uid}-android`} aria-label="Device" value={serial} onValueChange={setSerial}>
+                        {devices.map((d) => (
+                          <SelectOption key={d.serial} value={d.serial}>{d.model ? `${d.model} · ` : ''}{d.serial} ({d.kind}, {d.state})</SelectOption>
+                        ))}
+                      </Select>
+                    </div>
+                    <div className="ov-actions">
+                      <button type="button" className="btn sm outline" disabled={!serial} onClick={() => { void runAndroid('logs'); }}>Show recent logs</button>
+                      <button type="button" className="btn sm outline" disabled={!serial} onClick={() => { void runAndroid('ui_tree'); }}>Show screen layout</button>
+                    </div>
+                  </>
+                )}
+              </>
+            )}
+            {platform === 'ios' && (
+              <>
+                {iosUnsupported && <p className="dev-note">{iosUnsupported}</p>}
+                {!iosUnsupported && sims && sims.length === 0 && !error && (
+                  <p className="dev-note">No iOS Simulators found. Create one in Xcode, then press Refresh.</p>
+                )}
+                {sims && sims.length > 0 && (
+                  <>
+                    <div className="ov-field">
+                      <label className="ov-field-label" htmlFor={`${uid}-sim`}>Simulator</label>
+                      <Select id={`${uid}-sim`} aria-label="Simulator" value={udid} onValueChange={setUdid}>
+                        {sims.map((s) => (
+                          <SelectOption key={s.udid} value={s.udid}>{s.name} ({s.state})</SelectOption>
+                        ))}
+                      </Select>
+                    </div>
+                    <div className="ov-field">
+                      <label className="ov-field-label" htmlFor={`${uid}-bundle`}>App bundle ID</label>
+                      <input id={`${uid}-bundle`} type="text" value={bundleId} onChange={(e) => setBundleId(e.target.value)} placeholder="com.example.myapp" spellCheck={false} autoCapitalize="off" />
+                    </div>
+                    <div className="ov-actions">
+                      <button type="button" className="btn sm outline" disabled={!udid || !bundleId.trim()} aria-describedby={!bundleId.trim() ? `${uid}-bundle-hint` : undefined} onClick={() => { void runIos('launch'); }}>Launch app</button>
+                      <button type="button" className="btn sm outline" disabled={!udid} onClick={() => { void runIos('logs'); }}>Show recent logs</button>
+                    </div>
+                    {!bundleId.trim() && <p className="ov-field-hint" id={`${uid}-bundle-hint`}>Enter the bundle ID to launch the app.</p>}
+                  </>
+                )}
+              </>
+            )}
+            {platform === 'ssh' && <SshPanel source={source} refreshKey={sshRefresh} onLoading={setLoading} />}
+            {output && <pre className="dev-output" tabIndex={0} role="region" aria-label="Device output">{output}</pre>}
+          </div>
         </div>
       )}
     </div>

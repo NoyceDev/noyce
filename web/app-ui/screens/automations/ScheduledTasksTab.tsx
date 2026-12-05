@@ -1,0 +1,301 @@
+// Automations > Scheduled tasks: tasks the owner writes once and an agent runs on a schedule.
+import { type FormEvent, useCallback, useEffect, useId, useMemo, useState } from 'react';
+import type { Source } from '../../data/source';
+import { useDataChanged } from '../../data/changes';
+import { Select, SelectOption } from '../../ui/Select';
+import { LoadingState, SkRows } from '../../ui/Skeleton';
+import { Switch } from '../Settings';
+import { openProjectTrust } from '../../ui/ProjectTrust';
+import {
+  AGENT_NAMES, type AgentId, type FieldErrors, type FormState, type Job, type Run, TIMEOUTS, type Trust, type When,
+  defaultForm, describeSchedule, formFromJob, formatWhen, isPullRequestWhen, lastRunByTask,
+  missingSummary, previewNextRun, runActive, runView, skipText, toRequest, trustLine, validate,
+} from './scheduleForm';
+
+const WHEN_OPTIONS: [When, string][] = [
+  ['every', 'Every'],
+  ['daily', 'Every day'],
+  ['weekdays', 'Every weekday'],
+  ['pr_opened', 'When a pull request opens'],
+  ['pr_check_failed', 'When checks fail on a pull request'],
+  ['pr_review_requested', 'When someone asks for your review'],
+];
+
+const DOCS = 'https://noyce.dev/docs/automations';
+
+export function ScheduledTasksTab({ source, runs, onShowRuns }: { source: Source; runs: Run[]; onShowRuns: () => void }) {
+  const [jobs, setJobs] = useState<Job[] | null>(null);
+  const [loadError, setLoadError] = useState('');
+  const [editing, setEditing] = useState<'new' | string | null>(null);
+  const [form, setForm] = useState<FormState>(defaultForm);
+  const [touched, setTouched] = useState<Partial<Record<keyof FieldErrors, boolean>>>({});
+  const [busy, setBusy] = useState('');
+  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [formError, setFormError] = useState('');
+  const [githubReady, setGithubReady] = useState(false);
+  const [folders, setFolders] = useState<string[]>([]);
+  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const [trust, setTrust] = useState<Trust | null>(null);
+  const [now, setNow] = useState(() => new Date());
+
+  const load = useCallback(() => {
+    setLoadError('');
+    source.command({ type: 'automation_jobs_list' }, 'automation_jobs_list', 8000)
+      .then((reply) => setJobs(Array.isArray(reply.jobs) ? (reply.jobs as Job[]) : []))
+      .catch((e: Error) => setLoadError(e.message || 'the desktop did not answer'));
+  }, [source]);
+  useEffect(load, [load]);
+  // A task saved, paused or deleted in another window or on the phone shows here at once.
+  useDataChanged(source, ['automations'], load);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  useEffect(() => {
+    // Pull request triggers poll GitHub with the sign-in Noyce already has (a saved token or gh).
+    source.desktop?.get<{ github?: { gh_signed_in?: boolean; token_saved?: boolean } }>('bots/setup')
+      .then((setup) => setGithubReady(Boolean(setup.github?.gh_signed_in || setup.github?.token_saved)))
+      .catch(() => setGithubReady(false));
+    source.projects().then((items) => setFolders(items.filter((p) => !p.archived).map((p) => p.folder))).catch(() => setFolders([]));
+  }, [source]);
+
+  useEffect(() => {
+    // The project's trust setting, so the form can say what a run may do on its own.
+    const repo = form.repo.trim();
+    if (!editing || !repo) { setTrust(null); return undefined; }
+    const timer = window.setTimeout(() => {
+      source.command({ type: 'project_trust_get', repo }, 'project_trust', 5000)
+        .then((reply) => setTrust(['ask', 'edits', 'full'].includes(String(reply.trust)) ? (reply.trust as Trust) : null))
+        .catch(() => setTrust(null));
+    }, 400);
+    // The trust dialog says when a level changes, so the line follows at once.
+    const changed = (event: Event) => {
+      const detail = (event as CustomEvent<{ folder?: string; level?: string }>).detail;
+      if (detail?.folder === repo && ['ask', 'edits', 'full'].includes(String(detail.level))) setTrust(detail.level as Trust);
+    };
+    window.addEventListener('noyce:project-trust-changed', changed);
+    return () => { window.clearTimeout(timer); window.removeEventListener('noyce:project-trust-changed', changed); };
+  }, [source, form.repo, editing]);
+  const line = trustLine(trust);
+
+  const live = (jobs ?? []).filter((job) => !job.cancelled);
+  const lastRuns = useMemo(() => lastRunByTask(runs), [runs]);
+  const errors = validate(form, githubReady);
+  const invalid = Object.keys(errors).length > 0;
+  const show = (field: keyof FieldErrors) => (touched[field] ? errors[field] : undefined);
+
+  const open = (job?: Job) => {
+    setForm(job ? formFromJob(job) : defaultForm());
+    setTouched({});
+    setFormError('');
+    setNotice(null);
+    setEditing(job ? job.id : 'new');
+  };
+  const close = () => { setEditing(null); setFormError(''); };
+  const set = <K extends keyof FormState>(key: K, value: FormState[K]) => setForm((f) => ({ ...f, [key]: value }));
+
+  const act = (key: string, request: Record<string, unknown>, reply: string, done: (r: Record<string, unknown>) => string) => {
+    if (busy) return;
+    setBusy(key);
+    setNotice(null);
+    source.command(request, reply, 10000)
+      .then((r) => { setNotice({ ok: true, text: done(r) }); load(); })
+      .catch((e: Error) => setNotice({ ok: false, text: `${e.message || 'The desktop did not answer'}. Check that Noyce is running, then try again.` }))
+      .finally(() => setBusy(''));
+  };
+
+  const save = (event: FormEvent) => {
+    event.preventDefault();
+    setTouched({ name: true, repo: true, prompt: true, every: true, time: true, when: true });
+    if (invalid || busy) return;
+    setBusy('save');
+    setFormError('');
+    const update = editing && editing !== 'new';
+    source.command({ ...toRequest(form, -new Date().getTimezoneOffset()), type: update ? 'automation_job_update' : 'automation_job_create', id: update ? editing : undefined }, update ? 'automation_job_updated' : 'automation_job_created', 10000)
+      .then(() => { setNotice({ ok: true, text: update ? `Saved changes to “${form.name.trim()}”.` : `Saved “${form.name.trim()}”. It runs on its own from now on.` }); close(); load(); })
+      .catch((e: Error) => setFormError(`Could not save: ${e.message || 'the desktop did not answer'}. ${/folder|name|time|gap|limit|agent|instructions/i.test(e.message) ? 'Change that, then save again.' : 'Check that Noyce is running, then try again.'}`))
+      .finally(() => setBusy(''));
+  };
+
+  const browse = () => {
+    source.chooseFolder().then((folder) => { if (folder) { set('repo', folder); setTouched((t) => ({ ...t, repo: true })); } })
+      .catch((e: Error) => setFormError(`Could not open the folder picker: ${e.message}. Type the folder path instead.`));
+  };
+
+  const preview = previewNextRun(form, now);
+  const formOpen = editing !== null;
+
+  return (
+    <section className="auto-tab" aria-labelledby="sched-title">
+      <div className="auto-tab-head">
+        <div>
+          <h2 id="sched-title">Scheduled tasks</h2>
+          <p className="set-desc">Write a prompt once and an agent runs it on its own, on a schedule or when something happens on GitHub. <a href={DOCS} target="_blank" rel="noreferrer">How scheduled tasks work</a></p>
+        </div>
+        {!formOpen && live.length > 0 && <button type="button" className="btn primary" onClick={() => open()}>New scheduled task</button>}
+      </div>
+
+      {notice && <p role="status" className={notice.ok ? 'auto-notice' : 'auto-notice error'}>{notice.text}</p>}
+
+      {formOpen && (
+        <form className="auto-form" aria-labelledby="sched-form-title" onSubmit={save} noValidate>
+          <h3 id="sched-form-title">{editing === 'new' ? 'New scheduled task' : 'Edit scheduled task'}</h3>
+
+          <fieldset className="auto-form-section">
+            <legend>What</legend>
+            <div className="auto-row">
+              <Field label="Task name" error={show('name')} grow>
+                {(id, described) => <input id={id} aria-describedby={described} aria-invalid={Boolean(show('name'))} type="text" placeholder="Morning test run" value={form.name} onChange={(e) => set('name', e.target.value)} onBlur={() => setTouched((t) => ({ ...t, name: true }))} />}
+              </Field>
+              <Field label="Agent">
+                {(id) => <Select id={id} aria-label="Agent" value={form.agent} onValueChange={(v) => set('agent', v as AgentId)}>{(Object.keys(AGENT_NAMES) as AgentId[]).map((a) => <SelectOption key={a} value={a}>{AGENT_NAMES[a]}</SelectOption>)}</Select>}
+              </Field>
+            </div>
+            <Field label="What should the agent do?" hint="Write it like a message to the agent. It gets exactly this text each run." error={show('prompt')}>
+              {(id, described) => <textarea id={id} aria-describedby={described} aria-invalid={Boolean(show('prompt'))} rows={6} placeholder="Run the tests. If any fail, find the cause and fix it, then summarise what you changed." value={form.prompt} onChange={(e) => set('prompt', e.target.value)} onBlur={() => setTouched((t) => ({ ...t, prompt: true }))} />}
+            </Field>
+          </fieldset>
+
+          <fieldset className="auto-form-section">
+            <legend>Where</legend>
+            <Field label="Project folder" hint="Each run works in its own copy of this folder (a Git worktree), so your checkout is not touched." error={show('repo')}>
+              {(id, described) => (
+                <div className="auto-inline">
+                  <input id={id} aria-describedby={described} aria-invalid={Boolean(show('repo'))} type="text" placeholder="Full path to a Git project" value={form.repo} onChange={(e) => set('repo', e.target.value)} onBlur={() => setTouched((t) => ({ ...t, repo: true }))} />
+                  {folders.length > 0 && <Select aria-label="Pick one of your projects" value="" onValueChange={(v) => { if (v) { set('repo', v); setTouched((t) => ({ ...t, repo: true })); } }}><SelectOption value="">Your projects</SelectOption>{folders.map((f) => <SelectOption key={f} value={f}>{f.split(/[\\/]/).filter(Boolean).pop() ?? f}</SelectOption>)}</Select>}
+                  {source.kind === 'local' && <button type="button" className="btn outline" onClick={browse}>Browse</button>}
+                </div>
+              )}
+            </Field>
+          </fieldset>
+
+          <fieldset className="auto-form-section">
+            <legend>When</legend>
+            <div className="auto-when" role="group" aria-label="When it runs">
+              <Select aria-label="When it runs" value={form.when} onValueChange={(v) => { set('when', v as When); setTouched((t) => ({ ...t, when: true })); }}>
+                {WHEN_OPTIONS.map(([value, label]) => <SelectOption key={value} value={value}>{label}</SelectOption>)}
+              </Select>
+              {form.when === 'every' && <>
+                <input className="auto-number" aria-label="How many" aria-invalid={Boolean(show('every'))} aria-describedby={show('every') ? 'sched-every-error' : undefined} inputMode="numeric" value={form.every} onChange={(e) => set('every', e.target.value)} onBlur={() => setTouched((t) => ({ ...t, every: true }))} />
+                <Select aria-label="Minutes or hours" value={form.unit} onValueChange={(v) => set('unit', v as FormState['unit'])}><SelectOption value="minutes">minutes</SelectOption><SelectOption value="hours">hours</SelectOption></Select>
+              </>}
+              {(form.when === 'daily' || form.when === 'weekdays') && <>
+                <span aria-hidden="true">at</span>
+                <input className="auto-time" type="time" aria-label="Time of day" aria-invalid={Boolean(show('time'))} aria-describedby={show('time') ? 'sched-time-error' : undefined} value={form.time} onChange={(e) => set('time', e.target.value)} onBlur={() => setTouched((t) => ({ ...t, time: true }))} />
+              </>}
+            </div>
+            {show('every') && <p id="sched-every-error" className="auto-field-error">{show('every')}</p>}
+            {show('time') && <p id="sched-time-error" className="auto-field-error">{show('time')}</p>}
+            {errors.when && <p className="auto-field-error">{errors.when}</p>}
+            {isPullRequestWhen(form.when)
+              ? <p className="auto-hint">Noyce checks GitHub every 2 minutes while Noyce is running, using your GitHub sign-in. The project folder needs a GitHub <code>origin</code> remote. Only events from now on count, and each event starts one run.</p>
+              : preview && <p className="auto-hint">Next run: <b>{formatWhen(preview, now)}</b>, on this computer&apos;s clock.</p>}
+          </fieldset>
+
+          <fieldset className="auto-form-section">
+            <legend>What it may do without asking</legend>
+            <p className="auto-hint">Changes stay in their own worktree until you merge them, so your project is safe either way.</p>
+            <p className={`auto-trust${line.warn ? ' warn' : ''}`} role="status">
+              {line.text}{' '}
+              {source.kind === 'local' && form.repo.trim() && <button type="button" className="link-btn" onClick={() => openProjectTrust(form.repo.trim())}>Change</button>}
+            </p>
+            <div className="auto-switch-row">
+              <div className="grow"><div id="sched-ask-label">Ask me before each run</div><div className="auto-hint">Off: each run starts on its own at its time. On: each run waits in Runs until you approve it.</div></div>
+              <Switch on={form.askFirst} label="Ask me before each run" onChange={(on) => set('askFirst', on)} />
+            </div>
+          </fieldset>
+
+          <details className="auto-more">
+            <summary>More options</summary>
+            <div className="auto-form-section">
+              <Field label="Time limit" hint="A run still going after this long is stopped, including time spent waiting for you.">
+                {(id) => <Select id={id} aria-label="Time limit" value={form.timeout} onValueChange={(v) => set('timeout', v)}>{TIMEOUTS.map(([value, label]) => <SelectOption key={value} value={value}>{label}</SelectOption>)}</Select>}
+              </Field>
+              <div className="auto-field">
+                <span className="auto-label">If Noyce was closed or the computer was asleep at the scheduled time</span>
+                <div className="auto-choices compact" role="radiogroup" aria-label="If a scheduled time was missed">
+                  <label className="auto-choice"><input type="radio" name="sched-missed" checked={form.missed === 'run_once'} onChange={() => set('missed', 'run_once')} /><span><b>Run once when Noyce is back</b><span className="auto-choice-desc">However many times were missed, it runs one time.</span></span></label>
+                  <label className="auto-choice"><input type="radio" name="sched-missed" checked={form.missed === 'skip'} onChange={() => set('missed', 'skip')} /><span><b>Skip it</b><span className="auto-choice-desc">Wait for the next scheduled time.</span></span></label>
+                </div>
+              </div>
+              <p className="auto-hint">If the previous run is still going when the next time comes, that time is skipped. The task shows when this happens.</p>
+            </div>
+          </details>
+
+          {formError && <p role="alert" className="auto-field-error">{formError}</p>}
+          <div className="auto-form-footer">
+            {invalid && <span className="auto-missing" id="sched-missing">{missingSummary(errors)}</span>}
+            <button type="button" className="btn outline" onClick={close}>Cancel</button>
+            <button type="submit" className="btn primary" disabled={invalid || busy === 'save'} aria-describedby={invalid ? 'sched-missing' : undefined}>{busy === 'save' ? 'Saving...' : 'Save task'}</button>
+          </div>
+        </form>
+      )}
+
+      <LoadingState
+        loading={jobs === null && !loadError}
+        error={loadError}
+        what="your scheduled tasks"
+        recovery="Your saved tasks are not lost. Check that Noyce is running, then retry."
+        onRetry={load}
+        skeleton={<SkRows n={3} icon={false} />}
+      />
+
+      {jobs !== null && live.length === 0 && !formOpen && (
+        <div className="auto-empty">
+          <p>Write a prompt once and an agent runs it on a schedule, for example every morning: run the tests and summarise failures.</p>
+          <button type="button" className="btn primary" onClick={() => open()}>New scheduled task</button>
+        </div>
+      )}
+
+      {live.length > 0 && (
+        <ul className="auto-list" aria-label="Scheduled tasks">
+          {live.map((job) => {
+            const last = lastRuns.get(job.id);
+            const running = last && runActive(last);
+            const pr = job.trigger_kind !== 'interval';
+            const skip = skipText(job.last_skip, now);
+            return (
+              <li key={job.id} className={`auto-item${job.paused ? ' off' : ''}`}>
+                <div className="auto-item-main">
+                  <div className="auto-item-title"><b>{job.name}</b><span className="faint small">{AGENT_NAMES[job.agent as AgentId] ?? job.agent}</span></div>
+                  <div className="auto-item-meta">
+                    <span>{describeSchedule(job)}</span>
+                    {!job.paused && <span>{pr ? 'Checks GitHub every 2 minutes' : `Next: ${formatWhen(new Date(job.next_run_at), now)}`}</span>}
+                    {last && <button type="button" className="link-btn" onClick={onShowRuns}>Last run: {runView(last).label}{last.finished_at ? `, ${formatWhen(new Date(last.finished_at), now)}` : ''}</button>}
+                  </div>
+                  <div className="faint small auto-item-folder" title={job.repo}>{job.repo}</div>
+                  {skip && <div className="auto-item-skip small">{skip}</div>}
+                </div>
+                <div className="auto-item-actions">
+                  <Switch on={!job.paused} label={job.paused ? `Turn on ${job.name}` : `Turn off ${job.name}`} disabled={Boolean(busy)} onChange={(on) => act(`pause-${job.id}`, { type: 'automation_job_pause', id: job.id, paused: !on }, 'automation_job_updated', () => (on ? `“${job.name}” is on. ${pr ? 'It runs on the next matching event.' : 'It waits for its next time.'}` : `“${job.name}” is off. It will not run until you turn it on.`))} />
+                  {running
+                    ? <button type="button" className="btn outline sm" onClick={onShowRuns}>Running, view</button>
+                    : <button type="button" className="btn outline sm" disabled={job.paused || Boolean(busy)} title={job.paused ? 'Turn the task on to use Run now.' : undefined} onClick={() => act(`run-${job.id}`, { type: 'automation_job_run', id: job.id }, 'automation_job_triggered', () => `Started “${job.name}”. Follow it in Runs.`)}>{busy === `run-${job.id}` ? 'Starting...' : 'Run now'}</button>}
+                  <button type="button" className="btn ghost sm" disabled={Boolean(busy)} onClick={() => open(job)}>Edit</button>
+                  {confirmDelete === job.id
+                    ? <span className="auto-confirm"><span className="small">Delete this task?</span><button type="button" className="btn danger-solid sm" onClick={() => { setConfirmDelete(null); act(`del-${job.id}`, { type: 'automation_job_cancel', id: job.id }, 'automation_job_cancelled', () => `Deleted “${job.name}”. Its past runs stay in Runs.`); }}>Delete</button><button type="button" className="btn ghost sm" onClick={() => setConfirmDelete(null)}>Keep</button></span>
+                    : <button type="button" className="btn ghost sm danger-text" disabled={Boolean(busy)} onClick={() => setConfirmDelete(job.id)}>Delete</button>}
+                </div>
+                {job.paused && <p className="auto-item-note faint small">Off: it will not run. Turn it on to run it again, or to use Run now.</p>}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+/** A labelled field with an optional one-line hint and an inline error. */
+function Field({ label, hint, error, grow, children }: { label: string; hint?: string; error?: string; grow?: boolean; children: (id: string, describedBy: string | undefined) => React.ReactNode }) {
+  const id = useId();
+  const described = [hint && `${id}-hint`, error && `${id}-error`].filter(Boolean).join(' ') || undefined;
+  return (
+    <div className={`auto-field${grow ? ' grow' : ''}`}>
+      <label className="auto-label" htmlFor={id}>{label}</label>
+      {children(id, described)}
+      {hint && <span id={`${id}-hint`} className="auto-hint">{hint}</span>}
+      {error && <span id={`${id}-error`} className="auto-field-error">{error}</span>}
+    </div>
+  );
+}

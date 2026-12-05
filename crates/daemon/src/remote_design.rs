@@ -3,6 +3,9 @@
 //! Restricts preview sessions to user-approved local project URLs (`localhost` / `127.0.0.1`),
 //! scales client coordinates to host Chromium viewport bounds, tracks host device + TTL,
 //! and stops visibly on revoke, disconnect, or expiry.
+//!
+//! Frame streaming is not built yet: no frame is ever produced, so `remote_design_frame` answers
+//! with a plain "not available" error and the phone and website show no Start session control.
 
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
@@ -11,7 +14,8 @@ use std::collections::HashMap;
 use std::sync::LazyLock;
 use tokio::sync::Mutex;
 
-const MAX_FRAME_BYTES: usize = 512 * 1024;
+/// What `remote_design_frame` answers: this version streams no frames to other devices.
+const STREAMING_UNAVAILABLE: &str = "Design Mode works in the desktop app. Streaming it to a phone or browser is not available in this version.";
 const SESSION_TTL_MINUTES: i64 = 15;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,9 +34,8 @@ pub(crate) struct RemoteDesignSession {
     pub expires_at: DateTime<Utc>,
     pub revoked: bool,
     pub active: bool,
+    /// Frames sent so far. Stays 0: no frames are produced in this version.
     pub frame_seq: u64,
-    pub last_latency_ms: u64,
-    pub last_frame_bytes: usize,
 }
 
 static SESSIONS: LazyLock<Mutex<HashMap<String, RemoteDesignSession>>> =
@@ -147,9 +150,7 @@ pub(crate) async fn remote_command(request: &Value) -> Value {
                 expires_at: now + Duration::minutes(SESSION_TTL_MINUTES),
                 revoked: false,
                 active: true,
-                frame_seq: 1,
-                last_latency_ms: 18,
-                last_frame_bytes: 24_576.min(MAX_FRAME_BYTES),
+                frame_seq: 0,
             };
             SESSIONS.lock().await.insert(session_id, session.clone());
             json!({"type":"remote_design_started","session":session})
@@ -174,15 +175,7 @@ pub(crate) async fn remote_command(request: &Value) -> Value {
                 s.active = false;
                 return json!({"type":"remote_design_stopped","reason":reason,"session":s});
             }
-            if request.get("viewport").is_some() {
-                s.viewport = parse_viewport(request.get("viewport"));
-            }
-            s.frame_seq = s.frame_seq.saturating_add(1);
-            json!({
-                "type": "remote_design_frame",
-                "session": s,
-                "max_frame_bytes": MAX_FRAME_BYTES,
-            })
+            json!({"type":"error","message":STREAMING_UNAVAILABLE})
         }
         "remote_design_input" => {
             let mut guard = SESSIONS.lock().await;
@@ -292,6 +285,16 @@ mod tests {
         }))
         .await;
         assert_eq!(start["type"], "remote_design_started");
+        assert_eq!(start["session"]["frame_seq"], 0);
+        assert!(start["session"].get("last_latency_ms").is_none());
+
+        let frame = remote_command(&json!({
+            "type": "remote_design_frame",
+            "session_id": "rd-test-1"
+        }))
+        .await;
+        assert_eq!(frame["type"], "error");
+        assert_eq!(frame["message"], STREAMING_UNAVAILABLE);
 
         let blocked = remote_command(&json!({
             "type": "remote_design_input",

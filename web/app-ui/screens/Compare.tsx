@@ -38,6 +38,7 @@ export function Compare({ source, ids, chats, onOpenChat, onChanged, onDone }: {
   }, [load]);
 
   const keep = async (index: number) => {
+    if (busy) return;
     setBusy(true);
     setNote('');
     try {
@@ -96,7 +97,7 @@ export function Compare({ source, ids, chats, onOpenChat, onChanged, onDone }: {
         )}
       </div>
       {confirm !== null && (
-        <Confirm title="Keep this result?" body="Its changes are merged into your project and the other copy is discarded. This cannot be undone." action="Keep and merge" onConfirm={() => void keep(confirm)} onCancel={() => setConfirm(null)} />
+        <Confirm title="Keep this result?" body="Its changes are merged into your project and the other copy is discarded. This cannot be undone." action="Keep and merge" busyAction="Merging..." onConfirm={() => keep(confirm)} onCancel={() => setConfirm(null)} />
       )}
     </main>
   );

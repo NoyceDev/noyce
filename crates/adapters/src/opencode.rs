@@ -3,7 +3,8 @@
 use crate::{FileCtx, FileKind, ParsedBatch, SourceAdapter};
 use chrono::{DateTime, Utc};
 use noyce_core::{
-    AgentId, ChatEvent, ChatRole, Project, Session, SessionState, Surface, TrustLevel, UsageRecord,
+    AgentId, ChatEvent, ChatRole, Project, Session, SessionState, Surface, UsageRecord,
+    pricing::{TokenBreakdown, calculate_cost},
     redact::redact_chat_content,
 };
 use serde_json::Value;
@@ -135,13 +136,27 @@ impl SourceAdapter for OpenCodeAdapter {
                             || cache_read_tokens > 0
                             || cache_write_5m_tokens > 0
                         {
+                            let model = session_model
+                                .clone()
+                                .unwrap_or_else(|| "unknown".to_owned());
+                            // OpenCode reports tokens; the price list turns them into a cost so
+                            // spending limits work for it as for every other agent.
+                            let eval = calculate_cost(
+                                &model,
+                                &TokenBreakdown {
+                                    input_tokens,
+                                    output_tokens,
+                                    reasoning_tokens: 0,
+                                    cache_read_tokens,
+                                    cache_write_5m_tokens,
+                                    cache_write_1h_tokens: 0,
+                                },
+                            );
                             batch.usage_records.push(UsageRecord {
                                 dedup_key: format!("opencode:{native_id}:{event_id}"),
                                 session_id: session_id.clone(),
                                 timestamp: ts,
-                                model: session_model
-                                    .clone()
-                                    .unwrap_or_else(|| "unknown".to_owned()),
+                                model,
                                 input_tokens,
                                 output_tokens,
                                 reasoning_tokens: 0,
@@ -149,11 +164,11 @@ impl SourceAdapter for OpenCodeAdapter {
                                 cache_write_5m_tokens,
                                 cache_write_1h_tokens: 0,
                                 context_tokens: input_tokens + cache_read_tokens,
-                                context_window: None,
-                                cost_usd: 0.0,
-                                cache_savings_usd: 0.0,
-                                cost_basis: TrustLevel::Unknown,
-                                pricing_version: String::new(),
+                                context_window: eval.context_window,
+                                cost_usd: eval.cost_usd,
+                                cache_savings_usd: eval.cache_savings_usd,
+                                cost_basis: eval.cost_basis,
+                                pricing_version: eval.pricing_version.to_owned(),
                             });
                         }
                     }
@@ -190,9 +205,10 @@ impl SourceAdapter for OpenCodeAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use noyce_core::TrustLevel;
 
     #[test]
-    fn parses_golden_opencode_fixture_and_keeps_unknown_usage_absent() {
+    fn parses_golden_opencode_fixture_and_prices_reported_tokens() {
         let bytes = include_bytes!("../../../fixtures/opencode/sample.jsonl");
         let mut adapter = OpenCodeAdapter::new();
         let batch = adapter.parse(
@@ -213,7 +229,9 @@ mod tests {
             batch.usage_records[0].dedup_key,
             "opencode:opencode-sess-01:msg-2"
         );
-        assert_eq!(batch.usage_records[0].cost_basis, TrustLevel::Unknown);
+        // Its tokens are priced from the price list, so spending limits can judge the chat.
+        assert_eq!(batch.usage_records[0].cost_basis, TrustLevel::Estimated);
+        assert!(batch.usage_records[0].cost_usd > 0.0);
     }
 
     #[test]
