@@ -533,6 +533,17 @@ pub fn resolve_git_repo_and_remote(path: &Path) -> (Option<PathBuf>, Option<Stri
                 } else {
                     gitdir.join(common_trimmed)
                 }
+            } else if gitdir
+                .parent()
+                .and_then(Path::file_name)
+                .is_some_and(|name| name == "worktrees")
+            {
+                // A linked worktree whose admin folder lost its `commondir` (pruned or half
+                // removed): the main git dir is still two levels up, never the admin folder.
+                gitdir
+                    .parent()
+                    .and_then(Path::parent)
+                    .map_or_else(|| gitdir.clone(), Path::to_path_buf)
             } else {
                 gitdir.clone()
             };
@@ -542,6 +553,16 @@ pub fn resolve_git_repo_and_remote(path: &Path) -> (Option<PathBuf>, Option<Stri
                 .parent()
                 .map(Path::to_path_buf)
                 .unwrap_or_else(|| dir.to_path_buf());
+            // A project root is never inside a `.git` folder; fall back to the worktree itself.
+            if main_repo_root
+                .components()
+                .any(|part| part.as_os_str() == ".git")
+            {
+                return (
+                    Some(dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf())),
+                    remote,
+                );
+            }
             return (Some(main_repo_root), remote);
         }
         curr = dir.parent();
@@ -1146,6 +1167,33 @@ mod tests {
         let chunk3 = read_from_offset(tmp.path(), 9999).expect("read after simulated truncation");
         assert_eq!(chunk3.effective_start_offset, 0);
         assert_eq!(chunk3.bytes, b"line1\nline2\n");
+    }
+
+    #[test]
+    fn a_worktree_without_commondir_still_resolves_to_its_main_repo() {
+        use super::resolve_git_repo_and_remote;
+        use std::fs;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let repo = dir.path().join("repo");
+        let admin = repo.join(".git").join("worktrees").join("wt");
+        fs::create_dir_all(&admin).expect("admin dir");
+        fs::write(repo.join(".git").join("config"), "[core]\n").expect("config");
+        let worktree = dir.path().join("wt");
+        fs::create_dir_all(&worktree).expect("worktree");
+        // The admin folder has no `commondir` file, as after a prune that left the folder.
+        fs::write(
+            worktree.join(".git"),
+            format!("gitdir: {}\n", admin.display()),
+        )
+        .expect(".git");
+        let (root, _) = resolve_git_repo_and_remote(&worktree);
+        let root = root.expect("root");
+        assert!(
+            !root.components().any(|part| part.as_os_str() == ".git"),
+            "{}",
+            root.display()
+        );
+        assert_eq!(root, repo.canonicalize().expect("canonical repo"));
     }
 
     #[test]

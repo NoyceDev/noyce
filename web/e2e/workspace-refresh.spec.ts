@@ -9,6 +9,10 @@ test.beforeEach(async ({ page }) => {
   await page.route('**/app/app.css', (route) => route.fulfill({ path: path.resolve(__dirname, '../app-ui/app.css'), contentType: 'text/css' }));
 });
 
+// Axe measures colours as rendered: rows fade in over 200ms, so a slow runner could catch one
+// mid-fade. Reduced motion turns animations off app-wide, so checks see the settled colours.
+test.use({ reducedMotion: 'reduce' });
+
 test('automations has three tabs, explains scheduled tasks, and the form says what is missing', async ({ page, openApp }) => {
   await openApp('#/automations');
   await expect(page.getByRole('heading', { name: 'Automations' })).toBeVisible();

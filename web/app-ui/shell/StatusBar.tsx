@@ -81,24 +81,30 @@ export function StatusBar({ source, limits, onOpenInsights }: { source: Source; 
     return () => { window.removeEventListener('pointerdown', close); window.removeEventListener('keydown', close); };
   }, [open]);
 
-  const usage = (limits || []).filter((p) => p.headline?.leftPct != null);
+  // Every account with limits gets a chip, like Insights: an old reading shows dimmed, and a
+  // window with no current number shows a dash instead of hiding the account.
+  const usage = (limits || []).filter((p) => p.headline || p.windows.length > 0);
   if (!source.desktop && usage.length === 0) return null;
 
   return (
     <footer className="status-bar" aria-label="Status">
       <div className="status-usage">
         {usage.map((p) => {
-          const head = p.headline!;
-          const used = usedOf(head.leftPct) as number;
+          const head = p.headline ?? p.windows[0];
+          const used = usedOf(head.leftPct);
           const win = windowLetter(head.label);
-          const label = `${p.name}${p.account ? ` (${p.account})` : ''}: ${used}% of the ${win.name.toLowerCase()} limit used.${resetText(head.resetsAt)}${head.stale ? ' This number may be out of date.' : ''} Open Insights for details.`;
+          const who = `${p.name}${p.account ? ` (${p.account})` : ''}`;
+          const state = used == null
+            ? `no current reading for the ${win.name.toLowerCase()} limit.${resetText(head.resetsAt)}`
+            : `${used}% of the ${win.name.toLowerCase()} limit used.${resetText(head.resetsAt)}${head.stale ? ' This number may be out of date.' : ''}`;
+          const label = `${who}: ${state} Open Insights for details.`;
           const tipId = `status-tip-${p.provider}-${p.account ?? ''}`.replace(/[^a-zA-Z0-9_-]/g, '-');
           return (
             <span key={`${p.provider}:${p.account ?? ''}`} className="status-agent-wrap">
-              <button type="button" className={`status-agent ${usedTone(used)}`} aria-label={label} aria-describedby={tipId} onClick={onOpenInsights}>
+              <button type="button" className={`status-agent ${used == null ? '' : usedTone(used)}${used == null || head.stale ? ' stale' : ''}`} aria-label={label} aria-describedby={tipId} onClick={onOpenInsights}>
                 <AgentMark agent={p.provider} name={p.name} />
-                <span className="status-meter" aria-hidden="true"><span style={{ width: `${used}%` }} /></span>
-                <span className="status-pct" aria-hidden="true">{used}%</span>
+                <span className="status-meter" aria-hidden="true"><span style={{ width: `${used ?? 0}%` }} /></span>
+                <span className="status-pct" aria-hidden="true">{used == null ? '–' : `${used}%`}</span>
                 <span className="status-win" aria-hidden="true">{win.letter}</span>
               </button>
               <span className="status-tip" role="tooltip" id={tipId}>

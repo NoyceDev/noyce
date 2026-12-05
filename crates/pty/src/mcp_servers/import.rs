@@ -633,6 +633,11 @@ pub fn scan(locations: &Locations, projects: &[String]) -> Scan {
         }
         seen.push(key);
         let dir = Path::new(project);
+        // A project whose folder was deleted (or a stray path inside `.git`) has no settings to
+        // read; skip it rather than report its missing files as unreadable.
+        if !dir.is_dir() || dir.components().any(|part| part.as_os_str() == ".git") {
+            continue;
+        }
         let mcp = dir.join(".mcp.json");
         if let Some(text) = read(&mcp, "claude-code", &mut scan) {
             parse_mcp_json(&text, &path_text(&mcp), project, &mut scan);

@@ -401,29 +401,31 @@ pub(super) fn provider_state(windows: &[QuotaPoolView]) -> noyce_core::quota::Qu
 }
 
 /// Index of the window with the highest severity, preferring non-exhausted windows on multi-pool
-/// providers when capacity remains. When every candidate is healthy the shortest window (the
-/// session) leads, since it is the one that stops work first; otherwise ties go to the lowest
-/// remaining percentage.
+/// providers when capacity remains and windows that have a current reading. Within a severity the
+/// window with the least left leads (a full session must not hide a half-used week), and an exact
+/// tie goes to the shorter window.
 pub(super) fn headline_window(windows: &[QuotaPoolView]) -> Option<usize> {
     use noyce_core::quota::QuotaState;
     let skip_exhausted = is_multi_pool(windows)
         && windows
             .iter()
             .any(|w| matches!(w.state, QuotaState::Ok | QuotaState::Low));
+    // A window whose reset passed (or that never reported) has no number to show; prefer one
+    // that does, so a healthy account still gets a headline instead of a blank.
+    let current = |w: &QuotaPoolView| !w.reset_passed && w.remaining_pct.is_some();
+    let any_current = windows.iter().any(current);
     windows
         .iter()
         .enumerate()
         .filter(|(_, w)| !skip_exhausted || w.state != QuotaState::Exhausted)
+        .filter(|(_, w)| !any_current || current(w))
         .min_by(|(_, a), (_, b)| {
             b.state.severity().cmp(&a.state.severity()).then_with(|| {
                 let left = |w: &QuotaPoolView| w.remaining_pct.unwrap_or(f64::INFINITY);
-                if a.state == QuotaState::Ok && b.state == QuotaState::Ok {
-                    window_rank(a.snapshot.window)
-                        .cmp(&window_rank(b.snapshot.window))
-                        .then_with(|| left(a).total_cmp(&left(b)))
-                } else {
-                    left(a).total_cmp(&left(b))
-                }
+                // The window closest to running out leads; on a tie the shorter one does.
+                left(a).total_cmp(&left(b)).then_with(|| {
+                    window_rank(a.snapshot.window).cmp(&window_rank(b.snapshot.window))
+                })
             })
         })
         .map(|(index, _)| index)
@@ -715,6 +717,75 @@ mod tests {
     }
 
     #[test]
+    fn a_full_session_does_not_hide_a_half_used_week() {
+        use noyce_core::{QuotaWindow, TrustLevel};
+        let now = chrono::Utc::now();
+        let reset = Some(now + chrono::Duration::days(3));
+        let list = overviews(
+            vec![
+                pool(
+                    "codex",
+                    "codex",
+                    QuotaWindow::FiveHour,
+                    0.0,
+                    reset,
+                    TrustLevel::Exact,
+                    now,
+                ),
+                pool(
+                    "codex",
+                    "codex",
+                    QuotaWindow::Weekly,
+                    33.0,
+                    reset,
+                    TrustLevel::Exact,
+                    now,
+                ),
+            ],
+            now,
+            false,
+            false,
+        );
+        assert_eq!(list[1].headline_window, Some(1));
+    }
+
+    #[test]
+    fn headline_skips_a_window_whose_reset_passed() {
+        use noyce_core::{QuotaWindow, TrustLevel};
+        let now = chrono::Utc::now();
+        let reset = Some(now + chrono::Duration::days(3));
+        let mut views = super::quota_views_at(
+            vec![
+                pool(
+                    "claude-code",
+                    "claude",
+                    QuotaWindow::FiveHour,
+                    0.0,
+                    reset,
+                    TrustLevel::Exact,
+                    now,
+                ),
+                pool(
+                    "claude-code",
+                    "claude",
+                    QuotaWindow::Weekly,
+                    8.0,
+                    reset,
+                    TrustLevel::Exact,
+                    now,
+                ),
+            ],
+            now,
+        );
+        // The session's reset passed: its old reading is no number to show ("Not reported").
+        views[0].reset_passed = true;
+        assert_eq!(super::headline_window(&views), Some(1));
+        // With nothing current at all, a headline is still chosen rather than none.
+        views[1].reset_passed = true;
+        assert!(super::headline_window(&views).is_some());
+    }
+
+    #[test]
     fn overview_headline_window_is_tightest_by_severity_then_remaining() {
         use noyce_core::{QuotaWindow, TrustLevel};
         let now = chrono::Utc::now();
@@ -761,7 +832,7 @@ mod tests {
             false,
         );
         assert_eq!(at(&list), Some(1));
-        // All healthy: the session leads even when the weekly window has less left.
+        // All healthy: the weekly window has less left, so it leads over a fuller session.
         let list = overviews(
             vec![
                 pool(
@@ -787,7 +858,7 @@ mod tests {
             false,
             false,
         );
-        assert_eq!(at(&list), Some(0));
+        assert_eq!(at(&list), Some(1));
         // Two low windows: the one with less left wins.
         let list = overviews(
             vec![
