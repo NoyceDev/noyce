@@ -1,4 +1,4 @@
-// Settings > Agents > "Use a long-lived Claude token for background runs". The token goes to the
+// Settings > Agents > "Use a long-lived Claude token for every Claude run in Noyce". The token goes to the
 // desktop once and lives in the system's secure storage; this screen only ever learns whether
 // one is saved and its last four characters.
 import { useCallback, useEffect, useId, useState } from 'react';
@@ -82,7 +82,7 @@ export function ClaudeTokenSettings({ api }: { api: DesktopApi }) {
     <div data-testid="claude-token-section" style={{ display: 'contents' }}>
     <Group title="Long-lived Claude token">
       <Row
-        title="Use a long-lived Claude token for background runs"
+        title="Use a long-lived Claude token for every Claude run in Noyce"
         desc={<>
           <span className="desc-line">Runs Noyce starts in the background refresh the Claude sign-in they share with your terminal, and that can log the Claude CLI out. A long-lived token never refreshes, so it avoids this.</span>
           <span className="desc-line">To get one, run this command in a terminal and paste the token it prints into the Token field below.</span>
@@ -93,7 +93,7 @@ export function ClaudeTokenSettings({ api }: { api: DesktopApi }) {
       >
         <span className={`status ${status.tone}`}>{status.text}</span>
         <Switch
-          label="Use a long-lived Claude token for background runs"
+          label="Use a long-lived Claude token for every Claude run in Noyce"
           on={state.enabled}
           disabled={!state.configured || busy !== ''}
           onChange={(on) => void run('switch', () => api.post<ClaudeTokenState>(PATH, { enabled: on }), () => (on ? 'Turned on. Claude Code runs Noyce starts from now on use the token.' : 'Turned off. Claude Code runs Noyce starts from now on use your normal sign-in.'))}

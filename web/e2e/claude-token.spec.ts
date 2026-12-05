@@ -6,7 +6,7 @@ import type { Page } from '@playwright/test';
 import { startDaemon } from './daemon';
 import { expect, test } from './fixtures';
 
-// Settings > Agents > "Use a long-lived Claude token for background runs". The token is sent
+// Settings > Agents > "Use a long-lived Claude token for every Claude run in Noyce". The token is sent
 // once and never comes back: the desktop answers with configured, a four-character hint and
 // the last test. Set NOYCE_SHOTS_DIR to save screenshots of the section.
 
@@ -61,9 +61,9 @@ test('saves a token without ever showing it, tests it, shows a failure and remov
   await openApp('#/');
   await openAgents(page);
   const group = section(page);
-  await expect(group.getByText('Use a long-lived Claude token for background runs')).toBeVisible();
+  await expect(group.getByText('Use a long-lived Claude token for every Claude run in Noyce')).toBeVisible();
   await expect(group.getByText('Not set up')).toBeVisible();
-  await expect(group.getByRole('switch', { name: 'Use a long-lived Claude token for background runs' })).toBeDisabled();
+  await expect(group.getByRole('switch', { name: 'Use a long-lived Claude token for every Claude run in Noyce' })).toBeDisabled();
   const axe = await new AxeBuilder({ page }).include('[data-testid="claude-token-section"]').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
   expect(axe.violations).toEqual([]);
   await shot(page, 'normal');
@@ -94,7 +94,7 @@ test('saves a token without ever showing it, tests it, shows a failure and remov
   expect(failedAxe.violations).toEqual([]);
   await shot(page, 'test-failed');
 
-  await group.getByRole('switch', { name: 'Use a long-lived Claude token for background runs' }).click();
+  await group.getByRole('switch', { name: 'Use a long-lived Claude token for every Claude run in Noyce' }).click();
   await expect(group.getByText(/Turned off/)).toBeVisible();
   expect(posted.at(-1)).toEqual({ enabled: false });
 

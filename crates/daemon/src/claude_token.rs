@@ -1,4 +1,4 @@
-//! Settings > Agents > "Use a long-lived Claude token for background runs".
+//! Settings > Agents > "Use a long-lived Claude token for every Claude run in Noyce".
 //!
 //! The token from `claude setup-token` lives only in the system secret store (Credential
 //! Manager through DPAPI, Keychain or Secret Service) and, while Noyce runs, in memory. The

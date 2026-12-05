@@ -38,5 +38,5 @@ test('the section copy follows the writing rules', async () => {
     + await readFile(new URL('../app-ui/ui/claude-token.ts', import.meta.url), 'utf8');
   assert.ok(!source.includes('—'), 'no em dashes');
   assert.ok(!/coming soon/i.test(source), 'never "coming soon"');
-  assert.ok(source.includes('Use a long-lived Claude token for background runs'));
+  assert.ok(source.includes('Use a long-lived Claude token for every Claude run in Noyce'));
 });
