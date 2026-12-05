@@ -82,7 +82,7 @@ export type GateMode = 'new' | 'returning' | 'existing' | 'unknown';
  * Whether setup opens by itself on this launch, and which kind of Home checklist applies.
  * - Saved and unfinished: resume it (unless it was closed).
  * - Never saved, but Noyce was used here before (a chat started from Noyce, a saved project,
- *   carried-over Gnomcode data, or an older build ran setup): an existing install. Setup does not
+ *   carried-over data, or an older build ran setup): an existing install. Setup does not
  *   open for that; Home lists only what is actually missing.
  * - Never saved and Noyce never used: a fresh install, so setup opens. History in the agents' own
  *   logs does not count as using Noyce.

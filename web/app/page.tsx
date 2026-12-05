@@ -6,7 +6,7 @@ import { landingFaq } from "../lib/landing-faq";
 export const metadata = pageMetadata(
   "",
   branding.description,
-  `${branding.description} (formerly ${branding.formerName}). Run Claude Code, Codex and Antigravity side by side in parallel worktrees.`
+  `${branding.description}. Run Claude Code, Codex and Antigravity side by side in parallel worktrees.`
 );
 
 const softwareApp = buildSoftwareAppJsonLd();

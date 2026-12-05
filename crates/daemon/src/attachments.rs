@@ -745,7 +745,7 @@ pub(crate) fn delete_legacy(workspace: &Path) -> Result<LegacyOutcome, String> {
 }
 
 fn no_legacy_message() -> String {
-    "This project no longer has a .gnomcode/attachments folder, so there was nothing to change. Refresh the list.".to_owned()
+    "This project no longer has older attachments saved in it, so there was nothing to change. Refresh the list.".to_owned()
 }
 
 /// Body of the move and delete requests.

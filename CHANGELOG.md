@@ -2,12 +2,12 @@
 
 ## 2.0.0 - 2026-12-04
 
-Gnomcode is now Noyce. Same app, new name, new look, and a privacy pass. Install it over Gnomcode 1.x: your history, settings, projects, worktrees and agent hooks carry over.
+Noyce 2.0: a new name, a new look and a privacy pass. Installing it over a 1.x install carries everything over: your history, settings, projects, worktrees and agent hooks.
 
 ### Breaking changes
-- The command is `noyce` and the npm package is `@noycedev/cli`. The `gnomcode` command and `GNOMCODE_*` variables keep working for two releases.
+- The command is `noyce` and the npm package is `@noycedev/cli`. The previous command name and its environment variables keep working for two releases.
 - The website, web app and Android app move to noyce.dev, and Remote uses relay.noyce.dev. Phones and browsers sign in and pair again once.
-- Gnomcode 1.x does not update itself to 2.0. Install 2.0 from noyce.dev.
+- 1.x installs do not update themselves to 2.0. Install 2.0 from noyce.dev.
 - Signing in on the desktop no longer turns on Remote or account sync. Turn them on in Settings. Desktops that already had them on keep them.
 
 ### Features
@@ -30,7 +30,7 @@ Gnomcode is now Noyce. Same app, new name, new look, and a privacy pass. Install
 
 ## 1.5.0 - 2026-12-03
 
-Gnomcode becomes a full agent development environment. Everything since 1.4.0:
+Noyce becomes a full agent development environment. Everything since 1.4.0:
 
 ### Features
 - Workspace: instance-based panes, dockable Overview, saved layout presets, embedded browser pane with persistent profile, history, bookmarks, downloads, find and zoom.
@@ -66,12 +66,12 @@ The phone becomes usable for real work: typing, the queue and the agent terminal
 Phone reliability, a real git Changes list and code colors.
 
 - Typing no longer comes out reversed. Keys typed into an agent's terminal are sent strictly in order (separate requests could arrive out of order and turn "hey" into "yeh"), and the message box keeps letters in order even when a phone keyboard drops the caret to the start.
-- Android: opening the keyboard no longer squeezes the app into a thin strip (the keyboard was subtracted twice), so fields and the workspace terminal show what you type. The status and navigation bars take the colors at the top and bottom of the screen, and notifications and the status bar show the Gnomcode mark.
+- Android: opening the keyboard no longer squeezes the app into a thin strip (the keyboard was subtracted twice), so fields and the workspace terminal show what you type. The status and navigation bars take the colors at the top and bottom of the screen, and notifications and the status bar show the Noyce mark.
 - Remote: a phone coming back from a lock or another app reconnects by itself instead of needing a restart (the relay replaces its dead link and asks the desktop to start a fresh session, and the desktop answers a returning phone with a new handshake). The relay never pings desktops, which made installed desktops drop the link every few seconds. Reconnects back off, and the phone says why it is offline and offers Reconnect.
 - Changes lists files the way a git client does: a state letter (modified, added, untracked, deleted, renamed, conflicted), the folder, a staged mark, line counts, new files shown in full, the branch with commits to push or pull, refreshed while the agent works without flashing.
 - Code in the file viewer has line numbers and syntax colors, and code blocks in replies use the same colors.
 - A message you send shows at once with the working indicator, instead of vanishing until the agent's history catches up. A new chat fills in as soon as the agent starts writing.
-- Chats that switched agents, and chats started from Gnomcode, show as one row in the desktop sidebar instead of two or three.
+- Chats that switched agents, and chats started from Noyce, show as one row in the desktop sidebar instead of two or three.
 - Phone: menus (agent, limits, folder) close with a tap outside or a close button, the message box has no focus ring, Insights shows usage before limits with the period control kept in view, the notification prompt closes as soon as you allow it, and scrollbars follow the theme.
 - The website has a new landing page with real screenshots, five new guides, structured data for search and answer engines, security headers, and one app address (old /remote, /app and /settings links redirect to /console).
 
@@ -85,21 +85,21 @@ Chats show what the agent did, and the phone stays connected.
 - A waiting approval in any chat shows on every screen, with Allow once, Deny and Open, on the desktop and the phone. Nothing is ever approved automatically.
 - Phone: asks to turn on notifications the first time it connects, shows why it is offline with a Reconnect button, reconnects at once after the phone was locked (the relay now replaces a dead connection and pings idle ones), keeps observe-only chats observe-only through network wobbles, and paints the status and navigation bars with your chosen theme from the first frame.
 - Compare: on the new chat screen, pick another agent under the message box to give two agents the same request, each in its own worktree. A Compare screen shows each one's progress, latest reply and changed files, and Keep this one merges that result and discards the other.
-- Settings, Account: Keep this computer awake for your phone (off by default) stops the computer sleeping while Gnomcode runs, so the phone can always reach it.
+- Settings, Account: Keep this computer awake for your phone (off by default) stops the computer sleeping while Noyce runs, so the phone can always reach it.
 - Insights: a larger activity graph, six months by default with a Year option, and plan prices that stay monthly whatever period you pick.
 - Chat project names show on the phone; chats running in another app are watch-only on the desktop too; links in replies open in your browser or the file pane and never replace the app; long prompts collapse with Show more; images zoom and pan, and files and images can be saved to the device; chats refresh the moment you return to them; the Changes list works when the whole diff was too big to send.
 - The workspace terminal no longer shows a blank gap after you switch away and back.
 
 ## 1.3.4 - 2026-11-29
 
-A rebuilt Gnomcode: one app on the desktop, in the browser, on the website and on Android.
+A rebuilt Noyce: one app on the desktop, in the browser, on the website and on Android.
 
 - New chat, your projects and chats in one sidebar, Insights and Automations, with Settings in one window. The old consoles and Remote companion are retired.
-- Chats gain an Overview with the agent terminal, a workspace terminal (a plain shell in the chat's folder, in tabs: start another, switch, close one to end it; it works from the phone too), changes, files, artifacts, subagents, queued messages you can edit, and actions to resume, continue in Gnomcode or merge, open a PR for or discard a worktree.
+- Chats gain an Overview with the agent terminal, a workspace terminal (a plain shell in the chat's folder, in tabs: start another, switch, close one to end it; it works from the phone too), changes, files, artifacts, subagents, queued messages you can edit, and actions to resume, continue in Noyce or merge, open a PR for or discard a worktree.
 - Edit text files from a chat and open any file in your IDE (VS Code, Cursor, Antigravity, Windsurf, Zed or Sublime, or your default app). Markdown files render, with a Source toggle.
 - While an agent works, the chat shows that it is working and its current step in plain words, read from the agent's terminal for all three agents, with plenty of working verbs, some silly.
-- Images in chats: images pasted into Claude Code, Codex or Antigravity show in the chat, read from the agent's own history when you open it and never copied into Gnomcode. Files you attach in Gnomcode show as thumbnails and chips.
-- Chats running in another app are clearly watch-only, with Continue in Gnomcode to reply from here. A chat started in Gnomcode shows once, and newly launched chats appear right away.
+- Images in chats: images pasted into Claude Code, Codex or Antigravity show in the chat, read from the agent's own history when you open it and never copied into Noyce. Files you attach in Noyce show as thumbnails and chips.
+- Chats running in another app are clearly watch-only, with Continue in Noyce to reply from here. A chat started in Noyce shows once, and newly launched chats appear right away.
 - The composer picks the agent and its model, the folder and where it runs (including WSL), sends later, attaches files, mentions files and folders with @ and runs quick actions with /. It keeps one line in narrow chats.
 - Limits for every agent show in the agent menu (it opens on hover) and beside your usage in Insights, naming the quota pool when an agent has several. The session limit leads while all limits are healthy.
 - Pick the model each agent switches to when a limit runs out (Settings, Fallback order). Suggestions, the Switch button and automatic switching all use it, and you can still change the model in any chat. Moving a chat to Claude Code now finds its model.
@@ -108,7 +108,7 @@ A rebuilt Gnomcode: one app on the desktop, in the browser, on the website and o
 - A rail of your messages on the chat's right edge jumps around long chats, and messages show when they were sent (clock time, Yesterday, the weekday, then the date).
 - Shaped loading placeholders and subtle motion throughout, panes that fade under their top edge when scrolled, a copy button under replies with an animated check, an eye icon to show or hide passwords and PINs, diff lines highlighted to their end, and a gear icon for Settings.
 - Phones get full-screen sheets for chats, Overview, changes, the terminal and Settings, larger touch targets, a sign-in screen when signed out, and Settings that shows only what works on the phone and website.
-- The website has a live demo of the real app. The Android app has the Gnomcode icon and splash screen, and it can be downloaded from the downloads page, which picks it automatically on Android.
+- The website has a live demo of the real app. The Android app has the Noyce icon and splash screen, and it can be downloaded from the downloads page, which picks it automatically on Android.
 - On Windows and Linux the window buttons no longer cover the top bar, and on macOS the top bar leaves room for the window controls.
 
 ## 1.2.3 - 2026-11-28
@@ -121,14 +121,14 @@ A rebuilt Gnomcode: one app on the desktop, in the browser, on the website and o
 - Windows setup reinstalls into its usual folder even when an earlier uninstall left stale files behind in the desktop subfolder; unrelated files still block the folder.
 - Update the website framework to Next.js 15.5.29 for three security fixes.
 - The home page no longer scrolls sideways on phones, and the home and downloads search descriptions fit in search results.
-- New answers on how to update and how to uninstall Gnomcode; agent support copy no longer names an old version.
+- New answers on how to update and how to uninstall Noyce; agent support copy no longer names an old version.
 - CI now checks every public page (metadata, links, structured data, layouts) and runs the web screen tests against a production build.
 
 ## 1.2.1 - 2026-11-26
 
 - Restore padding, borders and fonts on web console and Remote buttons, selects and sheets: the website's base reset was overriding the console styles.
 - One control system across the website, web console, Remote and desktop console: primary, secondary, quiet and destructive actions with consistent sizes, hover, pressed, focus, disabled and busy states, underline tabs, a compact theme control and selects with a visible caret.
-- Recolor the Gnomcode mark to the blue accent everywhere: app and browser icons, macOS and Windows icons, the tray icon and its badges, the installer progress bar and the social preview image. Remove the last red hover states.
+- Recolor the Noyce mark to the blue accent everywhere: app and browser icons, macOS and Windows icons, the tray icon and its badges, the installer progress bar and the social preview image. Remove the last red hover states.
 - Redesign the Remote desktop panel: Dashboard and Profile are navigation rows with a description and chevron; Try again and Forget this desktop are clear primary and destructive actions.
 - Put the desktop picker and its status note at the top of Home and Usage, above the data they scope.
 - The website download button names your operating system; Windows-only wording is gone from the home page, downloads, FAQ, docs and llms.txt.
@@ -171,7 +171,7 @@ A rebuilt Gnomcode: one app on the desktop, in the browser, on the website and o
 - Suppress repeated low-limit warnings through stale polls and restarts until recovery or reset.
 - Fit the full desktop work pane, conversation column and navigation above the client-area bottom after title-bar layout.
 - Align activity month labels to their actual week columns.
-- Add independent notification types and Gnomcode-managed-only conversation scope.
+- Add independent notification types and Noyce-managed-only conversation scope.
 - Keep mobile web Usage within the screen while its activity chart scrolls independently.
 - Add encrypted Remote xterm terminal with retained history, live output and direct keyboard input, with clickable login links.
 - Surface provider limit rejections in the conversation and stop the pending reply indicator.
@@ -184,16 +184,16 @@ A rebuilt Gnomcode: one app on the desktop, in the browser, on the website and o
 
 ## Unreleased
 
-- Relicense Gnomcode under the Apache License 2.0: free and open source with no paid tier, Remote included. Remove the closed-source string obfuscation, the Pro/Remote license gate and the EULA; add CONTRIBUTING (DCO), TRADEMARKS, CODE_OF_CONDUCT.
+- Relicense Noyce under the Apache License 2.0: free and open source with no paid tier, Remote included. Remove the closed-source string obfuscation, the Pro/Remote license gate and the EULA; add CONTRIBUTING (DCO), TRADEMARKS, CODE_OF_CONDUCT.
 - Route the Remote relay and Supabase defaults through the single branding constant; swap the personal email contact for GitHub Issues.
 - Let the quota-triggered context relay hand off to Antigravity, not just Claude Code and Codex.
 - Scope 1.0 to Claude Code, Codex and Antigravity: remove the Gemini CLI adapter and every Gemini CLI launch, resume, limits and model-catalog path, and remove the Teams tier and its feature toggle. Existing rows from removed agents stay stored and show as unsupported. Antigravity keeps using Gemini models.
 
 ## 1.0.4 — 2026-11-16
 
-- Stop the console window that flashed on every Claude Code hook and status-line refresh on Windows: a new GUI-subsystem `gnomcode-hook.exe` launches the engine with `CREATE_NO_WINDOW`, forwards the exit code and fails open. `gnomcode integrate claude` writes it when present and still removes cleanly.
+- Stop the console window that flashed on every Claude Code hook and status-line refresh on Windows: a new GUI-subsystem `noyce-hook.exe` launches the engine with `CREATE_NO_WINDOW`, forwards the exit code and fails open. `noyce integrate claude` writes it when present and still removes cleanly.
 - Lock the console shell to the viewport at every width. Below 768px the document itself scrolled behind the fixed tab bar, so a shrunk desktop window showed blank content, navigation floating mid-window and a second scrollbar.
-- Keep a desktop-app or IDE session (Antigravity 2.0, Claude desktop app, Codex desktop app) read-only when Gnomcode does not host it: a stale launch row no longer makes it resumable, promptable or queueable, and the console hides the composer, queued messages and `Resume conversation`.
+- Keep a desktop-app or IDE session (Antigravity 2.0, Claude desktop app, Codex desktop app) read-only when Noyce does not host it: a stale launch row no longer makes it resumable, promptable or queueable, and the console hides the composer, queued messages and `Resume conversation`.
 - Bound the left rail to the viewport so `Collapse navigation` is never clipped at short heights or 125/150% display scaling, restore the 1px dividers between the rail, `Conversations` and the work pane, keep `+ New` on one line, and hide the dead `Sign out` control in signed-out rails.
 - Replace browser-default disclosure triangles and native dropdown chrome with one chevron and one `select` appearance across the console, in both themes.
 - Usage: the activity grid follows the selected reporting period, the grid and its period note read as one card, and period totals replace the day-only tiles. Home still speaks for today. The duplicated limits block is gone from the conversation Overview.
@@ -211,11 +211,11 @@ A rebuilt Gnomcode: one app on the desktop, in the browser, on the website and o
 
 ## 1.0.2 — 2026-11-16
 
-- Opt-in per-record usage history backup to Supabase (`gnomcode_usage_record` and `gnomcode_session_meta` with account-scoped RLS): incremental watermark push, idempotent restore on fresh installs, and "Delete my cloud usage history" in Settings and Account. Never syncs chat content, prompts, or session titles.
+- Opt-in per-record usage history backup to Supabase (usage records and session metadata with account-scoped RLS): incremental watermark push, idempotent restore on fresh installs, and "Delete my cloud usage history" in Settings and Account. Never syncs chat content, prompts, or session titles.
 - Observed sessions now expose their folder in `Files`, `Changes`, and `Terminal` (`resolve_session_workspace`, re-attaching detached xterm screens, and JSON error messages instead of empty black panes).
 - Onboarding preserves progress across sign-in and returns to the exact step; tucks WSL distro selection behind an optional disclosure; replaces the obsolete phone QR-pairing step with account-wide Remote guidance.
 - Left navigation rail scrolls cleanly instead of clipping on short windows; Conversations sidebar is decluttered (compact `+ New`, quiet subagent tree, no repeated `[Inferred]` pills in sidebar rows, clean scroll/overflow across viewports).
-- Settings `Limit sources` reports Claude Code as `Status line` when the Gnomcode status line hook is installed rather than `Off`.
+- Settings `Limit sources` reports Claude Code as `Status line` when the Noyce status line hook is installed rather than `Off`.
 
 ## 1.0.1 — 2026-11-15
 
@@ -228,21 +228,21 @@ Everything here was reproduced in the running app before it was fixed.
 - A launched agent waiting on "trust this folder" is shown in the console and phone, with a one-click Trust folder button.
 - The conversation list loads on large histories (it could stay empty or show "Could not load conversations") and builds four times faster.
 - Messages typed while an agent is working are kept in the transcript; chats are no longer titled `<spawnt_context>`; a launched Claude session is no longer labelled "Unsupported agent".
-- Conversations can be deleted. Gnomcode's own copy is erased; the agent's history files are never touched.
+- Conversations can be deleted. Noyce's own copy is erased; the agent's history files are never touched.
 - Scheduled messages are listed after saving and every one is delivered, not only the first.
 - Usage "All Time" no longer starts in January 1970: Antigravity turns without a recorded time are dated properly, and existing records are repaired on upgrade.
 - Changes and diffs work in a repository with no commits; refused launches explain why; switching by provider name works.
 - A lapsed Claude sign-in is retried after 45 seconds instead of 15 minutes.
 - Message time and Copy appear on hover or tap, hours and minutes only.
 - Phone controls are at least 44 px.
-- Gnomcode is free: the licence system, price tiers and paid-services terms are gone. Scheduled messages and the account snapshot are on by default and switchable in Settings.
+- Noyce is free: the licence system, price tiers and paid-services terms are gone. Scheduled messages and the account snapshot are on by default and switchable in Settings.
 
 ## 0.9.4 — 2026-11-12
 
 - Read every Claude Code, Codex and Antigravity surface: Codex archived and compressed (`.jsonl.zst`) sessions, the legacy Antigravity IDE history folder, and Claude subagents as linked child sessions. Fix Codex double-counted turns, forked-session identity and inverted Antigravity subagent links.
 - Show limits for all three providers: Codex from its logs; Claude Code from its status line or, opt-in, Anthropic's usage endpoint with Claude Code's own sign-in; Antigravity pooled 5-hour and weekly limits (including Gemini Argon) from its running language server. Percent left, reset countdowns, exhausted and reset-passed states.
 - Detect Claude Code bundled with the Claude desktop app; label desktop-app sessions; stop showing stale sessions as Running and make tray, summary and list counts agree.
-- Cut a steady-state ingest pass from about 1.3 s to about 75 ms on large Antigravity histories; keep the Gnomcode icon on the taskbar and notification shortcut; stop the nav rail covering content.
+- Cut a steady-state ingest pass from about 1.3 s to about 75 ms on large Antigravity histories; keep the Noyce icon on the taskbar and notification shortcut; stop the nav rail covering content.
 - Remove the Cline/Roo, Cursor and Aider adapters.
 
 ## 0.9.3 — 2026-11-07
@@ -259,7 +259,7 @@ Everything here was reproduced in the running app before it was fixed.
 
 ## 0.9.1 — 2026-11-06
 
-- Ship the Electron Windows shell and use one app instance for tray, shortcuts and workspace activation. Attribute native notifications to Gnomcode.
+- Ship the Electron Windows shell and use one app instance for tray, shortcuts and workspace activation. Attribute native notifications to Noyce.
 - Fix false completion and model-change states; correct Claude new-turn and Gemini tool-completion states.
 - Separate owned conversations from imported view-only history, hide subagents by default, filter legacy tool IDs and paginate after filtering.
 - Retire context-fill rotations in favor of native provider compaction. Add usable guardrail setup and clearer reconnection guidance.
@@ -268,7 +268,7 @@ Everything here was reproduced in the running app before it was fixed.
 - Publish Windows binaries separately from private source; retain stable website download URLs and checksum verification.
 
 
-All notable changes to Gnomcode are documented in this file.
+All notable changes to Noyce are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
 ## [0.9.0 development refresh] — 2026-11-01
@@ -310,7 +310,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 ## [1.5.0] — 2026-10-28
 
 ### Changed
-- Applied gnomcode branding, theme tokens, self-hosted fonts, canonical icons and balanced square controls across marketing, account, settings, both consoles and Windows setup/tray.
+- Applied Noyce branding, theme tokens, self-hosted fonts, canonical icons and balanced square controls across marketing, account, settings, both consoles and Windows setup/tray.
 - Shared console summary, daily activity grid/chart, provider/model breakdown, quota panels and session details while retaining separate local/cloud authentication and data.
 - Kept Settings in the console shell and replaced generic landing tour content with consistent illustrative samples using completed presenters.
 
@@ -364,7 +364,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 ## [Unreleased]
 
 ### Added
-- Initial Rust Cargo workspace (`gnomcode-core`, `gnomcode-adapters`, `gnomcode-store`, `gnomcode-platform`, `gnomcode-ingest`, `gnomcode-daemon`, `gnomcode` CLI).
+- Initial Rust Cargo workspace (core, adapters, store, platform, ingest, daemon and the CLI crates).
 - Single source of truth specification (`docs/SPEC.md`), and engineering rules (`AGENTS.md`).
 - Workspace engineering skills (`.agents/skills/`): `ponytail`, `test-driven-development`, `systematic-debugging`, `verification-before-completion`, `rust-best-practices`, `tauri-v2`, `supabase-postgres-best-practices`, `rust-quality-gate`, `add-agent-adapter`, `cross-platform-review`, `cut-release`.
 - Binary and UI anti-reverse-engineering hardening (`Cargo.toml` release profile, `.cargo/config.toml` path remapping).

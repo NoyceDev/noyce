@@ -64,7 +64,7 @@ fn warn_legacy_once(name: &str) {
         .unwrap_or(false);
     if first {
         tracing::warn!(
-            "{LEGACY_PREFIX}{name} is deprecated because Gnomcode is now Noyce; it still works for now. Rename it to {PREFIX}{name}."
+            "{LEGACY_PREFIX}{name} is a deprecated name; it still works for now. Rename it to {PREFIX}{name}."
         );
     }
 }
