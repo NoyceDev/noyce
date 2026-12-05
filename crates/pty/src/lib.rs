@@ -2,6 +2,7 @@
 
 pub mod acp_approvals;
 pub mod agent_tools;
+pub mod claude_token;
 mod claude_trust;
 pub mod codex_app_server;
 pub mod mcp_servers;
@@ -826,6 +827,8 @@ pub struct Scrollback {
     bytes: VecDeque<u8>,
     parser: vt100::Parser,
     limit_message: Option<String>,
+    /// Claude said its credential was refused (only acted on for token launches).
+    auth_failed: bool,
     total_bytes: u64,
     live_start: u64,
     log_file: Option<fs::File>,
@@ -850,6 +853,7 @@ impl Scrollback {
             bytes: VecDeque::new(),
             parser: vt100::Parser::new(24, 80, 0),
             limit_message: None,
+            auth_failed: false,
             total_bytes: 0,
             live_start: 0,
             log_file: None,
@@ -893,6 +897,9 @@ impl Scrollback {
             noyce_core::quota::terminal_limit_message(&String::from_utf8_lossy(data))
         {
             self.limit_message = Some(message);
+        }
+        if !self.auth_failed && claude_token::is_auth_failure(&String::from_utf8_lossy(data)) {
+            self.auth_failed = true;
         }
         self.parser.process(data);
         let keep = data.len().min(self.capacity);
@@ -1212,6 +1219,11 @@ pub async fn run_pty_host_with_env(
             for key in noyce_platform::executables::CLAUDE_PARENT_ENV_VARS {
                 command.env_remove(key);
             }
+            // The daemon hands a Claude host the long-lived token in its environment only;
+            // passed on explicitly so the agent gets it however the child inherits.
+            if let Ok(token) = std::env::var(claude_token::ENV) {
+                command.env(claude_token::ENV, token);
+            }
         }
         let session = command.spawn().map_err(|e| Error::Process(e.to_string()))?;
         let parts = session.into_parts();
@@ -1281,6 +1293,11 @@ pub async fn run_pty_host_with_env(
         if matches!(agent, "claude" | "claude-code") {
             for key in noyce_platform::executables::CLAUDE_PARENT_ENV_VARS {
                 command.env_remove(key);
+            }
+            // The daemon hands a Claude host the long-lived token in its environment only;
+            // passed on explicitly so the agent gets it however the child inherits.
+            if let Ok(token) = std::env::var(claude_token::ENV) {
+                command.env(claude_token::ENV, token);
             }
         }
         let child = pair
@@ -1707,6 +1724,7 @@ async fn host_health_handler(
         "child_pid": state.child_pid,
         "setup": setup,
         "limit_message": state.scrollback.lock().ok().and_then(|output| output.limit_message.clone()),
+        "auth_failed": state.scrollback.lock().ok().is_some_and(|output| output.auth_failed),
         // Only a protocol host knows this for certain; a PTY host reports null and the
         // daemon keeps reading the transcript for it.
         "busy": state
@@ -2626,6 +2644,18 @@ async fn launch_session_with_resume_and_env(
     let mut cmd = std::process::Command::new(exe);
     cmd.args(&args)
         .envs(env_overrides.iter().map(|pair| (&pair.0, &pair.1)));
+    // The long-lived Claude token rides in the host's environment, never in its arguments, so
+    // it does not show in process lists or session records. A WSL folder runs the Claude
+    // installed in that distro, which keeps its own sign-in.
+    let own: Vec<(String, String)> = env_overrides
+        .iter()
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    if let Some(token) = claude_token::for_launch(session_id, agent, &own)
+        && wsl::target(repo).is_none()
+    {
+        cmd.env(claude_token::ENV, token);
+    }
     cmd.stdin(std::process::Stdio::null());
     cmd.stdout(std::process::Stdio::null());
     cmd.stderr(std::process::Stdio::null());
@@ -2917,6 +2947,30 @@ pub async fn limit_message(record: &SessionRecord) -> Option<String> {
         .await
         .ok()?;
     health.get("limit_message")?.as_str().map(str::to_owned)
+}
+
+/// Whether the host's agent printed that its credential was refused (a 401 or "run /login").
+pub async fn auth_failed(record: &SessionRecord) -> bool {
+    let Some(response) = host_client().ok().map(|client| {
+        client
+            .get(format!("http://127.0.0.1:{}/health", record.port))
+            .bearer_auth(&record.token)
+    }) else {
+        return false;
+    };
+    let Ok(response) = response.send().await else {
+        return false;
+    };
+    response
+        .json::<serde_json::Value>()
+        .await
+        .ok()
+        .and_then(|health| {
+            health
+                .get("auth_failed")
+                .and_then(serde_json::Value::as_bool)
+        })
+        .unwrap_or(false)
 }
 
 /// Reads the current native agent terminal screen without retaining its contents.

@@ -182,9 +182,12 @@ pub(crate) async fn run_agent(
     };
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        // Some agents print their error on stdout (Claude's `API Error: 401 ...`).
         let reason = stderr
             .lines()
             .rev()
+            .chain(stdout.lines().rev())
             .find(|line| !line.trim().is_empty())
             .map(|line| noyce_core::redact::redact_summary("", line))
             .unwrap_or_else(|| "it exited with an error".to_owned());
@@ -619,14 +622,32 @@ async fn run_writer(writer: Writer, prompt: &str, limit: Duration) -> Attempt {
         })
         .map_err(|error| format!("Noyce could not prepare its scratch folder ({error})"))?;
     let answer_file = answer.path().to_path_buf();
-    let mut command = noyce_platform::executables::background_agent_command(writer.program());
-    command
-        .args(writer.args(&answer_file, prompt))
-        .current_dir(&folder);
+    let build = || {
+        let mut command = noyce_platform::executables::background_agent_command(writer.program());
+        command
+            .args(writer.args(&answer_file, prompt))
+            .current_dir(&folder);
+        command
+    };
+    let mut command = build();
     let file = (writer == Writer::Codex).then_some(answer_file.as_path());
     let stdin = if writer.prompt_on_stdin() { prompt } else { "" };
     if writer != Writer::Antigravity {
-        return run_agent(command, stdin, file, limit).await;
+        // Claude gets the long-lived token when it is on. Refused, the token is marked failing
+        // and this run is asked once more with the normal sign-in.
+        let token = noyce_pty::claude_token::for_headless(writer.program());
+        if let Some(token) = &token {
+            command.env(noyce_pty::claude_token::ENV, token);
+        }
+        let result = run_agent(command, stdin, file, limit).await;
+        if token.is_some()
+            && let Err(reason) = &result
+            && noyce_pty::claude_token::is_auth_failure(reason)
+        {
+            crate::claude_token::report_failure();
+            return run_agent(build(), stdin, file, limit).await;
+        }
+        return result;
     }
     // Antigravity saves even print-mode runs. Ingest already skips them; delete them too.
     let _serial = antigravity_lock().lock().await;

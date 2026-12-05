@@ -92,6 +92,10 @@ pub(crate) struct AutomationRun {
     /// The agent quit by itself before working and was started once more.
     #[serde(default)]
     pub relaunched: bool,
+    /// Claude refused the long-lived token at start and the run was started once more with
+    /// the normal sign-in.
+    #[serde(default)]
+    pub token_fallback: bool,
 }
 
 pub(crate) fn load(db: &Database) -> Result<Vec<AutomationRun>, String> {
@@ -107,7 +111,20 @@ fn save(db: &Database, runs: &[AutomationRun]) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// A run started again without the long-lived Claude token says so in its error if it fails.
+pub(crate) fn with_token_note(mut run: AutomationRun) -> AutomationRun {
+    if run.token_fallback
+        && run.status == RunStatus::Failed
+        && let Some(error) = &run.error
+        && !error.starts_with(crate::claude_token::RUN_FALLBACK)
+    {
+        run.error = Some(format!("{} {error}", crate::claude_token::RUN_FALLBACK));
+    }
+    run
+}
+
 pub(crate) fn save_one(db: &Database, run: &AutomationRun) -> Result<(), String> {
+    let run = &with_token_note(run.clone());
     let mut runs = load(db)?;
     let slot = runs
         .iter_mut()
@@ -171,6 +188,7 @@ pub(crate) fn enqueue(
         limit_hit: false,
         resent: false,
         relaunched: false,
+        token_fallback: false,
     };
     runs.push(run.clone());
     save(db, &runs)?;
@@ -350,6 +368,48 @@ async fn start_agent(
         return Err(error.to_string());
     }
     Ok(())
+}
+
+/// Claude refused the long-lived token as the run started: the token is marked failing and
+/// the run starts once more, in the same folder, with the normal sign-in.
+async fn restart_without_token(
+    db: &Arc<Mutex<Database>>,
+    run: &mut AutomationRun,
+    record: &noyce_pty::SessionRecord,
+) {
+    run.token_fallback = true;
+    crate::claude_token::mark_failing(db).await;
+    noyce_pty::claude_token::forget(&run.session_id);
+    let _ = noyce_pty::stop_session(&run.session_id).await;
+    noyce_pty::claude_token::skip_next_launch(&run.session_id);
+    match start_agent(db, run, Path::new(&record.repo_path)).await {
+        Ok(()) => {
+            run.status = RunStatus::WaitingForAgent;
+            run.submitted_at = None;
+            run.saw_busy = false;
+            run.resent = false;
+            run.needs_you = None;
+            let key = format!("token-fallback-{}", run.id);
+            tell(
+                db,
+                run,
+                &key,
+                format!(
+                    "\u{201c}{}\u{201d}: {}",
+                    run.request.name,
+                    crate::claude_token::RUN_FALLBACK
+                ),
+            )
+            .await;
+        }
+        Err(error) => {
+            run.status = RunStatus::Failed;
+            run.error = Some(format!(
+                "{} It could not be started again: {error}",
+                crate::claude_token::RUN_FALLBACK
+            ));
+        }
+    }
 }
 
 /// What to do about a run whose agent is gone.
@@ -611,6 +671,20 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>) -> Result<(), String> {
                     let busy = noyce_pty::turn_busy(&record).await;
                     let screen = noyce_pty::setup_blocker(&record).await;
                     run.limit_hit = noyce_pty::limit_message(&record).await.is_some();
+                    let used_token = noyce_pty::claude_token::launched_with(&run.session_id);
+                    if used_token
+                        && !run.token_fallback
+                        && crate::claude_token::retry_due(
+                            &run.request.agent,
+                            used_token,
+                            run.token_fallback,
+                            noyce_pty::auth_failed(&record).await,
+                        )
+                    {
+                        restart_without_token(db, &mut run, &record).await;
+                        save_one(&*db.lock().await, &run)?;
+                        continue;
+                    }
                     let seen = observe(&*db.lock().await, &mut run, &record);
                     if run
                         .request

@@ -24,6 +24,7 @@ import { WorkersSettings } from './WorkersSettings';
 import { AccountDevices } from './AccountDevices';
 import { SlackSettings } from './SlackSettings';
 import { McpServersSettings } from './McpServersSettings';
+import { ClaudeTokenSettings } from './ClaudeTokenSettings';
 import { useDataChanged, type ChangeFeed } from '../data/changes';
 import { deleteAccount, exportAccountData } from '../data/account-privacy';
 import { saveToDevice } from '../ui/save';
@@ -434,6 +435,7 @@ function Agents({ api }: { api: DesktopApi }) {
           })}
         </Group>
       ))}
+      <ClaudeTokenSettings api={api} />
       {(status.value?.providers || []).some((p) => !p.ready || p.steps.some((s) => s.state !== 'done')) && (
         <Group>
           <Row title="Ran a setup command?" desc="Commands run in your own terminal, so Noyce cannot see them finish. Check again to update the steps above.">
