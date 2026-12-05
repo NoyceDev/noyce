@@ -97,13 +97,13 @@ pub(super) const CORE_PROVIDERS: [&str; 3] = ["claude-code", "codex", "antigravi
 /// ("Claude Code", "OpenAI Codex"), so spend is keyed on `ModelReport.agent`, the same
 /// slug quota snapshots use for `provider`.
 pub(super) fn provider_costs(
-    today: &noyce_store::TimelineReport,
-    last_30_days: &noyce_store::TimelineReport,
+    today: &[noyce_store::ProviderReport],
+    last_30_days: &[noyce_store::ProviderReport],
 ) -> std::collections::HashMap<String, ProviderCost> {
     use std::collections::HashMap;
-    fn per_agent(report: &noyce_store::TimelineReport) -> HashMap<String, (f64, u64)> {
+    fn per_agent(providers: &[noyce_store::ProviderReport]) -> HashMap<String, (f64, u64)> {
         let mut sums: HashMap<String, (f64, u64)> = HashMap::new();
-        for model in report.providers.iter().flat_map(|p| &p.models) {
+        for model in providers.iter().flat_map(|p| &p.models) {
             let entry = sums.entry(model.agent.to_lowercase()).or_default();
             entry.0 += model.cost_usd;
             entry.1 += model.unpriced_turns;
@@ -450,8 +450,8 @@ pub(crate) fn provider_usage_overviews(
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<Vec<ProviderOverview>, noyce_store::Error> {
     let quota = db.get_latest_quota_snapshots()?;
-    let today = db.generate_usage_report_timeline("today", None, None)?;
-    let last_30_days = db.generate_usage_report_timeline("30d", None, None)?;
+    let today = db.usage_report_providers("today", None, None)?;
+    let last_30_days = db.usage_report_providers("30d", None, None)?;
     Ok(provider_overviews(
         quota_views_at(quota, now),
         provider_costs(&today, &last_30_days),
@@ -466,16 +466,16 @@ pub(super) async fn providers_overview_handler(
     State(state): State<AppState>,
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
-    let (quota, today, last_30_days) = tokio::task::spawn_blocking(move || {
-        let db = state.db.blocking_lock();
+    // A read connection of its own: the cards never wait behind the shared database lock.
+    let (quota, today, last_30_days) = crate::reads::read(&state.db, |db| {
         Ok::<_, noyce_store::Error>((
             db.get_latest_quota_snapshots()?,
-            db.generate_usage_report_timeline("today", None, None)?,
-            db.generate_usage_report_timeline("30d", None, None)?,
+            db.usage_report_providers("today", None, None)?,
+            db.usage_report_providers("30d", None, None)?,
         ))
     })
     .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let views = quota_views_at(quota, chrono::Utc::now());
     // Account lookup reads files, so keep it off the async worker threads.
@@ -1030,7 +1030,7 @@ mod tests {
             provider("Google Antigravity", vec![model("antigravity", 0.0, 0)]),
         ];
         assert_ne!(month.providers[0].provider, "claude-code");
-        let costs = super::provider_costs(&today, &month);
+        let costs = super::provider_costs(&today.providers, &month.providers);
         let claude = costs.get("claude-code").expect("claude cost");
         assert_eq!(claude.today_usd, 1.5);
         assert_eq!(claude.last_30_days_usd, 12.0);

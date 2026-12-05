@@ -645,11 +645,29 @@ pub(super) async fn list_hosted_sessions_handler(
     State(state): State<AppState>,
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
-    let hosted = noyce_pty::list_active_sessions();
-    let db = state.db.lock().await;
+    // Listing hosts reads their files, and the rows below read and save bindings: all of it
+    // runs on a worker thread, never on the async threads that serve every other request.
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || {
+        let hosted = noyce_pty::list_active_sessions();
+        if hosted.is_empty() {
+            // Nothing Noyce hosts: no rows and no bindings, so no reason to wait for the lock.
+            return Ok(Json(json!({ "sessions": [] })));
+        }
+        hosted_session_rows(&db.blocking_lock(), &hosted).map(Json)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+}
+
+/// The `/api/v1/sessions/hosted` rows for `hosted`, saving any binding newly observed.
+fn hosted_session_rows(
+    db: &noyce_store::Database,
+    hosted: &[noyce_pty::SessionRecord],
+) -> Result<serde_json::Value, StatusCode> {
     let sessions = db.list_active_sessions(usize::MAX).unwrap_or_default();
-    let bindings = crate::remote::session_bindings(&sessions, &hosted);
-    crate::remote::sync_conversation_bindings(&db, &sessions, &hosted)
+    let bindings = crate::remote::session_bindings(&sessions, hosted);
+    crate::remote::sync_conversation_bindings(db, &sessions, hosted)
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let records: Vec<serde_json::Value> = hosted
         .iter()
@@ -684,7 +702,7 @@ pub(super) async fn list_hosted_sessions_handler(
                 .flatten()
                 .and_then(|launch| launch.model);
             let pending = requested.as_ref().filter(|model| Some(*model) != observed);
-            let title = crate::conversation_title(&db, &root)
+            let title = crate::conversation_title(db, &root)
                 .or_else(|| {
                     native.and_then(|session| {
                         noyce_core::chat_title::clean_title(session.title.as_deref())
@@ -714,7 +732,7 @@ pub(super) async fn list_hosted_sessions_handler(
             })
         })
         .collect();
-    Ok(Json(json!({ "sessions": records })))
+    Ok(json!({ "sessions": records }))
 }
 
 /// Request payload to deliver a prompt to an active session.
@@ -1128,32 +1146,29 @@ pub(super) async fn proxy_pty_ws(client_ws: axum::extract::ws::WebSocket, backen
     }
 }
 
-pub(super) async fn list_sessions_handler(
-    headers: HeaderMap,
-    State(state): State<AppState>,
-    Query(params): Query<SessionQueryParams>,
-) -> Result<impl IntoResponse, StatusCode> {
-    validate_auth(&headers, &state.bearer_token)?;
-    let page = params.page.unwrap_or(1).max(1);
-    let limit = params.limit.unwrap_or(10).clamp(1, 100);
-    let offset = (page - 1).saturating_mul(limit);
+/// The rows and counts of one chat list page, read on `db` (a read connection).
+type SessionPage = (Vec<serde_json::Value>, usize, usize, usize, usize);
 
-    let db = state.db.lock().await;
-    let live_hosted = crate::remote::live_hosted_native_ids(&db);
-    let (mut sessions, total_count) = db
-        .list_sessions_filtered_with_hosts(
-            params.agent.as_deref(),
-            params.status.as_deref(),
-            params.project.as_deref().filter(|value| !value.is_empty()),
-            &live_hosted,
-            offset,
-            limit,
-        )
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+fn list_session_rows(
+    db: &noyce_store::Database,
+    params: &SessionQueryParams,
+    offset: usize,
+    limit: usize,
+) -> Result<SessionPage, noyce_store::Error> {
+    let live_hosted = crate::remote::live_hosted_native_ids(db);
+    let (mut sessions, total_count) = db.list_sessions_filtered_with_hosts(
+        params.agent.as_deref(),
+        params.status.as_deref(),
+        params.project.as_deref().filter(|value| !value.is_empty()),
+        &live_hosted,
+        offset,
+        limit,
+    )?;
 
     let host = noyce_platform::hostname();
+    let hibernated = crate::hibernation::load_hibernated(db);
     for s in &mut sessions {
-        s.title = crate::conversation_title(&db, &s.id)
+        s.title = crate::conversation_title(db, &s.id)
             .or_else(|| noyce_core::chat_title::clean_title(s.title.as_deref()));
         if s.device_name.is_none() {
             s.device_name = Some(host.clone());
@@ -1183,7 +1198,7 @@ pub(super) async fn list_sessions_handler(
                 db.chat_presentation(&s.id)
                     .is_ok_and(|(_, archived)| archived)
             );
-            if let Some(hib) = crate::hibernation::load_hibernated(&db).get(&s.id) {
+            if let Some(hib) = hibernated.get(&s.id) {
                 row["hibernated"] = serde_json::json!(true);
                 row["freed_memory_bytes"] = serde_json::json!(hib.freed_memory_bytes);
             } else {
@@ -1202,6 +1217,34 @@ pub(super) async fn list_sessions_handler(
     let (_, awaiting_approval_count) = db
         .list_sessions_paginated_with_hosts(None, Some("awaiting_approval"), &live_hosted, 0, 1)
         .unwrap_or_default();
+    Ok((
+        sessions,
+        total_count,
+        ongoing_count,
+        active_count,
+        awaiting_approval_count,
+    ))
+}
+
+pub(super) async fn list_sessions_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Query(params): Query<SessionQueryParams>,
+) -> Result<impl IntoResponse, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    let page = params.page.unwrap_or(1).max(1);
+    let limit = params.limit.unwrap_or(10).clamp(1, 100);
+    let offset = (page - 1).saturating_mul(limit);
+
+    // A read connection of its own, off the async workers: the list never waits behind the
+    // shared database lock, and the host listing and folder checks inside never hold it.
+    let (sessions, total_count, ongoing_count, active_count, awaiting_approval_count) =
+        crate::reads::read(&state.db, move |db| {
+            list_session_rows(db, &params, offset, limit)
+        })
+        .await
+        .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     #[derive(Serialize)]
     struct PaginatedResponse {

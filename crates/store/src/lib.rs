@@ -125,6 +125,22 @@ impl Database {
         Ok(db)
     }
 
+    /// Opens an existing database read-only, for reads that must not queue behind the shared
+    /// writer handle. Runs no migrations: the writer that opened `path` first already did.
+    /// In WAL mode such a connection reads the last committed state while others write.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the file cannot be opened.
+    pub fn open_read_only(path: &Path) -> Result<Self, Error> {
+        let conn = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.pragma_update(None, "busy_timeout", 5000)?;
+        conn.pragma_update(None, "query_only", true)?;
+        Ok(Self { conn })
+    }
+
     /// Creates an in-memory SQLite database for unit tests.
     ///
     /// # Errors

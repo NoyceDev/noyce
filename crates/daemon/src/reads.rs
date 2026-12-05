@@ -1,0 +1,215 @@
+//! Read-only database connections for the console's heavy list and usage reads.
+//!
+//! Every background loop and most handlers share one `Arc<Mutex<Database>>`. A read that waits
+//! for that lock waits behind every write and every other read, so a busy machine (many chats
+//! replying, the automation loop, an import) once kept the limits cards, the chat list and the
+//! projects list waiting for most of a minute. SQLite in WAL mode lets any number of readers see
+//! the last committed state while one connection writes, so these reads use connections of their
+//! own and never touch the shared lock.
+//!
+//! The pool is tied to one shared handle. A handle with no file behind it (the in-memory
+//! databases of tests) has no pool, and its reads take the shared lock as before.
+
+use noyce_store::Database;
+use std::path::PathBuf;
+use std::sync::{Arc, LazyLock, Mutex as StdMutex, PoisonError, Weak};
+use tokio::sync::Mutex;
+
+/// Idle read connections kept open per database; more open on demand and close after use.
+const IDLE_READERS: usize = 4;
+
+struct Pool {
+    path: PathBuf,
+    idle: StdMutex<Vec<Database>>,
+}
+
+impl Pool {
+    fn take(&self) -> Option<Database> {
+        let idle = self
+            .idle
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop();
+        idle.or_else(|| Database::open_read_only(&self.path).ok())
+    }
+
+    fn put(&self, db: Database) {
+        let mut idle = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
+        if idle.len() < IDLE_READERS {
+            idle.push(db);
+        }
+    }
+}
+
+type Registry = Vec<(Weak<Mutex<Database>>, Arc<Pool>)>;
+
+static POOLS: LazyLock<StdMutex<Registry>> = LazyLock::new(|| StdMutex::new(Vec::new()));
+
+/// Lets reads through `shared` use read-only connections to the database file at `path`.
+pub(crate) fn register(shared: &Arc<Mutex<Database>>, path: PathBuf) {
+    let mut pools = POOLS.lock().unwrap_or_else(PoisonError::into_inner);
+    pools.retain(|(handle, _)| handle.strong_count() > 0 && handle.as_ptr() != Arc::as_ptr(shared));
+    pools.push((
+        Arc::downgrade(shared),
+        Arc::new(Pool {
+            path,
+            idle: StdMutex::new(Vec::new()),
+        }),
+    ));
+}
+
+fn pool_for(shared: &Arc<Mutex<Database>>) -> Option<Arc<Pool>> {
+    let pools = POOLS.lock().unwrap_or_else(PoisonError::into_inner);
+    // A live weak handle to the same allocation is this very handle: the allocation cannot be
+    // reused while a weak reference to it exists.
+    pools
+        .iter()
+        .find(|(handle, _)| handle.as_ptr() == Arc::as_ptr(shared) && handle.strong_count() > 0)
+        .map(|(_, pool)| Arc::clone(pool))
+}
+
+/// Runs `read` on a worker thread against a read-only connection, or against the shared handle
+/// when it has no pool or a read connection cannot open. `read` must not write.
+///
+/// # Errors
+/// Returns `None` if the worker thread stopped; otherwise whatever `read` returned.
+pub(crate) async fn read<T, F>(shared: &Arc<Mutex<Database>>, read: F) -> Option<T>
+where
+    T: Send + 'static,
+    F: FnOnce(&Database) -> T + Send + 'static,
+{
+    let shared = Arc::clone(shared);
+    tokio::task::spawn_blocking(move || read_blocking(&shared, read))
+        .await
+        .ok()
+}
+
+/// The blocking form of [`read`], for code already on a worker thread.
+pub(crate) fn read_blocking<T>(
+    shared: &Arc<Mutex<Database>>,
+    read: impl FnOnce(&Database) -> T,
+) -> T {
+    if let Some(pool) = pool_for(shared)
+        && let Some(db) = pool.take()
+    {
+        let result = read(&db);
+        pool.put(db);
+        return result;
+    }
+    read(&shared.blocking_lock())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file_database() -> (tempfile::TempDir, PathBuf, Arc<Mutex<Database>>) {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("state.db");
+        let db = Database::open(&path).expect("db");
+        (dir, path, Arc::new(Mutex::new(db)))
+    }
+
+    #[tokio::test]
+    async fn reads_do_not_wait_for_the_shared_lock() {
+        let (_dir, path, shared) = file_database();
+        register(&shared, path);
+        // Something holds the shared handle for a long time (an import, a slow loop).
+        let held = Arc::clone(&shared).lock_owned().await;
+        let read = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            read(&shared, |db| {
+                db.list_projects().map(|projects| projects.len())
+            }),
+        )
+        .await
+        .expect("a pooled read must not queue behind the shared lock");
+        assert_eq!(read.expect("worker").expect("query"), 0);
+        drop(held);
+    }
+
+    #[tokio::test]
+    async fn pooled_reads_see_what_the_shared_handle_committed() {
+        let (_dir, path, shared) = file_database();
+        register(&shared, path);
+        shared
+            .lock()
+            .await
+            .set_project_archived("p1", true)
+            .expect("write");
+        let archived = read(&shared, |db| db.archived_projects())
+            .await
+            .expect("worker")
+            .expect("query");
+        assert!(archived.contains("p1"));
+    }
+
+    #[tokio::test]
+    async fn pooled_connections_refuse_writes() {
+        let (_dir, path, shared) = file_database();
+        register(&shared, path);
+        let write = read(&shared, |db| db.set_project_archived("p1", true))
+            .await
+            .expect("worker");
+        assert!(write.is_err(), "read connections are read-only");
+    }
+
+    /// The console's list refresh (chats, limits cards, today, projects) answers while the
+    /// shared database lock is held, as it is during an import or a slow background step.
+    #[tokio::test]
+    async fn console_list_reads_answer_while_the_shared_lock_is_held() {
+        use axum::body::Body;
+        use axum::http::{Request, StatusCode};
+        use tower::ServiceExt as _;
+
+        let (_dir, path, shared) = file_database();
+        register(&shared, path);
+        let app = crate::api::build_router(crate::api::AppState {
+            db: Arc::clone(&shared),
+            bearer_token: "reads-test".to_owned(),
+            orchestrator: None,
+            remote: Arc::new(crate::remote::RemoteManager::new()),
+        });
+        let held = Arc::clone(&shared).lock_owned().await;
+        for uri in [
+            "/api/v1/sessions?page=1&limit=100&include_subagents=true",
+            "/api/v1/providers/overview",
+            "/api/v1/report?range=today",
+            "/api/v1/projects?range=all",
+        ] {
+            let request = Request::builder()
+                .uri(uri)
+                .header("Host", "127.0.0.1:41738")
+                .header("Authorization", "Bearer reads-test")
+                .body(Body::empty())
+                .expect("request");
+            let response = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                app.clone().oneshot(request),
+            )
+            .await;
+            assert!(
+                response.is_ok(),
+                "{uri} waited for the shared database lock"
+            );
+            let response = response.expect("answered").expect("response");
+            assert_eq!(response.status(), StatusCode::OK, "{uri}");
+        }
+        drop(held);
+    }
+
+    #[tokio::test]
+    async fn an_unregistered_handle_reads_through_the_shared_lock() {
+        let shared = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
+        shared
+            .lock()
+            .await
+            .set_project_archived("p1", true)
+            .expect("write");
+        let archived = read(&shared, |db| db.archived_projects())
+            .await
+            .expect("worker")
+            .expect("query");
+        assert!(archived.contains("p1"));
+    }
+}
