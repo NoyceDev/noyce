@@ -77,6 +77,7 @@ mod spend_watch;
 mod ssh;
 mod ssh_host;
 mod ssh_remote;
+mod support;
 pub mod sync;
 mod tasks;
 pub mod update;

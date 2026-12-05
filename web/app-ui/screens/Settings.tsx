@@ -21,6 +21,7 @@ import { autoUpdateCopy, describeUpdate, type UpdateStatus } from '../ui/update-
 import { GenericCliSettings } from './GenericCliSettings';
 import { PluginsPanel, PluginThemes } from './PluginsSettings';
 import { WorkersSettings } from './WorkersSettings';
+import { ReportProblem } from './ReportProblem';
 import { AccountDevices } from './AccountDevices';
 import { SlackSettings } from './SlackSettings';
 import { McpServersSettings } from './McpServersSettings';
@@ -33,7 +34,7 @@ import { explainServiceError } from '../ui/service-error';
 import { isValidJiraProjectKey, isValidJiraSiteUrl, type JiraConfigPublic, type JiraIssue, type JiraProjectTransitions, type JiraTestResult, type JiraTransition } from '../ui/jira';
 /** Where account requests go when the app cannot do them (matches the privacy notice). */
 const PRIVACY_EMAIL = 'privacy@noyce.dev';
-const SECTIONS = ['General', 'Agents', 'MCP servers', 'Bitbucket', 'GitLab', 'Jira', 'Quick actions', 'Notifications', 'Slack', 'Devices and phone', 'Account', 'Appearance', 'Plugins', 'Security', 'Advanced', 'Diagnostics', 'About'] as const;
+const SECTIONS = ['General', 'Agents', 'MCP servers', 'Bitbucket', 'GitLab', 'Jira', 'Quick actions', 'Notifications', 'Slack', 'Devices and phone', 'Account', 'Appearance', 'Plugins', 'Security', 'Advanced', 'Diagnostics', 'Report a problem', 'About'] as const;
 export type SettingsSection = (typeof SECTIONS)[number];
 type Section = SettingsSection;
 /** What the website and phone can change; the rest is set on the desktop itself. */
@@ -183,6 +184,7 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira }: {
               {section === 'Jira' && api && <JiraSettings api={api} onOpenIssues={onOpenJira} />}
               {section === 'Advanced' && api && <Advanced api={api} />}
               {section === 'Diagnostics' && api && <Diagnostics api={api} />}
+              {section === 'Report a problem' && api && <ReportProblem api={api} />}
               {section === 'About' && api && <About api={api} />}
             </>
           )}

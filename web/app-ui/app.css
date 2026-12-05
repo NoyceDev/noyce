@@ -2823,6 +2823,10 @@ span.git-hunk-pick { display: inline-block; width: 14px; }
 .status-host-row .sub { color: var(--faint); flex: none; }
 .status-host-note { margin: 6px 12px 8px; color: var(--faint); font-size: var(--t-small); line-height: 1.4; }
 @media (max-width: 760px) { .status-bar { display: none; } }
+.status-icon-btn { display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: var(--r-sm); background: transparent; color: inherit; cursor: pointer; }
+.status-icon-btn:hover { background: var(--hover); color: var(--text); }
+.status-icon-btn:focus-visible { outline: 2px solid var(--attention); outline-offset: 1px; }
+.status-report .status-tip { left: auto; right: 0; min-width: 0; width: max-content; }
 
 
 /* Export chat (manual handoff): an icon on every chat view opening a small menu. */
@@ -3519,3 +3523,33 @@ html[data-resizing='true'] body { user-select: none; }
   .setup-checklist li { flex-wrap: wrap; }
 }
 .setup-trust-note { margin: 0; }
+
+/* Settings > Report a problem */
+.report-form { display: grid; gap: var(--s4); padding: var(--s4) 18px; max-width: 640px; }
+.report-field { display: grid; gap: var(--s2); }
+.report-field label { font-weight: 500; }
+.report-field :is(input, textarea) { width: 100%; box-sizing: border-box; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--raised); color: var(--text); font: inherit; padding: 0 var(--s3); }
+.report-field input { height: var(--h-md); }
+.report-field textarea { padding: var(--s3); resize: vertical; min-height: 120px; line-height: 1.45; }
+.report-field :is(input, textarea):focus-visible { outline: 2px solid var(--attention); outline-offset: 1px; }
+.report-field [aria-invalid='true'] { border-color: var(--danger); }
+.report-field .error.small { margin: 0; }
+.report-attach { border-top: 1px solid var(--line); }
+.report-attach:first-child { border-top: 0; }
+.report-preview { padding: 0 18px var(--s3); }
+.report-preview > summary { display: flex; align-items: center; gap: 6px; min-height: 32px; list-style: none; cursor: pointer; color: var(--text-2); font-size: var(--t-small); }
+.report-preview > summary::-webkit-details-marker { display: none; }
+.report-preview > summary:focus-visible { outline: 2px solid var(--attention); outline-offset: 2px; border-radius: var(--r-sm); }
+.report-preview[open] > summary svg { transform: rotate(90deg); }
+.report-pre { margin: var(--s2) 0; max-height: 240px; overflow: auto; padding: var(--s3); border-radius: var(--r-md); background: var(--code-bg); color: var(--text-2); font: 12px/1.45 var(--mono, ui-monospace, monospace); white-space: pre-wrap; overflow-wrap: anywhere; }
+.report-pre:focus-visible { outline: 2px solid var(--attention); outline-offset: 1px; }
+.report-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3) var(--s4); margin-top: var(--s4); }
+.report-actions .grow { flex: 1 1 260px; margin: 0; }
+.report-actions a, .report-sent a { color: var(--text); text-decoration: underline; }
+.report-error { margin-top: var(--s3); }
+.report-sent { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3) var(--s4); padding: var(--s4) 18px; }
+.report-sent .grow { flex: 1 1 260px; min-width: 0; }
+.report-sent .set-desc { margin: 4px 0 0; overflow-wrap: anywhere; }
+.report-sent-title { font-weight: 600; }
+.report-sent-icon { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: var(--selected); color: var(--ok); flex: none; }
+@media (max-width: 720px) { .report-form { padding: var(--s3); } .report-preview { padding: 0 var(--s3) var(--s3); } .report-actions .btn { width: 100%; justify-content: center; } }

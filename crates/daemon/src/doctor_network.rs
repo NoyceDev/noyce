@@ -223,6 +223,12 @@ pub fn destinations(endpoints: &Endpoints, setup: &Setup) -> Vec<Destination> {
             Use::from(setup.claude_limits),
         ),
         entry(
+            "Problem reports",
+            &[&website],
+            "The report you write in Settings, Report a problem, and only when you press Send. Logs and device details go only if you tick them.",
+            Use::OnRequest,
+        ),
+        entry(
             "Price list",
             &["raw.githubusercontent.com"],
             "Downloads a public model price file when you refresh prices.",
