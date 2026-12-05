@@ -9,6 +9,7 @@
 // --inspect, so Playwright attaches over Chromium's remote debugging port instead.
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { chromium } from 'playwright-core';
 
@@ -32,6 +33,22 @@ for (const [name, size] of [['noyce-trayTemplate.png', 18], ['noyce-trayTemplate
   check(dims.includes(`pixelWidth: ${size}`) && dims.includes(`pixelHeight: ${size}`), `${name} is ${size}x${size}`);
 }
 
+// A hang must fail the job with screenshots, not wait for the runner's six-hour limit.
+setTimeout(() => {
+  try { sh('screencapture', ['-x', path.join(out, '9-timeout.png')]); } catch { /* best effort */ }
+  writeFileSync(path.join(out, 'result.txt'), 'timed out after 5 minutes');
+  console.error('FAIL: the smoke test did not finish within 5 minutes');
+  process.exit(1);
+}, 5 * 60 * 1000).unref();
+
+// The one-time "Use Noyce from your terminal?" offer is a sheet on macOS and blocks the window;
+// mark it as shown so the test drives Settings instead. (Its screenshot is not needed here.)
+for (const name of ['Noyce', 'noyce-desktop']) {
+  const dir = path.join(os.homedir(), 'Library', 'Application Support', name);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, 'cli-offered'), 'smoke test');
+}
+
 const port = 9333;
 const child = spawn(path.join(app, 'Contents', 'MacOS', 'noyce-desktop'), [`--remote-debugging-port=${port}`], { stdio: 'ignore', detached: true });
 let browser;
@@ -47,7 +64,7 @@ try {
   }
   if (!page) throw new Error('The app window never loaded the local console.');
   await page.locator('.titlebar').waitFor({ timeout: 60000 });
-  await sleep(6000); // past the one-time "Use Noyce from your terminal?" offer, so it shows in the screenshot
+  await sleep(3000);
   sh('screencapture', ['-x', path.join(out, '1-desktop-menu-bar.png')]);
 
   // #580: the title bar reserves room for the traffic lights only outside full screen.
@@ -56,7 +73,7 @@ try {
   // Electron has no CDP Browser domain, so enter real full screen through the page's Fullscreen API,
   // sent as a user gesture; on macOS that puts the window itself into native full screen.
   const cdp = await page.context().newCDPSession(page);
-  const gesture = (expression) => cdp.send('Runtime.evaluate', { expression, userGesture: true, awaitPromise: true });
+  const gesture = (expression) => cdp.send('Runtime.evaluate', { expression: `${expression}.catch(() => {}), true`, userGesture: true });
   await gesture('document.documentElement.requestFullscreen()');
   await page.waitForFunction(() => document.documentElement.classList.contains('gc-desktop-fullscreen'), null, { timeout: 15000 }).catch(() => {});
   await sleep(1500);

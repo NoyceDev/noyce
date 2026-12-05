@@ -432,6 +432,7 @@ jobs:
     if: inputs.package
     needs: [package-desktop]
     name: desktop smoke (macOS ${{ matrix.arch }})
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
