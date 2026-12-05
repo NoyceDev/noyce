@@ -471,7 +471,8 @@ mod tests {
 
         let mut watcher = IngestWatcher::with_paths(
             std::slice::from_ref(&watch_dir),
-            Duration::from_secs(2),
+            // Longer than the 3s wait below, so only the file event can make a scan due.
+            Duration::from_secs(10),
             Duration::from_secs(30),
         );
 
@@ -482,10 +483,22 @@ mod tests {
 
         // Write a file and verify the OS watcher marks dirty / wakes wait_next.
         fs::write(watch_dir.join("rollout-test.jsonl"), "{}\n").expect("write");
-        tokio::time::timeout(Duration::from_secs(3), watcher.wait_next())
-            .await
-            .expect("watcher should wake on file write");
-        assert!(watcher.poll_if_needed(&mut db).expect("dirty").is_some());
+        // A wake-up stored by an earlier event can return first: macOS FSEvents may
+        // deliver the watched folder's own creation late. Keep waiting until the
+        // write's event makes a scan due.
+        let scanned = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                watcher.wait_next().await;
+                if watcher.poll_if_needed(&mut db).expect("dirty").is_some() {
+                    break;
+                }
+            }
+        })
+        .await;
+        assert!(
+            scanned.is_ok(),
+            "watcher should wake and scan on file write"
+        );
     }
 
     #[test]
