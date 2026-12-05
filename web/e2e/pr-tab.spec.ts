@@ -144,6 +144,24 @@ test.describe('Pull request tab', () => {
     expect(prompts[1]).toContain('mismatched types');
   });
 
+  test('phone (390px): the Git pane and the pull request tab fill the screen under Back to chat', async ({ page, openApp }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await mockForge(page, { existing: true });
+    const remote = await openGitPr(page, openApp);
+    const width = async (selector: string) => (await page.locator(selector).boundingBox())?.width ?? 0;
+    // A pane laid out in the hidden split tree used to get zero width and render blank.
+    await expect(remote).toBeVisible();
+    await expect.poll(() => width('[data-pane="git"]')).toBeGreaterThan(380);
+    await remote.getByRole('button', { name: 'Open in tab' }).click();
+    const tab = page.locator('[data-pane="pr:42"]');
+    await expect(tab.getByText('Add widgets').first()).toBeVisible();
+    await expect(tab.getByText('feat/x -> main')).toBeVisible();
+    await expect.poll(() => width('[data-pane="pr:42"]')).toBeGreaterThan(380);
+    await expect(page.getByRole('navigation', { name: 'Tool navigation' })).toBeVisible();
+    const fits = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1);
+    expect(fits).toBe(true);
+  });
+
   test('the create form can open the pull request as a draft', async ({ page, openApp }) => {
     const { seen } = await mockForge(page, { existing: false });
     const remote = await openGitPr(page, openApp);
