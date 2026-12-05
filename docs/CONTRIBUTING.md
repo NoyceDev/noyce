@@ -24,4 +24,6 @@ Sign off every commit with `git commit -s`. This certifies the [DCO](https://dev
 
 No emojis anywhere (code, docs, UI, commits). Fixtures must be anonymized with the script named in [`AGENTS.md`](../AGENTS.md); never commit raw personal logs.
 
+Maintainers: the site's `/api/report` route (`web/app/api/report/route.ts`) emails problem reports through Resend. It needs `RESEND_API_KEY` and optionally `REPORT_INBOX` in the site's environment; the desktop posts to it through the daemon, and `NOYCE_REPORT_URL` points a daemon at another address for testing.
+
 By contributing you agree to follow [`CODE_OF_CONDUCT.md`](../CODE_OF_CONDUCT.md).
