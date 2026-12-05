@@ -16,9 +16,9 @@ export default function Page() {
   return (
     <DocPage
       path="/privacy"
-      updated="2026-12-04"
+      updated="2026-12-05"
       title="Privacy"
-      answer="Noyce runs on your computer and keeps your chats, code and history there. Nothing leaves it unless you sign in, use Remote from a phone or browser, turn on notifications or connect an integration. Each of those is described below, with what is sent and where."
+      answer="Noyce runs on your computer and keeps your chats, code and history there. Nothing leaves it unless you sign in, use Remote from a phone or browser, turn on notifications, connect an integration or send a problem report. Each of those is described below, with what is sent and where."
     >
       <section>
         <h2>Who is responsible</h2>
@@ -124,11 +124,36 @@ export default function Page() {
           <li><strong>Update check, on by default:</strong> at start-up and every six hours the desktop reads the update manifest from noyce.dev. Updates download from noyce.dev or GitHub. Turn it off in Settings or set <code>NOYCE_AUTO_UPDATE=0</code>.</li>
           <li><strong>Exact Claude limits, off by default:</strong> after <code>noyce limits enable claude</code>, Noyce sends your Claude Code sign-in token to Anthropic every five minutes to read your usage limits. Nothing goes anywhere else.</li>
           <li><strong>Price list, when you ask:</strong> refreshing model prices downloads a public price file from GitHub.</li>
+          <li><strong>Problem reports, when you send one:</strong> see <a href="#reports">Reports you send</a>.</li>
         </ul>
         <p>
           <code>noyce doctor --network</code> lists every destination in this notice and shows which ones are
-          on for your install. Without an account, Remote, notifications, integrations and the update check,
+          on for your install. Without an account, Remote, notifications, integrations, the update check and a report you send,
           Noyce makes no network requests of its own.
+        </p>
+      </section>
+
+      <section id="reports">
+        <h2>Reports you send</h2>
+        <p>
+          Settings &gt; Report a problem sends one message to the Noyce team, only when you press Send. A report contains:
+        </p>
+        <ul>
+          <li><strong>Always:</strong> the type you chose (Bug, Problem or Feedback), the description you wrote and the Noyce version.</li>
+          <li><strong>If you add one:</strong> your reply email. Replies go there, and we email you a copy of your report so you can answer it. Leave it empty to send without a reply address.</li>
+          <li><strong>Only if you tick &quot;Include Noyce logs&quot;:</strong> recent lines from Noyce&apos;s own log files, attached as a text file. You can read the exact text first under Preview what is sent.</li>
+          <li><strong>Only if you tick &quot;Include device details&quot;:</strong> your operating system, processor type, Noyce version, which agents are installed and their versions, and your Noyce settings, attached as a text file. You can read the exact text first.</li>
+        </ul>
+        <p>
+          Before logs or device details are shown or sent, Noyce removes access tokens, API keys, Authorization headers,
+          email addresses other than your reply email, and your user name in file paths. Both boxes are off every time.
+          Your chats, code and files are never attached.
+        </p>
+        <p>
+          The report goes from your computer to noyce.dev, which emails it to the Noyce team through Resend, our email
+          provider. We keep a report only as long as we need it to answer you and fix the problem, and delete it from our
+          inbox within 12 months. To have yours deleted sooner, write to <a href={`mailto:${PRIVACY_EMAIL}`}>{PRIVACY_EMAIL}</a>.
+          To limit abuse, noyce.dev counts reports per network address in memory for ten minutes; it does not store that count.
         </p>
       </section>
 
@@ -149,7 +174,8 @@ export default function Page() {
         <ul>
           <li>Supabase: accounts, devices, desktop summaries and push addresses.</li>
           <li>Fly.io: the Remote relay.</li>
-          <li>Vercel: the website and the notification service.</li>
+          <li>Vercel: the website, the notification service and the report endpoint.</li>
+          <li>Resend: email delivery of problem reports and their confirmation copies.</li>
           <li>Google Firebase Cloud Messaging and browser push services: notification delivery.</li>
           <li>GitHub: downloads and source code.</li>
         </ul>
@@ -160,6 +186,7 @@ export default function Page() {
         <h2>Keeping and deleting data</h2>
         <ul>
           <li><strong>On your computer:</strong> you control it. Deleting a chat removes Noyce&apos;s copy and its attachments; the agent&apos;s own log stays where the agent wrote it. Noyce deletes its record of agent activity (which tools ran and when) after 30 days. To remove everything, quit Noyce and delete <code>~/.noyce</code>.</li>
+          <li><strong>Problem reports:</strong> kept in the Noyce team&apos;s inbox for up to 12 months, then deleted. Ask for earlier deletion at <a href={`mailto:${PRIVACY_EMAIL}`}>{PRIVACY_EMAIL}</a>.</li>
           <li><strong>In your account:</strong> kept while the account exists. Signing out stops new updates and removes that device&apos;s push address, but does not delete what is already stored.</li>
           <li><strong>Deleting your account:</strong> in the web app or the Android app, open Settings &gt; Account and choose Delete my account. Your account, devices, desktop summaries, usage backup and push addresses are deleted straight away. You can also email <a href={`mailto:${PRIVACY_EMAIL}`}>{PRIVACY_EMAIL}</a> from the address you signed up with, and it is done within 30 days.</li>
         </ul>

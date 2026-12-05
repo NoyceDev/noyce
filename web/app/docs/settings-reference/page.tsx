@@ -12,7 +12,7 @@ export default function Page() {
     <DocPage
       path="/docs/settings-reference"
       title="Noyce Settings Reference"
-      answer="Settings opens from the sidebar. The desktop app and local console show General, Agents, Bitbucket, GitLab, Jira, Quick actions, Notifications, Slack, Devices and phone, Account, Appearance, Plugins, Advanced, Diagnostics and About. The website and phone show only Account, Devices and phone, Appearance, Notifications, Quick actions and Security; the rest is changed on the desktop."
+      answer="Settings opens from the sidebar. The desktop app and local console show General, Agents, Bitbucket, GitLab, Jira, Quick actions, Notifications, Slack, Devices and phone, Account, Appearance, Plugins, Advanced, Diagnostics, Report a problem and About. The website and phone show only Account, Devices and phone, Appearance, Notifications, Quick actions and Security; the rest is changed on the desktop."
     >
       <section>
         <h2>{"General"}</h2>
@@ -103,6 +103,10 @@ export default function Page() {
       <section>
         <h2>{"Diagnostics and About"}</h2>
         <p>{"Diagnostics runs the same checks as noyce doctor, problems first, each marked OK, Needs attention or Problem with its To fix line, plus Check again and Handoff evals. About shows the version and where updates stand: Check now, Restart to update on Windows, Open downloads page on macOS and Linux, or the npm command to copy for an npm install. The switch below is Update automatically on Windows and Check for updates automatically elsewhere."}</p>
+      </section>
+      <section>
+        <h2>{"Report a problem"}</h2>
+        <p>{"Opens from the flag button in the status bar at the bottom of the desktop window, or from Settings. Choose Bug, Problem or Feedback, describe what happened, and optionally add a reply email. If you are signed in, your account email is filled in; change or clear it. Replies go to that address, and we email you a copy of your report. Two boxes, both off by default, add more detail: Include Noyce logs and Include device details. Each has a Preview what is sent control that shows the exact text before it is attached. Tokens, keys, other people's email addresses and your user name in file paths are removed first. Without the boxes ticked, only your description, your reply email if given and the Noyce version are sent. If sending fails, the message says why and your text stays in the form; after it succeeds, the form says where replies go. See the privacy notice for retention."}</p>
       </section>
       <section>
         <h2>{"If a section does not load"}</h2>
