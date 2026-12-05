@@ -20,6 +20,14 @@ test('timeouts and fetch failures can be retried', () => {
   assert.equal(offline.retryable, true);
 });
 
+test('a timeout never shows the browser wording "signal timed out"', () => {
+  const timeout = Object.assign(new Error('signal timed out'), { name: 'TimeoutError' });
+  const out = explainServiceError(timeout, 'The desktop', 'x');
+  assert.doesNotMatch(out.text, /signal timed out/i);
+  assert.match(out.text, /did not answer in time/);
+  assert.match(out.text, /Try again/);
+});
+
 test('a TypeError that is not a network failure keeps its own message', () => {
   const out = explainServiceError(new TypeError('Cannot read properties of undefined'), 'Slack', 'fallback');
   assert.equal(out.text, 'Cannot read properties of undefined');
