@@ -273,7 +273,7 @@ begin
   if LegacyInstallFound then
   begin
     Caption := WizardForm.WelcomeLabel2.Caption;
-    StringChangeEx(Caption, 'Click Next', 'Setup found an earlier copy of Noyce or Gnomcode. It will close it and replace it with this version. Your data is not touched.' + #13#10#13#10 + 'Click Next', True);
+    StringChangeEx(Caption, 'Click Next', 'Setup found an earlier copy of Noyce. It will close it and replace it with this version. Your data is not touched.' + #13#10#13#10 + 'Click Next', True);
     WizardForm.WelcomeLabel2.Caption := Caption;
   end;
 end;
@@ -354,7 +354,7 @@ begin
   if not Exec(PowerShell, Params, '', SW_HIDE, ewWaitUntilTerminated, Code) or not LoadStringsFromFile(ResultFile, Lines) then
   begin
     if LegacyInstallFound then
-      SuppressibleMsgBox('Setup could not remove the earlier copy of Noyce or Gnomcode. Noyce will still be installed.' + #13#10#13#10 +
+      SuppressibleMsgBox('Setup could not remove the earlier copy of Noyce. Noyce will still be installed.' + #13#10#13#10 +
         'To remove the earlier copy, open Settings > Apps > Installed apps and uninstall it. Your data is not affected.',
         mbInformation, MB_OK, IDOK);
     Exit;
