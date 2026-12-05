@@ -56,6 +56,8 @@ const capabilities: { title: string; body: ReactNode }[] = [
   { title: "Review every change", body: "Monaco editor, inline or side-by-side diffs, and line comments the agent picks up. Arrange panes in a grid up to nine by nine and save the layout." },
   { title: "From branch to merged", body: "Stage, commit, push and open the pull request from the Git pane. Checks, CI and review fixes on GitHub, GitLab and Bitbucket." },
   { title: "Report a problem", body: "One button sends a redacted report you can preview first. A setup wizard installs on Windows, and a long-lived Claude token can be set once." },
+  { title: "Every agent in its own worktree", body: "Nobody edits anybody else's files. Send one request to two agents with Compare, keep the better result and merge it." },
+  { title: "Ask without losing your place", body: "An activity feed of what needs you, a side chat that leaves the main conversation alone, and a toolbar on selected text to ask or quote." },
   { title: "A browser it can use", body: "A real Chromium pane with your sign-ins. Agents can read and click; you see every action and can stop it. They never see passwords or cookies." },
   { title: "Tasks and integrations", body: "Start from GitHub, Linear and Jira issues. Slack alerts, an MCP server, and open-in for VS Code, Cursor, Zed and more." },
   { title: "Scriptable", body: <>Everything has a command: <code>{CLI} worktree</code>, <code>session</code>, <code>worker</code>, <code>schedule</code> and <code>browser</code>. Full-text search across every chat, on your machine.</> },

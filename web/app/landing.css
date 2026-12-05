@@ -95,6 +95,8 @@
 .pm-show-frame { position: absolute; inset: 0; opacity: 0; transition: opacity .6s var(--pm-ease); }
 .pm-show-frame.is-active { opacity: 1; }
 .pm-show-frame img, .pm-show-frame video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: top left; }
+/* The phone clip is portrait: show all of it, centered, rather than crop it. */
+.pm-show-frame.is-contain img, .pm-show-frame.is-contain video { object-fit: contain; object-position: center; }
 .pm-show-blank { position: absolute; inset: 0; display: grid; place-items: center; background: var(--pm-surface, #0e0b0d); }
 .pm-show-blank span { font: 500 clamp(22px, 3vw, 36px)/1.1 var(--pm-display); letter-spacing: -.03em; color: var(--pm-text-3); }
 .pm-show-caption { margin-top: 24px; display: flex; gap: 24px; justify-content: space-between; align-items: flex-start; min-height: 112px; }
