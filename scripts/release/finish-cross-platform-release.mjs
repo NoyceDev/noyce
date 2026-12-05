@@ -45,7 +45,7 @@
 // a retry after a transient failure does not duplicate work.
 
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, cpSync, readFileSync, writeFileSync, existsSync, readdirSync, chmodSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, cpSync, readFileSync, writeFileSync, existsSync, readdirSync, chmodSync, rmSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -63,6 +63,34 @@ function log(step, message) {
 const GIT_TAR = 'C:/Program Files/Git/usr/bin/tar.exe';
 const TAR = process.platform === 'win32' && existsSync(GIT_TAR) ? GIT_TAR : 'tar';
 const TAR_LOCAL = process.platform === 'win32' ? ['--force-local'] : [];
+
+// What npm pack names a package's tarball: @noycedev/cli-linux-x64 -> noycedev-cli-linux-x64-<version>.tgz.
+function npmTarballName(name) {
+  return `${name.replace(/^@/, '').replace('/', '-')}-${version}.tgz`;
+}
+
+// npm pack on Windows records every file as 644, and the @noycedev/cli shim spawns bin/noyce
+// directly, so a Unix binary without its execute bit fails with EACCES on every Mac and Linux
+// machine. Rebuild the tarball with explicit modes, then check the result.
+function restoreExecBit(tgzPath) {
+  const work = mkdtempSync(path.join(os.tmpdir(), 'noyce-npm-repack-'));
+  run(TAR, [...TAR_LOCAL, '-xzf', tgzPath], { cwd: work });
+  const files = readdirSync(path.join(work, 'package'), { recursive: true })
+    .map((rel) => `package/${String(rel).replaceAll('\\', '/')}`)
+    .filter((rel) => !statSync(path.join(work, rel)).isDirectory());
+  const binary = 'package/bin/noyce';
+  if (!files.includes(binary)) throw new Error(`${path.basename(tgzPath)} has no ${binary}`);
+  const common = [...TAR_LOCAL, '--owner=0', '--group=0', '--numeric-owner'];
+  run(TAR, [...common, '--mode=755', '-cf', 'package.tar', binary], { cwd: work });
+  run(TAR, [...common, '--mode=644', '-rf', 'package.tar', ...files.filter((rel) => rel !== binary)], { cwd: work });
+  run('gzip', ['-f', '-n', 'package.tar'], { cwd: work });
+  cpSync(path.join(work, 'package.tar.gz'), tgzPath);
+  rmSync(work, { recursive: true, force: true });
+  const listing = run(TAR, [...TAR_LOCAL, '-tvzf', path.basename(tgzPath)], { cwd: path.dirname(tgzPath) });
+  if (!/^-rwxr-xr-x\s.*package\/bin\/noyce\s*$/m.test(listing)) {
+    throw new Error(`${path.basename(tgzPath)} still lacks the execute bit on ${binary}:\n${listing}`);
+  }
+}
 // Git's tar runs gzip from its own folder for .tar.gz files.
 if (TAR === GIT_TAR) process.env.PATH = `C:/Program Files/Git/usr/bin;${process.env.PATH}`;
 
@@ -276,6 +304,9 @@ if (!dryRun) {
   for (const dir of ['noyce', ...readdirSync(path.join(root, 'npm/platform')).map((p) => `platform/${p}`)]) {
     run('npm', ['pack', '--silent', '--pack-destination', path.join(stage, 'npm-tarballs'), `./${dir}`], { cwd: path.join(root, 'npm') });
   }
+  for (const platform of readdirSync(path.join(root, 'npm/platform')).filter((p) => !p.startsWith('win32-'))) {
+    restoreExecBit(path.join(stage, 'npm-tarballs', npmTarballName(`@noycedev/cli-${platform}`)));
+  }
   for (const name of readdirSync(path.join(stage, 'npm-tarballs'))) cpSync(path.join(stage, 'npm-tarballs', name), path.join(final, name));
 
   for (const name of readdirSync(final)) cpSync(path.join(final, name), path.join(downloads, name));
@@ -340,7 +371,8 @@ if (!dryRun) {
       try { current = execFileSync('npm', ['view', name, 'version'], { encoding: 'utf8', shell: process.platform === 'win32' }).trim(); } catch { /* unpublished */ }
       if (current === version) { log('publish', `${name}@${version} already published, skipping`); continue; }
       log('publish', `publishing ${name}@${version} (approve in your browser if npm asks)`);
-      execFileSync('npm', ['publish', `./${dir}`, '--access', 'public'], { cwd: npmDir, stdio: 'inherit', shell: process.platform === 'win32' });
+      // The checked tarball, not the folder: npm publish on Windows would drop the binary's execute bit again.
+      execFileSync('npm', ['publish', path.join(downloads, npmTarballName(name)), '--access', 'public'], { cwd: npmDir, stdio: 'inherit', shell: process.platform === 'win32' });
     }
     log('publish', 'all npm packages published');
     // Point the pre-rename packages at the new one. Only after the new
