@@ -636,7 +636,7 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
           </>
         )}
       </div>
-      <StatusBar source={source} limits={limits} onOpenInsights={() => { setSettingsOpen(false); go('insights'); }} />
+      <StatusBar source={source} limits={limits} onOpenInsights={() => { setSettingsOpen(false); go('insights'); }} onReport={() => openSettings('Report a problem')} />
 
       <nav className="tabs" aria-label="Main">
         <button type="button" className="tab" aria-current={route.view === 'home' && !sidebarOpen && !settingsOpen ? 'page' : undefined} onClick={() => { setSettingsOpen(false); go('home'); }}><Icon name="home" size={21} />Home</button>

@@ -38,7 +38,7 @@ function resetText(iso: string | null): string {
   return ` Resets ${sameDay ? '' : at.toLocaleDateString([], { weekday: 'short' }) + ' '}${at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.`;
 }
 
-export function StatusBar({ source, limits, onOpenInsights }: { source: Source; limits: ProviderLimits[] | null; onOpenInsights: () => void }) {
+export function StatusBar({ source, limits, onOpenInsights, onReport }: { source: Source; limits: ProviderLimits[] | null; onOpenInsights: () => void; onReport?: () => void }) {
   const [name, setName] = useState<string | null>(null);
   const [hosts, setHosts] = useState<Host[] | null>(null);
   const [open, setOpen] = useState(false);
@@ -128,6 +128,12 @@ export function StatusBar({ source, limits, onOpenInsights }: { source: Source; 
       </div>
       {source.desktop && (
         <div className="status-hosts" ref={box}>
+          {onReport && (
+            <span className="status-agent-wrap status-report">
+              <button type="button" className="status-icon-btn" aria-label="Report a problem" aria-describedby="status-report-tip" onClick={onReport}><Icon name="flag" size={15} /></button>
+              <span className="status-tip" role="tooltip" id="status-report-tip">Report a problem</span>
+            </span>
+          )}
           {name && <span className="status-name" title="This computer">{name}</span>}
           <button type="button" className="status-host-btn" aria-haspopup="dialog" aria-expanded={open} onClick={() => { if (!open) loadHosts(); setOpen(!open); }}>
             {hosts ? `${hosts.length} ${hosts.length === 1 ? 'host' : 'hosts'}` : 'Hosts'}
