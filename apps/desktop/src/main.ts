@@ -3,7 +3,6 @@ import { clampBrowserBounds, EmbeddedBrowserController, isAllowedBrowserNavigati
 import { configureBrowserProfile, type BrowserProfile } from './browser-session';
 import { randomUUID } from 'node:crypto';
 import { mkdir, realpath, writeFile } from 'node:fs/promises';
-import squirrelStartup from 'electron-squirrel-startup';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { get, type IncomingMessage } from 'node:http';
 import * as path from 'node:path';
@@ -229,7 +228,7 @@ async function start(): Promise<void> {
   if(process.platform==='win32'){
     // Electron's toast setup (re)creates the Start Menu shortcut without an icon, so repair after it.
     Notification.isSupported();
-    repairNotificationShortcut(path.join(app.getPath('appData'),'Microsoft','Windows','Start Menu','Programs','noyce.lnk'),process.execPath,shell,appIconPath);
+    repairNotificationShortcut(path.join(app.getPath('appData'),'Microsoft','Windows','Start Menu','Programs','Noyce.lnk'),process.execPath,shell,appIconPath);
   }
   const baseUrl=await connectDaemon();
   let connectedUrl = baseUrl;
@@ -523,7 +522,9 @@ app.setName('Noyce');
 // Dev runs use their own identity so electron.exe never claims the installed app's taskbar icon.
 if (process.platform === 'win32') app.setAppUserModelId(app.isPackaged ? 'app.gnomcode.desktop' : 'app.gnomcode.desktop.dev');
 
-if (squirrelStartup) {
+// Noyce is no longer installed with Squirrel. A launch that still carries a --squirrel-* event (from an
+// old Update.exe or shortcut) has nothing to do, so it exits instead of starting a second copy.
+if (process.platform === 'win32' && process.argv.some(arg => arg.startsWith('--squirrel-'))) {
   app.quit();
 } else if (!app.requestSingleInstanceLock({argv:process.argv})) {
   app.quit();

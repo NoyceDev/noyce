@@ -49,8 +49,11 @@ The steps below need the owner's accounts, so no script or agent runs them. Do t
 ## Deliberately unchanged
 
 - The Android application ID `dev.gnomcode.app` (changing it would make the update a separate app).
-- The Windows install folder `%LOCALAPPDATA%\Gnomcode`, the `Uninstall\Gnomcode` registry key, the
-  `Gnomcode` Run value and the Explorer menu keys. An upgrade replaces the installation in place.
+- The `Gnomcode` Run value, so the start-at-sign-in choice carries over.
+- The Windows install location did change: the 2.0 setup wizard installs in `%LOCALAPPDATA%\Programs\Noyce`.
+  It removes the 1.x install in `%LOCALAPPDATA%\Gnomcode` (and any Squirrel install under
+  `%LOCALAPPDATA%\gnomcode` or `%LOCALAPPDATA%\noyce`) with its `Uninstall\Gnomcode` key, shortcuts, PATH
+  entry and Explorer menu, and never touches `~/.gnomcode` or `~/.noyce`.
 - The Supabase tables `gnomcode_*`, the Electron partitions `persist:gnomcode-*`, the desktop
   AppUserModelId `app.gnomcode.desktop` and the Fly app name `gnomcode-remote-relay`.
 

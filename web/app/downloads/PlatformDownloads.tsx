@@ -12,7 +12,7 @@ const platforms = [
     id: "windows", name: "Windows", detail: "Windows · x64",
     body: "Launch Claude Code, Codex and Antigravity, continue conversations, review diffs and pull requests, and keep a separate workspace terminal close at hand.",
     actions: [
-      {label: "Download Windows installer", href: "/downloads/Noyce-Setup.exe", detail: "Windows x64"},
+      {label: "Download Windows installer", href: "/downloads/Noyce-Setup.exe", detail: "Windows x64 setup wizard, no administrator needed"},
       {label: "Download ZIP", href: `/downloads/Noyce-v${version}-windows-x64.zip`, detail: "CLI and installer archive"},
       {label: "Download Windows ARM64 CLI", href: `/downloads/Noyce-v${version}-windows-arm64-cli.zip`, detail: "CLI only; no desktop installer"},
     ] as DownloadAction[], command: null,
@@ -22,8 +22,10 @@ const platforms = [
     id: "macos", name: "macOS", detail: "macOS · Apple Silicon & Intel",
     body: "Bring your agent conversations, recorded usage, worktrees and model-switch workflow into one local workspace.",
     actions: [
-      {label: "Download desktop (Apple Silicon)", href: `/downloads/Noyce-darwin-arm64-${version}.zip`, detail: "macOS arm64 desktop app"},
-      {label: "Download desktop (Intel)", href: `/downloads/Noyce-darwin-x64-${version}.zip`, detail: "macOS x64 desktop app"},
+      {label: "Download for Apple Silicon (.dmg)", href: `/downloads/Noyce-${version}-arm64.dmg`, detail: "Open it and drag Noyce to Applications"},
+      {label: "Download for Intel (.dmg)", href: `/downloads/Noyce-${version}-x64.dmg`, detail: "Open it and drag Noyce to Applications"},
+      {label: "Download desktop ZIP (Apple Silicon)", href: `/downloads/Noyce-darwin-arm64-${version}.zip`, detail: "macOS arm64 desktop app"},
+      {label: "Download desktop ZIP (Intel)", href: `/downloads/Noyce-darwin-x64-${version}.zip`, detail: "macOS x64 desktop app"},
       {label: "Download macOS CLI (Apple Silicon)", href: `/downloads/noyce-v${version}-darwin-aarch64.tar.gz`, detail: "macOS arm64 archive"},
       {label: "Download macOS CLI (Intel)", href: `/downloads/noyce-v${version}-darwin-x86_64.tar.gz`, detail: "macOS x86_64 archive"},
     ] as DownloadAction[],

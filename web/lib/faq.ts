@@ -16,7 +16,7 @@ export const faqGroups = [
       },
       {
         "question": "Which operating systems are supported?",
-        "answer": "Windows (x64 installer and ZIP, plus an ARM64 CLI), macOS (Apple Silicon and Intel) and Linux (x86_64, arm64 and x86_64 musl archives, plus a .deb and desktop ZIP for x64), and Android 8 or later for the phone app. The CLI also installs on Windows, macOS and Linux with npm install -g @noycedev/cli. On Windows, Noyce also discovers sessions inside WSL distros and can launch agents there."
+        "answer": "Windows (x64 installer and ZIP, plus an ARM64 CLI), macOS (Apple Silicon and Intel, as a .dmg or ZIP) and Linux (x86_64, arm64 and x86_64 musl archives, plus a .deb and desktop ZIP for x64), and Android 8 or later for the phone app. The CLI also installs on Windows, macOS and Linux with npm install -g @noycedev/cli. On Windows, Noyce also discovers sessions inside WSL distros and can launch agents there."
       },
       {
         "question": "How do I update Noyce?",
@@ -24,7 +24,7 @@ export const faqGroups = [
       },
       {
         "question": "How do I uninstall Noyce?",
-        "answer": "On Windows, open Settings, Installed apps, and uninstall noyce; the uninstaller removes the files it installed, its shortcuts and Explorer entries, and keeps files it did not create. For an npm install, run npm uninstall -g noyce. Local history stays in your Noyce data folder until you delete it."
+        "answer": "On Windows, open Settings, Installed apps, and uninstall Noyce; the uninstaller removes the app, its shortcuts, the sign-in entry and the PATH entry it added, and keeps files it did not create. For an npm install, run npm uninstall -g noyce. Local history stays in your Noyce data folder until you delete it."
       },
       {
         "question": "Do I install agent CLIs separately?",

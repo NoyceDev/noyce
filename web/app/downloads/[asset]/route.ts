@@ -4,6 +4,7 @@ const { version } = packageInfo;
 const assets = new Set([
   'Noyce-Setup.exe', 'noyce.exe', 'LICENSE', 'THIRD_PARTY_NOTICES.html',
   `Noyce-v${version}-windows-x64.zip`, `Noyce-v${version}-windows-arm64-cli.zip`,
+  `Noyce-${version}-arm64.dmg`, `Noyce-${version}-x64.dmg`,
   `Noyce-darwin-arm64-${version}.zip`, `Noyce-darwin-x64-${version}.zip`,
   `Noyce-linux-x64-${version}.zip`, `noyce-desktop_${version}_amd64.deb`,
   `noyce-v${version}-darwin-aarch64.tar.gz`, `noyce-v${version}-darwin-x86_64.tar.gz`,

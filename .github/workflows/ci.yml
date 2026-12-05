@@ -329,10 +329,13 @@ jobs:
             targets: "@electron-forge/maker-deb,@electron-forge/maker-zip"
           - os: macos-15-intel
             arch: x64
-            targets: "@electron-forge/maker-zip"
+            targets: "@electron-forge/maker-dmg,@electron-forge/maker-zip"
           - os: macos-15
             arch: arm64
-            targets: "@electron-forge/maker-zip"
+            targets: "@electron-forge/maker-dmg,@electron-forge/maker-zip"
+          - os: windows-latest
+            arch: x64
+            targets: "inno,@electron-forge/maker-zip"
     runs-on: ${{ matrix.os }}
     env:
       NOYCE_UPDATE_PUBLIC_KEY: ${{ vars.GNOMCODE_UPDATE_PUBLIC_KEY }}
@@ -355,15 +358,38 @@ jobs:
         shell: bash
         run: |
           mkdir -p apps/desktop/staging/bin
-          cp target/release/noyce apps/desktop/staging/bin/noyce
-          chmod +x apps/desktop/staging/bin/noyce
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            # noyce-hook.exe runs agent hooks without a console window; the gnomcode launchers keep
+            # 1.x PATH entries and agent hooks working.
+            for name in noyce noyce-hook gnomcode gnomcode-hook; do cp "target/release/$name.exe" apps/desktop/staging/bin/; done
+          else
+            cp target/release/noyce apps/desktop/staging/bin/noyce
+            chmod +x apps/desktop/staging/bin/noyce
+          fi
           cp LICENSE apps/desktop/staging/LICENSE
           if ! cargo about --version >/dev/null 2>&1; then
             cargo install cargo-about --locked --features cli
           fi
           cargo about generate about.hbs -o apps/desktop/staging/THIRD_PARTY_NOTICES.html
+      - name: Install Inno Setup
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # Pinned and checksum-verified, installed portably, so every build uses the same compiler.
+          $installer = Join-Path $env:RUNNER_TEMP 'innosetup-6.7.4.exe'
+          Invoke-WebRequest -Uri 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe' -OutFile $installer
+          if ((Get-FileHash $installer -Algorithm SHA256).Hash -ne 'A549929319F9120716677C685535CA4671E4B937B5FDC87E2585F32D8EB30E8C') { throw 'Inno Setup download does not match its checksum.' }
+          $dir = Join-Path $env:RUNNER_TEMP 'innosetup'
+          Start-Process $installer -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', '/PORTABLE=1', '/NOICONS', "/DIR=$dir" -Wait
+          if (-not (Test-Path "$dir\ISCC.exe")) { throw 'Inno Setup did not install.' }
+          "INNO_SETUP_COMPILER=$dir\ISCC.exe" | Out-File $env:GITHUB_ENV -Append
+      - name: Test Windows installer migration
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File apps/desktop/installer/windows/test-migrate-legacy.ps1
       - name: Build and package desktop app
         working-directory: apps/desktop
+        shell: bash
         run: |
           npm ci
           node -e "require('electron')"
@@ -374,6 +400,11 @@ jobs:
           node check-inputs.cjs
           npx electron-forge make --arch ${{ matrix.arch }} --targets ${{ matrix.targets }}
           find out/make -maxdepth 4 -type f
+      - name: Install, reinstall and uninstall the Windows setup
+        if: runner.os == 'Windows'
+        shell: pwsh
+        # A clean runner, so the test uses the real per-user Start menu, Run key and PATH.
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File apps/desktop/installer/windows/test-installer.ps1 -Installer apps/desktop/out/make/inno/x64/Noyce-Setup.exe
       - uses: actions/upload-artifact@v7
         with:
           name: desktop-${{ matrix.os }}-${{ matrix.arch }}

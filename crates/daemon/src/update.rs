@@ -484,7 +484,7 @@ mod tests {
             );
         }
         let desktop_win =
-            Path::new(r"C:\Users\a\AppData\Local\noyce\app-2.0.0\resources\bin\noyce.exe");
+            Path::new(r"C:\Users\a\AppData\Local\Programs\Noyce\resources\bin\noyce.exe");
         assert_eq!(
             update_method_for("windows", Some(desktop_win)),
             UpdateMethod::InApp

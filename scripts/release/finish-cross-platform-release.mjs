@@ -251,8 +251,14 @@ if (!dryRun) {
       ['deb/x64', `noyce-desktop_${version}_amd64.deb`],
       ['zip/linux/x64', `Noyce-linux-x64-${version}.zip`],
     ],
-    'desktop-macos-15-intel-x64': [['zip/darwin/x64', `Noyce-darwin-x64-${version}.zip`]],
-    'desktop-macos-15-arm64': [['zip/darwin/arm64', `Noyce-darwin-arm64-${version}.zip`]],
+    'desktop-macos-15-intel-x64': [
+      ['dmg/x64', `Noyce-${version}-x64.dmg`],
+      ['zip/darwin/x64', `Noyce-darwin-x64-${version}.zip`],
+    ],
+    'desktop-macos-15-arm64': [
+      ['dmg/arm64', `Noyce-${version}-arm64.dmg`],
+      ['zip/darwin/arm64', `Noyce-darwin-arm64-${version}.zip`],
+    ],
   };
   for (const [artifactName, entries] of Object.entries(desktopArtifactDirs)) {
     for (const [subpath, fileName] of entries) {
