@@ -1,182 +1,492 @@
-# Noyce
+<h1 align="center"><img src="docs/readme/media/logo.svg" alt="Noyce logo" width="56" align="absmiddle"> Noyce</h1>
 
-**Noyce, the open-source Agentic Development Environment.**
+<h2 align="center">Run Claude Code, Codex, Antigravity, OpenCode and any CLI agent side by side.</h2>
 
-Noyce is local-first and works with [Claude Code](https://claude.com/product/claude-code), [Codex](https://openai.com/codex/), [Antigravity](https://antigravity.google/), and generic CLIs. Run agents in parallel across isolated Git worktrees, edit in Monaco, review diffs, open pull requests and run the review loop on GitHub, GitLab and Bitbucket, orchestrate DAG workers, test web pages and mobile apps, and approve from your phone over an end-to-end encrypted connection. It runs on your own computer, needs no account to start, and has no telemetry.
-
-<p align="center">
-  <a href="https://noyce.dev">Website</a> &middot;
-  <a href="https://noyce.dev/downloads">Downloads</a> &middot;
-  <a href="https://noyce.dev/docs">Documentation</a> &middot;
-  <a href="https://github.com/NoyceDev/noyce/releases">Releases</a>
-</p>
+<p align="center"><b><a href="https://github.com/NoyceDev/noyce/releases/latest">Download</a></b> &middot; <a href="https://noyce.dev">Website</a> &middot; <a href="https://noyce.dev/docs">Docs</a> &middot; <a href="https://noyce.dev/changelog">Changelog</a></p>
 
 <p align="center">
+  <a href="https://github.com/NoyceDev/noyce/stargazers"><img src="https://img.shields.io/github/stars/NoyceDev/noyce?style=flat&color=ff4d00" alt="GitHub stars"></a>
+  <a href="https://github.com/NoyceDev/noyce/releases/latest"><img src="https://img.shields.io/github/v/release/NoyceDev/noyce?color=ff4d00" alt="Latest release"></a>
+  <a href="https://github.com/NoyceDev/noyce/releases"><img src="https://img.shields.io/github/downloads/NoyceDev/noyce/total?color=ff4d00" alt="Downloads"></a>
   <a href="https://github.com/NoyceDev/noyce/actions/workflows/ci.yml"><img src="https://github.com/NoyceDev/noyce/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://github.com/NoyceDev/noyce/releases"><img src="https://img.shields.io/github/v/release/NoyceDev/noyce" alt="GitHub Release"></a>
-  <a href="https://www.npmjs.com/package/@noycedev/cli"><img src="https://img.shields.io/npm/v/@noycedev/cli?label=npm" alt="npm version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache-2.0"></a>
+  <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-444" alt="Platforms: Windows, macOS, Linux, Android">
 </p>
 
-<p align="center">
-  <img src=".github/assets/app-demo.gif" alt="Noyce with demo data: the new chat screen, Insights with usage and limits, and chats from different agents in one sidebar" width="780">
-</p>
+<p align="center"><sub><a href="https://github.com/NoyceDev/noyce/blob/main/README.md">English</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.zh-CN.md">简体中文</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.ja.md">日本語</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.es.md">Español</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.pt-BR.md">Português (Brasil)</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.ko.md">한국어</a></sub></p>
 
----
+<p align="center"><a href="https://github.com/NoyceDev/noyce/releases/latest"><img src="docs/readme/media/hero.jpg" alt="The Noyce workspace: a Claude Code chat with a limit notice, changed files, a pull request and the agent graph, all in one window" width="960"></a></p>
 
-## What you can do
+## What Noyce is
 
-- **9x9 Bento Workspace & Monaco IDE.** Dock Overview, Files, Changes, Git, Terminal, and Browser panes in a grid of up to nine rows and nine columns, and save layout presets. Edit in Monaco with diagnostics, jump via Quick Open, and review inline or side-by-side diffs with line comments sent to the agent.
-- **Parallel Git Worktrees & Limit Handoffs.** Isolate every agent in its own Git worktree, compare replies side by side, and hand off seamlessly when a usage limit runs out with a compact briefing of goal and changed files.
-- **Git, Pull Requests & Review Loop.** Stage, stash, commit, push and open pull requests from the Git pane. Follow checks, apply review fixes, watch CI, and approve, mark ready or convert to draft on GitHub, GitLab and Bitbucket.
-- **Tasks, Workers & Scriptable CLI.** Pull GitHub, Linear and Jira tasks, run outside agents as workers from the lead chat, fan out parallel DAG worker plans with quota stops and provenance, and script Noyce with `noyce worktree`, `session`, `worker`, `schedule`, `target` and `browser`.
-- **Browser, Annotate & Device QA.** Preview your app in the desktop app's embedded browser and use Annotate to pin notes on a page and send them, with screenshots and the element's code, to the agent in one message, read Android logs and screen layout over ADB, and launch apps in the macOS iOS Simulator.
-- **Remote Hosts, SSH & MCP.** Approve from your phone with push alerts, enroll headless hosts (`noyce host`), run agents on machines you reach over SSH (kept running in tmux, with remote worktrees, the Git pane, Files, terminals and pull requests), forward SSH ports, connect stdio MCP server and scoped gateway (`integrate --mcp`), and keep one list of MCP servers that Noyce adds to Claude Code, Codex and Antigravity chats (Settings > MCP servers).
-- **Plugins.** Add plugins from a folder, zip file or git address (Settings > Plugins) for colour themes, prompts in the / menu, terminal agent presets and sandboxed panels beside a chat. Noyce shows what each adds and may access before it turns on. Examples are in `examples/plugins`.
-- **Automations and Bots.** Run durable scheduled prompts, add bots that take requests from Slack, GitHub and Linear (people you list run right away, or every request waits for your approval with Ask me first; the agent works in its own branch, the bot replies in the thread and can open a draft pull request you merge yourself, follow-ups in the thread continue the same work, and each bot keeps redacted memory), get Slack notifications for agent events, and follow a unified activity feed across worktrees.
+Noyce, the open-source Agentic Development Environment, is a desktop app that runs the AI coding agents you already use: Claude Code, Codex, Antigravity, OpenCode and any other CLI agent. Each agent gets its own Git worktree, branch and terminal. You review the diffs, open the pull request and carry on from your phone. It runs on your own computer, needs no account to start and has no telemetry. The agent and its provider do the coding; Noyce never stores or replaces your vendor sign-in.
 
----
+## Why Noyce
 
-## Install
+- **One worktree per agent.** Agents work in parallel without editing the same checkout.
+- **One place to review.** Diffs with line comments, the Git pane and pull request review sit next to the chat.
+- **Limits and handoff.** Usage and limits for every agent, and a short briefing that lets another agent pick up the task when one runs out.
+- **A phone remote.** Follow chats and answer approvals from your phone or a browser over an end-to-end encrypted connection.
+- **Local, with no telemetry.** Servers bind to `127.0.0.1`, and `noyce doctor --network` lists every connection Noyce can make.
 
-Download the app for your platform from [Downloads](https://noyce.dev/downloads) or the [latest release](https://github.com/NoyceDev/noyce/releases/latest); see the [changelog](https://noyce.dev/changelog) for what changed. Windows installers are unsigned and macOS apps are unnotarized; Windows automatic updates verify an Ed25519-signed manifest before installing.
+## Download
 
-### Android
+| Platform | Get Noyce |
+| :--- | :--- |
+| **Windows** | [Noyce-Setup.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup.exe) (per-user install, no administrator prompt) |
+| **macOS** | `Noyce-<version>-arm64.dmg` (Apple silicon), `Noyce-<version>-x64.dmg` (Intel), from the [latest release](https://github.com/NoyceDev/noyce/releases/latest) |
+| **Linux** | `noyce-desktop_<version>_amd64.deb`, `Noyce-linux-x64-<version>.zip`, from the [latest release](https://github.com/NoyceDev/noyce/releases/latest) |
+| **Android** | `noyce-android-<version>.apk` (Android 8 or later, allow installs from your browser when asked) |
+| **CLI** | `npm install -g @noycedev/cli`, `curl -fsSL https://noyce.dev/downloads/install.sh \| bash`, or the CLI archives and `SHA256SUMS` on the releases page |
 
-Download the signed APK from [Downloads](https://noyce.dev/downloads) or the [latest release](https://github.com/NoyceDev/noyce/releases/latest) (Android 8 or later), allow installs from your browser when asked, sign in with the same account as your desktop and approve the new device once there. Each release publishes a SHA-256 checksum for the APK. See [Noyce for Android](https://noyce.dev/docs/android-app).
+Every file is listed with its SHA-256 checksum on [noyce.dev/downloads](https://noyce.dev/downloads).
 
-### npm (Windows, macOS, Linux)
-
-```sh
-npm install -g @noycedev/cli
-```
-
-### macOS & Linux
-
-```sh
-curl -fsSL https://noyce.dev/downloads/install.sh | bash
-```
-
-On macOS, open the `.dmg` for your Mac (Apple Silicon or Intel) and drag Noyce to Applications; desktop ZIPs are also available for macOS and Linux x64, with a Debian/Ubuntu `.deb` installer. On Alpine/musl, use npm or the static musl archive; the shell installer currently targets glibc Linux. The npm package `noyce` installs one of seven platform packages (Windows x64 and arm64, macOS x64 and arm64, Linux x64, arm64 and x64 musl). CLI tarball archives (`darwin-aarch64`, `darwin-x86_64`, `linux-x86_64`, `linux-aarch64`, `linux-x86_64-musl`) and `SHA256SUMS` are also published on the [Releases page](https://github.com/NoyceDev/noyce/releases) and [Downloads](https://noyce.dev/downloads).
-
-### Windows
-
-Download `Noyce-Setup.exe` or the `Noyce-v<version>-windows-x64.zip` archive from [Releases](https://github.com/NoyceDev/noyce/releases) or [Downloads](https://noyce.dev/downloads). Setup is a wizard: it shows the license, installs per user in `%LOCALAPPDATA%\Programs\Noyce` by default (no administrator prompt; you can pick another folder), and offers a desktop shortcut, starting Noyce at sign-in and the `noyce` command in PATH. It replaces an earlier Noyce install and keeps your data in `~/.noyce`. Uninstall from Settings > Apps > Installed apps. For scripted installs, run `Noyce-Setup.exe /VERYSILENT /TASKS="desktopicon,addtopath"`. Or run:
+<details>
+<summary>Silent install, checksums and WSL</summary>
 
 ```powershell
+# Windows (PowerShell)
 irm https://noyce.dev/downloads/install.ps1 | iex
+
+# Silent install
+Noyce-Setup.exe /VERYSILENT /TASKS="desktopicon,addtopath"
 ```
 
----
+Windows installers are not Authenticode-signed, so SmartScreen may warn. macOS apps are not notarized, so Gatekeeper may ask you to confirm. Windows x64 is the only platform whose desktop app installs updates itself. On Windows, Noyce reads running WSL distros and launches agents inside them. Your data stays in `~/.noyce` when you update or reinstall.
 
-## Quick start (under a minute, no account)
+</details>
 
-1. Install and sign in to at least one official agent CLI yourself (`claude`, `codex`, or `agy`). Noyce never stores or replaces your vendor credentials.
-2. Open the app:
-   ```sh
-   noyce console
-   ```
-   This starts the local daemon, which binds to `127.0.0.1` only, and opens the app in your browser. The desktop app opens the same window.
-3. Choose a project folder and an agent, finish any initial CLI trust/login prompt in the workspace terminal, and start chatting.
-4. Run `noyce doctor` to inspect detected CLIs, log roots, and every outbound endpoint the daemon can reach.
+## Quick start
 
----
+1. Install and sign in to at least one agent CLI yourself, for example `claude`, `codex`, `agy` or `opencode`.
+2. Start Noyce from the desktop app, or run `noyce console` to open it in your browser. The local daemon binds to `127.0.0.1` only.
+3. Choose a project folder and an agent, finish any first-run prompt in the workspace terminal and start chatting.
+4. Run `noyce doctor` to check detected CLIs, log folders and every outbound connection.
 
-## CLI reference
+## See it work
 
-| Command | Purpose |
-| :--- | :--- |
-| `noyce console` | Start the local daemon and open the app (`127.0.0.1`) |
-| `noyce launch <agent> --repo <path>` | Launch `claude-code`, `codex`, or `antigravity` under a managed PTY |
-| `noyce doctor` | Verify installed CLIs, log directories, and network rules (`--network`) |
-| `noyce integrate <agent>` | Install optional fail-open hooks (`--remove` to revert cleanly) |
-| `noyce host` | Enroll or revoke a headless host for E2E-encrypted Remote access |
-| `noyce status` / `noyce report` | Show live sessions, or a usage and quota report |
+Every clip below is the real app running on made-up demo data.
 
----
+<table>
+<tr>
+<td width="40%" valign="top">
 
-## Supported agents
+<h3>Workspace, editor and terminals</h3>
 
-| Agent | Observe sessions, usage, quota | Launch and resume | Approve prompts remotely | Handoff target |
+Dock panes in a grid, jump to any file with Quick Open, edit in Monaco and run commands in a workspace terminal next to the chat.
+
+<a href="https://noyce.dev/docs">Learn more</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="docs/readme/media/workspace.webp" type="image/webp"><img src="docs/readme/media/workspace.poster.jpg" alt="Opening a file with Quick Open into the editor, with a workspace terminal below it" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>Git pane</h3>
+
+Stage changes, write a commit message and commit without leaving Noyce. Branches, stashes and recent commits sit in the same pane.
+
+<a href="https://noyce.dev/docs">Learn more</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="docs/readme/media/git.webp" type="image/webp"><img src="docs/readme/media/git.poster.jpg" alt="Staging a changed file in the Git pane and committing it with a message" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>Limits and fallback</h3>
+
+Claude Code is close to its limit. One press moves the chat to Codex with a short briefing of the goal and the changed files.
+
+<a href="https://noyce.dev/docs">Learn more</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="docs/readme/media/limits.webp" type="image/webp"><img src="docs/readme/media/limits.poster.jpg" alt="Pressing Switch to Codex on a limit notice, after which the chat continues with Codex" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>Review diffs</h3>
+
+Open a changed file, comment on a line and send the review to the agent. Comments stay anchored to their lines.
+
+<a href="https://noyce.dev/docs">Learn more</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="docs/readme/media/review.webp" type="image/webp"><img src="docs/readme/media/review.poster.jpg" alt="Adding a review comment to a line in a diff and sending it to the agent" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>Pull requests</h3>
+
+See the state of a pull request, its checks and review threads, and send failing checks to the agent without leaving Noyce. Works with GitHub, GitLab and Bitbucket.
+
+<a href="https://noyce.dev/docs">Learn more</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="docs/readme/media/pr.webp" type="image/webp"><img src="docs/readme/media/pr.poster.jpg" alt="A pull request with its conversation, changed files and one failing check" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>Agent graph</h3>
+
+See turns, tool calls and subagents as a graph, and spot the request that is waiting for you.
+
+<a href="https://noyce.dev/docs">Learn more</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="docs/readme/media/graph.webp" type="image/webp"><img src="docs/readme/media/graph.poster.jpg" alt="The agent graph filling the window, with a permission request that needs an answer" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>Workers</h3>
+
+Hand parts of a job to other agents. Each worker runs in its own worktree, and Noyce starts the next ones as earlier ones finish.
+
+<a href="https://noyce.dev/docs">Learn more</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="docs/readme/media/workers.webp" type="image/webp"><img src="docs/readme/media/workers.poster.jpg" alt="The workers pane and the New plan button for handing parts of a job to other agents" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>Usage and limits</h3>
+
+Tokens, API-price estimates and limit windows for every agent. Each number carries a trust label, so an estimate is never shown as exact.
+
+<a href="https://noyce.dev/docs">Learn more</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="docs/readme/media/insights.webp" type="image/webp"><img src="docs/readme/media/insights.poster.jpg" alt="The Insights screen switching between ranges, with an activity heatmap, spend per agent and limits" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>Automations</h3>
+
+Run a prompt on a schedule or when something happens on GitHub, and review what each run changed.
+
+<a href="https://noyce.dev/docs">Learn more</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="docs/readme/media/automations.webp" type="image/webp"><img src="docs/readme/media/automations.poster.jpg" alt="Scheduled tasks with their last runs, then the list of runs that need attention" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>Bots</h3>
+
+Add a bot that takes requests from Slack, GitHub or Linear. People you list run right away, or every request waits for your approval.
+
+<a href="https://noyce.dev/docs">Learn more</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="docs/readme/media/bots.webp" type="image/webp"><img src="docs/readme/media/bots.poster.jpg" alt="The Bots tab in Automations and the Add a bot form" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>Plugins</h3>
+
+Add plugins for colour themes, prompts, terminal agent presets and panels. Noyce shows what each one adds and may access before it turns on.
+
+<a href="https://noyce.dev/docs">Learn more</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="docs/readme/media/plugins.webp" type="image/webp"><img src="docs/readme/media/plugins.poster.jpg" alt="The Plugins settings with two installed plugins and the Add a plugin dialog" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>MCP servers</h3>
+
+Keep one list of MCP servers and Noyce adds it to every chat, whichever agent runs it.
+
+<a href="https://noyce.dev/docs">Learn more</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="docs/readme/media/mcp.webp" type="image/webp"><img src="docs/readme/media/mcp.poster.jpg" alt="The MCP servers page in Settings" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>Project trust</h3>
+
+Choose Ask, Trust edits or Trust fully for each project. Trust fully shows a warning before you save it.
+
+<a href="https://noyce.dev/docs">Learn more</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="docs/readme/media/trust.webp" type="image/webp"><img src="docs/readme/media/trust.poster.jpg" alt="Choosing Trust edits, then Trust fully with its warning" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>Report a problem</h3>
+
+Send a bug report or feedback from the status bar. Logs are attached only if you tick them, and you see a redacted preview first.
+
+<a href="https://noyce.dev/docs">Learn more</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="docs/readme/media/report.webp" type="image/webp"><img src="docs/readme/media/report.poster.jpg" alt="Typing a message in the Report a problem form and ticking Include Noyce logs" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>First-run checks</h3>
+
+On first run Noyce checks each agent CLI and shows the command that fixes a missing step.
+
+<a href="https://noyce.dev/docs">Learn more</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="docs/readme/media/onboarding.webp" type="image/webp"><img src="docs/readme/media/onboarding.poster.jpg" alt="The first-run setup checking which agent CLIs are installed" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>Phone remote</h3>
+
+Open the same workspace from a phone or any browser through an end-to-end encrypted relay while your computer is online.
+
+<a href="https://noyce.dev/docs">Learn more</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="docs/readme/media/phone.webp" type="image/webp"><img src="docs/readme/media/phone.poster.jpg" alt="The Noyce workspace on a phone: opening a chat and pressing Switch to Codex on the limit notice" width="100%"></picture>
+
+</td>
+</tr>
+</table>
+
+### Also included
+
+- **Worktrees.** Every agent can run in its own worktree, with its branch shown in the chat header.
+- **Compare.** Send one request to two agents, each in its own worktree, and keep the answer you prefer.
+- **Side chat.** Select text in a reply and ask a question in a side chat without disturbing the main one.
+- **Activity feed.** One feed of what agents did, across worktrees, with the items that need you at the top.
+- **Browser pane and Annotate.** In the desktop app, pin notes on a page and send them with a screenshot and the element code to the agent.
+- **Remote hosts.** Enroll a headless host with `noyce host`, or run agents over SSH.
+- **The `noyce` CLI.** Script worktrees, sessions, workers, schedules and the browser.
+
+## Works with
+
+Noyce runs the official CLIs you have installed. What works for each depends on the CLI version, your sign-in and your provider plan.
+
+<p align="center"><b>Claude Code</b> &middot; <b>Codex</b> &middot; <b>Antigravity</b> &middot; <b>OpenCode</b> &middot; any CLI agent on your PATH</p>
+
+| Agent | Sessions, usage, limits | Launch and resume | Remote approvals | Handoff target |
 | :--- | :--- | :--- | :--- | :--- |
 | **Claude Code** | Yes | Yes | Yes | Yes |
 | **Codex** | Yes | Yes | Opt-in protocol mode | Yes |
 | **Antigravity** | Yes | Yes | Opt-in protocol mode | Yes |
+| **OpenCode** | Log adapter | Launcher | Not covered | Not covered |
+| **Any other CLI** | No | Terminal agent in its own worktree | No | No |
 
-What works in practice depends on your installed CLI version, authentication state, and provider entitlements. Log observation is the most complete path; hosted control and model-switch behavior are actively hardened against CLI updates.
+Approvals depend on what the provider exposes. Observing an agent does not prove hosted control, complete history, model switching or limit coverage, so test your own CLI version.
 
 ## Platforms
 
-| Platform | Distribution | Status |
+| Platform | Distribution | Verified in |
 | :--- | :--- | :--- |
-| **Windows x64** | `Noyce-Setup.exe`, ZIP, `install.ps1`, npm | Verified locally & in CI (unsigned installer) |
-| **Windows ARM64** | CLI ZIP, npm | Static-runtime CLI; native ARM64 packed-install smoke tested |
-| **macOS (arm64, x64)** | Desktop `.dmg` and ZIP, CLI `.tar.gz`, `install.sh`, npm | Built & smoke-tested in CI; unnotarized (Gatekeeper) |
-| **Linux (x64, arm64)** | x64 desktop ZIP/DEB; CLI `.tar.gz`, `install.sh`, npm | Built & smoke-tested in CI; live DE tray/Wayland unverified |
-| **Android 8+** | Signed APK (phone companion) | Pairs with the desktop app; distributed outside the Play Store |
+| **Windows x64** | Installer, zip, npm | CI, including install, reinstall and uninstall |
+| **Windows arm64** | CLI zip, npm | CI build and import checks |
+| **macOS** (Apple silicon, Intel) | dmg, zip, CLI, npm | CI build and packaged smoke test |
+| **Linux x64** | deb, zip, CLI, npm | CI build and packaged smoke test |
+| **Linux arm64** | CLI, npm | CI native build |
+| **Android 8+** | APK | Pairs with the desktop app |
 
-Linux x64 musl is also available as a static CLI archive and npm package. npm registry publication is separate from GitHub release publication; check the npm version badge for the published version.
+Nothing here is verified on physical Mac or Linux desktops or phones yet. The full matrix and known gaps are in [docs/PLATFORMS.md](docs/PLATFORMS.md).
 
-See [docs/PLATFORMS.md](docs/PLATFORMS.md) for the full verification matrix and known platform gaps.
+## Privacy and trust
 
----
+- **Loopback only.** Local servers bind to `127.0.0.1` and need a bearer token plus `Host` and `Origin` checks.
+- **No telemetry.** No analytics and no phone-home. `noyce doctor --network` lists every outbound endpoint: the update check, optional vendor limit refreshes and the optional encrypted relay.
+- **Redacted history.** Activity summaries are redacted before they are saved. Redaction reduces exposure but is not a confidentiality guarantee. Agent-owned logs are read-only.
+- **Never escalates permissions.** Noyce never passes `--dangerously-skip-permissions`, `--yolo` or similar flags.
+- **Trust labels.** Every token count, cost and limit says whether it is exact, estimated or unknown.
+- **Encrypted Remote.** Phone and browser access goes through an end-to-end encrypted relay. It has not had an independent security review.
 
-## Key capabilities
+## How Noyce compares
 
-- **Launch, chat and terminal** — run official CLIs inside a managed PTY with paged, redacted local history, a workspace terminal, and an agent terminal for native prompts.
-- **Cross-vendor handoff** — a bounded briefing (objective, changed files, recent activity) lets another agent pick up the task when your quota runs out. No extra LLM call is used to build it.
-- **Reasoning, tool steps and screenshots** — shown in every chat for all three agents; only redacted one-line summaries are stored.
-- **Compare mode and search** — two agents on one request in separate worktrees; local full-text search across all history.
-- **Usage and quota with trust labels** — every token count, API-equivalent cost estimate and quota window declares its trust level. Estimates are never presented as exact.
-- **Encrypted Remote** — pair a phone or browser over an end-to-end encrypted relay to follow sessions, send prompts, inspect files and diffs, and answer approvals.
-- **Guardrails and auto-routing** — local budget rules, loop detection, scheduled prompts and quota-aware fallback routing. Hard-stop enforcement is Claude-specific and fails open.
+A capability comparison with similar open-source tools. Capabilities change often, so check each project before relying on a row.
 
----
+| Feature | Noyce | ccusage | CodexBar | Happy | Vibe Kanban |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| Usage and cost from agent logs | Yes | Yes | Yes | No | Partial |
+| Live limit windows | Yes | Partial | Yes | No | No |
+| Launch and resume agents | Yes | No | No | Partial | Yes |
+| Handoff to another agent when a limit runs out | Yes | No | No | No | No |
+| Phone or browser remote, end-to-end encrypted | Yes | No | No | Yes | Partial |
+| Windows and Linux | Yes | Yes | macOS-focused | Varies | Yes |
 
-## Privacy and security invariants
+Noyce is newer than the single-purpose tools, and its Remote and handoff paths have had less real-world use. More detail in [docs/comparison.md](docs/comparison.md).
 
-- **Loopback only:** Local HTTP/WS servers bind strictly to `127.0.0.1` and require a bearer token plus `Host`/`Origin` validation.
-- **No telemetry:** No analytics and no phone-home. Run `noyce doctor --network` to inspect allowed outbound endpoints (opt-out update manifest, opt-in vendor quota/pricing refresh, and opt-in E2E relay).
-- **Redacted local history:** Activity summaries pass through `core::redact` before SQLite persistence; agent-owned logs (`~/.claude`, `~/.codex`, `~/.gemini`) are read-only and never modified.
-- **Never escalate permissions:** Noyce never passes `--dangerously-skip-permissions`, `--yolo`, or equivalent flags.
-- **Fail open:** Hooks use a 50 ms IPC timeout and never block an agent CLI if the daemon is stopped or slow.
+## FAQ
 
----
+<details>
+<summary><b>Do I need an account?</b></summary>
 
-## Architecture
+No. Noyce starts without one. You do need to sign in to the agent CLIs yourself. A Noyce account is only needed for phone and browser Remote.
 
-Business logic lives in Rust (`crates/`); TypeScript (`web/` and `apps/desktop/`) handles presentation and shell integration only.
+</details>
 
-```text
-crates/
-├── core        Pure domain types, pricing, quota math, routing, redactor (no I/O)
-├── adapters    Deterministic parsers for Claude Code, Codex, and Antigravity logs
-├── store       SQLite schema, migrations, and rollups
-├── platform    OS paths, process scan, window focus, autostart, sleep inhibition
-├── pty         Managed PTY host and prompt/limit state detection
-├── ingest      Filesystem watcher, reconciler, and checkpoints
-├── daemon      axum HTTP/WS API, IPC server, relay client, automation scheduler
-└── cli         Thin `noyce` binary entrypoint
+<details>
+<summary><b>Which agents work?</b></summary>
 
-web/            Next.js website, and the shared app (desktop, browser, website and Android)
-apps/desktop/   Electron tray shell
-```
+Claude Code, Codex and Antigravity are first-class. OpenCode has a log adapter and a launcher. Any other CLI on your PATH runs as a terminal agent in its own worktree, without structured chat, usage, limits, resume or handoff.
 
-Dependency direction: `core` <- `adapters`, `store`, `platform`, `pty` <- `ingest` <- `daemon` <- `cli`.
+</details>
 
----
+<details>
+<summary><b>Does it send my code anywhere?</b></summary>
 
-## Contributing and development
+Noyce itself has no telemetry and keeps its state in `~/.noyce`. Your agent CLIs talk to their own providers as they always do. Run `noyce doctor --network` to see every connection Noyce can make.
 
-Noyce is licensed under the [Apache License 2.0](LICENSE). Contributions are welcome — see [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) (DCO sign-off required), [SECURITY.md](SECURITY.md), and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). Additional docs: [docs/PRODUCT.md](docs/PRODUCT.md), [docs/comparison.md](docs/comparison.md), and [AGENTS.md](AGENTS.md).
+</details>
 
-Run the Rust quality gate locally:
+<details>
+<summary><b>How is this different from running agents in a terminal?</b></summary>
+
+Each agent gets its own worktree, branch and terminal, and you get diff review, pull requests, usage and limits, handoff and a phone remote in one app. The agents are still the official CLIs.
+
+</details>
+
+<details>
+<summary><b>Windows or macOS warns me when I install it.</b></summary>
+
+The Windows installer is not Authenticode-signed and the macOS app is not notarized. Each release publishes SHA-256 checksums so you can verify the files.
+
+</details>
+
+<details>
+<summary><b>Where is my data stored?</b></summary>
+
+In `~/.noyce`, or the folder in `NOYCE_HOME`. Agent-owned logs under `~/.claude`, `~/.codex` and `~/.gemini` are only read.
+
+</details>
+
+<details>
+<summary><b>How do I report a problem?</b></summary>
+
+Use the flag button in the status bar, or open an [issue](https://github.com/NoyceDev/noyce/issues/new/choose). Never paste raw agent logs that contain private prompts, code or keys.
+
+</details>
+
+## Community
+
+- Ask a question or share an idea in [Discussions](https://github.com/NoyceDev/noyce/discussions).
+- Report a bug or request a feature in [Issues](https://github.com/NoyceDev/noyce/issues/new/choose), or ask for a new agent with the adapter request form.
+- Look for a first task under [good first issues](https://github.com/NoyceDev/noyce/contribute).
+
+## Contributing
+
+Contributions are welcome. Read [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) (a DCO sign-off is required), [SECURITY.md](SECURITY.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). The business logic is in Rust under `crates/`, and the app is TypeScript under `web/` and `apps/desktop/`.
+
+<details>
+<summary>Development commands</summary>
 
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo deny check
+cd web && npm ci && npm test
 ```
 
-For the app and desktop shell (`web/` and `apps/desktop/`), run `npm ci` followed by `npm test`.
+</details>
+
+## Architecture
+
+<details>
+<summary>Crate layout</summary>
+
+Dependency direction: `core` <- `adapters`, `store`, `platform`, `pty` <- `ingest` <- `daemon` <- `cli`.
+
+```text
+crates/
+├── core        Domain types, pricing, quota math, routing, redactor (no I/O)
+├── adapters    Parsers for Claude Code, Codex, Antigravity and OpenCode logs
+├── store       SQLite schema, migrations and rollups
+├── platform    OS paths, process scan, window focus, autostart, sleep inhibition
+├── pty         Managed PTY host and prompt and limit state detection
+├── ingest      Filesystem watcher, reconciler and checkpoints
+├── daemon      axum HTTP and WebSocket API, IPC server, relay client, scheduler
+└── cli         The `noyce` binary
+
+web/            Website and the shared app (desktop, browser, website, Android)
+apps/desktop/   Electron shell and tray
+```
+
+</details>
+
+## License
+
+Noyce is licensed under the [Apache License 2.0](LICENSE). The name and logo are covered by [TRADEMARKS.md](TRADEMARKS.md).

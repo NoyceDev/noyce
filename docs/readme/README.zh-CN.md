@@ -1,0 +1,494 @@
+<!-- 翻译自 README.md,对应提交 d392770b。英文 README 是准确来源。 -->
+
+<h1 align="center"><img src="media/logo.svg" alt="Noyce logo" width="56" align="absmiddle"> Noyce</h1>
+
+<h2 align="center">并排运行 Claude Code、Codex、Antigravity、OpenCode 和任何命令行智能体。</h2>
+
+<p align="center"><b><a href="https://github.com/NoyceDev/noyce/releases/latest">下载</a></b> &middot; <a href="https://noyce.dev">官网</a> &middot; <a href="https://noyce.dev/docs">文档</a> &middot; <a href="https://noyce.dev/changelog">更新日志</a></p>
+
+<p align="center">
+  <a href="https://github.com/NoyceDev/noyce/stargazers"><img src="https://img.shields.io/github/stars/NoyceDev/noyce?style=flat&color=ff4d00" alt="GitHub stars"></a>
+  <a href="https://github.com/NoyceDev/noyce/releases/latest"><img src="https://img.shields.io/github/v/release/NoyceDev/noyce?color=ff4d00" alt="Latest release"></a>
+  <a href="https://github.com/NoyceDev/noyce/releases"><img src="https://img.shields.io/github/downloads/NoyceDev/noyce/total?color=ff4d00" alt="Downloads"></a>
+  <a href="https://github.com/NoyceDev/noyce/actions/workflows/ci.yml"><img src="https://github.com/NoyceDev/noyce/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="../../LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache-2.0"></a>
+  <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-444" alt="Platforms: Windows, macOS, Linux, Android">
+</p>
+
+<p align="center"><sub><a href="https://github.com/NoyceDev/noyce/blob/main/README.md">English</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.zh-CN.md">简体中文</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.ja.md">日本語</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.es.md">Español</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.pt-BR.md">Português (Brasil)</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.ko.md">한국어</a></sub></p>
+
+<p align="center"><a href="https://github.com/NoyceDev/noyce/releases/latest"><img src="media/hero.jpg" alt="Noyce 工作区:在同一个窗口里显示带额度提示的 Claude Code 对话、已修改文件、拉取请求和智能体图" width="960"></a></p>
+
+## Noyce 是什么
+
+Noyce, the open-source Agentic Development Environment(开源的智能体开发环境),是一款桌面应用,用来运行你已经在用的 AI 编码智能体:Claude Code、Codex、Antigravity、OpenCode 以及任何其他命令行智能体。每个智能体都有自己的 Git 工作树、分支和终端。你可以审查差异、创建拉取请求,还能在手机上继续操作。它运行在你自己的电脑上,无需账号即可开始,也没有遥测。编码由智能体及其服务商完成,Noyce 不会保存或替换你的服务商登录信息。
+
+## 为什么选择 Noyce
+
+- **每个智能体一个工作树。** 多个智能体并行工作,不会修改同一份检出。
+- **集中审查。** 带行评论的差异、Git 面板和拉取请求审查都在对话旁边。
+- **额度与交接。** 查看每个智能体的用量和额度,某个智能体额度用完时,用一份简短的说明让另一个智能体接手任务。
+- **手机遥控。** 通过端到端加密连接,在手机或浏览器上查看对话并回应审批。
+- **本地运行,无遥测。** 服务只绑定 `127.0.0.1`,`noyce doctor --network` 会列出 Noyce 可能建立的每一个连接。
+
+## 下载
+
+| 平台 | 获取 Noyce |
+| :--- | :--- |
+| **Windows** | [Noyce-Setup.exe](https://github.com/NoyceDev/noyce/releases/latest/download/Noyce-Setup.exe) (按用户安装,无需管理员权限) |
+| **macOS** | `Noyce-<version>-arm64.dmg` (Apple 芯片), `Noyce-<version>-x64.dmg` (Intel), 见 [最新发布版本](https://github.com/NoyceDev/noyce/releases/latest) |
+| **Linux** | `noyce-desktop_<version>_amd64.deb`, `Noyce-linux-x64-<version>.zip`, 见 [最新发布版本](https://github.com/NoyceDev/noyce/releases/latest) |
+| **Android** | `noyce-android-<version>.apk` (需要 Android 8 或更高版本,浏览器提示时请允许安装) |
+| **CLI** | `npm install -g @noycedev/cli`, `curl -fsSL https://noyce.dev/downloads/install.sh \| bash`, 或发布页上的 CLI 压缩包和 `SHA256SUMS` |
+
+每个文件及其 SHA-256 校验值都列在 [noyce.dev/downloads](https://noyce.dev/downloads).
+
+<details>
+<summary>静默安装、校验值和 WSL</summary>
+
+```powershell
+# Windows (PowerShell)
+irm https://noyce.dev/downloads/install.ps1 | iex
+
+# 静默安装
+Noyce-Setup.exe /VERYSILENT /TASKS="desktopicon,addtopath"
+```
+
+Windows 安装程序没有 Authenticode 签名,SmartScreen 可能会提示警告。macOS 应用未经过公证,Gatekeeper 可能要求你确认。只有 Windows x64 桌面应用会自动安装更新。在 Windows 上,Noyce 会读取正在运行的 WSL 发行版,并在其中启动智能体。更新或重新安装时,你的数据仍保留在 `~/.noyce`。
+
+</details>
+
+## 快速开始
+
+1. 自行安装并登录至少一个智能体命令行,例如 `claude`、`codex`、`agy` 或 `opencode`。
+2. 从桌面应用启动 Noyce,或运行 `noyce console` 在浏览器中打开。本地守护进程只绑定 `127.0.0.1`。
+3. 选择项目文件夹和智能体,在工作区终端里完成首次运行的提示,然后开始对话。
+4. 运行 `noyce doctor`,检查已发现的命令行、日志文件夹和所有对外连接。
+
+## 实际效果
+
+下面每一段演示都是真实应用在虚构演示数据上运行的画面。
+
+<table>
+<tr>
+<td width="40%" valign="top">
+
+<h3>工作区、编辑器与终端</h3>
+
+把面板排成网格,用 Quick Open 跳到任意文件,在 Monaco 里编辑,并在对话旁边的工作区终端里运行命令。
+
+<a href="https://noyce.dev/docs">了解更多</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/workspace.webp" type="image/webp"><img src="media/workspace.poster.jpg" alt="用 Quick Open 把文件打开到编辑器里,下方是工作区终端" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>Git 面板</h3>
+
+无需离开 Noyce,就能暂存更改、写提交说明并提交。分支、暂存栈和最近提交都在同一个面板里。
+
+<a href="https://noyce.dev/docs">了解更多</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/git.webp" type="image/webp"><img src="media/git.poster.jpg" alt="在 Git 面板里暂存一个已修改的文件,并带说明提交" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>额度与自动切换</h3>
+
+Claude Code 的额度快用完了。按一下,对话就会带着目标和已修改文件的简短说明转到 Codex。
+
+<a href="https://noyce.dev/docs">了解更多</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/limits.webp" type="image/webp"><img src="media/limits.poster.jpg" alt="在额度提示上按下 Switch to Codex,对话随后由 Codex 继续" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>审查差异</h3>
+
+打开已修改的文件,在某一行写评论,再把审查发给智能体。评论会一直锚定在对应的行上。
+
+<a href="https://noyce.dev/docs">了解更多</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/review.webp" type="image/webp"><img src="media/review.poster.jpg" alt="在差异的某一行添加审查评论并发送给智能体" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>拉取请求</h3>
+
+无需离开 Noyce,就能查看拉取请求的状态、检查和审查讨论,并把失败的检查发给智能体。支持 GitHub、GitLab 和 Bitbucket。
+
+<a href="https://noyce.dev/docs">了解更多</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/pr.webp" type="image/webp"><img src="media/pr.poster.jpg" alt="一个拉取请求,包含讨论、已修改文件和一个失败的检查" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>智能体图</h3>
+
+用图的形式查看回合、工具调用和子智能体,并找到正在等你回应的请求。
+
+<a href="https://noyce.dev/docs">了解更多</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/graph.webp" type="image/webp"><img src="media/graph.poster.jpg" alt="智能体图占满窗口,其中有一个等待回应的权限请求" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>工作者</h3>
+
+把任务的一部分交给其他智能体。每个工作者在自己的工作树中运行,前一批完成后 Noyce 会启动下一批。
+
+<a href="https://noyce.dev/docs">了解更多</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/workers.webp" type="image/webp"><img src="media/workers.poster.jpg" alt="工作者面板和用于把任务分给其他智能体的 New plan 按钮" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>用量与额度</h3>
+
+每个智能体的令牌数、按 API 价格估算的费用和额度窗口。每个数字都带有可信度标签,估算值不会被当作精确值显示。
+
+<a href="https://noyce.dev/docs">了解更多</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/insights.webp" type="image/webp"><img src="media/insights.poster.jpg" alt="Insights 页面切换时间范围,显示活动热力图、各智能体花费和额度" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>自动化</h3>
+
+按计划运行提示,或在 GitHub 上发生某件事时运行,并审查每次运行改动了什么。
+
+<a href="https://noyce.dev/docs">了解更多</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/automations.webp" type="image/webp"><img src="media/automations.poster.jpg" alt="计划任务及其最近一次运行,然后是需要处理的运行列表" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>机器人</h3>
+
+添加一个接收 Slack、GitHub 或 Linear 请求的机器人。你列出的人发起的请求会立即运行,否则每个请求都要等你批准。
+
+<a href="https://noyce.dev/docs">了解更多</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/bots.webp" type="image/webp"><img src="media/bots.poster.jpg" alt="自动化中的机器人标签页和 Add a bot 表单" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>插件</h3>
+
+添加插件来提供配色主题、提示、终端智能体预设和面板。启用前,Noyce 会显示每个插件会添加什么、可以访问什么。
+
+<a href="https://noyce.dev/docs">了解更多</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/plugins.webp" type="image/webp"><img src="media/plugins.poster.jpg" alt="插件设置页,有两个已安装的插件和 Add a plugin 对话框" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>MCP 服务器</h3>
+
+只维护一份 MCP 服务器列表,Noyce 会把它加到每个对话中,无论由哪个智能体运行。
+
+<a href="https://noyce.dev/docs">了解更多</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/mcp.webp" type="image/webp"><img src="media/mcp.poster.jpg" alt="设置中的 MCP 服务器页面" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>项目信任</h3>
+
+为每个项目选择 Ask、Trust edits 或 Trust fully。选择 Trust fully 时,保存前会先显示警告。
+
+<a href="https://noyce.dev/docs">了解更多</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/trust.webp" type="image/webp"><img src="media/trust.poster.jpg" alt="先选择 Trust edits,再选择 Trust fully 并显示警告" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>报告问题</h3>
+
+在状态栏里发送错误报告或反馈。只有勾选才会附上日志,并且会先显示脱敏后的预览。
+
+<a href="https://noyce.dev/docs">了解更多</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/report.webp" type="image/webp"><img src="media/report.poster.jpg" alt="在报告问题表单中输入消息并勾选 Include Noyce logs" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>首次运行检查</h3>
+
+首次运行时,Noyce 会检查每个智能体命令行,并显示修复缺失步骤的命令。
+
+<a href="https://noyce.dev/docs">了解更多</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/onboarding.webp" type="image/webp"><img src="media/onboarding.poster.jpg" alt="首次运行设置正在检查已安装的智能体命令行" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>手机遥控</h3>
+
+你的电脑在线时,可以通过端到端加密中继,在手机或任何浏览器上打开同一个工作区。
+
+<a href="https://noyce.dev/docs">了解更多</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/phone.webp" type="image/webp"><img src="media/phone.poster.jpg" alt="手机上的 Noyce 工作区:打开一个对话,并在额度提示上按下 Switch to Codex" width="100%"></picture>
+
+</td>
+</tr>
+</table>
+
+### 其他功能
+
+- **工作树。** 每个智能体都可以在自己的工作树中运行,分支显示在对话标题栏里。
+- **对比。** 把一个请求同时发给两个智能体,各自在自己的工作树中运行,保留你更喜欢的答案。
+- **侧边对话。** 选中回复中的文字,在侧边对话里提问,不打扰主对话。
+- **活动流。** 汇总各工作树中智能体所做的事,需要你处理的条目排在最上面。
+- **浏览器面板与 Annotate。** 在桌面应用中,可在页面上标注笔记,并连同截图和元素代码一起发给智能体。
+- **远程主机。** 用 `noyce host` 注册无界面主机,或通过 SSH 运行智能体。
+- **`noyce` 命令行。** 用脚本控制工作树、会话、工作者、计划任务和浏览器。
+
+## 支持的智能体
+
+Noyce 运行你已安装的官方命令行。每个智能体能做什么,取决于命令行版本、你的登录状态和服务商套餐。
+
+<p align="center"><b>Claude Code</b> &middot; <b>Codex</b> &middot; <b>Antigravity</b> &middot; <b>OpenCode</b> &middot; PATH 中的任何命令行智能体</p>
+
+| 智能体 | 会话、用量、额度 | 启动与恢复 | 远程审批 | 作为交接目标 |
+| :--- | :--- | :--- | :--- | :--- |
+| **Claude Code** | 是 | 是 | 是 | 是 |
+| **Codex** | 是 | 是 | 需手动开启协议模式 | 是 |
+| **Antigravity** | 是 | 是 | 需手动开启协议模式 | 是 |
+| **OpenCode** | 日志适配器 | 启动器 | 未覆盖 | 未覆盖 |
+| **其他命令行** | 否 | 终端智能体,在自己的工作树中运行 | 否 | 否 |
+
+审批取决于服务商开放了什么。观察到某个智能体并不能证明它支持托管控制、完整历史、模型切换或额度覆盖,请用你自己的命令行版本测试。
+
+## 平台
+
+| 平台 | 分发形式 | 验证方式 |
+| :--- | :--- | :--- |
+| **Windows x64** | 安装程序、zip、npm | CI,包括安装、重装和卸载 |
+| **Windows arm64** | CLI zip、npm | CI 构建和导入检查 |
+| **macOS**(Apple 芯片、Intel) | dmg、zip、CLI、npm | CI 构建和打包冒烟测试 |
+| **Linux x64** | deb、zip、CLI、npm | CI 构建和打包冒烟测试 |
+| **Linux arm64** | CLI、npm | CI 原生构建 |
+| **Android 8+** | APK | 与桌面应用配对 |
+
+目前还没有在真实的 Mac、Linux 桌面或手机上验证。完整矩阵和已知缺口见 [docs/PLATFORMS.md](../../docs/PLATFORMS.md).
+
+## 隐私与信任
+
+- **仅限回环地址。** 本地服务绑定 `127.0.0.1`,需要 bearer 令牌并检查 `Host` 与 `Origin`。
+- **没有遥测。** 没有分析,也不会主动回传。`noyce doctor --network` 会列出每个对外端点:更新检查、可选的服务商额度刷新和可选的加密中继。
+- **历史已脱敏。** 活动摘要在保存前会先脱敏。脱敏能降低暴露风险,但不是保密保证。智能体自己的日志只读。
+- **绝不提升权限。** Noyce 从不传递 `--dangerously-skip-permissions`、`--yolo` 或类似参数。
+- **可信度标签。** 每个令牌数、费用和额度都会标明是精确值、估算值还是未知。
+- **加密远程。** 手机和浏览器访问经过端到端加密中继。它还没有经过独立的安全审查。
+
+## Noyce 与同类工具
+
+与类似开源工具的功能对比。功能经常变化,引用某一行之前请先查看各项目。
+
+| 功能 | Noyce | ccusage | CodexBar | Happy | Vibe Kanban |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| 从智能体日志统计用量和费用 | 是 | 是 | 是 | 否 | 部分 |
+| 实时额度窗口 | 是 | 部分 | 是 | 否 | 否 |
+| 启动并恢复智能体 | 是 | 否 | 否 | 部分 | 是 |
+| 额度用完时交接给另一个智能体 | 是 | 否 | 否 | 否 | 否 |
+| 手机或浏览器遥控,端到端加密 | 是 | 否 | 否 | 是 | 部分 |
+| Windows 和 Linux | 是 | 是 | 偏重 macOS | 不一定 | 是 |
+
+Noyce 比单一用途的工具更新,它的远程和交接功能经过的实际使用较少。更多细节见 [docs/comparison.md](../../docs/comparison.md).
+
+## 常见问题
+
+<details>
+<summary><b>需要账号吗?</b></summary>
+
+不需要,Noyce 无需账号即可启动。你需要自己登录各个智能体命令行。只有手机和浏览器远程才需要 Noyce 账号。
+
+</details>
+
+<details>
+<summary><b>支持哪些智能体?</b></summary>
+
+Claude Code、Codex 和 Antigravity 是一等支持。OpenCode 有日志适配器和启动器。PATH 中的其他命令行会作为终端智能体在自己的工作树里运行,没有结构化对话、用量、额度、恢复或交接。
+
+</details>
+
+<details>
+<summary><b>我的代码会被发送到别处吗?</b></summary>
+
+Noyce 本身没有遥测,状态保存在 `~/.noyce`。你的智能体命令行仍像往常一样与各自的服务商通信。运行 `noyce doctor --network` 可以看到 Noyce 可能建立的所有连接。
+
+</details>
+
+<details>
+<summary><b>这和直接在终端里运行智能体有什么不同?</b></summary>
+
+每个智能体都有自己的工作树、分支和终端,同时在一个应用里获得差异审查、拉取请求、用量与额度、交接和手机遥控。智能体仍然是官方命令行。
+
+</details>
+
+<details>
+<summary><b>安装时 Windows 或 macOS 弹出警告。</b></summary>
+
+Windows 安装程序没有 Authenticode 签名,macOS 应用未经过公证。每个版本都会发布 SHA-256 校验值,方便你验证文件。
+
+</details>
+
+<details>
+<summary><b>我的数据存在哪里?</b></summary>
+
+在 `~/.noyce`,或 `NOYCE_HOME` 指定的文件夹。`~/.claude`、`~/.codex` 和 `~/.gemini` 下由智能体拥有的日志只会被读取。
+
+</details>
+
+<details>
+<summary><b>如何报告问题?</b></summary>
+
+使用状态栏里的旗标按钮,或提交 [issue](https://github.com/NoyceDev/noyce/issues/new/choose)。请不要粘贴包含私人提示、代码或密钥的原始智能体日志。
+
+</details>
+
+## 社区
+
+- 在 [Discussions](https://github.com/NoyceDev/noyce/discussions) 提问或分享想法。
+- 在 [Issues](https://github.com/NoyceDev/noyce/issues/new/choose) 报告 bug 或提出功能请求,也可以用适配器请求表单申请新的智能体。
+- 在 [good first issues](https://github.com/NoyceDev/noyce/contribute) 里寻找入门任务。
+
+## 参与贡献
+
+欢迎贡献。请阅读 [docs/CONTRIBUTING.md](../CONTRIBUTING.md)(需要 DCO 签名)、[SECURITY.md](../../SECURITY.md) 和 [CODE_OF_CONDUCT.md](../../CODE_OF_CONDUCT.md)。业务逻辑在 `crates/` 下的 Rust 中,应用是 `web/` 和 `apps/desktop/` 下的 TypeScript。
+
+<details>
+<summary>开发命令</summary>
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo deny check
+cd web && npm ci && npm test
+```
+
+</details>
+
+## 架构
+
+<details>
+<summary>crate 结构</summary>
+
+依赖方向:`core` <- `adapters`、`store`、`platform`、`pty` <- `ingest` <- `daemon` <- `cli`。
+
+```text
+crates/
+├── core        Domain types, pricing, quota math, routing, redactor (no I/O)
+├── adapters    Parsers for Claude Code, Codex, Antigravity and OpenCode logs
+├── store       SQLite schema, migrations and rollups
+├── platform    OS paths, process scan, window focus, autostart, sleep inhibition
+├── pty         Managed PTY host and prompt and limit state detection
+├── ingest      Filesystem watcher, reconciler and checkpoints
+├── daemon      axum HTTP and WebSocket API, IPC server, relay client, scheduler
+└── cli         The `noyce` binary
+
+web/            Website and the shared app (desktop, browser, website, Android)
+apps/desktop/   Electron shell and tray
+```
+
+</details>
+
+## 许可证
+
+Noyce 采用 [Apache License 2.0](../../LICENSE) 许可。名称和标志适用 [TRADEMARKS.md](../../TRADEMARKS.md)。
