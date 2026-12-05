@@ -517,7 +517,12 @@ async function start(): Promise<void> {
 
 // The data folder keeps its Gnomcode-era name so the browser profile, sign-ins and UI state
 // survive the rename. Electron would otherwise derive it from the package name (noyce-desktop).
-app.setPath('userData', path.join(app.getPath('appData'), 'gnomcode-desktop'));
+try {
+  app.setPath('userData', path.join(app.getPath('appData'), 'gnomcode-desktop'));
+} catch {
+  // Windows could not resolve %APPDATA% (broken profile or an overridden USERPROFILE): keep Electron's default data folder and say so, instead of crashing with an uncaught exception.
+  app.whenReady().then(() => dialog.showErrorBox('Noyce could not find your AppData folder', 'Windows did not report a valid AppData folder for this user, so Noyce is using a temporary data folder and your settings will not carry over. Check that the APPDATA and USERPROFILE environment variables point to an existing folder, then restart Noyce.')).catch(() => undefined);
+}
 app.setName('Noyce');
 // Dev runs use their own identity so electron.exe never claims the installed app's taskbar icon.
 if (process.platform === 'win32') app.setAppUserModelId(app.isPackaged ? 'app.gnomcode.desktop' : 'app.gnomcode.desktop.dev');
