@@ -2,6 +2,7 @@
 // Back/Forward and reloads keep your place.
 import { sidebarChatHits } from './message-search';
 import { explainServiceError } from '../ui/service-error';
+import { gatedRefresh, newRefreshGate } from './refresh-gate';
 import { Select, SelectOption } from '../ui/Select';
 import { getNotificationPermission, requestNotificationPermission, triggerServerPushTest } from '../../lib/notifications';
 import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -369,16 +370,25 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
   // Only the newest list read may land: an older read still in flight (a timer's, from before a
   // delete) must not put a deleted chat back on screen.
   const listRead = useRef(0);
+  // One round of list reads at a time: asks made meanwhile (a reply streaming in asks about once
+  // a second) become one more round after it, instead of piling up on a busy computer.
+  const listGate = useRef(newRefreshGate());
+  const latestRefresh = useRef<() => void>(() => undefined);
   const refresh = useCallback(() => {
     if (link === 'signed-out') return;
-    const read = ++listRead.current;
-    source.chats().then((list) => { if (read === listRead.current) setChats(list.filter((c) => !wasDeleted(source, c.id, c.hostedId))); })
-      .catch(() => { if (read === listRead.current) setChats((c) => c ?? []); });
-    source.limits().then((l) => { setLimits(l); setLimitsError(''); }).catch((e: Error) => { setLimitsError(e.message || 'no answer'); setLimits((l) => l ?? []); });
-    source.today().then(setToday).catch(() => undefined);
-    source.projects().then(setProjects).catch(() => undefined);
+    gatedRefresh(listGate.current, () => {
+      const read = ++listRead.current;
+      return Promise.allSettled([
+        source.chats().then((list) => { if (read === listRead.current) setChats(list.filter((c) => !wasDeleted(source, c.id, c.hostedId))); })
+          .catch(() => { if (read === listRead.current) setChats((c) => c ?? []); }),
+        source.limits().then((l) => { setLimits(l); setLimitsError(''); }).catch((e: Error) => { setLimitsError(e.message || 'no answer'); setLimits((l) => l ?? []); }),
+        source.today().then(setToday).catch(() => undefined),
+        source.projects().then(setProjects).catch(() => undefined),
+      ]);
+    }, () => latestRefresh.current());
     refreshDesktopAccount();
   }, [source, link, refreshDesktopAccount]);
+  latestRefresh.current = refresh;
   useEffect(() => {
     const sw = typeof navigator !== 'undefined' ? navigator.serviceWorker : undefined;
     if (!sw) return;
