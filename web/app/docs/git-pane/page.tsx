@@ -4,7 +4,7 @@ import { pageMetadata } from "../../../lib/seo";
 export const metadata = pageMetadata(
   "/docs/git-pane",
   "Use the Git Pane: Branches, Commits and Stashes | Noyce",
-  "Switch or create branches, stage single hunks and lines, commit with an agent-written message, pull, push, resolve conflicts and stash from the Git pane in a Noyce chat."
+  "Switch branches, stage single hunks and lines, commit with an agent-written message, pull, push, resolve conflicts and stash from the Git pane."
 );
 
 export default function Page() {

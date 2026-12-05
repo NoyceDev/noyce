@@ -1412,6 +1412,7 @@ pub(crate) fn with_attachments(prompt: Option<&str>, paths: &[String]) -> Option
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     fn local_sh(line: &str, stdin: &[u8]) -> std::process::Output {
         use std::io::Write as _;
         let mut child = std::process::Command::new("sh")
@@ -1431,6 +1432,7 @@ mod tests {
         child.wait_with_output().expect("wait")
     }
 
+    #[cfg(unix)]
     fn script(script: &str, args: &[&str], stdin: &[u8]) -> std::process::Output {
         local_sh(&crate::ssh_remote::remote_sh(script, args), stdin)
     }
@@ -1462,6 +1464,7 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&out.stdout), "patch\n");
     }
 
+    #[cfg(unix)]
     fn git(dir: &std::path::Path, args: &[&str]) -> String {
         let out = std::process::Command::new("git")
             .args([

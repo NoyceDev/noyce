@@ -173,8 +173,15 @@ fn find_in<'a>(entries: &'a [Entry], path: &Path) -> Option<&'a Entry> {
     entries
         .iter()
         .filter(|entry| {
+            // The saved folder may be a link to the real one (macOS keeps /var under /private/var).
             let folder = normalize(&entry.folder);
-            candidates.iter().any(|child| within(child, &folder))
+            let real = Path::new(&entry.folder)
+                .canonicalize()
+                .ok()
+                .map(|real| normalize(&real.to_string_lossy()));
+            candidates.iter().any(|child| {
+                within(child, &folder) || real.as_ref().is_some_and(|real| within(child, real))
+            })
         })
         .max_by_key(|entry| normalize(&entry.folder).len())
 }

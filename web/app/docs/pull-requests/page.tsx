@@ -4,7 +4,7 @@ import { pageMetadata, buildHowToJsonLd } from "../../../lib/seo";
 export const metadata = pageMetadata(
   "/docs/pull-requests",
   "Open and Review Pull Requests from Noyce | Noyce",
-  "Open a pull request from the Git pane, read review threads in a pull request tab, reply and resolve, send them to the agent, approve, mark ready and merge."
+  "Open a pull request from the Git pane, read and resolve review threads, send them to the agent, then approve, mark ready and merge."
 );
 
 const howto = buildHowToJsonLd("Open a pull request from Noyce", "Push the chat's branch and open a pull request on GitHub, GitLab or Bitbucket Cloud.", [
