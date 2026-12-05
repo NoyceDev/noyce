@@ -1,0 +1,7 @@
+#!/bin/sh
+# Remove the noyce link only if it still points into this package.
+set -e
+if [ -L /usr/bin/noyce ] && [ "$(readlink /usr/bin/noyce)" = /usr/lib/noyce-desktop/resources/bin/noyce ]; then
+  rm -f /usr/bin/noyce
+fi
+exit 0

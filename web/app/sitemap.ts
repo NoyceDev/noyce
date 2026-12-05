@@ -17,7 +17,7 @@ const pages: Array<[string, number]> = [
   ["/docs/terminals", 0.6], ["/docs/browser-pane", 0.6], ["/docs/devices-and-targets", 0.5], ["/docs/remote-ssh", 0.5], ["/docs/proof", 0.5],
   ["/docs/composer", 0.6], ["/docs/quick-actions", 0.5], ["/docs/plugins", 0.5], ["/docs/writing-plugins", 0.4], ["/docs/automations", 0.6], ["/docs/insights", 0.6],
   ["/docs/notifications", 0.6], ["/docs/settings-reference", 0.6], ["/docs/cli-reference", 0.7], ["/docs/mcp-tools", 0.6], ["/docs/mcp-servers", 0.7],
-  ["/docs/diagnostics", 0.6], ["/docs/handoff-evals", 0.5], ["/docs/export-chat", 0.6], ["/docs/updates", 0.5],
+  ["/docs/diagnostics", 0.6], ["/docs/handoff-evals", 0.5], ["/docs/export-chat", 0.6], ["/docs/updates", 0.5], ["/docs/uninstall", 0.5],
   ["/changelog", 0.6], ["/docs/privacy", 0.4], ["/privacy", 0.3], ["/terms", 0.3],
 ];
 
