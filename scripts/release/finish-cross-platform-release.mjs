@@ -188,7 +188,8 @@ if (!dryRun) {
   for (const [artifactDir, [platform, tarName]] of Object.entries(nativeTargets)) {
     const dest = path.join(extracted, platform);
     mkdirSync(dest, { recursive: true });
-    run(TAR, [...TAR_LOCAL, '-xzf', path.join(artifacts, artifactDir, tarName), '-C', dest]);
+    // Extract from inside dest: Git's tar mangles a Windows path given to -C, and --force-local covers only -f.
+    run(TAR, [...TAR_LOCAL, '-xzf', path.join(artifacts, artifactDir, tarName)], { cwd: dest });
     platformBins[platform] = path.join(dest, 'noyce');
   }
   platformBins['win32-arm64'] = path.join(artifacts, 'npm-extra-win32-arm64', 'noyce.exe');
