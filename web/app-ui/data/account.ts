@@ -133,7 +133,9 @@ export class AccountSource implements Source {
     }
     for (const p of byProvider.values()) {
       let worst = -1;
-      p.windows.forEach((w, i) => { if (worst < 0 || (w.remaining_pct ?? 101) < (p.windows[worst].remaining_pct ?? 101)) worst = i; });
+      // Same rule as the desktop: the window closest to running out, skipping one whose reset passed.
+      const left = (w: RawWindow) => (w.reset_passed ? null : w.remaining_pct) ?? 101;
+      p.windows.forEach((w, i) => { if (worst < 0 || left(w) < left(p.windows[worst])) worst = i; });
       p.headline_window = worst >= 0 ? worst : null;
     }
     return limitsFromViews([...byProvider.values()]);
