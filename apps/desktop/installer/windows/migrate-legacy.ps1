@@ -187,6 +187,10 @@ foreach ($dir in $squirrel) {
 # ---- Gnomcode 1.x native installs ----------------------------------------------------------------
 $nativeNames = '^(?i)(noyce|gnomcode|noyce-hook|gnomcode-hook)\.exe$|^(?i)(Noyce|Gnomcode)-Uninstall\.exe$|^(?i)(noyce|gnomcode)(-tray)?\.ico$|^(?i)(noyce|gnomcode)-mark\.png$|^(?i)(tray\.ps1|open-folder\.ps1|run-tray\.vbs|open-console\.vbs|open-dashboard\.vbs|LICENSE|THIRD_PARTY_NOTICES\.html|desktop)$'
 foreach ($dir in $native) {
+  # Registry entries may name the folder by its 8.3 short name (C:\Users\RUNNER~1\...). Read it now: once
+  # the folder is gone only the long name is left to compare against.
+  $dirForms = @($dir)
+  try { $short = (New-Object -ComObject Scripting.FileSystemObject).GetFolder($dir).ShortPath; if ($short) { $dirForms += $short } } catch {}
   if (Test-Path $dir) {
     $owned = @(Get-ChildItem -LiteralPath $dir -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -match $nativeNames })
     foreach ($item in $owned) { Remove-Item -LiteralPath $item.FullName -Recurse -Force -ErrorAction SilentlyContinue }
@@ -198,7 +202,7 @@ foreach ($dir in $native) {
     $menuKey = Join-Path $SoftwareKey $menu
     try {
       $command = (Get-ItemProperty -Path (Join-Path $menuKey 'command') -ErrorAction Stop).'(default)'
-      if ($command -and $command.IndexOf($dir, [StringComparison]::OrdinalIgnoreCase) -ge 0) { Remove-Item -Path $menuKey -Recurse -Force -ErrorAction SilentlyContinue }
+      if ($command -and ($dirForms | Where-Object { $command.IndexOf($_, [StringComparison]::OrdinalIgnoreCase) -ge 0 })) { Remove-Item -Path $menuKey -Recurse -Force -ErrorAction SilentlyContinue }
     } catch {}
   }
   Add-Result "removed=$dir"

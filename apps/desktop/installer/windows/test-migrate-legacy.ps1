@@ -81,8 +81,12 @@ class P { static void Main(string[] a) {
   Set-ItemProperty $run Gnomcode "`"$squirrelNoyce\app-2.0.0\noyce-desktop.exe`" --background"
   Set-ItemProperty $run Noyce "`"$squirrelNoyce\app-2.0.0\noyce-desktop.exe`" --background"
   Set-ItemProperty $run Other '"C:\Other\other.exe"'
-  Set-ItemProperty "$software\Classes\Directory\shell\Gnomcode\command" '(default)' "powershell.exe -File `"$native\open-folder.ps1`" -Folder `"%1`""
-  Set-ItemProperty "$software\Classes\Directory\Background\shell\Gnomcode\command" '(default)' "powershell.exe -File `"$native\open-folder.ps1`" -Folder `"%V`""
+  # Explorer menus written with the folder's 8.3 short name where the drive has one, as on GitHub's runners.
+  $nativeShort = $native
+  try { $nativeShort = (New-Object -ComObject Scripting.FileSystemObject).GetFolder($native).ShortPath } catch {}
+  Write-Output "     explorer menus name the 1.x folder as $nativeShort"
+  Set-ItemProperty "$software\Classes\Directory\shell\Gnomcode\command" '(default)' "powershell.exe -File `"$nativeShort\open-folder.ps1`" -Folder `"%1`""
+  Set-ItemProperty "$software\Classes\Directory\Background\shell\Gnomcode\command" '(default)' "powershell.exe -File `"$nativeShort\open-folder.ps1`" -Folder `"%V`""
   New-ItemProperty $envKey Path -PropertyType ExpandString -Value "%USERPROFILE%\bin;$native;C:\Tools" -Force | Out-Null
   $shell = New-Object -ComObject WScript.Shell
   function New-Shortcut($lnk, $target) { $s = $shell.CreateShortcut($lnk); $s.TargetPath = $target; $s.Save() }

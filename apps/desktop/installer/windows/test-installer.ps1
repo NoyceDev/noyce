@@ -37,6 +37,9 @@ function Install([string[]]$extra, [string]$log) {
 function PathEntries { $v = (Get-Item $envKey -ErrorAction SilentlyContinue); if ($v) { @(($v.GetValue('Path', '', 'DoNotExpandEnvironmentNames')) -split ';' | Where-Object { $_ }) } else { @() } }
 function RunValue { try { (Get-ItemProperty $runKey -Name Noyce -ErrorAction Stop).Noyce } catch { $null } }
 function ShortcutTarget($lnk) { (New-Object -ComObject WScript.Shell).CreateShortcut($lnk).TargetPath }
+# A shortcut records the long path; $Scratch may use the 8.3 short form (C:\Users\RUNNER~1\... on GitHub's
+# runners). Windows PowerShell expands short names of existing paths, so compare the expanded forms.
+function SamePath($a, $b) { if (-not $a -or -not $b) { return $false }; [IO.Path]::GetFullPath($a).Equals([IO.Path]::GetFullPath($b), [StringComparison]::OrdinalIgnoreCase) }
 
 New-Item -ItemType Directory -Force $Scratch | Out-Null
 $exe = Join-Path $dir 'noyce-desktop.exe'
@@ -54,8 +57,8 @@ try {
     Check ($entry.DisplayIcon -like "$exe*") "Apps entry icon ($($entry.DisplayIcon))"
     Check ($entry.UninstallString -like '*unins000.exe*') 'Apps entry uninstaller'
   }
-  Check ((ShortcutTarget (Join-Path $startMenu 'Noyce.lnk')) -eq $exe) 'Start menu shortcut'
-  Check ((ShortcutTarget (Join-Path $desktop 'Noyce.lnk')) -eq $exe) 'desktop shortcut'
+  Check (SamePath (ShortcutTarget (Join-Path $startMenu 'Noyce.lnk')) $exe) 'Start menu shortcut'
+  Check (SamePath (ShortcutTarget (Join-Path $desktop 'Noyce.lnk')) $exe) 'desktop shortcut'
   Check ((RunValue) -eq "`"$exe`" --background") "sign-in entry ($(RunValue))"
   Check ((PathEntries) -contains $bin) 'PATH entry for the noyce command'
 
