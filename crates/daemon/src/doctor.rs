@@ -878,7 +878,7 @@ pub(crate) async fn probe_one_cli(agent: &'static str) -> AgentCliStatus {
     }
 }
 
-async fn probe_agent_clis() -> Vec<AgentCliStatus> {
+pub(crate) async fn probe_agent_clis() -> Vec<AgentCliStatus> {
     let (claude, codex, agy) = tokio::join!(
         probe_one_cli("claude"),
         probe_one_cli("codex"),

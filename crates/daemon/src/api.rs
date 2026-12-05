@@ -46,6 +46,7 @@ mod report;
 mod sessions;
 mod settings;
 mod slack;
+mod support;
 mod sync;
 mod update;
 use account::*;
@@ -67,6 +68,7 @@ pub use report::*;
 pub use sessions::*;
 use settings::*;
 use slack::*;
+use support::*;
 use sync::*;
 use update::*;
 
@@ -158,6 +160,11 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/auth/oauth/start", post(auth_oauth_start_handler))
         .route("/health", get(health_handler))
         .route("/api/v1/doctor", get(doctor_handler))
+        .route(
+            "/api/v1/support/diagnostics",
+            get(support_diagnostics_handler),
+        )
+        .route("/api/v1/support/report", post(support_report_handler))
         .route("/api/v1/onboarding/status", get(onboarding_status_handler))
         .route(
             "/api/v1/onboarding/state",
