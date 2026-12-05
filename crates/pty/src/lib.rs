@@ -1829,6 +1829,9 @@ fn setup_marks(agent: &str) -> (&'static [&'static str], &'static [&'static str]
                 "trust this folder?",
                 "skip until next version",
                 "enter to submit answer",
+                // First-run sign-in screen (seen live 2026-12-05, Codex with no usable sign-in).
+                "sign in with chatgpt",
+                "sign in with device code",
             ],
             &["? for shortcuts"],
             false,
@@ -3530,6 +3533,13 @@ mod tests {
         screen.extend_from_slice(b"\x1b[2J\x1b[H? for shortcuts");
         assert!(!startup_needs_setup("codex", &screen));
         assert_eq!(blocker("codex", &screen), None);
+    }
+
+    #[test]
+    fn codex_sign_in_screen_blocks_chat_instead_of_showing_working() {
+        let screen = b"  Welcome to Codex, OpenAI's command-line coding agent\r\n  Choose how you want to use Codex.\r\n> 1. Sign in with ChatGPT\r\n  2. Sign in with Device Code\r\n  3. Sign in another way".to_vec();
+        assert!(startup_needs_setup("codex", &screen));
+        assert_eq!(blocker("codex", &screen), Some(SetupBlocker::Setup));
     }
 
     #[test]

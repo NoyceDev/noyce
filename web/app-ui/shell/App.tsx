@@ -1,6 +1,7 @@
 // The app frame shared by desktop, web and phone. Navigation lives in the URL hash so
 // Back/Forward and reloads keep your place.
 import { sidebarChatHits } from './message-search';
+import { explainServiceError } from '../ui/service-error';
 import { Select, SelectOption } from '../ui/Select';
 import { getNotificationPermission, requestNotificationPermission, triggerServerPushTest } from '../../lib/notifications';
 import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -80,7 +81,7 @@ function ApprovalBar({ source, chats, activeChat, onOpen }: { source: Source; ch
     let live = true;
     let misses = 0;
     const load = () => source.approvals().then((all) => { misses = 0; if (live) { setPending(all); setPollError(''); } })
-      .catch((e: Error) => { misses += 1; if (live && misses >= 2) setPollError(e?.message || 'the connection did not answer'); });
+      .catch((e: Error) => { misses += 1; if (live && misses >= 2) setPollError(explainServiceError(e, 'Noyce', 'the connection did not answer').text); });
     load();
     const timer = window.setInterval(load, 4000);
     return () => { live = false; window.clearInterval(timer); };
@@ -112,7 +113,7 @@ function ApprovalBar({ source, chats, activeChat, onOpen }: { source: Source; ch
         );
       })}
       {hidden.length > 0 && <button type="button" className="btn" onClick={() => onOpen(hidden[0].chatId)}>{hidden.length} more waiting</button>}
-      {pollError && <p className="error small" role="alert">Could not check approvals: {pollError}. Retrying.</p>}
+      {pollError && <p className="error small" role="alert">Could not check approvals. {pollError} Retrying.</p>}
       {failed && <p className="error small" role="alert">{failed}</p>}
     </section>
   );
@@ -294,7 +295,7 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
     if (source.kind !== 'local' || !source.desktop) return;
     source.desktop.get<DesktopAccountSession>('auth/session')
       .then((session) => setDesktopAccount(desktopAccountState(session)))
-      .catch((e: unknown) => setDesktopAccount(desktopAccountState(null, e instanceof Error ? e.message : 'Could not check account status')));
+      .catch((e: unknown) => setDesktopAccount(desktopAccountState(null, explainServiceError(e, 'The desktop', 'Could not check account status').text)));
   }, [source]);
   useEffect(() => {
     if (source.kind !== 'local' || !source.desktop) return;
@@ -582,7 +583,7 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
         <section className="notice account-banner" role="status" aria-label="Account status">
           <div className="grow">
             <b>Could not read your account status</b>
-            <div className="set-desc">The desktop did not answer ({desktopAccount.error}), so Phone Remote may be paused. Retry, or check Settings, Diagnostics.</div>
+            <div className="set-desc">{desktopAccount.error} Phone Remote may be paused. Retry, or check Settings, Diagnostics.</div>
           </div>
           <button type="button" className="btn primary" onClick={refreshDesktopAccount}>Retry</button>
         </section>

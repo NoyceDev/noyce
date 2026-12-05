@@ -716,6 +716,36 @@ async fn out(top: &Path, args: &[&str]) -> String {
     }
 }
 
+/// How many bytes of a new file the agent is shown.
+const NEW_FILE_PREVIEW: u64 = 8 * 1024;
+
+/// The line count and a diff-style preview of a file git does not track yet, so the agent sees
+/// what the file contains instead of an empty entry.
+fn new_file_preview(top: &Path, path: &str) -> (u32, String) {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    let read = std::fs::File::open(top.join(path))
+        .and_then(|file| file.take(NEW_FILE_PREVIEW).read_to_end(&mut bytes));
+    if read.is_err() {
+        return (0, format!("\nNew file not yet tracked: {path}\n"));
+    }
+    if bytes.contains(&0) {
+        return (0, format!("\nNew binary file not yet tracked: {path}\n"));
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let lines: Vec<&str> = text.lines().collect();
+    let mut preview = format!(
+        "\ndiff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{} @@\n",
+        lines.len()
+    );
+    for line in &lines {
+        preview.push('+');
+        preview.push_str(line);
+        preview.push('\n');
+    }
+    (u32::try_from(lines.len()).unwrap_or(u32::MAX), preview)
+}
+
 /// The staged changes, or every change when nothing is staged.
 pub(crate) async fn working_changes(top: &Path) -> Changes {
     let branch = out(top, &["symbolic-ref", "--short", "-q", "HEAD"]).await;
@@ -749,13 +779,14 @@ pub(crate) async fn working_changes(top: &Path) -> Changes {
     if !staged {
         let untracked = out(top, &["ls-files", "--others", "--exclude-standard"]).await;
         for path in untracked.lines().filter(|l| !l.is_empty()).take(50) {
+            let (added, preview) = new_file_preview(top, path);
             files.push(DiffFileStat {
                 path: path.to_owned(),
-                added: 0,
+                added,
                 deleted: 0,
                 status: "A".to_owned(),
             });
-            diff.push_str(&format!("\nNew file not yet tracked: {path}"));
+            diff.push_str(&preview);
         }
     }
     let file_list = files
@@ -885,6 +916,20 @@ mod tests {
         let prepared = prepare_diff(&big);
         assert!(prepared.len() < MAX_PROMPT_DIFF + 200);
         assert!(prepared.contains("cut here"));
+    }
+
+    #[test]
+    fn new_untracked_files_show_their_content_to_the_agent() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("hello.txt"), "hi\nok\n").unwrap();
+        std::fs::write(dir.path().join("pic.bin"), [0u8, 1, 2]).unwrap();
+        let (added, preview) = new_file_preview(dir.path(), "hello.txt");
+        assert_eq!(added, 2);
+        assert!(preview.contains("+hi\n+ok\n"), "{preview}");
+        let (added, preview) = new_file_preview(dir.path(), "pic.bin");
+        assert_eq!(added, 0);
+        assert!(preview.contains("binary"), "{preview}");
+        assert_eq!(new_file_preview(dir.path(), "gone.txt").0, 0);
     }
 
     #[test]
