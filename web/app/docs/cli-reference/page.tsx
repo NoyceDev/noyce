@@ -27,7 +27,7 @@ export default function Page() {
       <section>
         <h2>{"Before you start"}</h2>
         <ul>
-          <li>{"The command is noyce. The old gnomcode command still runs noyce for now and prints a note once a day; switch your scripts to noyce."}</li>
+          <li>{"The command is noyce. Older scripts that call the previous command name keep working for now; switch them to noyce."}</li>
           <li>{"--db PATH uses another SQLite database. The default is state.db in the Noyce data folder, ~/.noyce unless NOYCE_HOME is set."}</li>
           <li>{"Commands marked daemon need the Noyce daemon running, which it is while the desktop app is open. Others read the local database directly."}</li>
         </ul>

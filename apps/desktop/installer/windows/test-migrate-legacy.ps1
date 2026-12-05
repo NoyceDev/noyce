@@ -79,6 +79,7 @@ class P { static void Main(string[] a) {
   Set-ItemProperty "$uninstall\SomethingElse" DisplayName 'Another app'
   Set-ItemProperty "$uninstall\SomethingElse" UninstallString '"C:\Other\Update.exe" --uninstall'
   Set-ItemProperty $run Gnomcode "`"$squirrelNoyce\app-2.0.0\noyce-desktop.exe`" --background"
+  Set-ItemProperty $run Noyce "`"$squirrelNoyce\app-2.0.0\noyce-desktop.exe`" --background"
   Set-ItemProperty $run Other '"C:\Other\other.exe"'
   Set-ItemProperty "$software\Classes\Directory\shell\Gnomcode\command" '(default)' "powershell.exe -File `"$native\open-folder.ps1`" -Folder `"%1`""
   Set-ItemProperty "$software\Classes\Directory\Background\shell\Gnomcode\command" '(default)' "powershell.exe -File `"$native\open-folder.ps1`" -Folder `"%V`""
@@ -131,6 +132,7 @@ class P { static void Main(string[] a) {
   Check ($result -contains 'autostart=1') 'reported that sign-in start was on'
   $runValues = Get-ItemProperty $run
   Check ($null -eq $runValues.Gnomcode) 'removed the Run entry that pointed at the old install'
+  Check ($null -eq $runValues.Noyce) 'removed the Noyce Run entry that pointed at the old install'
   Check ($runValues.Other -eq '"C:\Other\other.exe"') 'kept other Run entries'
   Check (-not (Test-Path "$uninstall\noyce")) 'removed the Squirrel Noyce Apps entry'
   Check (-not (Test-Path "$uninstall\gnomcode")) 'removed the Squirrel Gnomcode Apps entry'

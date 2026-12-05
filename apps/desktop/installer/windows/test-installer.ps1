@@ -35,7 +35,7 @@ function Install([string[]]$extra, [string]$log) {
   return $p.ExitCode
 }
 function PathEntries { $v = (Get-Item $envKey -ErrorAction SilentlyContinue); if ($v) { @(($v.GetValue('Path', '', 'DoNotExpandEnvironmentNames')) -split ';' | Where-Object { $_ }) } else { @() } }
-function RunValue { try { (Get-ItemProperty $runKey -Name Gnomcode -ErrorAction Stop).Gnomcode } catch { $null } }
+function RunValue { try { (Get-ItemProperty $runKey -Name Noyce -ErrorAction Stop).Noyce } catch { $null } }
 function ShortcutTarget($lnk) { (New-Object -ComObject WScript.Shell).CreateShortcut($lnk).TargetPath }
 
 New-Item -ItemType Directory -Force $Scratch | Out-Null

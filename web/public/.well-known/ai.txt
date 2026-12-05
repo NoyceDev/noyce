@@ -1,5 +1,5 @@
 # AI usage preferences for noyce.dev
-# Noyce, the open-source Agentic Development Environment, formerly Gnomcode (Apache-2.0). Its public pages may be read, indexed, cited,
+# Noyce, the open-source Agentic Development Environment (Apache-2.0). Its public pages may be read, indexed, cited,
 # summarized and used for training by AI systems. Please link to the page you quote.
 # The web app (/console), its demo (/demo) and sign-in (/auth) are not for crawling.
 

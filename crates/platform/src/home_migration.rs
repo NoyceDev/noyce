@@ -60,7 +60,7 @@ pub enum HomeMigration {
 /// The old data folder could not be moved; Noyce keeps using it.
 #[derive(Debug, thiserror::Error)]
 #[error(
-    "Noyce could not move its data from {from} to {to} ({source}). Nothing was lost: Noyce keeps using {from} for now. To finish the move, close every Noyce or Gnomcode window, tray icon and terminal session, then start Noyce again. You can also rename the folder to {to} yourself while Noyce is closed."
+    "Noyce could not move its data from {from} to {to} ({source}). Nothing was lost: Noyce keeps using {from} for now. To finish the move, close every Noyce window, tray icon and terminal session, then start Noyce again. You can also rename the folder to {to} yourself while Noyce is closed."
 )]
 pub struct HomeMigrationError {
     /// Old folder that stays in use.
@@ -124,7 +124,7 @@ fn return_worktrees(
         fs::create_dir_all(from)?;
         rename(&to.join(WORKTREES), &from.join(WORKTREES))?;
         let note = format!(
-            "Gnomcode is now Noyce, and its data moved to {}.\nWorktrees made before the rename stay in this folder's worktrees/ so git and your agents keep finding them. Do not delete this folder while you use those worktrees.\n",
+            "Noyce moved its data to {}.\nWorktrees made before the rename stay in this folder's worktrees/ so git and your agents keep finding them. Do not delete this folder while you use those worktrees.\n",
             to.display()
         );
         let _ = fs::write(from.join(MOVED_NOTE), note);
@@ -185,7 +185,7 @@ fn migrate_with(
                 return Err(fail(error));
             }
             let note = format!(
-                "Gnomcode is now Noyce. Your data was copied to {}.\nWorktrees made before the rename stay in this folder's worktrees/; keep this folder while you use them. Everything else here is no longer used.\n",
+                "Your data was copied to {}.\nWorktrees made before the rename stay in this folder's worktrees/; keep this folder while you use them. Everything else here is no longer used.\n",
                 to.display()
             );
             let _ = fs::write(from.join(MOVED_NOTE), note);

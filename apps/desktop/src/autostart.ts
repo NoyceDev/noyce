@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import * as path from 'node:path';
 
@@ -10,9 +10,71 @@ export interface LoginItemAppAdapter {
 
 const WIN_RUN_KEY = String.raw`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`;
 const WIN_APPROVED_KEY = String.raw`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run`;
-// Registered names predate the rename. Keeping them keeps the user's on/off choice (and any
-// StartupApproved override) across the upgrade; the visible name is Noyce.
-const WIN_VALUE_NAME = 'Gnomcode';
+const WIN_VALUE_NAME = 'Noyce';
+// Value and file names written by earlier versions. They are moved to the Noyce names on first use,
+// keeping the user's on/off choice, and then removed.
+const LEGACY_WIN_VALUE_NAME = 'Gnomcode';
+const LEGACY_LINUX_FILE = 'gnomcode.desktop';
+
+export type RegRunner = (args: string[]) => string;
+
+const runReg: RegRunner = (args) =>
+  execFileSync('reg.exe', args, { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+
+let windowsMigrated = false;
+
+/** Moves an older Run value (and its StartupApproved on/off flag) to the Noyce value name. */
+export function migrateWindowsAutostart(run: RegRunner = runReg): void {
+  let command: string | null;
+  try {
+    command = parseWindowsRegQueryValue(run(['query', WIN_RUN_KEY, '/v', LEGACY_WIN_VALUE_NAME]), LEGACY_WIN_VALUE_NAME);
+  } catch {
+    return;
+  }
+  if (!command) return;
+  let flag: string | null;
+  try {
+    flag = parseWindowsRegQueryValue(run(['query', WIN_APPROVED_KEY, '/v', LEGACY_WIN_VALUE_NAME]), LEGACY_WIN_VALUE_NAME);
+  } catch {
+    flag = null; // No StartupApproved override: the entry was enabled.
+  }
+  try {
+    run(['add', WIN_RUN_KEY, '/v', WIN_VALUE_NAME, '/t', 'REG_SZ', '/d', command, '/f']);
+    if (flag) run(['add', WIN_APPROVED_KEY, '/v', WIN_VALUE_NAME, '/t', 'REG_BINARY', '/d', flag, '/f']);
+  } catch {
+    return; // Keep the old value so the choice is not lost; try again next time.
+  }
+  for (const key of [WIN_RUN_KEY, WIN_APPROVED_KEY]) {
+    try {
+      run(['delete', key, '/v', LEGACY_WIN_VALUE_NAME, '/f']);
+    } catch {
+      // Already gone.
+    }
+  }
+}
+
+/** Renames an older Linux autostart file to noyce.desktop, or drops it when the new one exists. */
+export function migrateLinuxAutostart(env: NodeJS.ProcessEnv = process.env, home: string = homedir()): void {
+  const next = linuxDesktopFilePath(env, home);
+  const old = path.join(path.dirname(next), LEGACY_LINUX_FILE);
+  if (!existsSync(old)) return;
+  try {
+    if (existsSync(next)) rmSync(old, { force: true });
+    else renameSync(old, next);
+  } catch {
+    // Leave it in place; the next call retries.
+  }
+}
+
+function migrateLegacyAutostart(platform: NodeJS.Platform, env: NodeJS.ProcessEnv, home: string): void {
+  if (platform === 'win32') {
+    if (windowsMigrated) return;
+    windowsMigrated = true;
+    migrateWindowsAutostart();
+  } else if (platform === 'linux') {
+    migrateLinuxAutostart(env, home);
+  }
+}
 
 export function parseWindowsRegQueryValue(stdout: string, valueName = WIN_VALUE_NAME): string | null {
   const escaped = valueName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -33,7 +95,7 @@ export function windowsAutostartCommand(execPath: string): string {
 
 export function linuxDesktopFilePath(env: NodeJS.ProcessEnv = process.env, home: string = homedir()): string {
   const configRoot = env.XDG_CONFIG_HOME?.trim() || path.join(home, '.config');
-  return path.join(configRoot, 'autostart', 'gnomcode.desktop');
+  return path.join(configRoot, 'autostart', 'noyce.desktop');
 }
 
 export function renderLinuxDesktopEntry(execPath: string): string {
@@ -47,6 +109,7 @@ export function getLoginItemEnabled(
   env: NodeJS.ProcessEnv = process.env,
   home: string = homedir(),
 ): boolean {
+  migrateLegacyAutostart(platform, env, home);
   if (platform === 'win32') {
     try {
       const runOut = execFileSync('reg.exe', ['query', WIN_RUN_KEY, '/v', WIN_VALUE_NAME], {
@@ -90,6 +153,7 @@ export function setLoginItemEnabled(
   env: NodeJS.ProcessEnv = process.env,
   home: string = homedir(),
 ): boolean {
+  migrateLegacyAutostart(platform, env, home);
   if (platform === 'win32') {
     if (enabled) {
       execFileSync(

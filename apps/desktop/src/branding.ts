@@ -2,7 +2,6 @@
 export const branding = {
   "productName": "Noyce",
   "description": "Noyce, the open-source Agentic Development Environment",
-  "formerName": "Gnomcode",
   "baseUrl": "https://noyce.dev",
   "sourceRepository": "https://github.com/NoyceDev/noyce",
   "releasesRepository": "https://github.com/NoyceDev/noyce",

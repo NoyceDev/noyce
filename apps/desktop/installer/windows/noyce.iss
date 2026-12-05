@@ -232,12 +232,28 @@ begin
   Result := '"' + ExpandConstant('{app}') + '\noyce-desktop.exe" --background';
 end;
 
-{ The Run value keeps its Gnomcode-era name, so the in-app setting and Task Manager choices carry over. }
-function RunValuePointsInto(Root, Dir: String): Boolean;
+{ The sign-in entry is the Run value "Noyce", the name the in-app setting uses. Builds before 2.0 wrote
+  "Gnomcode"; it is still read so an older entry is recognised, and it is replaced by "Noyce". }
+const
+  RunValueName = 'Noyce';
+  LegacyRunValueName = 'Gnomcode';
+
+function RunValueOf(Root, Name, Dir: String): Boolean;
 var
   Command: String;
 begin
-  Result := RegQueryStringValue(HKCU, RunKey(Root), 'Gnomcode', Command) and PathUnder(CommandProgram(Command), Dir);
+  Result := RegQueryStringValue(HKCU, RunKey(Root), Name, Command) and PathUnder(CommandProgram(Command), Dir);
+end;
+
+function RunValuePointsInto(Root, Dir: String): Boolean;
+begin
+  Result := RunValueOf(Root, RunValueName, Dir) or RunValueOf(Root, LegacyRunValueName, Dir);
+end;
+
+procedure RemoveRunValuesFor(Root, Dir: String);
+begin
+  if RunValueOf(Root, RunValueName, Dir) then RegDeleteValue(HKCU, RunKey(Root), RunValueName);
+  if RunValueOf(Root, LegacyRunValueName, Dir) then RegDeleteValue(HKCU, RunKey(Root), LegacyRunValueName);
 end;
 
 function LegacyInstallFound: Boolean;
@@ -256,7 +272,8 @@ var
 begin
   R := LegacyRoot;
   Result := False;
-  if RegQueryStringValue(HKCU, RunKey(Sandbox), 'Gnomcode', Command) then
+  if RegQueryStringValue(HKCU, RunKey(Sandbox), RunValueName, Command) or
+    RegQueryStringValue(HKCU, RunKey(Sandbox), LegacyRunValueName, Command) then
     Result := PathUnder(CommandProgram(Command), R + '\noyce') or PathUnder(CommandProgram(Command), R + '\gnomcode');
 end;
 
@@ -425,9 +442,13 @@ begin
   if CurStep <> ssPostInstall then Exit;
   { Sign-in entry. A silent update keeps an entry that was on; the wizard follows the checkbox. }
   if WizardIsTaskSelected('autostart') or (WizardSilent and (LegacyAutostart or RunValuePointsInto(Sandbox, ExpandConstant('{app}')))) then
-    RegWriteStringValue(HKCU, RunKey(Sandbox), 'Gnomcode', AutostartCommand)
+  begin
+    if RunValueOf(Sandbox, LegacyRunValueName, ExpandConstant('{app}')) then
+      RegDeleteValue(HKCU, RunKey(Sandbox), LegacyRunValueName);
+    RegWriteStringValue(HKCU, RunKey(Sandbox), RunValueName, AutostartCommand);
+  end
   else if (not WizardSilent) and RunValuePointsInto(Sandbox, ExpandConstant('{app}')) then
-    RegDeleteValue(HKCU, RunKey(Sandbox), 'Gnomcode');
+    RemoveRunValuesFor(Sandbox, ExpandConstant('{app}'));
   { The noyce command for terminals. }
   Bin := ExpandConstant('{app}\resources\bin');
   if WizardIsTaskSelected('addtopath') then
@@ -462,7 +483,6 @@ begin
   Root := GetIniString('Setup', 'Sandbox', '', App + '\setup-options.ini');
   StopRunningCopies(App);
   { Remove the sign-in entry only when it starts this copy (the in-app toggle writes the same value). }
-  if RunValuePointsInto(Root, App) then
-    RegDeleteValue(HKCU, RunKey(Root), 'Gnomcode');
+  RemoveRunValuesFor(Root, App);
   SetPathEntry(Root, App + '\resources\bin', False);
 end;

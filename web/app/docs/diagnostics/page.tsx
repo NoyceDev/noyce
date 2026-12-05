@@ -38,7 +38,7 @@ export default function Page() {
           <li>{"Daemon: WARN when it is not running. FAIL when its record exists but it does not answer: quit Noyce and start it again."}</li>
           <li>{"Disk space: WARN under 5 GB available in the Noyce data folder or the repository, FAIL under 100 MB."}</li>
           <li>{"Keep-awake: WARN when keep-awake cannot work, for example when NOYCE_KEEP_AWAKE=0 is set or systemd-inhibit is missing on Linux."}</li>
-          <li>{"Data folder: shown only while data still sits in the old .gnomcode folder. Quit Gnomcode, then start Noyce to finish the move."}</li>
+          <li>{"Data folder: shown only while data still sits in an older folder. Quit any older version of the app, then start Noyce to finish the move."}</li>
         </ul>
       </section>
       <section>

@@ -284,8 +284,8 @@ async fn main() -> Result<()> {
     ) {
         match noyce_platform::migrate_legacy_home() {
             Ok(noyce_platform::home_migration::HomeMigration::Deferred { from }) => eprintln!(
-                "Noyce did not move your data from {} yet: Gnomcode is still running from that folder. \
-                 Quit Gnomcode from its tray or menu bar icon, then start Noyce again to finish.",
+                "Noyce did not move your data from {} yet: an older version is still running from that folder. \
+                 Quit it from its tray or menu bar icon, then start Noyce again to finish.",
                 from.display()
             ),
             Ok(_) => {}
@@ -1424,9 +1424,10 @@ if ($UserPath -notlike "*$InstallDir*") {{
 $RunKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
 $DesktopExe = "$InstallDir\desktop\noyce-desktop.exe"
 $AutostartCmd = if (Test-Path $DesktopExe) {{ "`"$DesktopExe`" --background" }} else {{ "wscript.exe `"$InstallDir\run-tray.vbs`"" }}
-Set-ItemProperty -Path $RunKey -Name "Gnomcode" -Value $AutostartCmd -Force
+Set-ItemProperty -Path $RunKey -Name "Noyce" -Value $AutostartCmd -Force
+Remove-ItemProperty -Path $RunKey -Name "Gnomcode" -ErrorAction SilentlyContinue
 $ApprovedKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
-if (Test-Path $ApprovedKey) {{ Remove-ItemProperty -Path $ApprovedKey -Name "Gnomcode" -ErrorAction SilentlyContinue }}
+if (Test-Path $ApprovedKey) {{ Remove-ItemProperty -Path $ApprovedKey -Name "Gnomcode" -ErrorAction SilentlyContinue; Remove-ItemProperty -Path $ApprovedKey -Name "Noyce" -ErrorAction SilentlyContinue }}
 $WshShell = New-Object -ComObject WScript.Shell
 $DesktopDir = [Environment]::GetFolderPath("Desktop")
 foreach ($old in @("$DesktopDir\Gnomcode Console.lnk", "$DesktopDir\Gnomcode.lnk", "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Gnomcode Console.lnk")) {{

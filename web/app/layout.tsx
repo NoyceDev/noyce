@@ -40,7 +40,7 @@ export default function RootLayout({
         <meta name="apple-mobile-web-app-capable" content="yes" />
         <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
         <link rel="apple-touch-icon" href="/icons/noyce-192.png" />
-        {/* Gnomcode is now Noyce. Before any app code runs, copy gnomcode-* storage (app lock, theme,
+        {/* Before any app code runs, copy older storage (app lock, theme,
             quick actions, pairing state) to the noyce-* names once, so nobody loses a setting or their lock. */}
         <script dangerouslySetInnerHTML={{ __html: `(function(){[window.localStorage,window.sessionStorage].forEach(function(s){try{var k=[],i,o,n;for(i=0;i<s.length;i++){o=s.key(i);if(o&&o.indexOf('gnomcode')===0)k.push(o);}for(i=0;i<k.length;i++){n='noyce'+k[i].slice(8);if(s.getItem(n)===null)s.setItem(n,s.getItem(k[i]));}}catch(_){}});})();` }} />
         <script dangerouslySetInnerHTML={{ __html: `(function(){try{var t=localStorage.getItem('noyce-theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t;if(localStorage.getItem('noyce-contrast')==='high')document.documentElement.dataset.contrast='high';}catch(_){}})();` }} />

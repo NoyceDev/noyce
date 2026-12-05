@@ -33,7 +33,7 @@
 //   7. Deploys the website to production (`vercel deploy --prod`).
 //   8. Publishes every npm package (platform packages first, the `@noycedev/cli`
 //      launcher last) unless --no-publish is passed, then deprecates the
-//      Gnomcode-era packages (`gnomcode`, `@gnomcode/cli-*`) with a pointer to it. npm's own web/2FA publish
+//      pre-rename packages (`gnomcode`, `@gnomcode/cli-*`, hidden package names) with a pointer to it. npm's own web/2FA publish
 //      approval, when the account requires it, is NOT something this script
 //      can click through — it waits, same as a human running the command
 //      would, and the person must approve it in their browser.
@@ -121,7 +121,7 @@ try { run('git', ['rev-parse', `v${version}`]); } catch { tagExists = false; }
 if (!tagExists) throw new Error(`Tag v${version} not found. The version-bump commit should already be tagged.`);
 log('setup', 'preconditions OK: signed Windows assets present, main up to date, tag exists');
 
-const stage = mkdtempSync(path.join(os.tmpdir(), 'gnomcode-release-'));
+const stage = mkdtempSync(path.join(os.tmpdir(), 'noyce-release-'));
 const artifacts = path.join(stage, 'artifacts');
 const final = path.join(stage, 'final');
 mkdirSync(artifacts, { recursive: true });
@@ -342,15 +342,15 @@ if (!dryRun) {
       execFileSync('npm', ['publish', `./${dir}`, '--access', 'public'], { cwd: npmDir, stdio: 'inherit', shell: process.platform === 'win32' });
     }
     log('publish', 'all npm packages published');
-    // Gnomcode is now Noyce: point the Gnomcode-era packages at the new one. Only after the new
+    // Point the pre-rename packages at the new one. Only after the new
     // launcher is live at this version, so the pointer never names a package that is not there yet.
     const launcher = JSON.parse(readFileSync(path.join(npmDir, 'noyce', 'package.json'), 'utf8')).name;
     let live = '';
     try { live = execFileSync('npm', ['view', launcher, 'version'], { encoding: 'utf8', shell: process.platform === 'win32' }).trim(); } catch { /* not visible yet */ }
     if (live !== version) {
-      log('deprecate', `${launcher}@${version} is not visible on npm yet; re-run later to deprecate the Gnomcode packages`);
+      log('deprecate', `${launcher}@${version} is not visible on npm yet; re-run later to deprecate the pre-rename packages`);
     } else {
-      const notice = `Gnomcode is now Noyce. Install the new package instead: npm install -g ${launcher}`;
+      const notice = `This package has moved. Install ${launcher} instead: npm install -g ${launcher}`;
       const legacy = ['gnomcode', ...readdirSync(path.join(npmDir, 'platform')).map((target) => `@gnomcode/cli-${target}`)];
       for (const name of legacy) {
         let current = '';

@@ -10,7 +10,7 @@ import { syncNativeBars } from "../lib/theme";
 const MOVED_DISMISSED = "noyce-moved-notice-dismissed";
 
 /**
- * The Android app moved from gnomcode.vercel.app to noyce.dev with the rename. Its sign-in and pairing
+ * The Android app moved to noyce.dev from its earlier address (moved=gnomcode is a hidden URL flag). Its sign-in and pairing
  * key stayed with the old address (the key cannot be exported), so the first launch after the update
  * opens /console?moved=gnomcode and this explains the one-time sign-in and re-pair.
  */
@@ -32,7 +32,7 @@ function MovedNotice() {
   return (
     <div className="gc-moved-notice" role="status">
       <p>
-        <strong>Gnomcode is now Noyce.</strong> Sign in and pair your desktop again to reconnect this phone.
+        <strong>This app has a new home.</strong> Sign in and pair your desktop again to reconnect this phone.
         Your chats and history are safe on your desktop. If you used an app lock, set it again in Settings.
       </p>
       <button type="button" onClick={dismiss}>Got it</button>

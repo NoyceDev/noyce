@@ -1,4 +1,4 @@
-//! Deprecated `gnomcode` command, kept for two releases after Gnomcode became Noyce.
+//! Deprecated pre-rename command name, kept for two releases so existing scripts and hooks keep working.
 //!
 //! Prints a one-line notice to stderr at most once a day (never on stdout, never for the
 //! internal hook, status line, session host or MCP subcommands), then runs the sibling
@@ -19,7 +19,7 @@ fn main() {
         .map(|exe| exe.with_file_name(if cfg!(windows) { "noyce.exe" } else { "noyce" }));
     let Some(engine) = engine else {
         eprintln!(
-            "gnomcode is now noyce, but the location of this program could not be read. Run noyce directly."
+            "This command name has been replaced by noyce, but the location of this program could not be read. Run noyce directly."
         );
         exit(1);
     };
@@ -30,7 +30,7 @@ fn main() {
         Ok(status) => exit(status.code().unwrap_or(1)),
         Err(error) => {
             eprintln!(
-                "gnomcode is now noyce, but {} could not be started ({error}). Reinstall Noyce, then run noyce.",
+                "This command name has been replaced by noyce, but {} could not be started ({error}). Reinstall Noyce, then run noyce.",
                 engine.display()
             );
             exit(1);
@@ -49,6 +49,6 @@ fn notice_once_a_day() {
     }
     let _ = std::fs::write(&stamp, &today);
     eprintln!(
-        "Note: Gnomcode is now Noyce. The gnomcode command still works for now but will be removed in a future release; use noyce instead."
+        "Note: this command name still works for now but will be removed in a future release; use noyce instead."
     );
 }

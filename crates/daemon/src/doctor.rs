@@ -699,11 +699,11 @@ fn check_legacy_data_folder(home: &Path) -> Option<DoctorCheck> {
         label: "Data folder".into(),
         status: CheckStatus::Warn,
         summary: format!(
-            "Data is still in the old Gnomcode folder {} because it could not be moved to .noyce yet",
+            "Data is still in the older folder {} because it could not be moved to .noyce yet",
             home.display()
         ),
         fix: Some(
-            "Close every Noyce or Gnomcode window, tray icon and terminal session, then start Noyce again to finish the move. Nothing is lost meanwhile."
+            "Close every Noyce window, tray icon and terminal session, then start Noyce again to finish the move. Nothing is lost meanwhile."
                 .into(),
         ),
         details: None,

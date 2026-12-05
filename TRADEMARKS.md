@@ -1,8 +1,8 @@
 # Trademark policy
 
 The Noyce source code is licensed under the Apache License 2.0. The license does not grant any rights to
-the name "Noyce" or the Noyce logo (Apache-2.0 section 6). The same applies to the project's former
-names, "Gnomcode", "FleetHUD" and "Spawnt". This policy explains how you may use them.
+the name "Noyce" or the Noyce logo (Apache-2.0 section 6). The same applies to any earlier names of the project. This policy explains how you may use
+them.
 
 ## You may
 

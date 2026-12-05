@@ -11,9 +11,9 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const read = (relative) => readFileSync(path.join(root, relative), 'utf8');
 const branding = JSON.parse(read('web/branding.json'));
 
-test('branding holds the one description and the former name', () => {
+test('branding holds the one description', () => {
   assert.equal(branding.description, `${branding.productName}, the open-source Agentic Development Environment`);
-  assert.equal(branding.formerName, 'Gnomcode');
+  assert.equal(branding.formerName, undefined);
 });
 
 test('packages, store manifests and installers repeat the description word for word', () => {
@@ -42,11 +42,11 @@ test('site pages and machine-readable summaries read the description from brandi
   for (const file of files) assert.match(read(file), /branding\.description/, `${file} does not use branding.description`);
 });
 
-test('the site and the README say the product was formerly Gnomcode', () => {
-  assert.match(read('README.md'), /Formerly Gnomcode/);
-  for (const file of ['web/components/SiteFooter.tsx', 'web/app/LandingClient.tsx', 'web/app/page.tsx', 'web/lib/seo.ts']) {
-    assert.match(read(file), /branding\.formerName/, `${file} does not mention the former name`);
-  }
+test('public pages and package readmes do not mention the old name', () => {
+  const tracked = execFileSync('git', ['ls-files', 'README.md', 'TRADEMARKS.md', 'CHANGELOG.md', 'web/app', 'web/components', 'web/lib', 'web/public/llms.txt', 'web/public/.well-known', 'pkg', 'npm/noyce/README.md'], { cwd: root, encoding: 'utf8' })
+    .split('\n').filter(Boolean);
+  const hits = tracked.filter((file) => /gnomcode/i.test(read(file)) && !/layout\.tsx$/.test(file) && !/AppUi\.tsx$/.test(file) && !/native-auth\.ts$/.test(file) && !/remote-device\.ts$/.test(file) && !/\/api\//.test(file));
+  assert.deepEqual(hits, [], 'The old name must not appear on public pages');
 });
 
 test('no retired product descriptions or names in user-facing files', () => {

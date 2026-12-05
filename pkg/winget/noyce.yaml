@@ -18,7 +18,7 @@ License: Apache-2.0
 LicenseUrl: https://github.com/NoyceDev/noyce/blob/main/LICENSE
 ShortDescription: Noyce, the open-source Agentic Development Environment
 Description: |
-  Noyce, the open-source Agentic Development Environment, formerly Gnomcode. It works with
+  Noyce, the open-source Agentic Development Environment. It works with
   Claude Code, Codex and Antigravity, runs agents in parallel Git worktrees, reviews diffs
   and pull requests, tracks cost and quota, and lets you approve from your phone,
   through a CLI, a local web app and an Electron desktop shell.

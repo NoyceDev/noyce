@@ -50,11 +50,11 @@ replacement="$(mktemp "${INSTALL_DIR}/.noyce-update.XXXXXX")"
 install -m 755 "${stage}/unpacked/noyce" "${replacement}"
 mv -f "${replacement}" "${INSTALL_DIR}/noyce"
 replacement=""
-# Gnomcode is now Noyce. A Gnomcode 1.x binary left here would keep running the old engine, so it
-# becomes a forwarder to noyce; agent hooks and scripts that call gnomcode keep working.
+# An older binary left here would keep running the old engine, so it becomes a forwarder to noyce;
+# agent hooks and scripts that still call the previous command name keep working.
 if [ -f "${INSTALL_DIR}/gnomcode" ] && [ ! -L "${INSTALL_DIR}/gnomcode" ]; then
   replacement="$(mktemp "${INSTALL_DIR}/.gnomcode-forward.XXXXXX")"
-  printf '#!/bin/sh\n# Gnomcode is now Noyce. This keeps the old command working; use noyce instead.\nexec "$(dirname "$0")/noyce" "$@"\n' > "${replacement}"
+  printf '#!/bin/sh\n# This keeps the previous command name working; use noyce instead.\nexec "$(dirname "$0")/noyce" "$@"\n' > "${replacement}"
   chmod 755 "${replacement}"
   mv -f "${replacement}" "${INSTALL_DIR}/gnomcode"
   replacement=""
