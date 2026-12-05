@@ -31,5 +31,8 @@
     "typescript-eslint": "^8.72.1"
   },
   "description": "Noyce, the open-source Agentic Development Environment",
-  "author": "Wahaj"
+  "author": "Wahaj",
+  "overrides": {
+    "tar": "^8.1.3"
+  }
 }
