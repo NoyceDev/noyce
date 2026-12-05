@@ -294,3 +294,38 @@ fn wsl_logs_tag_quota_snapshots_with_their_distro() {
     map_wsl_projects(&mut batch, "Ubuntu");
     assert_eq!(batch.quota_snapshots[0].origin, "wsl:Ubuntu");
 }
+
+/// Every pass reprojects every stored project; the folder walk behind each lookup is reused for
+/// a while instead of repeated, and a repository created meanwhile is still found afterwards.
+#[test]
+fn folder_lookups_are_reused_between_passes_and_refreshed_later() {
+    use super::resolve_project_reusing;
+    use std::time::Duration;
+    // Not under the system temp folder, whose chats are grouped as temporary work.
+    let dir = tempfile::Builder::new()
+        .prefix("reuse")
+        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .expect("dir");
+    let folder = dir.path().join("later-a-repo");
+    std::fs::create_dir_all(&folder).expect("folder");
+    let root = folder.to_string_lossy().into_owned();
+    let long = Duration::from_secs(3600);
+    let before = resolve_project_reusing(None, &root, None, long);
+    std::fs::create_dir_all(folder.join(".git")).expect("git dir");
+    std::fs::write(
+        folder.join(".git").join("config"),
+        "[remote \"origin\"]\n\turl = https://github.com/example/later-a-repo.git\n",
+    )
+    .expect("git config");
+    assert_eq!(
+        resolve_project_reusing(None, &root, None, long).id,
+        before.id,
+        "the next pass reuses the lookup instead of walking the folder again"
+    );
+    let after = resolve_project_reusing(None, &root, None, Duration::ZERO);
+    assert_ne!(
+        after.id, before.id,
+        "a later lookup sees the new repository"
+    );
+    assert!(after.has_remote_key());
+}

@@ -60,6 +60,7 @@ mod project_dir;
 mod project_trust;
 pub mod proof;
 mod quick_actions;
+pub(crate) mod reads;
 pub mod remote;
 mod remote_design;
 mod remote_trust;
@@ -1211,8 +1212,11 @@ impl DaemonOrchestrator {
         let db = Database::open(db_path)?;
         // Every launch from here on starts its agent with its project's trust level.
         project_trust::init(&db);
+        let db = Arc::new(Mutex::new(db));
+        // The console's list and usage reads get connections of their own (see `reads`).
+        reads::register(&db, db_path.to_path_buf());
         Ok(Self {
-            db: Arc::new(Mutex::new(db)),
+            db,
             db_path: db_path.to_path_buf(),
             poll_interval,
             reconcile_lock: Arc::new(Mutex::new(())),

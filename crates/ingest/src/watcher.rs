@@ -478,7 +478,19 @@ mod tests {
 
         // Initial pass runs because dirty starts true.
         assert!(watcher.poll_if_needed(&mut db).expect("first").is_some());
-        // Immediate second pass while clean and within backoff skips scanning.
+        // macOS FSEvents may deliver the watched folder's own creation after the first pass, which
+        // marks it dirty once more. Let such late events settle, then a clean watcher within its
+        // backoff skips scanning.
+        let settled = tokio::time::timeout(Duration::from_secs(3), async {
+            while watcher.poll_if_needed(&mut db).expect("settle").is_some() {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await;
+        assert!(
+            settled.is_ok(),
+            "the watcher kept scanning while nothing changed"
+        );
         assert_eq!(watcher.poll_if_needed(&mut db).expect("idle"), None);
 
         // Write a file and verify the OS watcher marks dirty / wakes wait_next.

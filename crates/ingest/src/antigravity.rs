@@ -181,13 +181,60 @@ fn fingerprint(path: &Path) -> Option<String> {
     ))
 }
 
+/// How long a conversation database that could not be read is left alone. A trajectory on a WSL
+/// share seen from Windows cannot be locked, so every open fails after its busy timeout (about a
+/// second); retrying each one on every pass once kept a pass at 14 seconds and a core busy.
+const UNREADABLE_RETRY: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+static UNREADABLE: std::sync::LazyLock<std::sync::Mutex<HashMap<String, std::time::Instant>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+
+/// Whether `path` failed to open within the last [`UNREADABLE_RETRY`].
+fn unreadable_recently(path: &str) -> bool {
+    unreadable_within(path, UNREADABLE_RETRY)
+}
+
+fn unreadable_within(path: &str, retry: std::time::Duration) -> bool {
+    let mut failed = UNREADABLE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match failed.get(path) {
+        Some(at) if at.elapsed() < retry => true,
+        Some(_) => {
+            failed.remove(path);
+            false
+        }
+        None => false,
+    }
+}
+
+fn note_unreadable(path: &str) {
+    UNREADABLE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(path.to_owned(), std::time::Instant::now());
+}
+
 fn owner_generation_max(catalog: &Catalog, conversation: &str) -> Option<i64> {
     let owner = catalog.owner(conversation)?;
     let t = catalog
         .trajectories
         .iter()
         .find(|t| t.conversation == conversation && t.surface == owner)?;
-    trajectory_max_generation(&t.path).ok().flatten()
+    generation_max(&t.path)
+}
+
+/// The newest model call in a trajectory, or `None` when it cannot be read; a file that fails is
+/// left alone for [`UNREADABLE_RETRY`] like any other unreadable trajectory.
+fn generation_max(path: &Path) -> Option<i64> {
+    let key = path.to_string_lossy();
+    if unreadable_recently(&key) {
+        return None;
+    }
+    trajectory_max_generation(path).unwrap_or_else(|_| {
+        note_unreadable(&key);
+        None
+    })
 }
 
 /// Records each model call of every readable trajectory once and returns how many were new.
@@ -213,10 +260,13 @@ pub(crate) fn ingest_trajectories(db: &mut Database, catalog: &Catalog) -> Resul
         {
             continue;
         }
+        if unreadable_recently(&path_str) {
+            continue;
+        }
         let owned = catalog.owner(&t.conversation) == Some(t.surface);
         if !owned
             && let Some(owner) = owner_generation_max(catalog, &t.conversation)
-            && trajectory_max_generation(&t.path).ok().flatten() <= Some(owner)
+            && generation_max(&t.path) <= Some(owner)
         {
             // Nothing the owner's copy lacks; remember the file so it is not opened every pass.
             db.commit_trajectory_usage(
@@ -240,6 +290,7 @@ pub(crate) fn ingest_trajectories(db: &mut Database, catalog: &Catalog) -> Resul
             Ok(rows) => rows,
             Err(error) => {
                 tracing::warn!("Antigravity trajectory unreadable: {error}");
+                note_unreadable(&path_str);
                 continue;
             }
         };
@@ -293,4 +344,106 @@ pub(crate) fn ingest_trajectories(db: &mut Database, catalog: &Catalog) -> Resul
         added += usage.len() as u64;
     }
     Ok(added)
+}
+
+#[cfg(test)]
+mod unreadable_tests {
+    use super::*;
+
+    /// A conversation database that cannot be opened (one on a WSL share, which cannot be
+    /// locked from Windows) is not opened again on every pass, only after the retry interval.
+    #[test]
+    fn an_unreadable_trajectory_waits_before_it_is_tried_again() {
+        let path = "unreadable-test/conversations/a.db";
+        assert!(!unreadable_recently(path));
+        note_unreadable(path);
+        assert!(unreadable_recently(path), "skipped on the next pass");
+        assert!(
+            !unreadable_within(path, std::time::Duration::ZERO),
+            "tried again once the interval passed"
+        );
+        assert!(
+            !unreadable_recently(path),
+            "and forgotten until it fails again"
+        );
+    }
+
+    /// Every pass skips a database that failed to open: the failing read happens once.
+    #[test]
+    fn a_pass_does_not_reopen_a_database_that_failed() {
+        let dir = tempfile::tempdir().expect("dir");
+        let data = dir.path().join("antigravity");
+        let brain = data.join("brain");
+        let id = "0bad0000-0000-4000-8000-000000000009";
+        fs::create_dir_all(brain.join(id)).expect("brain");
+        fs::create_dir_all(data.join("conversations")).expect("conversations");
+        let trajectory = data.join("conversations").join(format!("{id}.db"));
+        fs::write(&trajectory, b"not a database").expect("bad trajectory");
+        let mut db = Database::open_in_memory().expect("db");
+        let project = noyce_core::Project::from_origin(None, "/workspace/agy", None);
+        let session = Session {
+            id: Session::compose_id(AgentId::Antigravity, id),
+            agent: AgentId::Antigravity,
+            surface: Surface::DesktopApp,
+            project_id: project.id.clone(),
+            parent_session_id: None,
+            model: None,
+            title: None,
+            state: noyce_core::SessionState::Idle,
+            pid: None,
+            started_at: Utc::now(),
+            last_event_at: Utc::now(),
+        };
+        db.commit_batch(
+            &[project],
+            &[session],
+            &[],
+            &[],
+            &[],
+            &SourceCheckpoint {
+                file_path: "fixture".into(),
+                last_read_offset: 0,
+                file_size: 0,
+                fingerprint: "fixture".into(),
+                last_ingested_at: Utc::now(),
+            },
+        )
+        .expect("session");
+        let roots = [AgentRoot {
+            agent: AgentId::Antigravity,
+            path: brain,
+            exists: true,
+        }];
+        let catalog = Catalog::scan(&roots);
+        assert_eq!(catalog.trajectories.len(), 1);
+        let key = trajectory.to_string_lossy().into_owned();
+        assert_eq!(
+            ingest_trajectories(&mut db, &catalog).expect("first pass"),
+            0
+        );
+        assert!(unreadable_recently(&key), "the failure is remembered");
+        assert_eq!(
+            ingest_trajectories(&mut db, &catalog).expect("second pass"),
+            0
+        );
+        assert!(
+            db.get_checkpoint(&key).expect("checkpoint").is_none(),
+            "nothing was recorded for a file that was never read"
+        );
+    }
+
+    /// Reading a copy's newest model call (done for copies a surface does not own) is skipped
+    /// for a file that just failed, like the full read.
+    #[test]
+    fn a_failed_generation_read_is_not_retried_every_pass() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("copy.db");
+        fs::write(&path, b"not a database").expect("bad copy");
+        assert_eq!(generation_max(&path), None);
+        assert!(
+            unreadable_recently(&path.to_string_lossy()),
+            "the failure is remembered"
+        );
+        assert_eq!(generation_max(&path), None);
+    }
 }

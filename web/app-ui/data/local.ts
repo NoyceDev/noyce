@@ -20,11 +20,31 @@ export function failedRequestMessage(status: number): string {
   return `The request failed (${status}). Try again; if it keeps happening, restart Noyce.`;
 }
 
+/** Plain words for a request the background service did not answer in time, with what to do next. */
+export function timedOutMessage(timeoutMs: number): string {
+  const seconds = Math.round(timeoutMs / 1000);
+  return `Noyce's background service took more than ${seconds} seconds to answer. It may be busy importing chat history. Wait a moment and try again; if it keeps happening, restart Noyce.`;
+}
+
+/** Runs `fetch`, turning a timeout or abort into {@link timedOutMessage} instead of the browser's raw "signal timed out". */
+async function fetchWithin(path: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+  try {
+    return await fetch(path, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+  } catch (error) {
+    const name = (error as { name?: unknown } | null)?.name;
+    if (name === 'TimeoutError' || name === 'AbortError') {
+      const failure = new Error(timedOutMessage(timeoutMs)) as Error & { code?: string };
+      failure.code = 'timeout';
+      throw failure;
+    }
+    throw error;
+  }
+}
+
 async function get<T>(path: string, timeoutMs = 15000): Promise<T> {
-  const response = await fetch(path, {
+  const response = await fetchWithin(path, {
     headers: token() ? { Authorization: `Bearer ${token()}` } : {},
-    signal: AbortSignal.timeout(timeoutMs),
-  });
+  }, timeoutMs);
   const text = await response.text();
   let data: any = {};
   if (text) {
@@ -43,7 +63,7 @@ async function get<T>(path: string, timeoutMs = 15000): Promise<T> {
 async function send<T>(path: string, method: string, body?: unknown, timeoutMs = 60000): Promise<T> {
   const headers: Record<string, string> = token() ? { Authorization: `Bearer ${token()}` } : {};
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  const response = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) });
+  const response = await fetchWithin(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) }, timeoutMs);
   const text = await response.text();
   let data: any = {};
   if (text) {

@@ -894,11 +894,14 @@ async fn deliver_due(db: &Arc<Mutex<Database>>) {
 }
 
 async fn resume_due(db: &Arc<Mutex<Database>>) {
-    let Ok((entries, quotas)) = store(db, |db| {
-        Ok((db.list_resume_queue()?, db.get_latest_quota_snapshots()?))
-    })
-    .await
-    else {
+    // This runs every second: read the limits only when a chat is waiting for a reset.
+    let Ok(entries) = store(db, Database::list_resume_queue).await else {
+        return;
+    };
+    if entries.is_empty() {
+        return;
+    }
+    let Ok(quotas) = store(db, Database::get_latest_quota_snapshots).await else {
         return;
     };
     let now = chrono::Utc::now();
@@ -1026,15 +1029,18 @@ async fn route_limited(db: &Arc<Mutex<Database>>) {
             }
         }
     };
-    let Ok((events, policy, mut quotas)) = store(db, |db| {
-        Ok((
-            db.automation_events()?,
-            db.get_routing_policy()?,
-            db.get_latest_quota_snapshots()?,
-        ))
+    // This runs every second: read the limits only when there is an event to route.
+    let Ok((events, policy)) = store(db, |db| {
+        Ok((db.automation_events()?, db.get_routing_policy()?))
     })
     .await
     else {
+        return;
+    };
+    if events.iter().all(|(_, _, kind, _)| kind == "approval_wait") {
+        return;
+    }
+    let Ok(mut quotas) = store(db, Database::get_latest_quota_snapshots).await else {
         return;
     };
     normalize_quotas(&mut quotas);

@@ -492,6 +492,13 @@ impl Database {
                 "#,
             )?;
         }
+        // The latest reading per limit and account is read several times a second (the
+        // automation loop, the limits cards). Without `origin` in an index every read grouped
+        // the whole snapshot history in a temporary B-tree. Building it over 100k readings
+        // takes well under a second, once.
+        self.conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_quota_latest ON quota_snapshot(provider, limit_id, window, origin, observed_at);",
+        )?;
         Ok(())
     }
 }

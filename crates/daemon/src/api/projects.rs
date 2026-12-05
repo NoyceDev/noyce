@@ -49,15 +49,11 @@ pub(super) async fn projects_handler(
         chrono::DateTime::parse_from_rfc3339(bound).map_err(|_| StatusCode::BAD_REQUEST)?;
     }
     let range = range.to_owned();
-    let projects = tokio::task::spawn_blocking(move || {
-        state.db.blocking_lock().generate_project_report(
-            &range,
-            params.from.as_deref(),
-            params.to.as_deref(),
-        )
+    let projects = crate::reads::read(&state.db, move |db| {
+        db.generate_project_report(&range, params.from.as_deref(), params.to.as_deref())
     })
     .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(projects))
 }

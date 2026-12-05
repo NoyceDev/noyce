@@ -87,15 +87,14 @@ pub(super) async fn report_handler(
     let query_range = range.to_owned();
     let from = params.from.clone();
     let to = params.to.clone();
-    let (report, user_profile) = tokio::task::spawn_blocking(move || {
-        let db = state.db.blocking_lock();
+    let (report, user_profile) = crate::reads::read(&state.db, move |db| {
         Ok::<_, noyce_store::Error>((
             db.generate_usage_report_timeline(&query_range, from.as_deref(), to.as_deref())?,
             db.get_user_profile()?,
         ))
     })
     .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     let roi = report_roi(&report, &user_profile, range);
