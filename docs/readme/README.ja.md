@@ -4,14 +4,14 @@
 
 <h2 align="center">Claude Code、Codex、Antigravity、OpenCode、そして任意の CLI エージェントを並べて実行します。</h2>
 
-<p align="center"><b><a href="https://github.com/NoyceDev/noyce/releases/latest">ダウンロード</a></b> &middot; <a href="https://noyce.dev">ウェブサイト</a> &middot; <a href="https://noyce.dev/docs">ドキュメント</a> &middot; <a href="https://noyce.dev/changelog">変更履歴</a></p>
+<p align="center"><b><a href="https://github.com/NoyceDev/noyce/releases/latest">ダウンロード</a></b> &middot; <a href="https://noyce.dev">ウェブサイト</a> &middot; <a href="https://noyce.dev/docs">ドキュメント</a> &middot; <a href="https://noyce.dev/changelog">変更履歴</a> &middot; <a href="https://discord.gg/PbGx9hz766">Discord</a></p>
 
 <p align="center">
-  <a href="https://github.com/NoyceDev/noyce/stargazers"><img src="https://img.shields.io/github/stars/NoyceDev/noyce?style=flat&color=ff4d00" alt="GitHub stars"></a>
   <a href="https://github.com/NoyceDev/noyce/releases/latest"><img src="https://img.shields.io/github/v/release/NoyceDev/noyce?color=ff4d00" alt="Latest release"></a>
   <a href="https://github.com/NoyceDev/noyce/releases"><img src="https://img.shields.io/github/downloads/NoyceDev/noyce/total?color=ff4d00" alt="Downloads"></a>
   <a href="https://github.com/NoyceDev/noyce/actions/workflows/ci.yml"><img src="https://github.com/NoyceDev/noyce/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache-2.0"></a>
+  <a href="https://discord.gg/PbGx9hz766"><img src="https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white" alt="Join the Noyce Discord"></a>
   <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-444" alt="Platforms: Windows, macOS, Linux, Android">
 </p>
 
@@ -364,8 +364,6 @@ Noyce はインストール済みの公式 CLI を実行します。各エージ
 | **Linux x64** | deb、zip、CLI、npm | CI のビルドとパッケージのスモークテスト |
 | **Linux arm64** | CLI、npm | CI のネイティブビルド |
 | **Android 8+** | APK | デスクトップアプリとペアリング |
-
-実機の Mac や Linux デスクトップ、スマートフォンでの検証はまだ行っていません。完全な一覧と既知の制約は次を参照してください: [docs/PLATFORMS.md](../../docs/PLATFORMS.md).
 
 ## プライバシーと信頼
 

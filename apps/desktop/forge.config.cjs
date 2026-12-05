@@ -66,6 +66,8 @@ module.exports = {
       path.join(__dirname, '../../scripts/noyce.ico'),
       path.join(__dirname, '../../scripts/noyce-tray.ico'),
       path.join(__dirname, '../../scripts/tray-badges'),
+      path.join(__dirname, '../../scripts/noyce-trayTemplate.png'),
+      path.join(__dirname, '../../scripts/noyce-trayTemplate@2x.png'),
       path.join(__dirname, '../../web/public/icons/noyce-64.png'),
     ],
     ignore: file => Boolean(file && file !== '/package.json' && file !== '/dist' && !file.startsWith('/dist/') && file !== '/node_modules' && !file.startsWith('/node_modules/')),
@@ -74,7 +76,10 @@ module.exports = {
     new MakerInno(),
     { name: '@electron-forge/maker-dmg', platforms: ['darwin'], config: dmgConfig },
     { name: '@electron-forge/maker-zip', platforms: ['win32', 'darwin', 'linux'] },
-    { name: '@electron-forge/maker-deb', platforms: ['linux'], config: { options: { ...linuxOptions, section: 'devel' } } },
+    { name: '@electron-forge/maker-deb', platforms: ['linux'], config: { options: { ...linuxOptions, section: 'devel', scripts: {
+      postinst: path.join(__dirname, 'installer', 'linux', 'postinst'),
+      prerm: path.join(__dirname, 'installer', 'linux', 'prerm'),
+    } } } },
     { name: '@electron-forge/maker-rpm', platforms: ['linux'], config: { options: { ...linuxOptions, license: 'Apache-2.0' } } },
   ],
   plugins: [new FusesPlugin({

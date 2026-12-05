@@ -296,6 +296,8 @@ function AccountWeb({ source }: { source: Source }) {
 
 const AGENT_NAMES: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' };
 
+type CliStatus = { supported: boolean; installed: boolean; linkPath: string; other: string | null };
+
 function General({ api }: { api: DesktopApi }) {
   const routing = useSetting<{ policy: string; fallback_order: string[]; fallback_models?: Record<string, string> }>(api, 'routing/policy');
   const catalog = useSetting<{ providers?: { agent: string; models?: { model: string; display_name: string }[] }[] }>(api, 'model-catalog');
@@ -303,7 +305,11 @@ function General({ api }: { api: DesktopApi }) {
   const hibernation = useSetting<{ enabled: boolean; idle_minutes: number }>(api, 'settings/hibernation');
   const [login, setLogin] = useState<boolean | null>(null);
   const [loginError, setLoginError] = useState('');
-  const bridge = (window as { noyceDesktop?: { getLoginItem?: () => Promise<boolean>; setLoginItem?: (on: boolean) => Promise<boolean> } }).noyceDesktop;
+  const bridge = (window as { noyceDesktop?: { getLoginItem?: () => Promise<boolean>; setLoginItem?: (on: boolean) => Promise<boolean>; cliStatus?: () => Promise<CliStatus>; installCli?: () => Promise<CliStatus> } }).noyceDesktop;
+  const [cli, setCli] = useState<CliStatus | null>(null);
+  const [cliBusy, setCliBusy] = useState(false);
+  const [cliError, setCliError] = useState('');
+  useEffect(() => { bridge?.cliStatus?.().then(setCli).catch(() => setCli(null)); }, [bridge]);
   const [loginReadError, setLoginReadError] = useState('');
   useEffect(() => { bridge?.getLoginItem?.().then(setLogin).catch((e: Error) => setLoginReadError(`Could not read the Open at login setting: ${reason(e, 'the system refused')}.`)); }, [bridge]);
   if (routing.value === null) return <LoadingState loading={!routing.error} error={routing.loadReason} what="general settings" onRetry={routing.reload} skeleton={<SkSettings rows={4} />} />;
@@ -384,6 +390,14 @@ function General({ api }: { api: DesktopApi }) {
           <Row title="Open at login" desc="Start Noyce when you sign in to this computer.">
             <Switch label="Open at login" disabled={login === null} on={Boolean(login)} onChange={(on) => { setLoginError(''); bridge?.setLoginItem?.(on).then(setLogin).catch((e: Error) => setLoginError(`Could not change Open at login: ${reason(e, 'the system refused')}.`)); }} />
           </Row>
+          {cli?.supported && (
+            <Row title="noyce command" desc={cli.installed ? `Installed at ${cli.linkPath}. Run noyce in a new terminal window.` : cli.other ? `${cli.linkPath} already points to ${cli.other}. Adding replaces that link with this app's command.` : `Adds the noyce command at ${cli.linkPath} so you can run it in a terminal.`}>
+              {cli.installed ? <span className="muted small">Added</span> : (
+                <button type="button" className="btn outline sm" disabled={cliBusy} onClick={() => { setCliBusy(true); setCliError(''); bridge?.installCli?.().then(setCli).catch((e: Error) => setCliError(`Could not add the noyce command: ${reason(e, 'the system refused')}`)).finally(() => setCliBusy(false)); }}>{cliBusy ? 'Adding' : 'Add command'}</button>
+              )}
+            </Row>
+          )}
+          {cliError && <p className="error small" role="alert">{cliError}</p>}
           {loginReadError && <p className="error small" role="alert">{loginReadError}</p>}
           {loginError && <p className="error small" role="alert">{loginError}</p>}
         </Group>

@@ -1,6 +1,6 @@
 # Noyce Windows updater: use the same native installer as the download page.
 $ErrorActionPreference = "Stop"
-$Version = "2.0.0"
+$Version = "2.0.1"
 $BaseUrl = "https://noyce.dev/downloads"
 if (-not [Environment]::Is64BitOperatingSystem) {
     throw "Noyce requires 64-bit Windows. The existing installation was not changed."

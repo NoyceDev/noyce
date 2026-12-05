@@ -181,6 +181,8 @@ const LINK_TEXT: Record<string, string> = {
  */
 export function App({ source, embedded = false, setupDemo = false }: { source: Source; embedded?: boolean; setupDemo?: false | 'local' | 'wsl' }) {
   useDismissMenus();
+  // Closing the signed-out banner is remembered on this device; Settings > Account still offers sign-in.
+  const [signedOutBannerClosed, setSignedOutBannerClosed] = useState(() => { try { return localStorage.getItem('noyce-signed-out-banner') === 'closed'; } catch { return false; } });
   useEffect(() => installLinkClicks(), []);
   const [link, setLink] = useState(source.connection?.state ?? 'ready');
   const [hostSnap, setHostSnap] = useState(() => ({
@@ -582,7 +584,7 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
         />
       )}
       {link === 'ready' && source.connection && <NotifyPrompt />}
-      {shouldShowSignedOutBanner(source.kind, desktopAccount) && (
+      {!signedOutBannerClosed && shouldShowSignedOutBanner(source.kind, desktopAccount) && (
         <section className="notice account-banner" role="status" aria-label="Account status">
           <div className="grow">
             <b>This desktop is signed out</b>
@@ -590,6 +592,7 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
             <div className="set-desc-short">Phone Remote needs an account</div>
           </div>
           <button type="button" className="btn primary" onClick={() => openSettings('Account')}>Sign in</button>
+          <button type="button" className="icon-btn" aria-label="Close" title="Close. You can sign in later in Settings > Account." onClick={() => { try { localStorage.setItem('noyce-signed-out-banner', 'closed'); } catch { /* storage unavailable */ } setSignedOutBannerClosed(true); }}><Icon name="close" size={16} /></button>
         </section>
       )}
       {source.kind === 'local' && desktopAccount.status === 'error' && (

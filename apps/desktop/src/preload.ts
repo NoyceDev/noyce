@@ -30,6 +30,8 @@ export interface DesktopBrowserApi {
   openExternal(url: string): Promise<void>;
 }
 
+export interface CliStatus { supported: boolean; installed: boolean; linkPath: string; other: string | null }
+
 export interface DesktopApi {
   setAppearance(theme: 'light' | 'dark'): Promise<void>;
   getVersion(): Promise<string>;
@@ -40,6 +42,8 @@ export interface DesktopApi {
   restartToUpdate(): Promise<boolean>;
   getLoginItem(): Promise<boolean>;
   setLoginItem(enabled: boolean): Promise<boolean>;
+  cliStatus(): Promise<CliStatus>;
+  installCli(): Promise<CliStatus>;
   browser: DesktopBrowserApi;
 }
 
@@ -55,6 +59,8 @@ const desktop: DesktopApi = Object.freeze({
   restartToUpdate: (): Promise<boolean> => ipcRenderer.invoke('desktop:restart-to-update'),
   getLoginItem: (): Promise<boolean> => ipcRenderer.invoke('desktop:get-login-item'),
   setLoginItem: (enabled: boolean): Promise<boolean> => ipcRenderer.invoke('desktop:set-login-item', enabled),
+  cliStatus: (): Promise<CliStatus> => ipcRenderer.invoke('desktop:cli-status'),
+  installCli: (): Promise<CliStatus> => ipcRenderer.invoke('desktop:install-cli'),
   browser: Object.freeze({
     open: (opts: { paneId?: string; workspaceKey: string; url: string; bounds: BrowserBounds }) => ipcRenderer.invoke('desktop:browser-open', opts),
     navigate: (url: string, paneId?: string) => ipcRenderer.invoke('desktop:browser-navigate', url, paneId),
@@ -89,6 +95,7 @@ window.addEventListener('DOMContentLoaded', () => {
   // The app's own title bar is the drag region; these classes let it make room for the
   // native window buttons (right on Windows and Linux, traffic lights on the left on macOS).
   document.documentElement.classList.add('gc-desktop', `gc-desktop-${process.platform}`);
+  ipcRenderer.on('desktop:fullscreen', (_event, on: unknown) => { document.documentElement.classList.toggle('gc-desktop-fullscreen', on === true); });
   const media=matchMedia('(prefers-color-scheme: dark)');
   const sync=(): void => {const theme=document.documentElement.dataset.theme;void desktop.setAppearance(theme === 'dark' || (theme !== 'light' && media.matches) ? 'dark' : 'light').catch(()=>{});};
   new MutationObserver(sync).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});

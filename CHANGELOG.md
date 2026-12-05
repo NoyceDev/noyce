@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.0.1 - 2026-12-06
+
+Fixes for the desktop app on macOS and Linux, and a way to uninstall cleanly.
+
+### Features
+- `noyce uninstall` removes Noyce's Claude Code hooks, status line and MCP entry and the `noyce` links on PATH, then says how to remove the app for your system. `--purge` also deletes your Noyce data. New guide: noyce.dev/docs/uninstall.
+- The "This desktop is signed out" banner has a Close button, and stays closed on that device. Sign in later from Settings > Account.
+
+### Fixes
+- The desktop app now adds the `noyce` command for terminals on macOS (`/usr/local/bin/noyce`, asking for your password if that folder needs it) and from the Linux zip (`~/.local/bin/noyce`). It offers this once, the next time you open Noyce after setup, and Settings > General has an Add command button. The Debian package links `/usr/bin/noyce` itself.
+- The macOS menu bar icon is menu bar size and follows the menu bar's light or dark look. The number of running sessions shows beside it.
+- In macOS full screen, the title bar no longer leaves an empty gap where the hidden window buttons would be.
+- The Include Noyce logs and Include device details checkboxes in Report a problem are checkboxes again, not full-width bars.
+- The macOS and Linux npm packages keep the execute bit on the `noyce` binary, so `npx @noycedev/cli` starts instead of failing with a permission error.
+
 ## 2.0.0 - 2026-12-05
 
 Noyce 2.0: a new name, a new look and a privacy pass. Installing it over a 1.x install carries everything over: your history, settings, projects, worktrees and agent hooks.

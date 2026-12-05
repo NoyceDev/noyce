@@ -53,6 +53,11 @@ test('the footer icon opens Settings on Report a problem, with its own tooltip',
   await expect(dialog.getByRole('checkbox', { name: 'Include Noyce logs' })).not.toBeChecked();
   await expect(dialog.getByRole('checkbox', { name: 'Include device details' })).not.toBeChecked();
   await expect(dialog.getByRole('radio', { name: 'Bug' })).toHaveAttribute('aria-checked', 'true');
+  // The settings-row input style once stretched these boxes into full-width bars (issue #581).
+  for (const name of ['Include Noyce logs', 'Include device details']) {
+    const box = await dialog.getByRole('checkbox', { name }).boundingBox();
+    expect(box && box.width, `${name} checkbox width`).toBeLessThanOrEqual(24);
+  }
 });
 
 test('with both boxes off only the description and kind are sent, then success says where replies go', async ({ page, openApp }) => {
