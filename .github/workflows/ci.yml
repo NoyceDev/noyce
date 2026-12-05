@@ -391,7 +391,17 @@ jobs:
         working-directory: apps/desktop
         shell: bash
         run: |
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            # The dmg maker's native modules build against the headers that ship with this Node. Left to
+            # download them, node-gyp unpacks them with the tar it bundles, which the patched tar 8 we pin
+            # no longer fits, and npm then drops appdmg without a word.
+            export npm_config_nodedir="$(dirname "$(dirname "$(command -v node)")")"
+          fi
           npm ci
+          if [[ "$RUNNER_OS" == "macOS" ]] && ! node -e "require.resolve('appdmg')" 2>/dev/null; then
+            echo "::error::appdmg did not install, so no disk image can be made. Its native modules failed to build: run npm ci --foreground-scripts to see why."
+            exit 1
+          fi
           node -e "require('electron')"
           node desktop-notices.cjs
           npm run lint
