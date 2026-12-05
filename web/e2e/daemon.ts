@@ -68,6 +68,8 @@ export async function startDaemon(options: {
   noAgents?: boolean;
   /** Leave a `~/.gnomcode` folder behind, as carried-over Gnomcode data does. */
   gnomcodeHome?: boolean;
+  /** A scratch folder put first on PATH, for stand-in agent CLIs. */
+  binFirst?: string;
 } = {}): Promise<Daemon> {
   const home = await mkdtemp(path.join(tmpdir(), 'noyce-e2e-'));
   if (options.seedWith) await options.seedWith(home);
@@ -78,6 +80,7 @@ export async function startDaemon(options: {
   const env: NodeJS.ProcessEnv = {
     ...(inherited as NodeJS.ProcessEnv),
     ...(emptyBin ? { PATH: process.platform === 'win32' ? `${emptyBin};${path.join(process.env.SystemRoot || 'C:\\Windows', 'System32')}` : emptyBin } : {}),
+    ...(options.binFirst ? { PATH: `${options.binFirst}${path.delimiter}${emptyBin ?? process.env.PATH ?? ''}` } : {}),
     NOYCE_HOME: home,
     HOME: home,
     USERPROFILE: home,

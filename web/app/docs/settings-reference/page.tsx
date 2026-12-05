@@ -28,10 +28,24 @@ export default function Page() {
           <li>{"One group per agent with setup steps marked Done, Waiting, Optional, Needed or Not checked: Installed, Signed in, Noyce hook (Claude Code), Phone and console approvals (Codex and Antigravity), Exact limits (Claude Code) and First session seen. Exact limits has a Turn on button. Every other step that is not done shows the command to run in your own terminal, a Copy button and a line on what it does; Antigravity's install step has Open download page instead. After running a command, select Check again."}</li>
           <li>{"Give agents Noyce tools: on by default. Agents started from Noyce can check limits, propose a handoff, attach proof and use the browser pane. Their own settings files are not changed."}</li>
           <li>{"Let agents use the web: on by default. Agents started from Noyce can search the web and read web pages, in chats and in scheduled tasks. See Web search and page reading below for what each agent does."}</li>
+          <li>{"Long-lived Claude token: off until you save one. Use a long-lived Claude token for background runs gives every Claude Code process Noyce starts the token from claude setup-token, so they stop refreshing the shared sign-in. Save, Test and Remove sit under the Token field. See Long-lived Claude token below."}</li>
           <li>{"WSL: on Windows, each running WSL distribution with a Set up button that connects its Claude Code limits and approvals to Noyce."}</li>
           <li>{"Trusted projects: folders where agents no longer ask for folder trust. Remove takes a folder off the list."}</li>
           <li>{"Terminal agents: profiles for other coding CLIs, with presets for each known CLI; one that is not installed is marked Not installed and cannot be picked. Fill in Name, Executable and Arguments (one per line), and under Launch options a working folder, environment overrides, a resume command and an icon. Pick a Workspace folder, optionally Use a new worktree, then Save profile or Launch session."}</li>
           <li>{"Workers: stop thresholds, stall time and the project check command for lead chat workers."}</li>
+        </ul>
+      </section>
+      <section>
+        <h2>{"Long-lived Claude token"}</h2>
+        <p>{"Claude Code refreshes its sign-in every few hours, and each refresh token works only once. When several Claude processes that share one sign-in refresh together, the others are logged out, and Noyce often runs many at once: chats, workers, plans, scheduled tasks, bots, side chats and compare runs. A token from claude setup-token lasts about a year and never refreshes, so processes that use it cannot log the others out."}</p>
+        <ul>
+          <li>{"Get one: run claude setup-token in a terminal, sign in in the browser, and paste the token it prints into the Token field. Choose Save. It needs a Claude Pro, Max, Team or Enterprise plan."}</li>
+          <li>{"Where it is kept: only in your system\u2019s secure storage (Credential Manager, Keychain or Secret Service). It never goes into Noyce\u2019s settings database, logs, exports, sync or the phone, and Settings shows only its last four characters."}</li>
+          <li>{"Who uses it: every Claude Code process Noyce starts, including chats in Noyce\u2019s terminals, as the CLAUDE_CODE_OAUTH_TOKEN variable of that process only. Codex, Antigravity, OpenCode, terminal agents and the terminals Noyce opens for you never get it. A Claude profile with its own config folder or API key keeps its own account, and Claude in a WSL folder keeps the sign-in of that distro. Your shell, ~/.claude and the Keychain are not changed."}</li>
+          <li>{"Test: runs one short claude -p request with only the token, in a scratch folder, so your normal sign-in is neither used nor touched. It reports that the token works, that it was rejected (run claude setup-token again and paste the new one), that Claude Code is not installed, or the error Claude printed. It gives up after 60 seconds."}</li>
+          <li>{"When Claude refuses it: if a run started with the token gets a 401, Noyce marks the token Not working with the time and reason, and stops using it until you save a new one or a test passes. A worker or scheduled task refused this way is started again once with your normal sign-in, and its message says so."}</li>
+          <li>{"Limits: the exact limits reading keeps using your normal sign-in. The token cannot use claude.ai connectors or Remote Control; MCP servers you set up locally still work."}</li>
+          <li>{"macOS: the setting starts off after you save a token. Claude Code has been reported to remove its Keychain sign-in when a process given this token exits, which would log out Claude outside Noyce. Turn it on only if every Claude you use runs from Noyce."}</li>
         </ul>
       </section>
       <section>

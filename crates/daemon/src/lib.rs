@@ -22,6 +22,7 @@ mod browser_commands;
 pub(crate) mod changes;
 mod chat_export;
 mod chat_images;
+mod claude_token;
 mod cloud_worktree;
 mod commit_writer;
 mod conflicts;
@@ -1317,6 +1318,8 @@ impl DaemonOrchestrator {
                 tracing::error!("scheduled messages could not be recovered");
                 return;
             }
+            claude_token::load_at_start(db.clone()).await;
+            tokio::spawn(claude_token::watch(db.clone()));
             let workers = automation_runs::serve(db.clone());
             let messages = async {
                 let mut states = automation::shared_observations();

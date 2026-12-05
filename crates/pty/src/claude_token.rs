@@ -1,0 +1,296 @@
+//! The long-lived Claude token (from `claude setup-token`) for the Claude Code processes Noyce
+//! starts.
+//!
+//! Claude's sign-in refresh tokens are single-use. When several Claude processes share one
+//! sign-in and refresh at the same moment, the losers are signed out. A long-lived token never
+//! refreshes, so Claude processes that use it cannot take part in that race.
+//!
+//! The daemon keeps the token in the system secret store and hands it here, in memory only.
+//! It reaches a Claude process through that process's environment and nothing else: never a
+//! command-line argument, a file, a session record or a log line. Other agents and terminals
+//! never get it.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, RwLock};
+use std::time::{Duration, Instant};
+
+/// The variable Claude Code reads the long-lived token from.
+pub const ENV: &str = "CLAUDE_CODE_OAUTH_TOKEN";
+
+/// How long after a launch an auth failure still counts as "failed at start".
+pub const START_WINDOW: Duration = Duration::from_secs(5 * 60);
+
+/// Variables that make Claude use a different account or credential. A launch that sets any
+/// of them (a profile with its own config folder, an API key, a cloud provider) keeps it.
+const OWN_CREDENTIALS: &[&str] = &[
+    ENV,
+    "CLAUDE_CONFIG_DIR",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_PROFILE",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+];
+
+static TOKEN: RwLock<Option<String>> = RwLock::new(None);
+static SKIP: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+static USED: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
+
+/// Whether `agent` is Claude Code.
+#[must_use]
+pub fn is_claude(agent: &str) -> bool {
+    matches!(agent, "claude" | "claude-code")
+}
+
+/// Sets the token new Claude launches get, or `None` to stop handing one out.
+pub fn set(token: Option<String>) {
+    let token = token.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty());
+    if let Ok(mut slot) = TOKEN.write() {
+        *slot = token;
+    }
+}
+
+/// Whether new Claude launches currently get the token.
+#[must_use]
+pub fn active() -> bool {
+    TOKEN.read().is_ok_and(|slot| slot.is_some())
+}
+
+/// The token a Claude process gets, given the launch's own environment overrides and the
+/// value the user's environment already has. Pure, so the rules can be tested.
+#[must_use]
+pub fn token_for(
+    agent: &str,
+    env_overrides: &[(String, String)],
+    inherited: Option<&str>,
+    token: Option<&str>,
+) -> Option<String> {
+    if !is_claude(agent) {
+        return None;
+    }
+    // The user set their own token for every Claude: theirs stays.
+    if inherited.is_some_and(|value| !value.is_empty()) {
+        return None;
+    }
+    if env_overrides
+        .iter()
+        .any(|(key, _)| OWN_CREDENTIALS.contains(&key.as_str()))
+    {
+        return None;
+    }
+    token.map(str::to_owned)
+}
+
+/// The token for one launch, recording that the session got it. A session marked with
+/// [`skip_next_launch`] launches once without it.
+#[must_use]
+pub fn for_launch(
+    session_id: &str,
+    agent: &str,
+    env_overrides: &[(String, String)],
+) -> Option<String> {
+    if !is_claude(agent) {
+        return None;
+    }
+    let skipped = SKIP
+        .lock()
+        .ok()
+        .and_then(|mut set| set.as_mut().map(|s| s.remove(session_id)))
+        .unwrap_or(false);
+    if skipped {
+        forget(session_id);
+        return None;
+    }
+    let inherited = std::env::var(ENV).ok();
+    let token = TOKEN.read().ok().and_then(|slot| slot.clone());
+    let chosen = token_for(agent, env_overrides, inherited.as_deref(), token.as_deref());
+    if chosen.is_some() {
+        if let Ok(mut used) = USED.lock() {
+            used.get_or_insert_with(HashMap::new)
+                .insert(session_id.to_owned(), Instant::now());
+        }
+    } else {
+        forget(session_id);
+    }
+    chosen
+}
+
+/// The token for a headless Claude run the daemon starts itself (`claude -p`), with no
+/// launch overrides of its own.
+#[must_use]
+pub fn for_headless(agent: &str) -> Option<String> {
+    let inherited = std::env::var(ENV).ok();
+    let token = TOKEN.read().ok().and_then(|slot| slot.clone());
+    token_for(agent, &[], inherited.as_deref(), token.as_deref())
+}
+
+/// Forgets every recorded launch, so a refusal of an older token is not blamed on a new one.
+pub fn clear_launches() {
+    if let Ok(mut used) = USED.lock() {
+        *used = None;
+    }
+}
+
+/// The next launch of `session_id` uses the normal Claude sign-in, not the token.
+pub fn skip_next_launch(session_id: &str) {
+    if let Ok(mut set) = SKIP.lock() {
+        set.get_or_insert_with(HashSet::new)
+            .insert(session_id.to_owned());
+    }
+}
+
+/// Whether `session_id` was started with the token within the start window.
+#[must_use]
+pub fn launched_with(session_id: &str) -> bool {
+    USED.lock().is_ok_and(|used| {
+        used.as_ref()
+            .and_then(|map| map.get(session_id))
+            .is_some_and(|at| at.elapsed() < START_WINDOW)
+    })
+}
+
+/// Sessions started with the token whose start window is still open; older ones are dropped.
+#[must_use]
+pub fn recent_launches() -> Vec<String> {
+    let Ok(mut used) = USED.lock() else {
+        return Vec::new();
+    };
+    let map = used.get_or_insert_with(HashMap::new);
+    map.retain(|_, at| at.elapsed() < START_WINDOW);
+    map.keys().cloned().collect()
+}
+
+/// Stops tracking `session_id`.
+pub fn forget(session_id: &str) {
+    if let Ok(mut used) = USED.lock()
+        && let Some(map) = used.as_mut()
+    {
+        map.remove(session_id);
+    }
+}
+
+/// Whether Claude's output says its credential was refused (401, invalid bearer token, sign in
+/// again). Matched on lowercase text, so it works on terminal output and on `-p` results.
+#[must_use]
+pub fn is_auth_failure(text: &str) -> bool {
+    const MARKERS: [&str; 9] = [
+        "invalid bearer token",
+        "authentication_error",
+        "api error: 401",
+        "401 unauthorized",
+        "oauth token has expired",
+        "oauth token has been revoked",
+        "invalid api key",
+        "failed to authenticate",
+        "please run /login",
+    ];
+    let lower = text.to_ascii_lowercase();
+    MARKERS.iter().any(|marker| lower.contains(marker))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fake() -> String {
+        // Built from parts so no token-shaped string sits in the source.
+        ["fake", "claude", "token", "abcd"].join("-")
+    }
+
+    fn env(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn claude_launches_get_the_token_when_set() {
+        let token = fake();
+        assert_eq!(
+            token_for("claude-code", &[], None, Some(&token)).as_deref(),
+            Some(token.as_str())
+        );
+        assert_eq!(
+            token_for("claude", &env(&[("NOYCE_X", "1")]), None, Some(&token)).as_deref(),
+            Some(token.as_str())
+        );
+    }
+
+    #[test]
+    fn other_agents_and_terminals_never_get_it() {
+        let token = fake();
+        for agent in [
+            "codex",
+            "antigravity",
+            "opencode",
+            "terminal",
+            "generic-cli",
+            "",
+        ] {
+            assert_eq!(token_for(agent, &[], None, Some(&token)), None, "{agent}");
+        }
+    }
+
+    #[test]
+    fn nothing_is_added_when_not_set_or_disabled() {
+        assert_eq!(token_for("claude-code", &[], None, None), None);
+    }
+
+    #[test]
+    fn a_profile_or_user_credential_keeps_its_own_account() {
+        let token = fake();
+        for key in OWN_CREDENTIALS {
+            assert_eq!(
+                token_for("claude-code", &env(&[(key, "x")]), None, Some(&token)),
+                None,
+                "{key}"
+            );
+        }
+        assert_eq!(
+            token_for("claude-code", &[], Some("theirs"), Some(&token)),
+            None
+        );
+    }
+
+    #[test]
+    fn auth_failures_are_recognised_and_limits_are_not() {
+        assert!(is_auth_failure(
+            r#"API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"Invalid bearer token"}}"#
+        ));
+        assert!(is_auth_failure(
+            "OAuth token has expired. Please run /login"
+        ));
+        assert!(!is_auth_failure("You've hit your limit · resets 3pm"));
+        assert!(!is_auth_failure("OK"));
+    }
+
+    #[test]
+    fn launch_tracking_records_skips_once_and_ignores_other_agents() {
+        // One test owns the globals, so parallel tests cannot race on them.
+        let token = fake();
+        set(Some(token.clone()));
+        assert!(active());
+        assert_eq!(for_launch("tok-a", "codex", &[]), None);
+        assert!(!launched_with("tok-a"));
+        if std::env::var(ENV).is_err() {
+            assert_eq!(
+                for_launch("tok-b", "claude-code", &[]).as_deref(),
+                Some(token.as_str())
+            );
+            assert!(launched_with("tok-b"));
+            assert!(recent_launches().contains(&"tok-b".to_owned()));
+            skip_next_launch("tok-b");
+            assert_eq!(for_launch("tok-b", "claude-code", &[]), None);
+            assert!(!launched_with("tok-b"));
+            // The skip is used up: the launch after it gets the token again.
+            assert!(for_launch("tok-b", "claude-code", &[]).is_some());
+            forget("tok-b");
+        }
+        set(None);
+        assert!(!active());
+        assert_eq!(for_launch("tok-c", "claude-code", &[]), None);
+    }
+}

@@ -124,6 +124,10 @@ export const faqGroups = [
     "title": "Troubleshooting",
     "questions": [
       {
+        "question": "Why does Claude Code keep logging me out?",
+        "answer": "Claude Code processes that share one sign-in each refresh it, and a refresh token works only once, so when several refresh together the others are logged out. Noyce often runs many Claude processes at once. To avoid this, run claude setup-token in a terminal and paste the token in Settings > Agents under Long-lived Claude token. That token never refreshes, and Noyce gives it only to the Claude Code processes it starts."
+      },
+      {
         "question": "Why is my agent not detected?",
         "answer": "Start the official agent and run noyce doctor. Check its supported log location, home overrides and PATH, then restart Noyce after a CLI installation."
       },

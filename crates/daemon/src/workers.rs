@@ -1117,7 +1117,18 @@ impl Supervisor {
         let signed_out = worker.state == WorkerState::Starting
             && probe.alive
             && is_claude_first_run(&worker.agent, &probe.tail);
-        let outcome = if signed_out {
+        // Claude refused the long-lived token at start: this worker ends, and one new worker on
+        // the same task starts with the normal sign-in (the token is off once it fails).
+        let token_refused = probe.alive
+            && crate::claude_token::retry_due(
+                &worker.agent,
+                noyce_pty::claude_token::launched_with(&worker.session_id),
+                worker.retried_as.is_some(),
+                noyce_pty::claude_token::is_auth_failure(&tail_text),
+            );
+        let outcome = if token_refused {
+            Outcome::Failed(crate::claude_token::RUN_FALLBACK.to_owned())
+        } else if signed_out {
             Outcome::Failed(SIGNED_OUT.to_owned())
         } else if !probe.alive {
             match (probe.exit_code, report.is_some(), probe.stopped) {
@@ -1177,8 +1188,22 @@ impl Supervisor {
             }
         })
         .await;
-        if signed_out {
+        if signed_out || token_refused {
             let _ = self.host.stop(&worker.session_id).await;
+        }
+        if token_refused {
+            noyce_pty::claude_token::forget(&worker.session_id);
+            crate::claude_token::mark_failing(&self.db).await;
+            let me = self.clone();
+            let id = id.to_owned();
+            tokio::spawn(async move {
+                if let Err(error) = me.retry(&id).await {
+                    tracing::warn!(
+                        ?error,
+                        "worker could not start again without the Claude token"
+                    );
+                }
+            });
         }
         if finished {
             self.advance(id).await;

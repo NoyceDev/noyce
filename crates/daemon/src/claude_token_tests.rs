@@ -1,0 +1,370 @@
+use super::*;
+use std::collections::HashMap;
+
+/// The token tests share process-wide state (the in-memory token), so they run one at a time.
+static LOCK: Mutex<()> = Mutex::const_new(());
+
+/// A token-shaped value built from parts, so no token-like string sits in the source.
+fn fake_token() -> String {
+    ["fake", "oat", "token", "for", "tests", "only", "wxyz"].join("_")
+}
+
+#[derive(Default)]
+struct MemoryStore {
+    values: std::sync::Mutex<HashMap<&'static str, String>>,
+    broken: bool,
+}
+
+impl SecretStore for MemoryStore {
+    fn load(&self) -> Result<Option<String>, ()> {
+        if self.broken {
+            return Err(());
+        }
+        Ok(self.values.lock().unwrap().get(SECRET_NAME).cloned())
+    }
+    fn save(&self, token: &str) -> Result<(), ()> {
+        if self.broken {
+            return Err(());
+        }
+        self.values
+            .lock()
+            .unwrap()
+            .insert(SECRET_NAME, token.to_owned());
+        Ok(())
+    }
+    fn delete(&self) -> Result<(), ()> {
+        self.values.lock().unwrap().remove(SECRET_NAME);
+        Ok(())
+    }
+}
+
+fn fresh() -> (Mutex<Database>, Store) {
+    set_saved(None);
+    pty_token::set(None);
+    (
+        Mutex::new(Database::open_in_memory().expect("database")),
+        Arc::new(MemoryStore::default()),
+    )
+}
+
+fn assert_no_token(value: &Value, token: &str) {
+    let text = serde_json::to_string(value).unwrap();
+    assert!(!text.contains(token), "token leaked into a response");
+}
+
+async fn raw_pref(db: &Mutex<Database>) -> String {
+    db.lock()
+        .await
+        .conn_query_pref(PREF_KEY)
+        .unwrap()
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn saving_keeps_the_token_out_of_responses_and_the_database() {
+    let _guard = LOCK.lock().await;
+    let (db, store) = fresh();
+    let token = fake_token();
+    let saved = save(
+        &db,
+        &store,
+        SaveRequest {
+            token: Some(format!("  {token}\n")),
+            enabled: None,
+        },
+    )
+    .await
+    .expect("save");
+    assert_no_token(&saved, &token);
+    assert_eq!(saved["configured"], true);
+    assert_eq!(saved["hint"], "wxyz");
+    assert_eq!(saved["enabled"], !cfg!(target_os = "macos"));
+    // Trimmed and kept only in the secret store.
+    assert_eq!(store.load().unwrap().as_deref(), Some(token.as_str()));
+    let pref = raw_pref(&db).await;
+    assert!(
+        !pref.contains(&token) && !pref.contains("wxyz"),
+        "the database holds only flags"
+    );
+    let got = get_view(&db, &store).await.expect("get");
+    assert_no_token(&got, &token);
+    assert_eq!(got["hint"], "wxyz");
+    // Debug output of the saved state carries no token either.
+    let prefs = load_prefs(&*db.lock().await).unwrap();
+    assert!(!format!("{prefs:?}").contains(&token));
+    remove(&db, &store).await.unwrap();
+}
+
+#[tokio::test]
+async fn enabled_and_failing_decide_whether_launches_get_it() {
+    let _guard = LOCK.lock().await;
+    let (db, store) = fresh();
+    let token = fake_token();
+    save(
+        &db,
+        &store,
+        SaveRequest {
+            token: Some(token.clone()),
+            enabled: Some(true),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(pty_token::active());
+    if std::env::var(pty_token::ENV).is_err() {
+        assert_eq!(
+            pty_token::for_headless("claude").as_deref(),
+            Some(token.as_str())
+        );
+        assert_eq!(pty_token::for_headless("codex"), None);
+    }
+    let off = save(
+        &db,
+        &store,
+        SaveRequest {
+            token: None,
+            enabled: Some(false),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(off["in_use"], false);
+    assert!(!pty_token::active());
+    assert_eq!(pty_token::for_headless("claude"), None);
+
+    save(
+        &db,
+        &store,
+        SaveRequest {
+            token: None,
+            enabled: Some(true),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(pty_token::active());
+    mark_failing(&db).await;
+    assert!(!pty_token::active(), "a failing token is not handed out");
+    let view = get_view(&db, &store).await.unwrap();
+    assert_eq!(view["failing"]["reason"], FAILING_REASON);
+    assert!(view["failing"]["at"].is_string());
+    // Saving a new token clears the failure.
+    save(
+        &db,
+        &store,
+        SaveRequest {
+            token: Some(token.clone()),
+            enabled: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(pty_token::active());
+    let removed = remove(&db, &store).await.unwrap();
+    assert_eq!(removed["configured"], false);
+    assert!(!pty_token::active());
+    assert_eq!(store.load().unwrap(), None);
+}
+
+#[tokio::test]
+async fn bad_input_and_a_broken_store_explain_how_to_recover() {
+    let _guard = LOCK.lock().await;
+    let (db, _) = fresh();
+    let broken: Store = Arc::new(MemoryStore {
+        broken: true,
+        ..MemoryStore::default()
+    });
+    let (status, Json(body)) = save(
+        &db,
+        &broken,
+        SaveRequest {
+            token: Some(fake_token()),
+            enabled: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(body["message"].as_str().unwrap().contains("try again"));
+    assert_no_token(&body, &fake_token());
+
+    let (status, _) = save(
+        &db,
+        &broken,
+        SaveRequest {
+            token: None,
+            enabled: Some(true),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(status, StatusCode::BAD_REQUEST, "nothing saved to turn on");
+
+    assert!(validate("").unwrap_err().contains("claude setup-token"));
+    assert!(
+        validate("abc def ghi jkl mno pqr")
+            .unwrap_err()
+            .contains("one line")
+    );
+    assert!(validate("short").unwrap_err().contains("too short"));
+    let api_key = format!("{}-{}", ["sk", "ant", "api03"].join("-"), "x".repeat(40));
+    assert!(validate(&api_key).unwrap_err().contains("API key"));
+    assert_eq!(validate(&fake_token()).unwrap(), fake_token());
+}
+
+#[test]
+fn the_fallback_retries_exactly_once() {
+    // First refusal of a token run: one retry.
+    assert!(retry_due("claude-code", true, false, true));
+    // Already started again: never a second time.
+    assert!(!retry_due("claude-code", true, true, true));
+    // Runs without the token, other agents and runs Claude did not refuse are left alone.
+    assert!(!retry_due("claude-code", false, false, true));
+    assert!(!retry_due("codex", true, false, true));
+    assert!(!retry_due("claude-code", true, false, false));
+}
+
+#[test]
+fn a_failed_run_after_the_fallback_says_what_happened() {
+    use crate::automation_runs::{AutomationRun, RunStatus, with_token_note};
+    let mut run: AutomationRun = serde_json::from_value(json!({
+        "id": "r1", "source": "job", "source_id": "j", "event_key": "e", "name": "n",
+        "repo": "/tmp", "agent": "claude-code", "prompt": "p", "budget_usd": null,
+        "session_id": "s1", "approval_id": null, "status": "failed",
+        "created_at": "2026-12-05T00:00:00Z", "updated_at": "2026-12-05T00:00:00Z",
+        "error": "Agent process stopped.", "saw_busy": false
+    }))
+    .unwrap();
+    // Without the fallback the error is left as it is.
+    assert_eq!(
+        with_token_note(run.clone()).error.as_deref(),
+        Some("Agent process stopped.")
+    );
+    run.token_fallback = true;
+    assert_eq!(run.status, RunStatus::Failed);
+    let error = with_token_note(run.clone()).error.unwrap();
+    assert!(error.starts_with(RUN_FALLBACK) && error.ends_with("Agent process stopped."));
+    // Noted once only.
+    let again = with_token_note(with_token_note(run));
+    assert_eq!(again.error.unwrap().matches(RUN_FALLBACK).count(), 1);
+}
+
+#[cfg(unix)]
+mod fake_cli {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    /// A stand-in `claude` in a fresh scratch folder; it never touches a real install.
+    fn script(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
+        let path = dir.join("claude");
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    async fn run(body: &str, limit: Duration) -> TestResult {
+        let dir = tempfile::tempdir().unwrap();
+        let path = script(dir.path(), body);
+        run_test(std::process::Command::new(path), &fake_token(), limit).await
+    }
+
+    #[tokio::test]
+    async fn works_with_only_the_token_in_a_scratch_home() {
+        let real_home = std::env::var("HOME").unwrap_or_default();
+        // The script answers OK only if it got the token, a scratch HOME and Claude folder,
+        // and none of the credentials that would win over the token.
+        let body = format!(
+            r#"[ "$CLAUDE_CODE_OAUTH_TOKEN" = "{token}" ] || exit 3
+[ "$HOME" != "{real_home}" ] || exit 4
+case "$CLAUDE_CONFIG_DIR" in "$HOME"/*) ;; *) exit 5;; esac
+[ -z "$ANTHROPIC_API_KEY$ANTHROPIC_AUTH_TOKEN" ] || exit 6
+echo '{{"type":"result","is_error":false,"result":"OK"}}'"#,
+            token = fake_token()
+        );
+        let result = run(&body, Duration::from_secs(20)).await;
+        assert_eq!(result.outcome, Outcome::Works, "{}", result.message);
+        assert!(result.ok);
+    }
+
+    #[tokio::test]
+    async fn a_401_reads_as_rejected() {
+        let result = run(
+            r#"echo '{"type":"result","is_error":true,"result":"API Error: 401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"Invalid bearer token\"}}"}'
+exit 1"#,
+            Duration::from_secs(20),
+        )
+        .await;
+        assert_eq!(result.outcome, Outcome::Rejected);
+        assert_eq!(result.message, REJECTED);
+    }
+
+    #[tokio::test]
+    async fn other_errors_keep_their_message_without_the_token() {
+        let result = run(
+            r#"echo "network unreachable while using $CLAUDE_CODE_OAUTH_TOKEN" >&2
+exit 1"#,
+            Duration::from_secs(20),
+        )
+        .await;
+        assert_eq!(result.outcome, Outcome::Error);
+        assert!(result.message.contains("network unreachable"));
+        assert!(
+            !result.message.contains(&fake_token()),
+            "the token is redacted"
+        );
+        assert!(result.message.contains("try again"));
+    }
+
+    #[tokio::test]
+    async fn a_hung_cli_times_out() {
+        let result = run("sleep 30", Duration::from_millis(500)).await;
+        assert_eq!(result.outcome, Outcome::Error);
+        assert!(result.message.contains("did not answer"));
+    }
+
+    #[tokio::test]
+    async fn a_missing_cli_reads_as_not_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        let result = run_test(
+            std::process::Command::new(dir.path().join("no-such-claude")),
+            &fake_token(),
+            Duration::from_secs(5),
+        )
+        .await;
+        assert_eq!(result.outcome, Outcome::NotInstalled);
+        assert!(result.message.contains("not installed"));
+    }
+
+    #[tokio::test]
+    async fn testing_the_saved_token_records_the_result_and_clears_a_failure() {
+        let _guard = LOCK.lock().await;
+        let (db, store) = fresh();
+        save(
+            &db,
+            &store,
+            SaveRequest {
+                token: Some(fake_token()),
+                enabled: Some(true),
+            },
+        )
+        .await
+        .unwrap();
+        mark_failing(&db).await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = script(
+            dir.path(),
+            r#"echo '{"type":"result","is_error":false,"result":"OK"}'"#,
+        );
+        let out = test(&db, &store, TestRequest::default(), || {
+            std::process::Command::new(&path)
+        })
+        .await
+        .unwrap();
+        assert_no_token(&out, &fake_token());
+        assert_eq!(out["result"]["outcome"], "works");
+        assert_eq!(out["last_test"]["ok"], true);
+        assert!(out["failing"].is_null());
+        assert!(pty_token::active());
+        remove(&db, &store).await.unwrap();
+    }
+}
