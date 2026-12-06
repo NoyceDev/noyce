@@ -1,0 +1,50 @@
+// An open chat fetches only its end on news, and what you sent is matched to the saved copy
+// however the agent stores it.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { register } from 'node:module';
+
+register('./ts-resolve-hook.mjs', import.meta.url);
+const { mergeTail, pendingArrived } = await import(new URL('../app-ui/data/chat-tail.ts', import.meta.url));
+
+const msg = (id, role = 'assistant', text = id, at = '2026-12-06T10:00:00Z') => ({ id, role, text, tool: null, at });
+
+test('the end of the chat joins what is shown, replacing the overlap', () => {
+  const shown = [msg('a'), msg('b'), msg('c')];
+  const tail = [msg('b'), msg('c', 'assistant', 'c grew'), msg('d')];
+  assert.deepEqual(mergeTail(shown, tail, 3).map((m) => m.text), ['a', 'b', 'c grew', 'd']);
+});
+
+test('no overlap means too much is new: the full page is needed', () => {
+  assert.equal(mergeTail([msg('a'), msg('b')], [msg('x'), msg('y')], 2), null);
+});
+
+test('a short end is the whole chat', () => {
+  assert.deepEqual(mergeTail([msg('a'), msg('b')], [msg('b')], 30).map((m) => m.id), ['b']);
+  assert.deepEqual(mergeTail([msg('a')], [], 30), []);
+});
+
+const sent = msg('local-1', 'user', 'fix the build', '2026-12-06T10:00:05Z');
+
+test('a saved copy with the same words is the sent message', () => {
+  assert.equal(pendingArrived([msg('u1', 'user', 'fix  the\nbuild', '2026-12-06T10:00:06Z')], sent), true);
+  assert.equal(pendingArrived([msg('u1', 'user', 'something else', '2026-12-06T10:00:06Z')], sent), false);
+});
+
+test('an agent that stores the words changed still clears the pending copy, once', () => {
+  const mark = { last: 'a1', ahead: 0 };
+  const saved = [msg('u0', 'user', 'old'), msg('a1')];
+  assert.equal(pendingArrived(saved, sent, mark), false, 'nothing new yet');
+  assert.equal(pendingArrived([...saved, msg('u1', 'user', '<wrapped>fix the build [Attachment: /x]</wrapped>')], sent, mark), true);
+  assert.equal(pendingArrived([...saved, msg('a2')], sent, mark), false, 'agent output alone is not your message');
+  assert.equal(pendingArrived([msg('older', 'user', 'from scrolling up'), ...saved], sent, mark), false, 'older history is not new');
+});
+
+test('two sends in a row: the first saved copy clears only the first', () => {
+  const first = { last: 'u0', ahead: 0 };
+  const second = { last: 'u0', ahead: 1 };
+  const saved = [msg('u0', 'user', 'old'), msg('u1', 'user', 'changed one')];
+  assert.equal(pendingArrived(saved, sent, first), true);
+  assert.equal(pendingArrived(saved, { ...sent, text: 'other' }, second), false);
+  assert.equal(pendingArrived([...saved, msg('u2', 'user', 'changed two')], { ...sent, text: 'other' }, second), true);
+});
