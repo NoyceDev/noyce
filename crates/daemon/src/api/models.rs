@@ -312,8 +312,18 @@ pub struct UpdateRoutingPolicyRequest {
     pub handoff_summary: Option<String>,
 }
 
-/// Turns the opt-in vendor limits reading on or off for `claude` or `antigravity`
-/// (what `noyce limits enable <provider>` does). Off by default (invariant 4).
+/// The exact-limits rows for Settings, the same fields for every provider.
+pub(super) async fn limits_view_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> Result<impl IntoResponse, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    Ok(Json(json!({ "providers": crate::vendor_limits::view() })))
+}
+
+/// Turns the opt-in exact limits reading on or off for any provider in `vendor_limits::SOURCES`
+/// (what `noyce limits enable <provider>` does). Off by default (invariant 4). Turning one on
+/// reads it once straight away, so the row shows a reading or the signed-out reason.
 pub(super) async fn limits_toggle_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
@@ -321,23 +331,27 @@ pub(super) async fn limits_toggle_handler(
     Json(payload): Json<Value>,
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
-    let provider = match provider.as_str() {
-        "claude" | "claude-code" => "claude",
-        "antigravity" | "agy" => "antigravity",
-        _ => return Err(StatusCode::BAD_REQUEST),
-    };
+    let source = crate::vendor_limits::source(&provider).ok_or(StatusCode::BAD_REQUEST)?;
     let on = payload["enabled"]
         .as_bool()
         .ok_or(StatusCode::BAD_REQUEST)?;
-    crate::vendor_limits::set_enabled(provider, on)
+    crate::vendor_limits::set_enabled(source.id, on)
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    if on {
+    if on && source.cli_refresh {
         crate::vendor_limits::set_refresh_enabled(true)
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     }
-    Ok(Json(
-        json!({ "ok": true, "provider": provider, "enabled": on }),
-    ))
+    if on {
+        crate::vendor_limits::refresh_now(&state.db, source.id).await;
+    } else {
+        crate::vendor_limits::record_issue(source.id, None);
+    }
+    Ok(Json(json!({
+        "ok": true,
+        "provider": source.id,
+        "enabled": on,
+        "providers": crate::vendor_limits::view(),
+    })))
 }
 
 pub(super) async fn routing_policy_post_handler(

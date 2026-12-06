@@ -94,6 +94,8 @@ pub struct Setup {
     pub usage_backup: bool,
     /// Exact Claude limits are enabled.
     pub claude_limits: bool,
+    /// Exact Codex limits are enabled.
+    pub codex_limits: bool,
     /// A GitLab token is saved.
     pub gitlab: bool,
     /// A Bitbucket token is saved.
@@ -139,6 +141,7 @@ pub fn read_setup(home: &Path, db: Option<&Database>) -> Setup {
         desktop_summary: signed_in && toggles.account_sync_enabled,
         usage_backup: signed_in && toggles.usage_history_sync_enabled,
         claude_limits: crate::vendor_limits::enabled_in(&home.join("vendor-limits.json"), "claude"),
+        codex_limits: crate::vendor_limits::enabled_in(&home.join("vendor-limits.json"), "codex"),
         gitlab: home.join("gitlab-forge.json").exists(),
         bitbucket: home.join("bitbucket-forge.json").exists(),
         jira: home.join("jira-credentials.json").exists(),
@@ -231,6 +234,12 @@ pub fn destinations(endpoints: &Endpoints, setup: &Setup) -> Vec<Destination> {
             &["api.anthropic.com"],
             "Your Claude Code sign-in token, every five minutes, to read your usage limits.",
             Use::from(setup.claude_limits),
+        ),
+        entry(
+            "Exact Codex limits",
+            &["chatgpt.com"],
+            "Your Codex sign-in token, every five minutes, to read your usage limits.",
+            Use::from(setup.codex_limits),
         ),
         entry(
             "Problem reports",
@@ -343,6 +352,7 @@ mod tests {
             "project.supabase.co",
             "relay.noyce.dev",
             "api.anthropic.com",
+            "chatgpt.com",
             "raw.githubusercontent.com",
             "api.github.com",
             "gitlab.com or your GitLab host",
@@ -382,6 +392,7 @@ mod tests {
                 remote: true,
                 desktop_summary: true,
                 claude_limits: true,
+                codex_limits: true,
                 jira: true,
                 ..Setup::default()
             },
@@ -394,6 +405,7 @@ mod tests {
             "Notification service",
             "Desktop summary",
             "Exact Claude limits",
+            "Exact Codex limits",
             "Jira",
         ] {
             assert_eq!(state(&on, name), Use::On, "{name}");
