@@ -181,6 +181,9 @@ pub(crate) fn claude_config_dir() -> PathBuf {
         )
 }
 
+/// Host Claude failure from a poll that still stored WSL readings; reported by `record_outcome`.
+static PARTIAL_ISSUE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
 /// Why each provider's last poll produced no reading; cleared by the next good one.
 static ISSUES: std::sync::Mutex<std::collections::BTreeMap<String, String>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
@@ -258,7 +261,8 @@ async fn record_outcome(
         tracing::warn!("{provider} limits could not be stored");
         record_issue(provider, Some("Limits could not be stored".to_owned()));
     } else {
-        record_issue(provider, None);
+        let partial = PARTIAL_ISSUE.lock().ok().and_then(|mut p| p.take());
+        record_issue(provider, partial);
     }
 }
 
@@ -302,8 +306,70 @@ fn claude_access_token_in(dir: &Path, now_ms: i64) -> Result<String, String> {
         .ok_or_else(|| "Claude sign-in has no access token".into())
 }
 
+/// Host reading plus one per signed-in account in each running WSL distro. A distro is its own
+/// account (origin `wsl:<distro>`); before this, only its status line ever reported it, so an
+/// idle WSL account stayed "waiting for a new reading" after every reset.
 async fn fetch_claude(client: &reqwest::Client) -> Result<Vec<QuotaSnapshot>, String> {
-    let token = claude_access_token()?;
+    let host = fetch_claude_with(client, claude_access_token()).await;
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let mut wsl = Vec::new();
+    for (origin, dir) in wsl_claude_dirs() {
+        // Noyce cannot refresh a distro's token (that needs the CLI inside the distro), so an
+        // expired one is skipped quietly; the distro's status line still reports when it runs.
+        match fetch_claude_with(client, claude_access_token_in(&dir, now_ms)).await {
+            Ok(rows) => wsl.extend(rows.into_iter().map(|mut q| {
+                q.origin.clone_from(&origin);
+                q
+            })),
+            Err(error) => tracing::debug!("{origin} Claude limits skipped: {error}"),
+        }
+    }
+    match host {
+        Ok(mut rows) => {
+            rows.extend(wsl);
+            Ok(rows)
+        }
+        Err(error) if !wsl.is_empty() => {
+            // WSL readings still count, but the host's problem stays visible as the issue.
+            tracing::warn!("claude limits unavailable: {error}");
+            if let Ok(mut partial) = PARTIAL_ISSUE.lock() {
+                *partial = Some(error);
+            }
+            Ok(wsl)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// `(origin, ~/.claude)` for each home with a Claude sign-in in a running distro (never boots one).
+fn wsl_claude_dirs() -> Vec<(String, PathBuf)> {
+    let mut dirs = Vec::new();
+    for distro in noyce_platform::wsl::running_distros() {
+        let origin = format!("wsl:{distro}");
+        if !noyce_core::wsl::valid_origin(&origin) {
+            continue;
+        }
+        let share = noyce_platform::wsl::distro_share(&distro);
+        // One account per distro: the first home with a sign-in wins.
+        if let Some(dir) = signed_in_claude_dir(noyce_platform::wsl::distro_homes(&share)) {
+            dirs.push((origin, dir));
+        }
+    }
+    dirs
+}
+
+fn signed_in_claude_dir(homes: Vec<PathBuf>) -> Option<PathBuf> {
+    homes
+        .into_iter()
+        .map(|home| home.join(".claude"))
+        .find(|dir| dir.join(".credentials.json").is_file())
+}
+
+async fn fetch_claude_with(
+    client: &reqwest::Client,
+    token: Result<String, String>,
+) -> Result<Vec<QuotaSnapshot>, String> {
+    let token = token?;
     let response = client
         .get("https://api.anthropic.com/api/oauth/usage".to_owned())
         .bearer_auth(token)
@@ -522,6 +588,21 @@ mod tests {
     }
 
     const SIGNED_IN: &str = "claudeAiOauth";
+
+    #[test]
+    fn the_first_home_with_a_claude_sign_in_is_used() {
+        let share = tempfile::tempdir().expect("tempdir");
+        let root = share.path().join("root");
+        let user = share.path().join("home").join("a");
+        std::fs::create_dir_all(root.join(".claude")).expect("root");
+        std::fs::create_dir_all(user.join(".claude")).expect("user");
+        assert_eq!(signed_in_claude_dir(vec![root.clone(), user.clone()]), None);
+        write_credentials(&user.join(".claude"), NOW_MS + MINUTE_MS);
+        assert_eq!(
+            signed_in_claude_dir(vec![root, user.clone()]),
+            Some(user.join(".claude"))
+        );
+    }
 
     fn write_credentials(dir: &std::path::Path, expires_at: i64) {
         std::fs::write(
