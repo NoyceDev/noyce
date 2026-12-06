@@ -349,6 +349,7 @@ pub async fn run_protocol_host(
         cwd: repo.display().to_string(),
         model: model.map(ToOwned::to_owned),
         daemon,
+        tools_note: crate::agent_tools::first_prompt_note(agent, tools.is_some()),
     };
     let driver_term = term.clone();
     let driver_busy = Arc::clone(&busy_flag);
@@ -402,6 +403,8 @@ struct Context {
     model: Option<String>,
     effort: Option<String>,
     daemon: DaemonEndpoint,
+    /// Put in front of the first prompt (see [`crate::agent_tools::first_prompt_note`]).
+    tools_note: Option<String>,
 }
 
 struct Wire<W> {
@@ -573,6 +576,7 @@ where
     };
     let mut model = ctx.model.clone();
     let mut effort = ctx.effort.clone();
+    let mut tools_note = ctx.tools_note.clone();
     let remote_id = match ctx.kind {
         Kind::Codex => {
             codex_app_server::send_initialize(&mut wire.out, 1).await?;
@@ -695,6 +699,10 @@ where
             }
             let id = match ctx.kind {
                 Kind::Codex => {
+                    let prompt = match tools_note.take() {
+                        Some(note) => format!("{note}\n\n{prompt}"),
+                        None => prompt,
+                    };
                     let mut params = json!({
                         "threadId": remote_id,
                         "input": [{"type": "text", "text": prompt, "text_elements": []}],
@@ -702,13 +710,19 @@ where
                     if let Some(model) = &model {
                         params["model"] = json!(model);
                     }
-                    if let Some(effort) = &effort { params["effort"] = json!(effort); }
+                    if let Some(effort) = &effort {
+                        params["effort"] = json!(effort);
+                    }
                     wire.request("turn/start", params).await?
                 }
                 Kind::Acp => {
+                    let text = match tools_note.take() {
+                        Some(note) => format!("{note}\n\n{prompt}"),
+                        None => prompt,
+                    };
                     wire.request(
                         "session/prompt",
-                        json!({"sessionId": remote_id, "prompt": [{"type": "text", "text": prompt}]}),
+                        json!({"sessionId": remote_id, "prompt": [{"type": "text", "text": text}]}),
                     )
                     .await?
                 }
@@ -1164,6 +1178,7 @@ mod tests {
             model: None,
             effort: (kind == Kind::Codex).then(|| "low".to_owned()),
             daemon,
+            tools_note: None,
         }
     }
 
@@ -1246,6 +1261,58 @@ mod tests {
         let answer = fake_agent(kind, BufReader::new(agent_in).lines(), agent_out).await;
         driver.abort();
         answer
+    }
+
+    #[tokio::test]
+    async fn the_tools_note_goes_in_front_of_the_first_prompt_only() {
+        let (host_out, agent_in) = duplex(64 * 1024);
+        let (agent_out, mut to_host) = duplex(64 * 1024);
+        let (prompt_tx, prompt_rx) = mpsc::unbounded_channel();
+        prompt_tx.send("first".to_owned()).expect("prompt");
+        let (_cancel_tx, cancel_rx) = mpsc::unbounded_channel::<()>();
+        let mut ctx = context(Kind::Acp, Arc::new(|| None));
+        ctx.tools_note = Some("<noyce_tools>\nnote\n</noyce_tools>".to_owned());
+        let driver = tokio::spawn(drive(
+            ctx,
+            term(),
+            BufReader::new(agent_out),
+            host_out,
+            prompt_rx,
+            cancel_rx,
+            Arc::new(AtomicBool::new(false)),
+        ));
+        let mut from_host = BufReader::new(agent_in).lines();
+        let mut prompts = Vec::new();
+        while prompts.len() < 2 {
+            let line = from_host.next_line().await.expect("io").expect("line");
+            let message: Value = serde_json::from_str(&line).expect("json");
+            let result = match message["method"].as_str() {
+                Some("session/new") => json!({"sessionId": "s1"}),
+                Some("session/prompt") => {
+                    prompts.push(message["params"]["prompt"][0]["text"].clone());
+                    if prompts.len() == 1 {
+                        prompt_tx.send("second".to_owned()).expect("prompt");
+                    }
+                    json!({"stopReason": "end_turn"})
+                }
+                _ => json!({}),
+            };
+            if message.get("id").is_some() {
+                to_host
+                    .write_all(
+                        format!(
+                            "{}\n",
+                            json!({"jsonrpc":"2.0","id":message["id"],"result":result})
+                        )
+                        .as_bytes(),
+                    )
+                    .await
+                    .expect("write");
+            }
+        }
+        driver.abort();
+        assert_eq!(prompts[0], "<noyce_tools>\nnote\n</noyce_tools>\n\nfirst");
+        assert_eq!(prompts[1], "second");
     }
 
     #[tokio::test]
