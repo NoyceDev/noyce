@@ -573,7 +573,7 @@ export function FilesSection({ source, chat, onOpen }: { source: Source; chat: C
       <button type="button" className="ov-row" aria-expanded={open} onClick={() => setOpen((v) => !v)}><Icon name="folder" /><span className="grow">Files</span><Icon name={open ? 'chevronDown' : 'chevronRight'} size={14} /></button>
       {open && (
         <div className="ov-tree">
-          {path && <button type="button" className="ov-file" onClick={() => setPath(path.split('/').slice(0, -1).join('/'))}><Icon name="back" size={14} /><span className="grow ellipsis">{path}</span></button>}
+          {path && <button type="button" className="ov-file" title="Up one folder" aria-label={`Up one folder from ${path}`} onClick={() => setPath(path.split('/').slice(0, -1).join('/'))}><Icon name="back" size={14} /><span className="grow ellipsis">{path}</span></button>}
           {hasNoFolder(error) && <p className="ov-empty">This chat has no project folder, so there are no files to browse.</p>}
           <LoadingState
             loading={entries === null}
