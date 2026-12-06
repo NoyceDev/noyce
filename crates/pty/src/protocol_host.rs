@@ -331,6 +331,7 @@ pub async fn run_protocol_host(
 
     // The driver owns the turn; the host reports it and relays the person's cancel.
     let busy_flag = Arc::new(AtomicBool::new(false));
+    let plan = Arc::new(crate::PlanMode::default());
     let (cancel_tx, cancel_rx) = std::sync::mpsc::channel::<()>();
     let (cancel_async_tx, cancel_async_rx) = mpsc::unbounded_channel::<()>();
     std::thread::spawn(move || {
@@ -356,6 +357,7 @@ pub async fn run_protocol_host(
     };
     let driver_term = term.clone();
     let driver_busy = Arc::clone(&busy_flag);
+    let driver_plan = Arc::clone(&plan);
     let stopping = Arc::new(AtomicBool::new(false));
     let driver = tokio::spawn(async move {
         if let Err(error) = drive(
@@ -366,6 +368,7 @@ pub async fn run_protocol_host(
             prompt_rx,
             cancel_async_rx,
             driver_busy,
+            driver_plan,
         )
         .await
         {
@@ -390,6 +393,7 @@ pub async fn run_protocol_host(
         turn: Some(TurnControl {
             busy: Arc::clone(&busy_flag),
             cancel: cancel_tx,
+            plan,
         }),
     })
     .await;
@@ -559,6 +563,7 @@ fn safe_model(model: &str) -> bool {
 }
 
 /// Drives one protocol session: start-up, then prompts in and approvals/output out.
+#[allow(clippy::too_many_arguments)]
 async fn drive<R, W>(
     ctx: Context,
     term: Term,
@@ -567,6 +572,7 @@ async fn drive<R, W>(
     mut prompts: mpsc::UnboundedReceiver<String>,
     mut cancels: mpsc::UnboundedReceiver<()>,
     busy_flag: Arc<AtomicBool>,
+    plan: Arc<crate::PlanMode>,
 ) -> Result<(), Error>
 where
     R: AsyncBufRead + Unpin,
@@ -580,6 +586,10 @@ where
     let mut model = ctx.model.clone();
     let mut effort = ctx.effort.clone();
     let mut tools_note = ctx.tools_note.clone();
+    // Plan mode: the model Codex's collaboration mode needs, or ACP's mode ids (plan, default).
+    let mut thread_model: Option<String> = None;
+    let mut acp_modes: Option<(String, String)> = None;
+    let mut plan_sent = false;
     let remote_id = match ctx.kind {
         Kind::Codex => {
             codex_app_server::send_initialize(&mut wire.out, 1).await?;
@@ -590,6 +600,12 @@ where
             }
             let id = wire.request("thread/start", params).await?;
             let result = response_to(&mut lines, id).await?;
+            thread_model = result
+                .get("model")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            // Codex's app-server takes a collaboration mode on every turn (plan or default).
+            plan.supported.store(true, Ordering::Relaxed);
             result
                 .pointer("/thread/id")
                 .and_then(Value::as_str)
@@ -597,6 +613,8 @@ where
         }
         Kind::Acp => {
             let result = open_acp_session(&mut wire, &mut lines, &ctx.cwd).await?;
+            acp_modes = acp_plan_modes(&result);
+            plan.supported.store(acp_modes.is_some(), Ordering::Relaxed);
             let session = result
                 .get("sessionId")
                 .and_then(Value::as_str)
@@ -681,6 +699,28 @@ where
             let Some(prompt) = queued.pop_front() else {
                 break;
             };
+            if let Some(on) = plan_command(&prompt) {
+                if plan.supported.load(Ordering::Relaxed) {
+                    plan.on.store(on, Ordering::Relaxed);
+                    if let (Kind::Acp, Some((plan_id, default_id))) = (ctx.kind, &acp_modes) {
+                        let mode = if on { plan_id } else { default_id };
+                        let _ = wire
+                            .request(
+                                "session/set_mode",
+                                json!({"sessionId": remote_id, "modeId": mode}),
+                            )
+                            .await?;
+                    }
+                    term.emit(if on {
+                        "[RUN] plan mode on\r\n\r\n> "
+                    } else {
+                        "[RUN] plan mode off\r\n\r\n> "
+                    });
+                } else {
+                    term.emit("[ERROR] this agent has no plan mode\r\n\r\n> ");
+                }
+                continue;
+            }
             if let Some(next) = prompt.strip_prefix("/model ") {
                 let next = next.trim();
                 if safe_model(next) {
@@ -715,6 +755,18 @@ where
                     }
                     if let Some(effort) = &effort {
                         params["effort"] = json!(effort);
+                    }
+                    let on = plan.on.load(Ordering::Relaxed);
+                    // Sent while plan mode is on, and once more to leave it.
+                    if (on || plan_sent)
+                        && let Some(mode) = collaboration_mode(
+                            on,
+                            model.as_ref().or(thread_model.as_ref()),
+                            effort.as_deref(),
+                        )
+                    {
+                        params["collaborationMode"] = mode;
+                        plan_sent = on;
                     }
                     wire.request("turn/start", params).await?
                 }
@@ -774,6 +826,48 @@ async fn handle_message<W: AsyncWrite + Unpin>(
         }
         _ => Ok(()),
     }
+}
+
+/// `Some(true)` for `/plan on`, `Some(false)` for `/plan off`, the commands the composer's
+/// plan toggle sends; `None` for any other prompt.
+fn plan_command(prompt: &str) -> Option<bool> {
+    match prompt.trim() {
+        "/plan on" => Some(true),
+        "/plan off" => Some(false),
+        _ => None,
+    }
+}
+
+/// Codex `collaborationMode` for a turn; it needs a model name, so `None` without one.
+fn collaboration_mode(plan: bool, model: Option<&String>, effort: Option<&str>) -> Option<Value> {
+    let model = model?;
+    Some(json!({
+        "mode": if plan { "plan" } else { "default" },
+        "settings": {"model": model, "reasoning_effort": effort, "developer_instructions": null},
+    }))
+}
+
+/// `(plan mode id, mode to return to)` when an ACP agent's `session/new` result lists a plan
+/// mode among its modes.
+fn acp_plan_modes(result: &Value) -> Option<(String, String)> {
+    let modes = result.get("modes")?;
+    let ids: Vec<&str> = modes
+        .get("availableModes")?
+        .as_array()?
+        .iter()
+        .filter_map(|mode| mode.get("id").and_then(Value::as_str))
+        .collect();
+    let plan = ids.iter().find(|id| id.eq_ignore_ascii_case("plan"))?;
+    let current = modes
+        .get("currentModeId")
+        .and_then(Value::as_str)
+        .filter(|id| !id.eq_ignore_ascii_case("plan"))
+        .or_else(|| {
+            ids.iter()
+                .copied()
+                .find(|id| !id.eq_ignore_ascii_case("plan"))
+        })?;
+    Some(((*plan).to_owned(), current.to_owned()))
 }
 
 fn error_text(error: &Value) -> String {
@@ -1284,6 +1378,7 @@ mod tests {
             prompt_rx,
             cancel_rx,
             Arc::new(AtomicBool::new(false)),
+            Arc::new(crate::PlanMode::default()),
         ));
         let answer = fake_agent(kind, BufReader::new(agent_in).lines(), agent_out).await;
         driver.abort();
@@ -1307,6 +1402,7 @@ mod tests {
             prompt_rx,
             cancel_rx,
             Arc::new(AtomicBool::new(false)),
+            Arc::new(crate::PlanMode::default()),
         ));
         let mut from_host = BufReader::new(agent_in).lines();
         let mut prompts = Vec::new();
@@ -1396,5 +1492,73 @@ mod tests {
         assert_eq!(codex["result"]["decision"], "cancel");
         let agy = run(Kind::Acp, daemon).await;
         assert_eq!(agy["result"]["outcome"]["outcome"], "cancelled");
+    }
+
+    #[test]
+    fn plan_commands_and_acp_plan_modes_are_read_exactly() {
+        assert_eq!(plan_command(" /plan on "), Some(true));
+        assert_eq!(plan_command("/plan off"), Some(false));
+        assert_eq!(plan_command("please /plan on"), None);
+        let modes = json!({"sessionId": "s", "modes": {"currentModeId": "code",
+            "availableModes": [{"id": "code"}, {"id": "plan"}]}});
+        assert_eq!(acp_plan_modes(&modes), Some(("plan".into(), "code".into())));
+        assert_eq!(
+            acp_plan_modes(&json!({"modes": {"availableModes": [{"id": "code"}]}})),
+            None
+        );
+        assert_eq!(acp_plan_modes(&json!({"sessionId": "s"})), None);
+        assert!(collaboration_mode(true, None, None).is_none());
+    }
+
+    #[tokio::test]
+    async fn codex_turns_start_in_plan_mode_after_the_toggle_and_leave_it_once() {
+        let (host_out, agent_in) = duplex(64 * 1024);
+        let (agent_out, host_in) = duplex(64 * 1024);
+        let (prompt_tx, prompt_rx) = mpsc::unbounded_channel();
+        for prompt in ["/plan on", "first", "/plan off", "second", "third"] {
+            prompt_tx.send(prompt.to_owned()).expect("prompt");
+        }
+        let (_cancel_tx, cancel_rx) = mpsc::unbounded_channel::<()>();
+        let plan = Arc::new(crate::PlanMode::default());
+        let driver = tokio::spawn(drive(
+            context(Kind::Codex, Arc::new(|| None)),
+            term(),
+            BufReader::new(host_in),
+            host_out,
+            prompt_rx,
+            cancel_rx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::clone(&plan),
+        ));
+        let mut from_host = BufReader::new(agent_in).lines();
+        let mut to_host = agent_out;
+        async fn read(lines: &mut tokio::io::Lines<BufReader<tokio::io::DuplexStream>>) -> Value {
+            serde_json::from_str(&lines.next_line().await.expect("io").expect("line"))
+                .expect("json")
+        }
+        let init = read(&mut from_host).await;
+        to_host
+            .write_all(
+                format!("{}\n", json!({"jsonrpc":"2.0","id":init["id"],"result":{}})).as_bytes(),
+            )
+            .await
+            .expect("w");
+        assert_eq!(read(&mut from_host).await["method"], "initialized");
+        let start = read(&mut from_host).await;
+        to_host.write_all(format!("{}\n", json!({"jsonrpc":"2.0","id":start["id"],"result":{"thread":{"id":"t1"},"model":"m1"}})).as_bytes()).await.expect("w");
+        let mut modes = Vec::new();
+        for _ in 0..3 {
+            let turn = read(&mut from_host).await;
+            assert_eq!(turn["method"], "turn/start");
+            modes.push(turn["params"]["collaborationMode"].clone());
+            to_host.write_all(format!("{}\n{}\n", json!({"jsonrpc":"2.0","id":turn["id"],"result":{}}),
+                json!({"jsonrpc":"2.0","method":"turn/completed","params":{"turn":{"status":"completed"}}})).as_bytes()).await.expect("w");
+        }
+        driver.abort();
+        assert!(plan.supported.load(Ordering::Relaxed));
+        assert_eq!(modes[0]["mode"], "plan");
+        assert_eq!(modes[0]["settings"]["model"], "m1");
+        assert_eq!(modes[1]["mode"], "default");
+        assert!(modes[2].is_null());
     }
 }
