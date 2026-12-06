@@ -85,8 +85,8 @@ export function Mark({ size = 22, muted = false }: { size?: number; muted?: bool
   const fill = muted ? 'var(--line-strong)' : 'var(--brand-mark)';
   return (
     <svg width={size} height={size} viewBox="0 0 2048 2048" role="img" aria-label="Noyce">
-      <path fill={fill} d="M290.67 1756.53V291.47h1465.06z" />
-      <path fill={fill} d="M799.39 789.88h957.95v957.95H799.39z" />
+      <path fill={fill} d="M291.47 291.47 L1146.09 291.47 L1146.09 973.64 L657.74 485.29 L657.74 1756.53 L291.47 1756.53Z" />
+      <path fill={fill} d="M1756.53 1756.53 L901.91 1756.53 L901.91 1074.36 L1390.26 1562.71 L1390.26 291.47 L1756.53 291.47Z" />
     </svg>
   );
 }
