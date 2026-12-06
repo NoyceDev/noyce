@@ -29,6 +29,7 @@ Windows x64 is the only platform whose desktop app installs updates itself. The 
 ### Known gaps
 - No Authenticode signature, so SmartScreen may warn.
 - Windows ARM64 is CLI only; the desktop installer targets x64.
+- Media controls in the status bar use the system media sessions through one PowerShell helper that stays open while the player is shown. Media sessions do not offer volume, so the player has none.
 
 ## WSL on Windows
 
@@ -61,6 +62,7 @@ A saved default that is no longer installed falls back to the platform default. 
 
 ### Known gaps
 - No code signing or notarization; Gatekeeper blocks the download until the user approves it.
+- Media controls in the status bar support Spotify and Apple Music through AppleScript; macOS asks once for permission to control each app. Other players and cover art are not shown. Not yet tested on a Mac.
 
 ## Linux (x64 and arm64)
 
@@ -72,3 +74,4 @@ A saved default that is no longer installed falls back to the platform default. 
 ### Known gaps
 - `.rpm` is configured in Electron Forge but not built in CI.
 - Linux arm64 and musl have no desktop package.
+- Media controls in the status bar need `playerctl` (MPRIS). Without it the player stays hidden. Cover art is shown only when the player gives a local file, never fetched from the web.

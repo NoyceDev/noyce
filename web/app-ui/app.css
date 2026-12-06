@@ -2836,6 +2836,37 @@ span.git-hunk-pick { display: inline-block; width: 14px; }
 @media (max-width: 760px) { .status-bar { display: none; } }
 .status-icon-btn { display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: var(--r-sm); background: transparent; color: inherit; cursor: pointer; }
 .status-icon-btn:hover { background: var(--hover); color: var(--text); }
+.media { position: relative; display: flex; align-items: center; gap: 2px; flex: 0 1 auto; min-width: 0; max-width: 340px; }
+.media-track { display: flex; align-items: center; gap: var(--s2); min-width: 0; height: 24px; padding: 0 6px 0 3px; border: 0; border-radius: var(--r-sm); background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.media-track:hover { background: var(--hover); color: var(--text); }
+.media-art { flex: none; width: 18px; height: 18px; border-radius: 3px; object-fit: cover; }
+.media-art.empty, .media-pane-art.empty { display: grid; place-items: center; background: var(--hover); color: var(--faint); }
+.media-text { min-width: 0; }
+.media-title { color: var(--text-2); }
+.media-artist { color: var(--faint); }
+.media-pane { right: 0; bottom: calc(100% + 6px); width: 300px; min-width: 0; padding: 14px; display: flex; flex-direction: column; gap: 6px; }
+.media-pane-art { width: 100%; aspect-ratio: 1; border-radius: var(--r-md); object-fit: cover; margin-bottom: 6px; }
+.media-pane-title { color: var(--text); font-weight: 500; font-size: var(--t-body, 14px); overflow-wrap: anywhere; }
+.media-pane-sub { color: var(--muted); }
+.media-seek { display: flex; align-items: center; gap: var(--s2); font-variant-numeric: tabular-nums; }
+.media-seek input { flex: 1; min-width: 0; accent-color: var(--accent); }
+.media-seek .sub { color: var(--faint); min-width: 34px; text-align: center; }
+.media-pane-controls { display: flex; align-items: center; justify-content: space-between; margin-top: 2px; }
+.media-btn { position: relative; justify-content: center; width: 36px; padding: 0; }
+.media-btn[aria-pressed='true'] { color: var(--accent); }
+.media-pane-play { width: 44px; border-radius: 999px; }
+.media-repeat-one { position: absolute; right: 5px; bottom: 4px; font-size: 9px; font-weight: 600; }
+.media-player-pick { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); margin-top: 4px; color: var(--muted); }
+.media-error { margin: 0; color: var(--danger); font-size: var(--t-small); }
+.media-note { margin: 2px 0 0; color: var(--faint); font-size: var(--t-small); line-height: 1.4; }
+/* Phones hide the status bar but keep the player, which controls the connected computer. */
+@media (max-width: 760px) {
+  .status-bar:has(.media) { display: flex; }
+  .status-bar:has(.media) > .status-usage, .status-bar:has(.media) > .status-hosts { display: none; }
+  .status-bar .media { max-width: none; flex: 1; }
+  .status-bar .media-track { flex: 1; }
+  .media-pane { left: 0; right: 0; width: auto; }
+}
 .status-icon-btn:focus-visible { outline: 2px solid var(--attention); outline-offset: 1px; }
 .status-report .status-tip { left: auto; right: 0; min-width: 0; width: max-content; }
 
