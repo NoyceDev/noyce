@@ -75,6 +75,7 @@ fn endpoints(base: &str, home: &std::path::Path) -> Endpoints {
         slack_api: base.to_owned(),
         github_api: base.to_owned(),
         linear_api: format!("{base}/graphql"),
+        discord_api: base.to_owned(),
         home: home.to_path_buf(),
         dry_run: None,
     }
@@ -1414,6 +1415,7 @@ async fn live_linear_dry_run_reads_only() {
         slack_api: "http://127.0.0.1:9".into(),
         github_api: "http://127.0.0.1:9".into(),
         linear_api: format!("{base}/graphql"),
+        discord_api: "http://127.0.0.1:9".into(),
         home: home.path().to_path_buf(),
         dry_run: Some(recorded.clone()),
     };
@@ -2015,3 +2017,6 @@ async fn github_requests_made_while_noyce_was_off_follow_the_age_rule() {
     );
     forget_approvals(&staged);
 }
+
+#[path = "discord_tests.rs"]
+mod discord_tests;

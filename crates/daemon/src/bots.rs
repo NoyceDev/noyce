@@ -19,6 +19,15 @@ pub(crate) enum ConnectorKind {
     Github,
     Linear,
     Slack,
+    Discord,
+}
+
+impl ConnectorKind {
+    /// Chat sources (Slack, Discord): people ask by mention or message, and a listed channel
+    /// lets everyone in it ask.
+    pub(crate) const fn chat(self) -> bool {
+        matches!(self, Self::Slack | Self::Discord)
+    }
 }
 
 /// One agent a bot can use: the primary choice or a fallback.
@@ -146,16 +155,17 @@ pub(crate) fn asks_for_pr(text: &str) -> bool {
 /// Where an inbound request came from, so replies go back to the same place.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct BotOrigin {
-    /// Sender ID: Slack user ID, GitHub login, or Linear user ID.
+    /// Sender ID: Slack or Discord user ID, GitHub login, or Linear user ID.
     pub user_id: String,
     /// Display name of the sender, when known.
     #[serde(default)]
     pub user_name: String,
-    /// Slack channel ID, GitHub `owner/repo`, or Linear team key.
+    /// Slack or Discord channel ID, GitHub `owner/repo`, or Linear team key.
     pub place: String,
     /// Human label for the place, such as `#eng`, `owner/repo#12`, or `ENG-12`.
     pub place_label: String,
-    /// Slack thread timestamp, GitHub issue number, or Linear issue ID.
+    /// Slack thread timestamp, GitHub issue number, Linear issue ID, or for Discord the thread
+    /// channel ID (the same as the message a new thread starts from; the channel itself in DMs).
     pub thread: String,
 }
 
@@ -269,13 +279,14 @@ impl BotConnector {
             ConnectorKind::Slack => "Slack bot",
             ConnectorKind::Github => "GitHub bot",
             ConnectorKind::Linear => "Linear bot",
+            ConnectorKind::Discord => "Discord bot",
         }
         .to_owned()
     }
 
     /// Anyone in one of the listed Slack channels may ask, not only listed people.
     pub(crate) fn open_channel(&self) -> bool {
-        self.kind == ConnectorKind::Slack && !self.authorized_targets.is_empty()
+        self.kind.chat() && !self.authorized_targets.is_empty()
     }
 
     /// Whether each request waits for the owner's approval before it runs.
@@ -428,6 +439,7 @@ fn parse_kind(raw: &str) -> Option<ConnectorKind> {
         "github" => Some(ConnectorKind::Github),
         "linear" => Some(ConnectorKind::Linear),
         "slack" => Some(ConnectorKind::Slack),
+        "discord" => Some(ConnectorKind::Discord),
         _ => None,
     }
 }
@@ -571,14 +583,11 @@ pub(crate) async fn remote_command(db: &AsyncMutex<Database>, request: &Value) -
             }
             if connector.intake
                 && connector.allowed_users.is_empty()
-                && (connector.kind != ConnectorKind::Slack
-                    || connector.authorized_targets.is_empty())
+                && (!connector.kind.chat() || connector.authorized_targets.is_empty())
             {
                 return json!({"type":"error", "message":"Add at least one person who can ask before turning on listening. Nobody can use the bot until you do."});
             }
-            if connector.intake
-                && connector.kind != ConnectorKind::Slack
-                && connector.authorized_targets.is_empty()
+            if connector.intake && !connector.kind.chat() && connector.authorized_targets.is_empty()
             {
                 return json!({"type":"error", "message":"Add the repository or team the bot watches before turning on listening."});
             }
