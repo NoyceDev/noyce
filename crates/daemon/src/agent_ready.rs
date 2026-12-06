@@ -78,8 +78,14 @@ pub(crate) async fn check_unattended(agent: &str, repo: &Path) -> Result<(), Str
     let Some(provider) = provider_id(agent) else {
         return Ok(());
     };
-    // A saved long-lived Claude token signs the run in by itself.
-    if provider == "claude" && noyce_pty::claude_token::for_headless(agent).is_some() {
+    let distro = noyce_pty::wsl::target(repo).map(|(distro, _)| distro);
+    // A saved long-lived token for this environment signs the run in by itself. Each
+    // environment (this computer, each WSL distro) has its own; none stands in for another.
+    let long_lived = match distro.as_deref() {
+        Some(distro) => noyce_pty::claude_token::distro_token(distro).is_some(),
+        None => noyce_pty::claude_token::for_headless(agent).is_some(),
+    };
+    if provider == "claude" && long_lived {
         return Ok(());
     }
     let Some((program, args)) = status_args(provider) else {
@@ -93,7 +99,10 @@ pub(crate) async fn check_unattended(agent: &str, repo: &Path) -> Result<(), Str
         Ok(())
     } else {
         tracing::warn!("{provider} is signed out; an unattended run was not started");
-        Err(crate::vendor_limits::signed_out_to_run(provider))
+        Err(crate::vendor_limits::signed_out_to_run_in(
+            provider,
+            distro.as_deref(),
+        ))
     }
 }
 
@@ -252,6 +261,25 @@ mod tests {
         // Bots hand a signed-out run to their next agent: the reason must read as a sign-in
         // problem to `bot_inbound::fallback_reason`.
         assert!(claude.to_lowercase().contains("login"));
+    }
+
+    #[test]
+    fn a_wsl_run_is_told_to_sign_in_inside_its_own_distro() {
+        let wsl = crate::vendor_limits::signed_out_to_run_in("claude", Some("Ubuntu-22.04"));
+        assert!(
+            wsl.contains("Claude in WSL (Ubuntu-22.04) is signed out"),
+            "{wsl}"
+        );
+        assert!(
+            wsl.contains("Run `claude auth login` in WSL (Ubuntu-22.04), or save a long-lived token for it in Settings, Agents, Claude Code"),
+            "{wsl}"
+        );
+        let codex = crate::vendor_limits::signed_out_to_run_in("codex", Some("Debian"));
+        assert!(
+            codex.contains("Run `codex login` in WSL (Debian), then ask again"),
+            "{codex}"
+        );
+        assert!(!codex.contains("long-lived"));
     }
 
     #[test]

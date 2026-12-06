@@ -110,8 +110,8 @@ pub fn inherited_wslenv() -> Option<String> {
 }
 
 /// `list` (a `WSLENV` value) with the long-lived Claude token's variable added when `token` is
-/// set, so `wsl.exe` hands it to the Claude inside the distro. Only the variable's name goes in
-/// the list; the value stays in the environment.
+/// set, so `wsl.exe` hands the distro's own token to the Claude inside it. Only the variable's
+/// name goes in the list; the value stays in the environment.
 #[must_use]
 pub fn forward_token(list: Option<String>, token: bool) -> Option<String> {
     let name = crate::claude_token::ENV;

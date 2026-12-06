@@ -37,8 +37,44 @@ pub(crate) const FAILING_REASON: &str = "Claude refused the token when a run sta
 /// A run's note when it was started again without the token.
 pub(crate) const RUN_FALLBACK: &str = "Your long-lived Claude token was refused when this run started, so Noyce started it again with your normal Claude sign-in. To use the token again, run claude setup-token in a terminal, paste the new token in Settings > Agents, then choose Test.";
 
-/// The saved token, in memory only.
-static SAVED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+/// Whose token: this computer's, or one WSL distro's own (created with `claude setup-token`
+/// inside that distro). Each has its own secret store entry and settings; none is ever handed
+/// to another.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Scope {
+    Host,
+    Wsl(String),
+}
+
+impl Scope {
+    /// A distro scope for a valid distro name, or `None`.
+    pub(crate) fn wsl(distro: &str) -> Option<Self> {
+        noyce_core::wsl::valid_origin(&format!("wsl:{distro}"))
+            .then(|| Self::Wsl(distro.to_owned()))
+    }
+    fn key(&self) -> &str {
+        match self {
+            Self::Host => "",
+            Self::Wsl(distro) => distro,
+        }
+    }
+    fn pref_key(&self) -> String {
+        match self {
+            Self::Host => PREF_KEY.to_owned(),
+            Self::Wsl(distro) => format!("{PREF_KEY}_wsl:{distro}"),
+        }
+    }
+    pub(crate) fn secret_name(&self) -> String {
+        match self {
+            Self::Host => SECRET_NAME.to_owned(),
+            Self::Wsl(distro) => format!("{SECRET_NAME}-wsl-{distro}"),
+        }
+    }
+}
+
+/// The saved tokens, in memory only, by [`Scope::key`].
+static SAVED: std::sync::Mutex<std::collections::BTreeMap<String, String>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
 /// The database, for failures reported from places that do not hold it.
 static DB: OnceLock<Arc<Mutex<Database>>> = OnceLock::new();
 
@@ -106,11 +142,15 @@ pub(crate) trait SecretStore: Send + Sync {
 /// A shared store handle.
 pub(crate) type Store = Arc<dyn SecretStore>;
 
-/// The system secret store.
-pub(crate) struct OsStore;
+/// The system secret store, under one entry name.
+pub(crate) struct OsStore {
+    name: String,
+}
 
-fn os_store() -> Store {
-    Arc::new(OsStore)
+fn os_store(scope: &Scope) -> Store {
+    Arc::new(OsStore {
+        name: scope.secret_name(),
+    })
 }
 
 /// Runs a store call off the async threads (the OS stores start a helper process).
@@ -126,15 +166,15 @@ async fn blocking<T: Send + 'static>(
 
 impl SecretStore for OsStore {
     fn load(&self) -> Result<Option<String>, ()> {
-        noyce_platform::secrets::load_secret(SECRET_NAME)
+        noyce_platform::secrets::load_secret(&self.name)
             .map(|value| value.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()))
             .map_err(|_| ())
     }
     fn save(&self, token: &str) -> Result<(), ()> {
-        noyce_platform::secrets::save_secret(SECRET_NAME, token).map_err(|_| ())
+        noyce_platform::secrets::save_secret(&self.name, token).map_err(|_| ())
     }
     fn delete(&self) -> Result<(), ()> {
-        noyce_platform::secrets::delete_secret(SECRET_NAME).map_err(|_| ())
+        noyce_platform::secrets::delete_secret(&self.name).map_err(|_| ())
     }
 }
 
@@ -143,8 +183,12 @@ fn now() -> String {
 }
 
 fn load_prefs(db: &Database) -> Result<Prefs, ApiError> {
+    load_prefs_in(db, &Scope::Host)
+}
+
+fn load_prefs_in(db: &Database, scope: &Scope) -> Result<Prefs, ApiError> {
     let text = db
-        .conn_query_pref(PREF_KEY)
+        .conn_query_pref(&scope.pref_key())
         .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, STORE_ERROR))?;
     Ok(text
         .and_then(|text| serde_json::from_str(&text).ok())
@@ -152,19 +196,34 @@ fn load_prefs(db: &Database) -> Result<Prefs, ApiError> {
 }
 
 fn save_prefs(db: &Database, prefs: &Prefs) -> Result<(), ApiError> {
+    save_prefs_in(db, &Scope::Host, prefs)
+}
+
+fn save_prefs_in(db: &Database, scope: &Scope, prefs: &Prefs) -> Result<(), ApiError> {
     let text = serde_json::to_string(prefs)
         .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, STORE_ERROR))?;
-    db.conn_execute_pref(PREF_KEY, &text)
+    db.conn_execute_pref(&scope.pref_key(), &text)
         .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, STORE_ERROR))
 }
 
-fn saved() -> Option<String> {
-    SAVED.lock().ok().and_then(|slot| slot.clone())
+fn saved_in(scope: &Scope) -> Option<String> {
+    SAVED
+        .lock()
+        .ok()
+        .and_then(|map| map.get(scope.key()).cloned())
 }
 
+#[cfg(test)]
 fn set_saved(token: Option<String>) {
-    if let Ok(mut slot) = SAVED.lock() {
-        *slot = token;
+    set_saved_in(&Scope::Host, token);
+}
+
+fn set_saved_in(scope: &Scope, token: Option<String>) {
+    if let Ok(mut map) = SAVED.lock() {
+        match token {
+            Some(token) => map.insert(scope.key().to_owned(), token),
+            None => map.remove(scope.key()),
+        };
     }
 }
 
@@ -181,7 +240,15 @@ fn in_use(prefs: &Prefs) -> bool {
 
 /// Hands the token to new Claude launches, or stops doing so.
 fn apply(prefs: &Prefs) {
-    pty_token::set(if in_use(prefs) { saved() } else { None });
+    apply_in(&Scope::Host, prefs);
+}
+
+fn apply_in(scope: &Scope, prefs: &Prefs) {
+    let token = if in_use(prefs) { saved_in(scope) } else { None };
+    match scope {
+        Scope::Host => pty_token::set(token),
+        Scope::Wsl(distro) => pty_token::set_distro(distro, token),
+    }
 }
 
 /// The app's view: never the token, only whether one is saved and its last four characters.
@@ -226,14 +293,29 @@ pub(crate) async fn load_at_start(db: Arc<Mutex<Database>>) {
         Ok(prefs) => prefs,
         Err(_) => return,
     };
-    if !prefs.configured {
-        return;
+    if prefs.configured {
+        load_scope_at_start(&Scope::Host, &prefs).await;
     }
-    match tokio::task::spawn_blocking(|| OsStore.load()).await {
-        Ok(Ok(Some(token))) => set_saved(Some(token)),
-        _ => tracing::warn!("the saved Claude token could not be read from the secret store"),
+    let distros = tokio::task::spawn_blocking(noyce_platform::wsl::registered_distros)
+        .await
+        .unwrap_or_default();
+    for scope in distros.iter().filter_map(|d| Scope::wsl(d)) {
+        let Ok(prefs) = load_prefs_in(&*db.lock().await, &scope) else {
+            continue;
+        };
+        if prefs.configured {
+            load_scope_at_start(&scope, &prefs).await;
+        }
     }
-    apply(&prefs);
+}
+
+async fn load_scope_at_start(scope: &Scope, prefs: &Prefs) {
+    let store = os_store(scope);
+    match tokio::task::spawn_blocking(move || store.load()).await {
+        Ok(Ok(Some(token))) => set_saved_in(scope, Some(token)),
+        _ => tracing::warn!("a saved Claude token could not be read from the secret store"),
+    }
+    apply_in(scope, prefs);
 }
 
 /// Records that Claude refused the token, so later launches use the normal sign-in.
@@ -308,32 +390,37 @@ pub(crate) struct TestRequest {
     pub token: Option<String>,
 }
 
-async fn ensure_loaded(prefs: &Prefs, store: &Store) -> Result<(), ApiError> {
-    if prefs.configured && saved().is_none() {
+async fn ensure_loaded_in(prefs: &Prefs, store: &Store, scope: &Scope) -> Result<(), ApiError> {
+    if prefs.configured && saved_in(scope).is_none() {
         let token = blocking(store, |s| s.load())
             .await
             .map_err(|()| secret_store_error("read the saved Claude token"))?;
-        set_saved(token);
+        set_saved_in(scope, token);
     }
     Ok(())
 }
 
-pub(crate) async fn get_view(db: &Mutex<Database>, store: &Store) -> Result<Value, ApiError> {
-    let prefs = load_prefs(&*db.lock().await)?;
-    let loaded = ensure_loaded(&prefs, store).await;
-    let mut out = view(&prefs, saved().as_deref());
+pub(crate) async fn get_view_in(
+    db: &Mutex<Database>,
+    store: &Store,
+    scope: &Scope,
+) -> Result<Value, ApiError> {
+    let prefs = load_prefs_in(&*db.lock().await, scope)?;
+    let loaded = ensure_loaded_in(&prefs, store, scope).await;
+    let mut out = view(&prefs, saved_in(scope).as_deref());
     if let Err((_, Json(body))) = loaded {
         out["store_error"] = body["message"].clone();
     }
     Ok(out)
 }
 
-pub(crate) async fn save(
+pub(crate) async fn save_in(
     db: &Mutex<Database>,
     store: &Store,
+    scope: &Scope,
     request: SaveRequest,
 ) -> Result<Value, ApiError> {
-    let mut prefs = load_prefs(&*db.lock().await)?;
+    let mut prefs = load_prefs_in(&*db.lock().await, scope)?;
     if let Some(raw) = request.token.as_deref() {
         let token = validate(raw).map_err(|m| error(StatusCode::BAD_REQUEST, m))?;
         let copy = token.clone();
@@ -341,7 +428,7 @@ pub(crate) async fn save(
             .await
             .map_err(|()| secret_store_error("save the Claude token"))?;
         let first = !prefs.configured;
-        set_saved(Some(token));
+        set_saved_in(scope, Some(token));
         prefs.configured = true;
         prefs.failing = None;
         prefs.last_test = None;
@@ -367,39 +454,44 @@ pub(crate) async fn save(
             "Paste the token that claude setup-token printed, then choose Save.",
         ));
     }
-    save_prefs(&*db.lock().await, &prefs)?;
-    ensure_loaded(&prefs, store).await?;
-    apply(&prefs);
-    Ok(view(&prefs, saved().as_deref()))
+    save_prefs_in(&*db.lock().await, scope, &prefs)?;
+    ensure_loaded_in(&prefs, store, scope).await?;
+    apply_in(scope, &prefs);
+    Ok(view(&prefs, saved_in(scope).as_deref()))
 }
 
-pub(crate) async fn remove(db: &Mutex<Database>, store: &Store) -> Result<Value, ApiError> {
+pub(crate) async fn remove_in(
+    db: &Mutex<Database>,
+    store: &Store,
+    scope: &Scope,
+) -> Result<Value, ApiError> {
     blocking(store, |s| s.delete())
         .await
         .map_err(|()| secret_store_error("remove the Claude token"))?;
-    set_saved(None);
+    set_saved_in(scope, None);
     let prefs = Prefs::default();
-    save_prefs(&*db.lock().await, &prefs)?;
+    save_prefs_in(&*db.lock().await, scope, &prefs)?;
     pty_token::clear_launches();
-    apply(&prefs);
+    apply_in(scope, &prefs);
     Ok(view(&prefs, None))
 }
 
-pub(crate) async fn test(
+pub(crate) async fn test_in(
     db: &Mutex<Database>,
     store: &Store,
+    scope: &Scope,
     request: TestRequest,
     command: impl FnOnce() -> std::process::Command,
 ) -> Result<Value, ApiError> {
-    let mut prefs = load_prefs(&*db.lock().await)?;
+    let mut prefs = load_prefs_in(&*db.lock().await, scope)?;
     let (token, is_saved) = match request.token.as_deref().filter(|t| !t.trim().is_empty()) {
         Some(raw) => (
             validate(raw).map_err(|m| error(StatusCode::BAD_REQUEST, m))?,
             false,
         ),
         None => {
-            ensure_loaded(&prefs, store).await?;
-            let token = saved().ok_or_else(|| {
+            ensure_loaded_in(&prefs, store, scope).await?;
+            let token = saved_in(scope).ok_or_else(|| {
                 error(
                     StatusCode::BAD_REQUEST,
                     "There is no saved token to test. Run claude setup-token in a terminal, paste the token here, then choose Test.",
@@ -414,17 +506,66 @@ pub(crate) async fn test(
         if result.ok {
             prefs.failing = None;
         }
-        save_prefs(&*db.lock().await, &prefs)?;
-        apply(&prefs);
+        save_prefs_in(&*db.lock().await, scope, &prefs)?;
+        apply_in(scope, &prefs);
     }
-    let mut out = view(&prefs, saved().as_deref());
+    let mut out = view(&prefs, saved_in(scope).as_deref());
     out["result"] = serde_json::to_value(&result).unwrap_or(Value::Null);
     Ok(out)
+}
+
+pub(crate) async fn get_view(db: &Mutex<Database>, store: &Store) -> Result<Value, ApiError> {
+    get_view_in(db, store, &Scope::Host).await
+}
+
+pub(crate) async fn save(
+    db: &Mutex<Database>,
+    store: &Store,
+    request: SaveRequest,
+) -> Result<Value, ApiError> {
+    save_in(db, store, &Scope::Host, request).await
+}
+
+pub(crate) async fn remove(db: &Mutex<Database>, store: &Store) -> Result<Value, ApiError> {
+    remove_in(db, store, &Scope::Host).await
+}
+
+pub(crate) async fn test(
+    db: &Mutex<Database>,
+    store: &Store,
+    request: TestRequest,
+    command: impl FnOnce() -> std::process::Command,
+) -> Result<Value, ApiError> {
+    test_in(db, store, &Scope::Host, request, command).await
 }
 
 /// The command the Test button runs: the installed Claude Code.
 fn claude_command() -> std::process::Command {
     noyce_platform::executables::background_agent_command("claude")
+}
+
+/// The Test button's command for a distro: the Claude installed inside it, in a scratch home
+/// there, with only `CLAUDE_CODE_OAUTH_TOKEN` (and the updater switch) passed in through
+/// `WSLENV`. Nothing else from this computer's environment crosses.
+fn wsl_claude_command(distro: &str) -> std::process::Command {
+    let mut command = std::process::Command::new("wsl.exe");
+    command
+        .args([
+            "-d",
+            distro,
+            "--exec",
+            "sh",
+            "-lc",
+            r#"d=$(mktemp -d) && mkdir -p "$d/.claude" && cd "$d" && HOME="$d" CLAUDE_CONFIG_DIR="$d/.claude" exec claude "$@""#,
+            "sh",
+        ])
+        .env("WSLENV", format!("{}/u:DISABLE_AUTOUPDATER/u", pty_token::ENV));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        command.creation_flags(0x0800_0000);
+    }
+    command
 }
 
 /// Variables that would make the test use something other than the token.
@@ -602,7 +743,7 @@ pub(crate) async fn get_handler(
     State(state): State<AppState>,
 ) -> Result<Json<Value>, ApiError> {
     authorize(&headers, &state)?;
-    get_view(&state.db, &os_store()).await.map(Json)
+    get_view(&state.db, &os_store(&Scope::Host)).await.map(Json)
 }
 
 pub(crate) async fn save_handler(
@@ -611,7 +752,9 @@ pub(crate) async fn save_handler(
     Json(request): Json<SaveRequest>,
 ) -> Result<Json<Value>, ApiError> {
     authorize(&headers, &state)?;
-    save(&state.db, &os_store(), request).await.map(Json)
+    save(&state.db, &os_store(&Scope::Host), request)
+        .await
+        .map(Json)
 }
 
 pub(crate) async fn delete_handler(
@@ -619,7 +762,7 @@ pub(crate) async fn delete_handler(
     State(state): State<AppState>,
 ) -> Result<Json<Value>, ApiError> {
     authorize(&headers, &state)?;
-    remove(&state.db, &os_store()).await.map(Json)
+    remove(&state.db, &os_store(&Scope::Host)).await.map(Json)
 }
 
 pub(crate) async fn test_handler(
@@ -628,9 +771,112 @@ pub(crate) async fn test_handler(
     Json(request): Json<TestRequest>,
 ) -> Result<Json<Value>, ApiError> {
     authorize(&headers, &state)?;
-    test(&state.db, &os_store(), request, claude_command)
+    test(&state.db, &os_store(&Scope::Host), request, claude_command)
         .await
         .map(Json)
+}
+
+// ---- WSL distros: each its own token ----
+
+fn distro_scope(distro: &str) -> Result<Scope, ApiError> {
+    Scope::wsl(distro).ok_or_else(|| {
+        error(
+            StatusCode::BAD_REQUEST,
+            "That is not a WSL distro name Noyce can use. Reload Settings and try again.",
+        )
+    })
+}
+
+/// Running distros where Claude Code has been used (a home has a `.claude` folder). Never boots
+/// a stopped distro.
+fn distros_with_claude() -> Vec<String> {
+    noyce_platform::wsl::running_distros()
+        .into_iter()
+        .filter(|distro| {
+            noyce_platform::wsl::distro_homes(&noyce_platform::wsl::distro_share(distro))
+                .iter()
+                .any(|home| home.join(".claude").is_dir())
+        })
+        .collect()
+}
+
+/// Each WSL distro with Claude Code, or with a saved token, with its own token state.
+pub(crate) async fn wsl_list_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> Result<Json<Value>, ApiError> {
+    authorize(&headers, &state)?;
+    let (registered, with_claude) = tokio::task::spawn_blocking(|| {
+        (
+            noyce_platform::wsl::registered_distros(),
+            distros_with_claude(),
+        )
+    })
+    .await
+    .unwrap_or_default();
+    let mut rows = Vec::new();
+    for scope in registered.iter().filter_map(|d| Scope::wsl(d)) {
+        let prefs = load_prefs_in(&*state.db.lock().await, &scope)?;
+        if !prefs.configured && !with_claude.iter().any(|d| d == scope.key()) {
+            continue;
+        }
+        let mut row = get_view_in(&state.db, &os_store(&scope), &scope).await?;
+        row["distro"] = Value::from(scope.key());
+        rows.push(row);
+    }
+    Ok(Json(json!({ "distros": rows })))
+}
+
+pub(crate) async fn wsl_get_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    axum::extract::Path(distro): axum::extract::Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    authorize(&headers, &state)?;
+    let scope = distro_scope(&distro)?;
+    get_view_in(&state.db, &os_store(&scope), &scope)
+        .await
+        .map(Json)
+}
+
+pub(crate) async fn wsl_save_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    axum::extract::Path(distro): axum::extract::Path<String>,
+    Json(request): Json<SaveRequest>,
+) -> Result<Json<Value>, ApiError> {
+    authorize(&headers, &state)?;
+    let scope = distro_scope(&distro)?;
+    save_in(&state.db, &os_store(&scope), &scope, request)
+        .await
+        .map(Json)
+}
+
+pub(crate) async fn wsl_delete_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    axum::extract::Path(distro): axum::extract::Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    authorize(&headers, &state)?;
+    let scope = distro_scope(&distro)?;
+    remove_in(&state.db, &os_store(&scope), &scope)
+        .await
+        .map(Json)
+}
+
+pub(crate) async fn wsl_test_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    axum::extract::Path(distro): axum::extract::Path<String>,
+    Json(request): Json<TestRequest>,
+) -> Result<Json<Value>, ApiError> {
+    authorize(&headers, &state)?;
+    let scope = distro_scope(&distro)?;
+    test_in(&state.db, &os_store(&scope), &scope, request, || {
+        wsl_claude_command(&distro)
+    })
+    .await
+    .map(Json)
 }
 
 #[cfg(test)]

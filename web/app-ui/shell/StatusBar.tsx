@@ -5,6 +5,7 @@ import type { ProviderLimits, Source } from '../data/source';
 import { AgentMark } from '../ui/AgentMark';
 import { Icon } from '../ui/Icon';
 import { ago } from '../ui/format';
+import { condenseUsage } from '../ui/status-usage';
 import { MediaPlayer } from './MediaPlayer';
 import { usePref } from '../ui/prefs';
 import { loadTargets, targetLabel, type SshCheck } from './RemoteSession';
@@ -88,11 +89,12 @@ export function StatusBar({ source, limits, onOpenInsights, onReport }: { source
   // window with no current number shows a dash instead of hiding the account.
   const usage = (limits || []).filter((p) => p.headline || p.windows.length > 0);
   if (!source.desktop && usage.length === 0 && !mediaOn) return null;
+  const { shown, more } = condenseUsage(usage);
 
   return (
     <footer className="status-bar" aria-label="Status">
       <div className="status-usage">
-        {usage.map((p) => {
+        {shown.map((p) => {
           const head = p.headline ?? p.windows[0];
           const used = usedOf(head.leftPct);
           const win = windowLetter(head.label);
@@ -128,6 +130,9 @@ export function StatusBar({ source, limits, onOpenInsights, onReport }: { source
             </span>
           );
         })}
+        {more > 0 && (
+          <button type="button" className="status-more" aria-label={`${more} more ${more === 1 ? 'account' : 'accounts'} with limits. Open Insights for the full list.`} onClick={onOpenInsights}>+{more}</button>
+        )}
       </div>
       <MediaPlayer source={source} />
       {source.desktop && (

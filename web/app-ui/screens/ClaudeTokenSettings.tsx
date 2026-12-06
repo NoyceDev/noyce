@@ -13,8 +13,28 @@ import { Group, Row, Switch } from './Settings';
 
 const PATH = 'settings/claude-token';
 
+/** This computer's token, then one section per WSL distro with Claude Code. Each distro keeps
+ * its own token (made with claude setup-token inside it); none is shared with another. */
 export function ClaudeTokenSettings({ api }: { api: DesktopApi }) {
+  const [distros, setDistros] = useState<string[]>([]);
+  useEffect(() => {
+    api.get<{ distros: { distro: string }[] }>(`${PATH}/wsl`).then((r) => setDistros((r.distros || []).map((d) => d.distro))).catch(() => setDistros([]));
+  }, [api]);
+  return (
+    <>
+      <TokenSection api={api} />
+      {distros.map((d) => <TokenSection key={d} api={api} distro={d} />)}
+    </>
+  );
+}
+
+function TokenSection({ api, distro }: { api: DesktopApi; distro?: string }) {
   const uid = useId();
+  const path = distro ? `${PATH}/wsl/${encodeURIComponent(distro)}` : PATH;
+  const where = distro ? ` in WSL (${distro})` : '';
+  const heading = distro ? `Long-lived Claude token: WSL (${distro})` : 'Long-lived Claude token';
+  const switchLabel = distro ? `Use a long-lived Claude token for Claude runs in WSL (${distro})` : 'Use a long-lived Claude token for every Claude run in Noyce';
+  const command = distro ? `wsl -d ${distro} claude setup-token` : SETUP_COMMAND;
   const [state, setState] = useState<ClaudeTokenState | null>(null);
   const [loadError, setLoadError] = useState('');
   const [token, setToken] = useState('');
@@ -25,10 +45,10 @@ export function ClaudeTokenSettings({ api }: { api: DesktopApi }) {
 
   const load = useCallback(() => {
     setLoadError('');
-    api.get<ClaudeTokenState>(PATH).then(setState).catch((e: unknown) => {
+    api.get<ClaudeTokenState>(path).then(setState).catch((e: unknown) => {
       setLoadError(`Could not load the Claude token setting: ${reason(e, 'the desktop did not answer')}. Reopen Settings to try again.`);
     });
-  }, [api]);
+  }, [api, path]);
   useEffect(load, [load]);
 
   const run = async (kind: typeof busy, work: () => Promise<ClaudeTokenState>, done?: (next: ClaudeTokenState) => string) => {
@@ -48,7 +68,7 @@ export function ClaudeTokenSettings({ api }: { api: DesktopApi }) {
   const save = () => {
     const problem = tokenProblem(token);
     if (problem) { setError(problem); setNotice(''); return; }
-    void run('save', () => api.post<ClaudeTokenState>(PATH, { token: token.trim() }), (next) => {
+    void run('save', () => api.post<ClaudeTokenState>(path, { token: token.trim() }), (next) => {
       setToken('');
       return next.enabled
         ? 'Token saved. Claude Code runs Noyce starts from now on use it. Choose Test to check it.'
@@ -62,12 +82,12 @@ export function ClaudeTokenSettings({ api }: { api: DesktopApi }) {
       const problem = tokenProblem(unsaved);
       if (problem) { setError(problem); setNotice(''); return; }
     }
-    void run('test', () => api.post<ClaudeTokenState>(`${PATH}/test`, unsaved ? { token: unsaved } : {}));
+    void run('test', () => api.post<ClaudeTokenState>(`${path}/test`, unsaved ? { token: unsaved } : {}));
   };
 
   if (!state) {
     return (
-      <Group title="Long-lived Claude token">
+      <Group title={heading}>
         {loadError ? <div className="set-row"><p className="error" role="alert">{loadError}</p></div> : <SkRows n={2} />}
       </Group>
     );
@@ -79,11 +99,15 @@ export function ClaudeTokenSettings({ api }: { api: DesktopApi }) {
   const testing = busy === 'test';
 
   return (
-    <div data-testid="claude-token-section" style={{ display: 'contents' }}>
-    <Group title="Long-lived Claude token">
+    <div data-testid={distro ? `claude-token-section-${distro}` : 'claude-token-section'} style={{ display: 'contents' }}>
+    <Group title={heading}>
       <Row
-        title="Use a long-lived Claude token for every Claude run in Noyce"
-        desc={<>
+        title={switchLabel}
+        desc={distro ? <>
+          <span className="desc-line">WSL ({distro}) keeps its own Claude sign-in, so it has its own token. This computer&apos;s token is never used there, and this one is never used outside it.</span>
+          <span className="desc-line">To get one, run this command in a terminal on this computer, sign in inside WSL ({distro}) if asked, and paste the token it prints into the Token field below. It keeps bots and schedules in WSL ({distro}) running when the sign-in there lapses, and cannot show exact limits.</span>
+          <span className="setup-cmd"><span className="setup-cmd-line"><code>{command}</code><CopyButton text={command} label={`Copy ${command}`} /></span></span>
+        </> : <>
           <span className="desc-line">Runs Noyce starts in the background refresh the Claude sign-in they share with your terminal, and that can log the Claude CLI out. A long-lived token never refreshes, so it avoids this.</span>
           <span className="desc-line" data-testid="claude-token-unattended">It also keeps bots, scheduled tasks and automations running when your normal Claude sign-in lapses (&ldquo;Login expired&rdquo;). It can start runs but cannot show exact limits.</span>
           <span className="desc-line">To get one, run this command in a terminal and paste the token it prints into the Token field below.</span>
@@ -94,10 +118,10 @@ export function ClaudeTokenSettings({ api }: { api: DesktopApi }) {
       >
         <span className={`status ${status.tone}`}>{status.text}</span>
         <Switch
-          label="Use a long-lived Claude token for every Claude run in Noyce"
+          label={switchLabel}
           on={state.enabled}
           disabled={!state.configured || busy !== ''}
-          onChange={(on) => void run('switch', () => api.post<ClaudeTokenState>(PATH, { enabled: on }), () => (on ? 'Turned on. Claude Code runs Noyce starts from now on use the token.' : 'Turned off. Claude Code runs Noyce starts from now on use your normal sign-in.'))}
+          onChange={(on) => void run('switch', () => api.post<ClaudeTokenState>(path, { enabled: on }), () => (on ? 'Turned on. Claude Code runs Noyce starts from now on use the token.' : 'Turned off. Claude Code runs Noyce starts from now on use your normal sign-in.'))}
         />
       </Row>
       <Row
@@ -108,7 +132,7 @@ export function ClaudeTokenSettings({ api }: { api: DesktopApi }) {
           <div style={{ width: '100%' }}>
             <PasswordInput
               id={`${uid}-token`}
-              aria-label="Long-lived Claude token"
+              aria-label={`Long-lived Claude token${where}`}
               aria-describedby={`${uid}-hint`}
               value={token}
               onChange={(e) => setToken(e.target.value)}
@@ -128,7 +152,7 @@ export function ClaudeTokenSettings({ api }: { api: DesktopApi }) {
             {testing && <p className="set-desc" role="status">Testing with a short Claude Code request. This can take up to a minute.</p>}
             {state.failing && (
               <p className="error" role="alert" data-testid="claude-token-failing">
-                Not working since {when(state.failing.at)}. {state.failing.reason} Run <code>{SETUP_COMMAND}</code> again, paste the new token and choose Save.
+                Not working since {when(state.failing.at)}. {state.failing.reason} Run <code>{command}</code> again, paste the new token and choose Save.
               </p>
             )}
             {!testing && shown && (
@@ -144,10 +168,10 @@ export function ClaudeTokenSettings({ api }: { api: DesktopApi }) {
       )}
       {confirming && (
         <Confirm
-          title="Remove the Claude token?"
+          title={`Remove the Claude token${where}?`}
           body="It is deleted from your system's secure storage. Claude Code runs Noyce starts from now on use your normal sign-in. Runs already going keep the token until they end."
           action="Remove"
-          onConfirm={() => run('remove', () => api.del<ClaudeTokenState>(PATH), () => 'Token removed. Claude Code runs Noyce starts from now on use your normal sign-in.').finally(() => setConfirming(false))}
+          onConfirm={() => run('remove', () => api.del<ClaudeTokenState>(path), () => 'Token removed. Claude Code runs Noyce starts from now on use your normal sign-in.').finally(() => setConfirming(false))}
           onCancel={() => setConfirming(false)}
         />
       )}

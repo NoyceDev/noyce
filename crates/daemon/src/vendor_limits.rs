@@ -32,8 +32,9 @@ pub struct Source {
     pub fallback: &'static str,
     /// Whether Noyce may ask the agent's own CLI to renew the sign-in before it expires.
     pub cli_refresh: bool,
-    /// A lasting fix for unattended runs (bots, schedules), when the agent has one.
-    pub unattended_fix: &'static str,
+    /// Where a long-lived credential for unattended runs is saved, when the provider has one.
+    /// Each environment (this computer, each WSL distro) keeps its own.
+    pub long_lived: Option<&'static str>,
 }
 
 /// The sources, in [`PROVIDERS`] order.
@@ -46,7 +47,7 @@ pub const SOURCES: [Source; 3] = [
         // (needs `user:profile`) to a `claude setup-token` token.
         fallback: "The long-lived token in Settings > Agents only starts runs and cannot read limits.",
         cli_refresh: true,
-        unattended_fix: " Or save a long-lived token in Settings, Agents, Claude Code, so bots and schedules keep working when the sign-in lapses.",
+        long_lived: Some("Settings, Agents, Claude Code"),
     },
     Source {
         id: "codex",
@@ -54,7 +55,7 @@ pub const SOURCES: [Source; 3] = [
         login: "Run `codex login` in a terminal",
         fallback: "Codex has no second sign-in that can read limits.",
         cli_refresh: false,
-        unattended_fix: "",
+        long_lived: None,
     },
     Source {
         id: "antigravity",
@@ -62,7 +63,7 @@ pub const SOURCES: [Source; 3] = [
         login: "Open Antigravity and sign in",
         fallback: "Antigravity has no second sign-in that can read limits.",
         cli_refresh: false,
-        unattended_fix: "",
+        long_lived: None,
     },
 ];
 
@@ -114,15 +115,36 @@ pub fn signed_out_run(agent: &str) -> String {
 /// not start: what happened, the recovery step, and the lasting fix where there is one.
 #[must_use]
 pub fn signed_out_to_run(id: &str) -> String {
-    source(id).map_or_else(
-        || "The agent is signed out, so this run did not start. Sign in to it on this computer, then ask again.".to_owned(),
-        |source| {
-            format!(
-                "{} is signed out, so this run did not start. {}, then ask again.{}",
-                source.name, source.login, source.unattended_fix
-            )
-        },
-    )
+    signed_out_to_run_in(id, None)
+}
+
+/// [`signed_out_to_run`] for a run in a WSL distro, which keeps its own sign-in and its own
+/// long-lived credential: the recovery step names the distro.
+#[must_use]
+pub fn signed_out_to_run_in(id: &str, distro: Option<&str>) -> String {
+    let Some(source) = source(id) else {
+        return "The agent is signed out, so this run did not start. Sign in to it on this computer, then ask again.".to_owned();
+    };
+    match (distro, source.long_lived) {
+        (Some(distro), Some(setting)) => format!(
+            "{} in WSL ({distro}) is signed out, so this run did not start. {} in WSL ({distro}), or save a long-lived token for it in {setting}, then ask again.",
+            source.name,
+            source.login.trim_end_matches(" in a terminal")
+        ),
+        (Some(distro), None) => format!(
+            "{} in WSL ({distro}) is signed out, so this run did not start. {} in WSL ({distro}), then ask again.",
+            source.name,
+            source.login.trim_end_matches(" in a terminal")
+        ),
+        (None, Some(setting)) => format!(
+            "{} is signed out, so this run did not start. {}, then ask again. Or save a long-lived token in {setting}, so bots and schedules keep working when the sign-in lapses.",
+            source.name, source.login
+        ),
+        (None, None) => format!(
+            "{} is signed out, so this run did not start. {}, then ask again.",
+            source.name, source.login
+        ),
+    }
 }
 
 /// When each provider last stored a reading from its exact-limits source.

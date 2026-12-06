@@ -386,6 +386,20 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/settings/claude-token/test",
             post(crate::claude_token::test_handler),
         )
+        .route(
+            "/api/v1/settings/claude-token/wsl",
+            get(crate::claude_token::wsl_list_handler),
+        )
+        .route(
+            "/api/v1/settings/claude-token/wsl/{distro}",
+            get(crate::claude_token::wsl_get_handler)
+                .post(crate::claude_token::wsl_save_handler)
+                .delete(crate::claude_token::wsl_delete_handler),
+        )
+        .route(
+            "/api/v1/settings/claude-token/wsl/{distro}/test",
+            post(crate::claude_token::wsl_test_handler),
+        )
         .route("/api/v1/settings/update", post(update_settings_handler))
         .route(
             "/api/v1/settings/features",

@@ -1278,7 +1278,8 @@ pub async fn run_pty_host_with_env(
             }
         }
         // wsl.exe itself carries the inherited `WSLENV` variables across: path ones need `/p`.
-        // The long-lived Claude token is named there too, or it would stop at wsl.exe.
+        // A token in this host's environment was the distro's own (see `launch_session_with_env`),
+        // so it is named there too, for this launch only.
         if wsl::target(repo).is_some()
             && let Some(list) = wsl::forward_token(
                 wsl::inherited_wslenv(),
@@ -2775,13 +2776,17 @@ async fn launch_session_with_resume_and_env(
         .envs(env_overrides.iter().map(|pair| (&pair.0, &pair.1)));
     // The long-lived Claude token rides in the host's environment, never in its arguments, so
     // it does not show in process lists or session records. A WSL folder runs the Claude
-    // installed in that distro; the token reaches it through `WSLENV` (see `wsl::forward_token`),
-    // so bots and schedules there do not depend on the distro's own sign-in staying fresh.
+    // installed in that distro, which keeps its own sign-in: it gets only that distro's own
+    // token, and never this computer's (an inherited one is removed from the host).
     let own: Vec<(String, String)> = env_overrides
         .iter()
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
-    if let Some(token) = claude_token::for_launch(session_id, agent, &own) {
+    let distro = wsl::target(repo).map(|(distro, _)| distro);
+    if distro.is_some() {
+        cmd.env_remove(claude_token::ENV);
+    }
+    if let Some(token) = claude_token::for_launch(session_id, agent, &own, distro.as_deref()) {
         cmd.env(claude_token::ENV, token);
     }
     cmd.stdin(std::process::Stdio::null());
