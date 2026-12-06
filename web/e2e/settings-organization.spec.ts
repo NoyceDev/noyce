@@ -1,0 +1,86 @@
+import { test, expect } from './fixtures';
+
+// Settings pages sit in groups; every page must stay reachable, and the search finds a page by a
+// setting on it, not only by its name.
+const GROUPS: [string, string[]][] = [
+  ['General', ['General', 'Appearance', 'Notifications']],
+  ['Agents', ['Agents', 'Agent habits', 'Quick actions', 'MCP servers', 'Plugins']],
+  ['Integrations', ['GitLab', 'Bitbucket', 'Jira', 'Slack', 'Discord']],
+  ['Phone and account', ['Devices and phone', 'Account']],
+  ['Advanced', ['Advanced', 'Diagnostics']],
+  ['Help', ['Report a problem', 'About']],
+];
+
+test('every settings page is reachable from its group on the desktop', async ({ page, openApp }, testInfo) => {
+  await openApp('#settings');
+  const dialog = page.getByRole('dialog');
+  const nav = dialog.getByRole('navigation', { name: 'Settings sections' });
+  for (const [group, sections] of GROUPS) {
+    const box = nav.getByRole('group', { name: group, exact: true });
+    await expect(box.getByRole('button')).toHaveText(sections.map((s) => new RegExp(`^${s}`)));
+    for (const s of sections) {
+      await box.getByRole('button', { name: s, exact: true }).click();
+      await expect(dialog.getByRole('heading', { level: 1, name: s, exact: true })).toBeVisible();
+      await expect(box.getByRole('button', { name: s, exact: true })).toHaveAttribute('aria-current', 'page');
+    }
+  }
+  // Integrations say whether they are connected, read from the same settings their pages use.
+  await expect(nav.getByRole('button', { name: 'GitLab', exact: true })).toHaveAccessibleDescription(/^(Connected|Not connected)$/);
+  await expect(nav.getByRole('button', { name: 'Discord', exact: true })).toHaveAccessibleDescription(/^(Connected|Not connected)$/);
+  await testInfo.attach('settings-desktop', { body: await page.screenshot(), contentType: 'image/png' });
+});
+
+test('settings search filters pages by name and by a setting on them', async ({ page, openApp }) => {
+  await openApp('#settings');
+  const dialog = page.getByRole('dialog');
+  const nav = dialog.getByRole('navigation', { name: 'Settings sections' });
+  const search = nav.getByRole('searchbox', { name: 'Search settings' });
+
+  await search.fill('theme');
+  await expect(nav.getByRole('button')).toHaveText([/^Appearance/]);
+  await search.fill('token');
+  await expect(nav.getByRole('button', { name: 'Agents', exact: true })).toBeVisible();
+  await expect(nav.getByRole('button', { name: 'Jira', exact: true })).toBeVisible();
+  await expect(nav.getByRole('button', { name: 'Appearance', exact: true })).toBeHidden();
+
+  // A group name finds its pages; Enter opens the first.
+  await search.fill('integrations');
+  await expect(nav.getByRole('button')).toHaveCount(5);
+  await search.press('Enter');
+  await expect(dialog.getByRole('heading', { level: 1 })).toHaveText('GitLab');
+
+  // Rows added by later features are found by what they set.
+  for (const [query, page] of [['exact limits', 'Agents'], ['browser pane', 'Agents'], ['handoff summary', 'General'], ['discord', 'Discord']]) {
+    await search.fill(query);
+    await expect(nav.getByRole('button', { name: page, exact: true })).toBeVisible();
+  }
+
+  await search.fill('zzzz');
+  await expect(nav.getByRole('status')).toHaveText('No settings match "zzzz". Try a shorter word, like token or theme.');
+  await expect(nav.getByRole('button')).toHaveCount(0);
+
+  // Escape clears the search first and keeps Settings open; the next Escape closes it.
+  await search.press('Escape');
+  await expect(search).toHaveValue('');
+  await expect(dialog).toBeVisible();
+  await expect(nav.getByRole('button', { name: 'About', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+});
+
+test('on a phone the settings list keeps the groups, search and 44px rows', async ({ page, openApp }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openApp('#settings');
+  const nav = page.getByRole('navigation', { name: 'Settings sections' });
+  await expect(nav.getByRole('group', { name: 'Integrations', exact: true })).toBeVisible();
+  const search = nav.getByRole('searchbox', { name: 'Search settings' });
+  expect((await search.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+  for (const row of await nav.locator('.nav-row').all()) expect((await row.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+  await testInfo.attach('settings-phone', { body: await page.screenshot(), contentType: 'image/png' });
+
+  await search.fill('habits');
+  await nav.getByRole('button', { name: 'Agent habits', exact: true }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Agent habits' })).toBeVisible();
+  await page.getByRole('button', { name: 'Back to settings' }).click();
+  await expect(nav.getByRole('button', { name: 'Agent habits', exact: true })).toBeVisible();
+});

@@ -660,6 +660,15 @@ a.btn { text-decoration: none; cursor: pointer; }
 .set-nav-label { padding: 0 14px 10px; color: var(--faint); font-size: var(--t-small); }
 .set-nav-head, .set-back, .set-nav .nav-row svg { display: none; }
 .set-nav-note { padding: 12px 14px 0; font-size: var(--t-small); }
+.set-search { position: relative; display: flex; align-items: center; margin: 0 0 var(--s2); }
+.set-search svg { position: absolute; left: 12px; color: var(--faint); pointer-events: none; }
+.set-search input { width: 100%; min-height: 36px; padding: 6px 10px 6px 32px; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--raised); color: var(--text); font: inherit; }
+.set-search input:focus-visible { outline: 2px solid var(--attention); outline-offset: 1px; }
+.set-nav-group { display: flex; flex-direction: column; gap: 2px; }
+.set-nav-group + .set-nav-group { margin-top: var(--s3); }
+.set-nav-group h2 { margin: 0; padding: 4px 14px; color: var(--faint); font-size: var(--t-small); font-weight: 600; }
+.set-nav .nav-row .nav-status { color: var(--faint); font-size: var(--t-small); white-space: nowrap; }
+.set-nav .nav-row .nav-status[data-on] { color: var(--text-2); }
 .set-body { flex: 1; min-width: 0; overflow-y: auto; padding: 28px 40px 40px; display: flex; flex-direction: column; gap: var(--s5); }
 .set-head { display: flex; align-items: center; }
 .set-head h1 { flex: 1; margin: 0; font-size: var(--t-title); font-weight: 600; }
@@ -878,6 +887,8 @@ a.btn { text-decoration: none; cursor: pointer; }
   .set-nav-head h1 { flex: 1; margin: 0; font-size: var(--t-title); font-weight: 600; }
   .set-nav .nav-row { height: 52px; justify-content: space-between; }
   .set-nav .nav-row svg { display: block; color: var(--faint); }
+  .set-search input { min-height: 48px; font-size: 16px; }
+  .set-nav .nav-row .nav-status { margin-right: var(--s2); }
   .set-back { display: inline-flex; margin-left: -8px; }
   .set-head .icon-btn[aria-label='Close settings'] { display: none; }
   .set-body { padding: var(--s4); }

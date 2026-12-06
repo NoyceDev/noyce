@@ -43,11 +43,52 @@ import { explainServiceError } from '../ui/service-error';
 import { isValidJiraProjectKey, isValidJiraSiteUrl, type JiraConfigPublic, type JiraIssue, type JiraProjectTransitions, type JiraTestResult, type JiraTransition } from '../ui/jira';
 /** Where account requests go when the app cannot do them (matches the privacy notice). */
 const PRIVACY_EMAIL = 'privacy@noyce.dev';
-const SECTIONS = ['General', 'Agents', 'Agent habits', 'MCP servers', 'Bitbucket', 'GitLab', 'Jira', 'Quick actions', 'Notifications', 'Slack', 'Discord', 'Devices and phone', 'Account', 'Appearance', 'Plugins', 'Security', 'Advanced', 'Diagnostics', 'Report a problem', 'About'] as const;
-export type SettingsSection = (typeof SECTIONS)[number];
+/** Every settings page, in the groups the nav shows. A page belongs to exactly one group. */
+const GROUPS = [
+  { name: 'General', sections: ['General', 'Appearance', 'Notifications'] },
+  { name: 'Agents', sections: ['Agents', 'Agent habits', 'Quick actions', 'MCP servers', 'Plugins'] },
+  { name: 'Integrations', sections: ['GitLab', 'Bitbucket', 'Jira', 'Slack', 'Discord'] },
+  { name: 'Phone and account', sections: ['Devices and phone', 'Account', 'Security'] },
+  { name: 'Advanced', sections: ['Advanced', 'Diagnostics'] },
+  { name: 'Help', sections: ['Report a problem', 'About'] },
+] as const;
+export type SettingsSection = (typeof GROUPS)[number]['sections'][number];
 type Section = SettingsSection;
+const SECTIONS: readonly Section[] = GROUPS.flatMap((g) => g.sections);
 /** What the website and phone can change; the rest is set on the desktop itself. */
 const ACCOUNT_SECTIONS: Section[] = ['Account', 'Devices and phone', 'Appearance', 'Notifications', 'Quick actions', 'Security', 'Discord'];
+/** Words each page answers to in the settings search, besides its own and its group's name. */
+const SECTION_TERMS: Record<Section, string> = {
+  General: 'limit runs out fallback order switch agent warn hibernate hibernation idle sessions open at login startup noyce command handoff summary long chat switching agents ai summary tokens',
+  Appearance: 'theme mode light dark system high contrast accent color colour sidebar scratch temp archived projects plugin themes status bar media music playing',
+  Notifications: 'alerts approvals needs you finished limit push this device send a test only chats started in noyce',
+  Agents: 'setup install sign in hook exact limits noyce tools web search browser pane control click type scroll claude token long-lived wsl project trust trusted folders terminal agents cli profiles workers thresholds stop',
+  'Agent habits': 'instructions check limits attach proof pull request project overrides',
+  'Quick actions': 'saved prompts slash commands review',
+  'MCP servers': 'mcp tools servers',
+  Plugins: 'add plugin extensions install update remove',
+  GitLab: 'merge requests personal access token host forge',
+  Bitbucket: 'pull requests workspace api token atlassian forge',
+  Jira: 'issues site api token transitions atlassian',
+  Slack: 'bot channels messages workspace events',
+  Discord: 'bot gateway server guild threads slash commands approval buttons token computer',
+  'Devices and phone': 'remote phone pair paired devices use this desktop from your phone',
+  Account: 'sign in sign out github email publish usage back up history keep awake export delete data',
+  Security: 'app lock passcode lock this device',
+  Advanced: 'plans price subscription export usage csv re-read agent logs chat attachments data',
+  Diagnostics: 'doctor checks problems handoff evals',
+  'Report a problem': 'bug feedback logs support',
+  About: 'version updates update automatically check for updates',
+};
+/** The pages that match a search, in nav order; an empty query matches every page. */
+function matchSections(query: string, sections: readonly Section[]): Set<Section> {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  return new Set(sections.filter((s) => {
+    const group = GROUPS.find((g) => (g.sections as readonly Section[]).includes(s))?.name || '';
+    const text = `${s} ${group} ${SECTION_TERMS[s]}`.toLowerCase();
+    return words.every((w) => text.includes(w));
+  }));
+}
 const phone = () => typeof window !== 'undefined' && window.matchMedia('(max-width: 720px)').matches;
 
 export function Row({ title, desc, children }: { title: string; desc?: ReactNode; children?: ReactNode }) {
@@ -91,6 +132,36 @@ export function Group({ title, children }: { title?: string; children: ReactNode
 /** Step-by-step setup guides on noyce.dev for the integration sections. */
 const INTEGRATION_GUIDES: Record<string, string> = { Slack: 'slack-integration', Discord: 'discord-integration', Jira: 'jira-integration', GitLab: 'gitlab-integration', Bitbucket: 'bitbucket-integration', 'MCP servers': 'mcp-servers' };
 
+/** Where each integration settles, read from the same settings the pages use; a failed read shows nothing. */
+function useIntegrationStatus(api: DesktopApi | null, section: Section | null, source?: Source): Partial<Record<Section, string>> {
+  const [status, setStatus] = useState<Partial<Record<Section, string>>>({});
+  useEffect(() => {
+    if (!api) return;
+    let live = true;
+    const read = async <T,>(path: string, connected: (v: T) => boolean) => {
+      try { return connected(await api.get<T>(path)) ? 'Connected' : 'Not connected'; } catch { return undefined; }
+    };
+    // Read again when the page changes, so a connection made on one page shows once you move on.
+    void Promise.all([
+      read<{ configured?: boolean }>('settings/gitlab', (v) => Boolean(v?.configured)),
+      read<{ configured?: boolean }>('settings/bitbucket', (v) => Boolean(v?.configured)),
+      read<JiraConfigPublic>('jira/config', (v) => Boolean(v?.site_url && v?.has_token)),
+      read<{ has_secret?: boolean }>('settings/slack', (v) => Boolean(v?.has_secret)),
+    ]).then(([gitlab, bitbucket, jira, slack]) => { if (live) setStatus((prev) => ({ ...prev, GitLab: gitlab, Bitbucket: bitbucket, Jira: jira, Slack: slack })); });
+    return () => { live = false; };
+  }, [api, section]);
+  useEffect(() => {
+    if (!source) return;
+    let live = true;
+    // Discord answers over the source's command channel, so the phone sees it too.
+    source.command({ type: 'discord_settings' }, 'discord_settings')
+      .then((r) => { if (live) setStatus((prev) => ({ ...prev, Discord: (r as { token_saved?: boolean }).token_saved ? 'Connected' : 'Not connected' })); })
+      .catch(() => undefined);
+    return () => { live = false; };
+  }, [source, section]);
+  return status;
+}
+
 /** Loads a desktop setting and offers a save that reloads it; errors show inline. */
 function useSetting<T>(api: DesktopApi | null, path: string) {
   const [value, setValue] = useState<T | null>(null);
@@ -133,8 +204,12 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira }: {
   const first = initial && sections.includes(initial) ? initial : sections[0];
   // On a phone the list is its own screen; a section opens from it with Back.
   const [section, setSection] = useState<Section | null>(() => (initial || !phone() ? first : null));
+  const [query, setQuery] = useState('');
   const dialog = useRef<HTMLDivElement>(null);
   const api = source.desktop;
+  const shown = matchSections(query, sections);
+  const firstShown = sections.find((s) => shown.has(s));
+  const integrations = useIntegrationStatus(source.kind === 'account' ? null : api, section, source);
 
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null;
@@ -153,9 +228,40 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira }: {
         <nav className="set-nav" aria-label="Settings sections">
           <div className="set-nav-label">Settings</div>
           <div className="set-nav-head"><h1>Settings</h1><button type="button" className="icon-btn" aria-label="Close settings" onClick={onClose}><Icon name="close" size={18} /></button></div>
-          {sections.map((s) => (
-            <button key={s} type="button" className="nav-row" aria-current={s === section ? 'page' : undefined} onClick={() => setSection(s)}>{s}<Icon name="chevronRight" size={14} /></button>
-          ))}
+          <div className="set-search">
+            <Icon name="search" size={14} />
+            <input
+              type="search" aria-label="Search settings" placeholder="Search" value={query} autoComplete="off" spellCheck={false}
+              aria-describedby={shown.size === 0 ? 'settings-no-match' : undefined}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && firstShown) { e.preventDefault(); setSection(firstShown); }
+                // Escape clears the search first; a second Escape closes Settings.
+                if (e.key === 'Escape' && query) { e.preventDefault(); e.stopPropagation(); e.nativeEvent.stopImmediatePropagation(); setQuery(''); }
+              }}
+            />
+          </div>
+          {shown.size === 0 && <p className="set-desc set-nav-note" id="settings-no-match" role="status">No settings match "{query.trim()}". Try a shorter word, like token or theme.</p>}
+          {GROUPS.map((g) => {
+            const list = (g.sections as readonly Section[]).filter((s) => sections.includes(s) && shown.has(s));
+            if (list.length === 0) return null;
+            return (
+              <div key={g.name} className="set-nav-group" role="group" aria-labelledby={`set-group-${g.name.replace(/\W+/g, '-')}`}>
+                <h2 id={`set-group-${g.name.replace(/\W+/g, '-')}`}>{g.name}</h2>
+                {list.map((s) => {
+                  const status = integrations[s];
+                  const statusId = status ? `set-status-${s.replace(/\W+/g, '-')}` : undefined;
+                  return (
+                    <button key={s} type="button" className="nav-row" aria-describedby={statusId} aria-current={s === section ? 'page' : undefined} onClick={() => setSection(s)}>
+                      <span className="grow">{s}</span>
+                      {status && <span className="nav-status" id={statusId} aria-hidden="true" data-on={status === 'Connected' ? true : undefined}>{status}</span>}
+                      <Icon name="chevronRight" size={14} />
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          })}
           {source.kind === 'account' && <p className="set-desc set-nav-note">Agents and advanced settings are changed in Noyce on your desktop.</p>}
         </nav>
         {section && <div className="set-body">
@@ -389,7 +495,7 @@ function General({ api }: { api: DesktopApi }) {
         </Row>
       </Group>
       <Group title="Session hibernation">
-        <Row title="Auto-hibernate idle sessions" desc="Stops idle agent processes to free memory. Working sessions, pending approvals, and queued messages are never hibernated. Text you are still typing is not tracked, so send or clear a draft before stepping away.">
+        <Row title="Auto-hibernate idle sessions" desc="Stops idle agents to free memory. Working sessions, pending approvals and queued messages are never stopped. Send or clear a draft before you step away.">
           {hibernation.value ? (
             <Switch
               label="Auto-hibernate idle sessions"
@@ -550,7 +656,7 @@ function AgentHabits({ api }: { api: DesktopApi }) {
     void save(project ? { ...settings, projects: { ...settings.projects, [project]: next } } : { ...settings, defaults: next });
   };
   return <Group>
-    <Row title="Instructions for agents" desc="Sent to chats Noyce starts or agents connected to Noyce tools. OpenCode and terminal agents need their own Noyce tools connection. Chats already running get changes when they restart. Noyce does not enforce these instructions yet." />
+    <Row title="Instructions for agents" desc="Sent to chats Noyce starts and to agents using Noyce tools. Running chats get changes when they restart. Agents are asked to follow them, not forced." />
     {value?.tools_enabled === false && <p className="set-desc" role="status">Turn on Give agents Noyce tools to deliver habits.</p>}
     {!value ? <LoadingState loading={!habits.error} error={habits.loadReason} what="agent habits" onRetry={habits.reload} skeleton={<SkSettings rows={2} />} /> : <>
       <Row title="Habits for" desc="Inherits the closest project override or All projects. Saved only in Noyce.">

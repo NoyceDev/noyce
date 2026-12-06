@@ -12,13 +12,13 @@ export default function Page() {
     <DocPage
       path="/docs/settings-reference"
       title="Noyce Settings Reference"
-      answer="Settings opens from the sidebar. The desktop app and local console show General, Agents, Bitbucket, GitLab, Jira, Quick actions, Notifications, Slack, Devices and phone, Account, Appearance, Plugins, Advanced, Diagnostics, Report a problem and About. The website and phone show only Account, Devices and phone, Appearance, Notifications, Quick actions and Security; the rest is changed on the desktop."
+      answer="Settings opens from the sidebar. Its pages sit in six groups: General (General, Appearance, Notifications), Agents (Agents, Agent habits, Quick actions, MCP servers, Plugins), Integrations (GitLab, Bitbucket, Jira, Slack, each marked Connected or Not connected), Phone and account (Devices and phone, Account, Security), Advanced (Advanced, Diagnostics) and Help (Report a problem, About). The search box at the top of the list finds a page by its name or by a setting on it, such as theme or token; Enter opens the first match and Escape clears the search. The website and phone show only Appearance, Notifications, Quick actions, Devices and phone, Account and Security, in the same groups; the rest is changed on the desktop."
     >
       <section>
         <h2>{"General"}</h2>
         <ul>
           <li>{"When a limit runs out: Switch to the next agent (Ask me, Automatically or Never), Fallback order with a model per agent, and Warn 30 minutes before."}</li>
-          <li>{"Session hibernation: Auto-hibernate idle sessions stops idle agent processes to save memory, and Hibernate after picks 15 min, 30 min (the default), 60 min or 2 hr. Working sessions, pending approvals and queued messages are never hibernated. Text you are still typing is not tracked, so send or clear a draft first. A hibernated chat shows Hibernated and wakes when you use it; the chat menu also has Hibernate and Wake session."}</li>
+          <li>{"Session hibernation: Auto-hibernate idle sessions stops idle agent processes to save memory, and Hibernate after picks 15 min, 30 min (the default), 60 min or 2 hr. Working sessions, pending approvals and queued messages are never stopped. Send or clear a draft before you step away. A hibernated chat shows Hibernated and wakes when you use it; the chat menu also has Hibernate and Wake session."}</li>
           <li>{"Desktop: Open at login starts Noyce when you sign in to the computer. Desktop app only."}</li>
         </ul>
       </section>
@@ -34,6 +34,10 @@ export default function Page() {
           <li>{"Terminal agents: profiles for other coding CLIs, with presets for each known CLI; one that is not installed is marked Not installed and cannot be picked. Fill in Name, Executable and Arguments (one per line), and under Launch options a working folder, environment overrides, a resume command and an icon. Pick a Workspace folder, optionally Use a new worktree, then Save profile or Launch session."}</li>
           <li>{"Workers: stop thresholds, stall time and the project check command for lead chat workers."}</li>
         </ul>
+      </section>
+      <section>
+        <h2>{"Agent habits"}</h2>
+        <p>{"Instructions sent to every chat Noyce starts and to agents using Noyce tools: Check limits before long work, and Attach proof before a pull request. Habits for picks All projects or one project; Use project habits gives that project its own choices instead of inheriting them. Running chats get changes when they restart."}</p>
       </section>
       <section>
         <h2>{"Long-lived Claude token"}</h2>
@@ -82,7 +86,7 @@ export default function Page() {
       </section>
       <section>
         <h2>{"Appearance"}</h2>
-        <p>{"Mode: System, Light or Dark. High contrast. Accent color from a set or a custom color; Noyce adjusts it so text stays readable. Sidebar: Show scratch, temp and agent folders, and Show archived projects."}</p>
+        <p>{"Mode: System, Light or Dark. High contrast. Accent color from a set or a custom color; Noyce adjusts it so text stays readable. Sidebar: Show scratch, temp and agent folders, and Show archived projects. Status bar: Show what is playing."}</p>
       </section>
       <section>
         <h2>{"Plugins"}</h2>
