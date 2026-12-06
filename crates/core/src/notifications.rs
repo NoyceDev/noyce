@@ -40,6 +40,10 @@ pub enum NotificationEventKind {
     ApprovalWaiting,
     /// Agent completed a turn lasting longer than the configured threshold.
     TurnFinished,
+    /// An explicitly reported background job completed.
+    BackgroundTaskFinished,
+    /// An explicitly reported background job failed.
+    BackgroundTaskFailed,
     /// Provider quota entered the `Low` state (`< 20%` remaining).
     LimitLow,
     /// Provider quota reset (`reset_passed` followed by a fresh reading).
@@ -64,6 +68,8 @@ impl NotificationEventKind {
         match self {
             Self::ApprovalWaiting => "approval_waiting",
             Self::TurnFinished => "turn_finished",
+            Self::BackgroundTaskFinished => "background_task_finished",
+            Self::BackgroundTaskFailed => "background_task_failed",
             Self::LimitLow => "limit_low",
             Self::LimitReset => "limit_reset",
             Self::LimitRunningOut => "limit_running_out",
@@ -80,6 +86,8 @@ impl NotificationEventKind {
         match self {
             Self::ApprovalWaiting => "Needs approval",
             Self::TurnFinished => "Turn finished",
+            Self::BackgroundTaskFinished => "Background task finished",
+            Self::BackgroundTaskFailed => "Background task failed",
             Self::LimitLow => "Limit low",
             Self::LimitReset => "Limit reset",
             Self::LimitRunningOut => "Runs out soon",
@@ -137,14 +145,18 @@ impl NotificationSettings {
     pub const fn is_enabled(&self, kind: NotificationEventKind) -> bool {
         match kind {
             NotificationEventKind::ApprovalWaiting => self.approval_waiting,
-            NotificationEventKind::TurnFinished => self.turn_finished,
+            NotificationEventKind::TurnFinished | NotificationEventKind::BackgroundTaskFinished => {
+                self.turn_finished
+            }
             NotificationEventKind::LimitLow | NotificationEventKind::LimitRunningOut => {
                 self.limit_low
             }
             NotificationEventKind::LimitReset => self.limit_reset,
             // Conversation lifecycle events can be configured independently.
             NotificationEventKind::SessionStopped => self.session_stopped,
-            NotificationEventKind::NeedsAttention => self.needs_attention,
+            NotificationEventKind::NeedsAttention | NotificationEventKind::BackgroundTaskFailed => {
+                self.needs_attention
+            }
             NotificationEventKind::BudgetWarning | NotificationEventKind::BudgetExceeded => {
                 self.budget_alert
             }

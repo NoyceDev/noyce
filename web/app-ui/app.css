@@ -363,7 +363,7 @@ a.btn { text-decoration: none; cursor: pointer; }
 .resizer:hover::after, .resizer.dragging::after, .resizer:focus-visible::after { background: var(--accent); }
 
 /* Home */
-.home { flex: 1; display: flex; flex-direction: column; align-items: center; overflow: hidden; }
+.home { flex: 1; display: flex; flex-direction: column; align-items: center; overflow-y: auto; }
 .home .hero { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 28px; padding: 0 var(--s5); text-align: center; }
 .home h1 { margin: 0; font-size: var(--t-display); font-weight: 500; letter-spacing: -0.01em; text-wrap: balance; }
 .pills { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; }
@@ -3723,3 +3723,17 @@ html[data-resizing='true'] body { user-select: none; }
 .command-limits { list-style: none; margin: 0 0 var(--s2); padding: 0; }
 .command-limits li { display: flex; gap: var(--s2); }
 .slash-tag { flex: none; margin-left: var(--s2); }
+/* Running snapshots use the console's flat reporting rows on desktop and phone. */
+.running-monitor { width: 100%; max-width: 800px; margin: 0 auto; padding: 12px 16px; border-block: 1px solid var(--border); text-align: left; overflow-wrap: anywhere; min-height: 0; }
+details.running-monitor { flex: 0 0 auto; max-height: 40%; overflow-y: auto; }
+.running-monitor summary { cursor: pointer; min-height: 32px; display: list-item; }
+.running-monitor h2 { font-size: 16px; margin: 0 0 8px; }
+.running-monitor h3 { font-size: 14px; margin: 16px 0 8px; }
+.running-monitor p { margin: 8px 0; }
+.running-monitor ul { list-style: none; margin: 0; padding: 0; }
+.running-monitor li, .running-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.running-monitor li { padding: 8px 0; border-bottom: 1px solid var(--border); font-variant-numeric: tabular-nums; }
+.running-chat + .running-chat { border-top: 1px solid var(--border); margin-top: 16px; padding-top: 12px; }
+@media (max-width: 899px), (pointer: coarse) { .running-monitor summary { min-height: 44px; align-content: center; } }
+
+.home > .running-monitor, .home > .composer-wrap { flex-shrink: 0; }

@@ -156,7 +156,7 @@ pub(crate) fn command_topics(kind: &str) -> &'static [&'static str] {
         "approval" => APPROVALS,
         "trust_folder" | "set_project_trust" => PROJECTS,
         "activity_dismiss" | "activity_undo" => ACTIVITY,
-        "worktree_status" | "worktree_ports" | "worktree_setup_status" => NOTHING,
+        "running" | "worktree_status" | "worktree_ports" | "worktree_setup_status" => NOTHING,
         kind if kind.starts_with("worktree_") => WORKTREES,
         "task_start_worktree" => TASKS,
         "orchestration_create"
