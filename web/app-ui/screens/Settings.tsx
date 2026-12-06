@@ -830,6 +830,7 @@ function Appearance({ source }: { source?: Source }) {
   const [accent, setAccent] = useState<string | null>(readAccent);
   const [showTemp, setShowTemp] = usePref('show-temp-folders', false);
   const [showArchived, setShowArchived] = usePref('show-archived-projects', false);
+  const [media, setMedia] = usePref('media-controls', true);
   const pickAccent = (hex: string | null) => { setAccent(hex); applyAccent(hex); };
   return (
     <>
@@ -870,6 +871,11 @@ function Appearance({ source }: { source?: Source }) {
         </Row>
         <Row title="Show archived projects">
           <Switch label="Show archived projects" on={showArchived} onChange={setShowArchived} />
+        </Row>
+      </Group>
+      <Group title="Status bar">
+        <Row title="Show what is playing" desc="Song, artist and play controls from your computer's media controls, when something is playing. Nothing is saved or sent anywhere.">
+          <Switch label="Show what is playing" on={media} onChange={setMedia} />
         </Row>
       </Group>
     </>
