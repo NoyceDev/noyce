@@ -11,6 +11,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Chat, Reply, Source } from '../data/source';
 import { commandReply } from '../data/source';
 import { Confirm } from '../ui/Confirm';
+import { Select, SelectOption } from '../ui/Select';
 import { GitConflicts } from '../ui/GitConflicts';
 import type { RepoState } from '../ui/git-actions';
 import { when, reason } from '../ui/format';
@@ -277,12 +278,79 @@ function XTermView({ source, terminalId }: { source: Source; terminalId: string 
   );
 }
 
+type ShellChoice = { id: string; label: string };
+
+/**
+ * New terminal: lists the shells installed for this folder (PowerShell, cmd, Git Bash, WSL distros,
+ * or bash, zsh and fish) and keeps the project's default. Changing the default leaves open shells.
+ */
+function ShellMenu({ source, chatId, onNew }: { source: Source; chatId: string; onNew: (shell?: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [shells, setShells] = useState<ShellChoice[] | null>(null);
+  const [fallback, setFallback] = useState('');
+  const [message, setMessage] = useState('');
+  const box = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    let alive = true;
+    setMessage('');
+    source.command({ type: 'terminal_shells', session_id: chatId }, 'terminal_shells')
+      .then((reply) => {
+        if (!alive) return;
+        const list = Array.isArray(reply.shells) ? (reply.shells as unknown[]).filter((s): s is ShellChoice => typeof (s as ShellChoice)?.id === 'string' && typeof (s as ShellChoice)?.label === 'string') : [];
+        setShells(list);
+        setFallback(typeof reply.default === 'string' ? reply.default : list[0]?.id ?? '');
+      })
+      .catch((e: Error) => { if (alive) { setShells([]); setMessage(`Could not list shells: ${reason(e, 'no answer')}. You can still open the default shell.`); } });
+    const away = (e: MouseEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
+    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    document.addEventListener('mousedown', away);
+    document.addEventListener('keydown', key);
+    return () => { alive = false; document.removeEventListener('mousedown', away); document.removeEventListener('keydown', key); };
+  }, [open, source, chatId]);
+  const start = (shell?: string) => { setOpen(false); onNew(shell); };
+  const choose = (shell: string) => {
+    const before = fallback;
+    setFallback(shell);
+    source.command({ type: 'terminal_shell_default', session_id: chatId, shell }, 'terminal_shell_default')
+      .then(() => setMessage('Saved. New terminals in this project open this shell; open ones keep running.'))
+      .catch((e: Error) => { setFallback(before); setMessage(`Could not save the default: ${e.message}`); });
+  };
+  return (
+    <span ref={box} style={{ position: 'relative' }}>
+      <button type="button" className="icon-btn" aria-label="New terminal" title="New terminal" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((v) => !v)}><Icon name="plus" size={16} /></button>
+      {open && (
+        <div className="menu" role="menu" aria-label="New terminal" style={{ right: 0, top: '100%' }}>
+          <div className="label">New terminal</div>
+          {shells === null && <p className="small faint" style={{ padding: '6px 12px' }}>Looking for shells...</p>}
+          {shells?.length === 0 && !message && <button type="button" role="menuitem" className="menu-item" onClick={() => start()}><span className="grow">Default shell</span></button>}
+          {shells?.map((s) => (
+            <button key={s.id} type="button" role="menuitem" className="menu-item" onClick={() => start(s.id)}>
+              <span className="grow ellipsis">{s.label}</span>
+              {s.id === fallback && <span className="sub">Default</span>}
+            </button>
+          ))}
+          {shells && shells.length > 1 && (
+            <div className="small" style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 12px 4px' }}>
+              <span className="grow faint">Default for this project</span>
+              <Select aria-label="Default for this project" value={fallback} onValueChange={choose}>
+                {shells.map((s) => <SelectOption key={s.id} value={s.id}>{s.label}</SelectOption>)}
+              </Select>
+            </div>
+          )}
+          {message && <p className="small" role="status" style={{ padding: '6px 12px' }}>{message}</p>}
+        </div>
+      )}
+    </span>
+  );
+}
+
 /**
  * One terminal pane: the agent's own terminal, or one workspace shell (`workspace` with its
  * `terminalId`). Each shell is its own pane, so shells group as tabs or sit side by side like any
  * pane. Hide keeps the process running; End shell stops a workspace shell for good.
  */
-export function TerminalPane({ source, chat, workspace = false, terminalId, label, onNew, onClose, onEnded, layoutControl }: { source: Source; chat: Chat; workspace?: boolean; terminalId?: string; label?: string; onNew?: () => void; onClose: () => void; /** A workspace shell was ended. */ onEnded?: () => void; layoutControl?: React.ReactNode }) {
+export function TerminalPane({ source, chat, workspace = false, terminalId, label, onNew, onClose, onEnded, layoutControl }: { source: Source; chat: Chat; workspace?: boolean; terminalId?: string; label?: string; /** Starts another shell, `shell` naming which (else the project default). */ onNew?: (shell?: string) => void; onClose: () => void; /** A workspace shell was ended. */ onEnded?: () => void; layoutControl?: React.ReactNode }) {
   const chatId = chat.hostedId || chat.id;
   const id = terminalId ?? chatId;
   const title = label ?? (workspace ? 'Workspace terminal' : 'Agent terminal');
@@ -303,7 +371,7 @@ export function TerminalPane({ source, chat, workspace = false, terminalId, labe
       <header className="diff-head">
         {layoutControl}
         <span className="grow ellipsis"><b>{title}</b> <span className="faint">{chat.project}</span></span>
-        {workspace && onNew && <button type="button" className="icon-btn" aria-label="New terminal" title="New terminal" onClick={onNew}><Icon name="plus" size={16} /></button>}
+        {workspace && onNew && <ShellMenu source={source} chatId={chatId} onNew={onNew} />}
         {canEnd && <button type="button" className="btn sm" disabled={ending === 'busy'} title="Stop this shell and anything running in it" onClick={() => setEnding('ask')}>{ending === 'busy' ? 'Ending...' : 'End shell'}</button>}
         <button type="button" className="icon-btn" aria-label="Hide terminal" title={workspace ? 'Hide. The shell keeps running.' : 'Hide. The agent keeps running.'} onClick={onClose}><Icon name="close" size={16} /></button>
       </header>
