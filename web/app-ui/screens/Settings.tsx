@@ -496,6 +496,12 @@ function Agents({ api }: { api: DesktopApi }) {
         </>}>
           <Switch label="Let agents use the web" disabled={features.value === null} on={features.value?.agent_web_enabled !== false} onChange={(on) => features.save(() => api.post('settings/features', { ...features.value, agent_web_enabled: on }))} />
         </Row>
+        <Row title="Let agents control the browser pane" desc={<>
+          <span className="desc-line">Agents can click, type and scroll in the browser pane of their own chat, for example to test a web app. You see every action and can stop it.</span>
+          <span className="desc-line">Agents can act in any account signed in to that browser, and a page can contain text meant to mislead them. They never type into password or payment fields.</span>
+        </>}>
+          <Switch label="Let agents control the browser pane" disabled={features.value === null} on={features.value?.agent_browser_control_enabled !== false} onChange={(on) => features.save(() => api.post('settings/features', { ...features.value, agent_browser_control_enabled: on }))} />
+        </Row>
         {features.error && <p className="error">{features.error}</p>}
       </Group>
       <WslDistros api={api} />

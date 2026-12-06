@@ -115,6 +115,8 @@ mod tests {
             older.agent_web_enabled,
             "agents keep the web after an update"
         );
+        assert_eq!(initial["features"]["agent_browser_control_enabled"], true);
+        assert!(older.agent_browser_control_enabled);
 
         // Turning one off is saved, and turning it back on is saved too.
         let off = FeatureToggles {
@@ -124,6 +126,7 @@ mod tests {
             keep_awake_for_remote: false,
             agent_tools_enabled: false,
             agent_web_enabled: false,
+            agent_browser_control_enabled: false,
         };
         let stored = handle_remote(&db, &json!({ "type": "features.set", "features": off })).await;
         assert_eq!(stored["features"]["scheduled_messages_enabled"], false);
@@ -149,6 +152,7 @@ mod tests {
             keep_awake_for_remote: true,
             agent_tools_enabled: true,
             agent_web_enabled: true,
+            agent_browser_control_enabled: true,
         };
         let remote_set =
             handle_remote(&db, &json!({ "type": "features.set", "features": updated })).await;

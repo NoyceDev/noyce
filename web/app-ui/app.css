@@ -749,6 +749,7 @@ a.btn { text-decoration: none; cursor: pointer; }
 .browser-message { margin: 0; padding: var(--s2); }
 .browser-message .btn { margin-inline-start: var(--s2); }
 .browser-agent .grow { min-width: 0; overflow-wrap: anywhere; }
+.browser-agent-note { display: block; margin-top: 2px; }
 .browser-switcher { display: none !important; }
 .browser-address-wrap { position: relative; flex: 1; min-width: 100px; display: flex; }
 .browser-address-wrap .browser-address { width: 100%; }

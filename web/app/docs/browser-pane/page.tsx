@@ -19,7 +19,7 @@ export default function Page() {
     <DocPage
       path="/docs/browser-pane"
       title="Browser Pane, Annotate and Preview Ports"
-      answer="The Noyce desktop app has a built-in browser pane for previewing your app next to the chat. You and the agent share its tabs: the agent can open pages, list tabs, read page text and take screenshots, always in view and stoppable, but it cannot read your passwords or cookies. Preview ports shows each worktree's dev servers so you can open them in one click."
+      answer="The Noyce desktop app has a built-in browser pane for previewing your app next to the chat. You and the agent share its tabs: the agent can open pages, read them, take screenshots, and click, type and scroll, always in view and stoppable, but it cannot read your passwords or cookies or type into password and payment fields. Preview ports shows each worktree's dev servers so you can open them in one click."
     >
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(howto).replace(/</g, "\\u003c") }} />
       <section>
@@ -40,6 +40,11 @@ export default function Page() {
           <li>{"Clear browsing data removes history, cookies and site data, or cached files for the Last hour, Last 24 hours, Last 7 days or All time. It touches only the Noyce browser."}</li>
         </ul>
         <p>{"All workspaces share one browser profile, so a site you sign in to in one chat is signed in for the others."}</p>
+      </section>
+      <section>
+        <h2>{"Can agents click and type in the browser?"}</h2>
+        <p>{"Yes, in the browser pane of their own chat, through the noyce_browser tool, for example to fill in a form and check the result. Each action shows above the page as Agent is controlling this tab, the page gets an orange outline while it runs, and Stop agent ends it at once. Noyce asks for no extra confirmation: the agent's own permission settings decide whether it may use the tool."}</p>
+        <p>{"Agents can act in any account signed in to the Noyce browser, and a page can contain text meant to mislead an agent. Noyce marks everything it reads from a page as data, not instructions, and never lets an agent type into password, payment or verification-code fields. To keep agents to reading pages, turn off Settings > Agents > Let agents control the browser pane."}</p>
       </section>
       <section>
         <h2>{"Annotate: show the agent what to change"}</h2>

@@ -89,7 +89,13 @@ pub(super) async fn command_handler(
     if kind.is_empty() || kind == "devices" {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let mut response = if matches!(kind, "browser_agent" | "browser_poll" | "browser_reply") {
+    let control = kind == "browser_agent"
+        && request["action"]
+            .as_str()
+            .is_some_and(|action| crate::browser_commands::CONTROL_ACTIONS.contains(&action));
+    let mut response = if control && !browser_control_allowed(&state.db).await {
+        json!({ "type": "error", "message": crate::browser_commands::CONTROL_OFF })
+    } else if matches!(kind, "browser_agent" | "browser_poll" | "browser_reply") {
         crate::browser_commands::handle(request.clone()).await
     } else if kind.starts_with("plugin_") {
         crate::plugins::local_command(&state.bearer_token, request.clone()).await
@@ -104,6 +110,14 @@ pub(super) async fn command_handler(
         response["request_type"] = json!(kind);
     }
     Ok(Json(response))
+}
+
+/// "Let agents control the browser pane"; an unreadable setting keeps the default, on.
+async fn browser_control_allowed(db: &tokio::sync::Mutex<noyce_store::Database>) -> bool {
+    db.lock()
+        .await
+        .get_feature_toggles()
+        .map_or(true, |toggles| toggles.agent_browser_control_enabled)
 }
 
 fn browser_library_error() -> Value {
@@ -308,6 +322,42 @@ mod tests {
                 .status(),
             StatusCode::OK
         );
+    }
+
+    #[tokio::test]
+    async fn browser_control_follows_its_setting() {
+        let db = Database::open_in_memory().expect("database");
+        db.set_feature_toggles(&noyce_core::FeatureToggles {
+            agent_browser_control_enabled: false,
+            ..noyce_core::FeatureToggles::default()
+        })
+        .expect("toggles");
+        let app = build_router(AppState {
+            db: Arc::new(Mutex::new(db)),
+            bearer_token: "local-test-token".to_owned(),
+            orchestrator: None,
+            remote: Arc::new(crate::remote::RemoteManager::new()),
+        });
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/command")
+                    .header("host", "127.0.0.1:41738")
+                    .header("authorization", "Bearer local-test-token")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"type":"browser_agent","session_id":"s","action":"click","tab_id":"t","ref":"e1"}"#,
+                    ))
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        let body = axum::body::to_bytes(response.into_body(), 1 << 16)
+            .await
+            .expect("body");
+        let reply: Value = serde_json::from_slice(&body).expect("json");
+        assert_eq!(reply["message"], crate::browser_commands::CONTROL_OFF);
     }
 
     #[tokio::test]

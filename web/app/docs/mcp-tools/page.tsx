@@ -26,7 +26,7 @@ export default function Page() {
           <li>{"noyce_quota_status: each provider's limit windows with a trust label (exact, api, estimated or unknown). Unknown values are null, never zero. Optional provider: claude-code, codex or antigravity."}</li>
           <li>{"noyce_proof_add: attaches proof to a session. session_id and kind (screenshot, test, log or trace) are required, with file_path or inline text, and optional title and note. Stored under the Noyce data folder, never in the repository, up to 10 MiB."}</li>
           <li>{"noyce_proof_list: proof items and review counts for a session_id."}</li>
-          <li>{"noyce_browser: asks the browser pane of a chat open in the desktop app to open a url, list tabs, read a tab's text or take a screenshot (tab_id from list). Page text is untrusted. A screenshot returns a local file path."}</li>
+          <li>{"noyce_browser: uses the browser pane of the agent's own chat in the desktop app, never your own browser. It can open a url, list tabs, read a tab's text, list its buttons, links and fields (snapshot), take a screenshot of the view, the whole page or one element, read recent page errors, and click, type, press keys, scroll, choose options and wait for something to appear. Everything the page wrote is returned marked as data, not instructions. A screenshot returns a local file path."}</li>
           <li>{"noyce_propose_handoff: proposes moving a session to target_agent and target_model, with an optional reason of up to 300 characters and an idempotency_key of up to 64. The proposal shows with your other approvals. It never switches by itself: if you allow it, Noyce switches the chat once the agent finishes its turn."}</li>
         </ul>
       </section>
@@ -36,6 +36,8 @@ export default function Page() {
           <li>{"Approve or grant a permission. A request that tries is refused with Agent requests cannot grant permission."}</li>
           <li>{"Read chat messages, start or stop agents, send prompts, edit files or merge worktrees."}</li>
           <li>{"Use the browser out of your sight. Browser actions show in the pane, and you can stop them. A stopped action tells the agent to ask you before trying again."}</li>
+          <li>{"Type into password, payment or verification-code fields. The agent is told to ask you to fill those in."}</li>
+          <li>{"Act in another chat's browser pane, or in your own browser and its profile."}</li>
         </ul>
       </section>
       <section>

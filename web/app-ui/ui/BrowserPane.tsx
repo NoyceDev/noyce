@@ -23,7 +23,11 @@ type Library = (request: Record<string, unknown>) => Promise<Record<string, unkn
 type Tools = {
   history: () => void; downloads: () => void; clear: () => void; bar: boolean; toggleBar: () => void; activeDownloads: number;
 };
-export type BrowserRequest = { id: string; action: 'open' | 'list' | 'text' | 'screenshot'; url?: string; tab_id?: string };
+export type BrowserRequest = {
+  id: string; action: 'open' | 'list' | 'text' | 'snapshot' | 'screenshot' | 'console' | 'click' | 'type' | 'press' | 'scroll' | 'select' | 'wait';
+  url?: string; tab_id?: string; target?: { ref?: string; selector?: string }; text?: string; submit?: boolean; key?: string;
+  direction?: string; value?: string; full_page?: boolean; timeout_ms?: number;
+};
 export type BrowserReply = { stopped: true } | { error: string } | { result: unknown };
 type BrowserBridge = AnnotateBridge & {
   open(options: { paneId: string; workspaceKey: string; url: string; bounds: Bounds }): Promise<unknown>;
@@ -35,6 +39,7 @@ type BrowserBridge = AnnotateBridge & {
   close(paneId: string): Promise<void>;
   openExternal?(url: string): Promise<void>;
   proof(action: 'text' | 'screenshot', paneId: string): Promise<string>;
+  act?(job: Record<string, unknown>, paneId: string): Promise<Record<string, unknown>>;
   find?(paneId: string, query: string, forward?: boolean, next?: boolean): Promise<void>;
   stopFind?(paneId: string): Promise<void>;
   zoom?(paneId: string, direction: 'in' | 'out' | 'reset'): Promise<number>;
@@ -47,6 +52,27 @@ type BrowserBridge = AnnotateBridge & {
   clearFinishedDownloads?(): Promise<void>;
   clearData?(options: { since: number; cookies: boolean; cache: boolean }): Promise<void>;
 };
+
+/** What the agent is doing, in the words the pane shows. Typed text is not shown, only its length. */
+export function describeAgentAction(agent: BrowserRequest, tabUrl?: string): string {
+  const element = agent.target?.ref ? `element ${agent.target.ref}` : agent.target?.selector ? `"${agent.target.selector.slice(0, 80)}"` : 'the page';
+  const page = tabUrl || 'the selected tab';
+  switch (agent.action) {
+    case 'open': return `open ${agent.url}`;
+    case 'list': return 'the tab list';
+    case 'text': return `read the text of ${page}`;
+    case 'snapshot': return `list the buttons, links and fields on ${page}`;
+    case 'console': return `read recent errors on ${page}`;
+    case 'screenshot': return `take a screenshot of ${agent.target ? element : agent.full_page ? 'the whole page' : page}`;
+    case 'click': return `click ${element}`;
+    case 'type': return `type ${agent.text?.length ?? 0} characters into ${element}${agent.submit ? ' and press Enter' : ''}`;
+    case 'press': return `press ${agent.key}`;
+    case 'scroll': return agent.target ? `scroll to ${element}` : `scroll ${agent.direction}`;
+    case 'select': return `choose an option in ${element}`;
+    case 'wait': return agent.target ? `wait for ${element}` : 'wait for text on the page';
+    default: return 'an unknown action';
+  }
+}
 
 const browserError = (cause: unknown) => String(cause instanceof Error ? cause.message : cause)
   .replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '');
@@ -256,10 +282,11 @@ export function BrowserPane({ paneId, initialUrl, request, hidden = false, agent
       <button type="button" className="btn sm" onClick={onClose}>Close preview</button>
     </header>
     {agent && <div className="browser-toolbar browser-agent" role="status">
-      <span className="grow">{running ? 'Agent action in progress. ' : 'Agent requests '}
-        {agent.action === 'open' ? `open ${agent.url}` : agent.action === 'list' ? 'the tab list' : `${agent.action} from ${model.tabs.find((tab) => tab.id === agent.tab_id)?.url || 'the selected tab'}`}
+      <span className="grow">{running ? 'Agent is controlling this tab: ' : 'Agent requests: '}
+        {describeAgentAction(agent, model.tabs.find((tab) => tab.id === agent.tab_id)?.url)}
+        <span className="small faint browser-agent-note">Agents can act in any account signed in to this browser, and a page can contain text meant to mislead them. Turn this off in Settings &gt; Agents.</span>
       </span>
-      <button type="button" className="btn sm" onClick={stopAgent}>Stop agent action</button>
+      <button type="button" className="btn sm" onClick={stopAgent}>Stop agent</button>
     </div>}
     {!agent && agentStatus && <p className="small faint browser-message" role="status">{agentStatus}</p>}
     <div className="browser-toolbar browser-tabs" data-expanded={switcher}>
@@ -492,12 +519,14 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
         if (!opened) throw new Error('Could not open the agent tab because the page did not load. See the tab error and retry.');
         return { tab_id: tab.id, url: opened };
       }
-      if (agent.action === 'text' || agent.action === 'screenshot') {
-        if (!started.current && tab.url && !await loadRef.current(tab.url)) throw new Error('Could not read the agent tab because its page did not load. Retry the tab before requesting proof.');
+      if (!started.current && tab.url && !await loadRef.current(tab.url)) throw new Error('Could not use the agent tab because its page did not load. Retry the tab, then request the action again.');
+      if (agent.action === 'text' || (agent.action === 'screenshot' && !agent.full_page && !agent.target)) {
         const proof = await bridge.proof(agent.action, nativeId);
         return agent.action === 'text' ? { text: proof, untrusted: true } : { path: proof };
       }
-      throw new Error('Could not run the request because its action is invalid. Request open, text or screenshot.');
+      if (!bridge.act) throw new Error('Could not run the agent action because this Noyce Desktop is too old to control the browser pane. Update Noyce and retry.');
+      const { id: _id, tab_id: _tab, url: _url, ...job } = agent;
+      return { tab_id: tab.id, ...await bridge.act(job, nativeId) };
     };
     void run().then(
       (result) => executeAgent.current(agent.id, { result }),
