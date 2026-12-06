@@ -2694,6 +2694,25 @@ pub(crate) fn conversation_sessions(
         }) {
             row["state"] = json!("waiting_for_history");
         }
+        // Some agents (Antigravity) report the chat's attachment folder, which Noyce names after
+        // the host and passes with `--add-dir`, as their working folder. The chat still belongs
+        // to the project it runs in, so group and name it by that, never by the attachment folder.
+        let host_id = mapping
+            .as_ref()
+            .map(|(host, _, _)| host.as_str())
+            .or(host.map(|record| record.session_id.as_str()))
+            .unwrap_or(id);
+        let chat_repo = host
+            .map(|record| record.repo_path.clone())
+            .or_else(|| launch.as_ref().map(|launch| launch.repo.clone()))
+            .filter(|path| !path.trim().is_empty());
+        if row["project_id"].as_str() == Some(attachment_folder_project_id(host_id).as_str())
+            && let Some(repo) = chat_repo
+        {
+            row["project_id"] = json!(folder_project(&repo).id);
+            row["project_name"] = Value::Null;
+            row["repo_path"] = json!(repo);
+        }
         let observed_repo = db
             .get_session_focus_target(native)?
             .and_then(|target| target.repo_root)
@@ -2902,6 +2921,56 @@ pub(crate) fn session_bindings<'s, 'h>(
         })
         .copied()
         .collect()
+}
+
+/// The project id of the attachment folder Noyce gives the chat hosted as `host_id`.
+fn attachment_folder_project_id(host_id: &str) -> String {
+    Project::from_origin(
+        None,
+        &noyce_platform::attachments_root()
+            .join(host_id)
+            .to_string_lossy(),
+        None,
+    )
+    .id
+}
+
+/// For a chat listed under the folder `project_name`: when that folder is the chat's own
+/// attachment folder (named after its host), the project and folder the chat runs in.
+pub(crate) fn attachment_folder_chat_project(
+    db: &Database,
+    id: &str,
+    project_name: &str,
+) -> Option<(Project, String)> {
+    let host_id = db
+        .conversation_target(id)
+        .ok()
+        .flatten()
+        .map_or_else(|| id.to_owned(), |(host, _, _)| host);
+    if project_name != host_id {
+        return None;
+    }
+    let repo = db
+        .conversation_launch(&host_id)
+        .ok()
+        .flatten()
+        .map(|launch| launch.repo)
+        .or_else(|| {
+            noyce_pty::list_active_sessions()
+                .into_iter()
+                .find(|record| record.session_id == host_id)
+                .map(|record| record.repo_path)
+        })
+        .filter(|path| !path.trim().is_empty())?;
+    Some((folder_project(&repo), repo))
+}
+
+/// The project a folder belongs to, keyed like ingestion keys it (by its Git remote if any).
+fn folder_project(folder: &str) -> Project {
+    let path = Path::new(folder);
+    let (root, remote) = noyce_platform::resolve_git_repo_and_remote(path);
+    let root = root.as_deref().unwrap_or(path);
+    Project::from_origin(remote.as_deref(), &root.to_string_lossy(), None)
 }
 
 fn pick_unique_binding_candidate<'s>(
@@ -4191,6 +4260,96 @@ mod tests {
             .collect();
         agents.sort_unstable();
         assert_eq!(agents, ["antigravity", "claude-code"]);
+    }
+
+    /// A transcript whose folder is the chat's attachment folder (Antigravity reports it) is
+    /// grouped under the project the chat runs in, for every agent.
+    #[test]
+    fn a_chat_whose_transcript_sits_in_its_attachment_folder_keeps_its_project() {
+        let repo = tempfile::tempdir().expect("repo");
+        let repo_str = repo.path().to_string_lossy().into_owned();
+        let folder = repo
+            .path()
+            .file_name()
+            .expect("name")
+            .to_string_lossy()
+            .into_owned();
+        for (host_agent, agent) in [
+            ("agy", noyce_core::AgentId::Antigravity),
+            ("codex", noyce_core::AgentId::Codex),
+            ("claude", noyce_core::AgentId::ClaudeCode),
+        ] {
+            let db = Database::open_in_memory().expect("database");
+            let host_id = format!("{host_agent}-host");
+            let native = format!("{}:native", agent.as_str());
+            let attachments = noyce_platform::attachments_root()
+                .join(&host_id)
+                .to_string_lossy()
+                .into_owned();
+            let now = chrono::Utc::now();
+            let session = Session {
+                id: native.clone(),
+                agent,
+                surface: noyce_core::Surface::Cli,
+                project_id: Project::from_origin(None, &attachments, None).id,
+                parent_session_id: None,
+                model: None,
+                title: Some("Hello".into()),
+                state: noyce_core::SessionState::Idle,
+                pid: None,
+                started_at: now,
+                last_event_at: now + chrono::Duration::seconds(5),
+            };
+            let record = noyce_pty::SessionRecord {
+                session_id: host_id.clone(),
+                agent: host_agent.into(),
+                repo_path: repo_str.clone(),
+                model: None,
+                host_pid: std::process::id(),
+                child_pid: 0,
+                port: 1,
+                token: "test".into(),
+                started_at: (now - chrono::Duration::seconds(2)).to_rfc3339(),
+                native_id: Some(native.clone()),
+            };
+            let sessions = [session];
+            let rows =
+                conversation_sessions(&db, &sessions, std::slice::from_ref(&record)).expect("rows");
+            let row = rows
+                .iter()
+                .find(|row| row["host_id"] == host_id.as_str())
+                .expect("hosted row");
+            assert_eq!(
+                row["project_id"],
+                folder_project(&repo_str).id.as_str(),
+                "{host_agent}"
+            );
+            assert_eq!(row["repo_path"], repo_str.as_str(), "{host_agent}");
+            assert_eq!(row["project_name"], folder.as_str(), "{host_agent}");
+        }
+    }
+
+    /// The desktop list names a chat by its folder; the attachment folder is named after the
+    /// host, so such a row takes the folder the chat was launched in, for every agent.
+    #[test]
+    fn a_list_row_named_after_its_host_takes_the_launch_folder() {
+        let repo = tempfile::tempdir().expect("repo");
+        let repo_str = repo.path().to_string_lossy().into_owned();
+        let db = Database::open_in_memory().expect("database");
+        for agent in ["antigravity", "codex", "claude"] {
+            let host = format!("{agent}-1796570160971628900");
+            db.save_conversation_launch(&host, agent, &repo_str, None)
+                .expect("launch");
+            let (project, path) =
+                attachment_folder_chat_project(&db, &host, &host).expect("override");
+            assert_eq!(project.id, folder_project(&repo_str).id, "{agent}");
+            assert_ne!(project.name, host, "{agent}");
+            assert_eq!(path, repo_str, "{agent}");
+            assert!(
+                attachment_folder_chat_project(&db, &host, "my-project").is_none(),
+                "{agent}: a real project name is kept"
+            );
+        }
     }
 
     /// Issue 351: a resumed host and a freshly launched protocol host in one repository both
