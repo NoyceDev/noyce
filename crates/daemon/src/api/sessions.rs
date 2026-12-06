@@ -893,9 +893,13 @@ pub(super) async fn prompt_session_handler(
         done: false,
     });
     let mut delivered = crate::deliver_conversation_prompt(&state.db, &id, text).await;
-    if is_hibernated {
-        // A freshly woken CLI needs a moment before it accepts input; wait for its prompt
-        // instead of failing or queueing the first message.
+    // A freshly woken or freshly launched CLI needs a moment before it accepts input (its
+    // banner is drawn before the input box); wait for its prompt instead of queueing the first
+    // message, which nothing would then send.
+    let just_started = matches!(delivered, Err(crate::HandoffError::NotReady))
+        && !is_hibernated
+        && host_started_within(&state.db, &id, FRESH_HOST_SECS).await;
+    if is_hibernated || just_started {
         for _ in 0..20 {
             if !matches!(delivered, Err(crate::HandoffError::NotReady)) {
                 break;
@@ -945,6 +949,27 @@ pub(super) async fn prompt_session_handler(
         }
         Err(error) => Ok(handoff_error_response(error)),
     }
+}
+
+/// How long after its host starts a chat counts as just launched for the first-prompt wait.
+const FRESH_HOST_SECS: i64 = 90;
+
+/// Whether the host running `id` started within `secs` seconds.
+async fn host_started_within(db: &Arc<Mutex<Database>>, id: &str, secs: i64) -> bool {
+    let guard = db.lock().await;
+    let sessions = guard.list_active_sessions(usize::MAX).unwrap_or_default();
+    let hosted = noyce_pty::list_active_sessions();
+    crate::remote::conversation_host(&guard, id, &sessions, &hosted)
+        .ok()
+        .flatten()
+        .and_then(|host| chrono::DateTime::parse_from_rfc3339(&host.started_at).ok())
+        .is_some_and(|started| {
+            started_recently(started.timestamp(), chrono::Utc::now().timestamp(), secs)
+        })
+}
+
+fn started_recently(started: i64, now: i64, secs: i64) -> bool {
+    (0..=secs).contains(&(now - started))
 }
 
 fn uuid_like_id() -> String {
@@ -1458,6 +1483,17 @@ pub(super) async fn live_snapshot_handler(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_host_started_moments_ago_waits_for_its_first_prompt() {
+        assert!(super::started_recently(1_000, 1_030, 90));
+        assert!(super::started_recently(1_000, 1_090, 90));
+        assert!(!super::started_recently(1_000, 1_091, 90));
+        assert!(
+            !super::started_recently(1_000, 990, 90),
+            "clock skew is not fresh"
+        );
+    }
+
     use super::*;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};

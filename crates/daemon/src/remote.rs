@@ -2420,6 +2420,15 @@ fn displayed_state(session: &Session, hosted: bool) -> &'static str {
     noyce_core::presence::settled_state(session.state, age, hosted).as_str()
 }
 
+/// The last part of a folder path, Windows, UNC or POSIX spelling. None for a bare root.
+fn folder_label(path: &str) -> Option<String> {
+    path.trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|name| !name.is_empty() && !name.ends_with(':'))
+        .map(str::to_owned)
+}
+
 /// True for host surfaces that run outside Noyce (desktop apps, IDEs), whose sessions are
 /// observed read-only unless a live Noyce host owns them.
 fn external_surface(surface: &str) -> bool {
@@ -2710,6 +2719,13 @@ pub(crate) fn conversation_sessions(
                 row["project_name"] = json!(name);
             }
         }
+        // Loose chats (home folder, a drive root, Desktop...) share the "no project" entry, named
+        // "unknown". Show the chat's own folder instead; it still is not adopted as a project.
+        if row["project_name"].as_str() == Some(noyce_core::UNASSIGNED_NAME)
+            && let Some(name) = row["repo_path"].as_str().and_then(folder_label)
+        {
+            row["project_name"] = json!(name);
+        }
         let (_, archived) = db.chat_presentation(&root)?;
         row["archived"] = json!(archived);
         if let Some(title) = crate::conversation_title(db, &root) {
@@ -2922,6 +2938,21 @@ fn pick_unique_binding_candidate<'s>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_loose_chat_is_named_after_its_own_folder() {
+        assert_eq!(super::folder_label("/home/wahaj").as_deref(), Some("wahaj"));
+        assert_eq!(
+            super::folder_label(r"C:\Users\Wahaj\Desktop\").as_deref(),
+            Some("Desktop")
+        );
+        assert_eq!(
+            super::folder_label(r"\\wsl.localhost\Ubuntu\home\a").as_deref(),
+            Some("a")
+        );
+        assert_eq!(super::folder_label("C:/"), None);
+        assert_eq!(super::folder_label("/"), None);
+    }
+
     use super::*;
 
     #[test]

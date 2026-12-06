@@ -14,6 +14,7 @@ import {
   readToolOrder,
   resizeGridColumn,
   resizeGridRow,
+  overviewEdge,
   movePane,
   type ColDivider,
   type DockEdge,
@@ -77,7 +78,11 @@ export function useWorkspaceLayout(workspace: string) {
   }, [workspace, key, presetsKey]);
 
   const { axis, first, ratio } = saved.tree;
-  const edge = edges[(axis === 'column' ? 2 : 0) + (first === 'overview' ? 0 : 1)];
+  const storedEdge = edges[(axis === 'column' ? 2 : 0) + (first === 'overview' ? 0 : 1)];
+  // The grid is the truth: a drag moves Overview without rewriting the stored edge.
+  const placed = overviewEdge(saved.grid);
+  const edge = placed ?? storedEdge;
+  const edgeKnown = placed !== null || !saved.grid.cells.some((c) => c.tabs.includes('overview'));
 
   const write = (layout: Layout) => {
     try { localStorage.setItem(key, JSON.stringify(layout)); setSaveError(false); }
@@ -130,6 +135,7 @@ export function useWorkspaceLayout(workspace: string) {
   return {
     move: (pane: WorkspacePane, target: WorkspacePane, placement: Placement) => apply(movePane(saved, pane, target, placement)),
     edge,
+    edgeKnown,
     ratio,
     maximized,
     setMaximized,
@@ -183,7 +189,7 @@ export function OverviewLayout({ layout }: { layout: LayoutControls }) {
       if (naming || renaming) stopNaming(); else close();
     }}>
       <div role="group" aria-label="Dock Overview" className="overview-layout-edges">
-        {edges.map((edge) => <button key={edge} type="button" className="overview-dock-choice" aria-pressed={layout.edge === edge} title={layoutText.dock(edge)}
+        {edges.map((edge) => <button key={edge} type="button" className="overview-dock-choice" aria-pressed={layout.edgeKnown && layout.edge === edge} title={layoutText.dock(edge)}
           onClick={() => { layout.setDock(edge); close(); }}><span className="dock-diagram" data-edge={edge} aria-hidden="true" />{edge[0].toUpperCase() + edge.slice(1)}</button>)}
       </div>
       <label className="overview-preset">Preset
@@ -348,7 +354,8 @@ export function useSplitPanes(layout: LayoutControls, panes: WorkspacePane[], pr
   useEffect(() => {
     if (registered !== layout.saved) layout.apply(registered, false);
   }, [paneKey, layout.saved]); // eslint-disable-line react-hooks/exhaustive-deps
-  const computed = computeGridLayout(registered.grid, new Set(panes), maxCols);
+  const shown: ReadonlySet<WorkspacePane> = new Set(panes);
+  const computed = computeGridLayout(registered.grid, shown, maxCols);
   const activePane = selected.find((pane) => panes.includes(pane)) ?? (panes.includes(preferred) ? preferred : 'chat');
   const positions: Partial<Record<WorkspacePane, CSSProperties>> = {};
   const groups: { tabs: WorkspacePane[]; active: WorkspacePane; position: CSSProperties }[] = [];
@@ -384,6 +391,7 @@ export function useSplitPanes(layout: LayoutControls, panes: WorkspacePane[], pr
     colDividers: computed.colDividers.map((divider) => ({ ...divider,
       leftPane: groups.find((group) => group.tabs.includes(divider.leftPane))?.active ?? divider.leftPane,
       rightPane: groups.find((group) => group.tabs.includes(divider.rightPane))?.active ?? divider.rightPane,
+      open: shown,
     })),
     rowDividers: computed.rowDividers.map((divider) => ({ ...divider,
       topPane: groups.find((group) => group.tabs.includes(divider.topPane))?.active ?? divider.topPane,
@@ -472,7 +480,7 @@ export function usePaneDrop(panes: WorkspacePane[], move: LayoutControls['move']
 
 export function SplitDividers({ layout, colDividers, rowDividers, highlightEdge, onClosePane }: {
   layout: LayoutControls;
-  colDividers: ColDivider[];
+  colDividers: (ColDivider & { open?: ReadonlySet<WorkspacePane> })[];
   rowDividers: RowDivider[];
   highlightEdge?: (pane?: WorkspacePane, edge?: DockEdge) => void;
   onClosePane?: (pane: WorkspacePane) => void;
@@ -489,7 +497,7 @@ export function SplitDividers({ layout, colDividers, rowDividers, highlightEdge,
   return <>
     {colDividers.map((d) => {
       const resize = (next: number, undo = false) => {
-        layout.apply({ ...layout.saved, grid: resizeGridColumn(layout.saved.grid, d.row, d.index, next) }, undo, undo);
+        layout.apply({ ...layout.saved, grid: resizeGridColumn(layout.saved.grid, d.row, { left: d.leftPane, right: d.rightPane, open: d.open }, next) }, undo, undo);
       };
       return <button key={`col-${d.row}-${d.index}-${d.leftPane}-${d.rightPane}`} type="button" role="separator"
         aria-label={'Resize ' + paneLabels[d.leftPane] + ' and ' + paneLabels[d.rightPane]}

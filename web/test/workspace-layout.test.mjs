@@ -14,6 +14,7 @@ import {
   ensurePanes,
   redockOverview,
   dockToolPanes,
+  overviewEdge,
 } from '../app-ui/ui/workspace-layout.ts';
 
 test('full 9x9 layouts preserve 81 independent panes and report real resize spans', () => {
@@ -282,4 +283,40 @@ test('the Workers pane opens beside the chat and keeps its place after a reload'
   const restored = readLayout(JSON.stringify(layout));
   assert.deepEqual(restored.grid, layout.grid);
   assert.equal(computeGridLayout(restored.grid, new Set(['chat', 'overview', 'workers']), 9).cells.length, 3);
+});
+
+
+test('a hidden pane holding most of a saved row never locks the divider between the shown panes', () => {
+  // A saved layout from an earlier state: a stale file pane in the middle owns 80% of the row.
+  const grid = {
+    rowWeights: [1],
+    rowColWeights: [[0.1, 0.8, 0.1]],
+    cells: [
+      { row: 0, col: 0, rowSpan: 1, colSpan: 1, tabs: ['chat'] },
+      { row: 0, col: 1, rowSpan: 1, colSpan: 1, tabs: ['file'] },
+      { row: 0, col: 2, rowSpan: 1, colSpan: 1, tabs: ['overview'] },
+    ],
+  };
+  const open = new Set(['chat', 'overview']);
+  const before = computeGridLayout(grid, open);
+  assert.equal(before.colDividers.length, 1);
+  const divider = before.colDividers[0];
+  for (const target of [0.8, 0.2]) {
+    const resized = resizeGridColumn(grid, divider.row, { left: divider.leftPane, right: divider.rightPane, open }, target);
+    const chat = computeGridLayout(resized, open).cells.find((c) => c.tabs.includes('chat'));
+    assert.equal(Math.round(chat.w), target * 100, `dragged to ${target}`);
+  }
+  // The minimum still holds on screen.
+  const tight = resizeGridColumn(grid, 0, { left: 'chat', right: 'overview', open }, 0.01);
+  const chat = computeGridLayout(tight, open).cells.find((c) => c.tabs.includes('chat'));
+  assert.ok(chat.w >= 14.9 && chat.w < 20, String(chat.w));
+});
+
+test('the Overview edge is read from the grid, so a drag shows in the layout menu', () => {
+  assert.equal(overviewEdge(defaultLayout.grid), 'right');
+  assert.equal(overviewEdge(dockOverview('left', 0.3).grid), 'left');
+  assert.equal(overviewEdge(dockOverview('bottom', 0.3).grid), 'bottom');
+  // Beside the chat in one row is not a docked side: the menu marks no edge rather than the old one.
+  assert.equal(overviewEdge(movePane(defaultLayout, 'overview', 'chat', 'left').grid), null);
+  assert.equal(overviewEdge(movePane(defaultLayout, 'overview', 'chat', 'top').grid), 'top');
 });
