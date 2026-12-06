@@ -6,6 +6,8 @@ What Noyce 2.0 verifies per operating system and architecture. Marketing pages, 
 
 Reasoning effort and explicit compaction share the Rust launch/host paths on Windows, macOS and Linux. New WSL and SSH chats keep their existing provider defaults because the local model catalog does not establish remote CLI capabilities. WSL-hosted native compact commands use the existing host input transport. SSH sessions and generic terminal agents without a known native control adapter keep controls hidden; use their agent terminal. OpenCode has a native compact command, but its generic terminal launch does not expose structured context controls. No real-agent or physical macOS/Linux verification is implied by unit or browser tests.
 
+Agent habits use the shared Noyce MCP server on all three operating systems. Claude Code and Codex use their existing per-launch Noyce tools connection; Antigravity uses its existing Noyce MCP integration. OpenCode and other terminal agents need an existing user-configured Noyce MCP connection. Without one, habits stay saved but cannot reach that agent. Habits do not add integration entries or change agent configuration files. Clients must consume MCP server instructions; these requests are not enforced. Project matching follows the same folder aliases, subfolders and Git worktree resolution as project trust, with the most specific override winning.
+
 | Platform | CLI and daemon | Desktop package | Signing |
 | :--- | :--- | :--- | :--- |
 | Windows x64 | Verified (clippy, tests, console e2e) | Verified: Inno Setup wizard `Noyce-Setup.exe` plus zip; CI installs, reinstalls and uninstalls it | Not Authenticode-signed |
