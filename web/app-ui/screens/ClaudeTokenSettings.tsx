@@ -85,6 +85,7 @@ export function ClaudeTokenSettings({ api }: { api: DesktopApi }) {
         title="Use a long-lived Claude token for every Claude run in Noyce"
         desc={<>
           <span className="desc-line">Runs Noyce starts in the background refresh the Claude sign-in they share with your terminal, and that can log the Claude CLI out. A long-lived token never refreshes, so it avoids this.</span>
+          <span className="desc-line" data-testid="claude-token-unattended">It also keeps bots, scheduled tasks and automations running when your normal Claude sign-in lapses (&ldquo;Login expired&rdquo;). It can start runs but cannot show exact limits.</span>
           <span className="desc-line">To get one, run this command in a terminal and paste the token it prints into the Token field below.</span>
           <span className="setup-cmd"><span className="setup-cmd-line"><code>{SETUP_COMMAND}</code><CopyButton text={SETUP_COMMAND} label={`Copy ${SETUP_COMMAND}`} /></span></span>
           <span className="desc-line">When on, every Claude Code process Noyce starts uses it, including chats in Noyce&apos;s terminals. Claude outside Noyce keeps your normal sign-in, and nothing in your Claude folder or shell changes.</span>

@@ -35,6 +35,19 @@ async function shot(page: Page, name: string) {
   await section(page).screenshot({ path: path.join(dir, `claude-token-${name}.png`) });
 }
 
+test('searching for a lapsed login finds the long-lived token for bots and schedules', async ({ page, openApp }) => {
+  await page.route('**/api/v1/settings/claude-token', (route) => route.fulfill({ json: { configured: false, hint: null, enabled: false, in_use: false, last_test: null, failing: null, macos: false } }));
+  await openApp();
+  await page.getByRole('button', { name: /Settings/i }).first().click();
+  for (const words of ['login expired', 'bots schedules', 'setup-token']) {
+    await page.getByRole('searchbox', { name: 'Search settings' }).fill(words);
+    await expect(page.getByRole('button', { name: 'Agents', exact: true })).toBeVisible();
+  }
+  await page.getByRole('button', { name: 'Agents', exact: true }).click();
+  await expect(section(page).getByTestId('claude-token-unattended')).toContainText('bots, scheduled tasks and automations');
+  await expect(section(page).getByTestId('claude-token-unattended')).toContainText('cannot show exact limits');
+});
+
 test('saves a token without ever showing it, tests it, shows a failure and removes it', async ({ page, openApp }) => {
   type State = { configured: boolean; hint: string | null; enabled: boolean; in_use: boolean; last_test: unknown; failing: unknown; macos: boolean; result?: unknown };
   const empty: State = { configured: false, hint: null, enabled: false, in_use: false, last_test: null, failing: null, macos: false };

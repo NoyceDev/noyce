@@ -323,6 +323,9 @@ async fn launch(db: &Arc<Mutex<Database>>, run: &AutomationRun) -> Result<(), St
     {
         return Err(hint);
     }
+    // Nobody is there to answer a login prompt: a signed-out agent fails here, with the
+    // recovery step, and the owner and the bot's thread hear why.
+    crate::agent_ready::check_unattended(&run.request.agent, repo).await?;
     let branch = format!("automation/{}", run.id);
     let isolated = crate::worktree_api::prepare_launch(repo, &run.session_id, true, Some(&branch))
         .await
