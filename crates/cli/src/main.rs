@@ -679,8 +679,13 @@ async fn cmd_limits(action: &str, provider: &str, no_refresh: bool) -> Result<()
             }
             Ok(quota) => {
                 for pool in quota {
+                    let origin = pool
+                        .origin
+                        .strip_prefix("wsl:")
+                        .map(|distro| format!(" (WSL {distro})"))
+                        .unwrap_or_default();
                     println!(
-                        "{provider} {} {:?}: {:.0}% left{}",
+                        "{provider}{origin} {} {:?}: {:.0}% left{}",
                         pool.limit_id,
                         pool.window,
                         100.0 - pool.used_pct,
