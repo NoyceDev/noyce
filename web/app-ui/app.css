@@ -385,6 +385,14 @@ a.btn { text-decoration: none; cursor: pointer; }
 .composer .bar > * { flex-shrink: 0; }
 .composer .bar > .model-btn { flex: 0 1 auto; overflow: hidden; white-space: nowrap; }
 .composer .bar > .model-btn > .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer[data-compact='true'] .bar > .model-btn { max-width: none; }
+.composer-limit-warn { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px; margin-bottom: 4px; border: 0; border-radius: 999px; font-size: var(--t-small); font-variant-numeric: tabular-nums; background: color-mix(in srgb, var(--warn) 14%, transparent); color: var(--warn-text); cursor: pointer; }
+.composer-limit-warn.danger { background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); }
+.composer-limit-warn .limit-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex-shrink: 0; }
+.approvals-btn { position: relative; color: var(--text-2); }
+.approvals-btn[data-trust='edits'] { color: var(--ok); }
+.approvals-btn[data-trust='full'] { color: var(--warn-text); background: color-mix(in srgb, var(--warn) 14%, transparent); }
+.approvals-btn .trust-dot { position: absolute; top: 7px; right: 7px; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 /* In a narrow chat the agent button keeps one line: the model, then the limit, give way first. */
 .composer { container-type: inline-size; }
 @container (max-width: 380px) { .model-btn > .ellipsis > .sub { display: none; } }
@@ -780,12 +788,19 @@ a.btn { text-decoration: none; cursor: pointer; }
   .chat-workspace .pane-actions, .chat-workspace .add-pane, .titlebar .history-button { display: none; }
   /* In an open chat the tabs are hidden; Show sidebar opens the chat list, where they return. */
   .tabs[data-in-chat='true'] { display: none; }
-  .chat-composer .chat-approval-settings { position: absolute; right: var(--s2); top: calc(-1 * (44px + var(--s1))); margin: 0; z-index: 2; }
-  .chat-composer .chat-approval-settings > summary { min-width: 44px; min-height: 44px; justify-content: center; padding: 0; }
-  .chat-composer .chat-approval-settings .approval-label { display: none; }
-  .chat-composer .chat-approval-settings .chat-approval-menu { inset: auto 0 calc(100% + var(--s2)) auto; }
-  .chat-composer { position: relative; }
-  .chat-composer .chat-approval-settings > summary { background: var(--panel); border-radius: 999px; }
+  /* Compact composer: one row when idle (attach, input, send); expands on focus. */
+  .composer[data-compact='true']:not([data-expanded='true']) { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px 8px; }
+  .composer[data-compact='true']:not([data-expanded='true']) textarea { order: 2; flex: 1 1 0; min-width: 0; width: auto; min-height: 44px; padding: 10px 4px; }
+  .composer[data-compact='true']:not([data-expanded='true']) .bar { display: contents; }
+  .composer[data-compact='true']:not([data-expanded='true']) .bar > :not(.attach-btn):not(.send) { display: none; }
+  .composer[data-compact='true']:not([data-expanded='true']) .bar > .attach-btn { order: 1; }
+  .composer[data-compact='true']:not([data-expanded='true']) .bar > .send { order: 3; }
+  .composer[data-compact='true']:not([data-expanded='true']) .composer-limit-row { order: 0; flex: 0 0 100%; }
+  .composer[data-compact='true']:not([data-expanded='true']) .composer-limit-warn { margin: 0 0 2px; }
+  .composer[data-compact='true'][data-expanded='true'] .bar > .model-btn { flex: 0 1 auto; max-width: none; }
+  .composer .bar > .send, .composer .bar > .dictate-btn, .composer .bar > .profile-btn { min-width: 44px; min-height: 44px; }
+  .composer .bar > .send { width: 44px; height: 44px; }
+  .composer-limit-warn { min-height: 36px; padding-inline: 12px; }
   .titlebar .host-pill { max-width: 140px; min-width: 0; }
   .chat-workspace[data-split-tree='true'] [data-pane] { display: var(--pane-mobile-display, flex) !important; }
   .chat-workspace .chat { padding-top: 0; }
@@ -1506,16 +1521,12 @@ button.tool-line:hover { color: var(--text-2); }
   .workspace-tool-group[data-split] .workspace-tool-panel[data-inactive='true'] { display: none; }
 }
 
-.chat-approval-settings { position: relative; width: max-content; margin-block-end: var(--s2); }
-.chat-approval-settings > summary { list-style: none; }
-.chat-approval-settings > summary::-webkit-details-marker { display: none; }
 .chat-approval-menu {
-  position: absolute; inset: auto auto calc(100% + var(--s2)) 0; z-index: 8;
-  width: min(300px, 82vw); display: grid; gap: var(--s2); padding: var(--s3);
-  background: var(--panel); border: 1px solid var(--line-strong); border-radius: var(--r-md);
+  display: grid; gap: var(--s2); padding: 12px;
 }
 .chat-approval-menu p { margin: 0; color: var(--text-2); }
-.chat-approval-menu button { justify-self: start; }
+.chat-approval-menu > button { justify-self: start; }
+.approval-trust-row { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); padding: 6px 8px; border-radius: var(--r-sm); background: var(--surface); }
 
 .move-workspace-pane, .split-pane-tabs { display: none; }
 .titlebar-workspace-actions { display: flex; align-items: center; gap: var(--s1); }

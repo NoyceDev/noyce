@@ -877,15 +877,6 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           });
         }} />}
       <div className="chat-composer">
-        {!watchOnly && chat.agent !== 'generic-cli' && <details className="chat-approval-settings">
-          <summary className="btn" aria-label="Approval settings" title="Approval settings"><Icon name="settings" size={14} /><span className="approval-label">Approval settings</span></summary>
-          <div className="chat-approval-menu">
-            <strong>Ask for approval</strong>
-            <p>Allow once applies to the current request. When the provider offers an exact command scope, you can also approve it until the agent session ends.</p>
-            <button type="button" className="btn" onClick={() => openTerminal()}>Review in agent terminal</button>
-            {chat.managed && <button type="button" className="btn" onClick={() => setEndingApprovalSession(true)}>End agent session to clear approvals</button>}
-          </div>
-        </details>}
         {!watchOnly && setup?.planMode != null && <PlanModeToggle source={source} chat={chat} on={setup.planMode} onChanged={reloadSetup} onError={setError} />}
         {setup && <div className="composer-notice"><SetupNotice source={source} chat={chat} setup={setup} onDone={() => { reloadSetup(); load(); }} onTerminal={() => openTerminal()} /></div>}
         {chat.hibernated && (
@@ -954,6 +945,12 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           chips={false}
           onOpenTerminal={chat.hostedId || chat.managed ? () => openTerminal() : undefined}
           disabled={isOffline}
+          compact
+          approvals={!watchOnly && chat.agent !== 'generic-cli' ? {
+            managed: chat.managed,
+            onOpenTerminal: () => openTerminal(),
+            onEndSession: () => setEndingApprovalSession(true),
+          } : undefined}
           placeholder={isOffline ? 'Offline, read-only while your desktop is off' : 'Reply, @ to mention files, / for commands'}
           running={chat.state === 'running' && !setup?.blocker}
           sendBlocked={Boolean(setup?.blocker) || isOffline}
