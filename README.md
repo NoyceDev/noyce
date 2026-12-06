@@ -344,7 +344,10 @@ Open the same workspace from a phone or any browser through an end-to-end encryp
 - **Agent habits.** Ask every agent to check its limits before long work and attach proof before a pull request, globally or per project.
 - **Exact limits for every provider.** One switch each for Claude, Codex and Antigravity under Settings > Agents > Exact limits.
 - **Shell picker.** Open a workspace terminal in PowerShell, Command Prompt, Git Bash, a WSL distro or any shell in `/etc/shells`.
-- **Discord bot.** Take requests from Discord with `/noyce` commands and Approve and Deny buttons. When two computers share a bot token, only one answers.
+- **Discord bot.** Take requests from Discord with `/noyce` commands and Approve and Deny buttons. When two computers share a bot token, only one answers Mentioning the bot's role works too, and messages it did not answer are logged with the reason.
+- **Default for all bots.** Set one agent, model and thinking effort for every bot left on Default.
+- **Sign-ins per environment.** This computer and each WSL distro keep their own Claude sign-in and their own long-lived token. Bots and schedules check the agent is signed in before they start and say how to fix it if not.
+- **MCP tool approvals for Codex.** In Codex protocol chats, Codex's request to run an MCP tool shows as an approval card on the desktop and phone.
 - **Offline chats on the phone.** The phone keeps an encrypted copy of your 30 most recent chats, readable while the desktop is off.
 - **Media player.** See what is playing and control it from the status bar.
 

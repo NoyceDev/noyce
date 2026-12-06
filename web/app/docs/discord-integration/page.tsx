@@ -101,7 +101,7 @@ export default function Page() {
       <section>
         <h2>Connect it in Noyce</h2>
         <ol>
-          <li>Open Settings, then Discord. Paste the token into Bot token and select Save. Noyce stores it in your operating system&apos;s credential store (Keychain on macOS, Credential Manager on Windows, Secret Service on Linux), never in its own files or logs, and from then on shows only that it is set, with Replace and Remove.</li>
+          <li>Open Settings, then Discord. Paste the token into Bot token and select Save. Noyce stores it in your operating system&apos;s credential store (Keychain on macOS, Windows data protection on Windows, Secret Service on Linux), never in its own files or logs, and from then on shows only that it is set, with Replace and Remove.</li>
           <li>Select Test connection. Noyce logs in to Discord and says how many servers the bot is in.</li>
           <li>Open Add the bot to a server and pick your server. The link asks for View Channels, Send Messages, Send Messages in Threads, Create Public Threads, Read Message History, Embed Links and Attach Files, and the applications.commands scope for <code>/noyce</code>.</li>
           <li>Open Automations, Bots, select Add a bot and choose Discord. Pick the project folder, the agent and its fallbacks, and paste the Discord user IDs of people who can ask (turn on Developer Mode in Discord, then right-click a person and choose Copy User ID). Optionally list channel IDs where anyone can ask.</li>
@@ -111,11 +111,11 @@ export default function Page() {
       <section>
         <h2>Ask the bot for work</h2>
         <ul>
-          <li><strong>Mention it:</strong> <code>@Noyce why does the build fail?</code> in a channel it can see.</li>
+          <li><strong>Mention it:</strong> <code>@Noyce why does the build fail?</code> in a channel it can see. Picking the bot&apos;s role from Discord&apos;s @ menu works too: a mention of the bot&apos;s own role counts as a mention of the bot.</li>
           <li><strong>Message it directly:</strong> every direct message from a listed person is a request.</li>
           <li><strong>Slash command:</strong> <code>/noyce run prompt:</code> with your request, and <code>bot:</code> with a bot&apos;s word when several bots answer in one server. <code>/noyce status</code> lists your recent requests and <code>/noyce stop</code> stops your request running in that channel.</li>
         </ul>
-        <p>The bot replies in a thread for each request, keeps one status message up to date, and posts the answer when the agent is done. Asking again in the same thread continues the same work in the same branch. Replies never ping anyone.</p>
+        <p>The bot replies in a thread for each request and keeps one status message up to date. When the agent is done, the status says <em>The answer is below.</em> and the answer is posted as its own message after it, and after any <em>Approved by</em> line. Asking again in the same thread continues the same work in the same branch. Replies never ping anyone.</p>
       </section>
 
       <section>
@@ -132,6 +132,13 @@ export default function Page() {
       <section>
         <h2>Requests sent while Noyce was off</h2>
         <p>When Noyce starts again, the bot reads the channels where it was asked recently and answers what it missed, as long as the request is from someone allowed to ask. Requests younger than 12 hours run and say Noyce was offline; older ones get one reply asking the person to mention the bot again (or every missed request does, if the bot is set to ask again). Noyce never looks back more than a day, never runs a request twice, and never answers what another computer already handled.</p>
+      </section>
+
+      <section>
+        <h2>Messages the bot did not answer</h2>
+        <p>Noyce never drops a message silently. When a message might have been meant for the bot but was not answered, for example because the sender is not on the bot&apos;s list or the message reached Noyce without its text, Noyce writes one line to <code>logs/discord.log</code> in the Noyce data folder (<code>~/.noyce</code>, or <code>NOYCE_HOME</code>). Each line has the channel, the author and the reason, never the message text. Report a problem can include this log when you tick Include Noyce logs.</p>
+        <p>If Noyce cannot read a channel while catching up on missed requests, the Discord bot on the Bots screen shows a note naming the place and the fix: make sure the bot can View Channels and Read Message History there, then restart Noyce or choose Test.</p>
+        <p>If the agent is signed out, the run stops at once and the thread says how to sign in again. See <Link href="/docs/bots">Bots</Link>.</p>
       </section>
 
       <section>

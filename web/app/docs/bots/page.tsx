@@ -111,6 +111,18 @@ export default function Page() {
       </section>
 
       <section>
+        <h2>Default for all bots</h2>
+        <p>At the top of Automations, Bots, Default for all bots sets the agent, model and thinking effort for every bot left on Default. New bots start on its agent. The effort list shows only what the chosen model supports. A bot&apos;s own choice always wins; its model default applies only when the bot uses the same agent.</p>
+        <p>Bots pass a thinking effort only when the agent and model support it. Otherwise the run uses the agent&apos;s own default instead of failing.</p>
+      </section>
+
+      <section>
+        <h2>When the agent is signed out</h2>
+        <p>Before a bot or scheduled run starts, Noyce asks the agent whether it is signed in (claude auth status for Claude Code, codex login status for Codex), inside the WSL distro for WSL folders. Antigravity and other agents have no such check yet, so their runs start as before. If it is clearly signed out, the run does not start. The thread and a desktop notice say which agent and where, for example: Claude is signed out, so this run did not start. Run claude auth login in a terminal, then ask again. If the bot has fallbacks, the next agent answers instead. A check that cannot run counts as signed in, so the run goes ahead. If the agent says its sign-in was refused after it starts, the run stops at once with the same message instead of waiting.</p>
+        <p>While a bot or active scheduled task uses Claude Code, Noyce keeps the Claude sign-in fresh on this computer and in each running WSL distro, without sending any model request. For runs that must keep working when the sign-in lapses, save a long-lived token in Settings, Agents, Claude Code; each WSL distro has its own. See the <Link href="/docs/settings-reference">settings reference</Link>. Follow-ups in an existing thread are not checked before they start.</p>
+      </section>
+
+      <section>
         <h2>Ask me first</h2>
         <p>Requests from the people on a bot&apos;s list start right away by default. Turn on Ask me first in the bot&apos;s setup when every request should wait for your approval instead. A Slack bot that lets anyone in a channel ask starts with Ask me first on, because people you have not listed can write those requests; you can turn it off. Bots set up before this switch existed run right away unless they are open to a whole channel.</p>
         <p>The approvals bar and the Needs you count only show a bot when a request is really waiting for you: a request that runs right away does not count, and neither does one that has finished.</p>
