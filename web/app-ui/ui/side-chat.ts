@@ -184,6 +184,32 @@ export function splitSideContext(text: string): { context: SideContext; text: st
   return { context: { mainTitle: title ? unescapeAttribute(title[1]).trim() : '', brief }, text: rest };
 }
 
+/**
+ * The inside of a paste wrapper around the whole message, or the text unchanged. Claude Code
+ * saves a message Noyce typed into it as one paste; a paste that is only part of the message,
+ * or several pastes, is left alone.
+ */
+export function unwrapWholePaste(text: string): string {
+  const trimmed = text.trim();
+  const open = /^<pasted_content(?:[\s][^<>]*)?>/.exec(trimmed);
+  if (!open) return text;
+  const body = trimmed.slice(open[0].length);
+  const inner = body.replace(/<\/pasted_content(?:[ \t][^<>]*)?>\s*$/, '');
+  if (inner === body || inner.includes('<pasted_content')) return text;
+  return inner.trim();
+}
+
+/** Text compared by its words alone: the terminal may change line endings, tabs and spacing. */
+function comparable(text: string): string {
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+/** Whether a saved user message is the one shown as pending while it was being sent. */
+export function isSentMessage(saved: string, sent: string): boolean {
+  const own = comparable(ownWords(unwrapWholePaste(saved)));
+  return own !== '' && own === comparable(sent);
+}
+
 /** A message's own words: without a side chat's context block in front. */
 export function ownWords(text: string): string {
   return splitSideContext(text)?.text ?? text;
