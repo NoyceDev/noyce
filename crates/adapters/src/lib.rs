@@ -75,6 +75,33 @@ mod antigravity_tests;
 #[cfg(test)]
 mod tests {
     #[test]
+    fn codex_usage_endpoint_gives_both_windows_with_resets() {
+        let path = workspace_root()
+            .join("fixtures")
+            .join("codex")
+            .join("wham-usage-2026-12-06")
+            .join("usage.json");
+        let body: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).expect("anonymized fixture"))
+                .expect("json");
+        let now = chrono::Utc::now();
+        let rows = super::codex::parse_wham_usage(&body, now);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].window, noyce_core::QuotaWindow::FiveHour);
+        assert_eq!(rows[1].window, noyce_core::QuotaWindow::Weekly);
+        assert_eq!((rows[0].used_pct, rows[1].used_pct), (2.0, 39.0));
+        assert_eq!(
+            rows[1].resets_at.map(|t| t.timestamp()),
+            Some(1_796_904_099)
+        );
+        assert!(rows.iter().all(|row| row.provider == "codex"
+            && row.limit_id == "codex"
+            && row.plan.as_deref() == Some("plus")
+            && row.basis == noyce_core::TrustLevel::Exact));
+        assert!(super::codex::parse_wham_usage(&serde_json::json!({}), now).is_empty());
+    }
+
+    #[test]
     fn antigravity_cli_usage_has_api_pools_and_remaining_percentages() {
         let path = workspace_root()
             .join("fixtures")
