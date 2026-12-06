@@ -1,0 +1,21 @@
+{
+  "id": "mid-chat-decision",
+  "title": "Mid-chat decision: key decision and plan sit in the dropped middle",
+  "source_agent": "claude-code",
+  "target_agent": "codex",
+  "repo_name": "billing-api",
+  "touched_files": ["src/locks.rs", "src/locks_test.rs"],
+  "events": [
+    {"role": "user", "content": "Add an idempotency layer for invoice creation so retries never double-charge."},
+    {"role": "assistant", "content": "Inspecting the invoice handler and database pool setup."},
+    {"role": "assistant", "content": "We'll use PostgreSQL advisory locks instead of Redis for idempotency keys.\n\nPlan:\n- [x] Add advisory lock helper in src/locks.rs\n- [ ] Add concurrent lock test in src/locks_test.rs"},
+    {"role": "assistant", "repeat": 120, "content": "Running cargo check on the billing workspace; all existing migration and invoice serialization modules compile cleanly without new warnings."},
+    {"role": "user", "content": "Also format the changelog."},
+    {"role": "assistant", "content": "Formatted CHANGELOG.md."}
+  ],
+  "expect": {
+    "goals": ["idempotency layer", "PostgreSQL advisory locks"],
+    "files": ["src/locks.rs", "src/locks_test.rs"],
+    "open_tasks": ["concurrent lock test in src/locks_test.rs"]
+  }
+}
