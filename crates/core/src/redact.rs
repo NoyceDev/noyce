@@ -106,6 +106,10 @@ pub const RELAY_OPEN: &str = "<spawnt_context>";
 /// Closing tag of [`RELAY_OPEN`].
 pub const RELAY_CLOSE: &str = "</spawnt_context>";
 
+/// Tag around the note Noyce puts in front of an Antigravity chat's first message naming its
+/// MCP tools. It is Noyce's plumbing, so it never reads as the person's words.
+pub const TOOLS_NOTE_TAG: &str = "noyce_tools";
+
 /// Tag around the note and main-chat brief Noyce puts in front of a side chat's first message:
 /// `<noyce_side_chat main="Main chat title">…</noyce_side_chat>`, then the person's words. The
 /// app shows the block as a "Context from main chat" chip, so it never reads as the person's.
@@ -187,6 +191,8 @@ pub fn clean_user_text(mut text: &str) -> &str {
             "</external_codex_apps_open_page>"
         } else if trimmed.starts_with(RELAY_OPEN) {
             RELAY_CLOSE
+        } else if trimmed.starts_with("<noyce_tools>") {
+            "</noyce_tools>"
         } else {
             return text;
         };

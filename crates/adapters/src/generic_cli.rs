@@ -24,6 +24,9 @@ pub struct Profile {
     pub resume: Vec<String>,
     /// Optional short display mark.
     pub icon: String,
+    /// Option after which the program takes a Claude-style MCP config file (`--mcp-config`),
+    /// or empty when it has none.
+    pub mcp_config_flag: String,
 }
 
 #[cfg(test)]

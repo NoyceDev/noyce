@@ -548,6 +548,23 @@ pub async fn run_stdio(db: &AsyncMutex<Database>) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_tool_names_pty_announces_match_the_tools_offered() {
+        let mut offered: Vec<String> = tool_definitions()
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
+            .collect();
+        let mut named: Vec<String> = noyce_pty::agent_tools::TOOL_NAMES
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect();
+        offered.sort();
+        named.sort();
+        assert_eq!(offered, named);
+    }
+
     use super::*;
 
     #[test]
