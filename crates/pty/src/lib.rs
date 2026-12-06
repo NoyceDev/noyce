@@ -580,6 +580,7 @@ fn remove_session_files(path: &Path) {
         path.file_stem().and_then(|stem| stem.to_str()),
     ) {
         let _ = fs::remove_file(agent_tools::config_path(home, id));
+        let _ = fs::remove_file(agent_tools::hook_settings_path(home, id));
         let _ = fs::remove_file(mcp_servers::record_path(home, id));
     }
 }

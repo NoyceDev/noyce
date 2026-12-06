@@ -180,7 +180,8 @@ pub struct Route {
 #[must_use]
 pub fn route(agent: &str) -> Route {
     let (permission_card, question_card, fallback_reason) = match agent {
-        // PermissionRequest hook: tool approvals and AskUserQuestion.
+        // PermissionRequest hook (passed per launch with --settings for chats Noyce starts,
+        // or from `noyce integrate claude`): tool approvals and AskUserQuestion.
         "claude-code" | "claude" => (true, true, None),
         // app-server approvals and item/tool/requestUserInput.
         "codex" => (true, true, None),

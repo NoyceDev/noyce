@@ -125,7 +125,11 @@ enum Commands {
     },
     /// Internal fail-open hook callback.
     #[command(hide = true)]
-    Hook,
+    Hook {
+        /// Set by the per-launch settings Noyce passes to a Claude chat it starts.
+        #[arg(long, hide = true)]
+        launch: bool,
+    },
     /// Opt in or out of exact limits read from a provider API with the agent's own sign-in.
     Limits {
         /// `enable`, `disable`, `status` or `check` (fetch once and print).
@@ -325,7 +329,7 @@ async fn main() -> Result<()> {
             mcp,
         } => cmd_integrate(&agent, remove, !no_approvals, mcp),
         Commands::Evals { action } => evals::run(action),
-        Commands::Hook => cmd_hook(),
+        Commands::Hook { launch } => cmd_hook(launch),
         Commands::Limits {
             action,
             provider,
@@ -406,7 +410,7 @@ fn exit_ctl(code: i32) -> Result<()> {
     }
 }
 
-fn cmd_hook() -> Result<()> {
+fn cmd_hook(launch: bool) -> Result<()> {
     use std::io::Read as _;
     let mut input = String::new();
     if std::io::stdin()
@@ -421,6 +425,10 @@ fn cmd_hook() -> Result<()> {
     };
     match payload.get("hook_event_name").and_then(|e| e.as_str()) {
         Some("PermissionRequest") => {
+            if !launch && launch_hook_present() {
+                // Noyce started this chat with its own hook; it answers, so this one stays out.
+                return Ok(());
+            }
             hook_permission_request(&payload);
             return Ok(());
         }
@@ -471,6 +479,20 @@ fn cmd_hook() -> Result<()> {
         std::process::exit(2);
     }
     Ok(())
+}
+
+/// Whether the chat running this hook was started by Noyce with the per-launch approval hook,
+/// which then answers in place of a hook from `noyce integrate claude`.
+fn launch_hook_present() -> bool {
+    std::env::var(noyce_pty::agent_tools::SESSION_ENV)
+        .ok()
+        .filter(|id| {
+            !id.is_empty()
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        })
+        .is_some_and(|id| noyce_pty::agent_tools::hook_settings_path(&noyce_home(), &id).is_file())
 }
 
 /// `PermissionRequest` hook: ask the daemon whether a phone or the console can answer.
