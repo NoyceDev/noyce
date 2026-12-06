@@ -535,16 +535,44 @@ fn safe_session_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// Remote `chat_mcp_servers`: what the chat's latest launch got.
-pub(crate) async fn chat_command(_db: &Arc<Mutex<Database>>, request: &Value) -> Value {
+/// The host id a chat's launch record is filed under: its live host, else its saved target,
+/// else the id as given.
+fn record_host(db: &Database, session: &str, hosted: &[noyce_pty::SessionRecord]) -> String {
+    let sessions = db.list_active_sessions(usize::MAX).unwrap_or_default();
+    crate::remote::conversation_host(db, session, &sessions, hosted)
+        .ok()
+        .flatten()
+        .map(|host| host.session_id.clone())
+        .or_else(|| {
+            db.conversation_target(session)
+                .ok()
+                .flatten()
+                .map(|(host, _, _)| host)
+        })
+        .unwrap_or_else(|| session.to_owned())
+}
+
+/// Remote `chat_mcp_servers`: what the chat's latest launch got. The app names the chat by
+/// its transcript id (`claude-code:<uuid>`); launch records are keyed by the host that ran it.
+pub(crate) async fn chat_command(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
     let Some(session) = request.get("session_id").and_then(Value::as_str) else {
         return json!({"type": "error", "message": "Missing session_id."});
     };
-    if !safe_session_id(session) {
+    if session.is_empty()
+        || session.len() > 128
+        || session.contains(['/', '\\', '.'])
+        || session.chars().any(char::is_control)
+    {
         return json!({"type": "error", "message": "That chat id is not valid."});
     }
-    let home = noyce_platform::noyce_home();
-    let record = mcp::read_record(&home, session);
+    let host = {
+        let guard = db.lock().await;
+        record_host(&guard, session, &noyce_pty::list_active_sessions())
+    };
+    // A chat Noyce never launched has no record, which the section shows as such.
+    let record = safe_session_id(&host)
+        .then(|| mcp::read_record(&noyce_platform::noyce_home(), &host))
+        .flatten();
     json!({"type": "chat_mcp_servers", "record": record})
 }
 
@@ -573,6 +601,19 @@ mod tests {
             projects: None,
             imported_from: None,
         }
+    }
+
+    #[test]
+    fn a_native_chat_id_finds_the_host_its_record_is_filed_under() {
+        let db = Database::open_in_memory().expect("database");
+        db.save_conversation_launch("host-1", "claude-code", "/repo", None)
+            .expect("launch");
+        db.bind_conversation_host("host-1", "claude-code:abc")
+            .expect("bind");
+        assert_eq!(record_host(&db, "claude-code:abc", &[]), "host-1");
+        assert_eq!(record_host(&db, "host-1", &[]), "host-1");
+        assert_eq!(record_host(&db, "unknown", &[]), "unknown");
+        assert!(!safe_session_id("claude-code:abc"));
     }
 
     #[test]
