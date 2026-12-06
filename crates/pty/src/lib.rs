@@ -2064,6 +2064,15 @@ fn codex_prompt_ready_with(bytes: &[u8], rows: &[String]) -> bool {
     if let Some(idle) = idle {
         return working.is_none_or(|working| idle > working);
     }
+    // While Codex starts, its header shows `loading` in place of the model even though the
+    // composer and `? for shortcuts` are already drawn. Input typed then is lost, and Codex can
+    // exit (seen with a queued message sent to a freshly woken chat).
+    if rows
+        .iter()
+        .any(|row| row.trim().eq_ignore_ascii_case("loading"))
+    {
+        return false;
+    }
     let tail = rows
         .iter()
         .filter(|row| !row.trim().is_empty())
@@ -4459,6 +4468,14 @@ mod tests {
             let at = words.iter().position(|w| *w == "size").expect("size line");
             assert_eq!(&words[at + 1..at + 3], ["30", "100"], "{screen}");
         }
+    }
+
+    #[test]
+    fn codex_is_not_ready_while_its_header_still_says_loading() {
+        let starting = b"\x1b[2J\x1b[1;1H  >_ OpenAI Codex (v0.172.0)\r\n     loading\r\n\x1b[20;1H Ask Codex to do anything\r\n\r\n  ? for shortcuts      D:\\repo";
+        assert!(!codex_prompt_ready(starting));
+        let ready = b"\x1b[2J\x1b[1;1H  >_ OpenAI Codex (v0.172.0)\r\n     model: gpt low\r\n\x1b[20;1H Ask Codex to do anything\r\n\r\n  ? for shortcuts      D:\\repo";
+        assert!(codex_prompt_ready(ready));
     }
 
     #[test]
