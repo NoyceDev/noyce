@@ -346,7 +346,7 @@ async fn start_agent(
     cwd: &Path,
 ) -> Result<(), String> {
     let env = unattended_env(run);
-    let (model, effort) = crate::bots::run_model(&*db.lock().await, run);
+    let (model, effort) = crate::bots::run_model_checked(db, run).await;
     let record = noyce_pty::launch_session_with_env(
         &run.session_id,
         &run.request.agent,
@@ -525,7 +525,7 @@ async fn continue_chat(db: &Arc<Mutex<Database>>, run: &mut AutomationRun) -> Re
         .strip_prefix(&format!("{}:", run.request.agent))
         .ok_or(ended)?;
     let env = unattended_env(run);
-    let (model, effort) = crate::bots::run_model(&*db.lock().await, run);
+    let (model, effort) = crate::bots::run_model_checked(db, run).await;
     let record = noyce_pty::resume_session_with_env(
         &run.id,
         &run.request.agent,

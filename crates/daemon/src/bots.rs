@@ -335,32 +335,135 @@ pub(crate) fn agent_label(db: &Database, choice: &AgentChoice) -> String {
     }
 }
 
-/// Model and effort for a bot run's agent session, fixed when the request arrived.
-pub(crate) fn run_model(
-    db: &Database,
-    run: &crate::automation_runs::AutomationRun,
-) -> (Option<String>, Option<String>) {
+/// Key of the "Default for all bots" setting.
+pub(crate) const DEFAULTS_KEY: &str = "bot_defaults";
+
+/// "Default for all bots": the agent new bots start with, and the model and effort a bot left
+/// on Default uses. Empty fields fall through to the economical bot default, then the agent's
+/// own default.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub(crate) struct BotDefaults {
+    #[serde(default)]
+    pub agent: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub effort: String,
+}
+
+pub(crate) fn load_defaults(db: &Database) -> BotDefaults {
+    db.conn_query_pref(DEFAULTS_KEY)
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_defaults(db: &Database, defaults: &BotDefaults) -> Result<(), String> {
+    let encoded = serde_json::to_string(defaults).map_err(|e| e.to_string())?;
+    db.conn_execute_pref(DEFAULTS_KEY, &encoded)
+        .map_err(|e| e.to_string())
+}
+
+/// Model for one agent choice: the bot's own, then the all-bots default (when it names the
+/// same agent), then the economical bot default. `None` is the agent's own default.
+pub(crate) fn pick_model(choice: &AgentChoice, all: &BotDefaults) -> Option<String> {
+    let own = |value: &str| (!value.trim().is_empty()).then(|| value.trim().to_owned());
+    own(&choice.model)
+        .or_else(|| {
+            (all.agent == choice.agent)
+                .then(|| own(&all.model))
+                .flatten()
+        })
+        .or_else(|| bot_default(&choice.agent).0.map(str::to_owned))
+}
+
+/// Effort for one agent choice, in the same order as the model, keeping only a value the
+/// agent and model support (`model_levels` from the model catalog when it lists the model).
+/// Anything else leaves the agent's own default, so a saved effort never fails a run.
+pub(crate) fn pick_effort(
+    choice: &AgentChoice,
+    all: &BotDefaults,
+    model_levels: Option<&[String]>,
+) -> Option<String> {
+    let shared = (all.agent.is_empty() || all.agent == choice.agent).then_some(all.effort.as_str());
+    noyce_core::effort::resolve(
+        &choice.agent,
+        model_levels,
+        [
+            Some(choice.effort.as_str()),
+            shared,
+            bot_default(&choice.agent).1,
+        ],
+    )
+}
+
+fn run_choice(db: &Database, run: &crate::automation_runs::AutomationRun) -> Option<AgentChoice> {
     if run.request.source != "bot" {
-        return (None, None);
+        return None;
     }
     let tasks: Vec<BotTask> = load_json(db, INBOX_KEY).unwrap_or_default();
     let choice = tasks
         .iter()
         .find(|task| task.id == run.request.source_id)
         .and_then(|task| task.plan.get(task.attempt))
-        .filter(|choice| choice.agent == run.request.agent);
-    let pick = |value: Option<&String>| value.filter(|v| !v.is_empty()).cloned();
-    let (model, effort) = bot_default(&run.request.agent);
-    (
-        pick(choice.map(|c| &c.model)).or_else(|| model.map(str::to_owned)),
-        pick(choice.map(|c| &c.effort)).or_else(|| effort.map(str::to_owned)),
-    )
+        .filter(|choice| choice.agent == run.request.agent)
+        .cloned();
+    Some(choice.unwrap_or_else(|| AgentChoice {
+        agent: run.request.agent.clone(),
+        ..AgentChoice::default()
+    }))
+}
+
+/// Model and effort for a bot run's agent session, fixed when the request arrived, checked
+/// against the agent's own effort list. Runs use [`run_model_checked`], which also checks
+/// the model catalog.
+#[cfg(test)]
+pub(crate) fn run_model(
+    db: &Database,
+    run: &crate::automation_runs::AutomationRun,
+) -> (Option<String>, Option<String>) {
+    let Some(choice) = run_choice(db, run) else {
+        return (None, None);
+    };
+    let all = load_defaults(db);
+    (pick_model(&choice, &all), pick_effort(&choice, &all, None))
+}
+
+/// [`run_model`], with the effort also checked against the model catalog's levels for the
+/// chosen model, the same list the composer offers.
+pub(crate) async fn run_model_checked(
+    db: &AsyncMutex<Database>,
+    run: &crate::automation_runs::AutomationRun,
+) -> (Option<String>, Option<String>) {
+    let (choice, all) = {
+        let guard = db.lock().await;
+        (run_choice(&guard, run), load_defaults(&guard))
+    };
+    let Some(choice) = choice else {
+        return (None, None);
+    };
+    let model = pick_model(&choice, &all);
+    let levels = crate::api::effort_levels(&choice.agent, model.as_deref()).await;
+    let effort = pick_effort(&choice, &all, levels.as_deref());
+    (model, effort)
 }
 
 /// Model and effort a bot run uses when the bot leaves them on default. A bot answers short
 /// requests, so it starts on an economical model at low effort where the agent has one; the
 /// owner's own default (often the largest model) is for their chats. Agents without a known
 /// economical choice keep their own default. Choose a model or effort in the bot to override.
+/// [`bot_default`] for each agent that has one, so each bot's Default option can say what
+/// it resolves to.
+fn economical_defaults() -> Value {
+    let mut map = serde_json::Map::new();
+    for agent in ["claude-code", "codex", "antigravity", "opencode"] {
+        let (model, effort) = bot_default(agent);
+        map.insert(agent.to_owned(), json!({"model": model, "effort": effort}));
+    }
+    Value::Object(map)
+}
+
 pub(crate) fn bot_default(agent: &str) -> (Option<&'static str>, Option<&'static str>) {
     match agent {
         "claude-code" => (Some("sonnet"), Some("low")),
@@ -498,7 +601,47 @@ pub(crate) async fn remote_command(db: &AsyncMutex<Database>, request: &Value) -
                 Ok(items) => items,
                 Err(message) => return json!({"type":"error", "message":message}),
             };
-            json!({"type": "bot_connectors_list", "connectors": connectors, "tasks": tasks, "status": crate::bot_inbound::status_snapshot()})
+            json!({"type": "bot_connectors_list", "connectors": connectors, "tasks": tasks, "status": crate::bot_inbound::status_snapshot(), "defaults": load_defaults(&guard), "economical": economical_defaults()})
+        }
+        Some("bot_defaults_get") => {
+            let guard = db.lock().await;
+            json!({"type": "bot_defaults", "defaults": load_defaults(&guard), "economical": economical_defaults()})
+        }
+        Some("bot_defaults_save") => {
+            let text = |field: &str| {
+                request[field]
+                    .as_str()
+                    .unwrap_or("")
+                    .trim()
+                    .chars()
+                    .take(120)
+                    .collect::<String>()
+            };
+            let defaults = BotDefaults {
+                agent: text("agent"),
+                model: text("model"),
+                effort: text("effort"),
+            };
+            if !defaults.agent.is_empty() && !supported_agent(&defaults.agent) {
+                return json!({"type":"error", "message":"Choose an agent Noyce can run for a bot, or leave it on Default."});
+            }
+            if !defaults.agent.is_empty() && !defaults.effort.is_empty() {
+                let model = (!defaults.model.is_empty()).then_some(defaults.model.as_str());
+                let levels = crate::api::effort_levels(&defaults.agent, model).await;
+                if !noyce_core::effort::supports(
+                    &defaults.agent,
+                    levels.as_deref(),
+                    &defaults.effort,
+                ) {
+                    return json!({"type":"error", "message":noyce_core::effort::unsupported_message(&defaults.agent, &defaults.effort, noyce_core::effort::EffortPlace::Bot)});
+                }
+            }
+            let guard = db.lock().await;
+            if let Err(err) = save_defaults(&guard, &defaults) {
+                return json!({"type": "error", "message": err});
+            }
+            mark_config_changed();
+            json!({"type": "bot_defaults", "defaults": defaults, "economical": economical_defaults()})
         }
         Some("bot_connector_save") => {
             let Some(kind) = request

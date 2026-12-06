@@ -2967,6 +2967,10 @@ span.git-hunk-pick { display: inline-block; width: 14px; }
 .bots-label { font-size: var(--t-small); font-weight: 600; }
 .bots-switch-row { display: flex; gap: var(--s3); align-items: flex-start; }
 .bots-agent-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--s2); min-width: 0; }
+.bots-defaults { display: grid; gap: var(--s2); margin: var(--s3) 0 var(--s4); padding: var(--s3); border: 1px solid var(--line); border-radius: var(--r2, 8px); }
+.bots-defaults h3 { margin: 0; }
+.bots-defaults-actions { display: flex; gap: var(--s3); align-items: center; flex-wrap: wrap; }
+@media (pointer: coarse) { .bots-defaults .btn { min-height: 44px; } }
 .bots-fallback { display: flex; gap: var(--s2); align-items: center; }
 .bots-fallback > .bots-agent-row { flex: 1; }
 @media (max-width: 560px) { .bots-agent-row { grid-template-columns: 1fr; } .bots-fallback { align-items: flex-start; } }

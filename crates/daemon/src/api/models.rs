@@ -206,26 +206,32 @@ pub fn available_models() -> Vec<ModelCatalogItem> {
     codex_models_from_cache(&bytes, chrono::Utc::now())
 }
 
-pub(crate) async fn allows_effort(agent: &str, model: Option<&str>, effort: &str) -> bool {
-    let Some(model) = model else {
-        return false;
-    };
+/// Effort levels the catalog reports for this agent's model, or `None` when the catalog does
+/// not list the model or says nothing about its effort.
+pub(crate) async fn effort_levels(agent: &str, model: Option<&str>) -> Option<Vec<String>> {
+    let model = model.filter(|model| !model.is_empty())?.to_owned();
     if matches!(agent, "claude" | "claude-code") {
-        return crate::model_catalog::claude_allows_effort(model, effort).await;
+        return crate::model_catalog::claude_effort_levels(&model).await;
     }
-    let (agent, model, effort) = (agent.to_owned(), model.to_owned(), effort.to_owned());
+    let agent = agent.to_owned();
     tokio::task::spawn_blocking(move || {
-        available_models().iter().any(|entry| {
-            entry.agent == agent
-                && entry.model == model
-                && entry
-                    .reasoning_effort
-                    .as_ref()
-                    .is_some_and(|choices| choices.levels.contains(&effort))
-        })
+        available_models()
+            .into_iter()
+            .find(|entry| entry.agent == agent && entry.model == model)
+            .and_then(|entry| entry.reasoning_effort)
+            .map(|choices| choices.levels)
     })
     .await
-    .unwrap_or(false)
+    .ok()
+    .flatten()
+}
+
+/// Whether a chat may ask this agent and model for `effort`: the shared check in
+/// `noyce_core::effort`, against the levels the composer offers for the model.
+pub(crate) async fn allows_effort(agent: &str, model: Option<&str>, effort: &str) -> bool {
+    effort_levels(agent, model)
+        .await
+        .is_some_and(|levels| noyce_core::effort::supports(agent, Some(&levels), effort))
 }
 
 pub(super) async fn models_handler(

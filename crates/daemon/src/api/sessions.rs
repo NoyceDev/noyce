@@ -102,7 +102,11 @@ pub(super) async fn launch_session_handler(
     {
         return Ok((
             StatusCode::BAD_REQUEST,
-            Json(json!({"message":"This model does not support that thinking effort."})),
+            Json(json!({"message": noyce_core::effort::unsupported_message(
+                &payload.agent,
+                effort,
+                noyce_core::effort::EffortPlace::Chat,
+            )})),
         )
             .into_response());
     }

@@ -19,6 +19,10 @@ struct FakeDiscord {
     callbacks: StdMutex<Vec<Value>>,
     originals: StdMutex<Vec<Value>>,
     followups: StdMutex<Vec<Value>>,
+    /// Approval whose state each follow-up records when it arrives, to check ordering.
+    watched: StdMutex<Option<String>>,
+    /// `(follow-up text, watched approval's state then)`.
+    states_at_followup: StdMutex<Vec<(String, Option<noyce_core::approval::State>)>>,
     /// Gateway frames to send, oldest last.
     outbox: StdMutex<Vec<Value>>,
     /// Channel history for catch-up, newest first like Discord.
@@ -239,6 +243,13 @@ async fn fake_discord(state: Arc<FakeDiscord>) -> String {
             "/webhooks/{app}/{token}",
             post(
                 |State(state): State<Arc<FakeDiscord>>, Json(body): Json<Value>| async move {
+                    let watched = state.watched.lock().expect("watched").clone();
+                    if let Some(id) = watched {
+                        state.states_at_followup.lock().expect("states").push((
+                            text_of(&body, "content"),
+                            crate::approvals::global().state(&id),
+                        ));
+                    }
                     state.followups.lock().expect("followups").push(body);
                     Json(json!({"id": "F1"}))
                 },
@@ -491,6 +502,7 @@ async fn discord_gateway_round_trip_with_threads_resume_buttons_and_slash_comman
         Some(noyce_core::approval::State::Pending)
     );
     // A listed person approves: recorded, buttons removed, and who decided is shown.
+    *fake.watched.lock().expect("watched") = Some(approval.clone());
     fake.dispatch(
         "INTERACTION_CREATE",
         click("I2", "UALICE", &format!("noyce:approve:{approval}")),
@@ -505,6 +517,17 @@ async fn discord_gateway_round_trip_with_threads_resume_buttons_and_slash_comman
             .any(|body| text_of(body, "content") == "Approved by @ualice.")
     })
     .await;
+    // "Approved by" is posted while the request still waits, so the run it lets start cannot
+    // post its result above it in the thread.
+    assert!(
+        fake.states_at_followup
+            .lock()
+            .expect("states")
+            .iter()
+            .any(|(text, state)| text == "Approved by @ualice."
+                && *state == Some(noyce_core::approval::State::Pending)),
+        "the approval notice comes before the run starts"
+    );
     assert!(
         fake.callbacks
             .lock()

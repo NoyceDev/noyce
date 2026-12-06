@@ -396,19 +396,14 @@ fn with_attachment_access(
 }
 
 fn validate_effort(agent: &str, effort: &str) -> Result<(), Error> {
-    if (matches!(agent, "claude" | "claude-code")
-        && matches!(effort, "low" | "medium" | "high" | "xhigh" | "max"))
-        || (agent == "codex"
-            && matches!(
-                effort,
-                "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra"
-            ))
-    {
+    if noyce_core::effort::supports(agent, None, effort) {
         Ok(())
     } else {
-        Err(Error::Process(
-            "This agent does not support that thinking effort.".into(),
-        ))
+        Err(Error::Process(noyce_core::effort::unsupported_message(
+            agent,
+            effort,
+            noyce_core::effort::EffortPlace::Chat,
+        )))
     }
 }
 
