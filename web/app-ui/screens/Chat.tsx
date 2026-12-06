@@ -305,10 +305,27 @@ function HistoryImages({ source, eventId, count, onOpen, names, label = 'Image',
     return () => { alive = false; };
   }, [source, eventId, count]);
   if (urls.every((u) => u === null)) return null;
+  const ready = urls.flatMap((url, i) => (url ? [{ name: nameOf(i), dataUrl: url, focusKey: `${eventId}:${i}`, i }] : []));
+  const open = (i: number, url: string) => {
+    const at = ready.findIndex((r) => r.i === i);
+    onOpen({ path: nameOf(i), name: nameOf(i), kind: 'image', language: '', dataUrl: url, truncated: false, gallery: { items: ready.map(({ name, dataUrl, focusKey }) => ({ name, dataUrl, focusKey })), index: Math.max(0, at) } });
+  };
+  // Arrow keys move between the pictures of the group (Home and End jump to the ends); Enter or Space opens one.
+  const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const thumbs = [...e.currentTarget.querySelectorAll<HTMLButtonElement>('button.attach-thumb')];
+    const at = thumbs.indexOf(document.activeElement as HTMLButtonElement);
+    if (at < 0) return;
+    const next = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? Math.min(thumbs.length - 1, at + 1)
+      : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? Math.max(0, at - 1)
+      : e.key === 'Home' ? 0 : e.key === 'End' ? thumbs.length - 1 : -1;
+    if (next < 0) return;
+    e.preventDefault();
+    thumbs[next].focus();
+  };
   return (
-    <div className={`attachments${left ? ' left' : ''}`}>
+    <div className={`attachments${left ? ' left' : ''}`} role={count > 1 ? 'group' : undefined} aria-label={count > 1 ? `${count} images. Use the arrow keys to move between them.` : undefined} onKeyDown={onKeyDown}>
       {urls.map((url, i) => url
-        ? <button key={i} type="button" className="attach-thumb" aria-label={nameOf(i)} title={nameOf(i)} onClick={() => onOpen({ path: nameOf(i), name: nameOf(i), kind: 'image', language: '', dataUrl: url, truncated: false })}><img src={url} alt={nameOf(i)} /></button>
+        ? <button key={i} type="button" className="attach-thumb" data-thumb-key={`${eventId}:${i}`} aria-label={nameOf(i)} title={nameOf(i)} onClick={() => open(i, url)}><img src={url} alt={nameOf(i)} /></button>
         : url === null ? null
         : <span key={i} className="attach-thumb sk" aria-label="Loading image" />)}
     </div>

@@ -341,7 +341,7 @@ function CodeView({ text, language, path }: { text: string; language: string; pa
   );
 }
 
-export interface Preview { path: string; name: string; kind: string; language: string; content?: string; dataUrl?: string; revision?: string; truncated: boolean; /** A file in the chat's folder: it can be edited and opened in an IDE. */ inRepo?: boolean }
+export interface Preview { path: string; name: string; kind: string; language: string; content?: string; dataUrl?: string; revision?: string; truncated: boolean; /** A file in the chat's folder: it can be edited and opened in an IDE. */ inRepo?: boolean; /** The other images of the group this one was opened from, so the viewer can step through them. `focusKey` names the thumbnail that gets focus back on close. */ gallery?: { items: { name: string; dataUrl: string; focusKey: string }[]; index: number } }
 
 /** Only real web addresses become links: "AGENTS.md" and "README.md" are file names, not domains. */
 export function onlyWebLinks(md: MarkdownIt): void {
@@ -418,6 +418,16 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, on
   const [busy, setBusy] = useState(false);
   const [checking, setChecking] = useState(false);
   const [diagnostics, setDiagnostics] = useState<MonacoDiagnostic[]>([]);
+  const gallery = preview.gallery && preview.gallery.items.length > 1 ? preview.gallery : null;
+  const [shownIndex, setShownIndex] = useState(preview.gallery?.index ?? 0);
+  useEffect(() => { setShownIndex(preview.gallery?.index ?? 0); }, [preview]);
+  const shown = gallery ? gallery.items[Math.min(shownIndex, gallery.items.length - 1)] : null;
+  const step = (by: number) => gallery && setShownIndex((i) => (i + by + gallery.items.length) % gallery.items.length);
+  const closeAndRefocus = () => {
+    const key = shown?.focusKey ?? preview.gallery?.items[preview.gallery.index]?.focusKey;
+    onClose();
+    if (key) requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-thumb-key="${CSS.escape(key)}"]`)?.focus());
+  };
   const diagnosticRequest = useRef('');
   const [source_, setSource] = useState(false);
   const draftKey = `noyce-file-draft:${chat.workspace || chat.id}:${preview.path}`;
@@ -497,7 +507,7 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, on
       {tabs}
       <header className="diff-head">
         {layoutControl}
-        <span className="grow ellipsis" title={preview.path}><b>{preview.name}</b>{preview.path !== preview.name && <span className="faint"> {preview.path}</span>}</span>
+        <span className="grow ellipsis" title={shown?.name ?? preview.path}><b>{shown?.name ?? preview.name}</b>{!shown && preview.path !== preview.name && <span className="faint"> {preview.path}</span>}</span>
         {draft != null ? (
           <>
             {preview.inRepo && !isRemoteChat(chat) && preview.path.endsWith('.rs') && <button type="button" className="btn" onClick={checking ? cancelDiagnostics : checkDiagnostics}>{checking ? 'Cancel diagnostics' : 'Check diagnostics'}</button>}
@@ -528,7 +538,8 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, on
       {draft != null ? (
         <MonacoEditor value={draft} language={preview.language} path={preview.path} readOnly={busy} diagnostics={diagnostics} onChange={(value) => { diagnosticRequest.current = ''; setDiagnostics([]); setDraft(value); }} onSave={() => save()} />
       )
-        : preview.dataUrl && (preview.kind === 'image' || preview.kind === 'svg') ? <ImageViewer src={preview.dataUrl} alt={preview.name} />
+        : shown ? <ImageViewer src={shown.dataUrl} alt={shown.name} autoFocus position={`${shownIndex + 1} of ${gallery!.items.length}`} onPrev={() => step(-1)} onNext={() => step(1)} onEscape={closeAndRefocus} />
+        : preview.dataUrl && (preview.kind === 'image' || preview.kind === 'svg') ? <ImageViewer src={preview.dataUrl} alt={preview.name} onEscape={preview.gallery ? closeAndRefocus : undefined} />
         : preview.dataUrl && preview.kind === 'pdf' ? <iframe className="file-frame" title={preview.name} src={preview.dataUrl} sandbox="" />
         : preview.kind === 'html' && saved != null ? <iframe className="file-frame" title={preview.name} srcDoc={saved} sandbox="" />
         : preview.kind === 'markdown' && saved != null && !source_ ? <div className="md file-md" onClick={(e) => followLink(e, { source, chat, folder: preview.path.split('/').slice(0, -1).join('/'), onOpen: (p) => onOpenFile?.(p), onBrowser: onOpenUrl, onError: setNote })} dangerouslySetInnerHTML={{ __html: md.render(saved) }} />

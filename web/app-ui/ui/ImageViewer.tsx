@@ -9,7 +9,9 @@ const MIN_SCALE = 0.02;
 const MAX_SCALE = 32;
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
-export function ImageViewer({ src, alt }: { src: string; alt: string }) {
+/** With `onPrev`/`onNext` the viewer steps through a group: Left and Right (while the picture is
+ * fitted), Page Up and Page Down, the toolbar buttons or a swipe. `position` reads like "3 of 8". */
+export function ImageViewer({ src, alt, position, onPrev, onNext, onEscape, autoFocus = false }: { src: string; alt: string; position?: string; onPrev?: () => void; onNext?: () => void; onEscape?: () => void; autoFocus?: boolean }) {
   const stage = useRef<HTMLDivElement>(null);
   // Load results are tied to the src they belong to, so a reset for a new picture can never
   // erase the result of one that already finished loading (small data URLs load before effects run).
@@ -28,6 +30,9 @@ export function ImageViewer({ src, alt }: { src: string; alt: string }) {
   const offsetRef = useRef({ x: 0, y: 0 });
   const pointers = useRef(new Map<number, { x: number; y: number }>());
   const gesture = useRef<{ dist: number; zoom: number } | null>(null);
+  const swipe = useRef<{ x: number; y: number } | null>(null);
+  const browsing = Boolean(onPrev && onNext);
+  useEffect(() => { if (autoFocus) stage.current?.focus({ preventScroll: true }); }, [autoFocus]);
   const apply = useCallback((nextChosen: number | null, nextOffset: { x: number; y: number }) => {
     offsetRef.current = nextOffset;
     setChosen(nextChosen);
@@ -75,6 +80,7 @@ export function ImageViewer({ src, alt }: { src: string; alt: string }) {
   const onPointerDown = (e: React.PointerEvent) => {
     stage.current?.setPointerCapture(e.pointerId);
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    swipe.current = pointers.current.size === 1 && chosen === null ? { x: e.clientX, y: e.clientY } : null;
     if (pointers.current.size === 2) {
       const [a, b] = [...pointers.current.values()];
       gesture.current = { dist: Math.hypot(a.x - b.x, a.y - b.y) || 1, zoom: scaleRef.current };
@@ -94,6 +100,17 @@ export function ImageViewer({ src, alt }: { src: string; alt: string }) {
   };
   const onPointerUp = (e: React.PointerEvent) => {
     pointers.current.delete(e.pointerId);
+    // A sideways swipe on a fitted picture goes to the previous or next one.
+    const start = swipe.current;
+    swipe.current = null;
+    if (start && browsing && e.type === 'pointerup' && pointers.current.size === 0) {
+      const dx = e.clientX - start.x;
+      if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(e.clientY - start.y) * 1.5) {
+        apply(null, { x: 0, y: 0 });
+        if (dx < 0) onNext?.(); else onPrev?.();
+        return;
+      }
+    }
     if (pointers.current.size < 2) gesture.current = null;
   };
   const onDoubleClick = (e: React.MouseEvent) => {
@@ -104,7 +121,10 @@ export function ImageViewer({ src, alt }: { src: string; alt: string }) {
   };
   const onKeyDown = (e: React.KeyboardEvent) => {
     const step = 60;
-    if (e.key === '+' || e.key === '=') zoomAt(scaleRef.current * 1.25);
+    if (e.key === 'Escape' && onEscape) onEscape();
+    else if (browsing && (e.key === 'PageUp' || (e.key === 'ArrowLeft' && chosen === null))) onPrev?.();
+    else if (browsing && (e.key === 'PageDown' || (e.key === 'ArrowRight' && chosen === null))) onNext?.();
+    else if (e.key === '+' || e.key === '=') zoomAt(scaleRef.current * 1.25);
     else if (e.key === '-' || e.key === '_') zoomAt(scaleRef.current / 1.25);
     else if (e.key === '0') reset();
     else if (e.key === '1') actualSize();
@@ -124,7 +144,7 @@ export function ImageViewer({ src, alt }: { src: string; alt: string }) {
         className="img-stage"
         tabIndex={0}
         role="group"
-        aria-label={`${alt}. Scroll or pinch to zoom, drag to move, double-click to zoom in or back to fit.`}
+        aria-label={`${alt}${position ? `, ${position}` : ''}. Scroll or pinch to zoom, drag to move, double-click to zoom in or back to fit.${browsing ? ' Left and Right arrows or a swipe go to the previous or next image.' : ''}`}
         data-zoom={percent}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
@@ -161,7 +181,13 @@ export function ImageViewer({ src, alt }: { src: string; alt: string }) {
           style={{ width: natural?.w, height: natural?.h, transform: `translate(-50%, -50%) translate(${offset.x}px, ${offset.y}px) scale(${scale})`, visibility: natural ? 'visible' : 'hidden' }}
         />
       </div>
-      {!(failed && !natural) && <div className="img-tools" role="toolbar" aria-label="Zoom">
+      {!(failed && !natural) && <div className="img-tools" role="toolbar" aria-label={browsing ? 'Images and zoom' : 'Zoom'}>
+        {browsing && <>
+          <button type="button" className="icon-btn" aria-label="Previous image" title="Previous image (Left)" onClick={onPrev}><Icon name="chevronLeft" size={16} /></button>
+          <span className="img-percent img-position" aria-live="polite">{position}</span>
+          <button type="button" className="icon-btn" aria-label="Next image" title="Next image (Right)" onClick={onNext}><Icon name="chevronRight" size={16} /></button>
+          <span className="img-sep" aria-hidden="true" />
+        </>}
         <button type="button" className="icon-btn" aria-label="Zoom out" title="Zoom out (-)" onClick={() => zoomAt(scaleRef.current / 1.25)}><Icon name="minus" size={16} /></button>
         <span className="img-percent" aria-live="polite">{percent}%</span>
         <button type="button" className="icon-btn" aria-label="Zoom in" title="Zoom in (+)" onClick={() => zoomAt(scaleRef.current * 1.25)}><Icon name="plus" size={16} /></button>
