@@ -38,6 +38,20 @@ Windows x64 is the only platform whose desktop app installs updates itself. The 
 - Onboarding checks each agent inside the distro and names it, with the command to run there.
 - Known gaps: WSL 1 distros and distros without a `\\wsl.localhost` share are unverified. The Claude hook inside a distro needs `noyce integrate claude` run there; without it, sessions still ingest (fail open).
 
+## Workspace terminal shells
+
+The new-terminal menu lists only shells found on the computer, and each project keeps its own default (stored in Noyce's local database). Changing the default leaves open terminals running. Every shell starts interactive so the user's profile loads (nvm, pyenv, PATH changes); Noyce does not activate tool environments itself.
+
+| Platform | Shells offered | How each starts |
+| :--- | :--- | :--- |
+| Windows | PowerShell (`pwsh`), Windows PowerShell, Command Prompt, Git Bash (found next to `git.exe` or in Program Files, never `System32\bash.exe`), every registered WSL distro | `-NoLogo` for both PowerShells; Git Bash with `--login -i`; a distro with `wsl.exe -d <distro>`, which opens the same folder and runs the distro's default login shell. The default is PowerShell, else Windows PowerShell. |
+| Windows, folder in a WSL distro | That distro only | `wsl.exe -d <distro> --cd <linux path>`: the distro's default login shell in the folder. Windows shells cannot open a `\\wsl.localhost` folder reliably (cmd refuses UNC folders), so they are not offered. |
+| macOS | Shells in `/etc/shells` that exist, plus `$SHELL` (zsh, bash, fish and others) | `-l`, a login shell, as Terminal.app does. The default is `$SHELL`. |
+| Linux | Shells in `/etc/shells` that exist, plus `$SHELL` | Interactive (the terminal is a TTY), so `.bashrc`, `.zshrc` and `config.fish` load. The default is `$SHELL`. |
+| Any, chat on an SSH computer | The remote login shell | Runs in the chat's folder on that computer through tmux; the default cannot be changed from Noyce. |
+
+A saved default that is no longer installed falls back to the platform default. Choosing a shell that is missing shows which one and asks for another.
+
 ## macOS (arm64 and x64)
 
 ### Verified

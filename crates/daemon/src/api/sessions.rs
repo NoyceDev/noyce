@@ -396,17 +396,56 @@ pub(crate) async fn ensure_workspace_terminal(
     db: &std::sync::Arc<tokio::sync::Mutex<noyce_store::Database>>,
     id: &str,
     fresh: bool,
+    shell: Option<&str>,
 ) -> Result<noyce_pty::SessionRecord, (StatusCode, String)> {
     let _launch = WORKSPACE_TERMINAL_LAUNCH.lock().await;
     let (base, repo) = workspace_terminal_base(db, id).await?;
     let running = list_workspace_terminals(db, id).await?;
+    // The shell asked for, else the project's saved default while it is still installed.
+    let shell = match shell {
+        Some(shell) => Some(shell.to_owned()),
+        None => {
+            let saved = db.lock().await.terminal_shell_default(&repo).ok().flatten();
+            let folder = std::path::PathBuf::from(&repo);
+            match saved {
+                Some(saved) => tokio::task::spawn_blocking(move || {
+                    noyce_platform::shells::terminal_shells(&folder)
+                        .into_iter()
+                        .any(|installed| installed.id == saved)
+                        .then_some(saved)
+                })
+                .await
+                .ok()
+                .flatten(),
+                None => None,
+            }
+        }
+    };
+    let env: Vec<(String, String)> = shell
+        .map(|shell| (noyce_pty::TERMINAL_SHELL_ENV.to_owned(), shell))
+        .into_iter()
+        .collect();
+    let launch = |session: String| {
+        let repo = repo.clone();
+        let env = env.clone();
+        async move {
+            noyce_pty::launch_session_with_env(
+                &session,
+                "terminal",
+                std::path::Path::new(&repo),
+                None,
+                None,
+                &env,
+            )
+            .await
+            .map_err(|err| (StatusCode::BAD_GATEWAY, err.to_string()))
+        }
+    };
     if !fresh {
         if let Some(first) = running.into_iter().next() {
             return Ok(first);
         }
-        return noyce_pty::launch_session(&base, "terminal", std::path::Path::new(&repo), None)
-            .await
-            .map_err(|err| (StatusCode::BAD_GATEWAY, err.to_string()));
+        return launch(base).await;
     }
     if running.len() >= 8 {
         return Err((
@@ -419,9 +458,64 @@ pub(crate) async fn ensure_workspace_terminal(
         .chain((2..=9).map(|n| format!("{base}-{n}")))
         .find(|candidate| !taken.contains(candidate))
         .unwrap_or_else(|| format!("{base}-9"));
-    noyce_pty::launch_session(&next, "terminal", std::path::Path::new(&repo), None)
+    launch(next).await
+}
+
+/// The shells a chat's workspace terminal can start, the project's default, and whether that
+/// default was chosen by the user.
+pub(crate) async fn terminal_shell_choices(
+    db: &std::sync::Arc<tokio::sync::Mutex<noyce_store::Database>>,
+    id: &str,
+) -> Result<serde_json::Value, (StatusCode, String)> {
+    let (_, repo) = workspace_terminal_base(db, id).await?;
+    let saved = db.lock().await.terminal_shell_default(&repo).ok().flatten();
+    let folder = std::path::PathBuf::from(&repo);
+    let shells =
+        tokio::task::spawn_blocking(move || noyce_platform::shells::terminal_shells(&folder))
+            .await
+            .unwrap_or_default();
+    let chosen = saved.filter(|saved| shells.iter().any(|shell| &shell.id == saved));
+    let default = chosen
+        .clone()
+        .or_else(|| shells.first().map(|shell| shell.id.clone()));
+    Ok(json!({
+        "shells": shells.iter().map(|shell| json!({"id": shell.id, "label": shell.label})).collect::<Vec<_>>(),
+        "default": default,
+        "chosen": chosen.is_some(),
+    }))
+}
+
+/// Saves the shell new workspace terminals of the chat's project start. Running shells stay.
+pub(crate) async fn set_terminal_shell_default(
+    db: &std::sync::Arc<tokio::sync::Mutex<noyce_store::Database>>,
+    id: &str,
+    shell: &str,
+) -> Result<(), (StatusCode, String)> {
+    let (_, repo) = workspace_terminal_base(db, id).await?;
+    let folder = std::path::PathBuf::from(&repo);
+    let wanted = shell.to_owned();
+    let installed = tokio::task::spawn_blocking(move || {
+        noyce_platform::shells::terminal_shells(&folder)
+            .iter()
+            .any(|shell| shell.id == wanted)
+    })
+    .await
+    .unwrap_or(false);
+    if !installed {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            noyce_platform::shells::missing_message(shell),
+        ));
+    }
+    db.lock()
         .await
-        .map_err(|err| (StatusCode::BAD_GATEWAY, err.to_string()))
+        .set_terminal_shell_default(&repo, Some(shell))
+        .map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Noyce could not save the default shell. Try again.".to_owned(),
+            )
+        })
 }
 
 pub(super) async fn workspace_terminal_handler(
@@ -435,7 +529,7 @@ pub(super) async fn workspace_terminal_handler(
             Json(json!({"ok": false, "message": "Unauthorized."})),
         )
     })?;
-    ensure_workspace_terminal(&state.db, &id, false)
+    ensure_workspace_terminal(&state.db, &id, false, None)
         .await
         .map(Json)
         .map_err(|(status, message)| (status, Json(json!({"ok": false, "message": message}))))

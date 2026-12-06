@@ -856,9 +856,29 @@ async fn workspace_terminal_command(db: &Arc<Mutex<Database>>, request: &Value) 
     match request["type"].as_str() {
         Some("workspace_terminal") => {
             let fresh = request["fresh"].as_bool().unwrap_or(false);
-            match crate::api::ensure_workspace_terminal(db, id, fresh).await {
+            let shell = request["shell"]
+                .as_str()
+                .filter(|shell| !shell.is_empty() && shell.len() <= 128);
+            match crate::api::ensure_workspace_terminal(db, id, fresh, shell).await {
                 Ok(record) => {
                     json!({"type": "workspace_terminal", "session_id": id, "terminal_id": record.session_id})
+                }
+                Err((_, message)) => json!({"type": "error", "message": message}),
+            }
+        }
+        Some("terminal_shells") => match crate::api::terminal_shell_choices(db, id).await {
+            Ok(mut choices) => {
+                choices["type"] = json!("terminal_shells");
+                choices["session_id"] = json!(id);
+                choices
+            }
+            Err((_, message)) => json!({"type": "error", "message": message}),
+        },
+        Some("terminal_shell_default") => {
+            let shell = request["shell"].as_str().unwrap_or("");
+            match crate::api::set_terminal_shell_default(db, id, shell).await {
+                Ok(()) => {
+                    json!({"type": "terminal_shell_default", "session_id": id, "shell": shell})
                 }
                 Err((_, message)) => json!({"type": "error", "message": message}),
             }
@@ -1147,9 +1167,13 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
             let picks = db.get_fallback_models().unwrap_or_default();
             json!({"type": "switch_target", "agent": agent, "model": model, "models": picks})
         }
-        Some("workspace_terminal" | "workspace_terminals" | "close_workspace_terminal") => {
-            workspace_terminal_command(db, &request).await
-        }
+        Some(
+            "workspace_terminal"
+            | "workspace_terminals"
+            | "close_workspace_terminal"
+            | "terminal_shells"
+            | "terminal_shell_default",
+        ) => workspace_terminal_command(db, &request).await,
         Some("notification_settings") => {
             crate::automation::notification_preferences(db, &request).await
         }

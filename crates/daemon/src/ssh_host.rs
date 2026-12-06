@@ -1204,6 +1204,18 @@ pub(crate) async fn terminal_command(db: &Db, session_id: &str, request: &Value)
     let base = terminal_base(session_id, &target, &session.folder);
     let running = running_terminals(&base);
     Some(match request["type"].as_str() {
+        // The shell of the remote computer, the one the SSH sign-in gives.
+        Some("terminal_shells") => json!({
+            "type": "terminal_shells",
+            "session_id": session_id,
+            "shells": [{"id": "remote", "label": "Remote shell"}],
+            "default": "remote",
+            "chosen": false,
+        }),
+        Some("terminal_shell_default") => json!({
+            "type": "error",
+            "message": "A chat on an SSH computer opens that computer's own shell. Change the login shell there to use another one.",
+        }),
         Some("workspace_terminals") => json!({
             "type": "workspace_terminals",
             "session_id": session_id,
