@@ -30,7 +30,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-pub use project_path::{CODEX_CHATS_KEY, TEMPORARY_KEY, UNASSIGNED_KEY};
+pub use project_path::{CODEX_CHATS_KEY, TEMPORARY_KEY, UNASSIGNED_KEY, UNASSIGNED_NAME};
 
 /// How much a reported number can be trusted (SPEC §3.1, invariant 6).
 ///

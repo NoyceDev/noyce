@@ -7,6 +7,8 @@
 
 /// Canonical key shared by every session without a usable working directory.
 pub const UNASSIGNED_KEY: &str = "/unknown";
+/// Display name stored for the shared "no project" entry; views show the chat's folder instead.
+pub const UNASSIGNED_NAME: &str = "unknown";
 /// Canonical key for Codex per-chat scratch folders (`.../Codex/<yyyy-mm-dd>/<slug>`).
 pub const CODEX_CHATS_KEY: &str = "scratch/codex-chats";
 /// Canonical key for folders under an operating-system or test temporary directory.
@@ -71,7 +73,7 @@ pub(crate) fn from_path(raw: &str) -> PathProject {
         .collect();
 
     let (key, name) = if is_unassigned(&rest) {
-        (UNASSIGNED_KEY.to_owned(), "unknown".to_owned())
+        (UNASSIGNED_KEY.to_owned(), UNASSIGNED_NAME.to_owned())
     } else if is_codex_chat(&rest) {
         (CODEX_CHATS_KEY.to_owned(), "Codex chats".to_owned())
     } else if is_temporary(&rest) {
