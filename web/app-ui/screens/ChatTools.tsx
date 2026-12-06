@@ -37,6 +37,8 @@ export interface Setup {
   agent: string;
   limitMessage: string;
   nativeTerminal: boolean;
+  /** Plan mode, when the agent offers one: whether turns start in it. Null when it has none. */
+  planMode: boolean | null;
 }
 
 export function useSetup(source: Source, chat: Chat): [Setup | null, () => void] {
@@ -50,6 +52,7 @@ export function useSetup(source: Source, chat: Chat): [Setup | null, () => void]
         limitMessage: str(r.limit_message),
         // Setup for a bound PTY reports no protocol turn state. Unbound replies omit both fields.
         nativeTerminal: typeof r.agent === 'string' && r.busy === null,
+        planMode: typeof (r.plan_mode as { on?: unknown } | null | undefined)?.on === 'boolean' ? Boolean((r.plan_mode as { on: boolean }).on) : null,
       }))
       .catch(() => setSetup(null));
   }, [source, chat.id]);
@@ -96,6 +99,24 @@ export function SetupNotice({ source, chat, setup, onDone, onTerminal }: { sourc
   }
   if (setup.limitMessage) return <div className="notice" role="status"><span className="grow">{setup.limitMessage}</span></div>;
   return null;
+}
+
+/** Plan mode toggle, shown only for an agent that offers one (decided by its capability). */
+export function PlanModeToggle({ source, chat, on, onChanged, onError }: { source: Source; chat: Chat; on: boolean; onChanged: () => void; onError: (message: string) => void }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <button type="button" className="btn plan-toggle" aria-pressed={on} disabled={busy}
+      title={on ? 'Plan mode is on: the agent plans and asks before it changes anything' : 'Turn on plan mode: the agent plans and asks before it changes anything'}
+      onClick={() => {
+        setBusy(true);
+        source.command({ type: 'plan_mode', session_id: chat.id, on: !on }, 'plan_mode_ack')
+          .then(onChanged)
+          .catch((e: Error) => onError(`Could not ${on ? 'turn off' : 'turn on'} plan mode: ${e.message}`))
+          .finally(() => setBusy(false));
+      }}>
+      <Icon name="flag" size={14} />{busy ? 'Switching...' : on ? 'Plan mode on' : 'Plan mode'}
+    </button>
+  );
 }
 
 /* ---------- Agent terminal ---------- */
