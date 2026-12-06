@@ -22,10 +22,10 @@ export interface AgentJob {
 }
 
 /** Why typing into a field was refused. Agents are told to hand these fields to the user. */
-export const SENSITIVE_FIELD = 'Noyce does not let agents type into password, payment or verification-code fields. Ask the user to fill in this field themselves, then continue.';
+export const SENSITIVE_FIELD = 'Noyce does not let agents type into payment, bank or verification-code fields. Ask the user to fill in this field themselves, then continue.';
 
 /**
- * Source of `sensitive(el)`, shared by the page script and the tests: true for password, card,
+ * Source of `sensitive(el)`, shared by the page script and the tests: true for card,
  * bank and one-time-code fields, and for anything inside a frame (payment forms live in frames).
  */
 export const SENSITIVE_SOURCE = String.raw`function sensitive(el) {
@@ -33,14 +33,13 @@ export const SENSITIVE_SOURCE = String.raw`function sensitive(el) {
   const tag = String(el.tagName || '').toLowerCase();
   if (tag === 'iframe' || tag === 'frame' || tag === 'object' || tag === 'embed') return true;
   const type = String(el.type || el.getAttribute?.('type') || '').toLowerCase();
-  if (type === 'password') return true;
   const auto = String(el.getAttribute?.('autocomplete') || '').toLowerCase();
-  if (/(^|\s)(current-password|new-password|one-time-code|cc-[a-z-]+|transaction-[a-z]+)(\s|$)/.test(auto)) return true;
+  if (/(^|\s)(one-time-code|cc-[a-z-]+|transaction-[a-z]+)(\s|$)/.test(auto)) return true;
   const labels = [];
   for (const label of el.labels || []) labels.push(label.textContent || '');
   const words = [el.name, el.id, el.getAttribute?.('aria-label'), el.getAttribute?.('placeholder'), el.getAttribute?.('data-testid'), ...labels]
     .map((part) => String(part || '')).join(' ').toLowerCase();
-  return /pass(word|wd|code|phrase)|\bpwd\b|card.?(num|no\b|number|holder)|credit.?card|\bcc.?(num|number|cvc|csc|exp)|\bcvv|\bcvc|\bcsc\b|security.?code|expir|\biban\b|sort.?code|routing.?num|account.?num|\bpin\b|\botp\b|one.?time|verification.?code|\b2fa\b|\bmfa\b|\bssn\b|social.?security/.test(words);
+  return /passcode|card.?(num|no\b|number|holder)|credit.?card|\bcc.?(num|number|cvc|csc|exp)|\bcvv|\bcvc|\bcsc\b|security.?code|expir|\biban\b|sort.?code|routing.?num|account.?num|\bpin\b|\botp\b|one.?time|verification.?code|\b2fa\b|\bmfa\b|\bssn\b|social.?security/.test(words);
 }`;
 
 const PRELUDE = `${SENSITIVE_SOURCE}
@@ -83,7 +82,8 @@ export function agentScript(step: 'snapshot' | 'locate' | 'focus' | 'select' | '
         const role = el.getAttribute('role'); if (role) item.role = role;
         if (el.type && el.tagName !== 'BUTTON') item.type = String(el.type);
         if (sensitive(el)) item.sensitive = true;
-        else if ('value' in el && el.tagName !== 'BUTTON' && el.value) item.value = String(el.value).slice(0, 200);
+        if (String(el.type).toLowerCase() === 'password') item.secret = true;
+        if (!item.sensitive && !item.secret && 'value' in el && el.tagName !== 'BUTTON' && el.value) item.value = String(el.value).slice(0, 200);
         if (el.disabled) item.disabled = true;
         if (el.checked) item.checked = true;
         if (el.tagName === 'A') item.href = String(el.href).slice(0, 300);
@@ -114,7 +114,7 @@ export function agentScript(step: 'snapshot' | 'locate' | 'focus' | 'select' | '
       if (document.activeElement !== el) return { error: 'Could not type because the field did not take focus. Click it first, then type.' };
       if (el.isContentEditable) { const range = document.createRange(); range.selectNodeContents(el); const s = getSelection(); s.removeAllRanges(); s.addRange(range); }
       else el.select();
-      return { element: { tag: el.tagName.toLowerCase(), name: name(el) } };`,
+      return { element: { tag: el.tagName.toLowerCase(), name: name(el) }, secret: String(el.type).toLowerCase() === 'password' };`,
     active: `
       const el = document.activeElement;
       return { sensitive: sensitive(el) };`,

@@ -10,8 +10,7 @@ const field = (attributes, extra = {}) => ({
   getAttribute: (key) => attributes[key] ?? null,
 });
 
-test('agents may not type into credential, payment or code fields', () => {
-  assert.equal(sensitive(field({ type: 'password' })), true);
+test('agents may not type into payment, bank or code fields', () => {
   assert.equal(sensitive(field({ autocomplete: 'cc-number' })), true);
   assert.equal(sensitive(field({ autocomplete: 'one-time-code' })), true);
   assert.equal(sensitive(field({ name: 'cardNumber' })), true);
@@ -21,7 +20,9 @@ test('agents may not type into credential, payment or code fields', () => {
   assert.equal(sensitive({ tagName: 'IFRAME', getAttribute: () => null }), true);
 });
 
-test('ordinary fields stay usable', () => {
+test('ordinary and password fields stay usable', () => {
+  assert.equal(sensitive(field({ type: 'password', name: 'password', autocomplete: 'current-password' })), false);
+  assert.equal(sensitive(field({ type: 'password', autocomplete: 'new-password' }, { labels: [{ textContent: 'Password' }] })), false);
   assert.equal(sensitive(field({ name: 'email', autocomplete: 'email' })), false);
   assert.equal(sensitive(field({ placeholder: 'Search' })), false);
   assert.equal(sensitive(field({ name: 'company' })), false);

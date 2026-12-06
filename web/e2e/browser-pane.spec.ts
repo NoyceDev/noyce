@@ -35,7 +35,11 @@ async function prepareBrowser(page: Page, width = 1440) {
       act: async (job: Record<string, unknown>) => {
         (window as unknown as { __acts: unknown[] }).__acts.push(job);
         if (job.action === 'type' && (job.target as { ref?: string })?.ref === 'e9') {
-          throw new Error('Noyce does not let agents type into password, payment or verification-code fields. Ask the user to fill in this field themselves, then continue.');
+          throw new Error('Noyce does not let agents type into payment, bank or verification-code fields. Ask the user to fill in this field themselves, then continue.');
+        }
+        if (job.action === 'type' && (job.target as { ref?: string })?.ref === 'e2') {
+          await new Promise((resolve) => setTimeout(resolve, 500));
+          return { typed_characters: String(job.text).length, into: { tag: 'input', name: 'Password' }, secret: true };
         }
         return job.action === 'snapshot'
           ? { url: 'http://localhost:3021/', title: 'Demo', elements: [{ ref: 'e1', tag: 'input', name: 'Email' }] }
@@ -182,8 +186,16 @@ test('agents click, type and read the pane of their own chat, with page content 
   const sent = await page.evaluate(() => (window as unknown as { __acts: unknown[] }).__acts.at(-1));
   expect(sent).toEqual({ action: 'type', target: { ref: 'e1' }, text: 'person@example.test', submit: true });
 
-  const refused = await ask({ action: 'type', tab_id: tabId, ref: 'e9', text: 'hunter2' });
-  expect(refused).toMatchObject({ type: 'error', message: expect.stringContaining('password, payment') });
+  // A password field takes the text, but the pane and the reply never show it.
+  const password = ask({ action: 'type', tab_id: tabId, ref: 'e2', text: 'hunter2' });
+  await expect(pane.getByText('type 7 characters into element e2')).toBeVisible();
+  await expect(page.getByText('hunter2')).toHaveCount(0);
+  const typedPassword = await password;
+  expect(typedPassword).toMatchObject({ type: 'browser_agent', result: { secret: true, typed_characters: 7 } });
+  expect(JSON.stringify(typedPassword)).not.toContain('hunter2');
+
+  const refused = await ask({ action: 'type', tab_id: tabId, ref: 'e9', text: '4242424242424242' });
+  expect(refused).toMatchObject({ type: 'error', message: expect.stringContaining('payment, bank') });
 
   const snapshot = await ask({ action: 'snapshot', tab_id: tabId });
   expect(snapshot.result.page_content.elements[0]).toMatchObject({ ref: 'e1', name: 'Email' });

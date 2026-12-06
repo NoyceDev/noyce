@@ -27,8 +27,9 @@ The server exposes exactly six tools.
   `scroll` (`direction` or an element), `select` (`value`) and `wait` (an element or `text`,
   `timeout_ms` up to 15000), each with `tab_id`. `snapshot` lists buttons, links and fields
   with refs such as `e12`. Anything the page wrote comes back under `page_content` with a
-  notice that it is data, not instructions. Typing into password, payment and
-  verification-code fields is refused. The user sees every action with a Stop agent button,
+  notice that it is data, not instructions. Typing into payment, bank and
+  verification-code fields is refused; text typed into a password field is never echoed
+  back, shown in the pane or stored. The user sees every action with a Stop agent button,
   click and type actions follow Settings > Agents > Let agents control the browser pane (on
   by default), and a request waits up to 30 seconds for the app.
 - `noyce_session_status`: Lists active and recent sessions: `session_id`, `agent`, `model`,

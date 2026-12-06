@@ -371,7 +371,8 @@ export class EmbeddedBrowserController {
 
   /**
    * Runs one agent action on the open page with trusted input events, and returns what the agent
-   * is told. Typing refuses password, payment and verification-code fields. While it runs the page
+   * is told. Typing refuses payment, bank and verification-code fields; text typed into a password field
+   * is never echoed back. While it runs the page
    * shows an outline, and Stop (history 'stop') ends it.
    */
   async agentAct(job: AgentJob): Promise<Record<string, unknown> | Buffer> {
@@ -412,7 +413,7 @@ export class EmbeddedBrowserController {
           await contents.insertText(job.text ?? '');
           if (job.submit) await this.press('Enter');
           await settle();
-          return { typed_characters: (job.text ?? '').length, into: field.element, submitted: job.submit === true, url: contents.getURL() };
+          return { typed_characters: (job.text ?? '').length, into: field.element, ...(field.secret ? { secret: true } : {}), submitted: job.submit === true, url: contents.getURL() };
         }
         case 'press': {
           await this.press(job.key ?? '');

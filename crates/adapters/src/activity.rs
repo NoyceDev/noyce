@@ -230,6 +230,14 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn text_typed_in_the_browser_pane_is_never_kept() {
+        let summary = summarize_arguments(&json!({
+            "action": "type", "tab_id": "t1", "ref": "e2", "text": "hunter2", "submit": true
+        }));
+        assert!(!summary.contains("hunter2"), "{summary}");
+    }
+
+    #[test]
     fn a_summary_names_what_a_call_acted_on_and_never_reads_content() {
         assert_eq!(
             summarize_arguments(
