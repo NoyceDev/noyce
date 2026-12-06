@@ -1302,7 +1302,10 @@ fn pending_reply(
         ),
         RunStatus::Stopped => (
             "stopped",
-            "Could not finish: the owner stopped it.".to_owned(),
+            match run.error.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
+                Some(reason) => format!("Could not finish. {}.", reason.trim_end_matches('.')),
+                None => "Could not finish: it was stopped in Noyce or with /noyce stop. Ask again to start it over.".to_owned(),
+            },
             None,
         ),
     };
@@ -1494,6 +1497,10 @@ fn owes_replies(db: &Database) -> bool {
 }
 
 /// Posts owed status replies and records them. Also keeps each bot's memory of finished requests.
+/// Longest status plus answer sent as one Discord message (Discord allows 2000 characters,
+/// and the bot's name goes in front).
+const DISCORD_MERGE_LIMIT: usize = 1900;
+
 pub(crate) async fn notify_tick(
     db: &Arc<Mutex<Database>>,
     endpoints: &Endpoints,
@@ -1547,9 +1554,26 @@ pub(crate) async fn notify_tick(
             })
             .collect()
     };
-    for owed in owed {
+    for mut owed in owed {
+        // On Discord the status message sits above the thread, so a separate answer would read
+        // out of order: the answer goes into the status message itself, or, when both do not fit
+        // in one message, the status points down to the answer that follows.
+        let mut merged = false;
+        if owed.kind == ConnectorKind::Discord
+            && owed.status_ref.is_some()
+            && let Some(answer) = &owed.answer
+        {
+            let combined = format!("{}\n\n{answer}", owed.text);
+            if combined.chars().count() <= DISCORD_MERGE_LIMIT {
+                owed.text = combined;
+                merged = true;
+            } else {
+                owed.text = format!("{} The answer is below.", owed.text);
+            }
+        }
         // The answer is its own message; the status message changes in place.
         let answered = match &owed.answer {
+            Some(_) if merged => None,
             Some(answer) => Some(
                 reply(
                     endpoints,
@@ -1589,6 +1613,12 @@ pub(crate) async fn notify_tick(
             )
             .await
             .map(Some),
+        };
+        // A merged answer was delivered with the status message.
+        let answered = if merged && status.is_ok() {
+            Some(Ok(()))
+        } else {
+            answered
         };
         let guard = db.lock().await;
         let mut tasks: Vec<BotTask> = crate::bots::load_json(&guard, crate::bots::INBOX_KEY)?;

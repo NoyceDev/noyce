@@ -1062,7 +1062,8 @@ fn bot_runs_use_the_model_and_effort_fixed_when_the_request_arrived() {
     .expect("run");
     assert_eq!(
         crate::bots::run_model(&db, &run),
-        (Some("gpt-5.5".into()), None)
+        (Some("gpt-5.5".into()), Some("low".into())),
+        "an effort left on default uses the bot default"
     );
 }
 

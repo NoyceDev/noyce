@@ -61,6 +61,11 @@ const problems: Array<{ title: string; message: string; fix: string }> = [
     fix: "Check this computer's internet connection. Noyce checks again every 15 seconds; a computer that was running the bot keeps running it meanwhile.",
   },
   {
+    title: "A request stops at its spending limit",
+    message: "Could not finish. Noyce stopped it at its spending limit of $1.00 (API-equivalent cost).",
+    fix: "Each request has a budget, set per bot. Raise it in Automations, Bots, then ask again. A follow-up in the same thread counts only its own spending.",
+  },
+  {
     title: "Someone cannot approve",
     message: "Only people on this bot's list in Noyce can approve or deny requests.",
     fix: "Add their Discord user ID under Who can ask in the bot's settings. Being in an open channel lets people ask, but not approve.",

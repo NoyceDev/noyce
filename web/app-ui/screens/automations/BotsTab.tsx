@@ -187,6 +187,12 @@ export function BotsTab({ source, onShowRuns }: { source: Source; onShowRuns: ()
   );
 }
 
+/** What a bot run uses when model or effort is left on default (matches `bots::bot_default`). */
+const BOT_DEFAULT: Record<string, { model?: string; effort?: string }> = {
+  'claude-code': { model: 'Sonnet', effort: 'low' },
+  codex: { effort: 'low' },
+};
+
 /** Agent, model and effort, from the same model list the composer uses. */
 function AgentPicker({ id, label, value, onChange, models, agents }: {
   id: string; label: string; value: Choice; onChange: (next: Choice) => void; models: Model[]; agents: [string, string][];
@@ -202,13 +208,13 @@ function AgentPicker({ id, label, value, onChange, models, agents }: {
       </Select>
       {!cli && (
         <Select aria-label={`${label} model`} value={value.model ?? ''} onValueChange={(model) => onChange({ ...value, model, effort: '' })}>
-          <SelectOption value="">Agent's default model</SelectOption>
+          <SelectOption value="">{BOT_DEFAULT[value.agent]?.model ? `Bot default · ${BOT_DEFAULT[value.agent].model}` : "Agent's default model"}</SelectOption>
           {own.map((m) => <SelectOption key={m.id} value={m.id}>{m.name}</SelectOption>)}
         </Select>
       )}
       {!cli && levels.length > 0 && (
         <Select aria-label={`${label} effort`} value={value.effort ?? ''} onValueChange={(effort) => onChange({ ...value, effort })}>
-          <SelectOption value="">Default effort{current?.reasoningEffort?.default ? ` · ${effortLabel(current.reasoningEffort.default)}` : ''}</SelectOption>
+          <SelectOption value="">Default effort{BOT_DEFAULT[value.agent]?.effort ? ` · ${effortLabel(BOT_DEFAULT[value.agent].effort as string)}` : current?.reasoningEffort?.default ? ` · ${effortLabel(current.reasoningEffort.default)}` : ''}</SelectOption>
           {levels.map((level) => <SelectOption key={level} value={level}>{effortLabel(level)}</SelectOption>)}
         </Select>
       )}

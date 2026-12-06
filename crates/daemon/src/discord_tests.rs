@@ -789,3 +789,134 @@ async fn catch_up_answers_missed_mentions_once_and_respects_the_allow_list() {
     );
     forget_approvals(&tasks(&db).await);
 }
+
+/// Sets the run behind a staged request to a finished state.
+async fn finish_run(
+    db: &Arc<Mutex<Database>>,
+    task: &BotTask,
+    change: impl FnOnce(&mut AutomationRun),
+) {
+    let guard = db.lock().await;
+    let mut runs = crate::automation_runs::load(&guard).expect("runs");
+    let run = runs
+        .iter_mut()
+        .find(|run| Some(&run.id) == task.run_id.as_ref())
+        .expect("the request has a run");
+    run.launched = true;
+    change(run);
+    crate::automation_runs::save(&guard, &runs).expect("save runs");
+}
+
+#[test]
+fn a_follow_up_counts_only_its_own_spending_toward_the_budget() {
+    // The first request in a thread spent $3.13 in the agent's session; the follow-up continues
+    // that session and must not be stopped for spending it did not do.
+    let before = Some(3.13);
+    assert_eq!(
+        crate::automation_runs::spent_by_run(Some(3.20), before).map(|s| (s * 100.0).round()),
+        Some(7.0)
+    );
+    assert_eq!(
+        crate::automation_runs::spent_by_run(Some(3.13), before),
+        Some(0.0)
+    );
+    assert_eq!(
+        crate::automation_runs::spent_by_run(Some(0.4), None),
+        Some(0.4)
+    );
+    assert_eq!(crate::automation_runs::spent_by_run(None, before), None);
+}
+
+#[tokio::test]
+async fn stopped_runs_say_why_and_the_answer_follows_the_status_in_order() {
+    let _serial = SERIAL.lock().await;
+    let home = tempfile::tempdir().expect("home");
+    let (db, _project) = setup(
+        "discord",
+        json!({"allowed_users": ["UALICE"], "name": "Reviewer"}),
+    )
+    .await;
+    let fake = Arc::new(FakeDiscord::default());
+    let base = fake_discord(fake.clone()).await;
+    let endpoints = endpoints(&base, home.path());
+    let creds = Creds {
+        discord: Some("bot.test.token".into()),
+        ..Creds::default()
+    };
+    crate::discord_lease::set_role(crate::discord_lease::Role::Active);
+    for (id, text) in [("M1", "say hi"), ("M2", "what files are here?")] {
+        crate::bot_inbound::receive(
+            &db,
+            &endpoints,
+            &creds,
+            crate::discord::parse_message(&mention(id, "UALICE", text), "BOT").expect("parsed"),
+            None,
+        )
+        .await
+        .expect("staged");
+    }
+    notify_tick(&db, &endpoints, &creds)
+        .await
+        .expect("first status");
+    let staged = tasks(&db).await;
+
+    // The run the owner saw stopped "by the owner" was stopped at its spending limit.
+    finish_run(&db, &staged[0], |run| {
+        run.status = RunStatus::Stopped;
+        run.error = Some(crate::automation_runs::budget_message(Some(1.0)));
+    })
+    .await;
+    // The other finishes with an answer.
+    finish_run(&db, &staged[1], |run| {
+        run.status = RunStatus::Completed;
+        run.output = Some("Only README.md.".into());
+    })
+    .await;
+    let posts_before = fake.posts().len();
+    notify_tick(&db, &endpoints, &creds)
+        .await
+        .expect("final status");
+
+    let edits = fake.edits.lock().expect("edits").clone();
+    let stopped = edits
+        .iter()
+        .find(|(channel, _)| channel == "M1")
+        .map(|(_, body)| text_of(body, "content"))
+        .expect("stopped status");
+    assert!(stopped.contains("spending limit of $1.00"), "{stopped}");
+    assert!(stopped.contains("Raise the budget"), "{stopped}");
+    assert!(!stopped.contains("owner stopped"), "{stopped}");
+
+    let done = edits
+        .iter()
+        .find(|(channel, _)| channel == "M2")
+        .map(|(_, body)| text_of(body, "content"))
+        .expect("done status");
+    assert!(
+        done.contains("Done.") && done.contains("Only README.md."),
+        "the answer is in the status message: {done}"
+    );
+    assert_eq!(
+        fake.posts().len(),
+        posts_before,
+        "no separate answer message above or below the status"
+    );
+    let after = tasks(&db).await;
+    assert!(after[1].notified.iter().any(|n| n == "answer"));
+    assert_eq!(after[1].answer.as_deref(), Some("Only README.md."));
+    forget_approvals(&after);
+}
+
+#[test]
+fn bot_runs_default_to_an_economical_model_and_low_effort() {
+    assert_eq!(
+        crate::bots::bot_default("claude-code"),
+        (Some("sonnet"), Some("low"))
+    );
+    assert_eq!(crate::bots::bot_default("codex"), (None, Some("low")));
+    assert_eq!(
+        crate::bots::bot_default("some-cli-agent"),
+        (None, None),
+        "unknown agents keep their own default"
+    );
+}

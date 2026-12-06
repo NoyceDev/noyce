@@ -96,6 +96,10 @@ pub(crate) struct AutomationRun {
     /// the normal sign-in.
     #[serde(default)]
     pub token_fallback: bool,
+    /// What the agent's session had already spent when this run's prompt was sent. A follow-up
+    /// continues the earlier session, so only spending above this counts toward its budget.
+    #[serde(default)]
+    pub spend_before: Option<f64>,
 }
 
 pub(crate) fn load(db: &Database) -> Result<Vec<AutomationRun>, String> {
@@ -105,7 +109,7 @@ pub(crate) fn load(db: &Database) -> Result<Vec<AutomationRun>, String> {
         .unwrap_or_else(|| Ok(Vec::new()))
 }
 
-fn save(db: &Database, runs: &[AutomationRun]) -> Result<(), String> {
+pub(crate) fn save(db: &Database, runs: &[AutomationRun]) -> Result<(), String> {
     let encoded = serde_json::to_string(runs).map_err(|e| e.to_string())?;
     db.conn_execute_pref(KEY, &encoded)
         .map_err(|e| e.to_string())
@@ -189,6 +193,7 @@ pub(crate) fn enqueue(
         resent: false,
         relaunched: false,
         token_fallback: false,
+        spend_before: None,
     };
     runs.push(run.clone());
     save(db, &runs)?;
@@ -641,7 +646,14 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>) -> Result<(), String> {
             }
             RunStatus::WaitingForAgent => {
                 run.status = RunStatus::Delivering;
-                save_one(&*db.lock().await, &run)?;
+                {
+                    let guard = db.lock().await;
+                    run.spend_before = run
+                        .native_id
+                        .as_deref()
+                        .and_then(|id| guard.observed_session_spend(id).ok().flatten());
+                    save_one(&guard, &run)?;
+                }
                 match crate::deliver_conversation_prompt(db, &run.session_id, &run.request.prompt)
                     .await
                 {
@@ -693,10 +705,7 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>) -> Result<(), String> {
                         .is_some_and(|(budget, spent)| spent >= budget)
                     {
                         run.status = RunStatus::Stopping;
-                        run.error = Some(
-                            "Observed API-equivalent spending reached the configured budget."
-                                .into(),
-                        );
+                        run.error = Some(budget_message(run.request.budget_usd));
                         save_one(&*db.lock().await, &run)?;
                         stop_owned(&mut run).await;
                         settle(&mut run);
@@ -869,6 +878,20 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>) -> Result<(), String> {
 }
 
 /// What the run tick learns about the agent's own session.
+/// What this run itself spent: the session's total less what it had spent before the prompt
+/// was sent (a follow-up continues an earlier session).
+pub(crate) fn spent_by_run(total: Option<f64>, before: Option<f64>) -> Option<f64> {
+    total.map(|total| (total - before.unwrap_or(0.0)).max(0.0))
+}
+
+/// Why a run stopped at its budget, and how to go on.
+pub(crate) fn budget_message(budget: Option<f64>) -> String {
+    format!(
+        "Noyce stopped it at its spending limit of ${:.2} (API-equivalent cost). Raise the budget for this bot in Automations, Bots, then ask again",
+        budget.unwrap_or_default()
+    )
+}
+
 struct Observed {
     state: Option<noyce_core::SessionState>,
     fresh_idle: bool,
@@ -903,7 +926,10 @@ fn observe(db: &Database, run: &mut AutomationRun, record: &noyce_pty::SessionRe
             session.state == noyce_core::SessionState::Idle
                 && submitted.is_some_and(|at| session.last_event_at > at)
         }),
-        spent: native.and_then(|id| db.observed_session_spend(id).ok().flatten()),
+        spent: spent_by_run(
+            native.and_then(|id| db.observed_session_spend(id).ok().flatten()),
+            run.spend_before,
+        ),
         approval_pending: native.is_some_and(|id| {
             crate::approvals::global().pending().iter().any(|approval| {
                 approval.session_id == id

@@ -350,10 +350,23 @@ pub(crate) fn run_model(
         .and_then(|task| task.plan.get(task.attempt))
         .filter(|choice| choice.agent == run.request.agent);
     let pick = |value: Option<&String>| value.filter(|v| !v.is_empty()).cloned();
+    let (model, effort) = bot_default(&run.request.agent);
     (
-        pick(choice.map(|c| &c.model)),
-        pick(choice.map(|c| &c.effort)),
+        pick(choice.map(|c| &c.model)).or_else(|| model.map(str::to_owned)),
+        pick(choice.map(|c| &c.effort)).or_else(|| effort.map(str::to_owned)),
     )
+}
+
+/// Model and effort a bot run uses when the bot leaves them on default. A bot answers short
+/// requests, so it starts on an economical model at low effort where the agent has one; the
+/// owner's own default (often the largest model) is for their chats. Agents without a known
+/// economical choice keep their own default. Choose a model or effort in the bot to override.
+pub(crate) fn bot_default(agent: &str) -> (Option<&'static str>, Option<&'static str>) {
+    match agent {
+        "claude-code" => (Some("sonnet"), Some("low")),
+        "codex" => (None, Some("low")),
+        _ => (None, None),
+    }
 }
 
 pub(crate) fn load_json<T: for<'de> Deserialize<'de>>(
