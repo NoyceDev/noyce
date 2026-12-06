@@ -415,9 +415,8 @@ fn a_question_without_fitting_answers_leaves_claude_dialog() {
 
 #[test]
 fn an_integrated_hook_stands_down_when_the_launch_hook_answers() {
+    // No launch file in this Noyce home (as for a WSL distro's own home): the flag decides.
     let home = tempfile::tempdir().expect("home");
-    std::fs::create_dir_all(home.path().join("agent-hooks")).expect("dir");
-    std::fs::write(home.path().join("agent-hooks").join("host-1.json"), "{}").expect("file");
     let run = |args: &[&str]| {
         let mut child = Command::new(env!("CARGO_BIN_EXE_noyce"))
             .args(args)
@@ -425,7 +424,7 @@ fn an_integrated_hook_stands_down_when_the_launch_hook_answers() {
             .env("HOME", home.path())
             .env("USERPROFILE", home.path())
             .env("APPDATA", home.path())
-            .env("NOYCE_HOST_SESSION_ID", "host-1")
+            .env("NOYCE_LAUNCH_HOOK", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
