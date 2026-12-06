@@ -24,6 +24,7 @@ import { WorkersSettings } from './WorkersSettings';
 import { ReportProblem } from './ReportProblem';
 import { AccountDevices } from './AccountDevices';
 import { SlackSettings } from './SlackSettings';
+import { DiscordSettings } from './DiscordSettings';
 import { McpServersSettings } from './McpServersSettings';
 import { ClaudeTokenSettings } from './ClaudeTokenSettings';
 import { useDataChanged, type ChangeFeed } from '../data/changes';
@@ -34,7 +35,7 @@ import { explainServiceError } from '../ui/service-error';
 import { isValidJiraProjectKey, isValidJiraSiteUrl, type JiraConfigPublic, type JiraIssue, type JiraProjectTransitions, type JiraTestResult, type JiraTransition } from '../ui/jira';
 /** Where account requests go when the app cannot do them (matches the privacy notice). */
 const PRIVACY_EMAIL = 'privacy@noyce.dev';
-const SECTIONS = ['General', 'Agents', 'MCP servers', 'Bitbucket', 'GitLab', 'Jira', 'Quick actions', 'Notifications', 'Slack', 'Devices and phone', 'Account', 'Appearance', 'Plugins', 'Security', 'Advanced', 'Diagnostics', 'Report a problem', 'About'] as const;
+const SECTIONS = ['General', 'Agents', 'MCP servers', 'Bitbucket', 'GitLab', 'Jira', 'Quick actions', 'Notifications', 'Slack', 'Discord', 'Devices and phone', 'Account', 'Appearance', 'Plugins', 'Security', 'Advanced', 'Diagnostics', 'Report a problem', 'About'] as const;
 export type SettingsSection = (typeof SECTIONS)[number];
 type Section = SettingsSection;
 /** What the website and phone can change; the rest is set on the desktop itself. */
@@ -175,6 +176,7 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira }: {
               {section === 'General' && api && <General api={api} />}
               {section === 'Agents' && api && <><Agents api={api} />{source.kind === 'local' && onLaunched && <GenericCliSettings api={api} source={source} onLaunched={onLaunched} />}{source.kind === 'local' && <WorkersSettings source={source} />}</>}
               {section === 'Slack' && api && <SlackSettings api={api} />}
+              {section === 'Discord' && api && <DiscordSettings api={api} />}
               {section === 'MCP servers' && api && <McpServersSettings api={api} source={source} />}
               {section === 'Bitbucket' && api && <BitbucketSettings api={api} />}
               {section === 'Devices and phone' && api && <Devices api={api} source={source} onOpenAccount={() => setSection('Account')} />}

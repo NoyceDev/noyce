@@ -2,7 +2,9 @@
 //! the real service.
 
 use super::*;
-use crate::bot_inbound::{Endpoints, GITHUB_TOKEN_KEY, LINEAR_KEY, SLACK_APP_TOKEN_KEY};
+use crate::bot_inbound::{
+    DISCORD_TOKEN_KEY, Endpoints, GITHUB_TOKEN_KEY, LINEAR_KEY, SLACK_APP_TOKEN_KEY,
+};
 
 type BotError = (StatusCode, Json<Value>);
 
@@ -28,6 +30,7 @@ fn secret_name(name: &str) -> Option<&'static str> {
         "slack_app" => Some(SLACK_APP_TOKEN_KEY),
         "github" => Some(GITHUB_TOKEN_KEY),
         "linear" => Some(LINEAR_KEY),
+        "discord" => Some(DISCORD_TOKEN_KEY),
         _ => None,
     }
 }
@@ -63,7 +66,17 @@ pub(super) async fn bot_secret_handler(
             "Reload the app and try again.",
         )
     })?;
-    let value = body.value.trim().to_owned();
+    let mut value = body.value.trim().to_owned();
+    if body.name == "discord" {
+        value = value.trim_start_matches("Bot ").trim().to_owned();
+        if !value.is_empty() && !discord_token_shape(&value) {
+            return Err(fail(
+                StatusCode::BAD_REQUEST,
+                "That does not look like a Discord bot token.",
+                "In the Discord developer portal open your app, choose Bot, then Reset Token, and copy that token. The client secret and public key do not work here.",
+            ));
+        }
+    }
     if body.name == "slack_app" && !value.is_empty() && !value.starts_with("xapp-") {
         return Err(fail(
             StatusCode::BAD_REQUEST,
@@ -86,10 +99,26 @@ pub(super) async fn bot_secret_handler(
             "Unlock your system keychain or credential manager, then save again.",
         ));
     }
+    if body.name == "discord" {
+        // A new or removed token may belong to another app; the link is learned again.
+        crate::discord::remember_app_id(None);
+    }
     crate::bots::mark_config_changed();
     Ok(Json(
         json!({"ok": true, "saved": !body.value.trim().is_empty()}),
     ))
+}
+
+/// Three dot-separated parts with no spaces, the shape every Discord bot token has.
+fn discord_token_shape(value: &str) -> bool {
+    let parts: Vec<&str> = value.split('.').collect();
+    parts.len() == 3
+        && parts.iter().all(|part| {
+            !part.is_empty()
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        })
 }
 
 /// `GET /api/v1/bots/setup`: what each source has, without revealing any value.
@@ -121,6 +150,11 @@ pub(super) async fn bot_setup_handler(
         "github": {
             "token_saved": stored(GITHUB_TOKEN_KEY).await,
             "gh_signed_in": crate::github_bot::gh_cli_token().await.is_some(),
+        },
+        "discord": {
+            "token_saved": stored(DISCORD_TOKEN_KEY).await,
+            "install_url": crate::discord::known_app_id().map(|id| crate::discord::install_url(&id)),
+            "permissions": crate::discord::PERMISSIONS.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
         },
         "linear": {
             "key_saved": stored(LINEAR_KEY).await,
@@ -186,6 +220,18 @@ pub(super) async fn bot_test_handler(
             crate::github_bot::test(&endpoints, token, &places)
                 .await
                 .map_err(split)?
+        }
+        "discord" => {
+            let Some(token) = creds.discord.as_deref() else {
+                return Err(fail(
+                    StatusCode::OK,
+                    "No Discord bot token is saved.",
+                    "In the Discord developer portal open your app, choose Bot, then Reset Token, and paste the token in Settings, Discord.",
+                ));
+            };
+            crate::discord_gateway::test(&endpoints, token)
+                .await
+                .map_err(|error| fail(StatusCode::OK, &error.message, &error.recovery))?
         }
         "linear" => {
             let Some(key) = creds.linear.as_deref() else {
