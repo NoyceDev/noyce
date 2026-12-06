@@ -163,6 +163,9 @@ pub enum HandoffError {
     /// The new agent session could not be launched or prompted.
     #[error("agent launch or prompt failed: {0}")]
     Launch(String),
+    /// A slash command that cannot run in this chat; the text says why and what to do.
+    #[error("{0}")]
+    Command(String),
 }
 
 /// Resolve an interactive agent for a model, rejecting mismatched agent requests.
@@ -817,6 +820,7 @@ pub(crate) async fn deliver_conversation_prompt_locked(
         })
         .await
         .map_err(|_| HandoffError::Launch("Handoff storage worker stopped".into()))??;
+    let prompt = slash_command_prompt(&record, prompt).await?;
     noyce_pty::send_prompt(&record, &prompt)
         .await
         .map_err(|error| match error {
@@ -833,6 +837,102 @@ pub(crate) async fn deliver_conversation_prompt_locked(
         side_chat::seed_delivered(&*db.lock().await, &record.session_id);
     }
     Ok(())
+}
+
+/// "Reopen in terminal": moves a protocol chat to the agent's own terminal app (a resume of the
+/// same conversation, which always uses the normal terminal) and runs `text` there. Used for
+/// commands that only work in the agent's screen. A chat already in a terminal just gets `text`.
+pub(crate) async fn reopen_in_terminal(
+    db: &Arc<Mutex<Database>>,
+    id: &str,
+    text: &str,
+) -> Result<(), HandoffError> {
+    let _control = CONVERSATION_CONTROL.lock().await;
+    let record = {
+        let guard = db.lock().await;
+        let sessions = guard.list_active_sessions(usize::MAX)?;
+        let hosted = noyce_pty::list_active_sessions();
+        remote::conversation_host(&guard, id, &sessions, &hosted)?.cloned()
+    };
+    if let Some(record) = record {
+        match noyce_pty::turn_busy(&record).await {
+            Some(true) => return Err(HandoffError::Busy),
+            Some(false) => noyce_pty::stop_session(&record.session_id)
+                .await
+                .map_err(|error| HandoffError::Launch(error.to_string()))?,
+            None => {}
+        }
+    }
+    // Start the terminal app, then wait for its prompt. It can first ask a question (trust this
+    // folder, sign in): the command must not be typed into that screen, so stop and say so.
+    ensure_conversation_running(db, id).await?;
+    let command = text.split_whitespace().next().unwrap_or(text);
+    let mut delivered = Err(HandoffError::NotReady);
+    // A fresh terminal app takes a few seconds to show its prompt.
+    for _ in 0..40 {
+        // Same check the chat's setup banner uses; it answers a folder question for a trusted project.
+        let setup = session_setup::status(db, id).await;
+        if let Some(blocker) = setup.get("blocker").and_then(serde_json::Value::as_str) {
+            let agent = setup
+                .get("agent")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("The agent");
+            let question = match blocker {
+                "trust_folder" => "whether to trust this folder",
+                "permission" => "for permission",
+                _ => "a setup question",
+            };
+            return Err(HandoffError::Command(format!(
+                "The chat moved to the agent's terminal, but {agent} is asking {question} there first, so {command} was not run. Open the agent terminal, answer it, then type {command} again."
+            )));
+        }
+        delivered = deliver_conversation_prompt_locked(db, id, text).await;
+        if !matches!(delivered, Err(HandoffError::NotReady | HandoffError::Busy)) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    delivered
+}
+
+/// Checks a slash command against how the chat is hosted. A protocol host (no agent screen)
+/// refuses terminal-only built-ins with a way out instead of sending them to the model as text,
+/// and expands Codex custom prompts the way Codex's own terminal app does.
+async fn slash_command_prompt(
+    record: &noyce_pty::SessionRecord,
+    prompt: String,
+) -> Result<String, HandoffError> {
+    use noyce_core::slash_commands::{self, Host};
+    let Some((name, args)) = slash_commands::parse(&prompt) else {
+        return Ok(prompt);
+    };
+    if noyce_pty::turn_busy(record).await.is_none() {
+        return Ok(prompt); // the agent's own terminal app runs every command itself
+    }
+    let agent = match record.agent.as_str() {
+        "claude" => "claude-code",
+        "agy" => "antigravity",
+        other => other,
+    };
+    if let Some(reason) = slash_commands::refusal(agent, Host::Protocol, &prompt) {
+        return Err(HandoffError::Command(reason));
+    }
+    if agent == "codex"
+        && let Some(stem) = name.strip_prefix("prompts:")
+    {
+        let file = stem.to_owned();
+        let body = tokio::task::spawn_blocking(move || agent_commands::codex_prompt_body(&file))
+            .await
+            .ok()
+            .flatten()
+            .ok_or_else(|| {
+                HandoffError::Command(format!(
+                    "Codex has no custom prompt named {stem}. Check the prompts folder in your Codex home, then type / again to pick it."
+                ))
+            })?;
+        return Ok(slash_commands::expand_prompt(&body, args));
+    }
+    Ok(prompt)
 }
 
 /// An agent can swallow the Enter that follows a long paste (a big note, an image path). The

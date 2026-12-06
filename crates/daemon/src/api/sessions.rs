@@ -864,8 +864,13 @@ pub(crate) fn validate_prompt_text(raw: &str) -> Result<&str, &'static str> {
     {
         return Err("Message contains unsupported control characters.");
     }
-    if text.starts_with('/') {
-        return Err("Native slash commands (/...) are not supported here.");
+    // Slash commands go through: delivery routes each one by how the chat is hosted
+    // (`slash_command_prompt`) and refuses the ones that cannot run there with a way out.
+    // Exiting would close the agent Noyce hosts; Stop in the chat ends it cleanly.
+    if let Some((name, _)) = noyce_core::slash_commands::parse(text)
+        && matches!(name, "exit" | "quit")
+    {
+        return Err("This would close the agent. Use Stop in the chat to end the session.");
     }
     Ok(text)
 }
@@ -1585,6 +1590,18 @@ pub(super) async fn live_snapshot_handler(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn slash_commands_reach_delivery_which_routes_them_by_host() {
+        assert_eq!(super::validate_prompt_text(" /compact "), Ok("/compact"));
+        assert_eq!(
+            super::validate_prompt_text("/prompts:review src"),
+            Ok("/prompts:review src")
+        );
+        assert!(super::validate_prompt_text("  ").is_err());
+        assert!(super::validate_prompt_text("/exit").is_err());
+        assert!(super::validate_prompt_text("/quit now").is_err());
+    }
+
     #[test]
     fn only_a_host_started_moments_ago_waits_for_its_first_prompt() {
         assert!(super::started_recently(1_000, 1_030, 90));

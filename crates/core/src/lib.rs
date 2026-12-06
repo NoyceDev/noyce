@@ -22,6 +22,7 @@ pub mod redact;
 pub mod remote_crypto;
 pub mod routing;
 pub mod rules;
+pub mod slash_commands;
 pub mod subagent;
 pub mod update;
 pub mod worktree_recipe;
