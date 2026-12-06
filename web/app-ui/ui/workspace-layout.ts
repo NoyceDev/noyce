@@ -697,6 +697,17 @@ export function resizeGridRow(grid: GridModel, activeRowIndex: number, nextPairR
   return { ...grid, rowWeights };
 }
 
+/**
+ * Gives `from`'s place in the grid to `to`, so a pane swapped for another keeps its cell and size.
+ * Any other cell holding `to` loses it first, so the pane is never listed twice.
+ */
+export function renamePane(layout: Layout, from: WorkspacePane, to: WorkspacePane): Layout {
+  if (from === to || !layout.grid.cells.some((cell) => cell.tabs.includes(from))) return layout;
+  const rename = (tabs: WorkspacePane[]) => tabs.filter((tab) => tab !== to).map((tab) => (tab === from ? to : tab));
+  const cells = layout.grid.cells.map((cell) => ({ ...cell, tabs: rename(cell.tabs) })).filter((cell) => cell.tabs.length > 0);
+  return { ...layout, grid: { ...layout.grid, cells } };
+}
+
 export function movePane(layout: Layout, pane: WorkspacePane, target: WorkspacePane, placement: Placement): Layout {
   if (pane === target) return layout;
   const grid: GridModel = {
