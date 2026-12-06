@@ -58,12 +58,20 @@ import { Attachments, followLink, hasNoFolder, onlyWebLinks, openWorkspaceFile, 
 // Code blocks in replies get the same colors as files.
 const md = new MarkdownIt({ html: false, linkify: true, breaks: false, highlight: (code, lang) => (code.length <= 400_000 && isCode(lang, '') ? highlightLines(code, lang).join('\n') : '') });
 onlyWebLinks(md);
+// Agents (Antigravity) link files as file:///C:/...; markdown-it refuses that scheme and left the
+// Markdown as text. Chat replies accept it; a click asks the computer for the file, never navigates.
+const linkCheck = md as unknown as { validateLink: (url: string) => boolean };
+const validateLink = linkCheck.validateLink.bind(md);
+linkCheck.validateLink = (url: string) => validateLink(url) || /^file:\/\//i.test(url.trim());
 const renderInlineCode = md.renderer.rules.code_inline;
 md.renderer.rules.code_inline = (tokens, index, options, env, renderer) => {
   const code = renderInlineCode(tokens, index, options, env, renderer);
   const path = tokens[index].content;
   const linkBoundary = tokens.slice(0, index).findLast((token) => token.type === 'link_open' || token.type === 'link_close');
-  if (linkBoundary?.type === 'link_open' || !/^[\w.@+=-]+(?:[/\\][\w.@+= -]+)*\.[a-z\d]{1,12}(?::\d+(?::\d+)?)?$/i.test(path)) return code;
+  if (linkBoundary?.type === 'link_open') return code;
+  // Inline code that is exactly one web address opens like any other web link.
+  if (/^https?:\/\/[^\s`<>"]+$/i.test(path)) return `<a class="inline-url" href="${md.utils.escapeHtml(path)}">${code}</a>`;
+  if (!/^[\w.@+=-]+(?:[/\\][\w.@+= -]+)*\.[a-z\d]{1,12}(?::\d+(?::\d+)?)?$/i.test(path)) return code;
   return `<a class="inline-file" data-inline-file href="${md.utils.escapeHtml(path.replace(/\\/g, '/'))}">${code}</a>`;
 };
 for (const rule of ['fence', 'code_block'] as const) {

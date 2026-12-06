@@ -836,6 +836,38 @@ test('links in a reply never replace the app: files open in the file pane, web l
   expect(page.url()).toBe(before);
 });
 
+test('file:/// links and web addresses in inline code are links that never replace the app', async ({ page, openApp }) => {
+  const reply = 'Updated [load_pipeline.py](file:///C:/Users/a/proj/load_pipeline.py). Preview runs at `http://localhost:8081`; run `npm run dev -- --port 8081`.';
+  const asked: string[] = [];
+  await page.route(/\/api\/v1\/sessions\/[^/]+\/chat(\?.*)?$/, (route) => route.fulfill({
+    json: [{ event_id: 'a-1', role: 'assistant', content: reply, tool_name: null, created_at: new Date().toISOString() }],
+  }));
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type === 'repo_file') {
+      asked.push(body.path);
+      return route.fulfill({ json: { type: 'repo_file', path: 'load_pipeline.py', kind: 'code', language: 'python', content: 'print(1)', revision: 'r1' } });
+    }
+    return route.continue();
+  });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const text = page.locator('.reply .md').filter({ hasText: 'Updated' });
+  await expect(text).toBeVisible();
+  await expect(text).not.toContainText('](file:');
+  const before = page.url();
+  await text.getByRole('link', { name: 'load_pipeline.py' }).click();
+  await expect(page.getByRole('region', { name: 'File load_pipeline.py' })).toBeVisible();
+  expect(asked).toEqual(['file:///C:/Users/a/proj/load_pipeline.py']);
+  expect(page.url()).toBe(before);
+  // Only inline code that is exactly one address is a link; a command containing one is not.
+  await expect(text.getByRole('link', { name: 'npm run dev -- --port 8081' })).toHaveCount(0);
+  const popup = page.waitForEvent('popup');
+  await text.getByRole('link', { name: 'http://localhost:8081' }).click();
+  await popup;
+  expect(page.url()).toBe(before);
+});
+
 test('an inline filename opens in Monaco and saves with the opened revision', async ({ page, openApp }) => {
   let saved: unknown;
   await page.route('**/api/v1/sessions/*/chat?*', (route) => route.fulfill({ json: [{
