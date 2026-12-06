@@ -19,6 +19,7 @@ import { ImageViewer } from '../ui/ImageViewer';
 import { MonacoEditor, type MonacoDiagnostic } from '../ui/MonacoEditor';
 import { saveToDevice } from '../ui/save';
 import { LoadError, LoadingState, SkRows } from '../ui/Skeleton';
+import { unwrapWholePaste } from '../ui/side-chat';
 
 const str = (v: unknown, fallback = '') => (typeof v === 'string' ? v : fallback);
 
@@ -1053,7 +1054,11 @@ export function FolderBrowser({ source, start, onPick, onClose }: { source: Sour
 }
 
 /** Splits "Attached files:" off a message sent from Noyce: the words, then the file paths. */
-export function splitAttachments(text: string): { body: string; files: string[] } {
+export function splitAttachments(raw: string): { body: string; files: string[] } {
+  // A message Noyce typed into Claude Code comes back as one paste; without unwrapping, its
+  // closing tag would read as the last file path.
+  const inner = unwrapWholePaste(raw);
+  const text = inner.includes('\n\nAttached files:\n') ? inner : raw;
   const at = text.lastIndexOf('\n\nAttached files:\n');
   if (at < 0) return { body: text, files: [] };
   const files = text.slice(at + 18).split('\n').map((l) => l.replace(/^- /, '').trim()).filter(Boolean);

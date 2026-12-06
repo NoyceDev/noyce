@@ -37,7 +37,7 @@ import { GitPane } from '../ui/GitPane';
 import { DockTargets, layoutText, MovePaneControl, OverviewDivider, OverviewLayout, paneLabels, paneTitles, PaneDragHandle, SplitDividers, startPaneDrag, usePaneDrop, useSplitPanes, type useWorkspaceLayout } from '../ui/WorkspaceLayout';
 import { Composer } from '../shell/Composer';
 import { SelectionToolbar } from '../ui/SelectionToolbar';
-import { ownWords, quoteBlocked, sideChatTitle, splitSideContext } from '../ui/side-chat';
+import { isSentMessage, ownWords, quoteBlocked, sideChatTitle, splitSideContext } from '../ui/side-chat';
 import { quoteIntoBox, SideChatBanner, SideChatStatus, SideContextChip, useSideChats } from '../ui/SideChat';
 import { McpSection } from '../shell/McpSection';
 import { DeviceSection } from '../shell/DeviceSection';
@@ -427,7 +427,7 @@ function useConversation({ source, chat, limits, onChanged, focusEventId = null,
     const seen = new Set(latest.map((m) => m.id));
     return [...older.filter((m) => !seen.has(m.id)), ...latest];
   }, [latest, older]);
-  const arrived = useCallback((p: Message) => (loaded || []).some((m) => m.role === 'user' && ownWords(m.text).trim() === p.text.trim() && Date.parse(m.at) >= Date.parse(p.at) - 120000), [loaded]);
+  const arrived = useCallback((p: Message) => (loaded || []).some((m) => m.role === 'user' && isSentMessage(m.text, p.text) && Date.parse(m.at) >= Date.parse(p.at) - 120000), [loaded]);
   useEffect(() => { setPending((list) => (list.some(arrived) ? list.filter((p) => !arrived(p)) : list)); }, [arrived]);
   useEffect(() => {
     if (sentAt === null) { sawRunning.current = false; return; }

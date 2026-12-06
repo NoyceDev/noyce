@@ -119,3 +119,19 @@ test('ordinary messages, and tags named in a sentence, are left alone',()=>{
     assert.equal(ownWords(text),text);
   }
 });
+
+test('a message Noyce typed into Claude Code matches its pending bubble',()=>{
+  const {isSentMessage,unwrapWholePaste}=module.exports;
+  const typed='Look at this:\n> quoted line\n\tcol a\tcol b';
+  for(const close of ['</pasted_content>','</pasted_content id="3ecc">']){
+    assert.ok(isSentMessage(`<pasted_content id="3ecc">\n${typed}\n${close}`,typed));
+  }
+  assert.ok(isSentMessage('Look at this:\r\n> quoted line\r\n    col a    col b',typed));
+  assert.ok(!isSentMessage('something else',typed));
+  assert.ok(!isSentMessage('',''));
+  const partial='Explain <pasted_content id="a">x</pasted_content>';
+  assert.equal(unwrapWholePaste(partial),partial);
+  const two='<pasted_content id="a">x</pasted_content> and <pasted_content id="b">y</pasted_content>';
+  assert.equal(unwrapWholePaste(two),two);
+  assert.equal(unwrapWholePaste('<pasted_content id="a">open'),'<pasted_content id="a">open');
+});
