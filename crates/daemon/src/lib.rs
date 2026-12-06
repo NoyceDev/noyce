@@ -863,14 +863,34 @@ pub(crate) async fn reopen_in_terminal(
             None => {}
         }
     }
-    let mut delivered = deliver_conversation_prompt_locked(db, id, text).await;
+    // Start the terminal app, then wait for its prompt. It can first ask a question (trust this
+    // folder, sign in): the command must not be typed into that screen, so stop and say so.
+    ensure_conversation_running(db, id).await?;
+    let command = text.split_whitespace().next().unwrap_or(text);
+    let mut delivered = Err(HandoffError::NotReady);
     // A fresh terminal app takes a few seconds to show its prompt.
     for _ in 0..40 {
+        // Same check the chat's setup banner uses; it answers a folder question for a trusted project.
+        let setup = session_setup::status(db, id).await;
+        if let Some(blocker) = setup.get("blocker").and_then(serde_json::Value::as_str) {
+            let agent = setup
+                .get("agent")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("The agent");
+            let question = match blocker {
+                "trust_folder" => "whether to trust this folder",
+                "permission" => "for permission",
+                _ => "a setup question",
+            };
+            return Err(HandoffError::Command(format!(
+                "The chat moved to the agent's terminal, but {agent} is asking {question} there first, so {command} was not run. Open the agent terminal, answer it, then type {command} again."
+            )));
+        }
+        delivered = deliver_conversation_prompt_locked(db, id, text).await;
         if !matches!(delivered, Err(HandoffError::NotReady | HandoffError::Busy)) {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-        delivered = deliver_conversation_prompt_locked(db, id, text).await;
     }
     delivered
 }
