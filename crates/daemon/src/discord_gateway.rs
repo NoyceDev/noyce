@@ -144,6 +144,8 @@ async fn session(
     }
     let mut beat = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
     let mut acked = true;
+    // Set once catch-up has handled what was missed; only then does listening time move on.
+    let caught_up = Arc::new(std::sync::atomic::AtomicBool::new(resume.is_some()));
     loop {
         let message = tokio::select! {
             message = socket.next() => message,
@@ -156,6 +158,9 @@ async fn session(
                     return Ok(End::Resume);
                 }
                 acked = false;
+                if caught_up.load(std::sync::atomic::Ordering::SeqCst) {
+                    crate::discord_catchup::mark_listening(&*db.lock().await);
+                }
                 let seq = resume.as_ref().and_then(|resume| resume.seq);
                 send(&mut socket, &json!({"op": 1, "d": seq})).await?;
                 continue;
@@ -199,6 +204,16 @@ async fn session(
                                 .as_str()
                                 .map_or_else(|| url.clone(), str::to_owned),
                         });
+                        // A fresh login missed whatever came while Noyce was away; a resumed
+                        // session gets it replayed by Discord instead.
+                        tokio::spawn(crate::discord_catchup::catch_up(
+                            db.clone(),
+                            endpoints.clone(),
+                            creds.clone(),
+                            token.to_owned(),
+                            bot_id.clone(),
+                            caught_up.clone(),
+                        ));
                         let servers = data["guilds"].as_array().map_or(0, Vec::len);
                         set_status(ConnectorKind::Discord, |status| {
                             status.state = "connected".into();

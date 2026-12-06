@@ -39,7 +39,7 @@ const SECTIONS = ['General', 'Agents', 'MCP servers', 'Bitbucket', 'GitLab', 'Ji
 export type SettingsSection = (typeof SECTIONS)[number];
 type Section = SettingsSection;
 /** What the website and phone can change; the rest is set on the desktop itself. */
-const ACCOUNT_SECTIONS: Section[] = ['Account', 'Devices and phone', 'Appearance', 'Notifications', 'Quick actions', 'Security'];
+const ACCOUNT_SECTIONS: Section[] = ['Account', 'Devices and phone', 'Appearance', 'Notifications', 'Quick actions', 'Security', 'Discord'];
 const phone = () => typeof window !== 'undefined' && window.matchMedia('(max-width: 720px)').matches;
 
 export function Row({ title, desc, children }: { title: string; desc?: ReactNode; children?: ReactNode }) {
@@ -81,7 +81,7 @@ export function Group({ title, children }: { title?: string; children: ReactNode
 }
 
 /** Step-by-step setup guides on noyce.dev for the integration sections. */
-const INTEGRATION_GUIDES: Record<string, string> = { Slack: 'slack-integration', Jira: 'jira-integration', GitLab: 'gitlab-integration', Bitbucket: 'bitbucket-integration', 'MCP servers': 'mcp-servers' };
+const INTEGRATION_GUIDES: Record<string, string> = { Slack: 'slack-integration', Discord: 'discord-integration', Jira: 'jira-integration', GitLab: 'gitlab-integration', Bitbucket: 'bitbucket-integration', 'MCP servers': 'mcp-servers' };
 
 /** Loads a desktop setting and offers a save that reloads it; errors show inline. */
 function useSetting<T>(api: DesktopApi | null, path: string) {
@@ -168,15 +168,15 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira }: {
           {section === 'Devices and phone' && source.kind === 'account' && <AccountDevices source={source} />}
           {section === 'Quick actions' && <QuickActions source={source} />}
           {section === 'Plugins' && <PluginsPanel source={source} />}
+          {section === 'Discord' && <DiscordSettings source={source} />}
           {section === 'Notifications' && <Notifications source={source} />}
-          {['Security', 'Quick actions', 'Notifications', 'Plugins'].includes(section) || (section === 'Account' && source.account) || (section === 'Devices and phone' && source.kind === 'account') ? null : !api && section !== 'Appearance' ? (
+          {['Security', 'Quick actions', 'Notifications', 'Plugins', 'Discord'].includes(section) || (section === 'Account' && source.account) || (section === 'Devices and phone' && source.kind === 'account') ? null : !api && section !== 'Appearance' ? (
             <p className="set-desc">Open Noyce on your desktop, or connect to it, to change this.</p>
           ) : (
             <>
               {section === 'General' && api && <General api={api} />}
               {section === 'Agents' && api && <><Agents api={api} />{source.kind === 'local' && onLaunched && <GenericCliSettings api={api} source={source} onLaunched={onLaunched} />}{source.kind === 'local' && <WorkersSettings source={source} />}</>}
               {section === 'Slack' && api && <SlackSettings api={api} />}
-              {section === 'Discord' && api && <DiscordSettings api={api} />}
               {section === 'MCP servers' && api && <McpServersSettings api={api} source={source} />}
               {section === 'Bitbucket' && api && <BitbucketSettings api={api} />}
               {section === 'Devices and phone' && api && <Devices api={api} source={source} onOpenAccount={() => setSection('Account')} />}

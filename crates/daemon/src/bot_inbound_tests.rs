@@ -76,6 +76,7 @@ fn endpoints(base: &str, home: &std::path::Path) -> Endpoints {
         github_api: base.to_owned(),
         linear_api: format!("{base}/graphql"),
         discord_api: base.to_owned(),
+        lease_api: base.to_owned(),
         home: home.to_path_buf(),
         dry_run: None,
     }
@@ -1416,6 +1417,7 @@ async fn live_linear_dry_run_reads_only() {
         github_api: "http://127.0.0.1:9".into(),
         linear_api: format!("{base}/graphql"),
         discord_api: "http://127.0.0.1:9".into(),
+        lease_api: "http://127.0.0.1:9".into(),
         home: home.path().to_path_buf(),
         dry_run: Some(recorded.clone()),
     };

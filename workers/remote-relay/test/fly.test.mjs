@@ -74,3 +74,14 @@ test('a second desktop is refused while the first is connected', async (t) => {
   assert.equal(first.readyState, Peer.OPEN);
   first.close();
 });
+
+test('bot leases: one computer holds it, another is refused and told who', async (t) => {
+  await relay(t);
+  const key = 'b'.repeat(64);
+  const post = (body) => fetch(`http://127.0.0.1:${PORT}/lease/${key}`, { method: 'POST', body: JSON.stringify(body) });
+  assert.equal((await post({ action: 'renew', holder: 'machine-aaaa', label: 'sealed' })).status, 200);
+  const refused = await post({ action: 'renew', holder: 'machine-bbbb', label: 'other' });
+  assert.equal(refused.status, 409);
+  assert.equal((await refused.json()).label, 'sealed');
+  assert.equal((await fetch(`http://127.0.0.1:${PORT}/lease/short`, { method: 'POST' })).status, 404);
+});

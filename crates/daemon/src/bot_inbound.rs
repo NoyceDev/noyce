@@ -96,6 +96,8 @@ pub(crate) struct Endpoints {
     pub linear_api: String,
     /// Discord REST API base, with the version (`https://discord.com/api/v10`).
     pub discord_api: String,
+    /// Noyce relay base for the one-computer-per-bot lease (`https://relay.noyce.dev`).
+    pub lease_api: String,
     /// Noyce home, where bot memory lives.
     pub home: std::path::PathBuf,
     /// Dry run: replies are recorded here instead of being posted. Only tests set it.
@@ -120,6 +122,7 @@ impl Default for Endpoints {
                 .ok()
                 .filter(|url| url.starts_with("http://127.0.0.1:"))
                 .unwrap_or_else(|| crate::discord::DEFAULT_API.to_owned()),
+            lease_api: crate::discord_lease::default_api(),
             home: noyce_platform::noyce_home(),
             dry_run: None,
         }
@@ -1517,6 +1520,10 @@ pub(crate) async fn notify_tick(
         tasks
             .iter()
             .filter(|task| task.reply_failures < MAX_REPLY_FAILURES)
+            // Only the computer running the Discord bot answers for it.
+            .filter(|task| {
+                task.connector != ConnectorKind::Discord || crate::discord_lease::active()
+            })
             .filter_map(|task| {
                 let origin = task.origin.clone()?;
                 let run = task
@@ -1710,7 +1717,7 @@ fn refusal_allowed(inbound: &Inbound) -> bool {
 // ---------------------------------------------------------------------------------------------
 // Background service.
 
-async fn load_secret(name: &'static str) -> Option<String> {
+pub(crate) async fn load_secret(name: &'static str) -> Option<String> {
     tokio::task::spawn_blocking(move || noyce_platform::secrets::load_secret(name))
         .await
         .ok()
@@ -1765,6 +1772,7 @@ pub(crate) async fn serve(db: Arc<Mutex<Database>>) {
     let mut creds_at: Option<Instant> = None;
     let mut slack: Option<(Vec<u8>, tokio::task::JoinHandle<()>)> = None;
     let mut discord: Option<(Vec<u8>, tokio::task::JoinHandle<()>)> = None;
+    let mut lease_at: Option<Instant> = None;
     let mut next_poll: HashMap<&'static str, Instant> = HashMap::new();
     let mut ticker = tokio::time::interval(Duration::from_secs(2));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -1848,7 +1856,38 @@ pub(crate) async fn serve(db: Arc<Mutex<Database>>) {
         let discord_on = connectors
             .iter()
             .any(|c| c.kind == ConnectorKind::Discord && c.enabled && c.intake);
-        if discord_on {
+        if discord_on
+            && let Some(token) = creds.discord.as_deref()
+            && (crate::discord_lease::takeover_pending()
+                || lease_at.is_none_or(|at| at.elapsed() >= crate::discord_lease::RENEW_EVERY))
+        {
+            lease_at = Some(Instant::now());
+            crate::discord_lease::tick(&http(), &endpoints.lease_api, &endpoints.home, token).await;
+        }
+        let elsewhere = discord_on && creds.discord.is_some() && !crate::discord_lease::active();
+        if elsewhere {
+            if let Some((_, handle)) = discord.take() {
+                handle.abort();
+            }
+            let lease = crate::discord_lease::snapshot();
+            set_status(ConnectorKind::Discord, |status| {
+                *status = ConnectorStatus {
+                    state: "standby".into(),
+                    detail: match lease["role"].as_str() {
+                        Some("switching") => "Switching to this computer".into(),
+                        Some("free") => "Not running on any computer. Choose Use on this machine in Settings, Discord.".into(),
+                        Some("standby") => format!(
+                            "Active on {}. This computer does not answer.",
+                            lease["other"].as_str().unwrap_or("another computer")
+                        ),
+                        _ => "Checking which computer runs this bot".into(),
+                    },
+                    last_error: lease["message"].as_str().map(str::to_owned),
+                    recovery: lease["recovery"].as_str().map(str::to_owned),
+                    ..ConnectorStatus::default()
+                };
+            });
+        } else if discord_on {
             let print = fingerprint(&[creds.discord.as_deref()]);
             let restart = discord
                 .as_ref()

@@ -2,7 +2,9 @@
  * Zero-Knowledge E2EE Relay Worker for Noyce Remote Companion.
  * Forwards sealed ciphertext frames between paired desktop and mobile peers.
  * Never inspects or stores message content.
+ * Also keeps bot leases (which one computer runs a chat bot), keyed by a token HMAC.
  */
+import { applyLease, LEASE_PATH, MAX_BODY } from '../fly/lease.mjs';
 
 export default {
   async fetch(request, env) {
@@ -12,6 +14,15 @@ export default {
       return new Response(JSON.stringify({ ok: true, service: 'gnomcode-remote-relay' }), {
         headers: { 'Content-Type': 'application/json' },
       });
+    }
+
+    const lease = url.pathname.match(LEASE_PATH);
+    if (lease) {
+      if (request.method !== 'POST') return new Response('Method Not Allowed', { status: 405 });
+      const text = await request.text();
+      if (text.length > MAX_BODY) return new Response('Too Large', { status: 413 });
+      const box = env.BOT_LEASE.get(env.BOT_LEASE.idFromName(lease[1]));
+      return box.fetch(new Request('https://lease/', { method: 'POST', body: text }));
     }
 
     // Match route: /relay/:roomId
@@ -81,5 +92,22 @@ export class RelayRoom {
     server.addEventListener('error', cleanup);
 
     return new Response(null, { status: 101, webSocket: client });
+  }
+}
+
+/** One bot lease, stored durably so a Worker restart keeps it. */
+export class BotLease {
+  constructor(state) {
+    this.storage = state.storage;
+  }
+
+  async fetch(request) {
+    let body;
+    try { body = await request.json(); } catch { body = null; }
+    if (!body) return Response.json({ error: 'bad_body' }, { status: 400 });
+    const { status, body: answer, next } = applyLease(await this.storage.get('lease'), body, Date.now());
+    if (next === null) await this.storage.delete('lease');
+    else if (next) await this.storage.put('lease', next);
+    return Response.json(answer, { status, headers: { 'Cache-Control': 'no-store' } });
   }
 }

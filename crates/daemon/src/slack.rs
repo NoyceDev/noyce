@@ -720,11 +720,14 @@ pub(crate) async fn session_project(
 
 /// Fire-and-forget delivery of a metadata-only event for real agent activity.
 ///
-/// Loads settings and the keychain secret, then sends through a process-wide
+/// Also hands the event to Discord notifications. For Slack: loads settings and the keychain
+/// secret, then sends through a process-wide
 /// notifier so dedupe and `Retry-After` cooldowns are shared. Failures are
 /// logged without secrets and never affect the caller.
 pub(crate) fn dispatch(db: std::sync::Arc<Mutex<noyce_store::Database>>, event: SlackEvent) {
     static NOTIFIER: std::sync::OnceLock<SlackNotifier> = std::sync::OnceLock::new();
+    // The same metadata-only events go to Discord when it is set up there.
+    crate::discord_notify::dispatch(db.clone(), event.clone());
     tokio::spawn(async move {
         let settings = match db.lock().await.get_slack_settings() {
             Ok(settings) => settings,
