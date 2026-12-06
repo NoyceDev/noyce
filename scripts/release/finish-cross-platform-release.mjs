@@ -53,6 +53,12 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const dryRun = process.argv.includes('--dry-run');
 const skipPublish = process.argv.includes('--no-publish');
+// --package-run <id> --npm-run <id>: reuse build runs already started on main
+// (e.g. while the Windows packaging ran) instead of triggering new ones.
+const argValue = (name) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : undefined; };
+const givenPackageRun = argValue('--package-run');
+const givenNpmRun = argValue('--npm-run');
+if (Boolean(givenPackageRun) !== Boolean(givenNpmRun)) throw new Error('Pass both --package-run and --npm-run, or neither.');
 
 function log(step, message) {
   console.log(`[release ${step}] ${message}`);
@@ -182,7 +188,12 @@ function spinWait(ms) {
 
 log('build', 'triggering ci.yml (package=true) and npm-release-build.yml');
 let packageRunId = dryRun ? null : null;
-if (!dryRun) {
+if (!dryRun && givenPackageRun) {
+  packageRunId = givenPackageRun;
+  log('build', `reusing ci.yml run ${packageRunId} and npm-release-build.yml run ${givenNpmRun}`);
+  execFileSync('gh', ['run', 'watch', String(packageRunId), '--exit-status'], { cwd: root, stdio: 'inherit' });
+  execFileSync('gh', ['run', 'watch', String(givenNpmRun), '--exit-status'], { cwd: root, stdio: 'inherit' });
+} else if (!dryRun) {
   const before = latestRunId('ci.yml');
   run('gh', ['workflow', 'run', 'ci.yml', '--ref', 'main', '-f', 'package=true'], { mutates: true });
   run('gh', ['workflow', 'run', 'npm-release-build.yml', '--ref', 'main'], { mutates: true });
@@ -202,7 +213,7 @@ if (!dryRun) {
 // --- Step 2: download and assemble npm platform packages ---
 if (!dryRun) {
   run('gh', ['run', 'download', String(packageRunId), '--dir', artifacts]);
-  run('gh', ['run', 'download', String(latestRunId('npm-release-build.yml').databaseId), '--dir', artifacts]);
+  run('gh', ['run', 'download', String(givenNpmRun || latestRunId('npm-release-build.yml').databaseId), '--dir', artifacts]);
 
   const extracted = path.join(stage, 'extract');
   mkdirSync(extracted, { recursive: true });

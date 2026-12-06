@@ -20,7 +20,8 @@ if ($corner.R -ne 5 -or $corner.G -ne 5 -or $corner.B -ne 5 -or $corner.A -ne 25
 $markPixels=@(for ($y=0;$y -lt 32;$y++) { for ($x=0;$x -lt 32;$x++) { $pixel=$baseBitmap.GetPixel($x,$y); if ($pixel.R -gt 200 -and $pixel.G -lt 140 -and $pixel.B -lt 90) { [pscustomobject]@{X=$x;Y=$y} } } })
 $boundsX=$markPixels | Measure-Object X -Minimum -Maximum
 $boundsY=$markPixels | Measure-Object Y -Minimum -Maximum
-if ($markPixels.Count -eq 0 -or $boundsX.Minimum -lt 8 -or $boundsY.Minimum -lt 8 -or ($boundsX.Maximum-$boundsX.Minimum+1) -gt 17 -or ($boundsY.Maximum-$boundsY.Minimum+1) -gt 17) { throw 'Windows mark must use the centered 0.65x asset scale' }
+# 0.65 x 32 = 21 px mark, inset 5 px; allow one pixel of antialiasing at each edge.
+if ($markPixels.Count -eq 0 -or $boundsX.Minimum -lt 5 -or $boundsY.Minimum -lt 5 -or $boundsX.Maximum -gt 26 -or $boundsY.Maximum -gt 26 -or ($boundsX.Maximum-$boundsX.Minimum+1) -gt 21 -or ($boundsY.Maximum-$boundsY.Minimum+1) -gt 21 -or [Math]::Abs($boundsX.Minimum-(31-$boundsX.Maximum)) -gt 2 -or [Math]::Abs($boundsY.Minimum-(31-$boundsY.Maximum)) -gt 2) { throw 'Windows mark must use the centered 0.65x asset scale' }
 $baseBitmap.Dispose()
 $baseIcon.Dispose()
 $baseIcon=New-Object System.Drawing.Icon((Join-Path $PSScriptRoot '../scripts/noyce-tray.ico'),32,32)
