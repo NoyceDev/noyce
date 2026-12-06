@@ -1239,6 +1239,12 @@ pub async fn run_pty_host_with_env(
                 command.env(key, value);
             }
         }
+        // wsl.exe itself carries the inherited `WSLENV` variables across: path ones need `/p`.
+        if wsl::target(repo).is_some()
+            && let Some(list) = wsl::inherited_wslenv()
+        {
+            command.env("WSLENV", list);
+        }
         if matches!(agent, "claude" | "claude-code") {
             for key in noyce_platform::executables::CLAUDE_PARENT_ENV_VARS {
                 command.env_remove(key);

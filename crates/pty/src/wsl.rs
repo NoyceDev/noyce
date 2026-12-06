@@ -49,7 +49,7 @@ pub fn wrap_with_env(
     ];
     if !env.is_empty() {
         arguments.push("env".to_owned());
-        for (key, value) in env {
+        for (key, value) in linux_env(env) {
             if !key.is_empty()
                 && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
                 && !value.contains('\0')
@@ -64,6 +64,85 @@ pub fn wrap_with_env(
         executable: "wsl.exe".to_owned(),
         arguments,
     })
+}
+
+/// Variables whose value is one folder or file. When Windows forwards them through `WSLENV`
+/// they need the `/p` flag, or the agent inside WSL gets a `C:\...` path it cannot use.
+pub const PATH_VARIABLES: &[&str] = &[
+    "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME",
+    "GEMINI_HOME",
+    "NOYCE_HOME",
+    "OPENCODE_CONFIG",
+    "OPENCODE_CONFIG_DIR",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+    "XDG_CACHE_HOME",
+];
+
+/// A `WSLENV` list with `/p` added to every entry in `path_keys` that has no flags yet, so
+/// Windows translates those paths at the WSL boundary. Entries with flags are left as set.
+#[must_use]
+pub fn wslenv_with_paths(list: &str, path_keys: &[&str]) -> String {
+    list.split(':')
+        .filter(|item| !item.is_empty())
+        .map(|item| {
+            if !item.contains('/') && (PATH_VARIABLES.contains(&item) || path_keys.contains(&item))
+            {
+                format!("{item}/p")
+            } else {
+                item.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+/// This process's `WSLENV` with `/p` on every known path variable, for the `wsl.exe` it starts;
+/// `None` when it has none.
+#[must_use]
+pub fn inherited_wslenv() -> Option<String> {
+    std::env::var("WSLENV")
+        .ok()
+        .filter(|list| !list.is_empty())
+        .map(|list| wslenv_with_paths(&list, &[]))
+}
+
+/// The environment as an agent inside WSL needs it: a value that is one Windows drive path
+/// (`D:\work\.claude`) becomes its `/mnt/d/...` form, and `WSLENV` marks those variables, and
+/// every known path variable, with `/p` so they turn back into Windows paths for a Windows
+/// program the agent runs through interop. Other values pass unchanged.
+#[must_use]
+pub fn linux_env(env: &[(String, String)]) -> Vec<(String, String)> {
+    let windows_path = |value: &str| {
+        let bytes = value.as_bytes();
+        bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && (bytes[2] == b'\\' || bytes[2] == b'/')
+            && !value.contains(';')
+    };
+    let mut converted: Vec<&str> = Vec::new();
+    let mut out: Vec<(String, String)> = env
+        .iter()
+        .map(|(key, value)| {
+            if windows_path(value)
+                && let Some(linux) = noyce_platform::wsl::windows_to_wsl_path(value)
+            {
+                converted.push(key.as_str());
+                (key.clone(), linux)
+            } else {
+                (key.clone(), value.clone())
+            }
+        })
+        .collect();
+    for (key, value) in &mut out {
+        if key == "WSLENV" {
+            *value = wslenv_with_paths(value, &converted);
+        }
+    }
+    out
 }
 
 /// `wsl.exe -d <distro> --exec sh -c 'command -v "$1"' sh <agent>`: the same non-login
@@ -202,6 +281,46 @@ mod tests {
                 "CLAUDE_CONFIG_DIR=/home/a/.claude-work",
                 "claude"
             ]
+        );
+    }
+
+    #[test]
+    fn windows_paths_reach_wsl_in_their_linux_form() {
+        let env = linux_env(&[
+            ("CLAUDE_CONFIG_DIR".into(), r"D:\work\.claude".into()),
+            ("CODEX_HOME".into(), "C:/Users/a/.codex".into()),
+            ("NOYCE_HOST_SESSION_ID".into(), "host-1".into()),
+            ("SOME_LIST".into(), r"C:\a;C:\b".into()),
+            (
+                "WSLENV".into(),
+                "NOYCE_HOST_SESSION_ID:CLAUDE_CONFIG_DIR:GEMINI_HOME:FOO/u".into(),
+            ),
+        ]);
+        let get = |k: &str| {
+            env.iter()
+                .find(|(key, _)| key == k)
+                .map(|(_, v)| v.as_str())
+        };
+        assert_eq!(get("CLAUDE_CONFIG_DIR"), Some("/mnt/d/work/.claude"));
+        assert_eq!(get("CODEX_HOME"), Some("/mnt/c/Users/a/.codex"));
+        assert_eq!(get("NOYCE_HOST_SESSION_ID"), Some("host-1"));
+        assert_eq!(get("SOME_LIST"), Some(r"C:\a;C:\b"));
+        assert_eq!(
+            get("WSLENV"),
+            Some("NOYCE_HOST_SESSION_ID:CLAUDE_CONFIG_DIR/p:GEMINI_HOME/p:FOO/u")
+        );
+        let cmd = wrap_with_env("Ubuntu", "/w", &agent("claude", &[]), &env).expect("ok");
+        assert!(
+            cmd.arguments
+                .contains(&"CLAUDE_CONFIG_DIR=/mnt/d/work/.claude".to_owned())
+        );
+    }
+
+    #[test]
+    fn wslenv_marks_only_unflagged_path_variables() {
+        assert_eq!(
+            wslenv_with_paths("A:CODEX_HOME:NOYCE_HOME/up::X", &["X"]),
+            "A:CODEX_HOME/p:NOYCE_HOME/up:X/p"
         );
     }
 }

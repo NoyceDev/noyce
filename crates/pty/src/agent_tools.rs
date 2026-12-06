@@ -52,7 +52,11 @@ pub fn launch_env(session_id: &str, wsl: bool, forwarded: Option<&str>) -> Vec<(
             Some(list) => format!("{list}:{SESSION_ENV}"),
             None => SESSION_ENV.to_owned(),
         };
-        env.push(("WSLENV".to_owned(), list));
+        // Inherited path variables must cross as paths, not raw `C:\...` text.
+        env.push((
+            "WSLENV".to_owned(),
+            crate::wsl::wslenv_with_paths(&list, &[]),
+        ));
     }
     env
 }
