@@ -90,3 +90,7 @@ npm/platform/*/LICENSE
 npm/platform/*/THIRD_PARTY_NOTICES.html
 web/tsconfig.tsbuildinfo
 web/test-results/
+.gnomcode/
+
+# Impeccable design tool working files
+.impeccable/
