@@ -187,6 +187,27 @@ export function redockOverview(layout: Layout, edge: DockEdge, rawRatio: number)
 }
 
 /** Tool panes are the file, diff and terminal views, including every open file and terminal. */
+/**
+ * Where Overview sits, read from the grid itself (drag and drop moves panes without touching any
+ * stored edge). Null when it is not against one side, for example between two panes.
+ */
+export function overviewEdge(grid: GridModel): DockEdge | null {
+  const cell = grid.cells.find((c) => c.tabs.includes('overview'));
+  if (!cell) return null;
+  const rows = [...new Set(grid.cells.flatMap((c) => Array.from({ length: c.rowSpan }, (_, i) => c.row + i)))].sort((a, b) => a - b);
+  const spansAll = rows.every((r) => r >= cell.row && r < cell.row + cell.rowSpan);
+  if (spansAll && grid.cells.length > 1) {
+    const cols = grid.cells.map((c) => c.col);
+    if (cell.col === Math.min(...cols)) return 'left';
+    if (cell.col === Math.max(...cols)) return 'right';
+    return null;
+  }
+  const alone = grid.cells.every((c) => c === cell || c.row + c.rowSpan <= cell.row || c.row >= cell.row + cell.rowSpan);
+  if (alone && cell.row === rows[0]) return 'top';
+  if (alone && cell.row + cell.rowSpan - 1 === rows[rows.length - 1]) return 'bottom';
+  return null;
+}
+
 export function isToolPane(pane: WorkspacePane): boolean {
   return pane === 'file' || pane === 'diff' || pane === 'terminal' || pane.startsWith('file:') || pane.startsWith('terminal:');
 }
@@ -425,6 +446,18 @@ export type ComputedGrid = {
   rowDividers: RowDivider[];
 };
 
+/** Every stored cell crossing row `r`, in column order: the order its weights are stored in. */
+function storedRowCells(grid: GridModel, r: number): GridCell[] {
+  return grid.cells.filter((c) => c.row <= r && c.row + c.rowSpan > r).sort((a, b) => a.col - b.col);
+}
+
+/** The stored weight of `cell` in row `r`, found by its place among all the row's cells. */
+function storedWeight(grid: GridModel, r: number, cell: GridCell): number | undefined {
+  const all = storedRowCells(grid, r);
+  const idx = all.findIndex((c) => c.row === cell.row && c.col === cell.col);
+  return idx >= 0 ? grid.rowColWeights[r]?.[idx] ?? 1 / all.length : undefined;
+}
+
 export function computeGridLayout(grid: GridModel, open: ReadonlySet<WorkspacePane>, maxCols = GRID_LIMIT): ComputedGrid {
   let visible = grid.cells
     .map((c) => ({ ...c, tabs: c.tabs.filter((t) => open.has(t)) }))
@@ -476,7 +509,7 @@ export function computeGridLayout(grid: GridModel, open: ReadonlySet<WorkspacePa
     if (spannedActive.length > 1) {
       const rowCells = visible.filter((c) => c.row <= cell.row && c.row + c.rowSpan > cell.row).sort((a, b) => a.col - b.col);
       const idx = rowCells.indexOf(cell);
-      const weights = normalizeWeights(rowCells.map((_, i) => grid.rowColWeights[cell.row]?.[i] ?? 1 / rowCells.length));
+      const weights = normalizeWeights(rowCells.map((c) => storedWeight(grid, cell.row, c) ?? 1 / rowCells.length));
       const widthPct = Math.max(MIN_RATIO, Math.min(1 - MIN_RATIO, weights[idx] ?? 0.3)) * 100;
       spanningWidths.set(cell, { side: idx === 0 ? 'left' : 'right', widthPct });
     }
@@ -500,11 +533,12 @@ export function computeGridLayout(grid: GridModel, open: ReadonlySet<WorkspacePa
       else rightReserved += info.widthPct;
     }
     const availW = Math.max(MIN_RATIO * 100, 100 - leftOffset - rightReserved);
+    // Scale the shown cells to the full width first, then apply the minimum: hidden or stale cells
+    // can hold most of a row's stored weight, and clamping the raw weights made every shown cell
+    // equal, so the divider seemed stuck.
     const localWeights = localCells.length
-      ? normalizeWeights(localCells.map((c) => {
-          const idx = rowCells.indexOf(c);
-          return Math.max(MIN_RATIO, grid.rowColWeights[r]?.[idx] ?? 1 / rowCells.length);
-        }))
+      ? normalizeWeights(normalizeWeights(localCells.map((c) => storedWeight(grid, r, c) ?? 1 / rowCells.length))
+        .map((w) => Math.max(localCells.length > 1 ? MIN_RATIO : 1, w)))
       : [];
 
     const orderedCells = [
@@ -602,22 +636,32 @@ export function computeGridLayout(grid: GridModel, open: ReadonlySet<WorkspacePa
   return { cells: computedCells, colDividers, rowDividers };
 }
 
-export function resizeGridColumn(grid: GridModel, row: number, dividerIndex: number, nextPairRatio: number): GridModel {
-  const rowCells = grid.cells.filter((c) => c.row <= row && c.row + c.rowSpan > row).sort((a, b) => a.col - b.col);
-  if (dividerIndex < 0 || dividerIndex >= rowCells.length - 1) return grid;
+/**
+ * Resizes the two cells either side of a column divider. `between` names the divider by the panes
+ * it separates, as drawn; a bare index counts every stored cell in the row (older callers). The
+ * minimum is the on-screen minimum, scaled to the share of the row the shown cells hold.
+ */
+export function resizeGridColumn(grid: GridModel, row: number, between: number | { left: WorkspacePane; right: WorkspacePane; open?: ReadonlySet<WorkspacePane> }, nextPairRatio: number): GridModel {
+  const rowCells = storedRowCells(grid, row);
+  const leftIndex = typeof between === 'number' ? between : rowCells.findIndex((c) => c.tabs.includes(between.left));
+  const rightIndex = typeof between === 'number' ? between + 1 : rowCells.findIndex((c) => c.tabs.includes(between.right));
+  if (leftIndex < 0 || rightIndex < 0 || leftIndex === rightIndex || leftIndex >= rowCells.length || rightIndex >= rowCells.length) return grid;
+  const dividerIndex = leftIndex;
   const weights = normalizeWeights(rowCells.map((_, i) => grid.rowColWeights[row]?.[i] ?? 1 / rowCells.length));
-  const pairSum = weights[dividerIndex] + weights[dividerIndex + 1];
-  const minSide = Math.min(MIN_RATIO, pairSum * 0.45);
+  const pairSum = weights[leftIndex] + weights[rightIndex];
+  const open = typeof between === 'number' ? undefined : between.open;
+  const shownShare = open ? rowCells.reduce((sum, c, i) => (c.tabs.some((t) => open.has(t)) ? sum + weights[i] : sum), 0) || pairSum : 1;
+  const minSide = Math.min(MIN_RATIO * shownShare, pairSum * 0.45);
   const clampedLeft = Math.max(minSide, Math.min(pairSum - minSide, nextPairRatio * pairSum));
   const nextWeights = [...weights];
-  nextWeights[dividerIndex] = clampedLeft;
-  nextWeights[dividerIndex + 1] = pairSum - clampedLeft;
+  nextWeights[leftIndex] = clampedLeft;
+  nextWeights[rightIndex] = pairSum - clampedLeft;
 
   const rowColWeights = grid.rowColWeights.map((weights) => [...weights]);
   rowColWeights[row] = nextWeights;
 
   // Keep any multi-row spanning cell's width synchronized across its spanned rows.
-  for (const idx of [dividerIndex, dividerIndex + 1]) {
+  for (const idx of [dividerIndex, rightIndex]) {
     const cell = rowCells[idx];
     if (cell.rowSpan > 1) {
       const targetW = nextWeights[idx];
