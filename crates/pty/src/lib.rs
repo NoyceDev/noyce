@@ -117,7 +117,8 @@ pub fn launch_command(
         other => return Err(Error::UnsupportedAgent(other.to_owned())),
     };
     let mut arguments = Vec::new();
-    if let Some(model) = model {
+    // `@default` is the catalog's "provider default" entry, not a CLI model id: omit `--model`.
+    if let Some(model) = model.filter(|model| *model != "@default") {
         if model.is_empty() || model.starts_with('-') {
             return Err(Error::InvalidModel(model.to_owned()));
         }
@@ -142,9 +143,13 @@ fn launch_with_effort(
     };
     if let Some(effort) = effort {
         validate_effort(agent, effort)?;
-        launch
-            .arguments
-            .extend(["-c".into(), format!("model_reasoning_effort=\"{effort}\"")]);
+        if matches!(agent, "claude" | "claude-code") {
+            launch.arguments.extend(["--effort".into(), effort.into()]);
+        } else {
+            launch
+                .arguments
+                .extend(["-c".into(), format!("model_reasoning_effort=\"{effort}\"")]);
+        }
     }
     Ok(launch)
 }
@@ -391,11 +396,13 @@ fn with_attachment_access(
 }
 
 fn validate_effort(agent: &str, effort: &str) -> Result<(), Error> {
-    if agent == "codex"
-        && matches!(
-            effort,
-            "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra"
-        )
+    if (matches!(agent, "claude" | "claude-code")
+        && matches!(effort, "low" | "medium" | "high" | "xhigh" | "max"))
+        || (agent == "codex"
+            && matches!(
+                effort,
+                "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra"
+            ))
     {
         Ok(())
     } else {
@@ -2077,6 +2084,14 @@ async fn host_input_handler(
     if body.is_empty() {
         return StatusCode::BAD_REQUEST;
     }
+    if body.as_ref() == b"/compact"
+        && state
+            .turn
+            .as_ref()
+            .is_some_and(|turn| turn.busy.load(Ordering::Relaxed))
+    {
+        return StatusCode::CONFLICT;
+    }
     // A Gnomcode 1.x daemon still talking to this host sends the old header name.
     if let Some(request_id) = headers
         .get("x-noyce-request-id")
@@ -2100,7 +2115,9 @@ async fn host_input_handler(
             state.agent.as_str(),
             "antigravity" | "agy" | "codex" | "claude" | "claude-code"
         )
-        && (body.starts_with(b"\x1b[200~") || body.starts_with(b"/model "))
+        && (body.starts_with(b"\x1b[200~")
+            || body.starts_with(b"/model ")
+            || body.as_ref() == b"/compact")
         && state.scrollback.lock().map_or(true, |output| {
             let rows = output.screen_rows();
             output.total_bytes == output.live_start
@@ -2871,6 +2888,30 @@ pub async fn send_prompt(record: &SessionRecord, text: &str) -> Result<(), Error
     send_input(record, b"\r").await
 }
 
+/// Whether the native CLI has a compact-context command. Unknown terminal agents opt out.
+#[must_use]
+pub fn supports_compact(agent: &str) -> bool {
+    matches!(
+        agent,
+        "claude" | "claude-code" | "codex" | "antigravity" | "agy" | "opencode"
+    )
+}
+
+/// Submits the agent's native compact command without pasting it as a user message.
+/// Protocol hosts translate Codex's command into its native RPC; ACP accepts slash commands.
+/// The acknowledgement means delivery, not successful compaction; the agent reports the result.
+///
+/// # Errors
+/// Returns an error for unsupported agents, a blocked composer or failed input delivery.
+pub async fn compact(record: &SessionRecord) -> Result<(), Error> {
+    if !supports_compact(&record.agent) {
+        return Err(Error::UnsupportedAgent(record.agent.clone()));
+    }
+    send_input(record, b"/compact").await?;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    send_input(record, b"\r").await
+}
+
 /// Sends a bare Enter key only if the PTY's rendered screen proves `prompt` is still
 /// sitting unsubmitted in the composer and no dialog is open (`Ok(false)` otherwise).
 ///
@@ -3177,6 +3218,110 @@ pub async fn send_input_with_id(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_default_model_entry_omits_the_model_flag_for_every_agent() {
+        for agent in [
+            "claude",
+            "claude-code",
+            "codex",
+            "antigravity",
+            "agy",
+            "opencode",
+        ] {
+            let command = launch_command(agent, Path::new("."), Some("@default")).unwrap();
+            assert!(
+                !command
+                    .arguments
+                    .iter()
+                    .any(|arg| arg == "--model" || arg == "@default"),
+                "{agent}"
+            );
+            let chosen = launch_command(agent, Path::new("."), Some("chosen-model")).unwrap();
+            assert!(
+                chosen.arguments.iter().any(|arg| arg == "chosen-model"),
+                "{agent}"
+            );
+        }
+    }
+
+    #[test]
+    fn claude_effort_is_a_per_launch_flag_including_resumes() {
+        for agent in ["claude", "claude-code"] {
+            for resume in [None, Some("native-session")] {
+                let command =
+                    launch_with_effort(agent, Path::new("."), Some("opus"), resume, Some("max"))
+                        .unwrap();
+                assert!(
+                    command
+                        .arguments
+                        .windows(2)
+                        .any(|pair| pair == ["--effort", "max"])
+                );
+                assert!(
+                    !command
+                        .arguments
+                        .iter()
+                        .any(|arg| arg.contains("model_reasoning_effort"))
+                );
+            }
+            assert!(validate_effort(agent, "minimal").is_err());
+            assert!(validate_effort(agent, "high --yolo").is_err());
+        }
+        assert!(validate_effort("antigravity", "high").is_err());
+    }
+
+    #[tokio::test]
+    async fn compact_sends_a_native_command_without_bracketed_paste() {
+        let received = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+        let capture = Arc::clone(&received);
+        let app = Router::new().route(
+            "/input",
+            post(move |body: axum::body::Bytes| {
+                capture.lock().unwrap().push(body.to_vec());
+                async { StatusCode::OK }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let record = SessionRecord {
+            session_id: "compact-test".into(),
+            agent: "claude-code".into(),
+            repo_path: ".".into(),
+            model: None,
+            host_pid: 0,
+            child_pid: 0,
+            port: listener.local_addr().unwrap().port(),
+            token: "test-only".into(),
+            started_at: String::new(),
+            native_id: None,
+            first_input_at: None,
+        };
+        let server = tokio::spawn(async { axum::serve(listener, app).await.unwrap() });
+        compact(&record).await.unwrap();
+        assert_eq!(
+            *received.lock().unwrap(),
+            [b"/compact".to_vec(), b"\r".to_vec()]
+        );
+        for agent in [
+            "claude",
+            "claude-code",
+            "codex",
+            "antigravity",
+            "agy",
+            "opencode",
+        ] {
+            assert!(supports_compact(agent));
+        }
+        assert!(!supports_compact("terminal"));
+        assert!(!supports_compact("generic-cli:unknown"));
+        let unsupported = SessionRecord {
+            agent: "terminal".into(),
+            ..record
+        };
+        assert!(compact(&unsupported).await.is_err());
+        assert_eq!(received.lock().unwrap().len(), 2);
+        server.abort();
+    }
 
     #[test]
     fn persisted_scrollback_is_bounded_and_restores_only_its_tail() {
@@ -3548,6 +3693,18 @@ mod tests {
         assert!(cancel_rx.try_recv().is_err());
 
         busy.store(true, Ordering::Relaxed);
+        let compact = host_input_handler(
+            headers.clone(),
+            State(Arc::clone(&protocol)),
+            axum::body::Bytes::from_static(b"/compact"),
+        )
+        .await;
+        assert_eq!(
+            compact,
+            StatusCode::CONFLICT,
+            "compaction must not queue behind a running turn"
+        );
+        assert!(_input_rx.try_recv().is_err());
         let running = host_interrupt_handler(headers.clone(), State(protocol)).await;
         assert_eq!(running, StatusCode::OK);
         assert!(cancel_rx.try_recv().is_ok(), "the driver is told to cancel");

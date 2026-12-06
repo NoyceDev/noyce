@@ -210,6 +210,9 @@ pub(crate) async fn allows_effort(agent: &str, model: Option<&str>, effort: &str
     let Some(model) = model else {
         return false;
     };
+    if matches!(agent, "claude" | "claude-code") {
+        return crate::model_catalog::claude_allows_effort(model, effort).await;
+    }
     let (agent, model, effort) = (agent.to_owned(), model.to_owned(), effort.to_owned());
     tokio::task::spawn_blocking(move || {
         available_models().iter().any(|entry| {

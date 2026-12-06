@@ -883,6 +883,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           mention={mention}
           draftKey={chat.hostedId || chat.id}
           sessionId={chat.id}
+          onOpenTerminal={openTerminal}
           canSchedule
           limits={limits}
           origin={chatOrigin}

@@ -184,7 +184,8 @@ pub fn clean_native_id(raw: &str) -> Option<&str> {
 #[must_use]
 pub fn select_resume_plan(agent: &str, native_id: Option<&str>, model: Option<&str>) -> ResumePlan {
     let valid_id = native_id.and_then(clean_native_id);
-    let safe_model = model.filter(|m| !m.is_empty() && !m.starts_with('-'));
+    // `@default` is the catalog's provider-default entry, never a CLI model id.
+    let safe_model = model.filter(|m| !m.is_empty() && !m.starts_with('-') && *m != "@default");
 
     match agent {
         "claude" | "claude-code" => {
@@ -479,6 +480,15 @@ mod tests {
         let no_id = select_resume_plan("claude-code", None, Some("claude-sonnet-4-5"));
         assert_eq!(no_id.executable, "claude");
         assert_eq!(no_id.arguments, vec!["--model", "claude-sonnet-4-5"]);
+        for agent in ["claude-code", "codex", "antigravity"] {
+            let default = select_resume_plan(agent, None, Some("@default"));
+            assert!(
+                !default
+                    .arguments
+                    .iter()
+                    .any(|a| a == "--model" || a == "@default")
+            );
+        }
         assert!(no_id.fresh_start);
         assert!(no_id.notice.is_some());
 

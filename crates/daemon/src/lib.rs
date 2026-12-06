@@ -20,6 +20,7 @@ mod bot_publish;
 mod bots;
 mod browser_commands;
 pub(crate) mod changes;
+mod chat_controls;
 mod chat_export;
 mod chat_images;
 mod claude_token;
