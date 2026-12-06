@@ -58,6 +58,47 @@ pub fn home_override() -> Option<PathBuf> {
     .map(|value| PathBuf::from(value.trim()))
 }
 
+fn is_cargo_build_path(exe: &Path) -> bool {
+    let mut prev: Option<&str> = None;
+    for component in exe.components().rev() {
+        let Some(name) = component.as_os_str().to_str() else {
+            prev = None;
+            continue;
+        };
+        if (name == "target" || name.ends_with("-target") || name.ends_with("-wintarget"))
+            && matches!(prev, Some("debug" | "release"))
+        {
+            return true;
+        }
+        prev = Some(name);
+    }
+    false
+}
+
+/// Pure check for [`is_isolated_or_dev_copy`], taking the `NOYCE_HOME` override, executable
+/// path, and `debug_assertions` flag explicitly for unit testing.
+#[must_use]
+pub fn is_isolated_or_dev_copy_for(
+    home_override: Option<&Path>,
+    exe: Option<&Path>,
+    debug_build: bool,
+) -> bool {
+    home_override.is_some() || debug_build || exe.is_some_and(is_cargo_build_path)
+}
+
+/// Whether this process is running an isolated `NOYCE_HOME` or dev/test copy rather than the
+/// user's installed Noyce, so it must not modify the user's global agent config files.
+#[must_use]
+pub fn is_isolated_or_dev_copy() -> bool {
+    let override_dir = home_override();
+    let exe = env::current_exe().ok();
+    is_isolated_or_dev_copy_for(
+        override_dir.as_deref(),
+        exe.as_deref(),
+        cfg!(debug_assertions),
+    )
+}
+
 /// Moves `~/.gnomcode` to `~/.noyce` once, unless the data folder is overridden.
 ///
 /// # Errors
@@ -1848,5 +1889,40 @@ mod profile_tests {
             .output()
             .expect("child");
         assert!(output.status.success());
+    }
+
+    #[test]
+    fn isolated_or_dev_copy_detects_override_debug_and_cargo_targets() {
+        let installed = Path::new(r"C:\Program Files\Noyce\noyce.exe");
+        assert!(!super::is_isolated_or_dev_copy_for(
+            None,
+            Some(installed),
+            false
+        ));
+        assert!(!super::is_isolated_or_dev_copy_for(
+            None,
+            Some(Path::new("/usr/local/bin/noyce")),
+            false
+        ));
+        assert!(super::is_isolated_or_dev_copy_for(
+            Some(Path::new(r"D:\noyce-build\f23-home")),
+            Some(installed),
+            false
+        ));
+        assert!(super::is_isolated_or_dev_copy_for(
+            None,
+            Some(installed),
+            true
+        ));
+        assert!(super::is_isolated_or_dev_copy_for(
+            None,
+            Some(Path::new(r"D:\noyce-build\f23-wintarget\release\noyce.exe")),
+            false
+        ));
+        assert!(super::is_isolated_or_dev_copy_for(
+            None,
+            Some(Path::new("/repo/target/release/deps/noyce_pty-123")),
+            false
+        ));
     }
 }

@@ -1,12 +1,14 @@
 //! Noyce's own tools (`noyce mcp-server`) for agents started from Noyce, attached to one launch
-//! through each agent's per-run option. The agent's settings files are never written: Claude
-//! Code reads a config file Noyce keeps in its data folder (`--mcp-config`, without
-//! `--strict-mcp-config`, so the person's own servers still load) and Codex takes `-c`
-//! overrides. Antigravity has no per-launch option, so a single `noyce` entry is kept in its MCP
-//! config (the file `agy mcp add` writes) while the setting is on and removed when it is off; the
-//! chat comes from `NOYCE_HOST_SESSION_ID` in the agent's environment, which Antigravity passes
-//! to the servers it starts. Attaching fails open: when the program path or a config file is
-//! unavailable the agent starts without the tools.
+//! through each agent's per-run option. The agent's settings files are never written when a
+//! per-launch option exists: Claude Code reads a config file Noyce keeps in its data folder
+//! (`--mcp-config`, without `--strict-mcp-config`, so the person's own servers still load),
+//! Codex takes `-c` overrides, and Antigravity in protocol mode (`agy acp`) takes `mcpServers`
+//! in `session/new`. Antigravity in a terminal has no per-launch option, so a single `noyce`
+//! entry is kept in its MCP config (the file `agy mcp add` writes) only by the user's installed
+//! Noyce (never by an isolated `NOYCE_HOME` or dev copy); the chat comes from
+//! `NOYCE_HOST_SESSION_ID` in the agent's environment, which Antigravity passes to the servers it
+//! starts. Attaching fails open: when the program path or a config file is unavailable the agent
+//! starts without the tools.
 
 use noyce_core::integration::MCP_KEY;
 use serde_json::{Value, json};
@@ -304,6 +306,22 @@ impl ToolServer {
             format!("mcp_servers.{MCP_KEY}.env={{{env}}}"),
         ]
     }
+
+    /// ACP `session/new` `mcpServers` entry for Antigravity in protocol mode.
+    #[must_use]
+    pub fn acp_entry(&self) -> Value {
+        let env: Vec<Value> = self
+            .env()
+            .into_iter()
+            .map(|(name, value)| json!({"name": name, "value": value}))
+            .collect();
+        json!({
+            "name": MCP_KEY,
+            "command": self.command,
+            "args": ["mcp-server"],
+            "env": env,
+        })
+    }
 }
 
 /// The server for one launch, or `None` when `exe` (the running engine) is unknown or, for a
@@ -485,6 +503,20 @@ fn is_own_entry(entry: &Value) -> bool {
         && entry.get("args") == Some(&json!(["mcp-server"]))
 }
 
+/// Command path of an existing Noyce entry in Antigravity's MCP config, if present.
+fn existing_own_command(text: &str) -> Option<String> {
+    let root: Value = serde_json::from_str(text).ok()?;
+    let entry = root.get("mcpServers")?.get(MCP_KEY)?;
+    is_own_entry(entry)
+        .then(|| {
+            entry
+                .get("command")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .flatten()
+}
+
 /// Adds Noyce's `noyce` entry running `command` (or with `None` removes it) in the text of
 /// Antigravity's MCP config. `Ok(None)` when nothing changes, which includes a `noyce` entry
 /// the person made for something else. Other entries and keys are kept; a `disabled` flag the
@@ -555,6 +587,17 @@ fn sync_antigravity_file(path: &Path, command: Option<&str>) {
             return;
         }
     };
+    if let Some(new_command) = command
+        && let Some(previous) = existing_own_command(&text)
+        && previous != new_command
+    {
+        tracing::warn!(
+            path = %path.display(),
+            previous = %previous,
+            current = %new_command,
+            "Antigravity MCP config: replacing noyce entry from a different Noyce install"
+        );
+    }
     let temp = path.with_extension("json.noyce-tmp");
     let written = path
         .parent()
@@ -584,7 +627,8 @@ fn antigravity_config_for(repo: &Path) -> Option<PathBuf> {
 }
 
 /// Keeps Noyce's entry in the Antigravity config for a launch in `repo` in step with the
-/// setting: added when on, removed when off, untouched when the setting is unknown.
+/// setting: added when on, removed when off, untouched when the setting is unknown or when running
+/// an isolated `NOYCE_HOME` or dev copy.
 pub(crate) fn sync_antigravity(session_id: &str, repo: &Path) {
     let command = match SETTING.load(Ordering::Relaxed) {
         ON => match current_server(session_id, repo) {
@@ -594,20 +638,52 @@ pub(crate) fn sync_antigravity(session_id: &str, repo: &Path) {
         OFF => None,
         _ => return,
     };
-    match antigravity_config_for(repo) {
-        Some(path) => sync_antigravity_file(&path, command.as_deref()),
-        None => tracing::warn!("Noyce tools not attached: the WSL home folder is unknown"),
+    let Some(path) = antigravity_config_for(repo) else {
+        tracing::warn!("Noyce tools not attached: the WSL home folder is unknown");
+        return;
+    };
+    sync_antigravity_when(
+        noyce_platform::is_isolated_or_dev_copy(),
+        &path,
+        command.as_deref(),
+    );
+}
+
+fn sync_antigravity_when(isolated_or_dev: bool, path: &Path, command: Option<&str>) {
+    if isolated_or_dev {
+        tracing::info!(
+            path = %path.display(),
+            "Antigravity MCP config left alone: running an isolated NOYCE_HOME or dev copy"
+        );
+        return;
     }
+    sync_antigravity_file(path, command);
 }
 
 /// Brings the managed MCP servers Noyce writes into Antigravity's MCP list (for a launch in
 /// `repo`) in step with `entries`: its earlier entries are replaced, the person's are kept. A
 /// missing file is created only to add entries; an unreadable or malformed one is left alone.
+/// Skipped when running an isolated `NOYCE_HOME` or dev copy.
 pub(crate) fn sync_antigravity_managed(repo: &Path, entries: &serde_json::Map<String, Value>) {
     let Some(path) = antigravity_config_for(repo) else {
         return;
     };
-    let text = match std::fs::read_to_string(&path) {
+    sync_antigravity_managed_when(noyce_platform::is_isolated_or_dev_copy(), &path, entries);
+}
+
+fn sync_antigravity_managed_when(
+    isolated_or_dev: bool,
+    path: &Path,
+    entries: &serde_json::Map<String, Value>,
+) {
+    if isolated_or_dev {
+        tracing::info!(
+            path = %path.display(),
+            "Antigravity managed MCP list left alone: running an isolated NOYCE_HOME or dev copy"
+        );
+        return;
+    }
+    let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound && !entries.is_empty() => {
             String::new()
@@ -627,7 +703,7 @@ pub(crate) fn sync_antigravity_managed(repo: &Path, entries: &serde_json::Map<St
         .parent()
         .is_some_and(|dir| std::fs::create_dir_all(dir).is_ok())
         && std::fs::write(&temp, updated).is_ok()
-        && std::fs::rename(&temp, &path).is_ok();
+        && std::fs::rename(&temp, path).is_ok();
     if !written {
         let _ = std::fs::remove_file(&temp);
         tracing::warn!("Antigravity MCP list could not be updated");
@@ -635,9 +711,13 @@ pub(crate) fn sync_antigravity_managed(repo: &Path, entries: &serde_json::Map<St
 }
 
 /// Removes Noyce's entry from the Antigravity config in the home folder `home`, when the
-/// setting is turned off.
+/// setting is turned off. Skipped when running an isolated `NOYCE_HOME` or dev copy.
 pub fn remove_antigravity_entry(home: &Path) {
-    sync_antigravity_file(&antigravity_config(home), None);
+    sync_antigravity_when(
+        noyce_platform::is_isolated_or_dev_copy(),
+        &antigravity_config(home),
+        None,
+    );
 }
 
 /// Appends [`launch_args_with`] for a terminal launch of `agent` in `repo` (Noyce's tools and
@@ -1187,5 +1267,120 @@ mod tests {
                 (LAUNCH_HOOK_ENV.to_owned(), "1".to_owned()),
             ]
         );
+    }
+
+    #[test]
+    fn acp_entry_delivers_noyce_tools_per_launch() {
+        let s = server(false);
+        let entry = s.acp_entry();
+        assert_eq!(entry["name"], "noyce");
+        assert_eq!(entry["command"], s.command);
+        assert_eq!(entry["args"], json!(["mcp-server"]));
+        assert_eq!(
+            entry["env"],
+            json!([{"name": SESSION_ENV, "value": "host-1"}])
+        );
+    }
+
+    #[test]
+    fn existing_own_command_detects_different_noyce_install() {
+        let ours = r#"{"mcpServers":{"noyce":{"command":"C:\\Program Files\\Noyce\\noyce-hook.exe","args":["mcp-server"]}}}"#;
+        assert_eq!(
+            existing_own_command(ours).as_deref(),
+            Some(r"C:\Program Files\Noyce\noyce-hook.exe")
+        );
+        let foreign = r#"{"mcpServers":{"noyce":{"command":"node","args":["mine.js"]}}}"#;
+        assert_eq!(existing_own_command(foreign), None);
+    }
+
+    #[test]
+    fn isolated_or_dev_copy_never_touches_antigravity_global_config() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = antigravity_config(dir.path());
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        let original = r#"{"mcpServers":{"noyce":{"command":"C:\\Program Files\\Noyce\\noyce-hook.exe","args":["mcp-server"]},"user":{"command":"npx","args":["-y","fs"]}}}"#;
+        std::fs::write(&path, original).expect("write");
+
+        sync_antigravity_when(true, &path, Some(r"D:\test\noyce-hook.exe"));
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), original);
+
+        let mut managed = serde_json::Map::new();
+        managed.insert(
+            "github".into(),
+            json!({"command": "npx", "args": [], "noyceManaged": true}),
+        );
+        sync_antigravity_managed_when(true, &path, &managed);
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), original);
+
+        sync_antigravity_when(true, &path, None);
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), original);
+    }
+
+    #[test]
+    fn each_agents_config_path_and_per_launch_isolation_in_temp_dirs() {
+        let home = tempfile::tempdir().expect("home");
+        let locations = crate::mcp_servers::import::Locations::for_home(home.path());
+
+        // Antigravity: ~/.gemini/config/mcp_config.json
+        assert_eq!(
+            locations.antigravity,
+            home.path()
+                .join(".gemini")
+                .join("config")
+                .join("mcp_config.json")
+        );
+        assert_eq!(antigravity_config(home.path()), locations.antigravity);
+
+        // Claude Code: ~/.claude.json (or $CLAUDE_CONFIG_DIR/.claude.json)
+        let claude_path = noyce_core::integration::claude_user_config_path(None, home.path());
+        assert_eq!(claude_path, home.path().join(".claude.json"));
+        let custom_claude_dir = home.path().join("custom-claude");
+        assert_eq!(
+            noyce_core::integration::claude_user_config_path(Some(&custom_claude_dir), home.path()),
+            custom_claude_dir.join(".claude.json")
+        );
+
+        // Codex: ~/.codex/config.toml
+        assert_eq!(
+            locations.codex,
+            home.path().join(".codex").join("config.toml")
+        );
+
+        // OpenCode: ~/.config/opencode/opencode.json(c)
+        assert!(
+            locations.opencode.contains(
+                &home
+                    .path()
+                    .join(".config")
+                    .join("opencode")
+                    .join("opencode.json")
+            )
+        );
+
+        // Gemini: ~/.gemini/settings.json
+        assert_eq!(
+            locations.gemini_settings,
+            home.path().join(".gemini").join("settings.json")
+        );
+
+        // Launching Claude, Codex, OpenCode, or Gemini with per-launch config never writes global files.
+        let s = server(false);
+        let plan = managed();
+        for agent in ["claude", "codex", "opencode", "gemini"] {
+            let _ = launch_args_with(true, agent, Some(&s), false, &plan, |_| {
+                Some(
+                    config_path(home.path(), "host-1")
+                        .to_string_lossy()
+                        .into_owned(),
+                )
+            });
+        }
+        assert!(!claude_path.exists());
+        assert!(!locations.codex.exists());
+        assert!(!locations.gemini_settings.exists());
+        for p in &locations.opencode {
+            assert!(!p.exists());
+        }
+        assert!(!locations.antigravity.exists());
     }
 }

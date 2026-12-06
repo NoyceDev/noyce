@@ -250,12 +250,15 @@ pub async fn run_protocol_host(
             args
         }
         Kind::Acp => {
-            crate::agent_tools::sync_antigravity(session_id, repo);
-            // Servers come in `session/new` here, so entries a terminal launch wrote go first.
-            if managed.is_some() {
-                crate::agent_tools::sync_antigravity_managed(repo, &serde_json::Map::new());
+            let mut acp = Vec::new();
+            if let Some(entry) = tools
+                .as_ref()
+                .map(crate::agent_tools::ToolServer::acp_entry)
+            {
+                acp.push(entry);
             }
-            crate::mcp_servers::set_acp_servers(plan.acp.clone());
+            acp.extend(plan.acp.iter().cloned());
+            crate::mcp_servers::set_acp_servers(acp);
             Vec::new()
         }
     };

@@ -95,7 +95,22 @@ pub(crate) fn trust_folder_in(path: &Path, dir: &Path) -> std::io::Result<bool> 
 pub(crate) fn trust_attachments_folder() {
     let root = noyce_platform::attachments_root();
     let root = root.canonicalize().unwrap_or(root);
-    match trust_folder_in(&config_path(), &root) {
+    trust_attachments_folder_when(
+        noyce_platform::is_isolated_or_dev_copy(),
+        &config_path(),
+        &root,
+    );
+}
+
+fn trust_attachments_folder_when(isolated_or_dev: bool, path: &Path, root: &Path) {
+    if isolated_or_dev {
+        tracing::info!(
+            path = %path.display(),
+            "Claude Code config left alone: running an isolated NOYCE_HOME or dev copy"
+        );
+        return;
+    }
+    match trust_folder_in(path, root) {
         Ok(true) => tracing::info!("marked Noyce's attachments folder trusted for Claude Code"),
         Ok(false) => {}
         Err(error) => {
@@ -182,5 +197,16 @@ mod tests {
         std::fs::write(&path, "{ not json").expect("write");
         assert!(trust_folder_in(&path, Path::new("/a")).is_err());
         assert_eq!(std::fs::read_to_string(&path).expect("read"), "{ not json");
+    }
+
+    #[test]
+    fn isolated_or_dev_copy_skips_claude_config() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join(".claude.json");
+        let original = r#"{"numStartups":1,"projects":{"/repo":{"hasTrustDialogAccepted":true}}}"#;
+        std::fs::write(&path, original).expect("write");
+        let attachments = dir.path().join("noyce-home").join("attachments");
+        trust_attachments_folder_when(true, &path, &attachments);
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), original);
     }
 }
