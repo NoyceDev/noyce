@@ -206,6 +206,34 @@ test('workspace shells group as tabs, End shell stops one after asking, and Over
   expect(ended).toEqual(['shell-1']);
 });
 
+test('new terminal menu lists installed shells, starts the chosen one and saves the project default', async ({ page, openApp }) => {
+  const started: (string | undefined)[] = [];
+  const saved: string[] = [];
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type === 'workspace_terminal') { started.push(body.shell); return route.fulfill({ json: { type: 'workspace_terminal', terminal_id: `pick-${started.length}` } }); }
+    if (body.type === 'terminal_screen') return route.fulfill({ json: { type: 'terminal_screen', terminal_data: [], cursor: 0, cols: 60, rows: 20 } });
+    if (body.type === 'terminal_shells') return route.fulfill({ json: { type: 'terminal_shells', shells: [{ id: 'pwsh', label: 'PowerShell' }, { id: 'cmd', label: 'Command Prompt' }, { id: 'wsl:Ubuntu', label: 'Ubuntu (WSL)' }], default: 'pwsh', chosen: false } });
+    if (body.type === 'terminal_shell_default') { saved.push(body.shell); return route.fulfill({ json: { type: 'terminal_shell_default', shell: body.shell } }); }
+    return route.continue();
+  });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  await page.getByRole('button', { name: 'Add pane', exact: true }).click();
+  await page.getByRole('button', { name: 'New workspace terminal' }).click();
+  const pane = page.locator('[data-pane="terminal:pick-1"]');
+  await pane.getByRole('button', { name: 'New terminal' }).click();
+  const menu = page.getByRole('menu', { name: 'New terminal' });
+  await expect(menu.getByRole('menuitem')).toHaveText(['PowerShellDefault', 'Command Prompt', 'Ubuntu (WSL)']);
+  await menu.getByRole('combobox', { name: 'Default for this project' }).click();
+  await page.getByRole('option', { name: 'Ubuntu (WSL)' }).click();
+  await expect(menu.getByRole('status')).toContainText('open ones keep running');
+  expect(saved).toEqual(['wsl:Ubuntu']);
+  await menu.getByRole('menuitem', { name: 'Command Prompt' }).click();
+  await expect(page.locator('[data-pane="terminal:pick-2"]')).toHaveCount(1);
+  expect(started).toEqual([undefined, 'cmd']);
+});
+
 test('terminal follows latest output after input, output and pane repositioning', async ({ page, openApp }) => {
   await page.route('**/vendor/xterm.js', async (route) => route.fulfill({ contentType: 'text/javascript', body: (await readFile(path.resolve(__dirname, '../public/vendor/xterm.js'), 'utf8')) + '\n;window.__testTerminals=[];const OriginalTerminal=window.Terminal;window.Terminal=class extends OriginalTerminal{constructor(...args){super(...args);window.__testTerminals.push(this)}};' }));
   let output = Array.from({ length: 100 }, (_, i) => `line ${i}\r\n`).join('');
@@ -326,6 +354,8 @@ test('real workspace shells detach from their own group and keep separate proces
     const first = page.getByRole('region', { name: 'Workspace terminal 1', exact: true });
     await expect(first.locator('.xterm')).toBeVisible();
     await first.getByRole('button', { name: 'New terminal', exact: true }).click();
+    // The menu lists the shells installed here; the default is marked and starts like any other.
+    await first.getByRole('menu', { name: 'New terminal' }).getByRole('menuitem').filter({ hasText: 'Default' }).click();
     await expect.poll(() => shells.length).toBe(2);
     expect(shells[0]).not.toBe(shells[1]);
     const secondPane = `terminal:${shells[1]}`;
