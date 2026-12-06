@@ -64,6 +64,31 @@ impl SessionPresence {
         }
     }
 }
+/// The state to show for a stored session. Transcripts often end without a final "done" event
+/// (subagents especially), so a working or approval state whose last event is past the presence
+/// limits, with no live Noyce host, is shown as idle. A live host reports its own state.
+/// Every reader of a stored `session.state` uses this, so one rule decides.
+#[must_use]
+pub fn settled_state(
+    state: crate::SessionState,
+    age_millis: i64,
+    hosted: bool,
+) -> crate::SessionState {
+    use crate::SessionState;
+    let working = matches!(
+        state,
+        SessionState::Thinking | SessionState::Tool | SessionState::AwaitingApproval
+    );
+    if working
+        && !hosted
+        && classify_presence(state.as_str(), Some(age_millis), false) == SessionPresence::Inactive
+    {
+        SessionState::Idle
+    } else {
+        state
+    }
+}
+
 /// Classifies source observations without assuming silence means completion.
 /// A thinking/tool state counts as Running only within [`OPEN_EXECUTION_LIMIT_MS`] of the last
 /// observation, unless `classify_presence_with_host` confirms a live Noyce host for an open
@@ -203,6 +228,18 @@ fn step_label(tool: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stale_working_states_settle_to_idle_unless_hosted() {
+        use crate::SessionState::{AwaitingApproval, Error, Idle, Thinking, Tool};
+        let old = super::OPEN_EXECUTION_LIMIT_MS * 100;
+        for state in [Thinking, Tool, AwaitingApproval] {
+            assert_eq!(super::settled_state(state, old, false), Idle);
+            assert_eq!(super::settled_state(state, old, true), state);
+            assert_eq!(super::settled_state(state, 1_000, false), state);
+        }
+        assert_eq!(super::settled_state(Error, old, false), Error);
+    }
+
     use super::*;
     #[test]
     fn home_group_maps_every_presence() {
