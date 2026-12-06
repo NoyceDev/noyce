@@ -415,6 +415,10 @@ function useConversation({ source, chat, limits, onChanged, focusEventId = null,
   }, [chat.id]);
   // When you last sent: the chat shows the agent working until its first sign of a reply.
   const [sentAt, setSentAt] = useState<number | null>(null);
+  // A send waits for its reply (sentAt clears on the reply, or after two minutes); the poll timer
+  // reads this without restarting.
+  const awaitingReply = useRef(false);
+  awaitingReply.current = sentAt !== null;
   const repliesAtSend = useRef<Set<string>>(new Set());
   // One delivery id per message until it is confirmed, so resending after a timeout cannot
   // deliver it twice.
@@ -515,11 +519,19 @@ function useConversation({ source, chat, limits, onChanged, focusEventId = null,
     const tick = () => {
       if (stopped) return;
       load();
-      timer = window.setTimeout(tick, chat.state === 'idle' && !noMessages.current ? 10000 : 2500);
+      // Waiting for a reply is fast whatever the state says: right after a send the list may
+      // still call the chat idle. This is the fallback when the desktop's notices do not arrive.
+      timer = window.setTimeout(tick, chat.state === 'idle' && !noMessages.current && !awaitingReply.current ? 10000 : 2500);
     };
     timer = window.setTimeout(tick, 2500);
     return () => { stopped = true; window.clearTimeout(timer); };
   }, [load, chat.state, chat.id]);
+  // Right after a send, look again soon rather than at the idle timer's next turn.
+  useEffect(() => {
+    if (sentAt === null) return;
+    const t = window.setTimeout(load, 1500);
+    return () => window.clearTimeout(t);
+  }, [sentAt, load]);
   // New messages show the moment the desktop stores them; the timer above stays as the fallback
   // for desktops that do not announce them. A chat with nothing yet reloads on any chat's news,
   // since its agent's own conversation id is not known until the agent first writes.
