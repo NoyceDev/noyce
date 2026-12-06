@@ -555,6 +555,8 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     if (accepted.length > 0) setFiles((prev) => [...prev, ...uniqueNames(prev, accepted)]);
   };
 
+  // Files of the send in flight: they leave the box at once, but Cancel stays until they are up.
+  const [uploading, setUploading] = useState(false);
   const send = async (dueAt?: number) => {
     if (busy || sending || (sendBlocked && !dueAt)) return;
     const value = text.trim();
@@ -563,20 +565,30 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     setFileError('');
     const controller = new AbortController();
     abortRef.current = controller;
+    const sentText = text;
+    const sentFiles = files;
     const result = onSend(value, { files, dueAt, effort: effortOnLaunch ? effort : undefined, profileId: selectedProfile?.id, signal: controller.signal });
-    if (result) {
-      setSending(true);
-      try {
-        if (!(await result)) return;
-      } finally {
-        abortRef.current = null;
-        setSending(false);
-      }
-    } else {
+    // The bubble shows at once, so the box empties at once too; waiting for the host's answer
+    // (a relay round trip on the phone) left the sent text sitting there.
+    put('');
+    setFiles((current) => current.filter((file) => !sentFiles.includes(file)));
+    if (!result) { abortRef.current = null; return; }
+    setSending(true);
+    setUploading(sentFiles.length > 0);
+    let delivered = false;
+    try {
+      delivered = Boolean(await result);
+    } catch {
+      delivered = false;
+    } finally {
       abortRef.current = null;
+      setSending(false);
+      setUploading(false);
     }
-    if ((drafts.get(draftKey) ?? '') === text) put('');
-    setFiles((current) => current.filter((file) => !files.includes(file)));
+    if (delivered) return;
+    // Not sent (failed or cancelled): give the words back unless something new was typed.
+    if ((area.current?.value ?? '') === '') put(sentText);
+    setFiles((current) => [...sentFiles.filter((file) => !current.includes(file)), ...current]);
   };
 
   const menuStyle = { left: 0, bottom: 'calc(100% + 8px)' } as const;
@@ -972,7 +984,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           {canSchedule && text.trim() && (
             <button type="button" className="icon-btn" aria-label="Send later" aria-expanded={menu === 'later'} onClick={() => setMenu(menu === 'later' ? null : 'later')}><Icon name="clock" size={17} /></button>
           )}
-          {sending && files.length > 0 && (
+          {sending && uploading && (
             <button type="button" className="btn sm" aria-label="Cancel upload" onClick={() => abortRef.current?.abort()}>Cancel</button>
           )}
           {running && !text.trim() && files.length === 0 && onStop ? (

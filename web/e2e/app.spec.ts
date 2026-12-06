@@ -2862,3 +2862,26 @@ test('opening a chat whose folder is missing makes no failing requests', async (
   await page.waitForTimeout(1500);
   expect(failed).toEqual([]);
 });
+
+test('a sent message leaves the box at once, and comes back if the send fails', async ({ page, openApp }) => {
+  await managedTerminalFixture(page);
+  let fail = false;
+  await page.route(/\/api\/v1\/sessions\/[^/]+\/prompt$/, async (route) => {
+    // A slow answer, like a relay round trip from the phone.
+    await new Promise((resolve) => setTimeout(resolve, 2_500));
+    if (fail) return route.fulfill({ status: 409, json: { ok: false, message: 'Fixture send refused' } });
+    return route.fulfill({ json: { ok: true } });
+  });
+  await openApp();
+  await page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row').first().click();
+  const message = page.getByRole('textbox', { name: 'Message' });
+  await message.fill('Sent right away');
+  await page.getByRole('button', { name: 'Send', exact: true }).click();
+  await expect(message).toHaveValue('', { timeout: 1_000 });
+  await expect(page.getByRole('region', { name: 'Conversation' })).toContainText('Sent right away');
+  fail = true;
+  await message.fill('This one fails');
+  await page.getByRole('button', { name: 'Send', exact: true }).click();
+  await expect(message).toHaveValue('', { timeout: 1_000 });
+  await expect(message).toHaveValue('This one fails', { timeout: 10_000 });
+});
