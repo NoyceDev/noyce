@@ -70,7 +70,7 @@ export function planCommand(command: AgentCommand | null, host: CommandHost): Co
   const name = `/${command.name}`;
   if (command.run === 'limits') return { action: 'show-limits', notice: `${name} shows usage in the agent's own screen. Noyce has the same limits, shown below.` };
   if (host === 'protocol') {
-    return { action: 'explain', notice: `This command runs in the agent's terminal. This chat uses Phone and console approvals, which talk to the agent without one, so ${name} was not sent. Start a new chat with this agent in a terminal to run it.` };
+    return { action: 'explain', notice: `This command runs in the agent's terminal. This chat talks to the agent without one, so ${name} was not sent. Reopen in terminal continues this conversation in the agent's terminal and runs it there.` };
   }
   return { action: 'send-and-open-terminal', notice: `This command runs in the agent's terminal. Its output shows there, not in the chat.` };
 }

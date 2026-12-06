@@ -281,7 +281,7 @@ pub fn refusal(agent: &str, host: Host, text: &str) -> Option<String> {
             "/{name} shows usage in the agent's terminal screen. Noyce shows the same limits: open the agent menu below the message box."
         )),
         Run::Terminal => Some(format!(
-            "/{name} runs in the agent's terminal, and this chat uses Phone and console approvals, which talk to the agent without one. Run noyce protocol-approvals disable {agent}, start a new chat with this agent, then run /{name} there."
+            "/{name} runs in the agent's terminal, and this chat talks to the agent without one. Press Reopen in terminal in the chat to continue this conversation in the agent's terminal and run /{name} there."
         )),
     }
 }
@@ -386,7 +386,7 @@ mod tests {
     #[test]
     fn protocol_chats_refuse_terminal_only_commands_with_a_way_out() {
         let text = refusal("codex", Host::Protocol, "/diff").expect("refused");
-        assert!(text.contains("new chat"));
+        assert!(text.contains("Reopen in terminal"));
         assert!(refusal("codex", Host::Protocol, "/status").is_some());
         assert!(refusal("codex", Host::Protocol, "/compact").is_none());
         assert!(refusal("codex", Host::Protocol, "/prompts:x").is_none());

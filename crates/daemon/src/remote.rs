@@ -1611,6 +1611,32 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
         }
         Some("quick_actions") => crate::quick_actions::remote_command(&request).await,
         Some("agent_commands") => crate::agent_commands::remote_command(db, &request).await,
+        Some("reopen_in_terminal") => {
+            let id = request
+                .get("session_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let text = request
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if id.is_empty() || noyce_core::slash_commands::parse(text).is_none() {
+                return json!({"type":"error","message":"Pick the command again, then press Reopen in terminal."});
+            }
+            match crate::reopen_in_terminal(db, id, text).await {
+                Ok(()) => json!({"type":"reopen_ack","session_id":id}),
+                Err(crate::HandoffError::Busy) => {
+                    json!({"type":"error","message":"Wait for the current reply to finish, then press Reopen in terminal again."})
+                }
+                Err(
+                    error
+                    @ (crate::HandoffError::ImportedSession | crate::HandoffError::Command(_)),
+                ) => json!({"type":"error","message":error.to_string()}),
+                Err(_) => {
+                    json!({"type":"error","message":"The chat could not reopen in the agent's terminal. Open the agent terminal to check it, then retry."})
+                }
+            }
+        }
         Some("features.get" | "features.set") => crate::features::handle_remote(db, &request).await,
         Some("prompt") => {
             let Some(session_id) = request.get("session_id").and_then(Value::as_str) else {

@@ -82,6 +82,7 @@ test('every command has a plan, and none is dropped without a notice', () => {
   const protocol = planCommand(terminal, 'protocol');
   assert.equal(protocol.action, 'explain');
   assert.match(protocol.notice, /was not sent/);
+  assert.match(protocol.notice, /Reopen in terminal/);
   assert.equal(planCommand({ ...terminal, run: 'limits' }, 'protocol').action, 'show-limits');
   for (const plan of [inTerminal, protocol]) assert.ok(!plan.notice.includes('—'));
 });
