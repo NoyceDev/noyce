@@ -1914,9 +1914,16 @@ mod profile_tests {
             Some(installed),
             true
         ));
+        // Backslashes only split a path on Windows; elsewhere the same layout uses slashes.
+        #[cfg(windows)]
         assert!(super::is_isolated_or_dev_copy_for(
             None,
             Some(Path::new(r"D:\noyce-build\f23-wintarget\release\noyce.exe")),
+            false
+        ));
+        assert!(super::is_isolated_or_dev_copy_for(
+            None,
+            Some(Path::new("/mnt/d/noyce-build/f23-wintarget/release/noyce")),
             false
         ));
         assert!(super::is_isolated_or_dev_copy_for(
