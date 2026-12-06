@@ -1262,6 +1262,8 @@ span.diff-ln { cursor: default; }
 .img-stage img { position: absolute; left: 50%; top: 50%; max-width: none; transform-origin: center; will-change: transform; image-rendering: auto; }
 .img-tools { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); display: flex; align-items: center; gap: 2px; padding: 4px 6px; border-radius: var(--r-sm); background: var(--raised); border: 1px solid var(--line-strong); box-shadow: var(--shadow); }
 .img-percent { min-width: 48px; text-align: center; font-size: var(--t-small); color: var(--text-2); font-variant-numeric: tabular-nums; }
+.img-position { min-width: 56px; }
+.img-sep { width: 1px; height: 18px; margin: 0 4px; background: var(--line-strong); }
 .img-chip { height: 28px; padding: 0 10px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text-2); font-size: var(--t-small); cursor: pointer; }
 .img-chip:hover { background: var(--hover); color: var(--text); }
 /* What the agent said while thinking: quieter than a reply, between replies. */

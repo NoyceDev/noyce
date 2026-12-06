@@ -1006,6 +1006,53 @@ test('images from different messages open in their own panes with their own name
   await expect(page.getByRole('region', { name: `File ${second}`, exact: true })).toBeVisible();
 });
 
+test('the images of a message can be browsed with the keyboard, in the group and in the viewer', async ({ page, openApp }) => {
+  const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  await page.route(/\/api\/v1\/sessions\/[^/]+\/chat(\?.*)?$/, (route) => route.fulfill({
+    json: [{ event_id: 'img-gallery', role: 'user', content: 'three\n\n[Image]\n[Image]\n[Image]', tool_name: null, created_at: new Date().toISOString() }],
+  }));
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON?.() ?? {};
+    if (body.type === 'chat_image') return route.fulfill({ json: { type: 'chat_image', event_id: body.event_id, index: body.index, data_url: png } });
+    return route.continue();
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const group = page.getByRole('group', { name: /^3 images/ });
+  const thumbs = group.locator('button.attach-thumb');
+  await expect(thumbs).toHaveCount(3);
+  await thumbs.nth(0).focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(thumbs.nth(1)).toBeFocused();
+  await page.keyboard.press('End');
+  await expect(thumbs.nth(2)).toBeFocused();
+  await page.keyboard.press('Home');
+  await expect(thumbs.nth(0)).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('Enter');
+
+  const stage = page.locator('.img-stage');
+  await expect(stage).toBeFocused();
+  await expect(page.locator('.img-position')).toHaveText('2 of 3');
+  await page.keyboard.press('ArrowRight');
+  await expect(page.locator('.img-position')).toHaveText('3 of 3');
+  await page.keyboard.press('ArrowRight');
+  await expect(page.locator('.img-position')).toHaveText('1 of 3');
+  await page.getByRole('button', { name: 'Previous image' }).click();
+  await expect(page.locator('.img-position')).toHaveText('3 of 3');
+  // Zoom keys still work, and once zoomed the arrows move the picture instead of changing it.
+  await stage.focus();
+  await page.keyboard.press('1');
+  await expect(stage).toHaveAttribute('data-zoom', '100');
+  await page.keyboard.press('ArrowLeft');
+  await expect(page.locator('.img-position')).toHaveText('3 of 3');
+  // Escape closes the viewer and puts focus back on the thumbnail of the image last shown.
+  await page.keyboard.press('Escape');
+  await expect(stage).toHaveCount(0);
+  await expect(thumbs.nth(2)).toBeFocused();
+});
+
 test('pasted screenshots get their own names in the message box', async ({ page, openApp }) => {
   await openApp();
   const pngBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
