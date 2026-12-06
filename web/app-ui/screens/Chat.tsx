@@ -7,8 +7,9 @@ import MarkdownIt from 'markdown-it';
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { limitsForOrigin, originOfWorkspace } from '../data/limits-origin';
-import { CHAT_PAGE, type Approval, type Change, type GitBranch, type Chat as ChatT, type Message, type Model, type ProviderLimits, type Source } from '../data/source';
+import { CHAT_PAGE, type QuestionAnswer, type Approval, type Change, type GitBranch, type Chat as ChatT, type Message, type Model, type ProviderLimits, type Source } from '../data/source';
 import { ago, agentName, stamp, when, reason } from '../ui/format';
+import { QuestionCard } from '../ui/QuestionCard';
 import { Icon } from '../ui/Icon';
 import { Confirm } from '../ui/Confirm';
 import { CopyButton, copyText } from '../ui/Copy';
@@ -606,6 +607,11 @@ function useConversation({ source, chat, limits, onChanged, focusEventId = null,
     setDeciding((d) => new Set(d).add(id));
     act(() => source.decide(id, allow, always)).finally(() => setDeciding((d) => { const next = new Set(d); next.delete(id); return next; }));
   };
+  const answer = (id: string, answers: QuestionAnswer[]) => {
+    if (deciding.has(id) || !source.answer) return;
+    setDeciding((d) => new Set(d).add(id));
+    act(() => source.answer!(id, answers)).finally(() => setDeciding((d) => { const next = new Set(d); next.delete(id); return next; }));
+  };
   const [switching, setSwitching] = useState(false);
   // Actions with a key run once at a time: a second press while one runs does nothing.
   const busy = useBusy();
@@ -621,7 +627,7 @@ function useConversation({ source, chat, limits, onChanged, focusEventId = null,
   };
 
   return {
-    messages, view, loaded, load, loadOlder, more, loadError, scroller, atBottom, approvals, deciding, decide,
+    messages, view, loaded, load, loadOlder, more, loadError, scroller, atBottom, approvals, deciding, decide, answer,
     setApproveScope, visibleScope, endingApprovalSession, setEndingApprovalSession, error, setError, toast, setToast,
     toastFading, setup, reloadSetup, mention, watchOnly, chatOrigin, agentLimits, next, switching, setSwitching, act,
     sentAt, setSentAt, setPending, repliesAtSend, sendId, busy,
@@ -650,7 +656,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
   onOpenChat?: (id: string) => void;
 }) {
   const {
-    messages, view, loaded, load, loadOlder, more, loadError, scroller, atBottom, approvals, deciding, decide,
+    messages, view, loaded, load, loadOlder, more, loadError, scroller, atBottom, approvals, deciding, decide, answer,
     setApproveScope, visibleScope, endingApprovalSession, setEndingApprovalSession, error, setError, toast, setToast,
     toastFading, setup, reloadSetup, mention, watchOnly, chatOrigin, agentLimits, next, switching, setSwitching, act,
     sentAt, setSentAt, setPending, repliesAtSend, sendId, busy,
@@ -703,7 +709,10 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           ))}
 
           {(chat.state === 'running' || sentAt !== null) && approvals.length === 0 && !setup?.blocker && messages !== null && <Working source={source} chat={chat} messages={messages} />}
-          {approvals.map((a) => (
+          {approvals.map((a) => a.questions?.length ? (
+            <QuestionCard key={a.id} approval={a} busy={deciding.has(a.id)} onAnswer={(answers) => answer(a.id, answers)}
+              onSkip={() => decide(a.id, false, false)} />
+          ) : (
             <div key={a.id} className="inline-ask" role="group" aria-label="The agent is asking">
               <span className="grow">{a.summary}</span>
               <button type="button" className="btn primary" disabled={deciding.has(a.id)} onClick={() => decide(a.id, true, false)}>Allow</button>

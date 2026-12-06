@@ -15,6 +15,7 @@ use noyce_core::approval::{
     Applied, Approval, ApprovalBook, CreateError, DecideError, Decider, Decision, Grant, HOLD_SECS,
     NewApproval, Scope, State as ApprovalState,
 };
+use noyce_core::question::{Answer, Question};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::{
@@ -92,21 +93,62 @@ impl Approvals {
         hold_secs: u64,
         native_session_scope: Option<&str>,
     ) -> Result<Approval, CreateError> {
+        self.insert(
+            agent,
+            session_id,
+            tool,
+            summary,
+            hold_secs,
+            native_session_scope,
+            &[],
+        )
+    }
+
+    /// Adds a pending question request (see [`ApprovalBook::ask`]).
+    ///
+    /// # Errors
+    /// [`CreateError::Rejected`] when the questions do not fit or too many are pending.
+    pub fn ask(
+        &self,
+        agent: &str,
+        session_id: &str,
+        tool: &str,
+        questions: &[Question],
+        hold_secs: u64,
+    ) -> Result<Approval, CreateError> {
+        if questions.is_empty() {
+            return Err(CreateError::Rejected);
+        }
+        self.insert(agent, session_id, tool, "", hold_secs, None, questions)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn insert(
+        &self,
+        agent: &str,
+        session_id: &str,
+        tool: &str,
+        summary: &str,
+        hold_secs: u64,
+        native_session_scope: Option<&str>,
+        questions: &[Question],
+    ) -> Result<Approval, CreateError> {
         let mut bytes = [0_u8; 16];
         getrandom::fill(&mut bytes).map_err(|_| CreateError::Rejected)?;
         let id = crate::remote_trust::hex(&bytes);
-        let created = self.book().create(
-            &NewApproval {
-                id: &id,
-                agent,
-                session_id,
-                tool,
-                summary,
-                native_session_scope,
-            },
-            now(),
-            hold_secs,
-        )?;
+        let new = NewApproval {
+            id: &id,
+            agent,
+            session_id,
+            tool,
+            summary,
+            native_session_scope,
+        };
+        let created = if questions.is_empty() {
+            self.book().create(&new, now(), hold_secs)?
+        } else {
+            self.book().ask(&new, questions, now(), hold_secs)?
+        };
         self.changed.notify_waiters();
         Ok(created)
     }
@@ -127,6 +169,30 @@ impl Approvals {
         }
         self.changed.notify_waiters();
         result
+    }
+
+    /// Answers a pending question request.
+    ///
+    /// # Errors
+    /// See [`ApprovalBook::answer`].
+    pub fn answer(
+        &self,
+        id: &str,
+        answers: &[Answer],
+        by: Decider,
+    ) -> Result<Applied, DecideError> {
+        let result = self.book().answer(id, answers, by, now());
+        if matches!(result, Ok(Applied::Recorded)) {
+            tracing::info!(?by, "question answered");
+        }
+        self.changed.notify_waiters();
+        result
+    }
+
+    /// The answers recorded for a question request.
+    #[must_use]
+    pub fn answers(&self, id: &str) -> Option<Vec<Answer>> {
+        self.book().answers(id)
     }
 
     /// Makes an allowed request a standing grant for its session (console only, in memory).
@@ -241,6 +307,9 @@ pub struct CreateBody {
     pub summary: String,
     /// Exact native command scope displayed before session approval.
     pub native_session_scope: Option<String>,
+    /// Questions the agent asks, for a question card; empty for a tool approval.
+    #[serde(default)]
+    pub questions: Vec<Question>,
 }
 
 /// Resolves the daemon-owned workspace identity; aliases and symlinks share one grant.
@@ -345,21 +414,34 @@ pub(crate) async fn create_handler(
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
     let registry = global();
+    let asking = !body.questions.is_empty();
     // A standing grant needs nobody watching: the person already answered for this session.
+    // Only the person answers a question, so no grant or trusted project covers one.
     let project_granted =
-        project_trusted(&state.db, &body.session_id, &body.agent, &body.tool).await;
-    let granted = project_granted || registry.granted(&body.session_id, &body.tool);
+        !asking && project_trusted(&state.db, &body.session_id, &body.agent, &body.tool).await;
+    let granted = project_granted || (!asking && registry.granted(&body.session_id, &body.tool));
     if !(granted || registry.console_watching() || state.remote.reachable().await) {
         return Ok(Json(json!({"hold": false, "reason": "no_listener"})));
     }
-    let Ok(approval) = registry.create_scoped(
-        &body.agent,
-        &body.session_id,
-        &body.tool,
-        &body.summary,
-        HOLD_SECS,
-        body.native_session_scope.as_deref(),
-    ) else {
+    let created = if asking {
+        registry.ask(
+            &body.agent,
+            &body.session_id,
+            &body.tool,
+            &body.questions,
+            HOLD_SECS,
+        )
+    } else {
+        registry.create_scoped(
+            &body.agent,
+            &body.session_id,
+            &body.tool,
+            &body.summary,
+            HOLD_SECS,
+            body.native_session_scope.as_deref(),
+        )
+    };
+    let Ok(approval) = created else {
         return Ok(Json(json!({"hold": false, "reason": "busy"})));
     };
     if project_granted {
@@ -392,7 +474,12 @@ pub(crate) async fn wait_handler(
         Outcome::Deny => "deny",
         Outcome::NoDecision => "none",
     };
-    Ok(Json(json!({"outcome": outcome})))
+    match global().answers(&id) {
+        Some(answers) if outcome == "allow" => {
+            Ok(Json(json!({"outcome": outcome, "answers": answers})))
+        }
+        _ => Ok(Json(json!({"outcome": outcome}))),
+    }
 }
 
 /// `GET /api/v1/approvals`: pending requests for the console.
@@ -450,11 +537,7 @@ pub(crate) async fn decision_handler(
         return global()
             .decide_provider_session(&id, Decider::Console)
             .map(|applied| Json(json!({"ok":true,"repeated":applied == Applied::Repeated})))
-            .map_err(|error| match error {
-                DecideError::NotFound => StatusCode::NOT_FOUND,
-                DecideError::Conflict => StatusCode::CONFLICT,
-                DecideError::Gone => StatusCode::GONE,
-            });
+            .map_err(decide_status);
     }
     let project = body.scope.as_deref() == Some("project");
     let scope = match body.scope.as_deref() {
@@ -506,10 +589,38 @@ pub(crate) async fn decision_handler(
                 "grant": grant,
             })))
         }
-        Err(DecideError::NotFound) => Err(StatusCode::NOT_FOUND),
-        Err(DecideError::Conflict) => Err(StatusCode::CONFLICT),
-        Err(DecideError::Gone) => Err(StatusCode::GONE),
+        Err(error) => Err(decide_status(error)),
     }
+}
+
+/// Answer body from the console.
+#[derive(Debug, Deserialize)]
+pub struct AnswerBody {
+    /// One answer per question.
+    pub answers: Vec<Answer>,
+}
+
+fn decide_status(error: DecideError) -> StatusCode {
+    match error {
+        DecideError::NotFound => StatusCode::NOT_FOUND,
+        DecideError::Conflict => StatusCode::CONFLICT,
+        DecideError::Gone => StatusCode::GONE,
+        DecideError::Invalid => StatusCode::BAD_REQUEST,
+    }
+}
+
+/// `POST /api/v1/approvals/{id}/answer`: answers a question request.
+pub(crate) async fn answer_handler(
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    State(state): State<AppState>,
+    Json(body): Json<AnswerBody>,
+) -> Result<impl IntoResponse, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    global()
+        .answer(&id, &body.answers, Decider::Console)
+        .map(|applied| Json(json!({"ok": true, "repeated": applied == Applied::Repeated})))
+        .map_err(decide_status)
 }
 
 /// Body for a `Notification` hook with a permission prompt.
@@ -773,6 +884,20 @@ pub(crate) fn remote_command(request: &Value) -> Value {
                 .get("id")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
+            if let Some(raw) = request.get("answers") {
+                let Ok(answers) = serde_json::from_value::<Vec<Answer>>(raw.clone()) else {
+                    return json!({"type": "error", "message": "Answer every question."});
+                };
+                return match registry.answer(id, &answers, Decider::Phone) {
+                    Ok(applied) => json!({
+                        "type": "approval_ack",
+                        "id": id,
+                        "decision": Decision::Allow,
+                        "repeated": applied == Applied::Repeated,
+                    }),
+                    Err(error) => remote_error(error),
+                };
+            }
             let Some(decision) = request
                 .get("decision")
                 .and_then(Value::as_str)
@@ -795,19 +920,23 @@ pub(crate) fn remote_command(request: &Value) -> Value {
                     "decision": decision,
                     "repeated": applied == Applied::Repeated,
                 }),
-                Err(DecideError::NotFound) => {
-                    json!({"type": "error", "message": "That approval is no longer waiting."})
-                }
-                Err(DecideError::Conflict) => {
-                    json!({"type": "error", "message": "That approval was already answered differently."})
-                }
-                Err(DecideError::Gone) => {
-                    json!({"type": "error", "message": "That approval expired. Answer it on your laptop."})
-                }
+                Err(error) => remote_error(error),
             }
         }
         _ => json!({"type": "error", "message": "Unknown request"}),
     }
+}
+
+fn remote_error(error: DecideError) -> Value {
+    let message = match error {
+        DecideError::NotFound => "That approval is no longer waiting.",
+        DecideError::Conflict => "That approval was already answered differently.",
+        DecideError::Gone => "That approval expired. Answer it on your laptop.",
+        DecideError::Invalid => {
+            "That answer does not fit the question. Pick from the options, or answer in the terminal."
+        }
+    };
+    json!({"type": "error", "message": message})
 }
 
 /// Hook-side client. Plain `std` sockets: no runtime, no dependency, hard time limits.
@@ -1350,6 +1479,48 @@ mod tests {
         assert_eq!(again["repeated"], true);
         let flipped = remote_command(&json!({"type":"approval","id":item.id,"decision":"approve"}));
         assert_eq!(flipped["type"], "error");
+    }
+
+    #[tokio::test]
+    async fn a_question_is_listed_answered_from_a_phone_and_handed_to_the_agent() {
+        let question: Question = serde_json::from_value(json!({
+            "id": "q1", "text": "Which database?", "free_text": false,
+            "options": [{"label": "Postgres"}, {"label": "SQLite", "description": "File"}]
+        }))
+        .expect("question");
+        let item = global()
+            .ask("codex", "remote-question", "Question", &[question], 30)
+            .expect("ask");
+        let listed = remote_command(&json!({"type": "approvals"}));
+        let entry = listed["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .find(|entry| entry["id"] == item.id.as_str())
+            .cloned()
+            .expect("listed");
+        assert_eq!(entry["questions"][0]["options"][1]["description"], "File");
+        let blind = remote_command(&json!({"type":"approval","id":item.id,"decision":"approve"}));
+        assert_eq!(blind["type"], "error");
+        let wrong = remote_command(
+            &json!({"type":"approval","id":item.id,"answers":[{"question_id":"q1","values":["MySQL"]}]}),
+        );
+        assert!(
+            wrong["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("does not fit")
+        );
+        let ack = remote_command(
+            &json!({"type":"approval","id":item.id,"answers":[{"question_id":"q1","values":["SQLite"]}]}),
+        );
+        assert_eq!(ack["type"], "approval_ack");
+        assert_eq!(global().wait(&item.id).await, Outcome::Allow);
+        assert_eq!(
+            global().answers(&item.id).expect("answers")[0].values,
+            vec!["SQLite"]
+        );
+        assert!(global().ask("codex", "s", "Question", &[], 30).is_err());
     }
 }
 

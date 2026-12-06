@@ -37,6 +37,8 @@ export interface Setup {
   agent: string;
   limitMessage: string;
   nativeTerminal: boolean;
+  /** Why this agent's prompt is answered in its terminal, from the shared prompt route. */
+  fallbackReason: string;
 }
 
 export function useSetup(source: Source, chat: Chat): [Setup | null, () => void] {
@@ -50,6 +52,7 @@ export function useSetup(source: Source, chat: Chat): [Setup | null, () => void]
         limitMessage: str(r.limit_message),
         // Setup for a bound PTY reports no protocol turn state. Unbound replies omit both fields.
         nativeTerminal: typeof r.agent === 'string' && r.busy === null,
+        fallbackReason: str((r.route as { fallback_reason?: unknown } | undefined)?.fallback_reason),
       }))
       .catch(() => setSetup(null));
   }, [source, chat.id]);
@@ -81,7 +84,7 @@ export function SetupNotice({ source, chat, setup, onDone, onTerminal }: { sourc
     // Asked in the agent's own terminal, so only an answer there lets it continue.
     return (
       <div className="notice" role="alert">
-        <span className="grow"><b>{setup.agent} is waiting for your permission.</b> It asked in its terminal and will not continue until you answer there.</span>
+        <span className="grow"><b>{setup.agent} is waiting for your permission.</b> It asked in its terminal and will not continue until you answer there.{setup.fallbackReason && <span className="set-desc"> No card here: {setup.fallbackReason}.</span>}</span>
         <button type="button" className="btn primary" onClick={onTerminal}>Answer in terminal</button>
       </div>
     );
@@ -89,7 +92,7 @@ export function SetupNotice({ source, chat, setup, onDone, onTerminal }: { sourc
   if (setup.blocker === 'setup') {
     return (
       <div className="notice" role="status">
-        <span className="grow"><b>{setup.agent} is waiting for you.</b> Respond to the prompt in its terminal to continue.</span>
+        <span className="grow"><b>{setup.agent} is waiting for you.</b> Respond to the prompt in its terminal to continue.{setup.fallbackReason && <span className="set-desc"> No card here: {setup.fallbackReason}.</span>}</span>
         <button type="button" className="btn primary" onClick={onTerminal}>Answer in terminal</button>
       </div>
     );

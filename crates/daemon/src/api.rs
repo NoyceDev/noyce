@@ -479,6 +479,10 @@ pub fn build_router(state: AppState) -> Router {
             post(crate::approvals::decision_handler),
         )
         .route(
+            "/api/v1/approvals/{id}/answer",
+            post(crate::approvals::answer_handler),
+        )
+        .route(
             "/api/v1/approvals/grants/{session_id}",
             axum::routing::delete(crate::approvals::revoke_grants_handler),
         )

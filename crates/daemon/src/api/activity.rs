@@ -1002,6 +1002,8 @@ mod tests {
             expires_at: 1_796_000_300,
             state: noyce_core::approval::State::Pending,
             decided_by: None,
+            questions: Vec::new(),
+            answers: None,
         }
     }
 

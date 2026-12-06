@@ -1,5 +1,5 @@
 // LocalSource: reads the desktop daemon's API on this computer (Electron and the local console).
-import { CHAT_PAGE, catalogModels, isHiddenProject, projectTotals, type AddProofInput, type ProofAttachment, type ProofListResponse, type ProofReviewState, type ProofSummary, type ActivityFeedPage, type ActivityFeedQuery, type ActivityDismissRequest, activityDismissBody, type ProviderModels, type Agent, type Approval, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust, nothingToStop, CommandError } from './source';
+import { CHAT_PAGE, catalogModels, isHiddenProject, projectTotals, type AddProofInput, type ProofAttachment, type ProofListResponse, type ProofReviewState, type ProofSummary, type ActivityFeedPage, type ActivityFeedQuery, type ActivityDismissRequest, activityDismissBody, type ProviderModels, type Agent, type Approval, type ApprovalWire, approvalFromWire, type QuestionAnswer, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust, nothingToStop, CommandError } from './source';
 
 function token(): string {
   try {
@@ -465,8 +465,12 @@ export class LocalSource implements Source {
   }
 
   async approvals(): Promise<Approval[]> {
-    const data = await get<{ items?: { id: string; session_id: string; summary?: string; tool?: string; agent?: string; native_session_scope?: string }[] }>('/api/v1/approvals');
-    return (data.items || []).map((i) => ({ id: i.id, chatId: i.session_id, summary: i.summary || i.tool || 'The agent wants to continue', nativeSessionScope: i.native_session_scope, bot: i.agent === 'bot' }));
+    const data = await get<{ items?: ApprovalWire[] }>('/api/v1/approvals');
+    return (data.items || []).map(approvalFromWire);
+  }
+
+  async answer(id: string, answers: QuestionAnswer[]): Promise<void> {
+    await send(`/api/v1/approvals/${enc(id)}/answer`, 'POST', { answers });
   }
 
   async activityFeed(query: ActivityFeedQuery = {}): Promise<ActivityFeedPage> {

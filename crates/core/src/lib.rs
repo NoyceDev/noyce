@@ -16,6 +16,7 @@ pub mod notifications;
 pub mod presence;
 pub mod pricing;
 mod project_path;
+pub mod question;
 pub mod quota;
 pub mod redact;
 pub mod remote_crypto;

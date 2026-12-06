@@ -842,6 +842,30 @@ async fn answer_server_request<W: AsyncWrite + Unpin>(
     message: &Value,
 ) -> Result<(), Error> {
     let endpoint = (ctx.daemon)();
+    if ctx.kind == Kind::Codex
+        && let Some(request) = codex_app_server::parse_user_input_request(message)
+    {
+        term.emit("\r\n[WAIT] the agent is asking a question; answer it on the card\r\n");
+        let outcome = match &endpoint {
+            Some((port, token)) => {
+                codex_app_server::request_daemon_answers(*port, token, &ctx.session_id, &request)
+                    .await
+            }
+            None => codex_app_server::QuestionOutcome::NoDecision,
+        };
+        term.emit(match outcome {
+            codex_app_server::QuestionOutcome::Answered(_) => "[ANSWER] sent\r\n",
+            codex_app_server::QuestionOutcome::Skipped => "[SKIP] question skipped\r\n",
+            codex_app_server::QuestionOutcome::NoDecision => {
+                "[CANCEL] no answer; question cancelled\r\n"
+            }
+        });
+        return wire
+            .send(&codex_app_server::build_user_input_response(
+                &request, &outcome,
+            ))
+            .await;
+    }
     let response = match ctx.kind {
         Kind::Codex => codex_app_server::parse_server_request(message)
             .map(|request| (request.tool.clone(), request.summary.clone(), request)),

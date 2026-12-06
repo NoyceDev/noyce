@@ -72,6 +72,8 @@ pub(crate) async fn status(db: &Arc<Mutex<Database>>, id: &str) -> Value {
         "limit_message": noyce_pty::limit_message(&record).await,
         // Only a protocol host reports this; null means "ask the transcript", as before.
         "busy": noyce_pty::turn_busy(&record).await,
+        // How this agent's prompts reach a card, and why the rest stay in its terminal.
+        "route": noyce_core::question::route(&record.agent),
     })
 }
 

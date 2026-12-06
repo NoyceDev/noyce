@@ -137,6 +137,23 @@ export interface Message {
   thought?: boolean;
 }
 
+/** One option an agent offers in a question. */
+export interface QuestionChoice { label: string; description?: string }
+
+/** A question an agent asks. The card shows only what the agent declared it supports. */
+export interface Question {
+  id: string;
+  header?: string;
+  text: string;
+  options: QuestionChoice[];
+  multi: boolean;
+  /** The agent takes an answer in the person's own words. */
+  free_text: boolean;
+}
+
+/** The answer to one question: chosen option labels, or one value in the person's own words. */
+export interface QuestionAnswer { question_id: string; values: string[] }
+
 export interface Approval {
   id: string;
   chatId: string;
@@ -144,7 +161,21 @@ export interface Approval {
   nativeSessionScope?: string;
   /** A request someone sent a bot from Slack, GitHub or Linear (not an agent tool call). */
   bot?: boolean;
+  /** Set when the agent asks questions instead of asking to run a tool. */
+  questions?: Question[];
 }
+
+/** An approval as the daemon lists it, locally and over Remote. */
+export interface ApprovalWire { id: string; session_id: string; summary?: string; tool?: string; agent?: string; native_session_scope?: string; questions?: Question[] }
+
+export const approvalFromWire = (i: ApprovalWire): Approval => ({
+  id: i.id,
+  chatId: i.session_id,
+  summary: i.questions?.length ? (i.questions.length === 1 ? 'The agent is asking a question' : `The agent is asking ${i.questions.length} questions`) : i.summary || i.tool || 'The agent wants to continue',
+  nativeSessionScope: i.native_session_scope,
+  bot: i.agent === 'bot',
+  ...(i.questions?.length ? { questions: i.questions } : {}),
+});
 
 export interface ActivityAttention {
   what: string;
@@ -422,6 +453,8 @@ export interface Source {
   dismissActivity?(request: ActivityDismissRequest): Promise<{ batch: string; dismissed: number }>;
   undoActivityDismiss?(batch: string): Promise<void>;
   decide(id: string, allow: boolean, always: boolean | "provider_session"): Promise<void>;
+  /** Answers a question request; the agent receives the answers as if typed in its terminal. */
+  answer?(id: string, answers: QuestionAnswer[]): Promise<void>;
   /** Starts a new chat in a folder; returns its id. */
   launch(agent: Agent, folder: string, model?: string, options?: { worktree?: boolean; branch?: string; effort?: string; profileId?: string }): Promise<string>;
   /** Asks the desktop for a folder; null when cancelled or not available here. */

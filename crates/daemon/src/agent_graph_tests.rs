@@ -584,6 +584,8 @@ fn secrets_never_leave_in_any_node() {
         expires_at: 2,
         state: State::Pending,
         decided_by: None::<Decider>,
+        questions: Vec::new(),
+        answers: None,
     });
     let answer = respond(
         &db,

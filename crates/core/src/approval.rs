@@ -7,6 +7,7 @@
 //! - nothing is ever allowed by default: expiry and cancellation resolve to "no decision",
 //!   which hands the prompt back to the agent's own dialog.
 
+use crate::question::{self, Answer, Question};
 use crate::redact::redact_summary;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -144,6 +145,13 @@ pub struct Approval {
     pub state: State,
     /// Who decided, once decided.
     pub decided_by: Option<Decider>,
+    /// Questions the agent asks; empty for a plain tool approval. A question request is
+    /// allowed only with answers that fit them, and no standing grant ever answers it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<Question>,
+    /// The person's answers, once given. Never listed; only the waiting agent reads them.
+    #[serde(skip)]
+    pub answers: Option<Vec<Answer>>,
 }
 
 /// Fields of a new approval request.
@@ -179,6 +187,9 @@ pub enum DecideError {
     Conflict,
     /// The request expired or was cancelled before an allow arrived.
     Gone,
+    /// A question needs answers that fit it; a plain allow, or answers to a tool approval,
+    /// are refused.
+    Invalid,
 }
 
 /// How a valid decision was applied.
@@ -220,6 +231,32 @@ impl ApprovalBook {
         now: u64,
         hold_secs: u64,
     ) -> Result<Approval, CreateError> {
+        self.insert(new, Vec::new(), now, hold_secs)
+    }
+
+    /// Adds a pending question request. Questions are cleaned first; none that can be
+    /// answered is rejected, so the agent asks in its own terminal.
+    ///
+    /// # Errors
+    /// [`CreateError::Rejected`] as for [`Self::create`], or when the questions do not fit.
+    pub fn ask(
+        &mut self,
+        new: &NewApproval<'_>,
+        questions: &[Question],
+        now: u64,
+        hold_secs: u64,
+    ) -> Result<Approval, CreateError> {
+        let questions = question::sanitize(questions).ok_or(CreateError::Rejected)?;
+        self.insert(new, questions, now, hold_secs)
+    }
+
+    fn insert(
+        &mut self,
+        new: &NewApproval<'_>,
+        questions: Vec<Question>,
+        now: u64,
+        hold_secs: u64,
+    ) -> Result<Approval, CreateError> {
         self.sweep(now);
         let pending = self
             .items
@@ -251,8 +288,10 @@ impl ApprovalBook {
             expires_at: now + hold_secs,
             state: State::Pending,
             decided_by: None,
+            questions,
+            answers: None,
         };
-        if self.granted(&item.session_id, &item.tool) {
+        if item.questions.is_empty() && self.granted(&item.session_id, &item.tool) {
             // The person already allowed this for the session, at the console.
             item.state = State::Allowed;
             item.decided_by = Some(Decider::Console);
@@ -281,7 +320,7 @@ impl ApprovalBook {
             .items
             .iter()
             .find(|item| item.id == id && item.state == State::Allowed)?;
-        if item.tool == ESCALATION_TOOL {
+        if item.tool == ESCALATION_TOOL || !item.questions.is_empty() {
             return None;
         }
         let grant = Grant {
@@ -338,6 +377,9 @@ impl ApprovalBook {
             .iter_mut()
             .find(|item| item.id == id)
             .ok_or(DecideError::NotFound)?;
+        if decision == Decision::Allow && !item.questions.is_empty() {
+            return Err(DecideError::Invalid);
+        }
         let target = match decision {
             Decision::Allow => State::Allowed,
             Decision::Deny => State::Denied,
@@ -357,6 +399,50 @@ impl ApprovalBook {
                 Decision::Allow => Err(DecideError::Gone),
             },
         }
+    }
+
+    /// Answers a pending question request: allowed, with the answers in question order.
+    ///
+    /// # Errors
+    /// [`DecideError::Invalid`] when it is not a question or the answers do not fit;
+    /// otherwise as for [`Self::decide`]. Repeating the same answers is idempotent.
+    pub fn answer(
+        &mut self,
+        id: &str,
+        answers: &[Answer],
+        by: Decider,
+        now: u64,
+    ) -> Result<Applied, DecideError> {
+        self.sweep(now);
+        let item = self
+            .items
+            .iter_mut()
+            .find(|item| item.id == id)
+            .ok_or(DecideError::NotFound)?;
+        if item.questions.is_empty() {
+            return Err(DecideError::Invalid);
+        }
+        let answers = question::validate(&item.questions, answers).ok_or(DecideError::Invalid)?;
+        match item.state {
+            State::Pending => {
+                item.state = State::Allowed;
+                item.decided_by = Some(by);
+                item.answers = Some(answers);
+                Ok(Applied::Recorded)
+            }
+            State::Allowed if item.answers.as_ref() == Some(&answers) => Ok(Applied::Repeated),
+            State::Expired | State::Cancelled => Err(DecideError::Gone),
+            _ => Err(DecideError::Conflict),
+        }
+    }
+
+    /// The answers recorded for a question request.
+    #[must_use]
+    pub fn answers(&self, id: &str) -> Option<Vec<Answer>> {
+        self.items
+            .iter()
+            .find(|item| item.id == id)
+            .and_then(|item| item.answers.clone())
     }
 
     /// Selects an explicitly advertised, exact provider session choice for this request.
@@ -747,5 +833,67 @@ mod tests {
         assert_eq!(Decision::parse("Approve"), Some(Decision::Allow));
         assert_eq!(Decision::parse("deny"), Some(Decision::Deny));
         assert_eq!(Decision::parse("always"), None);
+    }
+
+    #[test]
+    fn a_question_needs_fitting_answers_and_no_grant_ever_answers_it() {
+        use crate::question::{Answer, Choice, Question};
+        let mut book = ApprovalBook::default();
+        book.create(&req("req-0001", "ls"), 100, 90).unwrap();
+        book.decide("req-0001", Decision::Allow, Decider::Console, 100)
+            .unwrap();
+        book.grant("req-0001", Scope::Session, 100).unwrap();
+        let question = Question {
+            id: "q1".into(),
+            header: String::new(),
+            text: "Which one?".into(),
+            options: vec![Choice {
+                label: "A".into(),
+                description: String::new(),
+            }],
+            multi: false,
+            free_text: false,
+        };
+        let asked = book
+            .ask(&req("req-0002", ""), &[question], 101, 90)
+            .unwrap();
+        // The session grant covers every tool, never a question.
+        assert_eq!(asked.state, State::Pending);
+        assert!(book.ask(&req("req-0003", ""), &[], 101, 90).is_err());
+        assert_eq!(
+            book.decide("req-0002", Decision::Allow, Decider::Phone, 102),
+            Err(DecideError::Invalid)
+        );
+        let wrong = [Answer {
+            question_id: "q1".into(),
+            values: vec!["B".into()],
+        }];
+        assert_eq!(
+            book.answer("req-0002", &wrong, Decider::Phone, 102),
+            Err(DecideError::Invalid)
+        );
+        let right = [Answer {
+            question_id: "q1".into(),
+            values: vec!["A".into()],
+        }];
+        assert_eq!(
+            book.answer("req-0001", &right, Decider::Phone, 102),
+            Err(DecideError::Invalid)
+        );
+        assert_eq!(
+            book.answer("req-0002", &right, Decider::Phone, 102),
+            Ok(Applied::Recorded)
+        );
+        assert_eq!(
+            book.answer("req-0002", &right, Decider::Phone, 103),
+            Ok(Applied::Repeated)
+        );
+        assert_eq!(book.state("req-0002", 103), Some(State::Allowed));
+        assert_eq!(book.answers("req-0002").unwrap()[0].values, vec!["A"]);
+        assert_eq!(book.grant("req-0002", Scope::Session, 103), None);
+        // Answers are never listed.
+        let listed = serde_json::to_value(&asked).unwrap();
+        assert!(listed.get("answers").is_none());
+        assert_eq!(listed["questions"][0]["text"], "Which one?");
     }
 }

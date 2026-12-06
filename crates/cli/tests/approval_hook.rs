@@ -343,3 +343,72 @@ fn integrate_backs_up_chains_and_removes_approval_hooks() {
         1
     );
 }
+
+fn question_payload() -> String {
+    serde_json::json!({
+        "session_id": "sess-hook-q",
+        "hook_event_name": "PermissionRequest",
+        "tool_name": "AskUserQuestion",
+        "tool_input": {"questions": [{
+            "question": "Which framework?", "header": "Framework", "multiSelect": false,
+            "options": [{"label": "React", "description": "Component library"},
+                        {"label": "Vue", "description": "Progressive framework"}]
+        }]}
+    })
+    .to_string()
+}
+
+#[test]
+fn a_question_card_answer_reaches_claude_as_updated_input() {
+    let home = tempfile::tempdir().expect("home");
+    let (port, daemon) = fake_daemon(vec![
+        r#"{"hold":true,"id":"abcdef0123456789","wait_secs":90}"#,
+        r#"{"outcome":"allow","answers":[{"question_id":"Which framework?","values":["Vue"]}]}"#,
+    ]);
+    write_daemon_info(home.path(), port);
+    let (out, ok, _) = run_hook(home.path(), &question_payload());
+    assert!(ok);
+    let seen = daemon.join().expect("daemon");
+    assert!(seen[0].contains("\"questions\":[{"), "{}", seen[0]);
+    assert!(seen[0].contains("\"free_text\":true"));
+    let printed: serde_json::Value = serde_json::from_str(out.trim()).expect("json");
+    let decision = &printed["hookSpecificOutput"]["decision"];
+    assert_eq!(decision["behavior"], "allow");
+    assert_eq!(
+        decision["updatedInput"]["answers"]["Which framework?"],
+        "Vue"
+    );
+    assert_eq!(
+        decision["updatedInput"]["questions"][0]["header"],
+        "Framework"
+    );
+}
+
+#[test]
+fn a_question_without_fitting_answers_leaves_claude_dialog() {
+    for wait in [
+        r#"{"outcome":"allow"}"#,
+        r#"{"outcome":"allow","answers":[{"question_id":"Which framework?","values":["React","Vue"]}]}"#,
+        r#"{"outcome":"none"}"#,
+    ] {
+        let home = tempfile::tempdir().expect("home");
+        let (port, daemon) = fake_daemon(vec![
+            r#"{"hold":true,"id":"abcdef0123456789","wait_secs":90}"#,
+            wait,
+        ]);
+        write_daemon_info(home.path(), port);
+        let (out, ok, _) = run_hook(home.path(), &question_payload());
+        assert!(ok);
+        daemon.join().expect("daemon");
+        assert!(out.trim().is_empty(), "{wait}: {out}");
+    }
+    // A question that cannot be translated never reaches the daemon.
+    let home = tempfile::tempdir().expect("home");
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    write_daemon_info(home.path(), listener.local_addr().expect("addr").port());
+    listener.set_nonblocking(true).expect("nonblocking");
+    let bad = r#"{"session_id":"s","hook_event_name":"PermissionRequest","tool_name":"AskUserQuestion","tool_input":{"questions":"nope"}}"#;
+    let (out, ok, _) = run_hook(home.path(), bad);
+    assert!(ok && out.trim().is_empty());
+    assert!(listener.accept().is_err());
+}
