@@ -1,3 +1,4 @@
+import { Running } from '../ui/Running';
 // Home: a greeting, at most two ways to pick up where you left off, and the message box.
 import { Select, SelectOption } from '../ui/Select';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
@@ -240,6 +241,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
         </div>
         {checklist}
       </div>
+      <Running source={source} onOpenChat={onOpenChat} />
       <div className="composer-wrap">
         <div className="row-actions" style={{ justifyContent: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
           {onCompare && (

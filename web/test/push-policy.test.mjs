@@ -61,3 +61,13 @@ test('push notification request supports budget events and safe conversation dee
   conversation_id:'../etc/passwd'
  }),null);
 });
+
+test('background job push names completion and failure without sending task output',()=>{
+ const ctx={exports:{},URL};vm.runInNewContext(code(),ctx);
+ for(const [event,label] of [['background_task_finished','Background task finished'],['background_task_failed','Background task failed']]){
+   const parsed=ctx.exports.parsePushNotificationRequest({event_id:'job:123',kind:'agent_event',event,agent:'Codex',session_title:'private task output'});
+   assert.ok(parsed);
+   assert.equal(parsed.body,`[Codex] ${label}`);
+   assert.equal(parsed.body.includes('private'),false);
+ }
+});

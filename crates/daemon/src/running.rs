@@ -325,6 +325,7 @@ mod tests {
                 token: "PRIVATE_HOST_TOKEN".into(),
                 started_at: started,
                 native_id: None,
+                first_input_at: None,
             }),
         };
         let reply = inspect(vec![input], false);

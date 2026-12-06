@@ -3,6 +3,8 @@ import type {PushSubscription} from 'web-push';
 const EVENT_LABELS:Record<string,string>={
   approval_waiting:'Needs approval',
   turn_finished:'Turn finished',
+  background_task_finished:'Background task finished',
+  background_task_failed:'Background task failed',
   limit_low:'Limit low',
   limit_running_out:'Runs out soon. Open Noyce to continue in another agent',
   limit_reset:'Limit reset',

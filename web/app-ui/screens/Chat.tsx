@@ -1,3 +1,4 @@
+import { Running } from '../ui/Running';
 // A conversation: readable centred column, quiet tool activity, approvals and the
 // run-out switch inline, and the overview panel on the right.
 import { dotState } from '../data/activity';
@@ -750,6 +751,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
         onQuote={(text) => { if (!quoteIntoBox(chat, text)) setToast('The message box is not open, so the quote has nowhere to go. Reopen the chat and try again.'); }}
         onSide={(text) => (onAskSideChat ? onAskSideChat(text) : setToast('Side chats open beside a chat. Open this chat in the workspace, then try again.'))}
         onNotice={setToast} />
+      <Running source={source} sessionId={chat.id} />
       <SideChatBanner source={source} chat={chat} messages={messages} onOpenChat={onOpenChat} />
       <AskRail scroller={scroller} asks={(messages || []).filter((m) => m.role === 'user' && ownWords(m.text).trim()).map((m) => (splitSideContext(m.text) ? { ...m, text: ownWords(m.text) } : m))} />
       <div className="chat-scroll" ref={scroller} onScroll={(e) => {
