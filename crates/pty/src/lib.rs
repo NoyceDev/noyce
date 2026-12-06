@@ -1028,6 +1028,17 @@ pub(crate) struct TurnControl {
     pub(crate) busy: Arc<AtomicBool>,
     /// Asks the driver to cancel the running turn.
     pub(crate) cancel: std::sync::mpsc::Sender<()>,
+    /// Whether the agent offers a plan mode, and whether it is on.
+    pub(crate) plan: Arc<PlanMode>,
+}
+
+/// A protocol agent's plan mode, set by the driver and reported on `/health`.
+#[derive(Debug, Default)]
+pub(crate) struct PlanMode {
+    /// The agent said it has a plan mode.
+    pub(crate) supported: AtomicBool,
+    /// Turns start in plan mode.
+    pub(crate) on: AtomicBool,
 }
 
 /// Shared state for the session host server.
@@ -1794,6 +1805,12 @@ async fn host_health_handler(
             .turn
             .as_ref()
             .map(|turn| turn.busy.load(Ordering::Relaxed)),
+        // Reported only when the agent offers it: the composer shows its toggle then.
+        "plan_mode": state
+            .turn
+            .as_ref()
+            .filter(|turn| turn.plan.supported.load(Ordering::Relaxed))
+            .map(|turn| serde_json::json!({"on": turn.plan.on.load(Ordering::Relaxed)})),
     }))
     .into_response()
 }
@@ -3029,6 +3046,21 @@ pub async fn turn_busy(record: &SessionRecord) -> Option<bool> {
     health.get("busy")?.as_bool()
 }
 
+/// `Some(on)` when the hosted protocol agent offers a plan mode; `None` otherwise.
+pub async fn plan_mode(record: &SessionRecord) -> Option<bool> {
+    let health: serde_json::Value = host_client()
+        .ok()?
+        .get(format!("http://127.0.0.1:{}/health", record.port))
+        .bearer_auth(&record.token)
+        .send()
+        .await
+        .ok()?
+        .json()
+        .await
+        .ok()?;
+    health.pointer("/plan_mode/on")?.as_bool()
+}
+
 /// Returns the latest explicit quota rejection for the current host turn, if one was observed.
 pub async fn limit_message(record: &SessionRecord) -> Option<String> {
     let health: serde_json::Value = host_client()
@@ -3508,6 +3540,7 @@ mod tests {
         let protocol = state(Some(TurnControl {
             busy: Arc::clone(&busy),
             cancel: cancel_tx,
+            plan: Arc::new(PlanMode::default()),
         }));
 
         let idle = host_interrupt_handler(headers.clone(), State(Arc::clone(&protocol))).await;

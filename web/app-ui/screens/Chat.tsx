@@ -55,7 +55,7 @@ import { AgentGraphPane, AgentGraphRow } from '../ui/AgentGraphPane';
 import { WorktreeSetupPanel } from '../shell/WorktreeSetupPanel';
 import type { WorkspaceBridge } from '../shell/Search';
 import { changesFromFiles, changesFromStatus, diffStats } from '../data/local';
-import { Attachments, followLink, hasNoFolder, onlyWebLinks, openWorkspaceFile, splitAttachments, ActionsSection, ArtifactsSection, FilesSection, FileView, mentionFiles, previewLocalFile, QueueSection, SetupNotice, SourcesSection, TerminalPane, toPreview, useSetup, withAttachments, type Preview } from './ChatTools';
+import { Attachments, followLink, hasNoFolder, onlyWebLinks, openWorkspaceFile, splitAttachments, ActionsSection, ArtifactsSection, FilesSection, FileView, mentionFiles, previewLocalFile, QueueSection, PlanModeToggle, SetupNotice, SourcesSection, TerminalPane, toPreview, useSetup, withAttachments, type Preview } from './ChatTools';
 
 // html: false escapes any HTML in agent output, so rendering it is safe.
 // Code blocks in replies get the same colors as files.
@@ -833,6 +833,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
             {chat.managed && <button type="button" className="btn" onClick={() => setEndingApprovalSession(true)}>End agent session to clear approvals</button>}
           </div>
         </details>}
+        {!watchOnly && setup?.planMode != null && <PlanModeToggle source={source} chat={chat} on={setup.planMode} onChanged={reloadSetup} onError={setError} />}
         {setup && <div className="composer-notice"><SetupNotice source={source} chat={chat} setup={setup} onDone={() => { reloadSetup(); load(); }} onTerminal={() => openTerminal()} /></div>}
         {chat.hibernated && (
           <div className="hibernated-banner" role="status">

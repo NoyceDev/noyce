@@ -74,6 +74,8 @@ pub(crate) async fn status(db: &Arc<Mutex<Database>>, id: &str) -> Value {
         "busy": noyce_pty::turn_busy(&record).await,
         // How this agent's prompts reach a card, and why the rest stay in its terminal.
         "route": noyce_core::question::route(&record.agent),
+        // Present only when the agent offers a plan mode: the composer shows its toggle then.
+        "plan_mode": noyce_pty::plan_mode(&record).await.map(|on| json!({"on": on})),
     })
 }
 
@@ -202,6 +204,23 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
     }
     if request.get("type").and_then(Value::as_str) == Some("setup") {
         return status(db, id).await;
+    }
+    if request.get("type").and_then(Value::as_str) == Some("plan_mode") {
+        let on = request.get("on").and_then(Value::as_bool) == Some(true);
+        let Some(record) = host_of(db, id).await else {
+            return json!({"type": "error", "message": "This chat's agent is not running. Send a message to start it, then try again."});
+        };
+        if noyce_pty::plan_mode(&record).await.is_none() {
+            return json!({"type": "error", "message": "This agent has no plan mode in Noyce."});
+        }
+        return match noyce_pty::send_prompt(&record, if on { "/plan on" } else { "/plan off" })
+            .await
+        {
+            Ok(()) => json!({"type": "plan_mode_ack", "session_id": id, "on": on}),
+            Err(_) => {
+                json!({"type": "error", "message": "Could not reach the agent. Try again, or open its terminal."})
+            }
+        };
     }
     match trust_folder(db, id).await {
         Ok(true) => json!({"type": "trust_folder_ack", "session_id": id}),
