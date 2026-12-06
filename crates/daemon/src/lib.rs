@@ -813,6 +813,7 @@ pub(crate) async fn deliver_conversation_prompt_locked(
             noyce_pty::Error::NotReady => HandoffError::NotReady,
             other => HandoffError::Launch(other.to_string()),
         })?;
+    spawn_enter_follow_up(record.clone(), prompt.clone());
     if needs_context {
         db.lock()
             .await
@@ -823,6 +824,27 @@ pub(crate) async fn deliver_conversation_prompt_locked(
     }
     Ok(())
 }
+
+/// An agent can swallow the Enter that follows a long paste (a big note, an image path). The
+/// host presses Enter again only while its screen still shows this prompt unsent, so a prompt
+/// that went through, or one the person is editing, is left alone.
+fn spawn_enter_follow_up(record: noyce_pty::SessionRecord, prompt: String) {
+    if matches!(record.agent.as_str(), "terminal" | "shell") {
+        return;
+    }
+    tokio::spawn(async move {
+        for wait in ENTER_FOLLOW_UP_SECS {
+            tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+            if matches!(noyce_pty::retry_enter(&record, &prompt).await, Ok(true)) {
+                tracing::info!("chat prompt was still unsent; pressed Enter again");
+                return;
+            }
+        }
+    });
+}
+
+/// Seconds between follow-up checks after a chat send (3 s, then 5 s more).
+const ENTER_FOLLOW_UP_SECS: [u64; 2] = [3, 5];
 
 /// Newest conversation events carried into a handoff to another agent (also scored by the F3 evals).
 pub(crate) const HANDOFF_CONTEXT_EVENTS: usize = 50;

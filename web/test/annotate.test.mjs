@@ -30,9 +30,11 @@ test('one message: the overall request first, then each note in order with page,
   assert.equal(text.includes('saved as PNG files'), false, 'Claude Code looks at the pictures itself');
 });
 
-test('without an overall request the message still says what to do; agents that may not read images are told where the files are', () => {
+test('without an overall request no change is assumed and the note is the person\'s words; agents that may not read images are told where the files are', () => {
   const { text } = buildAnnotationMessage({ notes: [area], agent: 'generic-cli:my-tool', stamp: 's' });
-  assert.ok(text.startsWith('Please make this change to the page.'));
+  assert.ok(text.startsWith('A note from the browser preview'));
+  assert.ok(text.includes("Each Note line is the person's own words."));
+  assert.equal(text.includes('Please make'), false);
   assert.ok(text.includes('saved as PNG files at the paths listed under Attached files'));
   assert.equal(agentSeesImages('codex'), true);
   assert.equal(agentSeesImages('generic-cli:my-tool'), false);
