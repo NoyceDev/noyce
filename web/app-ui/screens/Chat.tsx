@@ -15,6 +15,7 @@ import { CopyButton, copyText } from '../ui/Copy';
 import { ExportChatMenu } from '../ui/ExportChat';
 import { useRefreshOnReturn, useTransientNotice } from '../ui/live';
 import { useDataChanged, wasDeleted } from '../data/changes';
+import { CHAT_TAIL, mergeTail, pendingArrived, type PendingMark } from '../data/chat-tail';
 import { hasMessagesFor } from '../data/message-news';
 import { useBusy } from '../ui/busy';
 import { LoadingState, SkChat, SkInline } from '../ui/Skeleton';
@@ -37,7 +38,7 @@ import { GitPane } from '../ui/GitPane';
 import { DockTargets, layoutText, MovePaneControl, OverviewDivider, OverviewLayout, paneLabels, paneTitles, PaneDragHandle, SplitDividers, startPaneDrag, usePaneDrop, useSplitPanes, type useWorkspaceLayout } from '../ui/WorkspaceLayout';
 import { Composer } from '../shell/Composer';
 import { SelectionToolbar } from '../ui/SelectionToolbar';
-import { isSentMessage, ownWords, quoteBlocked, sideChatTitle, splitSideContext } from '../ui/side-chat';
+import { ownWords, quoteBlocked, sideChatTitle, splitSideContext } from '../ui/side-chat';
 import { quoteIntoBox, SideChatBanner, SideChatStatus, SideContextChip, useSideChats } from '../ui/SideChat';
 import { McpSection } from '../shell/McpSection';
 import { DeviceSection } from '../shell/DeviceSection';
@@ -410,6 +411,10 @@ function useConversation({ source, chat, limits, onChanged, focusEventId = null,
 
   // What you just sent shows at once, until the agent's own history has it.
   const [pending, setPending] = useState<Message[]>([]);
+  const pendingNow = useRef<Message[]>([]);
+  pendingNow.current = pending;
+  // What each pending message knew when sent, to match it however the agent stores your words.
+  const pendingMarks = useRef(new Map<string, PendingMark>());
   useEffect(() => {
     try { sessionStorage.removeItem(`noyce-pending:${chat.id}`); } catch { /* unavailable storage */ }
   }, [chat.id]);
@@ -431,7 +436,7 @@ function useConversation({ source, chat, limits, onChanged, focusEventId = null,
     const seen = new Set(latest.map((m) => m.id));
     return [...older.filter((m) => !seen.has(m.id)), ...latest];
   }, [latest, older]);
-  const arrived = useCallback((p: Message) => (loaded || []).some((m) => m.role === 'user' && isSentMessage(m.text, p.text) && Date.parse(m.at) >= Date.parse(p.at) - 120000), [loaded]);
+  const arrived = useCallback((p: Message) => pendingArrived(loaded || [], p, pendingMarks.current.get(p.id)), [loaded]);
   useEffect(() => { setPending((list) => (list.some(arrived) ? list.filter((p) => !arrived(p)) : list)); }, [arrived]);
   useEffect(() => {
     if (sentAt === null) { sawRunning.current = false; return; }
@@ -463,22 +468,47 @@ function useConversation({ source, chat, limits, onChanged, focusEventId = null,
 
   const loadSeq = useRef(0);
   const noMessages = useRef(false);
-  const load = useCallback(() => {
-    // Only the newest request may set the messages: an older, slower answer must not replace a newer one.
+  const shownNow = useRef<Message[] | null>(null);
+  shownNow.current = latest;
+  // `tail` fetches only the end of a chat already on screen: on a slow phone link a full page is
+  // many times larger than what changed. One load runs at a time: a slow link must not have each
+  // new request start before the last one finished (each then waits on the others and none
+  // arrives); news meanwhile is folded into one more load when it ends.
+  const loading = useRef(false);
+  const loadAgain = useRef<boolean | null>(null);
+  const load = useCallback((tail = false) => {
+    if (loading.current) { loadAgain.current = (loadAgain.current ?? true) && tail; return; }
+    loading.current = true;
+    // A different chat starts a new count: an answer for the chat left behind is dropped.
     const seq = ++loadSeq.current;
-    source.messages(chat.id).then((m) => {
+    const shown = shownNow.current;
+    const partial = tail && shown !== null && shown.length > 0 && !heldLatest.current && !pagedOlder.current;
+    const finish = (next: boolean | null) => {
       if (seq !== loadSeq.current) return;
+      loading.current = false;
+      const again = next ?? loadAgain.current;
+      loadAgain.current = null;
+      if (again !== null) load(again);
+    };
+    source.messages(chat.id, undefined, partial ? CHAT_TAIL : undefined).then((page) => {
+      if (seq !== loadSeq.current) return;
+      const m = partial ? mergeTail(shownNow.current || [], page) : page;
+      // More is new than the end holds: read the full page.
+      if (m === null) { finish(false); return; }
       setLoadError('');
       const sel = typeof window !== 'undefined' ? window.getSelection() : null;
       // Replacing the messages would clear the text you are selecting: hold them until it ends.
-      if (sel && !sel.isCollapsed && scroller.current?.contains(sel.anchorNode)) { heldLatest.current = m; return; }
+      if (sel && !sel.isCollapsed && scroller.current?.contains(sel.anchorNode)) { heldLatest.current = m; finish(null); return; }
       heldLatest.current = null;
+      shownNow.current = m;
       setLatest(m);
-      if (!pagedOlder.current) setMore(m.length >= CHAT_PAGE);
+      if (!pagedOlder.current && !partial) setMore(m.length >= CHAT_PAGE);
+      finish(null);
     }).catch((e: Error) => {
       if (seq !== loadSeq.current) return;
       setLoadError(`Could not load this chat: ${reason(e, 'no answer')}.`);
       setLatest((m) => m ?? []);
+      finish(null);
     });
     source.approvals().then((all) => setApprovals(all.filter((a) => a.chatId === chat.id || a.chatId === chat.hostedId))).catch(() => undefined);
   }, [source, chat.id, chat.hostedId]);
@@ -500,6 +530,11 @@ function useConversation({ source, chat, limits, onChanged, focusEventId = null,
   // Only a different chat starts from a blank conversation. Its state changing (a turn ending, or
   // the list read again over a wobbly connection) keeps what is on screen and just polls differently.
   useEffect(() => {
+    // A load still running for the chat left behind must not hold up this one.
+    loadSeq.current += 1;
+    loading.current = false;
+    loadAgain.current = null;
+    shownNow.current = null;
     setPending([]);
     setSentAt(null);
     setLatest(null);
@@ -512,13 +547,16 @@ function useConversation({ source, chat, limits, onChanged, focusEventId = null,
     pagedOlder.current = false;
   }, [chat.id]);
   useEffect(() => {
-    load();
+    // A new chat reads its full page; a state change on the same chat reads only its end.
+    load(true);
     // A chat with nothing to show yet is checked often, whatever its state says.
     let stopped = false;
     let timer = 0;
     const tick = () => {
       if (stopped) return;
-      load();
+      // Once the chat is on screen the fallback poll reads only its end; coming back to the app
+      // reads the full page again.
+      load(true);
       // Waiting for a reply is fast whatever the state says: right after a send the list may
       // still call the chat idle. This is the fallback when the desktop's notices do not arrive.
       timer = window.setTimeout(tick, chat.state === 'idle' && !noMessages.current && !awaitingReply.current ? 10000 : 2500);
@@ -529,14 +567,14 @@ function useConversation({ source, chat, limits, onChanged, focusEventId = null,
   // Right after a send, look again soon rather than at the idle timer's next turn.
   useEffect(() => {
     if (sentAt === null) return;
-    const t = window.setTimeout(load, 1500);
+    const t = window.setTimeout(() => load(true), 1500);
     return () => window.clearTimeout(t);
   }, [sentAt, load]);
   // New messages show the moment the desktop stores them; the timer above stays as the fallback
   // for desktops that do not announce them. A chat with nothing yet reloads on any chat's news,
   // since its agent's own conversation id is not known until the agent first writes.
   useDataChanged(source, ['messages'], (change) => {
-    if (hasMessagesFor(change, chat.id, chat.hostedId) || (noMessages.current && change.topics.includes('messages'))) load();
+    if (hasMessagesFor(change, chat.id, chat.hostedId) || (noMessages.current && change.topics.includes('messages'))) load(true);
   }, 30);
 
   // Follow new output only when the reader is already at the bottom; after older history is
@@ -612,7 +650,7 @@ function useConversation({ source, chat, limits, onChanged, focusEventId = null,
   const act = (fn: () => Promise<void>, key?: string): Promise<boolean> => {
     const run = () => {
       setError('');
-      return fn().then(() => { load(); onChanged?.(); return true; }).catch((e: Error) => {
+      return fn().then(() => { load(true); onChanged?.(); return true; }).catch((e: Error) => {
         setError(e.message || 'That did not work. Try again.');
         return false;
       });
@@ -624,7 +662,7 @@ function useConversation({ source, chat, limits, onChanged, focusEventId = null,
     messages, view, loaded, load, loadOlder, more, loadError, scroller, atBottom, approvals, deciding, decide,
     setApproveScope, visibleScope, endingApprovalSession, setEndingApprovalSession, error, setError, toast, setToast,
     toastFading, setup, reloadSetup, mention, watchOnly, chatOrigin, agentLimits, next, switching, setSwitching, act,
-    sentAt, setSentAt, setPending, repliesAtSend, sendId, busy,
+    sentAt, setSentAt, setPending, pendingNow, pendingMarks, repliesAtSend, sendId, busy,
   };
 }
 
@@ -653,7 +691,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
     messages, view, loaded, load, loadOlder, more, loadError, scroller, atBottom, approvals, deciding, decide,
     setApproveScope, visibleScope, endingApprovalSession, setEndingApprovalSession, error, setError, toast, setToast,
     toastFading, setup, reloadSetup, mention, watchOnly, chatOrigin, agentLimits, next, switching, setSwitching, act,
-    sentAt, setSentAt, setPending, repliesAtSend, sendId, busy,
+    sentAt, setSentAt, setPending, pendingNow, pendingMarks, repliesAtSend, sendId, busy,
   } = conv;
   const openPreview = onOpenPreview;
   const pluginPrompts = usePluginContributions(source).commands;
@@ -673,9 +711,9 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
         if (el.scrollTop < 400) loadOlder();
       }}>
         <div className="chat-column" onClick={(e) => { if ((e.target as HTMLElement).closest?.('.md a')) followLink(e, { source, chat, onOpen: openPreview, onBrowser: openBrowser, onError: setToast }); }}>
-          <LoadingState loading={messages === null} error={messages === null ? loadError : ''} what="the conversation" onRetry={load} skeleton={<SkChat />} />
+          <LoadingState loading={messages === null} error={messages === null ? loadError : ''} what="the conversation" onRetry={() => load()} skeleton={<SkChat />} />
           {more && messages !== null && <p className="older-note">Earlier messages load as you scroll up. <button type="button" className="btn sm" onClick={loadOlder}>Load earlier messages</button></p>}
-          {loadError && messages !== null && <p className="notice" role="alert"><span className="grow">{loadError}</span><button type="button" className="btn sm" onClick={load}>Retry</button></p>}
+          {loadError && messages !== null && <p className="notice" role="alert"><span className="grow">{loadError}</span><button type="button" className="btn sm" onClick={() => load()}>Retry</button></p>}
           {messages !== null && view.length === 0 && !loadError && chat.state !== 'running' && <p className="empty">No messages yet. Say what you want to build.</p>}
           {view.map((b, i) => b.kind === 'tools' ? (
             <div key={`t${i}`} data-event-id={focusEventId && b.steps.some((s) => s.id === focusEventId) ? focusEventId : undefined}>
@@ -831,6 +869,8 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
               setToast(`Scheduled for ${new Date(dueAt * 1000).toLocaleString()}.`);
             } else {
               const local: Message = { id: `local-${Date.now().toString(36)}`, role: 'user', text: message, tool: null, at: new Date().toISOString() };
+              // Sent before the chat loaded: only matching words can tell its saved copy apart.
+              if (loaded !== null) pendingMarks.current.set(local.id, { last: loaded.length ? loaded[loaded.length - 1].id : null, ahead: pendingNow.current.length });
               setPending((list) => [...list, local]);
               repliesAtSend.current = new Set((loaded || []).filter((m) => m.role !== 'user').map((m) => m.id));
               setSentAt(Date.now());
@@ -851,7 +891,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
                 reloadSetup();
                 throw e;
               }
-              load();
+              load(true);
             }
           })}
         />
