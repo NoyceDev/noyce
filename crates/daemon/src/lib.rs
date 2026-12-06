@@ -320,6 +320,7 @@ mod switch_tests {
             token: "test".into(),
             started_at: now.to_rfc3339(),
             native_id: None,
+            first_input_at: None,
         };
         noyce_pty::save_session_record(&record).expect("host fixture");
         let mut db = noyce_store::Database::open_in_memory().expect("db");
@@ -427,6 +428,7 @@ mod switch_tests {
             token: "test".into(),
             started_at: now.to_rfc3339(),
             native_id: None,
+            first_input_at: None,
         };
         noyce_pty::save_session_record(&claude_record).expect("host fixture");
 
@@ -462,6 +464,7 @@ mod switch_tests {
             token: "test".into(),
             started_at: now.to_rfc3339(),
             native_id: None,
+            first_input_at: None,
         };
         crate::remote::record_model_change(&db, &claude_record.session_id, &codex_record)
             .expect("record cross-provider switch without session row");

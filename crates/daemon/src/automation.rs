@@ -1564,6 +1564,7 @@ mod tests {
                     token: "fixture".into(),
                     started_at: now.to_rfc3339(),
                     native_id: None,
+                    first_input_at: None,
                 })
                 .expect("host");
                 let mut database = Database::open_in_memory().expect("db");
@@ -1799,6 +1800,7 @@ mod tests {
             token: "fixture".into(),
             started_at: now.to_rfc3339(),
             native_id: None,
+            first_input_at: None,
         })
         .expect("host");
         let checkpoint = noyce_store::SourceCheckpoint {
