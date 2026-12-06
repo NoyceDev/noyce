@@ -15,6 +15,7 @@ import {
   redockOverview,
   dockToolPanes,
   overviewEdge,
+  renamePane,
 } from '../app-ui/ui/workspace-layout.ts';
 
 test('full 9x9 layouts preserve 81 independent panes and report real resize spans', () => {
@@ -319,4 +320,16 @@ test('the Overview edge is read from the grid, so a drag shows in the layout men
   // Beside the chat in one row is not a docked side: the menu marks no edge rather than the old one.
   assert.equal(overviewEdge(movePane(defaultLayout, 'overview', 'chat', 'left').grid), null);
   assert.equal(overviewEdge(movePane(defaultLayout, 'overview', 'chat', 'top').grid), 'top');
+});
+
+test('renamePane gives a chat pane\'s cell to another chat and never lists a pane twice', () => {
+  const base = ensurePanes(defaultLayout, ['chat', 'chat:b']);
+  const cellOf = (layout, pane) => layout.grid.cells.find((cell) => cell.tabs.includes(pane));
+  const swapped = renamePane(base, 'chat:b', 'chat:a');
+  assert.deepEqual({ ...cellOf(swapped, 'chat:a'), tabs: [] }, { ...cellOf(base, 'chat:b'), tabs: [] });
+  assert.equal(cellOf(swapped, 'chat:b'), undefined);
+  const stale = { ...base, grid: { ...base.grid, cells: [...base.grid.cells, { row: 9, col: 0, rowSpan: 1, colSpan: 1, tabs: ['chat:a'] }] } };
+  const once = renamePane(stale, 'chat:b', 'chat:a');
+  assert.equal(once.grid.cells.filter((cell) => cell.tabs.includes('chat:a')).length, 1);
+  assert.equal(renamePane(base, 'chat:missing', 'chat:a'), base);
 });
