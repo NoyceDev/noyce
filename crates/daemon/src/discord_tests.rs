@@ -916,13 +916,18 @@ async fn stopped_runs_say_why_and_the_answer_follows_the_status_in_order() {
         .map(|(_, body)| text_of(body, "content"))
         .expect("done status");
     assert!(
-        done.contains("Done.") && done.contains("Only README.md."),
-        "the answer is in the status message: {done}"
+        done.contains("Done. The answer is below.") && !done.contains("Only README.md."),
+        "the status points down to the answer: {done}"
     );
+    let posts = fake.posts();
     assert_eq!(
-        fake.posts().len(),
-        posts_before,
-        "no separate answer message above or below the status"
+        posts.len(),
+        posts_before + 1,
+        "the answer is one new message"
+    );
+    assert!(
+        text_of(&posts[posts.len() - 1].1, "content").contains("Only README.md."),
+        "the answer comes last in the thread"
     );
     let after = tasks(&db).await;
     assert!(after[1].notified.iter().any(|n| n == "answer"));
@@ -942,4 +947,78 @@ fn bot_runs_default_to_an_economical_model_and_low_effort() {
         (None, None),
         "unknown agents keep their own default"
     );
+}
+
+#[test]
+fn user_and_bot_role_mentions_count_and_other_roles_do_not() {
+    use crate::discord::{Dropped, parse_message_with};
+    let roles = vec!["RBOT".to_owned()];
+    let quiet = |id: &str, content: &str| {
+        let mut message = mention(id, "UALICE", content);
+        message["mentions"] = json!([]);
+        message["content"] = json!(content);
+        message
+    };
+    let plain = parse_message_with(&quiet("M1", "<@BOT> list files"), "BOT", &roles)
+        .expect("plain user mention");
+    assert_eq!(plain.text, "list files");
+    let nick = parse_message_with(&quiet("M2", "<@!BOT> list files"), "BOT", &roles)
+        .expect("nickname mention");
+    assert_eq!(nick.text, "list files");
+    let role = parse_message_with(&quiet("M3", "<@&RBOT> what files are here?"), "BOT", &roles)
+        .expect("bot role mention");
+    assert_eq!(role.text, "what files are here?");
+    let mut listed = quiet("M4", "<@&RBOT> hi");
+    listed["mention_roles"] = json!(["RBOT"]);
+    assert!(parse_message_with(&listed, "BOT", &roles).is_ok());
+    let mut other = quiet("M5", "<@&RSTAFF> standup in 5");
+    other["mention_roles"] = json!(["RSTAFF"]);
+    assert_eq!(
+        parse_message_with(&other, "BOT", &roles).err(),
+        Some(Dropped::Quiet)
+    );
+    // Without knowing the bot's role, a role mention is not a mention.
+    assert!(parse_message_with(&quiet("M6", "<@&RBOT> hi"), "BOT", &[]).is_err());
+}
+
+#[test]
+fn bot_roles_are_learned_from_the_server_and_the_bot_member() {
+    crate::discord::learn_bot_roles(
+        &json!({
+            "roles": [
+                {"id": "RLEARN", "tags": {"bot_id": "BOTLEARN"}},
+                {"id": "RNOTBOT", "tags": {"bot_id": "SOMEONE"}},
+                {"id": "REVERYONE"},
+            ],
+            "members": [{"user": {"id": "BOTLEARN"}, "roles": ["RGIVEN"]}],
+        }),
+        "BOTLEARN",
+    );
+    let message = |content: &str| {
+        json!({"id": "M1", "channel_id": "C1", "guild_id": "G1", "type": 0,
+            "author": {"id": "UALICE", "username": "alice"}, "mentions": [], "content": content})
+    };
+    assert!(crate::discord::parse_message(&message("<@&RLEARN> hi"), "BOTLEARN").is_some());
+    assert!(crate::discord::parse_message(&message("<@&RGIVEN> hi"), "BOTLEARN").is_some());
+    assert!(crate::discord::parse_message(&message("<@&RNOTBOT> hi"), "BOTLEARN").is_none());
+}
+
+#[test]
+fn a_mention_with_no_text_is_dropped_with_a_reason() {
+    use crate::discord::{Dropped, parse_message_with};
+    let mut empty = mention("M1", "UALICE", "");
+    empty["content"] = json!("");
+    assert!(matches!(
+        parse_message_with(&empty, "BOT", &[]),
+        Err(Dropped::Because(reason)) if reason.contains("Message Content")
+    ));
+}
+
+#[test]
+fn failed_catch_up_reads_explain_what_to_do() {
+    assert_eq!(crate::discord_catchup::catch_up_note(&[]), None);
+    let note = crate::discord_catchup::catch_up_note(&["channel C1: Missing Access".to_owned()])
+        .expect("note");
+    assert!(note.contains("one channel"));
+    assert!(note.contains("Read Message History"));
 }

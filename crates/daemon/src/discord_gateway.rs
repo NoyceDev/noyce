@@ -234,6 +234,7 @@ async fn session(
                         status.recovery = None;
                     }),
                     "GUILD_CREATE" => {
+                        crate::discord::learn_bot_roles(data, &bot_id);
                         let guild = data["id"].as_str().unwrap_or_default().to_owned();
                         let (client, api, token, app_id) = (
                             client.clone(),
@@ -254,7 +255,9 @@ async fn session(
                         });
                     }
                     "MESSAGE_CREATE" => {
-                        if let Some(mut inbound) = crate::discord::parse_message(data, &bot_id) {
+                        if let Some(mut inbound) =
+                            crate::discord::parse_or_log(data, &bot_id, "live")
+                        {
                             let (db, endpoints, creds, client, token) = (
                                 db.clone(),
                                 endpoints.clone(),

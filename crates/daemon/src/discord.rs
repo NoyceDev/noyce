@@ -468,29 +468,138 @@ fn display_name(user: &Value) -> String {
     }
 }
 
-/// Message text without the bot's own mention.
-fn clean_text(raw: &str, bot_id: &str) -> String {
-    raw.replace(&format!("<@{bot_id}>"), " ")
-        .replace(&format!("<@!{bot_id}>"), " ")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+/// Role IDs that stand for this bot: its managed role in each server, plus roles the server
+/// gave the bot's member. A mention of any of them counts as mentioning the bot, since the
+/// @ menu in Discord offers the bot's role under the same name as the bot.
+static BOT_ROLES: StdMutex<Vec<String>> = StdMutex::new(Vec::new());
+
+/// Learns the bot's roles from a `GUILD_CREATE`: roles tagged with the bot's ID, and the roles
+/// on the bot's own member entry when the server sent it.
+pub(crate) fn learn_bot_roles(guild: &Value, bot_id: &str) {
+    let mut found: Vec<String> = guild["roles"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|role| role["tags"]["bot_id"] == bot_id)
+        .filter_map(|role| role["id"].as_str().map(str::to_owned))
+        .collect();
+    for member in guild["members"].as_array().into_iter().flatten() {
+        if member["user"]["id"] == bot_id {
+            found.extend(
+                member["roles"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|role| role.as_str().map(str::to_owned)),
+            );
+        }
+    }
+    let mut roles = BOT_ROLES.lock().unwrap_or_else(PoisonError::into_inner);
+    for role in found {
+        if !role.is_empty() && !roles.contains(&role) {
+            roles.push(role);
+        }
+    }
+}
+
+fn bot_roles() -> Vec<String> {
+    BOT_ROLES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
+/// Message text without the bot's own mention or its role's mention.
+fn clean_text(raw: &str, bot_id: &str, roles: &[String]) -> String {
+    let mut text = raw
+        .replace(&format!("<@{bot_id}>"), " ")
+        .replace(&format!("<@!{bot_id}>"), " ");
+    for role in roles {
+        text = text.replace(&format!("<@&{role}>"), " ");
+    }
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Turns a `MESSAGE_CREATE` into a request: a direct message, or a server message that
 /// mentions the bot. Everything else, and anything a bot sent, is ignored.
+#[cfg(test)]
 pub(crate) fn parse_message(message: &Value, bot_id: &str) -> Option<Inbound> {
+    parse_message_with(message, bot_id, &bot_roles()).ok()
+}
+
+/// Like [`parse_message`], and logs why a message that could have been for the bot was
+/// dropped (channel, author and reason only, never the text).
+pub(crate) fn parse_or_log(message: &Value, bot_id: &str, source: &str) -> Option<Inbound> {
+    match parse_message_with(message, bot_id, &bot_roles()) {
+        Ok(inbound) => Some(inbound),
+        Err(Dropped::Quiet) => None,
+        Err(Dropped::Because(reason)) => {
+            log_dropped(
+                message["channel_id"].as_str().unwrap_or("?"),
+                message["author"]["id"].as_str().unwrap_or("?"),
+                &format!("{source}: {reason}"),
+            );
+            None
+        }
+    }
+}
+
+/// Why a message did not become a request. `Quiet` is ordinary chatter that is not worth a log
+/// line (bots, joins, server messages that never named the bot).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Dropped {
+    Quiet,
+    Because(&'static str),
+}
+
+/// Writes one line to `logs/discord.log` in the Noyce home (the folder bug reports collect),
+/// and to the daemon's tracing output.
+pub(crate) fn log_dropped(channel: &str, author: &str, reason: &str) {
+    tracing::warn!("discord message dropped: channel={channel} author={author} reason={reason}");
+    let dir = noyce_platform::noyce_home().join("logs");
+    let path = dir.join("discord.log");
+    let _ = std::fs::create_dir_all(&dir);
+    // Keep the file small: start over past 1 MB.
+    if std::fs::metadata(&path).is_ok_and(|meta| meta.len() > 1_000_000) {
+        let _ = std::fs::remove_file(&path);
+    }
+    let line = format!(
+        "{} dropped channel={channel} author={author} reason={reason}\n",
+        chrono::Utc::now().to_rfc3339()
+    );
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        use std::io::Write as _;
+        let _ = file.write_all(line.as_bytes());
+    }
+}
+
+pub(crate) fn parse_message_with(
+    message: &Value,
+    bot_id: &str,
+    roles: &[String],
+) -> Result<Inbound, Dropped> {
     let author = &message["author"];
     if author["bot"] == true || author["id"] == bot_id {
-        return None;
+        return Err(Dropped::Quiet);
     }
     // Default messages and replies only: joins, pins and thread notices never start work.
     if !matches!(message["type"].as_u64(), Some(0 | 19) | None) {
-        return None;
+        return Err(Dropped::Quiet);
     }
-    let user = author["id"].as_str().filter(|id| !id.is_empty())?;
-    let channel = message["channel_id"].as_str()?;
-    let id = message["id"].as_str()?;
+    let user = author["id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .ok_or(Dropped::Because("no author ID"))?;
+    let channel = message["channel_id"]
+        .as_str()
+        .ok_or(Dropped::Because("no channel ID"))?;
+    let id = message["id"]
+        .as_str()
+        .ok_or(Dropped::Because("no message ID"))?;
     let content = message["content"].as_str().unwrap_or_default();
     let direct = message["guild_id"].as_str().is_none();
     let mentioned = message["mentions"]
@@ -498,14 +607,26 @@ pub(crate) fn parse_message(message: &Value, bot_id: &str) -> Option<Inbound> {
         .is_some_and(|list| list.iter().any(|user| user["id"] == bot_id))
         || content.contains(&format!("<@{bot_id}>"))
         || content.contains(&format!("<@!{bot_id}>"));
-    if !direct && !mentioned {
-        return None;
+    let role_mentioned = message["mention_roles"].as_array().is_some_and(|list| {
+        list.iter().any(|role| {
+            role.as_str()
+                .is_some_and(|r| roles.iter().any(|own| own == r))
+        })
+    }) || roles
+        .iter()
+        .any(|role| content.contains(&format!("<@&{role}>")));
+    if !direct && !mentioned && !role_mentioned {
+        return Err(Dropped::Quiet);
     }
-    let text = clean_text(content, bot_id);
+    let text = clean_text(content, bot_id, roles);
     if text.is_empty() {
-        return None;
+        return Err(Dropped::Because(if content.is_empty() {
+            "the message reached Noyce without its text (Message Content intent may be off)"
+        } else {
+            "the message only mentioned the bot"
+        }));
     }
-    Some(Inbound {
+    Ok(Inbound {
         kind: ConnectorKind::Discord,
         event_id: format!("discord:{channel}:{id}"),
         origin: BotOrigin {
