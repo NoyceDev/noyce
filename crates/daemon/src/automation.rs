@@ -796,6 +796,19 @@ async fn deliver_due(db: &Arc<Mutex<Database>>) {
         let Ok(_control) = crate::CONVERSATION_CONTROL.try_lock() else {
             break;
         };
+        // A hibernated chat has no terminal to accept the message, so it would wait forever
+        // (and Send now had nothing to interrupt). Wake it; delivery follows once it is ready.
+        match crate::hibernation::wake_for_queue_locked(db, &conversation).await {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(reason) => {
+                let key = format!("wake:{}", batch[0].id);
+                let text =
+                    format!("This chat could not be woken to send the queued message: {reason}");
+                notice(db, &key, &conversation, &text).await;
+                continue;
+            }
+        }
         let id = conversation.clone();
         let ready = store(db, move |db| {
             let sessions = db.list_active_sessions(1000)?;

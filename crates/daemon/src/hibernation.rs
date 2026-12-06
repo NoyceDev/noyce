@@ -497,6 +497,25 @@ pub(crate) async fn wake_for_prompt(
         .map(|(_, notice, _)| Some(notice))
 }
 
+/// Wakes a hibernated chat for queued delivery; the caller already holds `CONVERSATION_CONTROL`.
+/// `Ok(false)` when the chat was not hibernated.
+pub(crate) async fn wake_for_queue_locked(
+    db: &Arc<Mutex<Database>>,
+    id: &str,
+) -> Result<bool, String> {
+    let hibernated = {
+        let guard = db.lock().await;
+        load_hibernated(&guard).contains_key(id) && !superseded(&guard, id)
+    };
+    if !hibernated {
+        return Ok(false);
+    }
+    wake_session_inner(db, id)
+        .await
+        .map(|_| true)
+        .map_err(|(_, message)| message)
+}
+
 /// `POST /api/v1/sessions/{id}/wake`
 pub(crate) async fn wake_session_handler(
     headers: HeaderMap,
@@ -744,6 +763,23 @@ mod tests {
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert!(text.contains("missing or unavailable"), "{text}");
         assert!(load_hibernated(&*db.lock().await).contains_key("s2"));
+    }
+
+    #[tokio::test]
+    async fn queued_delivery_wakes_only_hibernated_chats_and_reports_failures() {
+        let (_app, db) = test_app();
+        assert_eq!(wake_for_queue_locked(&db, "awake").await, Ok(false));
+        {
+            let guard = db.lock().await;
+            let mut map = HashMap::new();
+            map.insert("q1".to_owned(), state("q1", "/definitely/not/here/noyce"));
+            save_hibernated(&guard, &map).expect("save");
+        }
+        let error = wake_for_queue_locked(&db, "q1")
+            .await
+            .expect_err("missing folder");
+        assert!(error.contains("missing or unavailable"), "{error}");
+        assert!(load_hibernated(&*db.lock().await).contains_key("q1"));
     }
 
     #[tokio::test]
