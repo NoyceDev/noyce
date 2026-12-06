@@ -220,7 +220,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     setReopening(true);
     source.command({ type: 'reopen_in_terminal', session_id: sessionId, text: command }, 'reopen_ack', 60000)
       .then(() => { put(''); setCommandNotice({ text: `Reopened in the agent's terminal and ran ${command.split(/\s/)[0]} there.`, terminal: Boolean(onOpenTerminal), limits: false }); onOpenTerminal?.(); })
-      .catch((e: Error) => setCommandNotice((n) => n && { ...n, text: `${reason(e, 'the desktop did not answer')}` }))
+      .catch((e: Error) => setCommandNotice((n) => n && { ...n, text: `${reason(e, 'the desktop did not answer')}`, terminal: Boolean(onOpenTerminal) }))
       .finally(() => setReopening(false));
   };
   const [slashActive, setSlashActive] = useState(-1);

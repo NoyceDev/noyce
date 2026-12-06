@@ -827,7 +827,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           project={chat.project}
           chips={false}
           placeholder="Reply, @ to mention files, / for commands"
-          onOpenTerminal={chat.hostedId ? () => openTerminal() : undefined}
+          onOpenTerminal={chat.hostedId || chat.managed ? () => openTerminal() : undefined}
           running={chat.state === 'running' && !setup?.blocker}
           sendBlocked={Boolean(setup?.blocker)}
           onStop={() => void act(() => source.interrupt(chat.id), 'interrupt')}
