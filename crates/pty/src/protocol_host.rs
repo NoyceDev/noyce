@@ -232,8 +232,8 @@ pub async fn run_protocol_host(
         Kind::Acp => ("agy", "acp"),
     };
     debug_assert_eq!(launch.executable, name);
-    // Noyce's tools: Codex takes root `-c` overrides before the subcommand; Antigravity reads
-    // its own MCP config, which is brought in step with the setting first.
+    // Noyce's tools: Codex takes root `-c` overrides before the subcommand; Antigravity takes
+    // `mcpServers` in `session/new`, next to its own MCP config.
     // The managed MCP servers in scope go the same way for Codex, and in `session/new` for ACP.
     let managed = crate::mcp_servers::current_plan(agent, repo, true);
     let plan = managed.clone().unwrap_or_default();
@@ -250,12 +250,27 @@ pub async fn run_protocol_host(
             args
         }
         Kind::Acp => {
+            // Antigravity also loads its global MCP config, and a global server wins over a
+            // `session/new` one with the same name (checked live with agy). The installed Noyce
+            // keeps the global `noyce` entry pointing at itself, so a stale entry from another
+            // copy cannot shadow this chat's tools, and clears the managed entries a terminal
+            // launch wrote, since they come in `session/new` here. Both calls leave the file alone
+            // in an isolated `NOYCE_HOME` or dev copy; a global `noyce` entry there still starts
+            // with this process's environment (`NOYCE_HOME`, the chat ID), so it reaches this
+            // daemon. Either way the chat sees exactly one `noyce` server.
             crate::agent_tools::sync_antigravity(session_id, repo);
-            // Servers come in `session/new` here, so entries a terminal launch wrote go first.
             if managed.is_some() {
                 crate::agent_tools::sync_antigravity_managed(repo, &serde_json::Map::new());
             }
-            crate::mcp_servers::set_acp_servers(plan.acp.clone());
+            let mut acp = Vec::new();
+            if let Some(entry) = tools
+                .as_ref()
+                .map(crate::agent_tools::ToolServer::acp_entry)
+            {
+                acp.push(entry);
+            }
+            acp.extend(plan.acp.iter().cloned());
+            crate::mcp_servers::set_acp_servers(acp);
             Vec::new()
         }
     };
