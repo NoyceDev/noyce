@@ -32,6 +32,9 @@ pub struct Source {
     pub fallback: &'static str,
     /// Whether Noyce may ask the agent's own CLI to renew the sign-in before it expires.
     pub cli_refresh: bool,
+    /// Where a long-lived credential for unattended runs is saved, when the provider has one.
+    /// Each environment (this computer, each WSL distro) keeps its own.
+    pub long_lived: Option<&'static str>,
 }
 
 /// The sources, in [`PROVIDERS`] order.
@@ -44,6 +47,7 @@ pub const SOURCES: [Source; 3] = [
         // (needs `user:profile`) to a `claude setup-token` token.
         fallback: "The long-lived token in Settings > Agents only starts runs and cannot read limits.",
         cli_refresh: true,
+        long_lived: Some("Settings, Agents, Claude Code"),
     },
     Source {
         id: "codex",
@@ -51,6 +55,7 @@ pub const SOURCES: [Source; 3] = [
         login: "Run `codex login` in a terminal",
         fallback: "Codex has no second sign-in that can read limits.",
         cli_refresh: false,
+        long_lived: None,
     },
     Source {
         id: "antigravity",
@@ -58,6 +63,7 @@ pub const SOURCES: [Source; 3] = [
         login: "Open Antigravity and sign in",
         fallback: "Antigravity has no second sign-in that can read limits.",
         cli_refresh: false,
+        long_lived: None,
     },
 ];
 
@@ -103,6 +109,42 @@ pub fn signed_out_run(agent: &str) -> String {
             )
         },
     )
+}
+
+/// The one signed-out reason for an unattended run (bot, schedule, automation) that Noyce did
+/// not start: what happened, the recovery step, and the lasting fix where there is one.
+#[must_use]
+pub fn signed_out_to_run(id: &str) -> String {
+    signed_out_to_run_in(id, None)
+}
+
+/// [`signed_out_to_run`] for a run in a WSL distro, which keeps its own sign-in and its own
+/// long-lived credential: the recovery step names the distro.
+#[must_use]
+pub fn signed_out_to_run_in(id: &str, distro: Option<&str>) -> String {
+    let Some(source) = source(id) else {
+        return "The agent is signed out, so this run did not start. Sign in to it on this computer, then ask again.".to_owned();
+    };
+    match (distro, source.long_lived) {
+        (Some(distro), Some(setting)) => format!(
+            "{} in WSL ({distro}) is signed out, so this run did not start. {} in WSL ({distro}), or save a long-lived token for it in {setting}, then ask again.",
+            source.name,
+            source.login.trim_end_matches(" in a terminal")
+        ),
+        (Some(distro), None) => format!(
+            "{} in WSL ({distro}) is signed out, so this run did not start. {} in WSL ({distro}), then ask again.",
+            source.name,
+            source.login.trim_end_matches(" in a terminal")
+        ),
+        (None, Some(setting)) => format!(
+            "{} is signed out, so this run did not start. {}, then ask again. Or save a long-lived token in {setting}, so bots and schedules keep working when the sign-in lapses.",
+            source.name, source.login
+        ),
+        (None, None) => format!(
+            "{} is signed out, so this run did not start. {}, then ask again.",
+            source.name, source.login
+        ),
+    }
 }
 
 /// When each provider last stored a reading from its exact-limits source.
@@ -685,39 +727,91 @@ pub async fn check(provider: &str) -> Result<Vec<QuotaSnapshot>, String> {
     }
 }
 
-/// Polls opted-in providers every five minutes and stores their quota rows.
+/// Polls opted-in providers every five minutes and stores their quota rows. Each pass first
+/// keeps the Claude sign-in fresh when Noyce depends on it (see [`keepalive_due`]).
 pub fn spawn(db: Arc<Mutex<Database>>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(POLL);
-        let mut refresher = Refresher::default();
+        let mut refreshers: std::collections::BTreeMap<String, Refresher> =
+            std::collections::BTreeMap::new();
         loop {
             ticker.tick().await;
+            let unattended = crate::agent_ready::uses_claude_unattended(&*db.lock().await);
+            // A refreshed token is picked up by the poll that follows in this same pass.
+            if keepalive_due(refresh_enabled("claude"), unattended) {
+                keep_claude_signed_in(&mut refreshers).await;
+            }
             for provider in PROVIDERS {
                 if !enabled(provider) {
                     record_issue(provider, None);
                     continue;
                 }
-                // A refreshed token is picked up by the poll that follows in this same pass.
-                if refresh_enabled(provider) {
-                    refresher
-                        .refresh_if_due(
-                            &claude_config_dir(),
-                            chrono::Utc::now().timestamp_millis(),
-                            std::time::Instant::now(),
-                            || {
-                                let mut command =
-                                    noyce_platform::executables::background_agent_command("claude");
-                                command.args(["auth", "status"]);
-                                command
-                            },
-                            REFRESH_TIMEOUT,
-                        )
-                        .await;
-                }
                 record_outcome(&db, provider, check(provider).await).await;
             }
         }
     })
+}
+
+/// Whether Noyce renews the Claude sign-in this pass: when exact limits for Claude are on with
+/// renewal allowed, or when a bot, scheduled task or automation runs Claude unattended. The
+/// renewal itself only runs when a signed-in Claude is found and its sign-in is close to expiry.
+#[must_use]
+pub(crate) fn keepalive_due(limits_refresh: bool, unattended_claude: bool) -> bool {
+    limits_refresh || unattended_claude
+}
+
+/// `(origin, ~/.claude)` for this computer's Claude and each running WSL distro's.
+fn claude_targets() -> Vec<(String, PathBuf)> {
+    let mut targets = vec![(String::new(), claude_config_dir())];
+    targets.extend(wsl_claude_dirs());
+    targets
+}
+
+/// `claude auth status` for `origin` (empty for this computer, `wsl:<distro>` for a distro),
+/// with no long-lived token in its environment so the CLI renews the stored sign-in.
+fn auth_status_command(origin: &str) -> std::process::Command {
+    let mut command = match origin.strip_prefix("wsl:") {
+        Some(distro) => {
+            let mut command = std::process::Command::new("wsl.exe");
+            // A login shell, so a per-user install (`~/.local/bin`) is on PATH.
+            command.args(["-d", distro, "--exec", "sh", "-lc", "claude auth status"]);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt as _;
+                command.creation_flags(0x0800_0000);
+            }
+            command
+        }
+        None => {
+            let mut command = noyce_platform::executables::background_agent_command("claude");
+            command.args(["auth", "status"]);
+            command
+        }
+    };
+    command.env_remove(noyce_pty::claude_token::ENV);
+    command
+}
+
+/// Renews each signed-in Claude (this computer and running WSL distros) that is close to
+/// expiry, through the official CLI only. Never sends a model request.
+async fn keep_claude_signed_in(refreshers: &mut std::collections::BTreeMap<String, Refresher>) {
+    let targets = tokio::task::spawn_blocking(claude_targets)
+        .await
+        .unwrap_or_default();
+    for (origin, dir) in targets {
+        let command_origin = origin.clone();
+        refreshers
+            .entry(origin)
+            .or_default()
+            .refresh_if_due(
+                &dir,
+                chrono::Utc::now().timestamp_millis(),
+                std::time::Instant::now(),
+                move || auth_status_command(&command_origin),
+                REFRESH_TIMEOUT,
+            )
+            .await;
+    }
 }
 
 /// Refreshes any opted-in provider whose latest stored quota is missing or older than `max_age`.

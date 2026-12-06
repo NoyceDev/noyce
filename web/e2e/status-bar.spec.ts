@@ -85,3 +85,48 @@ test('the footer shows what the computer is playing, controls it, and can be tur
   await page.reload();
   await expect(page.getByRole('contentinfo', { name: 'Status' }).getByRole('button', { name: /Test Song/ })).toHaveCount(0);
 });
+
+// Many environments (this computer and several WSL distros) each have their own limits row. The
+// footer stays one line: past four accounts it shows the account closest to its limit per agent
+// and a "+N" button that opens the full list, and never covers the items to its right.
+for (const count of [1, 3, 8]) {
+  for (const [width, height, label] of [[1280, 800, 'desktop'], [390, 844, 'phone']] as const) {
+    test(`the footer stays one line with ${count} limit ${count === 1 ? 'entry' : 'entries'} on ${label}`, async ({ page, openApp }) => {
+      await page.setViewportSize({ width, height });
+      const providers = ['claude-code', 'codex', 'antigravity'];
+      const names: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' };
+      await page.route('**/api/v1/providers/overview', (route) => route.fulfill({ json: Array.from({ length: count }, (_, i) => {
+        const provider = providers[i % providers.length];
+        return { provider, display_name: names[provider], plan: null, account: i < providers.length ? null : `WSL: Distro-${i}`, enable_hint: null, headline_window: 0, windows: [win('Weekly', 90 - i * 10)] };
+      }) }));
+      await openApp();
+      const bar = page.getByRole('contentinfo', { name: 'Status' });
+      if (label === 'phone') {
+        // Phones hide the limits strip (Insights holds them), so nothing can wrap there.
+        await expect(bar.locator('.status-agent:visible')).toHaveCount(0);
+        return;
+      }
+      const chips = bar.locator('.status-agent');
+      await expect(chips).toHaveCount(count > 4 ? 3 : count);
+      const more = bar.locator('.status-more');
+      if (count > 4) {
+        await expect(more).toHaveText(`+${count - 3}`);
+        await expect(more).toHaveAccessibleName(`${count - 3} more accounts with limits. Open Insights for the full list.`);
+      } else {
+        await expect(more).toHaveCount(0);
+      }
+      const boxes = await bar.locator('.status-agent, .status-more').evaluateAll((els) => els.map((el) => el.getBoundingClientRect()).map((r) => ({ mid: r.top + r.height / 2, right: r.right })));
+      // One line: every chip and the +N button share a vertical centre.
+      const mids = boxes.map((b) => b.mid);
+      expect(Math.max(...mids) - Math.min(...mids)).toBeLessThanOrEqual(2);
+      const barBox = await bar.boundingBox();
+      expect(barBox?.height ?? 0).toBeLessThanOrEqual(31);
+      const hosts = await bar.locator('.status-hosts').boundingBox();
+      if (hosts) expect(Math.max(...boxes.map((b) => b.right))).toBeLessThanOrEqual(hosts.x);
+      if (count > 4) {
+        await more.click();
+        await expect(page).toHaveURL(/insights/i);
+      }
+    });
+  }
+}

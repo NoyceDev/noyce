@@ -368,3 +368,63 @@ exit 1"#,
         remove(&db, &store).await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn each_wsl_distro_keeps_its_own_token_apart_from_this_computers() {
+    let _lock = LOCK.lock().await;
+    let (db, host_store) = fresh();
+    let ubuntu = Scope::wsl("Ubuntu-22.04").expect("valid distro");
+    let debian = Scope::wsl("Debian").expect("valid distro");
+    assert_eq!(Scope::wsl("-bad name"), None);
+    assert_ne!(ubuntu.secret_name(), Scope::Host.secret_name());
+    assert_ne!(ubuntu.secret_name(), debian.secret_name());
+    let ubuntu_store: Store = Arc::new(MemoryStore::default());
+    let host_token = fake_token();
+    let distro_token = ["fake", "ubuntu", "token", "for", "tests", "only", "uuuu"].join("_");
+    save(
+        &db,
+        &host_store,
+        SaveRequest {
+            token: Some(host_token.clone()),
+            enabled: Some(true),
+        },
+    )
+    .await
+    .expect("host save");
+    let view = save_in(
+        &db,
+        &ubuntu_store,
+        &ubuntu,
+        SaveRequest {
+            token: Some(distro_token.clone()),
+            enabled: Some(true),
+        },
+    )
+    .await
+    .expect("distro save");
+    assert_no_token(&view, &distro_token);
+    assert_eq!(view["hint"], "uuuu");
+    // Separate settings rows, separate in-memory tokens, separate launch slots.
+    assert_eq!(saved_in(&Scope::Host).as_deref(), Some(host_token.as_str()));
+    assert_eq!(saved_in(&ubuntu).as_deref(), Some(distro_token.as_str()));
+    assert_eq!(saved_in(&debian), None);
+    assert_eq!(
+        pty_token::distro_token("Ubuntu-22.04").as_deref(),
+        Some(distro_token.as_str())
+    );
+    assert_eq!(
+        pty_token::distro_token("Debian"),
+        None,
+        "the host token never reaches a distro"
+    );
+    let empty: Store = Arc::new(MemoryStore::default());
+    let debian_view = get_view_in(&db, &empty, &debian).await.expect("debian");
+    assert_eq!(debian_view["configured"], false);
+    // Removing the distro token leaves this computer's alone.
+    remove_in(&db, &ubuntu_store, &ubuntu)
+        .await
+        .expect("remove");
+    assert_eq!(pty_token::distro_token("Ubuntu-22.04"), None);
+    assert_eq!(saved_in(&Scope::Host).as_deref(), Some(host_token.as_str()));
+    remove(&db, &host_store).await.expect("remove host");
+}

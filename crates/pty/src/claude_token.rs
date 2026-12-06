@@ -35,6 +35,9 @@ const OWN_CREDENTIALS: &[&str] = &[
 ];
 
 static TOKEN: RwLock<Option<String>> = RwLock::new(None);
+/// Each WSL distro's own long-lived token, by distro name. A distro keeps its own sign-in:
+/// it never gets this computer's token, and this computer never gets a distro's.
+static DISTRO_TOKENS: RwLock<Option<HashMap<String, String>>> = RwLock::new(None);
 static SKIP: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 static USED: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
 
@@ -50,6 +53,27 @@ pub fn set(token: Option<String>) {
     if let Ok(mut slot) = TOKEN.write() {
         *slot = token;
     }
+}
+
+/// Sets the token Claude launches in WSL distro `distro` get, or `None` to stop.
+pub fn set_distro(distro: &str, token: Option<String>) {
+    let token = token.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty());
+    if let Ok(mut slot) = DISTRO_TOKENS.write() {
+        let map = slot.get_or_insert_with(HashMap::new);
+        match token {
+            Some(token) => map.insert(distro.to_owned(), token),
+            None => map.remove(distro),
+        };
+    }
+}
+
+/// The token handed to Claude launches in `distro`, if one is saved and on.
+#[must_use]
+pub fn distro_token(distro: &str) -> Option<String> {
+    DISTRO_TOKENS
+        .read()
+        .ok()
+        .and_then(|slot| slot.as_ref().and_then(|map| map.get(distro).cloned()))
 }
 
 /// Whether new Claude launches currently get the token.
@@ -84,12 +108,14 @@ pub fn token_for(
 }
 
 /// The token for one launch, recording that the session got it. A session marked with
-/// [`skip_next_launch`] launches once without it.
+/// [`skip_next_launch`] launches once without it. A launch in WSL distro `distro` gets only
+/// that distro's own token, never this computer's.
 #[must_use]
 pub fn for_launch(
     session_id: &str,
     agent: &str,
     env_overrides: &[(String, String)],
+    distro: Option<&str>,
 ) -> Option<String> {
     if !is_claude(agent) {
         return None;
@@ -102,6 +128,11 @@ pub fn for_launch(
     if skipped {
         forget(session_id);
         return None;
+    }
+    if let Some(distro) = distro {
+        // The start-refusal fallback tracks this computer's token only.
+        forget(session_id);
+        return token_for(agent, env_overrides, None, distro_token(distro).as_deref());
     }
     let inherited = std::env::var(ENV).ok();
     let token = TOKEN.read().ok().and_then(|slot| slot.clone());
@@ -276,24 +307,52 @@ mod tests {
         let token = fake();
         set(Some(token.clone()));
         assert!(active());
-        assert_eq!(for_launch("tok-a", "codex", &[]), None);
+        // A WSL distro gets only its own token: never this computer's, and the reverse.
+        let ubuntu = ["fake", "ubuntu", "token", "uuuu"].join("-");
+        set_distro("Ubuntu", Some(ubuntu.clone()));
+        assert_eq!(
+            for_launch("wsl-a", "claude-code", &[], Some("Ubuntu")).as_deref(),
+            Some(ubuntu.as_str())
+        );
+        assert!(
+            !launched_with("wsl-a"),
+            "the host fallback never tracks a distro launch"
+        );
+        assert_eq!(
+            for_launch("wsl-b", "claude-code", &[], Some("Debian")),
+            None
+        );
+        assert_eq!(for_launch("wsl-c", "codex", &[], Some("Ubuntu")), None);
+        if std::env::var(ENV).is_err() {
+            assert_ne!(
+                for_launch("host-a", "claude-code", &[], None).as_deref(),
+                Some(ubuntu.as_str())
+            );
+            forget("host-a");
+        }
+        set_distro("Ubuntu", None);
+        assert_eq!(
+            for_launch("wsl-d", "claude-code", &[], Some("Ubuntu")),
+            None
+        );
+        assert_eq!(for_launch("tok-a", "codex", &[], None), None);
         assert!(!launched_with("tok-a"));
         if std::env::var(ENV).is_err() {
             assert_eq!(
-                for_launch("tok-b", "claude-code", &[]).as_deref(),
+                for_launch("tok-b", "claude-code", &[], None).as_deref(),
                 Some(token.as_str())
             );
             assert!(launched_with("tok-b"));
             assert!(recent_launches().contains(&"tok-b".to_owned()));
             skip_next_launch("tok-b");
-            assert_eq!(for_launch("tok-b", "claude-code", &[]), None);
+            assert_eq!(for_launch("tok-b", "claude-code", &[], None), None);
             assert!(!launched_with("tok-b"));
             // The skip is used up: the launch after it gets the token again.
-            assert!(for_launch("tok-b", "claude-code", &[]).is_some());
+            assert!(for_launch("tok-b", "claude-code", &[], None).is_some());
             forget("tok-b");
         }
         set(None);
         assert!(!active());
-        assert_eq!(for_launch("tok-c", "claude-code", &[]), None);
+        assert_eq!(for_launch("tok-c", "claude-code", &[], None), None);
     }
 }

@@ -109,6 +109,28 @@ pub fn inherited_wslenv() -> Option<String> {
         .map(|list| wslenv_with_paths(&list, &[]))
 }
 
+/// `list` (a `WSLENV` value) with the long-lived Claude token's variable added when `token` is
+/// set, so `wsl.exe` hands the distro's own token to the Claude inside it. Only the variable's
+/// name goes in the list; the value stays in the environment.
+#[must_use]
+pub fn forward_token(list: Option<String>, token: bool) -> Option<String> {
+    let name = crate::claude_token::ENV;
+    if !token {
+        return list;
+    }
+    match list {
+        Some(list)
+            if list
+                .split(':')
+                .any(|entry| entry.split('/').next() == Some(name)) =>
+        {
+            Some(list)
+        }
+        Some(list) if !list.is_empty() => Some(format!("{list}:{name}")),
+        _ => Some(name.to_owned()),
+    }
+}
+
 /// The environment as an agent inside WSL needs it: a value that is one Windows drive path
 /// (`D:\work\.claude`) becomes its `/mnt/d/...` form, and `WSLENV` marks those variables, and
 /// every known path variable, with `/p` so they turn back into Windows paths for a Windows
@@ -203,6 +225,23 @@ pub fn starting_message(distro: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_claude_token_is_named_for_wsl_only_when_it_is_set() {
+        let name = crate::claude_token::ENV;
+        assert_eq!(forward_token(None, false), None);
+        assert_eq!(
+            forward_token(Some("A/p".into()), false).as_deref(),
+            Some("A/p")
+        );
+        assert_eq!(forward_token(None, true).as_deref(), Some(name));
+        assert_eq!(
+            forward_token(Some("A/p".into()), true),
+            Some(format!("A/p:{name}"))
+        );
+        let already = format!("A/p:{name}");
+        assert_eq!(forward_token(Some(already.clone()), true), Some(already));
+    }
     use std::path::PathBuf;
 
     fn agent(exe: &str, args: &[&str]) -> LaunchCommand {
