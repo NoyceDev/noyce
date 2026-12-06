@@ -1488,7 +1488,10 @@ mod tests {
         assert!(super::started_recently(1_000, 1_030, 90));
         assert!(super::started_recently(1_000, 1_090, 90));
         assert!(!super::started_recently(1_000, 1_091, 90));
-        assert!(!super::started_recently(1_000, 990, 90), "clock skew is not fresh");
+        assert!(
+            !super::started_recently(1_000, 990, 90),
+            "clock skew is not fresh"
+        );
     }
 
     use super::*;
