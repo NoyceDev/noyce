@@ -839,6 +839,42 @@ pub(crate) async fn deliver_conversation_prompt_locked(
     Ok(())
 }
 
+/// "Reopen in terminal": moves a protocol chat to the agent's own terminal app (a resume of the
+/// same conversation, which always uses the normal terminal) and runs `text` there. Used for
+/// commands that only work in the agent's screen. A chat already in a terminal just gets `text`.
+pub(crate) async fn reopen_in_terminal(
+    db: &Arc<Mutex<Database>>,
+    id: &str,
+    text: &str,
+) -> Result<(), HandoffError> {
+    let _control = CONVERSATION_CONTROL.lock().await;
+    let record = {
+        let guard = db.lock().await;
+        let sessions = guard.list_active_sessions(usize::MAX)?;
+        let hosted = noyce_pty::list_active_sessions();
+        remote::conversation_host(&guard, id, &sessions, &hosted)?.cloned()
+    };
+    if let Some(record) = record {
+        match noyce_pty::turn_busy(&record).await {
+            Some(true) => return Err(HandoffError::Busy),
+            Some(false) => noyce_pty::stop_session(&record.session_id)
+                .await
+                .map_err(|error| HandoffError::Launch(error.to_string()))?,
+            None => {}
+        }
+    }
+    let mut delivered = deliver_conversation_prompt_locked(db, id, text).await;
+    // A fresh terminal app takes a few seconds to show its prompt.
+    for _ in 0..40 {
+        if !matches!(delivered, Err(HandoffError::NotReady | HandoffError::Busy)) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        delivered = deliver_conversation_prompt_locked(db, id, text).await;
+    }
+    delivered
+}
+
 /// Checks a slash command against how the chat is hosted. A protocol host (no agent screen)
 /// refuses terminal-only built-ins with a way out instead of sending them to the model as text,
 /// and expands Codex custom prompts the way Codex's own terminal app does.

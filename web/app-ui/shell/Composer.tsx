@@ -126,7 +126,8 @@ export function seedComposer(draftKey: string, text: string): void {
 
 /** A command's menu label: its name and, dimmed in the title, what goes after it. */
 function slashLabel(c: AgentCommand): string {
-  return c.hint ? `/${c.name} ${c.hint}` : `/${c.name}`;
+  const head = `${c.insert.startsWith('$') ? '$' : '/'}${c.name}`;
+  return c.hint ? `${head} ${c.hint}` : head;
 }
 
 /** A plain badge for commands that do not answer in the chat. */
@@ -213,7 +214,17 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const [actions, setActions] = useState<QuickAction[] | null>(null);
   const [agentCommands, setAgentCommands] = useState<{ key: string; items: AgentCommand[] | null; error: string; host?: CommandHost }>({ key: '', items: null, error: '' });
   // What happened to the last slash command that does not answer in the chat.
-  const [commandNotice, setCommandNotice] = useState<{ text: string; terminal: boolean; limits: boolean } | null>(null);
+  const [commandNotice, setCommandNotice] = useState<{ text: string; terminal: boolean; limits: boolean; reopen?: string } | null>(null);
+  const [reopening, setReopening] = useState(false);
+  // Moves a protocol chat to the agent's terminal app and runs the command there.
+  const reopen = (command: string) => {
+    if (!sessionId || reopening) return;
+    setReopening(true);
+    source.command({ type: 'reopen_in_terminal', session_id: sessionId, text: command }, 'reopen_ack', 60000)
+      .then(() => { put(''); setCommandNotice({ text: `Reopened in the agent's terminal and ran ${command.split(/\s/)[0]} there.`, terminal: Boolean(onOpenTerminal), limits: false }); onOpenTerminal?.(); })
+      .catch((e: Error) => setCommandNotice((n) => n && { ...n, text: `${reason(e, 'the desktop did not answer')}` }))
+      .finally(() => setReopening(false));
+  };
   const [slashActive, setSlashActive] = useState(-1);
   const [slashDismissed, setSlashDismissed] = useState<string | null>(null);
   const slashId = useId();
@@ -627,7 +638,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     const plan = dueAt ? { action: 'send' as const } : planCommand(commandFor(value, agentCommands.key === commandsKey ? agentCommands.items : null), agentCommands.host ?? null);
     if (plan.action === 'explain' || plan.action === 'show-limits') {
       // Kept in the box: nothing was sent, and the notice says why and what to do.
-      setCommandNotice({ text: plan.notice, terminal: plan.action === 'explain' && Boolean(onOpenTerminal), limits: plan.action === 'show-limits' });
+      setCommandNotice({ text: plan.notice, terminal: false, limits: plan.action === 'show-limits', reopen: plan.action === 'explain' && sessionId ? value : undefined });
       return;
     }
     if (plan.action === 'send-and-open-terminal') {
@@ -922,6 +933,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
               </ul>
             ) : <p className="faint">{noLimitsText(agentCard?.name || agent, runWhere)}</p>)}
             <span className="row">
+              {commandNotice.reopen && <button type="button" className="btn primary sm" disabled={reopening} onClick={() => reopen(commandNotice.reopen!)}>{reopening ? 'Reopening...' : 'Reopen in terminal'}</button>}
               {commandNotice.terminal && <button type="button" className="btn sm" onClick={() => onOpenTerminal?.()}>Open in terminal</button>}
               <button type="button" className="btn ghost sm" onClick={() => setCommandNotice(null)}>Dismiss</button>
             </span>

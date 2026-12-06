@@ -68,6 +68,17 @@ struct Collector {
 impl Collector {
     fn push(&mut self, kind: Kind, name: String, description: String, source: String) {
         let insert = format!("/{name} ");
+        self.push_insert(kind, name, insert, description, source);
+    }
+
+    fn push_insert(
+        &mut self,
+        kind: Kind,
+        name: String,
+        insert: String,
+        description: String,
+        source: String,
+    ) {
         if self.truncated || self.items.iter().any(|item| item.insert == insert) {
             return;
         }
@@ -92,7 +103,10 @@ pub(crate) fn discover(agent: &str, roots: &Roots) -> (Vec<AgentCommand>, bool) 
     let mut out = Collector::default();
     match agent {
         "claude-code" => claude(roots, &mut out),
-        "codex" => codex(&roots.codex, &mut out),
+        "codex" => {
+            codex(&roots.codex, &mut out);
+            codex_skills(roots, &mut out);
+        }
         _ => {}
     }
     (out.items, out.truncated)
@@ -140,6 +154,34 @@ fn codex(home: &Path, out: &mut Collector) {
                 format!("prompts:{stem}"),
                 description(&head),
                 "user".to_owned(),
+            );
+        }
+    }
+}
+
+/// Codex skills, mentioned as `$name` in its composer. Read from the folders Codex reads:
+/// `.agents/skills` and `.codex/skills` in the project, `~/.agents/skills` and `$CODEX_HOME/skills`.
+fn codex_skills(roots: &Roots, out: &mut Collector) {
+    let mut dirs = Vec::new();
+    if let Some(project) = &roots.project {
+        dirs.push((project.join(".agents").join("skills"), "project"));
+        dirs.push((project.join(".codex").join("skills"), "project"));
+    }
+    if let Some(home) = roots.codex.parent() {
+        dirs.push((home.join(".agents").join("skills"), "user"));
+    }
+    dirs.push((roots.codex.join("skills"), "user"));
+    for (dir, source) in dirs {
+        let mut found = Collector::default();
+        skills(&dir, "", source, &mut found);
+        for item in found.items {
+            let insert = format!("${} ", item.name);
+            out.push_insert(
+                Kind::Skill,
+                item.name,
+                insert,
+                item.description,
+                item.source,
             );
         }
     }
@@ -510,7 +552,7 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
         };
         let probe = Probe {
             folder: project.clone(),
-            local: distro.is_none(),
+            distro: distro.clone(),
         };
         let (mut items, truncated) = discover(
             &agent,
@@ -532,11 +574,7 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                 None => None,
             };
             let agent = listed;
-            let live = if probe.local {
-                reported(&agent, probe.folder.as_deref()).await
-            } else {
-                None
-            };
+            let live = reported(&agent, probe.folder.as_deref(), probe.distro.as_deref()).await;
             let listed_by_agent = live.is_some();
             merge(&agent, host, &mut items, live.unwrap_or_default());
             json!({
@@ -575,10 +613,26 @@ pub(crate) fn codex_prompt_body(stem: &str) -> Option<String> {
     Some(text)
 }
 
-/// Where the live listing may run: only for agents on this computer (not inside WSL).
+/// Where the live listing runs: the chat's folder, inside its WSL distro when it has one.
 struct Probe {
     folder: Option<PathBuf>,
-    local: bool,
+    distro: Option<String>,
+}
+
+/// The folder a probe starts in: on this computer, or a Linux folder inside a running distro.
+struct Place {
+    local: PathBuf,
+    wsl: Option<(String, String)>,
+}
+
+impl Place {
+    /// The folder as the agent sees it, for protocol messages.
+    fn agent_cwd(&self) -> String {
+        self.wsl.as_ref().map_or_else(
+            || self.local.to_string_lossy().into_owned(),
+            |(_, cwd)| cwd.clone(),
+        )
+    }
 }
 
 /// One command as the agent itself reported it.
@@ -684,9 +738,14 @@ static PROBES: std::sync::OnceLock<ProbeCache> = std::sync::OnceLock::new();
 /// The commands the agent itself reports for `folder`, cached for ten minutes. Claude Code
 /// answers its `initialize` control request; Antigravity sends `available_commands_update` once
 /// an ACP session opens. Neither sends a prompt. Codex has no such list; `None` then.
-async fn reported(agent: &str, folder: Option<&Path>) -> Option<Vec<Reported>> {
+async fn reported(
+    agent: &str,
+    folder: Option<&Path>,
+    distro: Option<&str>,
+) -> Option<Vec<Reported>> {
     let key = format!(
-        "{agent}\n{}",
+        "{agent}\n{}\n{}",
+        distro.unwrap_or_default(),
         folder
             .map(|f| f.to_string_lossy().into_owned())
             .unwrap_or_default()
@@ -699,10 +758,19 @@ async fn reported(agent: &str, folder: Option<&Path>) -> Option<Vec<Reported>> {
         return Some(items.clone());
     }
     let temp = tempfile::tempdir().ok()?;
-    let cwd = folder.map_or_else(|| temp.path().to_path_buf(), Path::to_path_buf);
+    let local = folder.map_or_else(|| temp.path().to_path_buf(), Path::to_path_buf);
+    // A WSL chat's agent runs inside its distro (already checked to be running), so ask it there.
+    let wsl = distro.map(|d| {
+        let cwd = folder
+            .and_then(noyce_pty::wsl::target)
+            .filter(|(owner, _)| owner.eq_ignore_ascii_case(d))
+            .map_or_else(|| "/tmp".to_owned(), |(_, cwd)| cwd);
+        (d.to_owned(), cwd)
+    });
+    let place = Place { local, wsl };
     let found = match agent {
-        "claude-code" | "claude" => tokio::time::timeout(PROBE_WAIT, claude_reported(&cwd)).await,
-        "antigravity" | "agy" => tokio::time::timeout(PROBE_WAIT, acp_reported(&cwd)).await,
+        "claude-code" | "claude" => tokio::time::timeout(PROBE_WAIT, claude_reported(&place)).await,
+        "antigravity" | "agy" => tokio::time::timeout(PROBE_WAIT, acp_reported(&place)).await,
         _ => return None,
     }
     .ok()
@@ -714,15 +782,36 @@ async fn reported(agent: &str, folder: Option<&Path>) -> Option<Vec<Reported>> {
     Some(found)
 }
 
-async fn spawn(name: &str, args: &[&str], cwd: &Path) -> Option<tokio::process::Child> {
-    if !noyce_platform::executables::executable_available(name) {
-        return None;
-    }
-    let mut command =
-        tokio::process::Command::from(noyce_platform::executables::background_agent_command(name));
+async fn spawn(name: &str, args: &[&str], place: &Place) -> Option<tokio::process::Child> {
+    let mut command = if let Some((distro, cwd)) = &place.wsl {
+        let wrapped = noyce_pty::wsl::wrap(
+            distro,
+            cwd,
+            &noyce_pty::LaunchCommand {
+                executable: name.to_owned(),
+                arguments: args.iter().map(|a| (*a).to_owned()).collect(),
+            },
+        )
+        .ok()?;
+        let mut command = std::process::Command::new(wrapped.executable);
+        command.args(wrapped.arguments);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt as _;
+            command.creation_flags(0x0800_0000);
+        }
+        tokio::process::Command::from(command)
+    } else {
+        if !noyce_platform::executables::executable_available(name) {
+            return None;
+        }
+        let mut command = tokio::process::Command::from(
+            noyce_platform::executables::background_agent_command(name),
+        );
+        command.args(args).current_dir(&place.local);
+        command
+    };
     command
-        .args(args)
-        .current_dir(cwd)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
@@ -730,7 +819,7 @@ async fn spawn(name: &str, args: &[&str], cwd: &Path) -> Option<tokio::process::
     command.spawn().ok()
 }
 
-async fn claude_reported(cwd: &Path) -> Option<Vec<Reported>> {
+async fn claude_reported(place: &Place) -> Option<Vec<Reported>> {
     use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _};
     // Hooks off, no tools, nothing saved: the same quiet start the model list uses. MCP servers
     // load as configured so their prompts are listed the way the agent's own "/" shows them.
@@ -749,7 +838,7 @@ async fn claude_reported(cwd: &Path) -> Option<Vec<Reported>> {
             "--tools",
             "",
         ],
-        cwd,
+        place,
     )
     .await?;
     let mut input = child.stdin.take()?;
@@ -799,9 +888,10 @@ pub(crate) fn claude_commands(response: &Value) -> Option<Vec<Reported>> {
     )
 }
 
-async fn acp_reported(cwd: &Path) -> Option<Vec<Reported>> {
+async fn acp_reported(place: &Place) -> Option<Vec<Reported>> {
     use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _};
-    let mut child = spawn("agy", &["acp"], cwd).await?;
+    let mut child = spawn("agy", &["acp"], place).await?;
+    let cwd = place.agent_cwd();
     let mut input = child.stdin.take()?;
     let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}});
     let new = json!({"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd": cwd, "mcpServers": []}});
@@ -1214,7 +1304,7 @@ mod tests {
     #[ignore = "starts the installed Claude Code and Antigravity CLIs"]
     async fn live_menu_matches_what_the_agents_report() {
         for agent in ["claude-code", "antigravity"] {
-            let Some(reported) = reported(agent, None).await else {
+            let Some(reported) = reported(agent, None, None).await else {
                 eprintln!("{agent}: CLI not available, skipped");
                 continue;
             };
@@ -1227,5 +1317,30 @@ mod tests {
                 items.len()
             );
         }
+    }
+
+    #[test]
+    fn codex_skills_are_listed_as_dollar_mentions() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let project = dir.path().join("repo");
+        write(
+            &project.join(".agents/skills/lint/SKILL.md"),
+            "---\nname: lint\ndescription: Lint it\n---\n",
+        );
+        write(
+            &dir.path().join("codex/skills/notes/SKILL.md"),
+            "---\ndescription: Notes\n---\n",
+        );
+        write(
+            &dir.path().join(".agents/skills/home-skill/SKILL.md"),
+            "---\ndescription: Home\n---\n",
+        );
+        let (items, _) = discover("codex", &roots(dir.path(), Some(project)));
+        let inserts: Vec<&str> = items
+            .iter()
+            .filter(|i| i.kind == Kind::Skill)
+            .map(|i| i.insert.as_str())
+            .collect();
+        assert_eq!(inserts, ["$lint ", "$home-skill ", "$notes "]);
     }
 }
