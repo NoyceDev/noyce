@@ -1,0 +1,412 @@
+//! Read-only Running snapshots shared by local and encrypted Remote consoles.
+use noyce_core::running::TaskMonitor;
+use noyce_platform::listening_ports;
+use noyce_store::Database;
+use serde_json::{Value, json};
+use std::collections::{BTreeSet, HashSet};
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
+use std::sync::Arc;
+use tokio::sync::Mutex;
+
+const SOURCE_LIMIT: u64 = 2 * 1024 * 1024;
+
+fn read_jobs(path: &Path, agent: &str, monitor: &mut TaskMonitor) -> std::io::Result<bool> {
+    let mut file = noyce_platform::open_shared_read(path).map_err(std::io::Error::other)?;
+    let size = file.metadata()?.len();
+    let offset = size.saturating_sub(SOURCE_LIMIT);
+    file.seek(SeekFrom::Start(offset))?;
+    let mut bytes = Vec::new();
+    file.take(SOURCE_LIMIT).read_to_end(&mut bytes)?;
+    let mut complete = offset == 0;
+    let mut lines = bytes.split(|byte| *byte == b'\n');
+    if offset > 0 {
+        lines.next();
+    }
+    for line in lines {
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        match serde_json::from_slice::<Value>(line) {
+            Ok(row) => monitor.observe(agent, &row),
+            Err(_) => complete = false,
+        }
+    }
+    Ok(complete)
+}
+
+struct ChatInput {
+    id: String,
+    agent: String,
+    host: Option<noyce_pty::SessionRecord>,
+    sources: Vec<String>,
+}
+
+fn inputs(
+    db: &Database,
+    requested: Option<&str>,
+    hosted: &[noyce_pty::SessionRecord],
+) -> Result<Vec<ChatInput>, noyce_store::Error> {
+    let sessions = db.list_active_sessions(200)?;
+    let ids: Vec<String> = if let Some(id) = requested {
+        vec![id.to_owned()]
+    } else {
+        sessions
+            .iter()
+            .map(|s| s.id.clone())
+            .chain(hosted.iter().map(|h| h.session_id.clone()))
+            .collect()
+    };
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for id in ids {
+        let root = db.conversation_id(&id)?;
+        if !seen.insert(root.clone()) {
+            continue;
+        }
+        let target = db.conversation_target(&root)?;
+        let host_id = target
+            .as_ref()
+            .map_or(id.as_str(), |(host, _, _)| host.as_str());
+        let mut host = hosted.iter().find(|h| h.session_id == host_id).cloned();
+        let native = target
+            .as_ref()
+            .and_then(|(_, native, _)| native.clone())
+            .or_else(|| host.as_ref().and_then(|h| h.native_id.clone()))
+            .unwrap_or(id.clone());
+        if host.is_none() {
+            host = hosted
+                .iter()
+                .find(|h| h.native_id.as_deref() == Some(native.as_str()))
+                .cloned();
+        }
+        let agent = native
+            .split_once(':')
+            .map(|(agent, _)| agent.to_owned())
+            .or_else(|| {
+                host.as_ref()
+                    .map(|h| noyce_core::canonical_agent(&h.agent).to_owned())
+            })
+            .or_else(|| {
+                db.conversation_launch(&root)
+                    .ok()
+                    .flatten()
+                    .map(|l| noyce_core::canonical_agent(&l.agent).to_owned())
+            })
+            .unwrap_or_else(|| "unknown".into());
+        let sources = if agent == "claude-code" {
+            let raw = native
+                .split_once(':')
+                .map_or(native.as_str(), |(_, raw)| raw);
+            db.source_files_naming(raw, 2)?
+        } else {
+            vec![]
+        };
+        out.push(ChatInput {
+            id: root,
+            agent,
+            host,
+            sources,
+        });
+    }
+    Ok(out)
+}
+
+pub(crate) async fn command(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
+    let requested = request
+        .get("session_id")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let hosted = match tokio::task::spawn_blocking(noyce_pty::list_active_sessions).await {
+        Ok(hosted) => hosted,
+        Err(_) => {
+            return json!({"type":"error","message":"Running status unavailable. Refresh to retry."});
+        }
+    };
+    let result = crate::reads::read(db, move |db| inputs(db, requested.as_deref(), &hosted)).await;
+    let Some(Ok(inputs)) = result else {
+        return json!({"type":"error","message":"Running status unavailable. Refresh to retry."});
+    };
+    let all = request.get("session_id").and_then(Value::as_str).is_none();
+    tokio::task::spawn_blocking(move || inspect(inputs, all))
+        .await
+        .unwrap_or_else(
+            |_| json!({"type":"error","message":"Running inspection stopped. Refresh to retry."}),
+        )
+}
+
+fn inspect(inputs: Vec<ChatInput>, all: bool) -> Value {
+    let now = chrono::Utc::now().to_rfc3339();
+    let (snapshot, ports_available) = match listening_ports::snapshot() {
+        Ok(snapshot) => (snapshot, true),
+        Err(_) => (listening_ports::process_snapshot(), false),
+    };
+    let mut chats = Vec::new();
+    for input in inputs {
+        let mut monitor = TaskMonitor::default();
+        let mut complete = !input.sources.is_empty();
+        for source in &input.sources {
+            complete &= read_jobs(Path::new(source), &input.agent, &mut monitor).unwrap_or(false);
+        }
+        complete &= monitor.tasks().len() < 256;
+        let tasks = monitor.at(&now);
+        let tasks_notice = if input.agent != "claude-code" {
+            Some("Background task status unknown: this agent has no verified job lifecycle schema.")
+        } else if !complete {
+            Some(
+                "Background task status may be incomplete: no full readable ingested log is available. Missing jobs remain unknown.",
+            )
+        } else if tasks.is_empty() {
+            Some("No recent explicit background task records. Unreported jobs remain unknown.")
+        } else {
+            None
+        };
+        let mut roots = HashSet::new();
+        let mut process_notice = Some(
+            "Process ownership unknown: this chat has no live Noyce-owned native process. External, detached and remote-host processes cannot be attributed.",
+        );
+        if let Some(host) = &input.host {
+            if noyce_platform::wsl::is_wsl_path(Path::new(&host.repo_path)) {
+                process_notice = Some(
+                    "WSL process ownership unknown from Windows. Check ps and ss -ltnp inside the distribution.",
+                );
+            } else if let Ok(start) = chrono::DateTime::parse_from_rfc3339(&host.started_at) {
+                let candidate = HashSet::from([host.child_pid]);
+                // Reject stale host metadata after PID reuse. Ancestry remains an estimate.
+                if snapshot.owned_processes(&candidate).iter().any(|p| {
+                    p.pid == host.child_pid
+                        && i64::try_from(p.started_at)
+                            .is_ok_and(|time| time.abs_diff(start.timestamp()) <= 120)
+                }) {
+                    roots.insert(host.child_pid);
+                    process_notice = if ports_available {
+                        None
+                    } else {
+                        Some(
+                            "TCP listeners unavailable. Check netstat on Windows, ss on Linux, or lsof on macOS; refresh to retry.",
+                        )
+                    };
+                }
+            }
+        }
+        let processes: Vec<_> = snapshot
+            .owned_processes(&roots)
+            .into_iter()
+            .take(256)
+            .map(|p| json!({"pid":p.pid,"name":p.name,"started_at":p.started_at}))
+            .collect();
+        let ports: BTreeSet<_> = snapshot
+            .listeners
+            .iter()
+            .filter(|l| snapshot.owned_by(l, &roots))
+            .filter_map(|l| l.pid.map(|pid| (pid, l.address.to_string())))
+            .collect();
+        let ports: Vec<_> = ports
+            .into_iter()
+            .map(|(pid, address)| json!({"pid":pid,"address":address}))
+            .collect();
+        if all && processes.is_empty() && tasks.is_empty() {
+            continue;
+        }
+        chats.push(json!({"session_id":input.id,"agent":input.agent,"tasks":tasks,"tasks_notice":tasks_notice,
+            "processes":processes,"ports":ports,"process_notice":process_notice,"attribution_trust":"estimated","observed_at":now}));
+    }
+    json!({"type":"running","chats":chats,"observed_at":now})
+}
+
+fn record_notifications(
+    db: &Database,
+    input: &ChatInput,
+    monitor: &TaskMonitor,
+    now: &str,
+) -> Result<usize, noyce_store::Error> {
+    use noyce_core::notifications::RedactedNotificationPayload;
+    let settings = db.get_notification_settings()?;
+    if settings.managed_only && db.conversation_launch(&input.id)?.is_none() {
+        return Ok(0);
+    }
+    let mut recorded = 0;
+    for task in monitor.tasks() {
+        let Some(kind) = task.notification(&settings, now) else {
+            continue;
+        };
+        let key = format!(
+            "background:{}",
+            crate::workspace_files::revision(
+                format!(
+                    "{}\n{}\n{}\n{}",
+                    input.id,
+                    task.id,
+                    task.state,
+                    task.updated_at.as_deref().unwrap_or_default()
+                )
+                .as_bytes()
+            )
+        );
+        let payload = RedactedNotificationPayload {
+            event: kind,
+            agent: input.agent.clone(),
+            session_title: String::new(),
+        };
+        recorded +=
+            usize::from(db.automation_notice_with_push(&key, &input.id, kind.label(), &payload)?);
+    }
+    Ok(recorded)
+}
+
+/// Job notices run independently of open views and reuse existing opt-in push delivery.
+pub(crate) async fn serve(db: Arc<Mutex<Database>>) {
+    let mut ticker = tokio::time::interval(std::time::Duration::from_secs(15));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        ticker.tick().await;
+        let shared = Arc::clone(&db);
+        let result = tokio::task::spawn_blocking(move || {
+            let hosted = noyce_pty::list_active_sessions();
+            let inputs = crate::reads::read_blocking(&shared, |db| inputs(db, None, &hosted))?;
+            let now = chrono::Utc::now().to_rfc3339();
+            for input in inputs {
+                let mut monitor = TaskMonitor::default();
+                for source in &input.sources {
+                    let path = Path::new(source);
+                    // Notification freshness is two minutes; cold logs cannot add eligible evidence.
+                    let fresh = path
+                        .metadata()
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|time| time.elapsed().ok())
+                        .is_some_and(|age| age.as_secs() <= 120);
+                    if fresh {
+                        let _ = read_jobs(path, &input.agent, &mut monitor);
+                    }
+                }
+                if !monitor.tasks().is_empty() {
+                    record_notifications(&shared.blocking_lock(), &input, &monitor, &now)?;
+                }
+            }
+            Ok::<_, noyce_store::Error>(())
+        })
+        .await;
+        if !matches!(result, Ok(Ok(()))) {
+            tracing::warn!("background job notification inspection unavailable");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn native_owned_process_and_listener_are_visible_without_host_secrets() {
+        let pid = std::process::id();
+        let roots = HashSet::from([pid]);
+        let snapshot = listening_ports::process_snapshot();
+        let processes = snapshot.owned_processes(&roots);
+        let process = processes.iter().find(|p| p.pid == pid).unwrap();
+        let started =
+            chrono::DateTime::from_timestamp(i64::try_from(process.started_at).unwrap(), 0)
+                .unwrap()
+                .to_rfc3339();
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = socket.local_addr().unwrap().to_string();
+        let ports_available = listening_ports::snapshot().is_ok();
+        let input = ChatInput {
+            id: "owned-fixture".into(),
+            agent: "codex".into(),
+            sources: vec![],
+            host: Some(noyce_pty::SessionRecord {
+                session_id: "owned-fixture".into(),
+                agent: "codex".into(),
+                repo_path: std::env::temp_dir().to_string_lossy().into_owned(),
+                model: None,
+                host_pid: pid,
+                child_pid: pid,
+                port: 0,
+                token: "PRIVATE_HOST_TOKEN".into(),
+                started_at: started,
+                native_id: None,
+            }),
+        };
+        let reply = inspect(vec![input], false);
+        assert!(
+            reply["chats"][0]["processes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["pid"] == pid)
+        );
+        if ports_available {
+            assert!(
+                reply["chats"][0]["ports"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|p| p["address"] == address)
+            );
+        }
+        assert!(!reply.to_string().contains("PRIVATE_HOST_TOKEN"));
+    }
+
+    #[test]
+    fn reads_explicit_jobs_from_an_ingested_source_without_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fixture.jsonl");
+        std::fs::write(&path, concat!(
+            "{\"timestamp\":\"2026-12-06T10:00:00Z\",\"toolUseResult\":{\"isAsync\":true,\"backgroundTaskId\":\"j\",\"description\":\"checks\"}}\r\n",
+            "not json\n",
+            "{\"timestamp\":\"2026-12-06T10:01:00Z\",\"type\":\"user\",\"message\":{\"content\":\"<task-notification><task-id>j</task-id><status>failed</status><result>private output</result></task-notification>\"}}\n"
+        )).unwrap();
+        let mut monitor = TaskMonitor::default();
+        assert!(read_jobs(&path, "claude-code", &mut monitor).is_ok());
+        let tasks = monitor.at("2026-12-06T10:02:00Z");
+        assert_eq!(tasks[0].state, "failed");
+        assert!(
+            !serde_json::to_string(&tasks)
+                .unwrap()
+                .contains("private output")
+        );
+        std::fs::write(&path, "").unwrap();
+        let mut replacement = TaskMonitor::default();
+        read_jobs(&path, "claude-code", &mut replacement).unwrap();
+        assert!(replacement.tasks().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod push_tests {
+    use super::*;
+    #[test]
+    fn job_notifications_deduplicate_and_exclude_task_description() {
+        let db = Database::open_in_memory().unwrap();
+        let mut monitor = TaskMonitor::default();
+        let now = chrono::Utc::now().to_rfc3339();
+        monitor.observe("claude-code", &json!({"timestamp":now,"type":"user","message":{"content":"<task-notification><task-id>j</task-id><status>completed</status><summary>private task description</summary></task-notification>"}}));
+        let input = ChatInput {
+            id: "fixture".into(),
+            agent: "claude-code".into(),
+            host: None,
+            sources: vec![],
+        };
+        assert_eq!(
+            record_notifications(&db, &input, &monitor, &now).unwrap(),
+            1
+        );
+        assert_eq!(
+            record_notifications(&db, &input, &monitor, &now).unwrap(),
+            0
+        );
+        let later = chrono::Utc::now().to_rfc3339();
+        monitor.observe("claude-code", &json!({"timestamp":later,"type":"user","message":{"content":"<task-notification><task-id>j</task-id><status>completed</status></task-notification>"}}));
+        assert_eq!(
+            record_notifications(&db, &input, &monitor, &later).unwrap(),
+            0
+        );
+        let notices = db.pending_push_notices_with_meta().unwrap();
+        assert_eq!(notices.len(), 1);
+        assert!(
+            !serde_json::to_string(&notices[0].payload)
+                .unwrap()
+                .contains("private")
+        );
+    }
+}

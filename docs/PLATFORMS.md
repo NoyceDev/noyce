@@ -79,3 +79,18 @@ A saved default that is no longer installed falls back to the platform default. 
 - `.rpm` is configured in Electron Forge but not built in CI.
 - Linux arm64 and musl have no desktop package.
 - Media controls in the status bar need `playerctl` (MPRIS). Without it the player stays hidden. Cover art is shown only when the player gives a local file, never fetched from the web.
+
+
+## Running monitor
+
+Home and each chat show the same read-only Running monitor on desktop and encrypted Remote phones. Snapshots refresh every 10 seconds while mounted; a failed read clears the previous snapshot. No process controls, command lines, environments or process output are collected or persisted.
+
+Native Windows, macOS and Linux process ancestry uses the existing OS process scan. TCP listeners use `netstat.exe` (IPv4 and IPv6), `lsof`, and `ss`, respectively. PID and socket observations are exact; attribution to a chat is estimated. Only a live Noyce host with a recorded child PID and a matching OS process start time can supply an ancestry root. Detached/reparented children, inaccessible processes, external editor/CLI chats and SSH targets remain unattributed. A reused PID with a conflicting start time is rejected. A process snapshot cannot prove useful work or diagnose a hang. Missing listener tools leave processes visible with an unavailable notice.
+
+A Windows daemon cannot join WSL Linux PIDs to Windows process ancestry. WSL chats report unknown ownership; use `ps` and `ss -ltnp` inside the distribution. A daemon running natively inside Linux uses Linux ancestry normally. No distribution is started by inspection.
+
+Background jobs use explicit agent-log evidence, independently of processes. Claude Code supports `toolUseResult.isAsync` with `backgroundTaskId`, and harness `task-notification` records with task-id/status. Only redacted descriptions and lifecycle timestamps leave the reader; task results are discarded. Codex `task_started`/`task_complete` are turn lifecycle events, not jobs. Inspected Antigravity fixtures expose background model generations but no verified job lifecycle; Antigravity, Codex, OpenCode and generic CLI job status stays unknown. Their Noyce-owned native processes and listeners use the same ancestry path.
+
+Inspection reads at most the trailing 2 MiB of each of two ingested source files for a chat, and at most 200 recent native sessions plus live hosts on Home. Each chat is bounded to 256 jobs and 256 processes. Missing or future timestamps cannot establish a current job. A partial/unreadable source reports incomplete coverage. It never edits agent settings. Running durations are estimated wall-clock time since explicit launch evidence, not CPU time; completed durations from two log timestamps are exact. Jobs silent for 24 hours become unknown, terminal observations clear after one hour, and observations older than seven days clear. Truncation/rotation is reread into a new projection, so removed jobs cannot linger in a cache.
+
+Fresh explicit job completion/failure uses the existing desktop and opt-in phone notification queue, with task output and descriptions excluded. Completion follows the Turn finished toggle; failure follows Needs attention. Existing account, device and push opt-ins still apply. Notifications are deduplicated by conversation, job and terminal observation; stale startup records do not notify.

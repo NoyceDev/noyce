@@ -14,14 +14,38 @@ pub struct Listener {
     pub pid: Option<u32>,
 }
 
+/// Minimal process metadata. Command lines and environments are never collected.
+#[derive(Debug)]
+pub struct Process {
+    /// Operating system process ID.
+    pub pid: u32,
+    /// Redacted executable name.
+    pub name: String,
+    /// OS-reported process start, in Unix seconds.
+    pub started_at: u64,
+}
+
 /// A point-in-time view of TCP listeners and process ancestry.
 pub struct Snapshot {
     /// TCP sockets in the listening state.
     pub listeners: Vec<Listener>,
     parents: HashMap<u32, u32>,
+    processes: Vec<Process>,
 }
 
 impl Snapshot {
+    /// Returns live roots and descendants from this snapshot, in PID order.
+    #[must_use]
+    pub fn owned_processes(&self, roots: &HashSet<u32>) -> Vec<&Process> {
+        let mut processes: Vec<_> = self
+            .processes
+            .iter()
+            .filter(|process| belongs(process.pid, roots, &self.parents))
+            .collect();
+        processes.sort_by_key(|process| process.pid);
+        processes
+    }
+
     /// Checks whether a listener belongs to one of the lane's live PTY children.
     #[must_use]
     pub fn owned_by(&self, listener: &Listener, roots: &HashSet<u32>) -> bool {
@@ -50,7 +74,14 @@ fn belongs(mut pid: u32, roots: &HashSet<u32>, parents: &HashMap<u32, u32>) -> b
 /// # Errors
 /// Returns an error when the platform's listener tool is unavailable or fails.
 pub fn snapshot() -> std::io::Result<Snapshot> {
-    let listeners = native_listeners()?;
+    let mut snapshot = process_snapshot();
+    snapshot.listeners = native_listeners()?;
+    Ok(snapshot)
+}
+
+/// Reads native process metadata even when a listener tool is unavailable.
+#[must_use]
+pub fn process_snapshot() -> Snapshot {
     let mut system = sysinfo::System::new();
     system.refresh_processes_specifics(
         sysinfo::ProcessesToUpdate::All,
@@ -66,7 +97,20 @@ pub fn snapshot() -> std::io::Result<Snapshot> {
                 .map(|parent| (pid.as_u32(), parent.as_u32()))
         })
         .collect();
-    Ok(Snapshot { listeners, parents })
+    let processes = system
+        .processes()
+        .iter()
+        .map(|(pid, process)| Process {
+            pid: pid.as_u32(),
+            name: noyce_core::redact::redact_summary("", &process.name().to_string_lossy()),
+            started_at: process.start_time(),
+        })
+        .collect();
+    Snapshot {
+        listeners: Vec::new(),
+        parents,
+        processes,
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -262,5 +306,36 @@ mod tests {
         assert!(belongs(30, &roots, &parents));
         assert!(!belongs(50, &roots, &parents));
         assert!(!belongs(60, &roots, &parents));
+    }
+}
+
+#[cfg(test)]
+mod running_tests {
+    use super::*;
+    #[test]
+    fn selects_descendants_without_cycles_or_unrelated_processes() {
+        let snapshot = Snapshot {
+            listeners: vec![],
+            parents: HashMap::from([(20, 10), (30, 20), (99, 98), (98, 99)]),
+            processes: vec![
+                Process {
+                    pid: 10,
+                    name: "agent".into(),
+                    started_at: 100,
+                },
+                Process {
+                    pid: 30,
+                    name: "server".into(),
+                    started_at: 101,
+                },
+                Process {
+                    pid: 99,
+                    name: "other".into(),
+                    started_at: 101,
+                },
+            ],
+        };
+        let owned = snapshot.owned_processes(&HashSet::from([10]));
+        assert_eq!(owned.iter().map(|p| p.pid).collect::<Vec<_>>(), [10, 30]);
     }
 }

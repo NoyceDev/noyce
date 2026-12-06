@@ -74,6 +74,7 @@ mod remote_design;
 mod remote_trust;
 mod repo_triggers;
 mod retention;
+mod running;
 mod schedule;
 mod session_artifacts;
 mod session_changes;
@@ -1470,7 +1471,12 @@ impl DaemonOrchestrator {
                     automation::sync_keep_awake(&db, &mut awake).await;
                 }
             };
-            tokio::join!(workers, messages, bot_inbound::serve(db.clone()));
+            tokio::join!(
+                workers,
+                messages,
+                bot_inbound::serve(db.clone()),
+                running::serve(db.clone())
+            );
         })
     }
 
