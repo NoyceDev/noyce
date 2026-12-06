@@ -131,14 +131,30 @@ for (const size of [{ width: 390, height: 844 }, { width: 360, height: 740 }]) {
     await expect(sheet).toBeHidden();
   });
 
+  test(`on a ${size.width}px phone an open chat gives the tab bar's room to the conversation`, async ({ page, openApp }) => {
+    await openPhoneChat(page, openApp, size);
+    await expect(page.getByRole('navigation', { name: 'Main' })).toBeHidden();
+    const approvals = page.locator('.chat-approval-settings > summary');
+    if (await approvals.count()) {
+      const box = await approvals.boundingBox();
+      expect(box?.width ?? 0).toBeGreaterThanOrEqual(44);
+      expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
+      expect(inside(box, size)).toBe(true);
+      await expect(approvals).toHaveAccessibleName('Approval settings');
+    }
+    await page.screenshot({ path: test.info().outputPath(`phone-chat-${size.width}.png`) });
+    await page.locator('.titlebar').getByRole('button', { name: 'Show sidebar' }).click();
+    await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible();
+  });
+
   test(`on a ${size.width}px phone the IDE hint and the Git sheet fit inside the screen`, async ({ page, openApp }) => {
     await openPhoneChat(page, openApp, size);
     const hint = page.locator('.watch-bar');
     await expect(hint).toContainText('This chat runs in');
-    const tabs = await page.getByRole('navigation', { name: 'Main' }).boundingBox();
+    // The tab bar is hidden in a chat, so the hint only has to fit the screen.
+    await expect(page.getByRole('navigation', { name: 'Main' })).toBeHidden();
     const box = await hint.boundingBox();
     expect(inside(box, size)).toBe(true);
-    expect((box?.y ?? 0) + (box?.height ?? 0)).toBeLessThanOrEqual(tabs?.y ?? 0);
     expect(await outside(page, '.watch-bar')).toEqual([]);
     const clipped = await hint.locator('.grow, .btn').evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth + 1).length);
     expect(clipped).toBe(0);
@@ -336,7 +352,8 @@ test('on a phone the chat list and overview open as full-width sheets', async ({
   await expect(list).toBeVisible();
   await list.locator('.chat-row').first().click();
   await expect(list).toBeHidden();
-  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
+  // Inside a chat the tabs are hidden; Show sidebar opens the list again.
+  await page.locator('.titlebar').getByRole('button', { name: 'Show sidebar' }).click();
   await list.locator('.chat-row[aria-current="page"]').click();
   await expect(list).toBeHidden();
   await page.getByRole('button', { name: 'Show overview' }).click();

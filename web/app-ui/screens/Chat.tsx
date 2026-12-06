@@ -752,7 +752,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
         }} />}
       <div className="chat-composer">
         {!watchOnly && chat.agent !== 'generic-cli' && <details className="chat-approval-settings">
-          <summary className="btn"><Icon name="settings" size={14} />Approval settings</summary>
+          <summary className="btn" aria-label="Approval settings" title="Approval settings"><Icon name="settings" size={14} /><span className="approval-label">Approval settings</span></summary>
           <div className="chat-approval-menu">
             <strong>Ask for approval</strong>
             <p>Allow once applies to the current request. When the provider offers an exact command scope, you can also approve it until the agent session ends.</p>

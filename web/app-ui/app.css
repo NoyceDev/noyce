@@ -778,6 +778,14 @@ a.btn { text-decoration: none; cursor: pointer; }
 @media (max-width: 760px) {
   .mobile-tool-nav { display: flex; align-items: center; gap: var(--s3); position: fixed; top: var(--top-bar); left: 0; right: 0; height: 44px; padding-inline: var(--s2); background: var(--panel); z-index: 45; border-bottom: 1px solid var(--line); }
   .chat-workspace .pane-actions, .chat-workspace .add-pane, .titlebar .history-button { display: none; }
+  /* In an open chat the tabs are hidden; Show sidebar opens the chat list, where they return. */
+  .tabs[data-in-chat='true'] { display: none; }
+  .chat-composer .chat-approval-settings { position: absolute; right: var(--s2); top: calc(-1 * (44px + var(--s1))); margin: 0; z-index: 2; }
+  .chat-composer .chat-approval-settings > summary { min-width: 44px; min-height: 44px; justify-content: center; padding: 0; }
+  .chat-composer .chat-approval-settings .approval-label { display: none; }
+  .chat-composer .chat-approval-settings .chat-approval-menu { inset: auto 0 calc(100% + var(--s2)) auto; }
+  .chat-composer { position: relative; }
+  .chat-composer .chat-approval-settings > summary { background: var(--panel); border-radius: 999px; }
   .titlebar .host-pill { max-width: 140px; min-width: 0; }
   .chat-workspace[data-split-tree='true'] [data-pane] { display: var(--pane-mobile-display, flex) !important; }
   .chat-workspace .chat { padding-top: 0; }

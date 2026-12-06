@@ -654,7 +654,8 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
       </div>
       <StatusBar source={source} limits={limits} onOpenInsights={() => { setSettingsOpen(false); go('insights'); }} onReport={() => openSettings('Report a problem')} />
 
-      <nav className="tabs" aria-label="Main">
+      {/* Inside a chat the phone gives the tabs' height to the conversation; Show sidebar brings them back. */}
+      <nav className="tabs" aria-label="Main" data-in-chat={route.view === 'chat' && !sidebarOpen && !settingsOpen ? 'true' : undefined}>
         <button type="button" className="tab" aria-current={route.view === 'home' && !sidebarOpen && !settingsOpen ? 'page' : undefined} onClick={() => { setSettingsOpen(false); go('home'); }}><Icon name="home" size={21} />Home</button>
         <button type="button" className="tab" aria-current={(route.view === 'chat' || sidebarOpen) && !settingsOpen ? 'page' : undefined} onClick={() => { setSettingsOpen(false); setSidebarOpen(true); }}><Icon name="chats" size={21} />Chats</button>
         <button type="button" className="tab" aria-current={route.view === 'insights' && !sidebarOpen && !settingsOpen ? 'page' : undefined} onClick={() => { setSettingsOpen(false); go('insights'); }}><Icon name="insights" size={21} />Insights</button>
