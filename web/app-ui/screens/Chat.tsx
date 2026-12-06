@@ -1142,16 +1142,16 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, panelOpen
   const attachTerminal = (id: string, agentChat: ChatT, workspace: boolean) =>
     withRoom(`terminal:${id}`, `the terminal of ${agentChat.title || agentChat.project}`, () => showTerminal(id, agentChat, workspace));
   const shellSession = chat.hostedId || chat.id;
-  const startShell = (fresh: boolean) => source.command({ type: 'workspace_terminal', session_id: shellSession, fresh }, 'workspace_terminal', 30000)
+  const startShell = (fresh: boolean, shell?: string) => source.command({ type: 'workspace_terminal', session_id: shellSession, fresh, ...(shell ? { shell } : {}) }, 'workspace_terminal', 30000)
     .then((reply) => { if (typeof reply.terminal_id !== 'string') throw new Error('Noyce returned no terminal.'); showTerminal(reply.terminal_id, chat, true); })
-    .catch((e: Error) => setError(`Could not open a workspace terminal: ${reason(e, 'no answer')}. Check that Noyce is running, then try again.`));
+    .catch((e: Error) => setError(/Choose another shell|No shell was found/.test(e.message) ? e.message : `Could not open a workspace terminal: ${reason(e, 'no answer')}. Check that Noyce is running, then try again.`));
   /**
    * The agent terminal, or workspace shells. `fresh` starts a new shell; otherwise the newest open
    * shell is shown, else every shell still running (hidden ones included) comes back, else one starts.
    */
-  const openTerminal = (kind: 'agent' | 'workspace' = 'agent', fresh = false) => {
+  const openTerminal = (kind: 'agent' | 'workspace' = 'agent', fresh = false, shell?: string) => {
     if (kind === 'agent') { withRoom('terminal', 'the agent terminal', () => { setTerminalKind('agent'); activatePane('terminal'); }); return; }
-    if (fresh) { withRoom(null, 'a new workspace terminal', () => void startShell(true)); return; }
+    if (fresh) { withRoom(null, 'a new workspace terminal', () => void startShell(true, shell)); return; }
     const open = terminalViews.filter((view) => view.workspace).at(-1);
     if (open) { activatePane(`terminal:${open.id}`); return; }
     void source.command({ type: 'workspace_terminals', session_id: shellSession }, 'workspace_terminals')
@@ -1687,7 +1687,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, panelOpen
           layoutControl={<><PaneDragHandle pane={`file:${item.path}`} />{toolControl}</>} />
       </div>)}
       {terminalViews.map((view) => <div key={view.id} className="workspace-tool-panel instance-pane" data-pane={`terminal:${view.id}`} style={splitPanes.positions[`terminal:${view.id}`]}>
-        <TerminalPane source={source} chat={view.chat} workspace={view.workspace} terminalId={view.id} label={paneLabels[`terminal:${view.id}`]} onNew={() => openTerminal('workspace', true)}
+        <TerminalPane source={source} chat={view.chat} workspace={view.workspace} terminalId={view.id} label={paneLabels[`terminal:${view.id}`]} onNew={(shell) => openTerminal('workspace', true, shell)}
           onClose={() => setTerminalViews((views) => views.filter((item) => item.id !== view.id))}
           onEnded={() => { setTerminalViews((views) => views.filter((item) => item.id !== view.id)); setToast(`${paneLabels[`terminal:${view.id}`]} ended.`); }}
           layoutControl={<><PaneDragHandle pane={`terminal:${view.id}`} />{toolControl}</>} />

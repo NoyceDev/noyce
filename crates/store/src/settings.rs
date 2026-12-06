@@ -245,6 +245,46 @@ impl Database {
         Ok(())
     }
 
+    /// The shell a project's new workspace terminals start, by workspace path. Local only.
+    ///
+    /// # Errors
+    /// Returns [`Error`] on storage or invalid preference data.
+    pub fn terminal_shell_default(&self, path: &str) -> Result<Option<String>, Error> {
+        Ok(self.terminal_shell_defaults()?.remove(path))
+    }
+
+    fn terminal_shell_defaults(&self) -> Result<std::collections::BTreeMap<String, String>, Error> {
+        let raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM desktop_preferences WHERE key = 'terminal_shell_defaults'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        raw.map_or_else(
+            || Ok(std::collections::BTreeMap::new()),
+            |value| Ok(serde_json::from_str(&value)?),
+        )
+    }
+
+    /// Sets (or with `None` clears) the shell a project's new workspace terminals start.
+    ///
+    /// # Errors
+    /// Returns [`Error`] on storage or invalid preference data.
+    pub fn set_terminal_shell_default(&self, path: &str, shell: Option<&str>) -> Result<(), Error> {
+        let mut defaults = self.terminal_shell_defaults()?;
+        match shell {
+            Some(shell) => defaults.insert(path.to_owned(), shell.to_owned()),
+            None => defaults.remove(path),
+        };
+        self.conn.execute(
+            "INSERT INTO desktop_preferences(key,value) VALUES ('terminal_shell_defaults',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [serde_json::to_string(&defaults)?],
+        )?;
+        Ok(())
+    }
+
     /// Returns the current global routing and failover policy.
     ///
     /// # Errors
@@ -766,6 +806,26 @@ mod project_trust_tests {
         assert_eq!(db.trusted_projects().expect("list"), vec!["project-a"]);
         db.set_project_trusted("project-a", false).expect("revoke");
         assert!(db.trusted_projects().expect("list").is_empty());
+    }
+
+    #[test]
+    fn terminal_shell_default_is_kept_per_project_and_clears() {
+        let db = Database::open_in_memory().expect("db");
+        assert_eq!(db.terminal_shell_default("a").expect("read"), None);
+        db.set_terminal_shell_default("a", Some("cmd"))
+            .expect("set");
+        db.set_terminal_shell_default("b", Some("wsl:Ubuntu"))
+            .expect("set");
+        assert_eq!(
+            db.terminal_shell_default("a").expect("read").as_deref(),
+            Some("cmd")
+        );
+        db.set_terminal_shell_default("a", None).expect("clear");
+        assert_eq!(db.terminal_shell_default("a").expect("read"), None);
+        assert_eq!(
+            db.terminal_shell_default("b").expect("read").as_deref(),
+            Some("wsl:Ubuntu")
+        );
     }
 }
 

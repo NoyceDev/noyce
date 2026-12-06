@@ -1126,6 +1126,17 @@ pub async fn run_pty_host_with_env(
         .iter()
         .find(|(key, _)| key == PROJECT_TRUST_ENV)
         .map(|(_, value)| value.clone());
+    // A workspace shell: the one the user chose (or the folder's default), already set up to
+    // open in the folder, a WSL folder included.
+    let terminal = if matches!(agent, "terminal" | "shell") && override_command.is_none() {
+        let requested = env_overrides
+            .iter()
+            .find(|(key, _)| key == TERMINAL_SHELL_ENV)
+            .map(|(_, value)| value.as_str());
+        Some(noyce_platform::shells::pick_terminal_shell(repo, requested).map_err(Error::Process)?)
+    } else {
+        None
+    };
     let child_cwd = custom.as_ref().map_or(repo, |launch| launch.cwd.as_path());
     let mut child_env = custom
         .as_ref()
@@ -1167,6 +1178,8 @@ pub async fn run_pty_host_with_env(
             )
         } else if let Some((c, a)) = override_command {
             (c.to_owned(), a.iter().map(|s| (*s).to_owned()).collect())
+        } else if let Some(shell) = &terminal {
+            (shell.program.clone(), shell.args.clone())
         } else {
             let launch = agent_tools::attach(
                 with_attachment_access(
@@ -1244,6 +1257,8 @@ pub async fn run_pty_host_with_env(
             )
         } else if let Some((c, a)) = override_command {
             (c.to_owned(), a.iter().map(|s| (*s).to_owned()).collect())
+        } else if let Some(shell) = &terminal {
+            (shell.program.clone(), shell.args.clone())
         } else {
             let launch = agent_tools::attach(
                 with_attachment_access(
@@ -2561,6 +2576,10 @@ pub struct GenericLaunch {
 
 const GENERIC_LAUNCH_ENV: &str = "NOYCE_INTERNAL_GENERIC_LAUNCH";
 
+/// Environment key that names the shell a workspace terminal starts (a
+/// [`noyce_platform::shells::TerminalShell`] id). Without it the folder's default shell starts.
+pub const TERMINAL_SHELL_ENV: &str = "NOYCE_TERMINAL_SHELL";
+
 /// Starts a terminal-only agent using validated local launch metadata.
 ///
 /// # Errors
@@ -2598,6 +2617,19 @@ async fn launch_session_with_resume_and_env(
     }
     if agent != "generic-cli" {
         let _ = launch_with_effort(agent, repo, model, resume_id, effort)?;
+    }
+    if matches!(agent, "terminal" | "shell") {
+        let requested = env_overrides
+            .iter()
+            .find(|(key, _)| key == TERMINAL_SHELL_ENV)
+            .map(|(_, value)| value.clone());
+        let folder = repo.to_owned();
+        tokio::task::spawn_blocking(move || {
+            noyce_platform::shells::pick_terminal_shell(&folder, requested.as_deref())
+        })
+        .await
+        .map_err(|_| Error::Process("Could not look for installed shells. Try again.".into()))?
+        .map_err(Error::Process)?;
     }
     let workspace = repo.to_owned();
     let ports = tokio::task::spawn_blocking(move || worktree_ports::environment(&workspace))
@@ -3119,6 +3151,25 @@ mod tests {
             serde_json::to_vec(&record).expect("json"),
         )
         .expect("write");
+    }
+
+    #[tokio::test]
+    async fn a_missing_terminal_shell_is_named_before_any_host_starts() {
+        let repo = tempfile::tempdir().unwrap();
+        let err = launch_session_with_env(
+            "shell-choice-missing",
+            "terminal",
+            repo.path(),
+            None,
+            None,
+            &[(TERMINAL_SHELL_ENV.to_owned(), "no-such-shell".to_owned())],
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("no-such-shell is not available"),
+            "{err}"
+        );
     }
 
     #[tokio::test]

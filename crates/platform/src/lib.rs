@@ -7,6 +7,7 @@ pub mod home_migration;
 pub mod keepawake;
 pub mod listening_ports;
 pub mod secrets;
+pub mod shells;
 pub mod workspaces;
 pub mod wsl;
 
