@@ -90,6 +90,16 @@ export default function FeatureShowcase() {
     root.current?.querySelectorAll<HTMLElement>('[role="tab"]')[next]?.focus();
   };
 
+  // Keep the current tab in view when the strip scrolls (phones), moving only the strip, not the page.
+  useEffect(() => {
+    const strip = root.current?.querySelector<HTMLElement>(".pm-show-tabs");
+    const tab = strip?.querySelectorAll<HTMLElement>('[role="tab"]')[index];
+    if (!strip || !tab || strip.scrollWidth <= strip.clientWidth) return;
+    const s = strip.getBoundingClientRect(), t = tab.getBoundingClientRect();
+    if (t.left < s.left + 32) strip.scrollBy({ left: t.left - s.left - 32 });
+    else if (t.right > s.right - 32) strip.scrollBy({ left: t.right - s.right + 32 });
+  }, [index]);
+
   const cur = showcaseItems[index];
   const pct = running || elapsed ? Math.min(100, (elapsed / DURATION) * 100) : 0;
 

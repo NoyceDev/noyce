@@ -5,6 +5,7 @@
 // `pr:new` is the create form for the chat's branch; once created it becomes `pr:<number>`.
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type { Change, Chat, Source } from '../data/source';
+import { revealActiveTab } from './tabStrip';
 import { DiffView } from './DiffView';
 import { Icon } from './Icon';
 import { ago } from './format';
@@ -411,7 +412,7 @@ function PrDetail({
         {view.notes.map((note) => <p key={note} className="small faint pr-tab-note" role="note">{note}</p>)}
       </div>
 
-      <div className="pr-tab-tabs" role="tablist" aria-label={`${label} sections`}>
+      <div className="pr-tab-tabs tab-strip" ref={(el) => revealActiveTab(el, tab)} role="tablist" aria-label={`${label} sections`}>
         {([
           ['conversation', 'Conversation', counts.open ? `${counts.open} open` : ''],
           ['files', 'Files', files ? String(files.length) : ''],

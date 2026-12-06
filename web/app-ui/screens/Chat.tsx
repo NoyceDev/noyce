@@ -13,6 +13,7 @@ import { Icon } from '../ui/Icon';
 import { Confirm } from '../ui/Confirm';
 import { CopyButton, copyText } from '../ui/Copy';
 import { ExportChatMenu } from '../ui/ExportChat';
+import { revealActiveTab } from '../ui/tabStrip';
 import { useRefreshOnReturn, useTransientNotice } from '../ui/live';
 import { useDataChanged, wasDeleted } from '../data/changes';
 import { hasMessagesFor } from '../data/message-news';
@@ -1514,7 +1515,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, panelOpen
       {splitPanes.activePane !== 'chat' && splitPanes.activePane !== 'overview' && !splitPanes.activePane.startsWith('browser:') && <nav className="mobile-tool-nav" aria-label="Tool navigation"><button type="button" className="btn" onClick={() => activatePane('chat')}><Icon name="back" size={16} />Back to chat</button><span className="grow ellipsis">{paneLabels[splitPanes.activePane]}</span></nav>}
       {titlebarSlot ? createPortal(moveControl, titlebarSlot) : moveControl}
       {splitPanes.groups.map(({ tabs, active, position }) => (
-        <div key={tabs[0]} className="split-pane-tabs" style={{ left: `calc(${position.left} + 4px)`, top: `calc(${position.top} + 4px)`, width: `calc(${position.width} - 8px)` }} role="group" aria-label="Grouped panes" data-tab-pane={active}>
+        <div key={tabs[0]} className="split-pane-tabs tab-strip" ref={(el) => revealActiveTab(el, active)} style={{ left: `calc(${position.left} + 4px)`, top: `calc(${position.top} + 4px)`, width: `calc(${position.width} - 8px)` }} role="group" aria-label="Grouped panes" data-tab-pane={active}>
           {tabs.map((pane) => <span key={pane} className="split-pane-tab" data-active={active === pane || undefined}>
             <button type="button" className="btn" aria-pressed={active === pane} data-tab-pane={pane} draggable onDragStart={(event) => startPaneDrag(event, pane)}
               onClick={() => activatePane(pane)}>{paneLabels[pane]}</button>
