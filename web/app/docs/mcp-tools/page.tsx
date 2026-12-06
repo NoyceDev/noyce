@@ -16,7 +16,7 @@ export default function Page() {
     >
       <section>
         <h2>{"How do agents get the tools?"}</h2>
-        <p>{"Settings > Agents > Give agents Noyce tools is on by default. Claude Code, Codex and Antigravity (in protocol mode) chats started from Noyce then get the tools for that launch only. Noyce does not edit the agents' own settings files: Claude Code reads a config file kept in Noyce's data folder, alongside your own MCP servers, and Codex gets command-line overrides. If the noyce program cannot be found, the agent starts without the tools."}</p>
+        <p>{"Settings > Agents > Give agents Noyce tools is on by default. Claude Code, Codex and Antigravity (in protocol mode) chats started from Noyce then get the tools for that launch only. Noyce does not edit the agents' own settings files: Claude Code reads a config file kept in Noyce's data folder, alongside your own MCP servers, and Codex gets command-line overrides. If the noyce program cannot be found, the agent starts without the tools. In a Codex protocol chat, Codex asks before each MCP tool call; Noyce shows that as an approval card (MCP: noyce and the tool name) in the app and on your phone, and the tool runs only after you choose Allow."}</p>
         <p>{"For a Claude Code you start yourself, run noyce integrate claude --mcp. It adds a noyce entry under mcpServers in Claude Code's user config, ~/.claude.json (or .claude.json in CLAUDE_CONFIG_DIR), and says whether it was added or already there. Restart Claude Code to load it. In Claude Code, run /mcp to check that the noyce server is listed. Devices > MCP > Show setup command prints the same command."}</p>
       </section>
       <section>

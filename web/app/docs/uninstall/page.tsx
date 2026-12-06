@@ -40,7 +40,7 @@ export default function Page() {
       </section>
       <section>
         <h2>{"4. Remove saved tokens"}</h2>
-        <p>{"Bot and integration tokens, such as the Discord bot token and Slack tokens, are encrypted with your system's protection. On Windows they are files in the secrets folder inside the Noyce data folder, so noyce uninstall --purge removes them. On macOS they are in the Keychain and on Linux in the Secret Service, which deleting the data folder does not touch. Before you uninstall, open Settings > Discord and select Remove, and do the same for Slack and any other integration you connected. To stop a bot for good, also reset its token in the Discord Developer Portal or the Slack app settings."}</p>
+        <p>{"Bot and integration tokens, such as the Discord bot token and Slack tokens, are encrypted with your system's protection. On Windows they are files in the secrets folder inside the Noyce data folder, so noyce uninstall --purge removes them. On macOS they are in the Keychain and on Linux in the Secret Service, which deleting the data folder does not touch. Before you uninstall, open Settings > Discord and select Remove, and do the same for Slack and any other integration you connected. To stop a bot for good, also reset its token in the Discord Developer Portal or the Slack app settings. Long-lived Claude tokens are kept the same way: one for this computer and, on Windows, one for each WSL distro you saved a token for. Remove each one in Settings > Agents > Claude Code, in the Long-lived Claude token section for this computer and for each distro."}</p>
       </section>
       <section>
         <h2>{"Where is my data?"}</h2>
