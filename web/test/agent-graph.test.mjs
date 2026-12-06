@@ -1,30 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  CARD_H, CARD_W, COL_GAP, edgePath, expandAfter, fitTransform, focusNode, handoffLabel, initialView, layoutGraph, moreLabel, navigate,
-  parseGraph, revealTransform, summaryLine, treeRows, treeTrunk, viewRect, visibleEdges, visibleIds, zoomAt,
+  CARD_H, CARD_W, COL_GAP, edgePath, expandAfter, fitTransform, focusNode, formatDuration, formatStatsLine, handoffLabel, initialView, layoutGraph, moreLabel, navigate,
+  parseGraph, parseSessionDetail, revealTransform, summaryLine, treeRows, treeTrunk, viewRect, visibleEdges, visibleIds, zoomAt,
 } from '../app-ui/ui/agent-graph.ts';
 
 const n = (id, kind, rank, parent, over = {}) => ({ id, kind, rank, parent, title: id, subtitle: '', status: 'done', ...over });
 
-/** Task -> chat -> two sessions (handoff) -> turns -> steps, plus a permission and a subagent. */
+/** Task -> chat -> two sessions (handoff) -> subagents, permission, result, collapsed subagents. */
 function sample() {
   return parseGraph({
     scope: 'chat', revision: 'r1', expand_step: 40, truncated: false, more_chats: 0, counts: {},
     nodes: [
       n('task', 'task', 0),
       n('chat', 'chat', 1, 'task', { status: 'needs_you' }),
-      n('s1', 'session', 2, 'chat', { agent: 'claude-code' }),
-      n('t1', 'turn', 3, 's1'),
-      n('a', 'tool', 4, 't1'),
-      n('b', 'tool', 4, 't1', { status: 'error' }),
-      n('sub', 'subagent', 4, 't1', { status: 'working' }),
-      n('sub-step', 'tool', 5, 'sub'),
-      n('s2', 'session', 2, 'chat', { agent: 'codex', status: 'needs_you' }),
-      n('more', 'more', 3, 's2', { title: '40 earlier turns', expand: { key: 's2', hidden: 52, shown: 12 } }),
-      n('t2', 'turn', 3, 's2', { status: 'needs_you' }),
-      n('c', 'tool', 4, 't2', { status: 'working' }),
-      n('perm', 'permission', 4, 't2', { status: 'needs_you', approval_id: 'ap1' }),
+      n('s1', 'session', 2, 'chat', { agent: 'claude-code', session_id: 'cc-1', stats: { turns: 4, tools: 8, skills: 1, mcp: 1, files_changed: 2, duration_ms: 90000, cost_usd: 0.42, cost_trust: 'estimated', error_count: 1 } }),
+      n('sub', 'subagent', 3, 's1', { status: 'working', session_id: 'sub-1' }),
+      n('s2', 'session', 2, 'chat', { agent: 'codex', status: 'needs_you', session_id: 'cx-1' }),
+      n('more', 'more', 3, 's2', { title: '3 more subagents', expand: { key: 'subagents:s2', hidden: 3, shown: 5 } }),
+      n('perm', 'permission', 3, 's2', { status: 'needs_you', approval_id: 'ap1' }),
+      n('res', 'result', 3, 's2', { title: 'PR #7', status: 'done' }),
       { id: 'bad', kind: 'nonsense', rank: 1 },
       { id: 'chat', kind: 'chat', rank: 1 },
     ],
@@ -32,8 +27,9 @@ function sample() {
       { from: 'task', to: 'chat', kind: 'flow' },
       { from: 'chat', to: 's1', kind: 'flow' },
       { from: 's1', to: 's2', kind: 'handoff', at: '2026-12-04T14:02:00Z', reason: 'limit reached' },
-      { from: 't2', to: 'perm', kind: 'waiting' },
-      { from: 't1', to: 'sub', kind: 'spawned' },
+      { from: 's2', to: 'perm', kind: 'waiting' },
+      { from: 's1', to: 'sub', kind: 'spawned' },
+      { from: 's2', to: 'res', kind: 'flow' },
       { from: 'ghost', to: 'chat', kind: 'flow' },
       { from: 'chat', to: 's1', kind: 'teleport' },
     ],
@@ -42,11 +38,14 @@ function sample() {
 
 test('parsing drops malformed nodes, repeated ids and edges to nowhere', () => {
   const g = sample();
-  assert.equal(g.nodes.length, 13);
+  assert.equal(g.nodes.length, 8);
   assert.ok(!g.nodes.some((node) => node.id === 'bad'));
-  assert.equal(g.edges.length, 5);
+  assert.equal(g.edges.length, 6);
   assert.equal(g.revision, 'r1');
   assert.equal(parseGraph({}).nodes.length, 0);
+  const s1 = g.nodes.find((node) => node.id === 's1');
+  assert.equal(s1.stats.turns, 4);
+  assert.equal(s1.stats.cost_trust, 'estimated');
 });
 
 test('layout puts each kind in its column and a parent level with its children', () => {
@@ -55,17 +54,17 @@ test('layout puts each kind in its column and a parent level with its children',
   const r = (id) => layout.rects.get(id);
   assert.equal(r('chat').x - r('task').x, CARD_W + COL_GAP);
   assert.equal(r('s1').x, r('s2').x, 'sessions share a column');
-  assert.equal(r('a').x, r('perm').x, 'steps share a column');
-  assert.ok(r('sub-step').x > r('sub').x, 'subagent steps sit right of the subagent');
+  assert.equal(r('sub').x, r('perm').x, 'subagents, permissions and results share a column');
+  assert.equal(r('res').x, r('perm').x);
   // Leaves never overlap.
-  const leaves = ['a', 'b', 'sub-step', 'more', 'c', 'perm'].map(r).sort((p, q) => p.y - q.y);
+  const leaves = ['sub', 'more', 'perm', 'res'].map(r).sort((p, q) => p.y - q.y);
   for (let i = 1; i < leaves.length; i++) assert.ok(leaves[i].y >= leaves[i - 1].y + CARD_H, `rows ${i}`);
   // A parent sits between its first and last child.
-  assert.ok(r('t1').y >= r('a').y && r('t1').y <= r('sub').y);
-  assert.deepEqual(layout.order.slice(0, 4), ['task', 'chat', 's1', 't1']);
+  assert.ok(r('s2').y >= r('more').y && r('s2').y <= r('res').y);
+  assert.deepEqual(layout.order.slice(0, 4), ['task', 'chat', 's1', 'sub']);
   // Folding a node hides its subtree from the layout.
-  const folded = layoutGraph(g, new Set(['s1']));
-  assert.ok(!folded.rects.has('t1') && !folded.rects.has('sub-step'));
+  const folded = layoutGraph(g, new Set(['s2']));
+  assert.ok(!folded.rects.has('perm') && !folded.rects.has('res'));
   assert.ok(folded.height < layout.height);
 });
 
@@ -76,9 +75,9 @@ test('culling keeps only cards and edges near the view', () => {
   assert.equal(all.length, g.nodes.length);
   const corner = visibleIds(layout, { x: 0, y: 0, w: 10, h: 10 }, 0);
   assert.ok(corner.length < g.nodes.length);
-  const right = layoutGraph(g).rects.get('sub-step');
+  const right = layoutGraph(g).rects.get('res');
   const near = visibleIds(layout, { x: right.x, y: right.y, w: 10, h: 10 }, 0);
-  assert.ok(near.includes('sub-step'));
+  assert.ok(near.includes('res'));
   assert.ok(!near.includes('task'));
   assert.equal(visibleEdges(layout, g.edges, { x: -1e6, y: -1e6, w: 10, h: 10 }, 0).length, 0);
   assert.equal(visibleEdges(layout, g.edges, { x: 0, y: 0, w: layout.width, h: layout.height }).length, g.edges.length);
@@ -105,11 +104,11 @@ test('arrow keys move to the parent, the first child and the nearest card in the
   assert.equal(navigate(layout, g.nodes, 's1', 'ArrowDown'), 's2');
   assert.equal(navigate(layout, g.nodes, 's2', 'ArrowUp'), 's1');
   assert.equal(navigate(layout, g.nodes, 's2', 'ArrowDown'), 's2', 'stays at the bottom');
-  assert.equal(navigate(layout, g.nodes, 'perm', 'ArrowLeft'), 't2');
-  assert.equal(navigate(layout, g.nodes, 'a', 'ArrowRight'), 'a', 'a leaf has nowhere to go right');
-  assert.equal(navigate(layout, g.nodes, 'a', 'ArrowDown'), 'b');
-  assert.equal(navigate(layout, g.nodes, 'b', 'End'), layout.order.at(-1));
-  assert.equal(navigate(layout, g.nodes, 'b', 'Home'), 'task');
+  assert.equal(navigate(layout, g.nodes, 'perm', 'ArrowLeft'), 's2');
+  assert.equal(navigate(layout, g.nodes, 'res', 'ArrowRight'), 'res', 'a leaf has nowhere to go right');
+  assert.equal(navigate(layout, g.nodes, 'perm', 'ArrowDown'), 'res');
+  assert.equal(navigate(layout, g.nodes, 'res', 'End'), layout.order.at(-1));
+  assert.equal(navigate(layout, g.nodes, 'res', 'Home'), 'task');
 });
 
 test('zoom keeps the pointer still, fit shows everything, reveal brings a card into view', () => {
@@ -133,7 +132,7 @@ test('zoom keeps the pointer still, fit shows everything, reveal brings a card i
 test('the first view opens at what needs the person when the whole graph is too big', () => {
   const g = sample();
   assert.equal(focusNode(g.nodes), 'perm');
-  assert.equal(focusNode(g.nodes.filter((node) => node.kind !== 'permission' && node.status !== 'needs_you')), 'b', 'then an error');
+  assert.equal(focusNode(g.nodes.filter((node) => node.kind !== 'permission' && node.status !== 'needs_you')), 's1', 'then a session with errors');
   const layout = layoutGraph(g);
   const small = initialView(layout, g.nodes, 400, 200);
   assert.equal(small.focus, 'perm');
@@ -145,31 +144,40 @@ test('the first view opens at what needs the person when the whole graph is too 
   assert.deepEqual(big.transform, fitTransform(layout, 5000, 3000));
 });
 
-test('folded turns say how many one press shows, and the request asks for that many more', () => {
+test('collapsed subagents say how many one press shows, and the request asks for that many more', () => {
   const g = sample();
   const more = g.nodes.find((node) => node.kind === 'more');
-  assert.equal(moreLabel(more, 40), 'Show 40 earlier turns');
-  assert.deepEqual(expandAfter({}, more, 40), { s2: 52 });
-  const few = { ...more, expand: { key: 's2', hidden: 1, shown: 12 } };
-  assert.equal(moreLabel(few, 40), 'Show 1 earlier turn');
-  assert.equal(moreLabel({ ...more, title: '3 earlier steps', expand: { key: 't', hidden: 3, shown: 8 } }, 40), 'Show 3 earlier steps');
+  assert.equal(moreLabel(more, 40), 'Show 3 more subagents');
+  assert.deepEqual(expandAfter({}, more, 40), { 'subagents:s2': 8 });
+  const one = { ...more, expand: { key: 'subagents:s2', hidden: 1, shown: 5 } };
+  assert.equal(moreLabel(one, 40), 'Show 1 more subagent');
 });
 
-test('the summary counts what needs the person once', () => {
+test('the summary counts what needs the person, errors and working', () => {
   const g = sample();
-  assert.equal(summaryLine(g.nodes), '1 needs you · 1 error');
-  const turnError = [n('t', 'turn', 3, undefined, { status: 'error' }), n('x', 'tool', 4, 't', { status: 'error' })];
-  assert.equal(summaryLine(turnError), '1 error', 'a failed step and its turn are one error');
+  assert.equal(summaryLine(g.nodes), '1 needs you · 1 error · 1 working');
   assert.equal(summaryLine([n('s', 'session', 2, undefined, { status: 'working' })]), '1 working');
   assert.equal(summaryLine([]), '');
+});
+
+test('stats and session detail parse and format cleanly', () => {
+  const s1 = sample().nodes.find((node) => node.id === 's1');
+  assert.equal(formatDuration(90000), '1m');
+  assert.equal(formatStatsLine(s1.stats), '4 turns · 8 tools · 1 skill · 1 MCP · 2 files · 1m · ~$0.42 est.');
+  const detail = parseSessionDetail({
+    session_id: 'cc-1',
+    hidden_turns: 0,
+    turns: [{ id: 't1', title: 'Turn 1', status: 'done', prompt: 'Hi', steps: [{ id: 'st1', kind: 'tool', title: 'Read', subtitle: 'a.ts', status: 'done', edits_files: false }] }],
+  });
+  assert.equal(detail.turns.length, 1);
+  assert.equal(detail.turns[0].steps[0].title, 'Read');
 });
 
 test('the narrow list shows the same nodes indented, and folds', () => {
   const g = sample();
   const rows = treeRows(g.nodes);
   assert.equal(rows.length, g.nodes.length);
-  assert.deepEqual(rows.slice(0, 4).map((row) => [row.node.id, row.depth]), [['task', 0], ['chat', 1], ['s1', 2], ['t1', 3]]);
-  assert.equal(rows.find((row) => row.node.id === 'sub-step').depth, 5);
+  assert.deepEqual(rows.slice(0, 4).map((row) => [row.node.id, row.depth]), [['task', 0], ['chat', 1], ['s1', 2], ['sub', 3]]);
   assert.ok(rows.find((row) => row.node.id === 's1').hasChildren);
   assert.equal(rows[0].gap, 'none');
   assert.equal(rows.find((row) => row.node.id === 's1').gap, 'flag', 'space after the outlined chat row');
@@ -180,17 +188,14 @@ test('the narrow list shows the same nodes indented, and folds', () => {
   const folded = treeRows(g.nodes, new Set(['s1']));
   assert.equal(treeTrunk(g.nodes), 1, 'the task has one chat, so that level draws no guide');
   assert.equal(treeTrunk([n('a', 'task', 0), n('b', 'task', 0)]), 0);
-  assert.ok(!folded.some((row) => row.node.id === 't1'));
+  assert.ok(!folded.some((row) => row.node.id === 'sub'));
 });
 
 test('2,000 cards lay out and cull quickly', () => {
   const nodes = [n('chat', 'chat', 1)];
-  for (let s = 0; s < 4; s++) {
+  for (let s = 0; s < 40; s++) {
     nodes.push(n(`s${s}`, 'session', 2, 'chat'));
-    for (let t = 0; t < 50; t++) {
-      nodes.push(n(`s${s}t${t}`, 'turn', 3, `s${s}`));
-      for (let k = 0; k < 9; k++) nodes.push(n(`s${s}t${t}k${k}`, 'tool', 4, `s${s}t${t}`));
-    }
+    for (let k = 0; k < 50; k++) nodes.push(n(`s${s}k${k}`, 'subagent', 3, `s${s}`));
   }
   assert.ok(nodes.length >= 2000);
   const start = performance.now();
