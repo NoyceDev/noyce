@@ -110,6 +110,78 @@ pub(crate) fn validate_relative_path(
     Ok(clean)
 }
 
+/// A link the agent wrote as a `file:` URL or an absolute path (Antigravity does), turned into a
+/// path inside the chat's folder. Relative paths pass through unchanged. Windows (`C:/...`),
+/// POSIX and WSL spellings (`/home/a/x` for a `\\wsl.localhost\<distro>` folder) are matched,
+/// separators and (on Windows) case ignored. Anything outside the folder is refused.
+pub(crate) fn workspace_relative(root: &Path, raw: &str) -> Result<String, FileAccessError> {
+    const OUTSIDE: FileAccessError =
+        FileAccessError::BadPath("That file is outside this chat's folder, so it cannot open here");
+    let mut target = raw.trim().to_owned();
+    let is_url = target.len() > 5 && target[..5].eq_ignore_ascii_case("file:");
+    if is_url {
+        target = target[5..].trim_start_matches('/').to_owned();
+        target =
+            percent_decode(&target).ok_or(FileAccessError::BadPath("Invalid workspace path"))?;
+        // `file:///C:/x` is a drive path; `file:///home/x` a POSIX one.
+        if !has_drive(&target) {
+            target.insert(0, '/');
+        }
+    }
+    let target = target.replace('\\', "/");
+    // Relative paths (and paths rooted at the chat folder, as the app sends them) are unchanged.
+    if !(is_url || has_drive(&target) || target.starts_with("//")) {
+        return Ok(raw.to_owned());
+    }
+    let root_text = root.to_string_lossy().replace('\\', "/");
+    let mut roots = vec![root_text.clone()];
+    if let Some((_, linux)) = noyce_core::wsl::unc_to_linux(&root.to_string_lossy()) {
+        roots.push(linux);
+    }
+    let fold = |s: &str| {
+        if cfg!(windows) || has_drive(s) {
+            s.to_lowercase()
+        } else {
+            s.to_owned()
+        }
+    };
+    for base in roots {
+        let base = base.trim_end_matches('/');
+        let (t, b) = (fold(&target), fold(base));
+        if t == b {
+            return Ok(String::new());
+        }
+        if let Some(rest) = t.strip_prefix(&format!("{b}/")) {
+            // Keep the original spelling of the rest of the path.
+            let start = target.len() - rest.len();
+            return Ok(target[start..].to_owned());
+        }
+    }
+    Err(OUTSIDE)
+}
+
+fn has_drive(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+fn percent_decode(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = text.get(i + 1..i + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 fn canonical_confined_path(root: &Path, rel: &Path) -> Result<(PathBuf, PathBuf), FileAccessError> {
     let canonical_root = root
         .canonicalize()
@@ -743,7 +815,7 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                 let path = if lookup_by_name {
                     find_workspace_filename(&workspace, &rel_path)?
                 } else {
-                    rel_path
+                    workspace_relative(&workspace, &rel_path)?
                 };
                 preview_workspace_file(&workspace, &path)
             })
@@ -880,6 +952,37 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             }
         }
         _ => json!({"type": "error", "message": "Unsupported workspace file command"}),
+    }
+}
+
+#[cfg(test)]
+mod workspace_relative_tests {
+    use super::workspace_relative;
+    use std::path::Path;
+
+    #[test]
+    fn file_urls_and_absolute_paths_inside_the_folder_become_relative() {
+        let root = Path::new("C:/Users/a/proj");
+        assert_eq!(
+            workspace_relative(root, "src/main.rs").as_deref(),
+            Ok("src/main.rs")
+        );
+        assert_eq!(
+            workspace_relative(root, "file:///C:/Users/a/proj/load%20pipeline.py").as_deref(),
+            Ok("load pipeline.py")
+        );
+        assert_eq!(
+            workspace_relative(root, r"c:\users\A\proj\docs\x.md").as_deref(),
+            Ok("docs/x.md")
+        );
+        assert!(workspace_relative(root, "file:///C:/Users/a/other/x.py").is_err());
+        assert!(workspace_relative(root, "C:/Users/a/project/x.py").is_err());
+        let wsl = Path::new(r"\\wsl.localhost\Ubuntu\home\a\proj");
+        assert_eq!(
+            workspace_relative(wsl, "file:///home/a/proj/app.py").as_deref(),
+            Ok("app.py")
+        );
+        assert!(workspace_relative(wsl, "file:///etc/passwd").is_err());
     }
 }
 

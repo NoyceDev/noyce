@@ -379,6 +379,14 @@ export function followLink(event: { target: EventTarget | null; preventDefault: 
   const href = (anchor.getAttribute('href') || '').trim();
   const inlineFile = anchor.hasAttribute('data-inline-file');
   if (/^https?:\/\//i.test(href)) { openLink(href, { external: modifierHeld(event), pane: options.onBrowser }); return; }
+  // A file:/// link or an absolute path goes to the computer as written: it maps it into the
+  // chat's folder, or says the file is outside it.
+  if (/^file:\/\//i.test(href) || /^[a-z]:[\\/]/i.test(href)) {
+    openWorkspaceFile(options.source, options.chat.hostedId || options.chat.id, href)
+      .then(options.onOpen)
+      .catch((error: Error) => options.onError(error.message || 'Could not open that file.'));
+    return;
+  }
   if (href === '' || href.startsWith('#') || (!inlineFile && /^[a-z][a-z0-9+.-]*:/i.test(href))) return;
   const path = resolveWorkspacePath(href, options.folder);
   if (!path) { options.onError("That link points outside this chat's folder."); return; }
