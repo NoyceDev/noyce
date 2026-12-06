@@ -1,6 +1,8 @@
 // One icon set: 24px grid, 1.6 stroke, round joins. Never emoji or text glyphs.
 const PATHS: Record<string, string> = {
   plus: 'M12 5v14M5 12h14',
+  compact: 'M4 3v5h5M20 3v5h-5M4 21v-5h5M20 21v-5h-5M4 8l5-5M20 8l-5-5M4 16l5 5M20 16l-5 5',
+  effort: 'M4 18h3v-4H4zM10.5 18h3v-8h-3zM17 18h3V6h-3z',
   shield: 'M12 3l7 3v6c0 4.2-3 7.6-7 9-4-1.4-7-4.8-7-9V6z',
   minus: 'M5 12h14',
   download: 'M12 4v11M7.5 11l4.5 4.5 4.5-4.5M5 20h14',

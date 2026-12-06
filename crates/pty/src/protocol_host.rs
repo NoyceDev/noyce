@@ -721,6 +721,16 @@ where
                 }
                 continue;
             }
+            if ctx.kind == Kind::Codex && prompt.trim() == "/compact" {
+                turn_request = Some(
+                    wire.request("thread/compact/start", json!({"threadId":remote_id}))
+                        .await?,
+                );
+                term.emit("[RUN] compacting context...\r\n");
+                busy = true;
+                busy_flag.store(true, Ordering::Relaxed);
+                continue;
+            }
             if let Some(next) = prompt.strip_prefix("/model ") {
                 let next = next.trim();
                 if safe_model(next) {
@@ -902,6 +912,10 @@ fn render_notification(
                     .unwrap_or("command");
                 term.emit(&format!("\r\n[RUN] {command}\r\n"));
             }
+        }
+        (Kind::Codex, "thread/compacted") => {
+            term.emit("\r\n[DONE] context compacted\r\n\r\n> ");
+            *busy = false;
         }
         (Kind::Codex, "turn/completed") => {
             let status = params
@@ -1436,6 +1450,42 @@ mod tests {
         driver.abort();
         assert_eq!(prompts[0], "<noyce_tools>\nnote\n</noyce_tools>\n\nfirst");
         assert_eq!(prompts[1], "second");
+    }
+
+    #[tokio::test]
+    async fn codex_compact_uses_native_rpc_instead_of_a_text_turn() {
+        let (host_out, agent_in) = duplex(64 * 1024);
+        let (mut agent_out, host_in) = duplex(64 * 1024);
+        let (prompt_tx, prompt_rx) = mpsc::unbounded_channel();
+        prompt_tx.send("/compact".into()).unwrap();
+        let (_cancel_tx, cancel_rx) = mpsc::unbounded_channel();
+        let driver = tokio::spawn(drive(
+            context(Kind::Codex, Arc::new(|| None)),
+            term(),
+            BufReader::new(host_in),
+            host_out,
+            prompt_rx,
+            cancel_rx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(crate::PlanMode::default()),
+        ));
+        let mut lines = BufReader::new(agent_in).lines();
+        for result in [json!({}), json!({"thread":{"id":"t1"}})] {
+            let request: Value =
+                serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+            agent_out
+                .write_all(format!("{}\n", json!({"id":request["id"],"result":result})).as_bytes())
+                .await
+                .unwrap();
+            if request["method"] == "initialize" {
+                let _ = lines.next_line().await.unwrap();
+            }
+        }
+        let request: Value =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        driver.abort();
+        assert_eq!(request["method"], "thread/compact/start");
+        assert_eq!(request["params"], json!({"threadId":"t1"}));
     }
 
     #[tokio::test]

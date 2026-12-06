@@ -1153,6 +1153,7 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
             "clis": noyce_pty::discover_generic_clis(),
         }),
         Some("chat_image") => crate::chat_images::remote_command(db, &request).await,
+        Some("chat_controls" | "chat_compact") => crate::chat_controls::command(db, &request).await,
         Some("export_chat") => crate::chat_export::remote_command(db, &request).await,
         Some("side_chat_plan" | "side_chat_link" | "side_chat_info") => {
             crate::side_chat::remote_command(db, &request).await

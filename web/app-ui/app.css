@@ -1439,6 +1439,10 @@ button.tool-line:hover { color: var(--text-2); }
 }
 
 .effort-menu { padding: var(--s3); }
+@container (max-width: 480px) {
+  .composer .bar > .effort-btn { flex: 0 0 44px; width: 44px; min-width: 44px; padding: 0; justify-content: center; }
+  .effort-btn .effort-label { display: none; }
+}
 .effort-menu .control-select { width: 100%; margin: var(--s2) 0; }
 /* Account profile popover: labels sit above full-width fields, actions are real buttons. */
 .profile-pop { width: 340px; max-width: calc(100vw - 24px); box-sizing: border-box; display: grid; gap: var(--s3); }

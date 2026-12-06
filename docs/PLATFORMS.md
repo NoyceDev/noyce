@@ -4,6 +4,8 @@ What Noyce 2.0 verifies per operating system and architecture. Marketing pages, 
 
 ## Summary
 
+Reasoning effort and explicit compaction share the Rust launch/host paths on Windows, macOS and Linux. New WSL and SSH chats keep their existing provider defaults because the local model catalog does not establish remote CLI capabilities. WSL-hosted native compact commands use the existing host input transport. SSH sessions and generic terminal agents without a known native control adapter keep controls hidden; use their agent terminal. OpenCode has a native compact command, but its generic terminal launch does not expose structured context controls. No real-agent or physical macOS/Linux verification is implied by unit or browser tests.
+
 | Platform | CLI and daemon | Desktop package | Signing |
 | :--- | :--- | :--- | :--- |
 | Windows x64 | Verified (clippy, tests, console e2e) | Verified: Inno Setup wizard `Noyce-Setup.exe` plus zip; CI installs, reinstalls and uninstalls it | Not Authenticode-signed |

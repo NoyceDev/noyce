@@ -92,11 +92,46 @@ fn choices(agent: &str, source: &str, models: &Value) -> Vec<ModelChoice> {
                     .chars()
                     .take(256)
                     .collect(),
-                reasoning_effort: None,
+                reasoning_effort: claude_effort(agent, row),
                 availability_source: source.into(),
             })
         })
         .collect()
+}
+
+fn claude_effort(agent: &str, row: &Value) -> Option<crate::api::ReasoningEffort> {
+    if agent != "claude" || row.get("supportsEffort").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    let mut levels = Vec::new();
+    for level in row.get("supportedEffortLevels")?.as_array()? {
+        let Some(level) = level.as_str() else {
+            continue;
+        };
+        if matches!(level, "low" | "medium" | "high" | "xhigh" | "max")
+            && !levels.iter().any(|seen| seen == level)
+        {
+            levels.push(level.to_owned());
+        }
+    }
+    (!levels.is_empty()).then_some(crate::api::ReasoningEffort {
+        levels,
+        default: None,
+    })
+}
+
+pub(crate) async fn claude_allows_effort(model: &str, effort: &str) -> bool {
+    discover_provider("claude", "Claude Code")
+        .await
+        .models
+        .iter()
+        .any(|entry| {
+            entry.model == model
+                && entry
+                    .reasoning_effort
+                    .as_ref()
+                    .is_some_and(|choices| choices.levels.iter().any(|level| level == effort))
+        })
 }
 
 async fn command_output(
@@ -318,6 +353,24 @@ pub async fn discover() -> Vec<ProviderCatalog> {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn claude_choices_preserve_only_explicit_native_effort_capabilities() {
+        let models = choices(
+            "claude",
+            "native",
+            &json!([
+                {"value":"opus","supportsEffort":true,"supportedEffortLevels":["low","high","max","high","unsafe value"]},
+                {"value":"haiku","supportsEffort":false,"supportedEffortLevels":["high"]},
+                {"value":"old-cli"}
+            ]),
+        );
+        assert_eq!(
+            models[0].reasoning_effort.as_ref().unwrap().levels,
+            ["low", "high", "max"]
+        );
+        assert!(models[1].reasoning_effort.is_none());
+        assert!(models[2].reasoning_effort.is_none());
+    }
     #[test]
     fn antigravity_catalog_uses_only_valid_tab_separated_native_models() {
         let models = antigravity_models(b"Fetching available models...\nmodel-one\tModel One\nmodel-one\tDuplicate\n--yolo\tUnsafe\nnot a model\tInvalid\n");

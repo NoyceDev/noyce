@@ -141,6 +141,7 @@ pub(crate) fn command_topics(kind: &str) -> &'static [&'static str] {
         | "end_approval_session"
         | "continue_here"
         | "chat_effort"
+        | "chat_compact"
         | "spending_limit_resume"
         | "restart_agent"
         | "send_now"

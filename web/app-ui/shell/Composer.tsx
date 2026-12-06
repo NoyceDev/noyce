@@ -16,6 +16,7 @@ import { useConnectionRevision } from '../ui/live';
 import { loadTargets, REMOTE_AGENTS, startable, targetLabel, type SshTarget } from './RemoteSession';
 import { COMPOSER_HANDOFF, type ComposerHandoff } from '../ui/annotate';
 import { insertQuote } from '../ui/side-chat';
+import { Confirm } from '../ui/Confirm';
 
 export function effortLabel(value: string): string {
   return ({ low: 'Light', xhigh: 'Extra high' } as Record<string, string>)[value]
@@ -123,7 +124,7 @@ export function seedComposer(draftKey: string, text: string): void {
   focusOnOpen.add(draftKey);
 }
 
-export function Composer({ source, limits, agent, model = null, onAgent, project, placeholder, onSend, onPreviewFile, running = false, onStop, stopping = false, chips = true, projects = [], onProject, onBrowse, busy = false, sendBlocked = false, mention, target, onTarget, canSchedule = false, effortOnLaunch = false, effortChat, draftKey = 'new', origin, sessionId }: {
+export function Composer({ source, limits, agent, model = null, onAgent, project, placeholder, onSend, onPreviewFile, running = false, onStop, stopping = false, chips = true, projects = [], onProject, onBrowse, busy = false, sendBlocked = false, mention, target, onTarget, canSchedule = false, effortOnLaunch = false, effortChat, draftKey = 'new', origin, sessionId, onOpenTerminal }: {
   source: Source;
   limits: ProviderLimits[] | null;
   agent: string;
@@ -159,6 +160,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   draftKey?: string;
   /** The open chat, so the "/" menu can list its project's skills and commands. */
   sessionId?: string;
+  onOpenTerminal?: () => void;
 }) {
   const [text, setTextState] = useState(() => drafts.get(draftKey) ?? '');
   const [sending, setSending] = useState(false);
@@ -238,6 +240,48 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const [profilesHeard, setProfilesHeard] = useState(0);
   useDataChanged(source, ['profiles'], () => setProfilesHeard((n) => n + 1));
   const connected = !source.connection || source.connection.state === 'ready';
+  const [compactAvailable, setCompactAvailable] = useState(false);
+  const [compactConfirm, setCompactConfirm] = useState(false);
+  const [compactSending, setCompactSending] = useState(false);
+  const [compactResult, setCompactResult] = useState('');
+  const [compactError, setCompactError] = useState('');
+  const compactTrigger = useRef<HTMLButtonElement>(null);
+  const [controlsRevision, setControlsRevision] = useState(0);
+  const compactGeneration = useRef(0);
+  useDataChanged(source, ['chats'], () => setControlsRevision((value) => value + 1));
+  useEffect(() => {
+    compactGeneration.current++;
+    setCompactConfirm(false);
+    setCompactResult('');
+    setCompactError('');
+  }, [source, sessionId, agent, connectionRevision]);
+  useEffect(() => {
+    setCompactAvailable(false);
+    if (!sessionId || !connected) return;
+    let current = true;
+    source.command({ type: 'chat_controls', session_id: sessionId }, 'chat_controls')
+      .then((reply) => { if (current) setCompactAvailable(reply.compact === true); })
+      .catch(() => undefined);
+    return () => { current = false; };
+  }, [source, sessionId, agent, running, controlsRevision, connectionRevision]);
+  const compactBlocked = !connected || running || stopping || busy || sendBlocked || sending || compactSending;
+  const compact = async () => {
+    setCompactConfirm(false);
+    if (!sessionId || compactBlocked) return;
+    setCompactSending(true);
+    setCompactResult('');
+    setCompactError('');
+    const generation = compactGeneration.current;
+    try {
+      await source.command({ type: 'chat_compact', session_id: sessionId }, 'chat_compact_ack', 15000);
+      if (compactGeneration.current === generation) setCompactResult('Compact command sent. Progress and result appear in the agent terminal.');
+    } catch (cause) {
+      if (compactGeneration.current === generation) setCompactError(reason(cause, 'Could not compact context. Try again.'));
+    } finally {
+      setCompactSending(false);
+      compactTrigger.current?.focus();
+    }
+  };
 
   const levels = effortOnLaunch || effortChat ? currentModel?.reasoningEffort?.levels ?? [] : [];
   const effort = effortChoice && effortChoice.agent === agent && effortChoice.model === model &&
@@ -882,9 +926,14 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             {currentLeft && <span className="sub ellipsis" data-testid="agent-limit">· {currentLeft}</span>}
             <Icon name="chevronDown" size={14} />
           </button>
-          {levels.length > 0 && <button type="button" className="model-btn" ref={effortTrigger}
+          {compactAvailable && <button type="button" className="icon-btn" ref={compactTrigger}
+            aria-label="Compact context" title="Compact context" disabled={compactBlocked}
+            onClick={() => setCompactConfirm(true)}><Icon name="compact" size={17} /></button>}
+          {levels.length > 0 && <button type="button" className="model-btn effort-btn" ref={effortTrigger}
+            aria-label={effort ? effortLabel(effort) : 'Select effort'}
+            title={`Thinking effort: ${effort ? effortLabel(effort) : 'Provider default'}`}
             aria-haspopup="dialog" aria-expanded={menu === 'effort'} onClick={() => setMenu(menu === 'effort' ? null : 'effort')}>
-            <span className="ellipsis">{effort ? effortLabel(effort) : 'Select effort'}</span>
+            <Icon name="effort" size={17} /><span className="ellipsis effort-label">{effort ? effortLabel(effort) : 'Select effort'}</span>
           </button>}
           {menu === 'effort' && levels.length > 0 && <div role="dialog" aria-label="Thinking effort"
             className="menu effort-menu" style={menuStyle}>
@@ -994,6 +1043,16 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           )}
         </div>
       </div>
+      {(compactSending || compactResult) && <div className="small faint" role="status">
+        {compactSending ? 'Sending compact command...' : compactResult}
+        {compactResult && onOpenTerminal && <button type="button" className="btn sm" onClick={onOpenTerminal}>Open agent terminal</button>}
+      </div>}
+      {compactError && <p className="error small" role="alert">{compactError}</p>}
+      {compactConfirm && <Confirm title="Compact context?" tone="primary"
+        body="Ask the agent to summarize its context. This can use your agent quota. Noyce keeps your conversation history."
+        action="Compact now" disabled={compactBlocked}
+        onConfirm={compact}
+        onCancel={() => { setCompactConfirm(false); compactTrigger.current?.focus(); }} />}
     </div>
   );
 }
