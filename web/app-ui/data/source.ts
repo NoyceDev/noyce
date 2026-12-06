@@ -398,8 +398,11 @@ export interface Source {
   today(): Promise<Today>;
   /** Display name for the greeting, or null when unknown. */
   userName(): Promise<string | null>;
-  /** The newest page of a chat, or the page just before the event `before` (older history loads as you scroll up). */
-  messages(chatId: string, before?: string): Promise<Message[]>;
+  /**
+   * The newest page of a chat, or the page just before the event `before` (older history loads as you scroll up).
+   * `limit` asks for fewer of the newest events, so a chat already on screen fetches only its end.
+   */
+  messages(chatId: string, before?: string, limit?: number): Promise<Message[]>;
   send(chatId: string, text: string): Promise<void>;
   /** Returns the actual delivery receipt so queued work is not shown as already sent. */
   /** `id` makes a retry idempotent: the computer answers a repeated id instead of delivering twice. */

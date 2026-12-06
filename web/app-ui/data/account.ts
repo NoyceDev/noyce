@@ -153,8 +153,8 @@ export class AccountSource implements Source {
     return name ? name.split(' ')[0] : null;
   }
 
-  async messages(chatId: string, before?: string): Promise<Message[]> {
-    const reply = await this.link.request({ type: 'chat', session_id: chatId, before: before ?? null, limit: CHAT_PAGE }, 'chat', (r) => r.session_id === chatId);
+  async messages(chatId: string, before?: string, limit = CHAT_PAGE): Promise<Message[]> {
+    const reply = await this.link.request({ type: 'chat', session_id: chatId, before: before ?? null, limit }, 'chat', (r) => r.session_id === chatId);
     return ((reply.events as { event_id: string; role: string; content: string; tool_name: string | null; created_at: string; turn_index: number; status?: string | null }[]) || [])
       .sort((a, b) => a.turn_index - b.turn_index)
       .map((e) => ({ id: e.event_id, role: (e.status === 'thinking' ? 'assistant' : ['user', 'assistant', 'tool'].includes(e.role) ? e.role : 'system') as Message['role'], text: e.content || '', tool: e.tool_name, at: e.created_at, thought: e.status === 'thinking' || undefined }));

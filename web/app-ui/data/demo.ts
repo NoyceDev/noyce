@@ -345,9 +345,10 @@ export class DemoSource implements Source {
     return null;
   }
 
-  async messages(chatId: string, before?: string): Promise<Message[]> {
+  async messages(chatId: string, before?: string, limit?: number): Promise<Message[]> {
     if (before) return [];
-    return [...(this.msgs[chatId] || [])];
+    const all = this.msgs[chatId] || [];
+    return limit ? all.slice(-limit) : [...all];
   }
 
   async send(chatId: string, text: string): Promise<void> {
