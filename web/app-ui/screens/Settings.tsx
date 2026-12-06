@@ -24,6 +24,7 @@ import { WorkersSettings } from './WorkersSettings';
 import { ReportProblem } from './ReportProblem';
 import { AccountDevices } from './AccountDevices';
 import { SlackSettings } from './SlackSettings';
+import { DiscordSettings } from './DiscordSettings';
 import { McpServersSettings } from './McpServersSettings';
 import { ClaudeTokenSettings } from './ClaudeTokenSettings';
 import { useDataChanged, type ChangeFeed } from '../data/changes';
@@ -34,11 +35,11 @@ import { explainServiceError } from '../ui/service-error';
 import { isValidJiraProjectKey, isValidJiraSiteUrl, type JiraConfigPublic, type JiraIssue, type JiraProjectTransitions, type JiraTestResult, type JiraTransition } from '../ui/jira';
 /** Where account requests go when the app cannot do them (matches the privacy notice). */
 const PRIVACY_EMAIL = 'privacy@noyce.dev';
-const SECTIONS = ['General', 'Agents', 'MCP servers', 'Bitbucket', 'GitLab', 'Jira', 'Quick actions', 'Notifications', 'Slack', 'Devices and phone', 'Account', 'Appearance', 'Plugins', 'Security', 'Advanced', 'Diagnostics', 'Report a problem', 'About'] as const;
+const SECTIONS = ['General', 'Agents', 'MCP servers', 'Bitbucket', 'GitLab', 'Jira', 'Quick actions', 'Notifications', 'Slack', 'Discord', 'Devices and phone', 'Account', 'Appearance', 'Plugins', 'Security', 'Advanced', 'Diagnostics', 'Report a problem', 'About'] as const;
 export type SettingsSection = (typeof SECTIONS)[number];
 type Section = SettingsSection;
 /** What the website and phone can change; the rest is set on the desktop itself. */
-const ACCOUNT_SECTIONS: Section[] = ['Account', 'Devices and phone', 'Appearance', 'Notifications', 'Quick actions', 'Security'];
+const ACCOUNT_SECTIONS: Section[] = ['Account', 'Devices and phone', 'Appearance', 'Notifications', 'Quick actions', 'Security', 'Discord'];
 const phone = () => typeof window !== 'undefined' && window.matchMedia('(max-width: 720px)').matches;
 
 export function Row({ title, desc, children }: { title: string; desc?: ReactNode; children?: ReactNode }) {
@@ -80,7 +81,7 @@ export function Group({ title, children }: { title?: string; children: ReactNode
 }
 
 /** Step-by-step setup guides on noyce.dev for the integration sections. */
-const INTEGRATION_GUIDES: Record<string, string> = { Slack: 'slack-integration', Jira: 'jira-integration', GitLab: 'gitlab-integration', Bitbucket: 'bitbucket-integration', 'MCP servers': 'mcp-servers' };
+const INTEGRATION_GUIDES: Record<string, string> = { Slack: 'slack-integration', Discord: 'discord-integration', Jira: 'jira-integration', GitLab: 'gitlab-integration', Bitbucket: 'bitbucket-integration', 'MCP servers': 'mcp-servers' };
 
 /** Loads a desktop setting and offers a save that reloads it; errors show inline. */
 function useSetting<T>(api: DesktopApi | null, path: string) {
@@ -167,8 +168,9 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira }: {
           {section === 'Devices and phone' && source.kind === 'account' && <AccountDevices source={source} />}
           {section === 'Quick actions' && <QuickActions source={source} />}
           {section === 'Plugins' && <PluginsPanel source={source} />}
+          {section === 'Discord' && <DiscordSettings source={source} />}
           {section === 'Notifications' && <Notifications source={source} />}
-          {['Security', 'Quick actions', 'Notifications', 'Plugins'].includes(section) || (section === 'Account' && source.account) || (section === 'Devices and phone' && source.kind === 'account') ? null : !api && section !== 'Appearance' ? (
+          {['Security', 'Quick actions', 'Notifications', 'Plugins', 'Discord'].includes(section) || (section === 'Account' && source.account) || (section === 'Devices and phone' && source.kind === 'account') ? null : !api && section !== 'Appearance' ? (
             <p className="set-desc">Open Noyce on your desktop, or connect to it, to change this.</p>
           ) : (
             <>

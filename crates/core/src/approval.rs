@@ -119,6 +119,8 @@ pub enum Decider {
     Console,
     /// A paired phone over Remote.
     Phone,
+    /// A person on a chat bot's allow list, with the bot's Approve or Deny buttons.
+    Chat,
 }
 
 /// One approval request as shown to the person.

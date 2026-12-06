@@ -7,6 +7,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
+import { applyLease, LEASE_PATH, MAX_BODY } from './fly/lease.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
@@ -21,8 +22,49 @@ try {
 const PORT = parseInt(process.env.PORT || '8787', 10);
 const rooms = new Map(); // roomId -> Map(ws -> role)
 
+/** Reads a small JSON body; `null` when it is too large or not JSON. */
+function readJson(req, limit) {
+  return new Promise((resolve) => {
+    let size = 0;
+    const parts = [];
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > limit) { resolve(null); req.destroy(); return; }
+      parts.push(chunk);
+    });
+    req.on('end', () => {
+      try { resolve(JSON.parse(Buffer.concat(parts).toString('utf8'))); } catch { resolve(null); }
+    });
+    req.on('error', () => resolve(null));
+  });
+}
+
+/** Bot leases, kept in memory: a restart frees them, and holders claim them again on renew. */
+const leases = new Map();
+
+async function serveLease(req, res, key) {
+  const send = (status, body) => {
+    res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify(body));
+  };
+  if (req.method !== 'POST') return send(405, { error: 'post_only' });
+  const request = await readJson(req, MAX_BODY);
+  if (!request) return send(400, { error: 'bad_body' });
+  const now = Date.now();
+  const { status, body, next } = applyLease(leases.get(key), request, now);
+  if (next === null) leases.delete(key);
+  else if (next) leases.set(key, next);
+  for (const [k, lease] of leases) if (lease.expires <= now) leases.delete(k);
+  return send(status, body);
+}
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, `http://localhost:${PORT}`);
+  const lease = url.pathname.match(LEASE_PATH);
+  if (lease) {
+    void serveLease(req, res, lease[1]);
+    return;
+  }
   if (url.pathname === '/health') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ ok: true, service: 'noyce-local-relay' }));

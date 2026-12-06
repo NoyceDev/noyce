@@ -159,7 +159,7 @@ export interface Approval {
   chatId: string;
   summary: string;
   nativeSessionScope?: string;
-  /** A request someone sent a bot from Slack, GitHub or Linear (not an agent tool call). */
+  /** A request someone sent a bot from Slack, Discord, GitHub or Linear (not an agent tool call). */
   bot?: boolean;
   /** Set when the agent asks questions instead of asking to run a tool. */
   questions?: Question[];

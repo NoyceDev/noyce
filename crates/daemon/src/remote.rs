@@ -1984,6 +1984,15 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
             "bot_memory_get" | "bot_memory_save" | "bot_memory_clear" | "bot_memory_export"
             | "bot_memory_delete",
         ) => crate::bot_memory::remote_command(db, &request).await,
+        Some(
+            "discord_settings"
+            | "discord_token_save"
+            | "discord_token_remove"
+            | "discord_test"
+            | "discord_take_over"
+            | "discord_notifications_save"
+            | "discord_notify_test",
+        ) => crate::discord_settings::remote_command(db, &request).await,
         Some("dictation_status" | "dictation_configure" | "dictation_transcribe") => {
             crate::dictation::remote_command(db, &request).await
         }

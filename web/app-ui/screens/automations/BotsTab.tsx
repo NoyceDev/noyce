@@ -1,4 +1,4 @@
-// Automations > Bots: people ask an agent for work from Slack, GitHub or Linear. Requests from
+// Automations > Bots: people ask an agent for work from Slack, Discord, GitHub or Linear. Requests from
 // listed people run right away unless the bot asks the owner first. Each bot has its own name,
 // agent and fallbacks, people who can ask, pull request setting, instructions and memory.
 // Several bots can share one source.
@@ -12,7 +12,7 @@ import { PasswordInput } from '../../ui/PasswordInput';
 import { Switch } from '../Settings';
 import { effortLabel } from '../../shell/Composer';
 
-type Kind = 'slack' | 'github' | 'linear';
+type Kind = 'slack' | 'discord' | 'github' | 'linear';
 type Choice = { agent: string; model?: string; effort?: string };
 type Bot = {
   id?: string; name?: string; alias?: string; model?: string; effort?: string; fallbacks?: Choice[];
@@ -27,6 +27,7 @@ type Request = { id: string; connector: Kind; bot_id?: string; untrusted_summary
 type Status = { state?: string; detail?: string; poll_seconds?: number; last_event_at?: string; last_check_at?: string; last_error?: string; recovery?: string; note?: string; catch_up_note?: string };
 type Setup = {
   slack: { app_token_saved: boolean; bot_token_saved: boolean; scopes: string[]; events: string[]; name_scope?: string };
+  discord?: { token_saved: boolean; install_url?: string | null; permissions: string[] };
   github: { token_saved: boolean; gh_signed_in: boolean };
   linear: { key_saved: boolean; env_key: boolean };
   profiles: { id: string; name: string }[];
@@ -34,10 +35,12 @@ type Setup = {
 type TestResult = { ok: boolean; message?: string; recovery?: string };
 type Memory = { version: number; markdown: string; notes: number; updated?: number };
 
-const KINDS: Kind[] = ['slack', 'github', 'linear'];
-const NAMES: Record<Kind, string> = { slack: 'Slack', github: 'GitHub', linear: 'Linear' };
+const KINDS: Kind[] = ['slack', 'discord', 'github', 'linear'];
+const NAMES: Record<Kind, string> = { slack: 'Slack', discord: 'Discord', github: 'GitHub', linear: 'Linear' };
+// Chat sources: people mention the bot or message it, and a listed channel lets anyone there ask.
+const isChat = (kind: Kind) => kind === 'slack' || kind === 'discord';
 const AGENTS: [string, string][] = [['claude-code', 'Claude Code'], ['codex', 'Codex'], ['antigravity', 'Antigravity'], ['opencode', 'OpenCode']];
-const SECRET: Record<Kind, string> = { slack: 'slack_app', github: 'github', linear: 'linear' };
+const SECRET: Record<Kind, string> = { slack: 'slack_app', discord: 'discord', github: 'github', linear: 'linear' };
 const SLACK_SCOPES = ['app_mentions:read', 'chat:write', 'im:history', 'users:read', 'channels:read'];
 const SLACK_EVENTS = ['app_mention', 'message.im'];
 const NAME_SCOPE = 'chat:write.customize';
@@ -46,15 +49,15 @@ const list = (text: string) => [...new Set(text.split(/[\s,]+/).map((item) => it
 const when = (at?: string) => (at ? new Date(at).toLocaleString() : '');
 const botId = (bot: Bot) => bot.id || bot.kind;
 const botName = (bot: Bot) => bot.name?.trim() || `${NAMES[bot.kind]} bot`;
-// A bot open to a whole Slack channel asks first unless the owner turned that off.
-const asksFirst = (bot: Bot) => bot.ask_first ?? (bot.kind === 'slack' && bot.authorized_targets.length > 0);
+// A bot open to a whole Slack or Discord channel asks first unless the owner turned that off.
+const asksFirst = (bot: Bot) => bot.ask_first ?? (isChat(bot.kind) && bot.authorized_targets.length > 0);
 const PR_WORDS: Record<OpenPrs, string> = { never: 'never opens pull requests', when_asked: 'opens a draft pull request when asked', always: 'opens a draft pull request when files change' };
 
 function statusWords(bot: Bot, status: Status | undefined): { text: string; tone: 'ok' | 'off' | 'error' | 'busy'; fix?: string } {
   if (!bot.intake) return { text: 'Off. Nobody can ask this bot right now.', tone: 'off' };
   if (!status?.state || status.state === 'off') return { text: 'Starting', tone: 'busy' };
   if (status.state === 'error') return { text: `Can't connect: ${status.last_error ?? 'unknown problem'}`, tone: 'error', fix: status.recovery };
-  if (status.state === 'connecting') return { text: 'Connecting to Slack', tone: 'busy' };
+  if (status.state === 'connecting') return { text: `Connecting to ${NAMES[bot.kind]}`, tone: 'busy' };
   if (status.state === 'connected') return { text: status.detail || 'Connected', tone: 'ok' };
   return { text: `Checking ${NAMES[bot.kind]} every ${status.poll_seconds ?? bot.poll_seconds ?? 60} s`, tone: 'ok' };
 }
@@ -124,14 +127,14 @@ export function BotsTab({ source, onShowRuns }: { source: Source; onShowRuns: ()
       <div className="page-head">
         <div>
           <h2 id="bots-title">Bots</h2>
-          <p className="set-desc">People ask a bot for work in Slack, GitHub or Linear. An agent does the work in its own branch and the bot replies in the same thread. Requests from people you list start right away, unless you turn on Ask me first.</p>
+          <p className="set-desc">People ask a bot for work in Slack, Discord, GitHub or Linear. An agent does the work in its own branch and the bot replies in the same thread. Requests from people you list start right away, unless you turn on Ask me first.</p>
         </div>
         {shown.length > 0 && <button type="button" className="btn primary" onClick={() => setEditing('new')}>Add a bot</button>}
       </div>
       {failed && <LoadError what="your bots" onRetry={load} />}
       {!failed && bots !== null && shown.length === 0 && (
         <div className="automation-empty bots-empty">
-          <p>Let people ask an agent for work from Slack, GitHub or Linear. Only people you list can ask, and you choose whether each request waits for your approval.</p>
+          <p>Let people ask an agent for work from Slack, Discord, GitHub or Linear. Only people you list can ask, and you choose whether each request waits for your approval.</p>
           <button type="button" className="btn primary" onClick={() => setEditing('new')}>Add a bot</button>
         </div>
       )}
@@ -184,6 +187,12 @@ export function BotsTab({ source, onShowRuns }: { source: Source; onShowRuns: ()
   );
 }
 
+/** What a bot run uses when model or effort is left on default (matches `bots::bot_default`). */
+const BOT_DEFAULT: Record<string, { model?: string; effort?: string }> = {
+  'claude-code': { model: 'Sonnet', effort: 'low' },
+  codex: { effort: 'low' },
+};
+
 /** Agent, model and effort, from the same model list the composer uses. */
 function AgentPicker({ id, label, value, onChange, models, agents }: {
   id: string; label: string; value: Choice; onChange: (next: Choice) => void; models: Model[]; agents: [string, string][];
@@ -199,13 +208,13 @@ function AgentPicker({ id, label, value, onChange, models, agents }: {
       </Select>
       {!cli && (
         <Select aria-label={`${label} model`} value={value.model ?? ''} onValueChange={(model) => onChange({ ...value, model, effort: '' })}>
-          <SelectOption value="">Agent's default model</SelectOption>
+          <SelectOption value="">{BOT_DEFAULT[value.agent]?.model ? `Bot default · ${BOT_DEFAULT[value.agent].model}` : "Agent's default model"}</SelectOption>
           {own.map((m) => <SelectOption key={m.id} value={m.id}>{m.name}</SelectOption>)}
         </Select>
       )}
       {!cli && levels.length > 0 && (
         <Select aria-label={`${label} effort`} value={value.effort ?? ''} onValueChange={(effort) => onChange({ ...value, effort })}>
-          <SelectOption value="">Default effort{current?.reasoningEffort?.default ? ` · ${effortLabel(current.reasoningEffort.default)}` : ''}</SelectOption>
+          <SelectOption value="">Default effort{BOT_DEFAULT[value.agent]?.effort ? ` · ${effortLabel(BOT_DEFAULT[value.agent].effort as string)}` : current?.reasoningEffort?.default ? ` · ${effortLabel(current.reasoningEffort.default)}` : ''}</SelectOption>
           {levels.map((level) => <SelectOption key={level} value={level}>{effortLabel(level)}</SelectOption>)}
         </Select>
       )}
@@ -278,9 +287,9 @@ function BotForm({ api, source, setup, existing, others, onDone }: { api: Deskto
     alias: /\s/.test(word) ? 'Use one word.'
       : sameSource.some((bot) => (bot.alias ?? '') === word) ? (word ? `${botName(sameSource.find((bot) => bot.alias === word) as Bot)} already uses this word.` : `${sameSource.map(botName).join(', ')} already answers requests that name no bot here. Give this bot a word.`) : '',
     repo: repo.trim() ? '' : 'Choose the project folder the agent works in.',
-    people: list(people).length || (kind === 'slack' && list(places).length) ? '' : kind === 'slack' ? 'Add at least one Slack member ID or channel ID.' : 'Add at least one person who can ask.',
-    places: kind === 'slack' || list(places).length ? '' : kind === 'github' ? 'Add at least one repository, like owner/name.' : 'Add at least one team key, like ENG.',
-    poll: kind === 'slack' || (Number(poll) >= 30 && Number(poll) <= 3600) ? '' : 'Choose between 30 and 3600 seconds.',
+    people: list(people).length || (isChat(kind) && list(places).length) ? '' : isChat(kind) ? `Add at least one ${kind === 'slack' ? 'Slack member ID' : 'Discord user ID'} or channel ID.` : 'Add at least one person who can ask.',
+    places: isChat(kind) || list(places).length ? '' : kind === 'github' ? 'Add at least one repository, like owner/name.' : 'Add at least one team key, like ENG.',
+    poll: isChat(kind) || (Number(poll) >= 30 && Number(poll) <= 3600) ? '' : 'Choose between 30 and 3600 seconds.',
     budget: Number(budget) > 0 ? '' : 'Choose an amount above zero.',
   };
   const show = (key: keyof typeof problems) => (tried && problems[key] ? <p className="auto-field-error" role="alert">{problems[key]}</p> : null);
@@ -294,7 +303,7 @@ function BotForm({ api, source, setup, existing, others, onDone }: { api: Deskto
     setTesting(true); setTest(null);
     try {
       await saveSecret();
-      setTest(await api.post<TestResult>('bots/test', { kind, places: kind === 'slack' ? [] : list(places) }));
+      setTest(await api.post<TestResult>('bots/test', { kind, places: isChat(kind) ? [] : list(places) }));
     } catch (e) {
       setTest({ ok: false, message: (e as Error).message || 'The test did not finish.', recovery: 'Check that Noyce is running, then try again.' });
     } finally { setTesting(false); }
@@ -334,8 +343,8 @@ function BotForm({ api, source, setup, existing, others, onDone }: { api: Deskto
   });
   const setFallback = (index: number, next: Choice) => setFallbacks((all) => all.map((choice, i) => (i === index ? next : choice)));
 
-  const askShown = askFirst ?? (kind === 'slack' && list(places).length > 0);
-  const connected = kind === 'slack' ? setup?.slack.app_token_saved : kind === 'github' ? setup?.github.token_saved || setup?.github.gh_signed_in : setup?.linear.key_saved || setup?.linear.env_key;
+  const askShown = askFirst ?? (isChat(kind) && list(places).length > 0);
+  const connected = kind === 'slack' ? setup?.slack.app_token_saved : kind === 'discord' ? setup?.discord?.token_saved : kind === 'github' ? setup?.github.token_saved || setup?.github.gh_signed_in : setup?.linear.key_saved || setup?.linear.env_key;
   return (
     <form className="auto-form bots-form" aria-label={existing ? `Edit ${botName(existing)}` : 'Add a bot'} onSubmit={(event) => { event.preventDefault(); void save(); }} noValidate>
       <h2>{existing ? botName(existing) : 'Add a bot'}</h2>
@@ -386,6 +395,16 @@ function BotForm({ api, source, setup, existing, others, onDone }: { api: Deskto
             <PasswordInput id="bot-secret" autoComplete="off" placeholder="xapp-..." value={secret} onChange={(event) => setSecret(event.target.value)} />
           </div>
         )}
+        {kind === 'discord' && (
+          <div className="auto-field">
+            <ol className="bots-steps">
+              <li>In the Discord developer portal, create an application and open its Bot page. The Message Content intent can stay off: Noyce reads mentions, direct messages and the <code>/noyce</code> command.</li>
+              <li>Paste the bot token in Settings, Discord. {setup?.discord?.token_saved ? 'It is saved.' : <b>It is not saved yet.</b>}</li>
+              <li>Add the bot to your server with {setup?.discord?.install_url ? <a href={setup.discord.install_url} target="_blank" rel="noreferrer">the install link</a> : 'the install link in Settings, Discord (shown after Test connection)'}. It asks for these permissions: {(setup?.discord?.permissions ?? []).map((name) => <code key={name}>{name}</code>)}</li>
+              <li>People mention the bot, message it directly, or type <code>/noyce run</code>. Replies go in a thread for each request.</li>
+            </ol>
+          </div>
+        )}
         {kind === 'github' && (
           <div className="auto-field">
             <p className="auto-hint">Noyce uses your GitHub CLI sign-in (run <code>gh auth login</code> in a terminal) or a token you paste here. {setup?.github.token_saved ? 'A token is saved.' : setup?.github.gh_signed_in ? 'The GitHub CLI is signed in.' : <b>Noyce is not signed in to GitHub yet.</b>} Replies are posted as this account and start with the bot's name.</p>
@@ -408,15 +427,15 @@ function BotForm({ api, source, setup, existing, others, onDone }: { api: Deskto
 
       <fieldset className="auto-form-section">
         <legend>Where</legend>
-        <p className="auto-hint">{kind === 'slack' ? 'People mention the bot in a channel or message it directly.' : kind === 'github' ? 'Noyce checks these repositories for new comments that mention your account or use the bot\'s phrase.' : 'Noyce checks these teams for comments that mention you or use the bot\'s phrase, and for issues assigned to you.'}</p>
-        {kind !== 'slack' && (
+        <p className="auto-hint">{isChat(kind) ? 'People mention the bot in a channel or message it directly.' : kind === 'github' ? 'Noyce checks these repositories for new comments that mention your account or use the bot\'s phrase.' : 'Noyce checks these teams for comments that mention you or use the bot\'s phrase, and for issues assigned to you.'}</p>
+        {!isChat(kind) && (
           <div className="auto-field">
             <label htmlFor="bot-places">{kind === 'github' ? 'Repositories' : 'Team keys'}</label>
             <input id="bot-places" value={places} placeholder={kind === 'github' ? 'owner/name, owner/other' : 'ENG, OPS'} onChange={(event) => setPlaces(event.target.value)} aria-invalid={Boolean(tried && problems.places)} />
             {show('places')}
           </div>
         )}
-        {kind !== 'slack' && (
+        {!isChat(kind) && (
           <div className="auto-field bots-pair">
             <div>
               <label htmlFor="bot-phrase">Phrase that asks this bot (optional)</label>
@@ -462,22 +481,22 @@ function BotForm({ api, source, setup, existing, others, onDone }: { api: Deskto
         <legend>Who can ask</legend>
         <p className="auto-hint">Everyone else gets a polite no, under the bot's name.</p>
         <div className="auto-field">
-          <label htmlFor="bot-people">{kind === 'slack' ? 'Slack member IDs' : kind === 'github' ? 'GitHub usernames' : 'Linear emails'}</label>
-          <textarea id="bot-people" rows={2} value={people} placeholder={kind === 'slack' ? 'U012AB3CD (Profile, More, Copy member ID)' : kind === 'github' ? 'octocat, hubot' : 'ada@example.com'} onChange={(event) => setPeople(event.target.value)} aria-invalid={Boolean(tried && problems.people)} />
+          <label htmlFor="bot-people">{kind === 'slack' ? 'Slack member IDs' : kind === 'discord' ? 'Discord user IDs' : kind === 'github' ? 'GitHub usernames' : 'Linear emails'}</label>
+          <textarea id="bot-people" rows={2} value={people} placeholder={kind === 'slack' ? 'U012AB3CD (Profile, More, Copy member ID)' : kind === 'discord' ? '80351110224678912 (Developer Mode, right-click, Copy User ID)' : kind === 'github' ? 'octocat, hubot' : 'ada@example.com'} onChange={(event) => setPeople(event.target.value)} aria-invalid={Boolean(tried && problems.people)} />
           {show('people')}
         </div>
-        {kind === 'slack' && (
+        {isChat(kind) && (
           <div className="auto-field">
             <label htmlFor="bot-places">Channels where anyone can ask (optional)</label>
-            <input id="bot-places" value={places} placeholder="C012AB3CD" onChange={(event) => setPlaces(event.target.value)} />
+            <input id="bot-places" value={places} placeholder={kind === 'slack' ? 'C012AB3CD' : 'Channel ID (right-click the channel, Copy Channel ID)'} onChange={(event) => setPlaces(event.target.value)} />
             <p className="auto-hint">For people who are not on your list, the agent works without web access.</p>
           </div>
         )}
         <div className="auto-field bots-switch-row">
           <div className="grow">
             <span className="bots-label" id="bot-ask-first">Ask me first</span>
-            <p className="auto-hint">{askShown ? 'Every request waits for your approval in Noyce before an agent starts.' : 'Requests from people allowed here start right away. You can stop any run from Activity.'}</p>
-            {kind === 'slack' && list(places).length > 0 && askFirst === null && <p className="auto-hint">This is on because anyone in an open channel can ask, including people you have not listed.</p>}
+            <p className="auto-hint">{askShown ? (kind === 'discord' ? 'Every request waits for approval before an agent starts: in Noyce, or with the Approve button in Discord from someone on your list.' : 'Every request waits for your approval in Noyce before an agent starts.') : 'Requests from people allowed here start right away. You can stop any run from Activity.'}</p>
+            {isChat(kind) && list(places).length > 0 && askFirst === null && <p className="auto-hint">This is on because anyone in an open channel can ask, including people you have not listed.</p>}
           </div>
           <Switch on={askShown} label="Ask me first" onChange={setAskFirst} />
         </div>

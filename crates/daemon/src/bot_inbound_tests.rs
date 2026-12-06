@@ -75,6 +75,8 @@ fn endpoints(base: &str, home: &std::path::Path) -> Endpoints {
         slack_api: base.to_owned(),
         github_api: base.to_owned(),
         linear_api: format!("{base}/graphql"),
+        discord_api: base.to_owned(),
+        lease_api: base.to_owned(),
         home: home.to_path_buf(),
         dry_run: None,
     }
@@ -1060,7 +1062,8 @@ fn bot_runs_use_the_model_and_effort_fixed_when_the_request_arrived() {
     .expect("run");
     assert_eq!(
         crate::bots::run_model(&db, &run),
-        (Some("gpt-5.5".into()), None)
+        (Some("gpt-5.5".into()), Some("low".into())),
+        "an effort left on default uses the bot default"
     );
 }
 
@@ -1414,6 +1417,8 @@ async fn live_linear_dry_run_reads_only() {
         slack_api: "http://127.0.0.1:9".into(),
         github_api: "http://127.0.0.1:9".into(),
         linear_api: format!("{base}/graphql"),
+        discord_api: "http://127.0.0.1:9".into(),
+        lease_api: "http://127.0.0.1:9".into(),
         home: home.path().to_path_buf(),
         dry_run: Some(recorded.clone()),
     };
@@ -2015,3 +2020,6 @@ async fn github_requests_made_while_noyce_was_off_follow_the_age_rule() {
     );
     forget_approvals(&staged);
 }
+
+#[path = "discord_tests.rs"]
+mod discord_tests;

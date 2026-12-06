@@ -11,7 +11,7 @@ const pages: Array<[string, number]> = [
   ["/docs/quota-limits-explained", 0.6], ["/docs/model-pricing", 0.6], ["/docs/automate-multiple-agents", 0.6],
   ["/docs/workspace-ide", 0.7], ["/docs/orchestration-and-qa", 0.7], ["/docs/remote-and-extensibility", 0.7],
   ["/docs/github-integration", 0.7], ["/docs/gitlab-integration", 0.7], ["/docs/bitbucket-integration", 0.7],
-  ["/docs/jira-integration", 0.7], ["/docs/slack-integration", 0.7], ["/docs/bots", 0.6],
+  ["/docs/jira-integration", 0.7], ["/docs/slack-integration", 0.7], ["/docs/discord-integration", 0.7], ["/docs/bots", 0.6],
   ["/docs/account-profiles", 0.6], ["/docs/workers", 0.6], ["/docs/agent-graph", 0.6], ["/docs/tasks", 0.6], ["/docs/pull-requests", 0.6],
   ["/docs/git-pane", 0.6], ["/docs/worktrees", 0.7], ["/docs/workspace-layout", 0.6], ["/docs/editor-and-diff", 0.6],
   ["/docs/terminals", 0.6], ["/docs/browser-pane", 0.6], ["/docs/devices-and-targets", 0.5], ["/docs/remote-ssh", 0.5], ["/docs/proof", 0.5],
