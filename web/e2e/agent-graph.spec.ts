@@ -19,20 +19,61 @@ function graph(expanded: boolean) {
   const nodes = [
     node('task', 'task', 0, undefined, { title: 'Your request', input: 'Add saved addresses to checkout.' }),
     node('chat', 'chat', 1, 'task', { title: 'Build the checkout flow', status: 'needs_you', links: [{ kind: 'open_chat', label: 'Open chat', target: 'x' }] }),
-    node('s1', 'session', 2, 'chat', { title: 'Claude Code · claude-opus-4-5', agent: 'claude-code' }),
-    ...(expanded ? [node('t0', 'turn', 3, 's1', { title: 'Turn 1', subtitle: 'An older turn' })]
-      : [node('more', 'more', 3, 's1', { title: '1 earlier turn', expand: { key: 's1', hidden: 1, shown: 1 } })]),
-    node('t1', 'turn', 3, 's1', { title: 'Turn 2', subtitle: 'Make the picker keyboard friendly' }),
-    node('sub', 'subagent', 4, 't1', { title: 'Write picker keyboard tests', status: 'working' }),
-    node('s2', 'session', 2, 'chat', { title: 'Codex · gpt-5-codex', agent: 'codex', status: 'needs_you' }),
-    node('t2', 'turn', 3, 's2', { title: 'Turn 1', status: 'needs_you' }),
-    node('bash', 'tool', 4, 't2', { title: 'shell', status: 'error', input: 'npm test -- checkout', output: 'npm test failed: 1 failing' }),
-    node('perm', 'permission', 4, 't2', { title: 'Permission: shell', status: 'needs_you', approval_id: 'ap-1', input: 'npm run e2e', links: [{ kind: 'approve', label: 'Approve or deny', target: 'ap-1' }] }),
+    node('s1', 'session', 2, 'chat', {
+      title: 'Claude Code · claude-opus-4-5',
+      agent: 'claude-code',
+      session_id: 'cc-1',
+      stats: { turns: 2, tools: 3, skills: 1, mcp: 0, files_changed: 1, duration_ms: 120000, cost_usd: 0.25, cost_trust: 'estimated', error_count: 0 },
+    }),
+    node('sub', 'subagent', 3, 's1', { title: 'Write picker keyboard tests', status: 'working', session_id: 'sub-1' }),
+    ...(expanded
+      ? [node('sub2', 'subagent', 3, 's1', { title: 'Extra subagent', status: 'done', session_id: 'sub-2' })]
+      : [node('more', 'more', 3, 's1', { title: '1 more subagent', expand: { key: 'subagents:s1', hidden: 1, shown: 5 } })]),
+    node('s2', 'session', 2, 'chat', {
+      title: 'Codex · gpt-5-codex',
+      agent: 'codex',
+      status: 'needs_you',
+      session_id: 'cx-1',
+      stats: { turns: 1, tools: 2, skills: 0, mcp: 0, files_changed: 1, duration_ms: 60000, cost_trust: 'unknown', error_count: 1 },
+    }),
+    node('perm', 'permission', 3, 's2', { title: 'Permission: shell', status: 'needs_you', approval_id: 'ap-1', input: 'npm run e2e', links: [{ kind: 'approve', label: 'Approve or deny', target: 'ap-1' }] }),
+    node('res', 'result', 3, 's2', { title: 'PR #7', subtitle: 'https://github.com/acme/repo/pull/7', status: 'done' }),
   ];
-  const edges = nodes.filter((n) => n.parent).map((n) => ({ from: n.parent, to: n.id, kind: n.kind === 'permission' ? 'waiting' : n.kind === 'subagent' ? 'spawned' : 'flow' }))
+  const edges = nodes.filter((n) => n.parent).map((n) => ({ from: n.parent, to: n.id, kind: n.kind === 'permission' ? 'waiting' : n.kind === 'subagent' || n.kind === 'more' ? 'spawned' : 'flow' }))
     .filter((e) => e.to !== 's2');
   edges.push({ from: 's1', to: 's2', kind: 'handoff', at: '2026-12-04T14:02:00Z', reason: 'limit reached' } as never);
   return { type: 'agent_graph', scope: 'chat', revision: expanded ? 'r2' : 'r1', nodes, edges, counts: {}, truncated: false, more_chats: 0, expand_step: 40 };
+}
+
+function sessionDetail(sessionId: string) {
+  return {
+    type: 'agent_graph_session',
+    session_id: sessionId,
+    agent: sessionId.startsWith('cx') ? 'codex' : 'claude-code',
+    hidden_turns: 0,
+    turns: [
+      {
+        id: 't1',
+        title: 'Turn 1',
+        status: sessionId.startsWith('cx') ? 'error' : 'done',
+        prompt: 'Run the checkout picker tests',
+        reply: sessionId.startsWith('cx') ? undefined : 'All picker tests pass.',
+        error: sessionId.startsWith('cx') ? 'npm test failed: 1 failing' : undefined,
+        steps: [
+          {
+            id: 'st1',
+            kind: 'tool',
+            title: 'shell',
+            subtitle: 'npm test -- checkout',
+            status: sessionId.startsWith('cx') ? 'error' : 'done',
+            input: 'npm test -- checkout',
+            output: sessionId.startsWith('cx') ? 'npm test failed: 1 failing' : undefined,
+            edits_files: false,
+          },
+        ],
+      },
+    ],
+  };
 }
 
 async function answerGraph(page: Page) {
@@ -46,9 +87,13 @@ async function answerGraph(page: Page) {
   });
   await page.route('**/api/v1/command', async (route) => {
     const body = route.request().postDataJSON() as Record<string, unknown>;
+    if (body?.type === 'agent_graph_session') {
+      seen.push(body);
+      return route.fulfill({ json: sessionDetail(String(body.session_id || '')) });
+    }
     if (body?.type !== 'agent_graph') return route.continue();
     seen.push(body);
-    const expanded = Boolean(body.expand && (body.expand as Record<string, number>).s1);
+    const expanded = Boolean(body.expand && (body.expand as Record<string, number>)['subagents:s1']);
     if (body.revision === (expanded ? 'r2' : 'r1')) return route.fulfill({ json: { type: 'agent_graph', unchanged: true, revision: body.revision } });
     await route.fulfill({ json: graph(expanded) });
   });
@@ -63,16 +108,32 @@ async function openGraph(page: Page) {
   return pane;
 }
 
-test('the graph shows the handoff, a subagent, an error and a permission in plain words', async ({ page, openApp }) => {
+test('the graph shows the handoff, rolled-up session stats, a subagent, a result and a permission', async ({ page, openApp }) => {
   const { seen } = await answerGraph(page);
   await openApp();
   const pane = await openGraph(page);
   expect(seen[0]).toMatchObject({ type: 'agent_graph' });
   await expect(pane.getByText('Switched at', { exact: false })).toContainText('limit reached');
   await expect(pane.locator('.ag-node[data-kind="permission"]')).toContainText('Needs you');
-  await expect(pane.locator('.ag-node[data-kind="tool"]')).toContainText('Error');
+  await expect(pane.locator('.ag-node[data-kind="session"]').first()).toContainText('2 turns · 3 tools · 1 skill');
+  await expect(pane.locator('.ag-node[data-kind="session"]').nth(1)).toContainText('1 error');
+  await expect(pane.locator('.ag-node[data-kind="result"]')).toContainText('PR #7');
   await expect(pane.locator('.ag-node[data-kind="subagent"] .ag-pulse')).toBeVisible();
-  await expect(pane.locator('.ag-summary')).toHaveText('1 needs you · 1 error');
+  await expect(pane.locator('.ag-summary')).toHaveText('1 needs you · 1 error · 1 working');
+});
+
+test('clicking a session opens the side panel with turns and steps', async ({ page, openApp }) => {
+  const { seen } = await answerGraph(page);
+  await openApp();
+  const pane = await openGraph(page);
+  await pane.getByRole('button', { name: 'Fit', exact: true }).click();
+  await pane.locator('.ag-node[data-kind="session"]').first().click();
+  const details = pane.getByRole('complementary', { name: /Details: Claude Code/ });
+  await expect(details).toBeVisible();
+  await expect(details.getByText('Run the checkout picker tests').first()).toBeVisible();
+  await details.getByRole('button', { name: /shell/ }).click();
+  await expect(details.getByText('npm test -- checkout').nth(1)).toBeVisible();
+  expect(seen.some((req) => req.type === 'agent_graph_session' && req.session_id === 'cc-1')).toBe(true);
 });
 
 test('a permission is approved from its details', async ({ page, openApp }) => {
@@ -101,15 +162,14 @@ test('arrow keys move between cards and Enter opens details', async ({ page, ope
   await expect(pane.getByRole('complementary')).toHaveCount(0);
 });
 
-test('Show earlier turns asks for more and shows them', async ({ page, openApp }) => {
+test('Show more subagents asks for more and shows them', async ({ page, openApp }) => {
   const { seen } = await answerGraph(page);
   await openApp();
   const pane = await openGraph(page);
-  // The graph opens zoomed on the card that needs you; Fit brings the folded turns into view.
   await pane.getByRole('button', { name: 'Fit', exact: true }).click();
-  await pane.getByRole('button', { name: 'Show 1 earlier turn' }).click();
-  await expect(pane.locator('.ag-node', { hasText: 'An older turn' })).toBeVisible();
-  expect(seen.at(-1)).toMatchObject({ expand: { s1: 2 } });
+  await pane.getByRole('button', { name: 'Show 1 more subagent' }).click();
+  await expect(pane.locator('.ag-node', { hasText: 'Extra subagent' })).toBeVisible();
+  expect(seen.at(-1)).toMatchObject({ expand: { 'subagents:s1': 6 } });
 });
 
 test('a narrow window shows the graph as a list with the same statuses', async ({ page, openApp }) => {

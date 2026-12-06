@@ -179,20 +179,22 @@ fn claude_code_to_codex_handoff_is_one_chain_from_any_id() {
     assert_eq!(handoff.to, format!("session:{second}"));
     assert_eq!(handoff.reason.as_deref(), Some("limit reached"));
     assert!(handoff.at.is_some());
-    // Turns and tool steps of both agents.
+    // Turns and tool steps roll into each session's stats, and the session endpoint lists them.
+    let mut total_steps = 0usize;
     for session in [&first, &second] {
-        assert!(
-            graph.nodes.iter().any(|node| node.kind == NodeKind::Turn
-                && node.parent.as_deref() == Some(&format!("session:{session}"))),
-            "turns of {session}"
+        let snode = node(&graph, &format!("session:{session}"));
+        let stats = snode.stats.as_ref().expect("session stats");
+        assert!(stats.turns > 0, "turns of {session}");
+        total_steps += stats.tools + stats.skills + stats.mcp;
+        let detail = respond_session(
+            &db,
+            &json!({"type": "agent_graph_session", "session_id": session}),
+            &ctx,
         );
+        assert_eq!(detail["type"], "agent_graph_session");
+        assert_eq!(detail["turns"].as_array().map(Vec::len), Some(stats.turns));
     }
-    let steps = graph
-        .nodes
-        .iter()
-        .filter(|node| matches!(node.kind, NodeKind::Tool | NodeKind::Skill | NodeKind::Mcp))
-        .count();
-    assert!(steps > 0, "tool steps from the fixtures");
+    assert!(total_steps > 0, "tool steps from the fixtures");
     // The same graph from every id the chat goes by.
     for id in ["host-claude", first.as_str(), second.as_str()] {
         let again = graph_of(&db, &ctx, id, &Options::chat());
@@ -245,11 +247,11 @@ fn graph_is_identical_after_a_restart() {
             .expect("json")
     };
     assert_eq!(before, after);
-    assert!(before.as_array().is_some_and(|nodes| nodes.len() > 4));
+    assert!(before.as_array().is_some_and(|nodes| nodes.len() >= 4));
 }
 
 #[test]
-fn claude_subagent_hangs_under_the_turn_that_started_it() {
+fn claude_subagent_hangs_under_its_session() {
     let mut db = Database::open_in_memory().expect("db");
     let child = ingest(
         &mut db,
@@ -282,24 +284,21 @@ fn claude_subagent_hangs_under_the_turn_that_started_it() {
     let sub = subagents[0];
     assert_eq!(sub.id, format!("subagent:{}", child.sessions[0].id));
     assert_eq!(sub.chat_id.as_deref(), Some(child.sessions[0].id.as_str()));
-    let under = sub.parent.as_deref().expect("parent");
-    assert!(
-        under.starts_with("turn:") || under.starts_with("session:"),
-        "{under}"
+    assert_eq!(
+        sub.session_id.as_deref(),
+        Some(child.sessions[0].id.as_str())
     );
+    assert_eq!(
+        sub.parent.as_deref(),
+        Some(format!("session:{parent}").as_str())
+    );
+    assert_eq!(sub.rank, 3);
+    assert!(sub.stats.is_some(), "subagent rolls up stats");
     assert!(
         graph
             .edges
             .iter()
             .any(|edge| edge.to == sub.id && edge.kind == EdgeKind::Spawned)
-    );
-    // Its own tool steps hang under it.
-    assert!(
-        graph
-            .nodes
-            .iter()
-            .any(|node| node.parent.as_deref() == Some(sub.id.as_str()) && node.rank == 5),
-        "subagent steps"
     );
     assert!(sub.links.iter().any(|link| link.kind == "open_chat"));
 }
@@ -321,19 +320,26 @@ fn every_adapter_gives_turns_and_steps_or_says_why_not() {
         kinds(&graph, NodeKind::Session)[0].agent.as_deref(),
         Some("antigravity")
     );
+    let agy_stats = kinds(&graph, NodeKind::Session)[0]
+        .stats
+        .as_ref()
+        .expect("antigravity stats");
+    assert!(agy_stats.turns > 0, "antigravity turns");
     assert!(
-        !kinds(&graph, NodeKind::Turn).is_empty(),
-        "antigravity turns"
-    );
-    assert!(
-        graph
-            .nodes
-            .iter()
-            .any(|node| matches!(node.kind, NodeKind::Tool | NodeKind::Mcp | NodeKind::Skill)),
+        agy_stats.tools + agy_stats.skills + agy_stats.mcp > 0,
         "antigravity steps"
     );
+    let agy_detail = respond_session(
+        &db,
+        &json!({"type": "agent_graph_session", "session_id": &agy.sessions[0].id}),
+        &ctx,
+    );
+    assert!(
+        !agy_detail["turns"].as_array().expect("turns").is_empty(),
+        "antigravity session detail turns"
+    );
 
-    // OpenCode: turns, and a plain note that it does not report tool steps.
+    // OpenCode: turns in session detail, and a plain note that it does not report tool steps.
     let mut db = Database::open_in_memory().expect("db");
     let open = ingest(
         &mut db,
@@ -347,14 +353,20 @@ fn every_adapter_gives_turns_and_steps_or_says_why_not() {
     let session = kinds(&graph, NodeKind::Session)[0];
     assert_eq!(session.agent.as_deref(), Some("opencode"));
     assert_eq!(session.note.as_deref(), Some(NO_TOOL_STEPS));
-    let turns = kinds(&graph, NodeKind::Turn);
-    assert_eq!(turns.len(), 1);
+    assert_eq!(session.stats.as_ref().map(|s| s.turns), Some(1));
+    let open_detail = respond_session(
+        &db,
+        &json!({"type": "agent_graph_session", "session_id": &open.sessions[0].id}),
+        &ctx,
+    );
+    let open_turns = open_detail["turns"].as_array().expect("open turns");
+    assert_eq!(open_turns.len(), 1);
     assert_eq!(
-        turns[0].input.as_deref(),
+        open_turns[0]["prompt"].as_str(),
         Some("Summarize the repository layout")
     );
     assert_eq!(
-        turns[0].output.as_deref(),
+        open_turns[0]["reply"].as_str(),
         Some("Done without token metadata.")
     );
 
@@ -389,7 +401,7 @@ fn every_adapter_gives_turns_and_steps_or_says_why_not() {
     let session = kinds(&graph, NodeKind::Session)[0];
     assert_eq!(session.note.as_deref(), Some(NO_STEPS));
     assert_eq!(session.status, Status::Working);
-    assert!(kinds(&graph, NodeKind::Turn).is_empty());
+    assert_eq!(session.stats.as_ref().map(|s| s.turns), Some(0));
 }
 
 fn seeded_turns(turns: usize, steps_in_last: usize) -> Database {
@@ -459,55 +471,90 @@ fn seeded_turns(turns: usize, steps_in_last: usize) -> Database {
 }
 
 #[test]
-fn big_sessions_fold_older_turns_and_steps_and_expand_on_request() {
+fn session_rolls_totals_and_session_endpoint_lists_turns_and_steps() {
     let db = seeded_turns(52, 20);
     let ctx = context(&db);
     let graph = graph_of(&db, &ctx, "claude-code:long", &Options::chat());
     assert_consistent(&graph);
-    let turns = kinds(&graph, NodeKind::Turn);
-    assert_eq!(turns.len(), CHAT_TURNS);
-    assert_eq!(
-        turns.last().map(|turn| turn.title.as_str()),
-        Some("Turn 52")
+    let session = node(&graph, "session:claude-code:long");
+    let stats = session.stats.as_ref().expect("session stats");
+    assert_eq!(stats.turns, 52);
+    assert_eq!(stats.tools, 71);
+    assert!(stats.duration_ms.is_some());
+    assert_eq!(stats.cost_trust, noyce_core::TrustLevel::Unknown);
+
+    let detail = respond_session(
+        &db,
+        &json!({"type": "agent_graph_session", "session_id": "session:claude-code:long"}),
+        &ctx,
     );
-    assert_eq!(turns.last().map(|turn| turn.status), Some(Status::Working));
-    let more: Vec<&Node> = kinds(&graph, NodeKind::More);
-    let session_more = more
-        .iter()
-        .find(|node| node.parent.as_deref() == Some("session:claude-code:long"))
-        .expect("folded turns");
-    let expand = session_more.expand.as_ref().expect("expand");
-    assert_eq!((expand.hidden, expand.shown), (40, CHAT_TURNS));
-    assert_eq!(expand.key, "session:claude-code:long");
-    // The last turn's 20 steps fold to the newest 8; the newest is running.
-    let last_turn = turns.last().expect("last").id.clone();
-    let steps: Vec<&Node> = graph
-        .nodes
-        .iter()
-        .filter(|node| node.kind == NodeKind::Tool && node.parent.as_deref() == Some(&last_turn))
-        .collect();
-    assert_eq!(steps.len(), CHAT_STEPS);
-    assert_eq!(steps.last().map(|step| step.status), Some(Status::Working));
+    assert_eq!(detail["type"], "agent_graph_session");
+    assert_eq!(detail["session_id"], "claude-code:long");
+    let turns = detail["turns"].as_array().expect("turns");
+    assert_eq!(turns.len(), 52);
+    let last_turn = turns.last().expect("last turn");
+    assert_eq!(last_turn["title"], "Turn 52");
+    assert_eq!(last_turn["status"], "working");
+    let steps = last_turn["steps"].as_array().expect("steps");
+    assert_eq!(steps.len(), 20);
     assert_eq!(
-        steps.last().map(|step| step.subtitle.as_str()),
+        steps.last().and_then(|s| s["status"].as_str()),
+        Some("working")
+    );
+    assert_eq!(
+        steps.last().and_then(|s| s["subtitle"].as_str()),
         Some("ls step-19")
     );
-    assert!(
-        more.iter()
-            .any(|node| node.parent.as_deref() == Some(&last_turn)
-                && node.expand.as_ref().is_some_and(|e| e.hidden == 12))
-    );
+}
 
-    // Asking for more shows them, and nothing is folded once everything fits.
-    let mut options = Options::chat();
-    options
-        .expand
-        .insert(expand.key.clone(), CHAT_TURNS + EXPAND_STEP);
-    options.expand.insert(last_turn.clone(), 100);
-    let graph = graph_of(&db, &ctx, "claude-code:long", &options);
-    assert_eq!(kinds(&graph, NodeKind::Turn).len(), 52);
-    assert!(kinds(&graph, NodeKind::More).is_empty());
+#[test]
+fn many_subagents_collapse_past_five_while_keeping_failed_and_waiting_visible() {
+    let mut db = seeded_turns(1, 0);
+    let project = noyce_core::Project::from_origin(None, "/repo", None);
+    let now = Utc::now();
+    let mut sub_sessions = Vec::new();
+    for i in 0..7 {
+        sub_sessions.push(Session {
+            id: format!("claude-code:sub-{i}"),
+            agent: AgentId::ClaudeCode,
+            surface: noyce_core::Surface::Cli,
+            project_id: project.id.clone(),
+            parent_session_id: Some("claude-code:long".to_owned()),
+            model: Some("claude-sonnet-4-5".to_owned()),
+            title: Some(format!("Subagent {i}")),
+            state: if i == 1 {
+                SessionState::Error
+            } else {
+                SessionState::Idle
+            },
+            pid: None,
+            started_at: now - Duration::minutes(10 - i as i64),
+            last_event_at: now - Duration::minutes(9 - i as i64),
+        });
+    }
+    db.commit_batch(&[], &sub_sessions, &[], &[], &[], &checkpoint("/subs"))
+        .expect("subs");
+    let ctx = context(&db);
+    let graph = graph_of(&db, &ctx, "claude-code:long", &Options::chat());
     assert_consistent(&graph);
+    let subs = kinds(&graph, NodeKind::Subagent);
+    assert_eq!(subs.len(), 5, "five subagents stay visible");
+    assert!(
+        subs.iter()
+            .any(|s| s.id == "subagent:claude-code:sub-1" && s.status == Status::Error),
+        "failed subagent stays visible"
+    );
+    let more = kinds(&graph, NodeKind::More);
+    assert_eq!(more.len(), 1);
+    assert_eq!(more[0].expand.as_ref().map(|e| e.hidden), Some(2));
+
+    let mut expanded = Options::chat();
+    expanded
+        .expand
+        .insert("subagents:session:claude-code:long".to_owned(), 40);
+    let full = graph_of(&db, &ctx, "claude-code:long", &expanded);
+    assert_eq!(kinds(&full, NodeKind::Subagent).len(), 7);
+    assert!(kinds(&full, NodeKind::More).is_empty());
 }
 
 #[test]
@@ -648,7 +695,13 @@ fn an_unchanged_graph_is_a_cheap_answer_and_bad_requests_say_what_to_do() {
         &ctx,
     );
     assert!(changed.get("unchanged").is_none());
-    assert_eq!(kinds_json(&changed, "turn"), 4);
+    let snode = changed["nodes"]
+        .as_array()
+        .expect("nodes")
+        .iter()
+        .find(|n| n["kind"] == "session")
+        .expect("session node");
+    assert_eq!(snode["stats"]["turns"], 4);
     let bad = respond(&db, &json!({"type":"agent_graph"}), &ctx);
     assert_eq!(bad["type"], "error");
     assert!(
@@ -656,12 +709,6 @@ fn an_unchanged_graph_is_a_cheap_answer_and_bad_requests_say_what_to_do() {
             .as_str()
             .is_some_and(|m| m.contains("Choose a chat"))
     );
-}
-
-fn kinds_json(answer: &Value, kind: &str) -> usize {
-    answer["nodes"].as_array().map_or(0, |nodes| {
-        nodes.iter().filter(|node| node["kind"] == kind).count()
-    })
 }
 
 #[test]
@@ -703,6 +750,13 @@ fn workers_runs_and_all_active_view() {
         chat.links
             .iter()
             .any(|link| link.kind == "open_url" && link.label == "Open PR #7")
+    );
+    let results = kinds(&graph, NodeKind::Result);
+    assert!(
+        results
+            .iter()
+            .any(|r| r.title == "PR #7" && r.parent.as_deref() == Some("worker:w1")),
+        "confirmed PR result node"
     );
     // The task is the person's first request.
     let task = kinds(&graph, NodeKind::Task);
@@ -797,22 +851,10 @@ fn real_history_counts() {
                 .entry(session.agent.clone().unwrap_or_default())
                 .or_default();
             entry.0 += 1;
-            let turns: Vec<&Node> = graph
-                .nodes
-                .iter()
-                .filter(|n| n.kind == NodeKind::Turn && n.parent.as_deref() == Some(&session.id))
-                .collect();
-            entry.1 += turns.len();
-            entry.2 += graph
-                .nodes
-                .iter()
-                .filter(|n| {
-                    matches!(n.kind, NodeKind::Tool | NodeKind::Skill | NodeKind::Mcp)
-                        && n.parent
-                            .as_ref()
-                            .is_some_and(|p| turns.iter().any(|t| &t.id == p))
-                })
-                .count();
+            if let Some(stats) = &session.stats {
+                entry.1 += stats.turns;
+                entry.2 += stats.tools + stats.skills + stats.mcp;
+            }
             entry.3 += usize::from(session.note.is_some());
         }
     }

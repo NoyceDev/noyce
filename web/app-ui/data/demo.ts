@@ -3,7 +3,7 @@
 // limit on a checkout task, and one press moves the conversation to Codex.
 import { DemoAutomations } from './demoAutomations';
 import { DemoPlugins } from './demo-plugins';
-import { demoAgentGraph } from './demo-graph';
+import { demoAgentGraph, demoAgentGraphSession } from './demo-graph';
 import type { ActivityDismissRequest, ActivityFeedPage, ActivityFeedQuery, ActivityItem, Agent, Approval, Change, Chat, Insights, Message, Model, Project, ProviderLimits, Range, Reply, Source, Today } from './source';
 
 const NOW = Date.now();
@@ -579,6 +579,7 @@ export class DemoSource implements Source {
       case 'git_branches': return r({ branches: ['main', 'feat/checkout-a11y'], dirty: id === 'checkout', details: [{ name: 'main', upstream: 'origin/main', ahead: 0, behind: 0, current: id !== 'checkout' }, { name: 'feat/checkout-a11y', upstream: 'origin/feat/checkout-a11y', ahead: 1, behind: 0, current: id === 'checkout' }] });
       case 'git_stashes': return r({ stashes: [{ reference: 'stash@{0}', sha: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678', message: 'wip checkout form', branch: 'main', created_at: new Date(Date.now() - 3_600_000).toISOString(), noyce: false }] });
       case 'agent_graph': return r(demoAgentGraph(request));
+      case 'agent_graph_session': return r(demoAgentGraphSession(request));
       case 'export_chat': return r(demoExport(this.list.find((c) => c.id === id), this.msgs[id] || [], request.brief === true));
       case 'git_log': return r({ commits: [{ sha: 'a1b2c3d', full_sha: 'a1b2c3d4e5f6', subject: 'Add keyboard navigation to checkout', author: 'Demo', committed_at: new Date(Date.now() - 3600_000).toISOString() }] });
       case 'git_repo_state': return r({ state: { operation: null, conflicted: [], repo: '~/code/storefront', branch: 'feat/checkout-a11y', incoming: null } });

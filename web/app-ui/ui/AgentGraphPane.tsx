@@ -1,17 +1,19 @@
-// The Agent graph pane (`graph:<chatId>`, or `graph:all` for every active chat): what each agent
-// did, as cards left to right (task, chat, agent sessions, turns, steps), built by the daemon's
-// `agent_graph` command from stored history, so it reads the same after a restart or a handoff.
-// Pan by dragging, zoom with the wheel or the buttons, move between cards with the arrow keys and
-// press Enter for details. Narrow panes show the same graph as an indented list.
+// The Agent graph pane (`graph:<chatId>`, or `graph:all` for every active chat): big-picture
+// cards left to right (task, chat, agent sessions/workers, subagents/permissions/results), built
+// by the daemon's `agent_graph` command from stored history. Pan by dragging, zoom with the wheel
+// or the buttons, move between cards with the arrow keys and press Enter for details. Clicking a
+// session or subagent opens a side panel listing its turns and steps. Narrow panes show the same
+// graph as an indented list.
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type { Source } from '../data/source';
 import { useDataChanged } from '../data/changes';
 import { Icon } from './Icon';
 import { agentName, ago } from './format';
 import {
-  CARD_H, KIND_ICON, KIND_LABEL, STATUS_LABEL, edgePath, expandAfter, fitTransform, handoffLabel, inputLabel, layoutGraph, moreLabel, treeTrunk,
-  initialView, navigate, parseGraph, revealTransform, summaryLine, treeRows, viewRect, visibleEdges, visibleIds, zoomAt,
-  type AgentGraph, type GraphLink, type GraphNode, type GraphStatus, type Transform,
+  CARD_H, KIND_ICON, KIND_LABEL, STATUS_LABEL, edgePath, expandAfter, fitTransform, formatDuration, formatStatsLine, handoffLabel,
+  inputLabel, layoutGraph, moreLabel, parseGraph, parseSessionDetail, revealTransform, summaryLine, treeRows, treeTrunk,
+  initialView, navigate, viewRect, visibleEdges, visibleIds, zoomAt,
+  type AgentGraph, type GraphLink, type GraphNode, type GraphStatus, type SessionDetail, type SessionTurn, type Transform,
 } from './agent-graph';
 
 const POLL_MS = 4000;
@@ -30,10 +32,13 @@ const fullTime = (iso?: string) => {
 };
 const domId = (paneId: string, id: string) => `ag-${paneId}-${id}`.replace(/[^a-zA-Z0-9_-]/g, '_');
 
-function StatusMark({ status }: { status: GraphStatus }) {
-  if (status === 'done') return null;
-  if (status === 'working') return <span className="ag-working" title="Working"><span className="ag-pulse" aria-hidden="true" /><span className="sr-only">Working</span></span>;
-  return <span className={`ag-badge ${status === 'error' ? 'danger' : 'attention'}`}>{STATUS_LABEL[status]}</span>;
+function StatusMark({ status, errorCount = 0 }: { status: GraphStatus; errorCount?: number }) {
+  const err = status !== 'error' && errorCount > 0
+    ? <span className="ag-badge danger">{errorCount} {errorCount === 1 ? 'error' : 'errors'}</span>
+    : null;
+  if (status === 'working') return <>{err}<span className="ag-working" title="Working"><span className="ag-pulse" aria-hidden="true" /><span className="sr-only">Working</span></span></>;
+  if (status === 'done') return err;
+  return <>{err}<span className={`ag-badge ${status === 'error' ? 'danger' : 'attention'}`}>{STATUS_LABEL[status]}</span></>;
 }
 
 type Props = {
@@ -271,9 +276,11 @@ export function AgentGraphPane({ source, target, title, paneId, position, layout
               <Icon name={KIND_ICON[node.kind]} size={15} />
               <span className="ag-tree-text">
                 <b className="ellipsis">{node.kind === 'more' && graph ? moreLabel(node, graph.expand_step) : node.title}</b>
-                {node.subtitle && node.kind !== 'more' && <span className="ellipsis">{node.subtitle}</span>}
+                {node.kind !== 'more' && (node.stats ? formatStatsLine(node.stats) : node.subtitle) && (
+                  <span className="ellipsis">{node.stats ? (formatStatsLine(node.stats) || node.subtitle) : node.subtitle}</span>
+                )}
               </span>
-              <StatusMark status={node.status} />
+              <StatusMark status={node.status} errorCount={node.stats?.error_count} />
             </button>
           </li>
         ))}
@@ -307,15 +314,17 @@ export function AgentGraphPane({ source, target, title, paneId, position, layout
               <Icon name="more" size={15} /> {graph ? moreLabel(node, graph.expand_step) : node.title}
             </div>;
           }
+          const subline = node.stats ? (formatStatsLine(node.stats) || node.subtitle || KIND_LABEL[node.kind]) : (node.subtitle || KIND_LABEL[node.kind]);
+          const hasErrors = node.status !== 'working' && (node.status !== 'done' || (node.stats?.error_count ?? 0) > 0);
           return <div key={id} id={domId(paneId, id)} role="button" tabIndex={-1} className="ag-node" data-kind={node.kind} data-status={node.status}
             data-focused={focused === id} data-selected={selected === id} aria-label={`${KIND_LABEL[node.kind]}: ${node.title}. ${STATUS_LABEL[node.status]}.`}
             style={{ left: r.x, top: r.y, width: r.w, height: r.h }} onClick={() => choose(node)}>
             <span className="ag-node-icon"><Icon name={KIND_ICON[node.kind]} size={15} /></span>
             <span className="ag-node-text">
               <span className="ag-node-line"><b className="ellipsis">{node.title}</b>{node.status === 'working' && <StatusMark status="working" />}</span>
-              {!far && <span className="ag-node-line"><span className="ellipsis">{node.subtitle || KIND_LABEL[node.kind]}</span>{node.status !== 'working' && <StatusMark status={node.status} />}</span>}
+              {!far && <span className="ag-node-line"><span className="ellipsis">{subline}</span>{hasErrors && <StatusMark status={node.status} errorCount={node.stats?.error_count} />}</span>}
             </span>
-            {far && node.status !== 'working' && <StatusMark status={node.status} />}
+            {far && hasErrors && <StatusMark status={node.status} errorCount={node.stats?.error_count} />}
             {kids > 0 && <button type="button" tabIndex={-1} className="ag-collapse" aria-label={isFolded ? `Show ${kids} under ${node.title}` : `Hide what is under ${node.title}`}
               title={isFolded ? `Show ${kids} hidden` : 'Hide what is under this'} onClick={(event) => { event.stopPropagation(); toggle(id); }}>
               {isFolded ? `+${kids}` : <Icon name="minus" size={12} />}
@@ -349,7 +358,7 @@ export function AgentGraphPane({ source, target, title, paneId, position, layout
       {graph && graph.more_chats > 0 && <p className="ag-note" role="status">{graph.more_chats} more active {graph.more_chats === 1 ? 'chat is' : 'chats are'} not shown. Open a chat's own graph to see it.</p>}
       <div className="ag-body">
         {body}
-        {detail && <Detail node={detail} graph={graph} busy={busy} narrow={narrow} onClose={() => { setSelected(null); canvas.current?.focus(); }}
+        {detail && <Detail source={source} node={detail} graph={graph} busy={busy} narrow={narrow} onClose={() => { setSelected(null); canvas.current?.focus(); }}
           onDecide={decide} onLink={(link) => {
             if (link.kind === 'open_chat') onOpenChat(link.target);
             else if (link.kind === 'open_graph') onOpenGraph(link.target);
@@ -360,7 +369,97 @@ export function AgentGraphPane({ source, target, title, paneId, position, layout
   );
 }
 
-function Detail({ node, graph, busy, narrow, onClose, onDecide, onLink }: {
+const STEP_ICON: Record<'tool' | 'skill' | 'mcp', string> = { tool: 'terminal', skill: 'star', mcp: 'apps' };
+
+function SessionTurnList({ detail, onOpenDiff, chatId }: { detail: SessionDetail; onOpenDiff: (chatId: string) => void; chatId?: string }) {
+  const [openTurns, setOpenTurns] = useState<Set<string>>(() => {
+    const initial = new Set<string>();
+    const last = detail.turns.at(-1);
+    if (last) initial.add(last.id);
+    for (const t of detail.turns) if (t.status === 'error') initial.add(t.id);
+    return initial;
+  });
+  const [openSteps, setOpenSteps] = useState<Set<string>>(() => new Set());
+  const toggleTurn = (id: string) => setOpenTurns((prev) => {
+    const next = new Set(prev);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    return next;
+  });
+  const toggleStep = (id: string) => setOpenSteps((prev) => {
+    const next = new Set(prev);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    return next;
+  });
+  if (!detail.turns.length) return null;
+  return (
+    <section className="ag-block ag-turns" aria-label="Turns and steps">
+      <h4>Turns ({detail.turns.length}{detail.hidden_turns > 0 ? `, ${detail.hidden_turns} earlier omitted` : ''})</h4>
+      <div className="ag-turn-list">
+        {detail.turns.map((turn: SessionTurn) => {
+          const isOpen = openTurns.has(turn.id);
+          return (
+            <div key={turn.id} className="ag-turn-item" data-status={turn.status}>
+              <button type="button" className="ag-turn-toggle" aria-expanded={isOpen} onClick={() => toggleTurn(turn.id)}>
+                <Icon name={isOpen ? 'chevronDown' : 'chevronRight'} size={14} />
+                <span className="ag-turn-meta">
+                  <b>{turn.title}</b>
+                  {turn.started_at && <span className="ag-turn-time">{clock(turn.started_at)}</span>}
+                </span>
+                <span className="ag-turn-preview ellipsis">{turn.prompt || 'Carried on without a new message'}</span>
+                <StatusMark status={turn.status} />
+              </button>
+              {isOpen && (
+                <div className="ag-turn-body">
+                  {turn.prompt && <div className="ag-turn-section">
+                    <span className="ag-turn-label">Asked</span>
+                    <pre className="prose">{turn.prompt}</pre>
+                  </div>}
+                  {turn.steps.length > 0 && <ul className="ag-step-list">
+                    {turn.steps.map((step) => {
+                      const stepOpen = openSteps.has(step.id);
+                      const hasDetail = Boolean(step.input || step.output);
+                      return (
+                        <li key={step.id} className="ag-step-item" data-status={step.status}>
+                          <button type="button" className="ag-step-row" aria-expanded={hasDetail ? stepOpen : undefined}
+                            onClick={() => { if (hasDetail) toggleStep(step.id); }}>
+                            <Icon name={STEP_ICON[step.kind]} size={13} />
+                            <span className="ag-step-title">{step.title}</span>
+                            {step.subtitle && <span className="ag-step-sub ellipsis">{step.subtitle}</span>}
+                            <StatusMark status={step.status} />
+                          </button>
+                          {stepOpen && (
+                            <div className="ag-step-detail">
+                              {step.input && <pre>{step.input}</pre>}
+                              {step.output && <pre className="ag-step-err">{step.output}</pre>}
+                              {step.edits_files && chatId && (
+                                <button type="button" className="btn sm" onClick={() => onOpenDiff(chatId)}>Open diff</button>
+                              )}
+                            </div>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>}
+                  {turn.error && <div className="ag-turn-section">
+                    <span className="ag-turn-label">Error</span>
+                    <pre>{turn.error}</pre>
+                  </div>}
+                  {turn.reply && <div className="ag-turn-section">
+                    <span className="ag-turn-label">Reply</span>
+                    <pre className="prose">{turn.reply}</pre>
+                  </div>}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+function Detail({ source, node, graph, busy, narrow, onClose, onDecide, onLink }: {
+  source: Source;
   node: GraphNode;
   graph: AgentGraph | null;
   busy: string;
@@ -371,11 +470,35 @@ function Detail({ node, graph, busy, narrow, onClose, onDecide, onLink }: {
 }) {
   const ref = useRef<HTMLElement>(null);
   useEffect(() => { ref.current?.focus(); }, [node.id]);
+  const isSession = node.kind === 'session' || node.kind === 'subagent';
+  const sessionKey = isSession ? (node.session_id ?? node.chat_id ?? '') : '';
+  const [sessionDetail, setSessionDetail] = useState<SessionDetail | null>(null);
+  const [sessionLoading, setSessionLoading] = useState(false);
+  const [sessionError, setSessionError] = useState('');
+
+  const loadSession = useCallback(async () => {
+    if (!sessionKey) { setSessionDetail(null); setSessionError(''); return; }
+    setSessionLoading(true);
+    setSessionError('');
+    try {
+      const reply = await source.command({ type: 'agent_graph_session', session_id: sessionKey }, 'agent_graph_session', 15000);
+      setSessionDetail(parseSessionDetail(reply));
+    } catch (e) {
+      setSessionError(reason(e));
+    } finally {
+      setSessionLoading(false);
+    }
+  }, [source, sessionKey]);
+
+  useEffect(() => {
+    setSessionDetail(null);
+    if (sessionKey) void loadSession();
+  }, [loadSession, sessionKey, node.updated_at]);
+
   const links = (node.links ?? []).filter((link) => link.kind !== 'approve');
   const permission = node.kind === 'permission' && node.approval_id;
-  // Commands and tool input read best in a code font; messages read best as text.
-  const exact = ['tool', 'skill', 'mcp', 'permission'].includes(node.kind);
   const handoffIn = graph?.edges.find((edge) => edge.kind === 'handoff' && edge.to === node.id);
+  const stats = node.stats;
   return (
     <aside className={`ag-detail${narrow ? ' sheet' : ''}`} ref={ref} tabIndex={-1} aria-label={`Details: ${node.title}`}
       onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); onClose(); } }}>
@@ -389,8 +512,8 @@ function Detail({ node, graph, busy, narrow, onClose, onDecide, onLink }: {
       </header>
       <div className="ag-detail-body">
         <p className="ag-status-line" data-status={node.status}>
-          <StatusMark status={node.status} />
-          {node.status === 'done' && <span>Done</span>}
+          <StatusMark status={node.status} errorCount={stats?.error_count} />
+          {node.status === 'done' && !stats?.error_count && <span>Done</span>}
           {node.status === 'needs_you' && <span>{permission ? 'The agent is waiting for your answer.' : 'Waiting for you.'}</span>}
         </p>
         {(node.agent || node.model) && node.kind !== 'session' && <p className="set-desc">{[node.agent ? agentName(node.agent.split(':')[0]) : '', node.model].filter(Boolean).join(' · ')}</p>}
@@ -398,16 +521,37 @@ function Detail({ node, graph, busy, narrow, onClose, onDecide, onLink }: {
         <dl className="ag-times">
           {node.started_at && <><dt>Started</dt><dd>{fullTime(node.started_at)}</dd></>}
           {node.updated_at && node.updated_at !== node.started_at && <><dt>{node.kind === 'permission' ? 'Expires' : 'Last update'}</dt><dd>{fullTime(node.updated_at)}</dd></>}
+          {stats && stats.duration_ms != null && <><dt>Duration</dt><dd>{formatDuration(stats.duration_ms)}</dd></>}
+          {stats && stats.cost_usd != null && stats.cost_trust !== 'unknown' && (
+            <><dt>Cost</dt><dd>{stats.cost_trust === 'exact' ? '' : '~'}${stats.cost_usd.toFixed(2)} ({stats.cost_trust})</dd></>
+          )}
+          {stats && <><dt>Activity</dt><dd>{[
+            `${stats.turns} ${stats.turns === 1 ? 'turn' : 'turns'}`,
+            stats.tools ? `${stats.tools} ${stats.tools === 1 ? 'tool' : 'tools'}` : '',
+            stats.skills ? `${stats.skills} ${stats.skills === 1 ? 'skill' : 'skills'}` : '',
+            stats.mcp ? `${stats.mcp} MCP` : '',
+            stats.files_changed ? `${stats.files_changed} ${stats.files_changed === 1 ? 'file' : 'files'} changed` : '',
+          ].filter(Boolean).join(' · ')}</dd></>}
         </dl>
-        {node.input && <section className="ag-block">
+        {!isSession && node.input && <section className="ag-block">
           <h4>{inputLabel(node.kind)}</h4>
-          <pre className={exact ? undefined : 'prose'}>{node.input}</pre>
+          <pre className={permission ? undefined : 'prose'}>{node.input}</pre>
         </section>}
-        {node.output && <section className="ag-block">
+        {!isSession && node.output && <section className="ag-block">
           <h4>{node.status === 'error' ? 'What went wrong' : 'What it did last'}</h4>
-          <pre className={exact ? undefined : 'prose'}>{node.output}</pre>
+          <pre className={permission ? undefined : 'prose'}>{node.output}</pre>
         </section>}
-        {node.note && <p className="ag-note-inline">{node.note}</p>}
+        {(node.note || sessionDetail?.note) && <p className="ag-note-inline">{sessionDetail?.note || node.note}</p>}
+        {isSession && sessionLoading && !sessionDetail && <p className="ag-note-inline" role="status"><span className="spinner" aria-hidden="true" /> Loading turns and steps…</p>}
+        {isSession && sessionError && (
+          <div className="ag-note-inline" role="alert">
+            Could not load turns: {sessionError}{' '}
+            <button type="button" className="btn sm" onClick={() => void loadSession()}>Retry</button>
+          </div>
+        )}
+        {isSession && sessionDetail && (
+          <SessionTurnList detail={sessionDetail} chatId={node.chat_id} onOpenDiff={(id) => onLink({ kind: 'open_diff', label: 'Open diff', target: id })} />
+        )}
       </div>
       {(permission || links.length > 0) && <footer className="ag-detail-actions">
         {permission && <>
@@ -425,7 +569,7 @@ function Detail({ node, graph, busy, narrow, onClose, onDecide, onLink }: {
 /** The Overview row that opens this chat's agent graph in a pane. */
 export function AgentGraphRow({ onOpen }: { onOpen: () => void }) {
   return (
-    <button type="button" className="ov-row" title="What each agent did in this chat, step by step" aria-label="Agent graph. Opens in a pane." onClick={onOpen}>
+    <button type="button" className="ov-row" title="Big-picture view of sessions, subagents, approvals and results" aria-label="Agent graph. Opens in a pane." onClick={onOpen}>
       <Icon name="graph" /><span className="grow">Agent graph</span>
       <Icon name="forward" size={14} />
     </button>
