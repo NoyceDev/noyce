@@ -43,3 +43,45 @@ test('every account with limits gets a footer chip, with dashes for missing numb
   await expect(chip(/^Antigravity: no current reading for the weekly limit/)).toContainText('–');
   await expect(chip(/^Antigravity/)).toHaveClass(/\bstale\b/);
 });
+
+test('the footer shows what the computer is playing, controls it, and can be turned off', async ({ page, openApp }) => {
+  const sent: Record<string, unknown>[] = [];
+  let playing = true;
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    if (body?.type !== 'media') return route.continue();
+    if (body.action) sent.push(body);
+    if (body.action === 'play_pause') playing = !playing;
+    await route.fulfill({ json: { type: 'media', status: {
+      supported: true,
+      players: [{ id: 'Spotify.exe', name: 'Spotify' }, { id: 'chrome', name: 'Chrome' }],
+      now: { player: 'Spotify.exe', player_name: 'Spotify', title: 'Test Song', artist: 'Test Band', album: 'Test LP', playing,
+        position: 30, duration: 200, shuffle: false, repeat: 'off', art: null, can_seek: true },
+    } } });
+  });
+  await openApp();
+
+  const bar = page.getByRole('contentinfo', { name: 'Status' });
+  await expect(bar.getByRole('button', { name: /^Test Song by Test Band, in Spotify/ })).toBeVisible();
+  await bar.getByRole('button', { name: 'Pause' }).click();
+  await expect(bar.getByRole('button', { name: 'Play', exact: true })).toBeVisible();
+  await bar.getByRole('button', { name: 'Next track' }).click();
+  expect(sent.map((b) => b.action)).toEqual(['play_pause', 'next']);
+
+  await bar.getByRole('button', { name: /^Test Song by Test Band/ }).click();
+  const pane = page.getByRole('dialog', { name: 'Now playing' });
+  await expect(pane).toContainText('Test Band · Test LP');
+  await expect(pane.getByRole('slider', { name: 'Position in track' })).toBeEnabled();
+  await pane.getByRole('button', { name: 'Shuffle' }).click();
+  await pane.getByRole('button', { name: /^Repeat: off/ }).click();
+  expect(sent.slice(2)).toEqual([
+    expect.objectContaining({ action: 'shuffle', on: true }),
+    expect.objectContaining({ action: 'repeat', mode: 'list' }),
+  ]);
+  await expect(pane.getByRole('combobox', { name: 'Player' })).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  await page.evaluate(() => localStorage.setItem('noyce-media-controls', 'false'));
+  await page.reload();
+  await expect(page.getByRole('contentinfo', { name: 'Status' }).getByRole('button', { name: /Test Song/ })).toHaveCount(0);
+});
