@@ -110,8 +110,11 @@ function ApprovalBar({ source, chats, activeChat, onOpen }: { source: Source; ch
               <div className="set-desc ellipsis" title={a.summary}>{a.summary}</div>
             </div>
             <button type="button" className="btn" onClick={() => (a.bot ? hashGo('automations') : onOpen(a.chatId))}>Open</button>
-            <button type="button" className="btn" disabled={deciding.busy(a.id)} onClick={() => decide(a, false)}>{a.bot ? 'Decline' : 'Deny'}</button>
-            <button type="button" className="btn primary" disabled={deciding.busy(a.id)} onClick={() => decide(a, true)}>{deciding.busy(a.id) ? 'Sending...' : a.bot ? 'Approve' : 'Allow once'}</button>
+            {/* A question is answered on its card in the chat, never with a blind allow. */}
+            {!a.questions?.length && <>
+              <button type="button" className="btn" disabled={deciding.busy(a.id)} onClick={() => decide(a, false)}>{a.bot ? 'Decline' : 'Deny'}</button>
+              <button type="button" className="btn primary" disabled={deciding.busy(a.id)} onClick={() => decide(a, true)}>{deciding.busy(a.id) ? 'Sending...' : a.bot ? 'Approve' : 'Allow once'}</button>
+            </>}
           </div>
         );
       })}

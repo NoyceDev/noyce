@@ -490,14 +490,24 @@ fn hook_permission_request(payload: &serde_json::Value) {
     let Some(endpoint) = Endpoint::from_daemon_info() else {
         return;
     };
-    let summary = approval::summarize_tool(
-        tool,
-        payload
-            .get("tool_input")
-            .unwrap_or(&serde_json::Value::Null),
-    );
+    let tool_input = payload
+        .get("tool_input")
+        .unwrap_or(&serde_json::Value::Null);
+    // A question goes to a card only when every part of it translates; otherwise Claude
+    // asks in its own terminal.
+    let asking = tool == noyce_core::question::CLAUDE_TOOL;
+    let questions = if asking {
+        match noyce_core::question::claude_questions(tool_input) {
+            Some(questions) => questions,
+            None => return,
+        }
+    } else {
+        Vec::new()
+    };
+    let summary = approval::summarize_tool(tool, tool_input);
     let request = serde_json::json!({
-        "agent": "claude-code", "session_id": session, "tool": tool, "summary": summary
+        "agent": "claude-code", "session_id": session, "tool": tool, "summary": summary,
+        "questions": questions,
     });
     let Some(created) = call(
         &endpoint,
@@ -520,12 +530,9 @@ fn hook_permission_request(payload: &serde_json::Value) {
         let _ = reply_tx.send(call(&endpoint, "GET", &path, None, wait));
     });
     let mut transcript = TranscriptWatch::new(payload.get("transcript_path"));
-    let outcome = loop {
+    let reply = loop {
         match reply_rx.recv_timeout(std::time::Duration::from_millis(500)) {
-            Ok(reply) => {
-                break reply
-                    .and_then(|r| r.get("outcome").and_then(|v| v.as_str()).map(str::to_owned));
-            }
+            Ok(reply) => break reply,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                 // Answered at the terminal: stop waiting. Exiting closes the socket, which
                 // cancels the request in the daemon. Claude keeps its own result.
@@ -536,7 +543,29 @@ fn hook_permission_request(payload: &serde_json::Value) {
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break None,
         }
     };
-    match outcome.as_deref() {
+    let outcome = reply
+        .as_ref()
+        .and_then(|r| r.get("outcome").and_then(|v| v.as_str()));
+    if asking {
+        // Only answers that came back are sent on; anything else leaves Claude's own dialog.
+        let answers = reply
+            .as_ref()
+            .and_then(|r| r.get("answers"))
+            .and_then(|a| {
+                serde_json::from_value::<Vec<noyce_core::question::Answer>>(a.clone()).ok()
+            })
+            .and_then(|a| noyce_core::question::validate(&questions, &a));
+        match (outcome, answers) {
+            (Some("allow"), Some(answers)) => println!(
+                "{}",
+                noyce_core::question::claude_answer_output(tool_input, &answers)
+            ),
+            (Some("deny"), _) => println!("{}", approval::claude_hook_output(Decision::Deny)),
+            _ => {}
+        }
+        return;
+    }
+    match outcome {
         Some("allow") => println!("{}", approval::claude_hook_output(Decision::Allow)),
         Some("deny") => println!("{}", approval::claude_hook_output(Decision::Deny)),
         _ => {}
