@@ -29,6 +29,8 @@ const TURN_SETTLE_SECS: i64 = 8;
 const MAX_FRESH_EVENT_SECS: i64 = 300;
 /// Cap in-memory dedup history size to keep daemon memory bounded.
 const MAX_DEDUP_IDS: usize = 2048;
+/// Readings older than this cannot count as evidence that a quota window has reset.
+const MAX_RESET_EVIDENCE_AGE_SECS: i64 = 6 * 3600;
 
 /// Supported notification event types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -597,9 +599,22 @@ impl NotificationEngine {
                 && q.observed_at <= now
                 && (0.0..=100.0).contains(&q.used_pct)
         }) {
-            let key = format!("{}:{}:{:?}", quota.provider, quota.limit_id, quota.window);
+            // Each origin (host, every WSL distro) has its own account and limits; keying without it
+            // let a stale reading from one origin mark a reset that a fresh reading from another
+            // then "confirmed", repeatedly. Host readings keep the old key so saved state carries over.
+            let key = if quota.origin.is_empty() {
+                format!("{}:{}:{:?}", quota.provider, quota.limit_id, quota.window)
+            } else {
+                format!(
+                    "{}:{}:{:?}@{}",
+                    quota.provider, quota.limit_id, quota.window, quota.origin
+                )
+            };
             let prev = self.quotas.get(&key).cloned();
-            let passed_now = reset_passed(quota, now);
+            // A long-stale reading whose reset time has passed says nothing about the window now.
+            let passed_now = reset_passed(quota, now)
+                && now.signed_duration_since(quota.observed_at)
+                    <= Duration::seconds(MAX_RESET_EVIDENCE_AGE_SECS);
             let passed_since_prev = prev.as_ref().is_some_and(|p| {
                 p.last_resets_at
                     .is_some_and(|r| r <= now && quota.observed_at > r)
@@ -1326,6 +1341,84 @@ mod tests {
         let batch = engine
             .evaluate(&[], &[fresh], &settings, reset_at + Duration::seconds(25))
             .expect("reset_passed followed by fresh reading notifies");
+        assert_eq!(
+            batch.decisions[0].payload.event,
+            NotificationEventKind::LimitReset
+        );
+    }
+
+    #[test]
+    fn stale_reading_from_other_origin_never_reports_a_reset() {
+        let mut engine = NotificationEngine::new();
+        let settings = NotificationSettings::default();
+        let t0 = base_time();
+        // WSL reading observed two days ago; its reset time passed long ago.
+        let mut stale = make_quota(
+            "claude-code",
+            40.0,
+            t0 - Duration::days(2),
+            Some(t0 - Duration::days(1)),
+        );
+        stale.origin = "wsl:Ubuntu-22.04".to_owned();
+        let next_reset = Some(t0 + Duration::days(3));
+        for minutes in [0, 10, 20, 40, 80, 160] {
+            let now = t0 + Duration::minutes(minutes);
+            let host = make_quota("claude-code", 30.0, now, next_reset);
+            let batch = engine.evaluate(&[], &[stale.clone(), host], &settings, now);
+            assert!(
+                batch.is_none_or(|b| b
+                    .decisions
+                    .iter()
+                    .all(|d| d.payload.event != NotificationEventKind::LimitReset)),
+                "no reset at +{minutes}m"
+            );
+        }
+    }
+
+    #[test]
+    fn reset_is_tracked_per_origin() {
+        let mut engine = NotificationEngine::new();
+        let settings = NotificationSettings::default();
+        let t0 = base_time();
+        let no_reset = |b: Option<NotificationBatch>| {
+            b.is_none_or(|b| {
+                b.decisions
+                    .iter()
+                    .all(|d| d.payload.event != NotificationEventKind::LimitReset)
+            })
+        };
+        let reset_at = t0 + Duration::minutes(5);
+        let wsl = |pct: f64, obs: DateTime<Utc>, r: DateTime<Utc>| {
+            let mut q = make_quota("codex", pct, obs, Some(r));
+            q.origin = "wsl:Ubuntu".to_owned();
+            q
+        };
+        assert!(no_reset(engine.evaluate(
+            &[],
+            &[wsl(95.0, t0, reset_at)],
+            &settings,
+            t0
+        )));
+        let now = reset_at + Duration::seconds(10);
+        assert!(no_reset(engine.evaluate(
+            &[],
+            &[wsl(95.0, t0 + Duration::minutes(1), reset_at)],
+            &settings,
+            now
+        )));
+        let now = reset_at + Duration::seconds(30);
+        let batch = engine
+            .evaluate(
+                &[],
+                &[wsl(
+                    5.0,
+                    reset_at + Duration::seconds(20),
+                    reset_at + Duration::hours(5),
+                )],
+                &settings,
+                now,
+            )
+            .expect("same-origin reset still notifies");
         assert_eq!(
             batch.decisions[0].payload.event,
             NotificationEventKind::LimitReset
