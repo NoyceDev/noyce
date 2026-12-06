@@ -117,7 +117,8 @@ pub fn launch_command(
         other => return Err(Error::UnsupportedAgent(other.to_owned())),
     };
     let mut arguments = Vec::new();
-    if let Some(model) = model {
+    // `@default` is the catalog's "provider default" entry, not a CLI model id: omit `--model`.
+    if let Some(model) = model.filter(|model| *model != "@default") {
         if model.is_empty() || model.starts_with('-') {
             return Err(Error::InvalidModel(model.to_owned()));
         }
@@ -3219,6 +3220,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_default_model_entry_omits_the_model_flag_for_every_agent() {
+        for agent in [
+            "claude",
+            "claude-code",
+            "codex",
+            "antigravity",
+            "agy",
+            "opencode",
+        ] {
+            let command = launch_command(agent, Path::new("."), Some("@default")).unwrap();
+            assert!(
+                !command
+                    .arguments
+                    .iter()
+                    .any(|arg| arg == "--model" || arg == "@default"),
+                "{agent}"
+            );
+            let chosen = launch_command(agent, Path::new("."), Some("chosen-model")).unwrap();
+            assert!(
+                chosen.arguments.iter().any(|arg| arg == "chosen-model"),
+                "{agent}"
+            );
+        }
+    }
+
+    #[test]
     fn claude_effort_is_a_per_launch_flag_including_resumes() {
         for agent in ["claude", "claude-code"] {
             for resume in [None, Some("native-session")] {
@@ -3267,6 +3294,7 @@ mod tests {
             token: "test-only".into(),
             started_at: String::new(),
             native_id: None,
+            first_input_at: None,
         };
         let server = tokio::spawn(async { axum::serve(listener, app).await.unwrap() });
         compact(&record).await.unwrap();

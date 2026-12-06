@@ -81,6 +81,7 @@ mod tests {
             token: String::new(),
             started_at: String::new(),
             native_id: None,
+            first_input_at: None,
         };
         db.save_conversation_launch("host-a", "claude-code", ".", None)
             .unwrap();
