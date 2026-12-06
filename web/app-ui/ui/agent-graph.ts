@@ -1,12 +1,59 @@
 // The agent graph's data, layout and keyboard moves, kept free of React so tests can drive them.
-// The daemon's `agent_graph` command builds the graph from stored history (crates/daemon/src/
-// agent_graph.rs); this file lays it out left to right in columns (task, chat, sessions, turns,
-// steps), decides which cards and edges are on screen, and moves the keyboard focus.
+// The daemon's `agent_graph` command builds the big-picture graph from stored history
+// (crates/daemon/src/agent_graph.rs); this file lays it out left to right in columns (task, chat,
+// sessions/workers, subagents/permissions/results), decides which cards and edges are on screen,
+// and moves the keyboard focus.
 
 export type GraphStatus = 'working' | 'needs_you' | 'error' | 'done';
-export type GraphKind = 'task' | 'chat' | 'session' | 'turn' | 'tool' | 'skill' | 'mcp' | 'permission' | 'subagent' | 'worker' | 'more';
+export type GraphKind = 'task' | 'chat' | 'session' | 'permission' | 'subagent' | 'worker' | 'result' | 'more';
 export type GraphEdgeKind = 'flow' | 'handoff' | 'spawned' | 'waiting';
 export type GraphLink = { kind: 'open_chat' | 'open_graph' | 'approve' | 'open_diff' | 'open_url'; label: string; target: string };
+export type CostTrust = 'exact' | 'estimated' | 'api' | 'unknown';
+
+export type SessionStats = {
+  turns: number;
+  tools: number;
+  skills: number;
+  mcp: number;
+  files_changed: number;
+  duration_ms?: number;
+  cost_usd?: number;
+  cost_trust: CostTrust;
+  error_count: number;
+};
+
+export type SessionStep = {
+  id: string;
+  kind: 'tool' | 'skill' | 'mcp';
+  title: string;
+  subtitle: string;
+  status: GraphStatus;
+  started_at?: string;
+  input?: string;
+  output?: string;
+  edits_files: boolean;
+};
+
+export type SessionTurn = {
+  id: string;
+  title: string;
+  status: GraphStatus;
+  started_at?: string;
+  updated_at?: string;
+  prompt?: string;
+  reply?: string;
+  error?: string;
+  steps: SessionStep[];
+};
+
+export type SessionDetail = {
+  session_id: string;
+  agent?: string;
+  model?: string;
+  note?: string;
+  hidden_turns: number;
+  turns: SessionTurn[];
+};
 
 export type GraphNode = {
   id: string;
@@ -19,12 +66,14 @@ export type GraphNode = {
   agent?: string;
   model?: string;
   chat_id?: string;
+  session_id?: string;
   started_at?: string;
   updated_at?: string;
   input?: string;
   output?: string;
   note?: string;
   approval_id?: string;
+  stats?: SessionStats;
   expand?: { key: string; hidden: number; shown: number };
   links?: GraphLink[];
 };
@@ -43,12 +92,31 @@ export type AgentGraph = {
   expand_step: number;
 };
 
-const KINDS: GraphKind[] = ['task', 'chat', 'session', 'turn', 'tool', 'skill', 'mcp', 'permission', 'subagent', 'worker', 'more'];
+const KINDS: GraphKind[] = ['task', 'chat', 'session', 'permission', 'subagent', 'worker', 'result', 'more'];
 const STATUSES: GraphStatus[] = ['working', 'needs_you', 'error', 'done'];
 const EDGE_KINDS: GraphEdgeKind[] = ['flow', 'handoff', 'spawned', 'waiting'];
 const LINK_KINDS: GraphLink['kind'][] = ['open_chat', 'open_graph', 'approve', 'open_diff', 'open_url'];
+const TRUSTS: CostTrust[] = ['exact', 'estimated', 'api', 'unknown'];
 
 const str = (value: unknown): string | undefined => (typeof value === 'string' && value ? value : undefined);
+const num = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
+
+function parseStats(raw: unknown): SessionStats | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const s = raw as Record<string, unknown>;
+  const trust = TRUSTS.includes(s.cost_trust as CostTrust) ? s.cost_trust as CostTrust : 'unknown';
+  return {
+    turns: num(s.turns),
+    tools: num(s.tools),
+    skills: num(s.skills),
+    mcp: num(s.mcp),
+    files_changed: num(s.files_changed),
+    duration_ms: typeof s.duration_ms === 'number' && Number.isFinite(s.duration_ms) ? s.duration_ms : undefined,
+    cost_usd: typeof s.cost_usd === 'number' && Number.isFinite(s.cost_usd) ? s.cost_usd : undefined,
+    cost_trust: trust,
+    error_count: num(s.error_count),
+  };
+}
 
 /** Reads the daemon's answer, dropping anything malformed rather than trusting it. */
 export function parseGraph(reply: Record<string, unknown>): AgentGraph {
@@ -68,8 +136,10 @@ export function parseGraph(reply: Record<string, unknown>): AgentGraph {
       status: STATUSES.includes(n.status as GraphStatus) ? n.status as GraphStatus : 'done',
       rank: Number.isFinite(n.rank) ? Math.max(0, Math.min(8, Number(n.rank))) : 0,
       parent: str(n.parent), agent: str(n.agent), model: str(n.model), chat_id: str(n.chat_id),
+      session_id: str(n.session_id),
       started_at: str(n.started_at), updated_at: str(n.updated_at),
       input: str(n.input), output: str(n.output), note: str(n.note), approval_id: str(n.approval_id),
+      stats: parseStats(n.stats),
       expand: expand && str(expand.key) ? { key: String(expand.key), hidden: Number(expand.hidden) || 0, shown: Number(expand.shown) || 0 } : undefined,
       links: (Array.isArray(n.links) ? n.links : []).flatMap((l: Record<string, unknown>) => LINK_KINDS.includes(l?.kind as GraphLink['kind']) && str(l.target) !== undefined
         ? [{ kind: l.kind as GraphLink['kind'], label: str(l.label) ?? '', target: String(l.target) }] : []),
@@ -90,6 +160,53 @@ export function parseGraph(reply: Record<string, unknown>): AgentGraph {
     truncated: reply.truncated === true,
     more_chats: Number(reply.more_chats) || 0,
     expand_step: Number(reply.expand_step) || 40,
+  };
+}
+
+/** Reads the daemon's `agent_graph_session` reply for the side panel. */
+export function parseSessionDetail(reply: Record<string, unknown>): SessionDetail {
+  const turns: SessionTurn[] = [];
+  for (const raw of Array.isArray(reply.turns) ? reply.turns : []) {
+    const t = raw as Record<string, unknown>;
+    const id = str(t.id);
+    if (!id) continue;
+    const steps: SessionStep[] = [];
+    for (const sraw of Array.isArray(t.steps) ? t.steps : []) {
+      const s = sraw as Record<string, unknown>;
+      const sid = str(s.id);
+      if (!sid) continue;
+      const skind = s.kind === 'skill' || s.kind === 'mcp' ? s.kind : 'tool';
+      steps.push({
+        id: sid,
+        kind: skind,
+        title: str(s.title) ?? '',
+        subtitle: str(s.subtitle) ?? '',
+        status: STATUSES.includes(s.status as GraphStatus) ? s.status as GraphStatus : 'done',
+        started_at: str(s.started_at),
+        input: str(s.input),
+        output: str(s.output),
+        edits_files: s.edits_files === true,
+      });
+    }
+    turns.push({
+      id,
+      title: str(t.title) ?? '',
+      status: STATUSES.includes(t.status as GraphStatus) ? t.status as GraphStatus : 'done',
+      started_at: str(t.started_at),
+      updated_at: str(t.updated_at),
+      prompt: str(t.prompt),
+      reply: str(t.reply),
+      error: str(t.error),
+      steps,
+    });
+  }
+  return {
+    session_id: str(reply.session_id) ?? '',
+    agent: str(reply.agent),
+    model: str(reply.model),
+    note: str(reply.note),
+    hidden_turns: num(reply.hidden_turns),
+    turns,
   };
 }
 
@@ -224,14 +341,14 @@ export function fitTransform(layout: Pick<Layout, 'width' | 'height'>, w: number
 
 /** The card to open the graph at: what needs the person, else an error, else the newest work. */
 export function focusNode(nodes: GraphNode[]): string | null {
-  const leafKinds: GraphKind[] = ['permission', 'tool', 'skill', 'mcp', 'subagent', 'worker', 'turn'];
+  const leafKinds: GraphKind[] = ['permission', 'subagent', 'worker', 'result', 'session'];
   const pick = (test: (n: GraphNode) => boolean) => nodes.find(test)?.id ?? null;
   const last = (test: (n: GraphNode) => boolean) => [...nodes].reverse().find(test)?.id ?? null;
   return pick((n) => n.kind === 'permission')
     ?? pick((n) => n.status === 'needs_you' && leafKinds.includes(n.kind))
-    ?? last((n) => n.status === 'error' && leafKinds.includes(n.kind))
+    ?? last((n) => (n.status === 'error' || (n.stats?.error_count ?? 0) > 0) && leafKinds.includes(n.kind))
     ?? last((n) => n.status === 'working' && leafKinds.includes(n.kind))
-    ?? last((n) => n.kind === 'turn')
+    ?? last((n) => n.kind === 'session')
     ?? pick((n) => n.kind === 'chat')
     ?? nodes[0]?.id ?? null;
 }
@@ -313,13 +430,13 @@ export function navigate(layout: Layout, nodes: GraphNode[], current: string | n
 export const STATUS_LABEL: Record<GraphStatus, string> = { working: 'Working', needs_you: 'Needs you', error: 'Error', done: 'Done' };
 
 export const KIND_LABEL: Record<GraphKind, string> = {
-  task: 'Task', chat: 'Chat', session: 'Agent session', turn: 'Turn', tool: 'Tool call', skill: 'Skill', mcp: 'MCP tool',
-  permission: 'Permission request', subagent: 'Subagent', worker: 'Worker', more: 'Folded',
+  task: 'Task', chat: 'Chat', session: 'Agent session',
+  permission: 'Permission request', subagent: 'Subagent', worker: 'Worker', result: 'Result', more: 'Folded',
 };
 
 export const KIND_ICON: Record<GraphKind, string> = {
-  task: 'issue', chat: 'chats', session: 'computer', turn: 'send', tool: 'terminal', skill: 'star', mcp: 'apps',
-  permission: 'shield', subagent: 'branch', worker: 'tools', more: 'more',
+  task: 'issue', chat: 'chats', session: 'computer',
+  permission: 'shield', subagent: 'branch', worker: 'tools', result: 'check', more: 'more',
 };
 
 /** "Switched at 14:02, limit reached". */
@@ -329,11 +446,11 @@ export function handoffLabel(edge: GraphEdge, time: (iso: string) => string): st
   return parts.join(', ');
 }
 
-/** "Show 40 earlier turns": one press adds up to `step` more. */
+/** "Show 3 more subagents": one press adds up to `step` more. */
 export function moreLabel(node: GraphNode, step: number): string {
   const n = Math.min(step, node.expand?.hidden ?? 0);
-  const noun = node.title.includes('turn') ? (n === 1 ? 'turn' : 'turns') : (n === 1 ? 'step' : 'steps');
-  return `Show ${n} earlier ${noun}`;
+  const noun = node.title.includes('subagent') ? (n === 1 ? 'subagent' : 'subagents') : (n === 1 ? 'item' : 'items');
+  return `Show ${n} more ${noun}`;
 }
 
 /** The `expand` map after pressing a folded node. */
@@ -342,13 +459,41 @@ export function expandAfter(expand: Record<string, number>, node: GraphNode, ste
   return { ...expand, [node.expand.key]: node.expand.shown + Math.min(step, node.expand.hidden) };
 }
 
+/** Compact duration for session cards and side panel. */
+export function formatDuration(ms?: number): string {
+  if (ms == null || !Number.isFinite(ms) || ms < 0) return '';
+  const sec = Math.round(ms / 1000);
+  if (sec < 60) return `${sec}s`;
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min}m`;
+  const hr = Math.floor(min / 60);
+  const rem = min % 60;
+  return rem ? `${hr}h ${rem}m` : `${hr}h`;
+}
+
+/** Compact rolled-up summary for a session or subagent card. */
+export function formatStatsLine(stats: SessionStats): string {
+  const parts: string[] = [];
+  if (stats.turns > 0) parts.push(`${stats.turns} ${stats.turns === 1 ? 'turn' : 'turns'}`);
+  if (stats.tools > 0) parts.push(`${stats.tools} ${stats.tools === 1 ? 'tool' : 'tools'}`);
+  if (stats.skills > 0) parts.push(`${stats.skills} ${stats.skills === 1 ? 'skill' : 'skills'}`);
+  if (stats.mcp > 0) parts.push(`${stats.mcp} MCP`);
+  if (stats.files_changed > 0) parts.push(`${stats.files_changed} ${stats.files_changed === 1 ? 'file' : 'files'}`);
+  const dur = formatDuration(stats.duration_ms);
+  if (dur) parts.push(dur);
+  if (stats.cost_usd != null && stats.cost_trust !== 'unknown') {
+    const prefix = stats.cost_trust === 'exact' ? '' : '~';
+    const label = stats.cost_trust === 'exact' ? 'exact' : stats.cost_trust === 'api' ? 'API' : 'est.';
+    parts.push(`${prefix}$${stats.cost_usd.toFixed(2)} ${label}`);
+  }
+  return parts.join(' · ');
+}
+
 /** What needs the person, for the header: "2 need you · 1 error". */
 export function summaryLine(nodes: GraphNode[]): string {
-  const waiting = nodes.filter((n) => n.kind === 'permission' || (n.status === 'needs_you' && n.kind !== 'chat' && n.kind !== 'task' && n.kind !== 'session' && n.kind !== 'turn')).length;
-  // An error counts once: on the deepest card that shows it, not again on the turn above it.
-  const errorParents = new Set(nodes.filter((n) => n.status === 'error' && n.parent).map((n) => n.parent as string));
-  const errors = nodes.filter((n) => n.status === 'error' && n.kind !== 'chat' && n.kind !== 'task' && !errorParents.has(n.id)).length;
-  const working = nodes.filter((n) => n.status === 'working' && n.kind === 'session').length;
+  const waiting = nodes.filter((n) => n.kind === 'permission' || (n.status === 'needs_you' && n.kind !== 'chat' && n.kind !== 'task' && n.kind !== 'session')).length;
+  const errors = nodes.filter((n) => n.kind !== 'chat' && n.kind !== 'task' && (n.status === 'error' || (n.stats?.error_count ?? 0) > 0)).length;
+  const working = nodes.filter((n) => n.status === 'working' && (n.kind === 'session' || n.kind === 'subagent')).length;
   const parts: string[] = [];
   if (waiting) parts.push(`${waiting} ${waiting === 1 ? 'needs' : 'need'} you`);
   if (errors) parts.push(`${errors} ${errors === 1 ? 'error' : 'errors'}`);
@@ -407,9 +552,8 @@ export function treeTrunk(nodes: GraphNode[]): number {
 
 /** Labels for the detail panel's input block, by kind. */
 export function inputLabel(kind: GraphKind): string {
-  if (kind === 'turn' || kind === 'task') return 'What was asked';
+  if (kind === 'task') return 'What was asked';
   if (kind === 'permission') return 'What it wants to do';
-  if (kind === 'tool' || kind === 'skill' || kind === 'mcp') return 'Exact input';
   if (kind === 'subagent' || kind === 'worker') return 'Its task';
   if (kind === 'session') return 'First message';
   return 'Input';

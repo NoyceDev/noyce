@@ -1,18 +1,21 @@
-//! The agent graph: who did what in a chat, as nodes and edges, built only from stored history.
+//! The agent graph: who did what in a chat, as big-picture nodes and edges, built only from
+//! stored history.
 //!
 //! One chat's graph reads every agent session the chat went through with the chat export's
-//! reader (handoffs and model switches keep one conversation id), then splits each session into
-//! turns (a person's message and everything the agent did until the next one) and the tool steps
-//! of each turn. Subagent sessions hang under the turn that was running when they started.
-//! Workers, orchestration plans, scheduled task runs, bot requests and Jira links come from the
-//! daemon's saved state; requests waiting for the person come from the live approval queue.
-//! Everything else is stored, so the graph is the same after a restart and after a handoff.
-//! Every text leaves through [`noyce_core::redact`].
+//! reader (handoffs and model switches keep one conversation id), rolling turns, tool steps,
+//! skills, MCP calls, files changed, duration and cost into each session node. Subagent sessions
+//! hang under the session that started them (collapsing past five while keeping failed or waiting
+//! ones visible). Workers, orchestration plans, scheduled task runs, bot requests, Jira links,
+//! attached proof and pull requests come from the daemon's saved state; requests waiting for the
+//! person come from the live approval queue. Everything else is stored, so the graph is the same
+//! after a restart and after a handoff. Every text leaves through [`noyce_core::redact`].
 //!
-//! Served by the remote command `agent_graph` (desktop app, website and phone):
-//! `{type:"agent_graph", session_id}` for one chat, `{type:"agent_graph", scope:"all-active"}`
-//! (optionally with `project`) for every active chat. `turns`, `steps` and `expand` page large
-//! sessions; `revision` makes an unchanged graph a cheap `{unchanged:true}` answer.
+//! Served by the remote commands `agent_graph` and `agent_graph_session` (desktop app, website
+//! and phone): `{type:"agent_graph", session_id}` for one chat, `{type:"agent_graph",
+//! scope:"all-active"}` (optionally with `project`) for every active chat, and
+//! `{type:"agent_graph_session", session_id}` for one session's turns and steps in the side
+//! panel. `expand` expands collapsed subagents; `revision` makes an unchanged graph a cheap
+//! `{unchanged:true}` answer.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash as _, Hasher as _};
@@ -27,14 +30,11 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
-/// Turns shown per session before older ones fold into "Show earlier turns".
-const CHAT_TURNS: usize = 12;
-/// Tool steps shown per turn before older ones fold.
-const CHAT_STEPS: usize = 8;
-/// The all-active view shows less of each chat.
-const ALL_TURNS: usize = 3;
-const ALL_STEPS: usize = 4;
-/// How many more turns or steps one press of "Show earlier" adds.
+/// Visible subagents per session before extra ones collapse into one node.
+const SUBAGENT_LIMIT: usize = 5;
+/// Turns returned per session in the side panel.
+const PANEL_TURNS: usize = 200;
+/// How many more subagents one press of "Show more" adds.
 pub(crate) const EXPAND_STEP: usize = 40;
 /// Events read for one chat, and for each chat of the all-active view (the newest are kept).
 const CHAT_EVENTS: usize = 50_000;
@@ -59,7 +59,6 @@ const NO_STEPS: &str = "This agent doesn't report its steps, so only its session
 const NO_TOOL_STEPS: &str =
     "This agent reports its messages but not its tool steps, so turns show without steps.";
 const NOTHING_YET: &str = "No steps recorded yet.";
-const NO_RESULT: &str = "The agent's log keeps what each step was asked to do, not its result.";
 const READ_FAILED: &str = "Could not read the agent graph from the local database. Wait a moment and try again. If it keeps failing, restart Noyce.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -68,14 +67,11 @@ pub(crate) enum NodeKind {
     Task,
     Chat,
     Session,
-    Turn,
-    Tool,
-    Skill,
-    Mcp,
     Permission,
     Subagent,
     Worker,
-    /// Folded older turns or steps: "Show 40 earlier turns".
+    Result,
+    /// Collapsed extra subagents: "3 more subagents".
     More,
 }
 
@@ -85,14 +81,28 @@ impl NodeKind {
             Self::Task => "task",
             Self::Chat => "chat",
             Self::Session => "session",
-            Self::Turn => "turn",
-            Self::Tool => "tool",
-            Self::Skill => "skill",
-            Self::Mcp => "mcp",
             Self::Permission => "permission",
             Self::Subagent => "subagent",
             Self::Worker => "worker",
+            Self::Result => "result",
             Self::More => "more",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StepKind {
+    Tool,
+    Skill,
+    Mcp,
+}
+
+impl StepKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Tool => "tool",
+            Self::Skill => "skill",
+            Self::Mcp => "mcp",
         }
     }
 }
@@ -145,14 +155,29 @@ pub(crate) struct Expand {
     pub shown: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct SessionStats {
+    pub turns: usize,
+    pub tools: usize,
+    pub skills: usize,
+    pub mcp: usize,
+    pub files_changed: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost_usd: Option<f64>,
+    pub cost_trust: noyce_core::TrustLevel,
+    pub error_count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct Node {
     pub id: String,
     pub kind: NodeKind,
     pub title: String,
     pub subtitle: String,
     pub status: Status,
-    /// Column, left to right: task 0, chat 1, session 2, turn 3, step 4, subagent step 5.
+    /// Column, left to right: task 0, chat 1, session/worker 2, subagent/permission/result 3.
     pub rank: u8,
     /// The node this one hangs under, for the tree list and keyboard moves.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -164,6 +189,9 @@ pub(crate) struct Node {
     /// The chat this node belongs to, as the app opens it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chat_id: Option<String>,
+    /// Raw session id for loading turns and steps in the side panel.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub started_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -179,6 +207,8 @@ pub(crate) struct Node {
     pub note: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub approval_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stats: Option<SessionStats>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expand: Option<Expand>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -198,12 +228,14 @@ impl Node {
             agent: None,
             model: None,
             chat_id: None,
+            session_id: None,
             started_at: None,
             updated_at: None,
             input: None,
             output: None,
             note: None,
             approval_id: None,
+            stats: None,
             expand: None,
             links: Vec::new(),
         }
@@ -277,8 +309,6 @@ impl Graph {
 /// Paging for one build.
 #[derive(Debug, Clone)]
 pub(crate) struct Options {
-    pub turns: usize,
-    pub steps: usize,
     /// Expand key to how many items to show there.
     pub expand: HashMap<String, usize>,
     pub max_events: usize,
@@ -287,8 +317,6 @@ pub(crate) struct Options {
 impl Options {
     pub(crate) fn chat() -> Self {
         Self {
-            turns: CHAT_TURNS,
-            steps: CHAT_STEPS,
             expand: HashMap::new(),
             max_events: CHAT_EVENTS,
         }
@@ -296,8 +324,6 @@ impl Options {
 
     pub(crate) fn all() -> Self {
         Self {
-            turns: ALL_TURNS,
-            steps: ALL_STEPS,
             expand: HashMap::new(),
             max_events: ALL_EVENTS,
         }
@@ -427,21 +453,21 @@ fn worst(statuses: impl IntoIterator<Item = Status>) -> Status {
 }
 
 /// Which kind of step a tool call is, by its name.
-fn step_kind(tool: &str) -> NodeKind {
+fn step_kind(tool: &str) -> StepKind {
     let lower = tool.to_ascii_lowercase();
     if lower == "skill" || lower.starts_with("skill:") {
-        NodeKind::Skill
+        StepKind::Skill
     } else if lower.starts_with("mcp__") || lower.starts_with("mcp:") || lower.starts_with("mcp_") {
-        NodeKind::Mcp
+        StepKind::Mcp
     } else {
-        NodeKind::Tool
+        StepKind::Tool
     }
 }
 
 /// A readable name for a tool step: `mcp__github__create_issue` reads `github: create_issue`.
 fn step_title(tool: &str, input: &str) -> String {
     let kind = step_kind(tool);
-    if kind == NodeKind::Mcp {
+    if kind == StepKind::Mcp {
         let rest = tool
             .trim_start_matches("mcp__")
             .trim_start_matches("mcp:")
@@ -451,7 +477,7 @@ fn step_title(tool: &str, input: &str) -> String {
             None => rest.to_owned(),
         };
     }
-    if kind == NodeKind::Skill {
+    if kind == StepKind::Skill {
         let name = one_line(input, 60);
         return if name.is_empty() {
             "Skill".to_owned()
@@ -849,14 +875,15 @@ pub(crate) fn build_chat(
         node.agent = Some(member.agent.clone());
         node.model = member.model.as_deref().map(redact_chat_content);
         node.chat_id = Some(root.clone());
-        node.started_at = member
+        let started_dt = member
             .started_at
-            .or_else(|| events.first().map(|event| event.created_at))
-            .map(stamp);
-        node.updated_at = member
+            .or_else(|| events.first().map(|event| event.created_at));
+        let updated_dt = member
             .last_at
-            .or_else(|| events.last().map(|event| event.created_at))
-            .map(stamp);
+            .or_else(|| events.last().map(|event| event.created_at));
+        node.session_id = Some(member.id.clone());
+        node.started_at = started_dt.map(stamp);
+        node.updated_at = updated_dt.map(stamp);
         let generic =
             member.agent == AgentId::GenericCli.as_str() || member.agent.starts_with("generic-cli");
         let turns = if generic {
@@ -874,11 +901,13 @@ pub(crate) fn build_chat(
         } else {
             None
         };
+        let stats = session_stats(db, &member.id, &turns, &marks, started_dt, updated_dt)?;
         node.subtitle = match turns.len() {
             0 => String::new(),
             1 => "1 turn".to_owned(),
             n => format!("{n} turns"),
         };
+        node.stats = Some(stats);
         node.output = turns
             .last()
             .and_then(Turn::reply)
@@ -916,48 +945,93 @@ pub(crate) fn build_chat(
             None => graph.edge(&chat_id, &session_id, EdgeKind::Flow),
         }
 
-        let working = last_member && status == Status::Working;
-        let tool_state = member.state == Some(SessionState::Tool);
-        let turn_ids = add_turns(
-            graph,
-            options,
-            &root,
-            &session_id,
-            &member.id,
-            &turns,
-            &marks,
-            working,
-            tool_state,
-        );
-
-        // Requests waiting for the person, under the turn that is waiting.
-        let waiting_parent = turn_ids
-            .last()
-            .map_or(session_id.clone(), |(id, _, _)| id.clone());
+        // Requests waiting for the person, under the session.
         for approval in &session_approvals {
-            add_permission(graph, approval, &waiting_parent, &root, 4);
-        }
-        if !session_approvals.is_empty()
-            && let Some((turn, _, _)) = turn_ids.last()
-            && let Some(node) = graph.node_mut(turn)
-        {
-            node.status = Status::NeedsYou;
+            add_permission(graph, approval, &session_id, &root, 3);
         }
 
-        // Subagents, under the turn that was running when each started.
-        for child in children
+        // Subagents under this session: collapse past SUBAGENT_LIMIT while keeping failed or waiting ones visible.
+        let session_children: Vec<&Session> = children
             .iter()
+            .copied()
             .filter(|child| child.parent_session_id.as_deref() == Some(member.id.as_str()))
-        {
-            subagent_ordinal += 1;
-            let under = turn_ids
-                .iter()
-                .rev()
-                .find(|(_, start, _)| start.is_some_and(|start| start <= child.started_at))
-                .or_else(|| turn_ids.first())
-                .map_or(session_id.clone(), |(id, _, _)| id.clone());
-            let child_status =
-                add_subagent(db, graph, options, child, subagent_ordinal, &under, &marks)?;
+            .collect();
+        let sub_statuses: Vec<(&Session, usize, Status)> = session_children
+            .iter()
+            .map(|child| {
+                subagent_ordinal += 1;
+                let failed = marks
+                    .iter()
+                    .any(|mark| mark.session_id == child.id && mark.kind != "approval_wait");
+                let age = (ctx.now - child.last_event_at).num_milliseconds();
+                let child_waiting = approvals
+                    .iter()
+                    .any(|approval| Context::approval_session(approval) == child.id);
+                let st = if child_waiting {
+                    Status::NeedsYou
+                } else {
+                    match state_status(noyce_core::presence::settled_state(child.state, age, false))
+                    {
+                        Status::Done if failed => Status::Error,
+                        st => st,
+                    }
+                };
+                (*child, subagent_ordinal, st)
+            })
+            .collect();
+        let sub_key = format!("subagents:{session_id}");
+        let limit = options.shown(&sub_key, SUBAGENT_LIMIT);
+        let collapse_subs = sub_statuses.len() > SUBAGENT_LIMIT && limit < sub_statuses.len();
+        let mut shown_subs: Vec<(&Session, usize, Status)> = Vec::new();
+        let mut hidden_subs = 0usize;
+        if collapse_subs {
+            let mut priority: Vec<(&Session, usize, Status)> = Vec::new();
+            let mut rest: Vec<(&Session, usize, Status)> = Vec::new();
+            for item in sub_statuses {
+                if matches!(item.2, Status::Error | Status::NeedsYou) {
+                    priority.push(item);
+                } else {
+                    rest.push(item);
+                }
+            }
+            let room = limit.saturating_sub(priority.len());
+            let keep_from = rest.len().saturating_sub(room);
+            hidden_subs = keep_from;
+            shown_subs.extend(priority);
+            shown_subs.extend(rest.into_iter().skip(keep_from));
+            shown_subs.sort_by_key(|(_, ord, _)| *ord);
+        } else {
+            shown_subs = sub_statuses;
+        }
+        if hidden_subs > 0 {
+            let more_id = format!("more:{sub_key}");
+            let mut more = Node::new(
+                more_id.clone(),
+                NodeKind::More,
+                3,
+                format!(
+                    "{hidden_subs} more {}",
+                    if hidden_subs == 1 {
+                        "subagent"
+                    } else {
+                        "subagents"
+                    }
+                ),
+                Status::Done,
+            );
+            more.parent = Some(session_id.clone());
+            more.chat_id = Some(root.clone());
+            more.expand = Some(Expand {
+                key: sub_key,
+                hidden: hidden_subs,
+                shown: limit,
+            });
+            if graph.add(more) {
+                graph.edge(&session_id, &more_id, EdgeKind::Spawned);
+            }
+        }
+        for (child, ord, child_status) in shown_subs {
+            add_subagent(db, graph, child, ord, &session_id, child_status, &marks)?;
             child_working |= last_member && child_status == Status::Working;
         }
         if member.state == Some(SessionState::Error)
@@ -973,7 +1047,17 @@ pub(crate) fn build_chat(
         previous = Some((session_id, member));
     }
 
-    // Workers this chat started.
+    // Workers this chat started, and any confirmed PRs.
+    let mut pr_results: Vec<(String, String, Option<u64>, String, u8)> = Vec::new();
+    for link in &pr_links {
+        pr_results.push((
+            link.target.clone(),
+            link.label.clone(),
+            None,
+            chat_id.clone(),
+            2,
+        ));
+    }
     for worker in ctx
         .workers
         .iter()
@@ -985,16 +1069,37 @@ pub(crate) fn build_chat(
             .as_deref()
             .filter(|url| url.starts_with("http"))
         {
+            let label = worker.pr_number.map_or_else(
+                || "Open pull request".to_owned(),
+                |n| format!("Open PR #{n}"),
+            );
             pr_links.push(Link {
                 kind: "open_url",
-                label: worker.pr_number.map_or_else(
-                    || "Open pull request".to_owned(),
-                    |n| format!("Open PR #{n}"),
-                ),
+                label: label.clone(),
                 target: url.to_owned(),
             });
+            pr_results.push((
+                url.to_owned(),
+                label,
+                worker.pr_number,
+                format!("worker:{}", worker.id),
+                3,
+            ));
         }
     }
+    for bot in &ctx.bots {
+        if bot.session_id.as_ref().is_some_and(|sid| ids.contains(sid))
+            && let Some(url) = bot.pr_url.as_deref().filter(|url| url.starts_with("http"))
+        {
+            let pr_num = bot.pr_number.as_deref().and_then(|n| n.parse::<u64>().ok());
+            let label = pr_num.map_or_else(
+                || "Open pull request".to_owned(),
+                |n| format!("Open PR #{n}"),
+            );
+            pr_results.push((url.to_owned(), label, pr_num, chat_id.clone(), 2));
+        }
+    }
+    add_results(db, graph, &root, &chain_ids, &pr_results)?;
 
     let approvals_waiting = !approvals.is_empty();
     if let Some(node) = graph.node_mut(&chat_id) {
@@ -1242,199 +1347,121 @@ fn add_task(
     graph.add(node).then_some(id)
 }
 
-/// A shown turn's node id with when it started and ended.
-type TurnSpan = (String, Option<DateTime<Utc>>, Option<DateTime<Utc>>);
-
-/// Adds a session's turns (newest kept, older folded) and their steps. Returns each shown
-/// turn's id with its start and end.
-#[allow(clippy::too_many_arguments)]
-fn add_turns(
-    graph: &mut Graph,
-    options: &Options,
-    chat: &str,
-    session_node: &str,
-    session: &str,
+fn session_stats(
+    db: &Database,
+    session_id: &str,
     turns: &[Turn<'_>],
     marks: &[GraphMark],
-    working: bool,
-    tool_state: bool,
-) -> Vec<TurnSpan> {
-    let shown = options.shown(session_node, options.turns).min(turns.len());
-    let hidden = turns.len() - shown;
-    if hidden > 0 {
-        let mut more = Node::new(
-            format!("more:{session_node}"),
-            NodeKind::More,
-            3,
-            format!(
-                "{hidden} earlier {}",
-                if hidden == 1 { "turn" } else { "turns" }
-            ),
-            Status::Done,
-        );
-        more.parent = Some(session_node.to_owned());
-        more.chat_id = Some(chat.to_owned());
-        more.expand = Some(Expand {
-            key: session_node.to_owned(),
-            hidden,
-            shown,
-        });
-        if graph.add(more) {
-            graph.edge(
-                session_node,
-                &format!("more:{session_node}"),
-                EdgeKind::Flow,
-            );
+    started_at: Option<DateTime<Utc>>,
+    updated_at: Option<DateTime<Utc>>,
+) -> Result<SessionStats, noyce_store::Error> {
+    let mut tools = 0usize;
+    let mut skills = 0usize;
+    let mut mcp = 0usize;
+    let mut files: HashSet<String> = HashSet::new();
+    let mut unnamed_edits = 0usize;
+    for turn in turns {
+        for tool in turn.tools() {
+            let name = tool.tool_name.as_deref().unwrap_or("tool");
+            match step_kind(name) {
+                StepKind::Tool => tools += 1,
+                StepKind::Skill => skills += 1,
+                StepKind::Mcp => mcp += 1,
+            }
+            if edits_files(name) {
+                let target = one_line(tool.content.trim(), 200);
+                if target.is_empty() {
+                    unnamed_edits += 1;
+                } else {
+                    files.insert(target);
+                }
+            }
         }
     }
-    let mut out = Vec::new();
-    for (index, turn) in turns.iter().enumerate().skip(hidden) {
-        let last = index + 1 == turns.len();
-        let next_start = turns.get(index + 1).and_then(Turn::start);
-        let errors: Vec<&GraphMark> = marks_between(marks, session, turn.start(), next_start)
-            .filter(|mark| mark.kind != "approval_wait")
-            .collect();
-        let status = if last && working {
-            Status::Working
-        } else if !errors.is_empty() {
-            Status::Error
-        } else {
-            Status::Done
-        };
-        let id = format!("turn:{}:{}", session, turn.key());
-        let mut node = Node::new(
-            id.clone(),
-            NodeKind::Turn,
-            3,
-            format!("Turn {}", index + 1),
-            status,
-        );
-        node.parent = Some(session_node.to_owned());
-        node.chat_id = Some(chat.to_owned());
-        let prompt = turn
-            .prompt
-            .map(|prompt| clean_user_message(&prompt.content))
-            .filter(|text| !text.trim().is_empty());
-        node.subtitle = match &prompt {
-            Some(text) => one_line(&redact_chat_content(text), 90),
-            None => "Carried on without a new message".to_owned(),
-        };
-        node.input = prompt.as_deref().and_then(|text| clean(text, INPUT_CHARS));
-        node.output = errors.last().map(|mark| mark_text(mark)).or_else(|| {
-            turn.reply()
-                .and_then(|reply| clean(&reply.content, OUTPUT_CHARS))
-        });
-        node.started_at = turn.start().map(stamp);
-        node.updated_at = turn.end().map(stamp);
-        if !graph.add(node) {
-            break;
-        }
-        graph.edge(session_node, &id, EdgeKind::Flow);
-        out.push((id.clone(), turn.start(), turn.end()));
-
-        let tools = turn.tools();
-        add_steps(
-            graph,
-            options,
-            chat,
-            &id,
-            session,
-            &tools,
-            next_start,
-            marks,
-            4,
-            last && working && tool_state,
-        );
-    }
-    out
+    let duration_ms = match (started_at, updated_at) {
+        (Some(start), Some(end)) => Some((end - start).num_milliseconds().max(0)),
+        _ => None,
+    };
+    let (cost_usd, cost_trust) = db.session_cost(session_id)?;
+    let error_count = marks
+        .iter()
+        .filter(|mark| mark.session_id == session_id && mark.kind != "approval_wait")
+        .count();
+    Ok(SessionStats {
+        turns: turns.len(),
+        tools,
+        skills,
+        mcp,
+        files_changed: files.len() + unnamed_edits,
+        duration_ms,
+        cost_usd,
+        cost_trust,
+        error_count,
+    })
 }
 
-/// Adds tool steps under `parent` (newest kept, older folded).
-#[allow(clippy::too_many_arguments)]
-fn add_steps(
+/// Adds confirmed result nodes (pull requests and attached proof) to `graph`.
+fn add_results(
+    db: &Database,
     graph: &mut Graph,
-    options: &Options,
-    chat: &str,
-    parent: &str,
-    session: &str,
-    tools: &[&ChatEvent],
-    end: Option<DateTime<Utc>>,
-    marks: &[GraphMark],
-    rank: u8,
-    last_running: bool,
-) {
-    let shown = options.shown(parent, options.steps).min(tools.len());
-    let hidden = tools.len() - shown;
-    if hidden > 0 {
-        let more_id = format!("more:{parent}");
-        let mut more = Node::new(
-            more_id.clone(),
-            NodeKind::More,
-            rank,
-            format!(
-                "{hidden} earlier {}",
-                if hidden == 1 { "step" } else { "steps" }
-            ),
-            Status::Done,
-        );
-        more.parent = Some(parent.to_owned());
-        more.chat_id = Some(chat.to_owned());
-        more.expand = Some(Expand {
-            key: parent.to_owned(),
-            hidden,
-            shown,
+    root: &str,
+    chain_ids: &[String],
+    pr_results: &[(String, String, Option<u64>, String, u8)],
+) -> Result<(), noyce_store::Error> {
+    let mut seen_urls: HashSet<String> = HashSet::new();
+    for (index, (url, label, number, parent, rank)) in pr_results.iter().enumerate() {
+        if !seen_urls.insert(url.clone()) {
+            continue;
+        }
+        let id = format!("result:pr:{root}:{index}");
+        let title = number.map_or_else(|| "Pull request".to_owned(), |n| format!("PR #{n}"));
+        let mut node = Node::new(id.clone(), NodeKind::Result, *rank, title, Status::Done);
+        node.parent = Some(parent.clone());
+        node.chat_id = Some(root.to_owned());
+        node.subtitle = one_line(&redact_chat_content(url), 90);
+        node.links.push(Link {
+            kind: "open_url",
+            label: label.clone(),
+            target: url.clone(),
         });
-        if graph.add(more) {
-            graph.edge(parent, &more_id, EdgeKind::Flow);
+        if graph.add(node) {
+            graph.edge(parent, &id, EdgeKind::Flow);
         }
     }
-    for (index, tool) in tools.iter().enumerate().skip(hidden) {
-        let name = tool.tool_name.as_deref().unwrap_or("tool");
-        let input = redact_chat_content(tool.content.trim());
-        let next = tools.get(index + 1).map(|next| next.created_at).or(end);
-        let error = marks_between(marks, session, Some(tool.created_at), next)
-            .find(|mark| mark.kind == "error" && mark.tool_name.as_deref() == Some(name));
-        let status = if error.is_some() {
-            Status::Error
-        } else if last_running && index + 1 == tools.len() {
-            Status::Working
+    for proof in db.list_proof(root)? {
+        let parent = if chain_ids.contains(&proof.session_id) {
+            format!("session:{}", proof.session_id)
         } else {
-            Status::Done
+            format!("chat:{root}")
         };
-        let kind = step_kind(name);
-        let id = format!("step:{}", tool.event_id);
-        let mut node = Node::new(
-            id.clone(),
-            kind,
-            rank,
-            cap(&step_title(name, &input), 80),
-            status,
-        );
-        node.parent = Some(parent.to_owned());
-        node.chat_id = Some(chat.to_owned());
-        node.subtitle = if kind == NodeKind::Skill {
-            name.to_owned()
-        } else {
-            one_line(&input, 90)
+        let rank = if parent.starts_with("session:") { 3 } else { 2 };
+        let id = format!("result:proof:{}", proof.id);
+        let title = format!("Proof: {}", cap(&redact_chat_content(&proof.title), 70));
+        let review = match proof.review_state {
+            noyce_store::ProofReviewState::Unreviewed => "unreviewed",
+            noyce_store::ProofReviewState::LooksGood => "looks good",
+            noyce_store::ProofReviewState::NeedsWork => "needs work",
         };
-        node.input = (!input.trim().is_empty()).then(|| cap(&input, INPUT_CHARS));
-        node.output = error.map(mark_text);
-        if node.output.is_none() {
-            node.note = Some(NO_RESULT.to_owned());
+        let status = match proof.review_state {
+            noyce_store::ProofReviewState::NeedsWork => Status::NeedsYou,
+            _ => Status::Done,
+        };
+        let mut node = Node::new(id.clone(), NodeKind::Result, rank, title, status);
+        node.parent = Some(parent.clone());
+        node.chat_id = Some(root.to_owned());
+        node.subtitle = format!("{} · {review}", proof.kind.as_str());
+        node.started_at = Some(proof.created_at.clone());
+        node.updated_at = Some(proof.updated_at.clone());
+        node.links.push(Link {
+            kind: "open_chat",
+            label: "Open chat".to_owned(),
+            target: root.to_owned(),
+        });
+        if graph.add(node) {
+            graph.edge(&parent, &id, EdgeKind::Flow);
         }
-        node.started_at = Some(stamp(tool.created_at));
-        if edits_files(name) {
-            node.links.push(Link {
-                kind: "open_diff",
-                label: "Open diff".to_owned(),
-                target: chat.to_owned(),
-            });
-        }
-        if !graph.add(node) {
-            return;
-        }
-        graph.edge(parent, &id, EdgeKind::Flow);
     }
+    Ok(())
 }
 
 fn add_permission(graph: &mut Graph, approval: &Approval, parent: &str, chat: &str, rank: u8) {
@@ -1488,33 +1515,23 @@ fn add_permission(graph: &mut Graph, approval: &Approval, parent: &str, chat: &s
     }
 }
 
-/// A subagent and its own steps. Returns its status.
+/// A subagent under a session, with rolled-up counts.
 #[allow(clippy::too_many_arguments)]
 fn add_subagent(
     db: &Database,
     graph: &mut Graph,
-    options: &Options,
     child: &Session,
     ordinal: usize,
     parent: &str,
+    status: Status,
     marks: &[GraphMark],
-) -> Result<Status, noyce_store::Error> {
+) -> Result<(), noyce_store::Error> {
     let events = db.get_session_chat(&child.id, Some(SUBAGENT_EVENTS))?;
-    let failed = marks
-        .iter()
-        .any(|mark| mark.session_id == child.id && mark.kind != "approval_wait");
-    // Subagents never have their own host; a transcript that stopped without a final event
-    // must not show as working forever.
-    let age = (chrono::Utc::now() - child.last_event_at).num_milliseconds();
-    let status = match state_status(noyce_core::presence::settled_state(child.state, age, false)) {
-        Status::Done if failed => Status::Error,
-        status => status,
-    };
     let id = format!("subagent:{}", child.id);
     let mut node = Node::new(
         id.clone(),
         NodeKind::Subagent,
-        4,
+        3,
         noyce_core::subagent::subagent_name(child.title.as_deref(), ordinal),
         status,
     );
@@ -1522,6 +1539,7 @@ fn add_subagent(
     node.agent = Some(child.agent.as_str().to_owned());
     node.model = child.model.as_deref().map(redact_chat_content);
     node.chat_id = Some(child.id.clone());
+    node.session_id = Some(child.id.clone());
     node.subtitle = agent_title(child.agent.as_str(), child.model.as_deref());
     node.started_at = Some(stamp(child.started_at));
     node.updated_at = Some(stamp(child.last_event_at));
@@ -1538,7 +1556,14 @@ fn add_subagent(
         .and_then(|event| clean(&event.content, OUTPUT_CHARS));
     let refs: Vec<&ChatEvent> = events.iter().collect();
     let turns = split_turns(&refs);
-    let tools: Vec<&ChatEvent> = turns.iter().flat_map(Turn::tools).collect();
+    node.stats = Some(session_stats(
+        db,
+        &child.id,
+        &turns,
+        marks,
+        Some(child.started_at),
+        Some(child.last_event_at),
+    )?);
     if events.is_empty() {
         node.note = Some(NOTHING_YET.to_owned());
     }
@@ -1547,23 +1572,10 @@ fn add_subagent(
         label: "Open subagent".to_owned(),
         target: child.id.clone(),
     });
-    if !graph.add(node) {
-        return Ok(status);
+    if graph.add(node) {
+        graph.edge(parent, &id, EdgeKind::Spawned);
     }
-    graph.edge(parent, &id, EdgeKind::Spawned);
-    add_steps(
-        graph,
-        options,
-        &child.id,
-        &id,
-        &child.id,
-        &tools,
-        None,
-        marks,
-        5,
-        child.state == SessionState::Tool,
-    );
-    Ok(status)
+    Ok(())
 }
 
 fn worker_node(
@@ -1872,7 +1884,7 @@ fn revision(db: &Database, ctx: &Context, request: &Value) -> Result<String, noy
         record.session_id.hash(&mut hasher);
         record.native_id.hash(&mut hasher);
     }
-    for key in ["session_id", "scope", "project", "turns", "steps", "expand"] {
+    for key in ["session_id", "scope", "project", "expand"] {
         request.get(key).map(Value::to_string).hash(&mut hasher);
     }
     Ok(format!("{:016x}", hasher.finish()))
@@ -1902,19 +1914,6 @@ pub(crate) fn respond(db: &Database, request: &Value, ctx: &Context) -> Value {
     } else {
         Options::chat()
     };
-    let positive = |key: &str| {
-        request
-            .get(key)
-            .and_then(Value::as_u64)
-            .and_then(|n| usize::try_from(n).ok())
-            .filter(|n| (1..=5_000).contains(n))
-    };
-    if let Some(turns) = positive("turns") {
-        options.turns = turns;
-    }
-    if let Some(steps) = positive("steps") {
-        options.steps = steps;
-    }
     options.expand = expand_of(request);
     let built = if scoped {
         build_all(db, ctx, project, &options)
@@ -1949,6 +1948,149 @@ pub(crate) fn respond(db: &Database, request: &Value, ctx: &Context) -> Value {
     })
 }
 
+/// Answers one `agent_graph_session` request with that session's turns and steps for the side panel.
+pub(crate) fn respond_session(db: &Database, request: &Value, ctx: &Context) -> Value {
+    let raw = request
+        .get("session_id")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let session_id = raw
+        .strip_prefix("session:")
+        .or_else(|| raw.strip_prefix("subagent:"))
+        .unwrap_or(raw);
+    if !valid_id(session_id) {
+        return json!({"type":"error","message":"Choose a session to inspect its turns and steps."});
+    }
+    let events = match db.get_session_chat(session_id, Some(CHAT_EVENTS)) {
+        Ok(events) => events,
+        Err(_) => return json!({"type":"error","message":READ_FAILED}),
+    };
+    let marks = match db.graph_marks(&[session_id.to_owned()], 5_000) {
+        Ok(marks) => marks,
+        Err(_) => return json!({"type":"error","message":READ_FAILED}),
+    };
+    let session = ctx.sessions.iter().find(|s| s.id == session_id);
+    let agent = session
+        .map(|s| s.agent.as_str().to_owned())
+        .or_else(|| {
+            db.conversation_launch(session_id)
+                .ok()
+                .flatten()
+                .map(|l| noyce_core::canonical_agent(&l.agent).to_owned())
+        })
+        .unwrap_or_default();
+    let model = session
+        .and_then(|s| s.model.as_deref())
+        .map(redact_chat_content);
+    let generic = agent == AgentId::GenericCli.as_str() || agent.starts_with("generic-cli");
+    let refs: Vec<&ChatEvent> = events.iter().collect();
+    let turns = if generic {
+        Vec::new()
+    } else {
+        split_turns(&refs)
+    };
+    let has_tools = turns.iter().any(|turn| !turn.tools().is_empty());
+    let note = if generic {
+        Some(NO_STEPS)
+    } else if turns.is_empty() {
+        Some(NOTHING_YET)
+    } else if agent == AgentId::OpenCode.as_str() && !has_tools {
+        Some(NO_TOOL_STEPS)
+    } else {
+        None
+    };
+    let working = session.is_some_and(|s| {
+        matches!(
+            s.state,
+            SessionState::Thinking | SessionState::Tool | SessionState::AwaitingApproval
+        )
+    });
+    let tool_state = session.is_some_and(|s| s.state == SessionState::Tool);
+    let hidden_turns = turns.len().saturating_sub(PANEL_TURNS);
+    let turns_json: Vec<Value> = turns
+        .iter()
+        .enumerate()
+        .skip(hidden_turns)
+        .map(|(index, turn)| {
+            let last = index + 1 == turns.len();
+            let next_start = turns.get(index + 1).and_then(Turn::start);
+            let errors: Vec<&GraphMark> = marks_between(&marks, session_id, turn.start(), next_start)
+                .filter(|mark| mark.kind != "approval_wait")
+                .collect();
+            let status = if last && working {
+                Status::Working
+            } else if !errors.is_empty() {
+                Status::Error
+            } else {
+                Status::Done
+            };
+            let prompt = turn
+                .prompt
+                .map(|p| clean_user_message(&p.content))
+                .filter(|t| !t.trim().is_empty())
+                .and_then(|t| clean(&t, INPUT_CHARS));
+            let reply = turn
+                .reply()
+                .and_then(|r| clean(&r.content, OUTPUT_CHARS));
+            let error = errors.last().map(|mark| mark_text(mark));
+            let tools = turn.tools();
+            let steps: Vec<Value> = tools
+                .iter()
+                .enumerate()
+                .map(|(step_idx, tool)| {
+                    let name = tool.tool_name.as_deref().unwrap_or("tool");
+                    let input = redact_chat_content(tool.content.trim());
+                    let next = tools
+                        .get(step_idx + 1)
+                        .map(|n| n.created_at)
+                        .or(next_start);
+                    let step_err = marks_between(&marks, session_id, Some(tool.created_at), next)
+                        .find(|mark| mark.kind == "error" && mark.tool_name.as_deref() == Some(name));
+                    let step_status = if step_err.is_some() {
+                        Status::Error
+                    } else if last && working && tool_state && step_idx + 1 == tools.len() {
+                        Status::Working
+                    } else {
+                        Status::Done
+                    };
+                    let kind = step_kind(name);
+                    json!({
+                        "id": format!("step:{}", tool.event_id),
+                        "kind": kind.as_str(),
+                        "title": cap(&step_title(name, &input), 80),
+                        "subtitle": if kind == StepKind::Skill { name.to_owned() } else { one_line(&input, 90) },
+                        "status": step_status,
+                        "started_at": stamp(tool.created_at),
+                        "input": (!input.trim().is_empty()).then(|| cap(&input, INPUT_CHARS)),
+                        "output": step_err.map(mark_text),
+                        "edits_files": edits_files(name),
+                    })
+                })
+                .collect();
+            json!({
+                "id": format!("turn:{session_id}:{}", turn.key()),
+                "title": format!("Turn {}", index + 1),
+                "status": status,
+                "started_at": turn.start().map(stamp),
+                "updated_at": turn.end().map(stamp),
+                "prompt": prompt,
+                "reply": reply,
+                "error": error,
+                "steps": steps,
+            })
+        })
+        .collect();
+    json!({
+        "type": "agent_graph_session",
+        "session_id": session_id,
+        "agent": (!agent.is_empty()).then_some(agent),
+        "model": model,
+        "note": note,
+        "hidden_turns": hidden_turns,
+        "turns": turns_json,
+    })
+}
+
 pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
     let db = Arc::clone(db);
     let request = request.clone();
@@ -1957,7 +2099,10 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
         let approvals = crate::approvals::global().pending();
         let guard = db.blocking_lock();
         match Context::load(&guard, hosted, approvals, Utc::now()) {
-            Ok(ctx) => respond(&guard, &request, &ctx),
+            Ok(ctx) => match request.get("type").and_then(Value::as_str) {
+                Some("agent_graph_session") => respond_session(&guard, &request, &ctx),
+                _ => respond(&guard, &request, &ctx),
+            },
             Err(_) => json!({"type":"error","message":READ_FAILED}),
         }
     })

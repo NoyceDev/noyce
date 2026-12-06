@@ -106,6 +106,8 @@ impl Database {
                 (SELECT COUNT(*) FROM deleted_chat_event) || ':' ||
                 (SELECT COALESCE(MAX(id),0) FROM activity_event) || ':' ||
                 (SELECT COUNT(*) || '.' || COALESCE(MAX(position),0) FROM conversation_member) || ':' ||
+                (SELECT COUNT(*) || '.' || COALESCE(MAX(updated_at),'') FROM proof_attachments) || ':' ||
+                (SELECT COUNT(*) FROM usage_record) || ':' ||
                 (SELECT COALESCE(group_concat(id || '=' || state, ','), '') FROM
                     (SELECT id, state FROM session WHERE state IN ('thinking','tool','awaiting_approval','error') ORDER BY id))",
             [],
