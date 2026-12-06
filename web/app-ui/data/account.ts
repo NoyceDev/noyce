@@ -14,7 +14,7 @@ import {
   type OfflineScope,
 } from './offline-history';
 import { attachmentPreviewKind } from '../shell/sources';
-import { CHAT_PAGE, catalogModels, isHiddenProject, projectTotals, type ProviderModels, type ActivityDismissRequest, type ActivityFeedPage, type ActivityFeedQuery, activityDismissBody, type Agent, type Approval, type Change, type Chat, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust, nothingToStop, type ApprovalWire, approvalFromWire, type QuestionAnswer } from './source';
+import { CHAT_PAGE, catalogModels, isHiddenProject, projectTotals, type ProviderModels, type ActivityDismissRequest, type ActivityFeedPage, type ActivityFeedQuery, activityDismissBody, type Agent, type Approval, type Change, type Chat, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust, nothingToStop, type ApprovalWire, approvalFromWire, type QuestionAnswer, type HandoffPrepare, type HandoffSummaryResult } from './source';
 import { diffStats } from './local';
 
 type Snapshot = {
@@ -321,8 +321,35 @@ export class AccountSource implements Source {
     if (reply.sent === false) throw nothingToStop(reply);
   }
 
-  async switchModel(chatId: string, agent: Agent, model: string): Promise<void> {
-    await this.link.request({ type: 'switch', session_id: chatId, agent, model }, 'switch_ack', undefined, 60000);
+  async switchModel(chatId: string, agent: Agent, model: string, handoffSummary?: string): Promise<void> {
+    await this.link.request(
+      {
+        type: 'switch',
+        session_id: chatId,
+        agent,
+        model,
+        ...(handoffSummary?.trim() ? { handoff_summary: handoffSummary } : {}),
+      },
+      'switch_ack',
+      undefined,
+      60000,
+    );
+  }
+
+  async prepareHandoffSummary(chatId: string, agent: Agent, model: string): Promise<HandoffPrepare> {
+    return this.link.request(
+      { type: 'handoff_prepare', session_id: chatId, agent, model },
+      'handoff_prepare',
+    ) as unknown as Promise<HandoffPrepare>;
+  }
+
+  async generateAiHandoffSummary(chatId: string): Promise<HandoffSummaryResult> {
+    return this.link.request(
+      { type: 'handoff_summarize', session_id: chatId },
+      'handoff_summarize',
+      undefined,
+      45000,
+    ) as unknown as Promise<HandoffSummaryResult>;
   }
 
   async models(): Promise<Model[]> {

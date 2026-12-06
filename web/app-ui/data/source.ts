@@ -10,6 +10,28 @@ export type ProofKind = 'screenshot' | 'test' | 'log' | 'trace';
 export type ProofReviewState = 'unreviewed' | 'looks_good' | 'needs_work';
 export type ProofSource = 'agent' | 'terminal' | 'user';
 
+export type HandoffSummaryMode = 'ask' | 'ai' | 'noyce';
+
+export type HandoffPrepare = {
+  needs_question: boolean;
+  trimmed: boolean;
+  mode: HandoffSummaryMode;
+  outgoing_agent: string;
+  outgoing_agent_name: string;
+  ai_available: boolean;
+  ai_unavailable_reason: string | null;
+  noyce_summary: string;
+};
+
+export type HandoffSummaryResult = {
+  ok: boolean;
+  summary: string;
+  agent: string;
+  agent_name: string;
+  fallback: boolean;
+  note: string | null;
+};
+
 export interface ProofAttachment {
   id: string;
   session_id: string;
@@ -440,7 +462,9 @@ export interface Source {
   sendWithReceipt?(chatId: string, text: string, id?: string): Promise<Reply>;
   interrupt(chatId: string): Promise<void>;
   /** Moves the conversation to another model, carrying it over. */
-  switchModel(chatId: string, agent: Agent, model: string): Promise<void>;
+  switchModel(chatId: string, agent: Agent, model: string, handoffSummary?: string): Promise<void>;
+  prepareHandoffSummary?(chatId: string, agent: Agent, model: string): Promise<HandoffPrepare>;
+  generateAiHandoffSummary?(chatId: string): Promise<HandoffSummaryResult>;
   models(): Promise<Model[]>;
   changes(chatId: string): Promise<Change[]>;
   proofList?(chatId: string): Promise<ProofListResponse>;

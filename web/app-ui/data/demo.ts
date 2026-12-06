@@ -368,7 +368,7 @@ export class DemoSource implements Source {
     if (c) c.state = 'idle';
   }
 
-  async switchModel(chatId: string, agent: Agent): Promise<void> {
+  async switchModel(chatId: string, agent: Agent, _model?: string, _handoffSummary?: string): Promise<void> {
     const c = this.list.find((x) => x.id === chatId);
     if (!c) return;
     const from = c.agent;

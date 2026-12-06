@@ -8,7 +8,8 @@ import MarkdownIt from 'markdown-it';
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { limitsForOrigin, originOfWorkspace } from '../data/limits-origin';
-import { CHAT_PAGE, type QuestionAnswer, type Approval, type Change, type GitBranch, type Chat as ChatT, type Message, type Model, type ProviderLimits, type Source } from '../data/source';
+import { CHAT_PAGE, type QuestionAnswer, type Approval, type Change, type GitBranch, type Chat as ChatT, type Message, type Model, type ProviderLimits, type Source, type HandoffPrepare } from '../data/source';
+import { HandoffSummaryDialog } from '../ui/HandoffSummaryDialog';
 import { ago, agentName, stamp, when, reason } from '../ui/format';
 import { QuestionCard } from '../ui/QuestionCard';
 import { Icon } from '../ui/Icon';
@@ -690,6 +691,12 @@ function useConversation({ source, chat, limits, onChanged, focusEventId = null,
     act(() => source.answer!(id, answers)).finally(() => setDeciding((d) => { const next = new Set(d); next.delete(id); return next; }));
   };
   const [switching, setSwitching] = useState(false);
+  const [pendingHandoff, setPendingHandoff] = useState<{
+    targetAgent: string;
+    targetAgentName: string;
+    targetModel: string;
+    prep: HandoffPrepare;
+  } | null>(null);
   // Actions with a key run once at a time: a second press while one runs does nothing.
   const busy = useBusy();
   const act = (fn: () => Promise<void>, key?: string): Promise<boolean> => {
@@ -702,11 +709,38 @@ function useConversation({ source, chat, limits, onChanged, focusEventId = null,
     };
     return key ? busy.run(key, run).then((done) => done ?? false) : run();
   };
+  const beginSwitch = async (provider: string, model?: string) => {
+    if (switching) return;
+    if (provider === chat.agent && (!model || model === chat.model)) return;
+    setSwitching(true);
+    try {
+      await act(async () => {
+        const resolved = model ? { id: model } : await firstModel(source, provider);
+        if (!resolved) throw new Error(`${agentName(provider)} has no model available.`);
+        if (source.prepareHandoffSummary) {
+          const prep = await source.prepareHandoffSummary(chat.id, provider, resolved.id);
+          if (prep.needs_question) {
+            setPendingHandoff({
+              targetAgent: provider,
+              targetAgentName: agentName(provider),
+              targetModel: resolved.id,
+              prep,
+            });
+            return;
+          }
+        }
+        await source.switchModel(chat.id, provider, resolved.id);
+      });
+    } finally {
+      setSwitching(false);
+    }
+  };
 
   return {
     messages, view, loaded, load, loadOlder, more, loadError, scroller, atBottom, approvals, deciding, decide, answer,
     setApproveScope, visibleScope, endingApprovalSession, setEndingApprovalSession, error, setError, toast, setToast,
-    toastFading, setup, reloadSetup, mention, watchOnly, chatOrigin, agentLimits, next, switching, setSwitching, act,
+    toastFading, setup, reloadSetup, mention, watchOnly, chatOrigin, agentLimits, next, switching, setSwitching,
+    pendingHandoff, setPendingHandoff, beginSwitch, act,
     sentAt, setSentAt, setPending, pendingNow, pendingMarks, repliesAtSend, sendId, busy, isOffline,
   };
 }
@@ -735,7 +769,8 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
   const {
     messages, view, loaded, load, loadOlder, more, loadError, scroller, atBottom, approvals, deciding, decide, answer,
     setApproveScope, visibleScope, endingApprovalSession, setEndingApprovalSession, error, setError, toast, setToast,
-    toastFading, setup, reloadSetup, mention, watchOnly, chatOrigin, agentLimits, next, switching, setSwitching, act,
+    toastFading, setup, reloadSetup, mention, watchOnly, chatOrigin, agentLimits, next, switching,
+    pendingHandoff, setPendingHandoff, beginSwitch, act,
     sentAt, setSentAt, setPending, pendingNow, pendingMarks, repliesAtSend, sendId, busy, isOffline,
   } = conv;
   const offlineAt = isOffline ? source.dataAsOf?.(chat.id) : undefined;
@@ -807,7 +842,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           {next && (
             <div className="notice" role="status">
               <span className="grow">{agentLimits?.name} runs out around {when(agentLimits?.headline?.runsOutAt ?? null)} (est.). {next.name} has {Math.round(next.headline?.leftPct ?? 0)}% left.</span>
-              <SwitchButton source={source} chat={chat} target={next.provider} name={next.name} onDone={() => { load(); onChanged?.(); }} onError={setError} />
+              <SwitchButton targetName={next.name} busy={switching} onSwitch={() => void beginSwitch(next.provider)} />
             </div>
           )}
           {(!watchOnly || chat.agent === 'generic-cli') && !isRemoteChat(chat) && <AgentEnded key={chat.id} source={source} chat={chat} onResumed={() => { load(); onChanged?.(); }} onError={setError} />}
@@ -914,7 +949,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           agent={chat.agent}
           model={chat.model ?? null}
           effortChat={chat.managed ? chat.id : undefined}
-          onAgent={(provider, model) => !switching && (provider !== chat.agent || (model && model !== chat.model)) && (setSwitching(true), act(() => (model ? Promise.resolve({ id: model }) : firstModel(source, provider)).then((m) => m ? source.switchModel(chat.id, provider, m.id) : Promise.reject(new Error('No model is available for that agent.')))).finally(() => setSwitching(false)))}
+          onAgent={(provider, model) => void beginSwitch(provider, model || undefined)}
           project={chat.project}
           chips={false}
           onOpenTerminal={chat.hostedId || chat.managed ? () => openTerminal() : undefined}
@@ -960,6 +995,22 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
         />
         )}
       </div>
+      {pendingHandoff && (
+        <HandoffSummaryDialog
+          source={source}
+          chatId={chat.id}
+          targetAgent={pendingHandoff.targetAgent}
+          targetAgentName={pendingHandoff.targetAgentName}
+          targetModel={pendingHandoff.targetModel}
+          prep={pendingHandoff.prep}
+          onCancel={() => setPendingHandoff(null)}
+          onSwitched={() => {
+            setPendingHandoff(null);
+            load();
+            onChanged?.();
+          }}
+        />
+      )}
     </>
   );
 }
@@ -1889,17 +1940,11 @@ async function firstModel(source: Source, agent: string): Promise<Model | undefi
   return models.find((m) => m.agent === agent && m.id !== '@default') || models.find((m) => m.agent === agent);
 }
 
-function SwitchButton({ source, chat, target, name, onDone, onError }: { source: Source; chat: ChatT; target: string; name: string; onDone: () => void; onError: (e: string) => void }) {
-  const [busy, setBusy] = useState(false);
+function SwitchButton({ targetName, busy, onSwitch }: { targetName: string; busy: boolean; onSwitch: () => void }) {
   return (
-    <button type="button" className="btn primary" disabled={busy} onClick={() => {
-      setBusy(true);
-      firstModel(source, target)
-        .then((m) => m ? source.switchModel(chat.id, target, m.id) : Promise.reject(new Error(`${name} has no model available.`)))
-        .then(onDone)
-        .catch((e: Error) => onError(e.message))
-        .finally(() => setBusy(false));
-    }}>{busy ? 'Switching...' : `Switch to ${name}`}</button>
+    <button type="button" className="btn primary" disabled={busy} onClick={onSwitch}>
+      {busy ? 'Switching...' : `Switch to ${targetName}`}
+    </button>
   );
 }
 
