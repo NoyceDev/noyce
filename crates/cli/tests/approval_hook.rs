@@ -412,3 +412,53 @@ fn a_question_without_fitting_answers_leaves_claude_dialog() {
     assert!(ok && out.trim().is_empty());
     assert!(listener.accept().is_err());
 }
+
+#[test]
+fn an_integrated_hook_stands_down_when_the_launch_hook_answers() {
+    let home = tempfile::tempdir().expect("home");
+    std::fs::create_dir_all(home.path().join("agent-hooks")).expect("dir");
+    std::fs::write(home.path().join("agent-hooks").join("host-1.json"), "{}").expect("file");
+    let run = |args: &[&str]| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_noyce"))
+            .args(args)
+            .env("NOYCE_HOME", home.path())
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env("APPDATA", home.path())
+            .env("NOYCE_HOST_SESSION_ID", "host-1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn");
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(payload().as_bytes())
+            .expect("write");
+        let out = child.wait_with_output().expect("output");
+        (
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            out.status.success(),
+        )
+    };
+    // The integrated hook never reaches the daemon.
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    write_daemon_info(home.path(), listener.local_addr().expect("addr").port());
+    listener.set_nonblocking(true).expect("nonblocking");
+    let (out, ok) = run(&["hook"]);
+    assert!(ok && out.trim().is_empty());
+    assert!(listener.accept().is_err());
+    drop(listener);
+    // The launch hook asks and answers.
+    let (port, daemon) = fake_daemon(vec![
+        r#"{"hold":true,"id":"abcdef0123456789","wait_secs":90}"#,
+        r#"{"outcome":"allow"}"#,
+    ]);
+    write_daemon_info(home.path(), port);
+    let (out, ok) = run(&["hook", "--launch"]);
+    assert!(ok);
+    assert_eq!(daemon.join().expect("daemon").len(), 2);
+    assert!(out.contains("\"allow\""), "{out}");
+}

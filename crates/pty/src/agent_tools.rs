@@ -524,6 +524,11 @@ pub(crate) fn attach(
         }
         launch.arguments.extend(args);
     }
+    if matches!(agent, "claude" | "claude-code") {
+        launch
+            .arguments
+            .extend(approval_hook_launch(session_id, repo));
+    }
     if managed.is_some() {
         crate::mcp_servers::write_record(
             session_id,
@@ -531,6 +536,65 @@ pub(crate) fn attach(
         );
     }
     launch
+}
+
+/// Argument that marks the per-launch approval hook, so an integrated hook in the person's
+/// own Claude settings knows to stand down instead of asking twice.
+pub const LAUNCH_HOOK_ARG: &str = "--launch";
+
+/// Where the per-launch Claude settings for `session_id` live under Noyce's data folder.
+#[must_use]
+pub fn hook_settings_path(home: &Path, session_id: &str) -> std::path::PathBuf {
+    home.join("agent-hooks").join(format!("{session_id}.json"))
+}
+
+/// Claude settings holding only Noyce's `PermissionRequest` hook running `command`. Passed
+/// with `--settings` for one launch; the person's own Claude settings are never written.
+#[must_use]
+pub fn hook_settings(command: &str) -> Value {
+    json!({"hooks": {"PermissionRequest": [{"hooks": [{
+        "type": "command",
+        "command": command,
+        "args": ["hook", LAUNCH_HOOK_ARG],
+        "timeout": noyce_core::approval::HOOK_TIMEOUT_SECS,
+        "onFailure": "continue",
+    }]}]}})
+}
+
+/// `--settings <file>` giving one Claude launch Noyce's approval hook, so question and
+/// permission cards work without `noyce integrate claude`. Empty (fail open: Claude asks in
+/// its terminal) when the program path or the file cannot be had.
+fn approval_hook_launch(session_id: &str, repo: &Path) -> Vec<String> {
+    let Some(server) = server_for(session_id, repo, std::env::current_exe().ok().as_deref()) else {
+        return Vec::new();
+    };
+    let path = hook_settings_path(&noyce_platform::noyce_home(), session_id);
+    if let (Some(dir), Some(cutoff)) = (
+        path.parent(),
+        std::time::SystemTime::now().checked_sub(KEEP_CONFIG),
+    ) {
+        prune(dir, cutoff);
+    }
+    let written = path
+        .parent()
+        .is_some_and(|dir| std::fs::create_dir_all(dir).is_ok())
+        && noyce_platform::write_private_file(
+            &path,
+            hook_settings(&server.command).to_string().as_bytes(),
+        )
+        .is_ok();
+    if !written {
+        tracing::warn!(
+            "approval cards not attached: the launch settings file could not be written"
+        );
+        return Vec::new();
+    }
+    let shown = if crate::wsl::target(repo).is_some() {
+        noyce_platform::wsl::windows_to_wsl_path(&path.to_string_lossy())
+    } else {
+        Some(path.to_string_lossy().into_owned())
+    };
+    shown.map_or_else(Vec::new, |shown| vec!["--settings".to_owned(), shown])
 }
 
 #[cfg(test)]
@@ -821,5 +885,22 @@ mod tests {
             .expect("home");
         assert!(config.ends_with(Path::new("home/me/.gemini/config/mcp_config.json")));
         assert!(antigravity_config_for(Path::new(r"\\wsl.localhost\Ubuntu\srv\proj")).is_none());
+    }
+
+    #[test]
+    fn launch_hook_settings_hold_only_the_marked_permission_hook() {
+        let settings = hook_settings(r"C:\N\noyce-hook.exe");
+        let hooks = settings["hooks"].as_object().expect("hooks");
+        assert_eq!(hooks.len(), 1);
+        let handler = &settings["hooks"]["PermissionRequest"][0]["hooks"][0];
+        assert_eq!(handler["command"], r"C:\N\noyce-hook.exe");
+        assert_eq!(handler["args"], json!(["hook", LAUNCH_HOOK_ARG]));
+        assert_eq!(handler["timeout"], noyce_core::approval::HOOK_TIMEOUT_SECS);
+        assert_eq!(handler["onFailure"], "continue");
+        let home = Path::new("/data");
+        assert_eq!(
+            hook_settings_path(home, "host-1"),
+            home.join("agent-hooks").join("host-1.json")
+        );
     }
 }
