@@ -64,12 +64,20 @@ export default function Page() {
         <p>{"In a chat, type a message and select the clock button, Send later. Pick a date and time under Send at and select Schedule message. Noyce confirms Scheduled for DATE and the message waits in Overview > Queued until then. Scheduled messages survive a restart of Noyce."}</p>
       </section>
       <section>
+        <h2>{"On a phone"}</h2>
+        <p>{"On a narrow screen an idle chat shows one row: Attach, the message box and Send or Stop. Tap the box, type, attach a file or open a menu and the row expands to show the model, approval settings and Send later. The model button shows the agent's logo and a short model name; limits are in the model menu. When less than 30 percent of a limit is left, a small warning stays visible and opens the limits menu. Approval settings is an icon in the message box on phones and desktops, marked with a dot when the project's trust is permissive."}</p>
+      </section>
+      <section>
+        <h2>{"Commands, effort and plan mode"}</h2>
+        <p>{"Type / for the agent's commands (see Slash commands). Claude Code chats offer a thinking effort choice and a Compact button (see Thinking effort and compact context). Agents with a plan mode show a Plan mode toggle (see Agent questions and plan mode)."}</p>
+      </section>
+      <section>
         <h2>{"Dictate"}</h2>
         <p>{"This version of Noyce has no local speech engine, so the message box shows no Dictate button and nothing is recorded. Type your message instead. Noyce never sends your voice to an online speech service."}</p>
       </section>
       <section>
         <h2>Related reading</h2>
-        <p><a href="/docs/quick-actions">Quick actions</a> · <a href="/docs/account-profiles">Account profiles</a> · <a href="/docs/compare-ai-coding-agents">Compare two agents</a> · <a href="/docs/worktrees">Worktrees</a></p>
+        <p><a href="/docs/quick-actions">Quick actions</a> · <a href="/docs/slash-commands">Slash commands</a> · <a href="/docs/effort-and-compact">Thinking effort and compact context</a> · <a href="/docs/agent-questions">Agent questions and plan mode</a> · <a href="/docs/account-profiles">Account profiles</a> · <a href="/docs/compare-ai-coding-agents">Compare two agents</a> · <a href="/docs/worktrees">Worktrees</a></p>
       </section>
     </DocPage>
   );

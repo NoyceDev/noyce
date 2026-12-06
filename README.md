@@ -26,7 +26,7 @@ Noyce, the open-source Agentic Development Environment, is a desktop app that ru
 - **One worktree per agent.** Agents work in parallel without editing the same checkout.
 - **One place to review.** Diffs with line comments, the Git pane and pull request review sit next to the chat.
 - **Limits and handoff.** Usage and limits for every agent, and a short briefing that lets another agent pick up the task when one runs out.
-- **A phone remote.** Follow chats and answer approvals from your phone or a browser over an end-to-end encrypted connection.
+- **A phone remote.** Follow chats and answer approvals and agent questions from your phone or a browser over an end-to-end encrypted connection.
 - **Local, with no telemetry.** Servers bind to `127.0.0.1`, and `noyce doctor --network` lists every connection Noyce can make.
 
 ## Download
@@ -217,7 +217,7 @@ Run a prompt on a schedule or when something happens on GitHub, and review what 
 
 <h3>Bots</h3>
 
-Add a bot that takes requests from Slack, GitHub or Linear. People you list run right away, or every request waits for your approval.
+Add a bot that takes requests from Slack, Discord, GitHub or Linear. People you list run right away, or every request waits for your approval.
 
 <a href="https://noyce.dev/docs">Learn more</a>
 
@@ -335,6 +335,18 @@ Open the same workspace from a phone or any browser through an end-to-end encryp
 - **Browser pane and Annotate.** In the desktop app, pin notes on a page and send them with a screenshot and the element code to the agent.
 - **Remote hosts.** Enroll a headless host with `noyce host`, or run agents over SSH.
 - **The `noyce` CLI.** Script worktrees, sessions, workers, schedules and the browser.
+- **Question cards and plan mode.** Answer a Claude Code or Codex question on a card, on the desktop or your phone. A Plan mode toggle appears for agents that have one.
+- **Every slash command.** Type `/` to list the agent's own commands. Commands that need the agent's own screen open in its terminal, with an Open in terminal button.
+- **Thinking effort and compact.** Pick Claude Code's thinking effort per chat, and compact a long context with one button.
+- **Long-chat handoff.** Choose a free Noyce summary or an AI summary when a long chat moves to another agent, and edit it before it is sent.
+- **Agents in the Browser pane.** Agents can click, type and scroll in their own chat's Browser pane while you watch, with a Stop button. They can fill a password field, but Noyce shows only its length and never returns the value, and they cannot type into card, bank or one-time-code fields.
+- **Running.** See the background tasks, processes and ports each chat's agent left running.
+- **Agent habits.** Ask every agent to check its limits before long work and attach proof before a pull request, globally or per project.
+- **Exact limits for every provider.** One switch each for Claude, Codex and Antigravity under Settings > Agents > Exact limits.
+- **Shell picker.** Open a workspace terminal in PowerShell, Command Prompt, Git Bash, a WSL distro or any shell in `/etc/shells`.
+- **Discord bot.** Take requests from Discord with `/noyce` commands and Approve and Deny buttons. When two computers share a bot token, only one answers.
+- **Offline chats on the phone.** The phone keeps an encrypted copy of your 30 most recent chats, readable while the desktop is off.
+- **Media player.** See what is playing and control it from the status bar.
 
 ## Works with
 

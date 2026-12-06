@@ -13,13 +13,13 @@ export const showcaseItems: Item[] = [
   { id: "pr", tab: "Pull requests", title: "From branch to merged pull request.", body: "Open the pull request, read its checks and review comments, and send the fixes back to the agent, on GitHub, GitLab and Bitbucket." },
   { id: "workers", tab: "Workers", title: "Plan once, let workers run.", body: "The lead chat plans the work and starts other agents as workers, each in its own worktree, with dependencies and a cap on how many run at once." },
   { id: "graph", tab: "Agent graph", title: "See how a run unfolded.", body: "A graph of turns, tool calls, workers and permission requests for a chat. Click a node to see it, or approve a request right there." },
-  { id: "limits", tab: "Limits and handoff", title: "See the limit before you hit it.", body: "When an agent is about to run out, hand the work to another agent or model with a short briefing of the goal and the changed files." },
+  { id: "limits", tab: "Limits and handoff", title: "See the limit before you hit it.", body: "When an agent is about to run out, hand the work to another agent or model with a short briefing of the goal and the changed files. For a long chat, choose the free Noyce summary or an AI summary, and edit it first." },
   { id: "insights", tab: "Insights", title: "Usage, with the source of every number.", body: "Tokens, spend at API prices and limits for every agent, each number marked exact, estimated, from the API or unknown." },
   { id: "automations", tab: "Automations", title: "Work that starts without you.", body: "Scheduled prompts and pull request triggers run in their own worktree, with a record of every run and why it failed." },
-  { id: "bots", tab: "Bots", title: "Take requests from your team.", body: "Bots on Slack, GitHub and Linear take requests from people on your allow list and start the work on your machine." },
+  { id: "bots", tab: "Bots", title: "Take requests from your team.", body: "Bots on Slack, Discord, GitHub and Linear take requests from people on your allow list and start the work on your machine." },
   { id: "plugins", tab: "Plugins and MCP", title: "Extend it once, for every agent.", body: "Install plugins after a review of what they can do, and add an MCP server once so every agent can use it." },
   { id: "trust", tab: "Trust", title: "Decide how far each project is trusted.", body: "Set each project to Ask, Trust edits or Trust fully, and see every permission an agent asks for before it runs." },
-  { id: "phone", tab: "Phone remote", title: "Your desk, in your pocket.", body: "Follow chats, send instructions and answer approvals from the Android app or any phone browser, over an end-to-end encrypted connection.", fit: "contain" },
+  { id: "phone", tab: "Phone remote", title: "Your desk, in your pocket.", body: "Follow chats, send instructions and answer approvals and questions from the Android app or any phone browser, over an end-to-end encrypted connection. Recent chats stay readable while the desktop is off.", fit: "contain" },
 ];
 
 const DURATION = 8000;
