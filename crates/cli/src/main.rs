@@ -368,7 +368,7 @@ async fn main() -> Result<()> {
         Commands::Host { action } => cmd_host(action).await,
         Commands::McpServer => {
             let db = noyce_store::Database::open(&db_path)?;
-            let shared = tokio::sync::Mutex::new(db);
+            let shared = std::sync::Arc::new(tokio::sync::Mutex::new(db));
             noyce_daemon::mcp_server::run_stdio(&shared)
                 .await
                 .map_err(Into::into)

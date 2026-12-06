@@ -5,6 +5,7 @@ use crate::approvals::{HandoffProposal, client::Endpoint};
 use noyce_store::Database;
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
+use std::sync::Arc;
 use tokio::sync::Mutex as AsyncMutex;
 
 const PROTOCOL_VERSION: &str = "2025-11-25";
@@ -110,7 +111,7 @@ pub fn tool_definitions() -> Value {
 }
 
 /// Handles a single JSON-RPC 2.0 request line and returns an optional response JSON value.
-pub async fn handle_jsonrpc(db: &AsyncMutex<Database>, raw: &str) -> Option<Value> {
+pub async fn handle_jsonrpc(db: &Arc<AsyncMutex<Database>>, raw: &str) -> Option<Value> {
     let host = std::env::var(noyce_pty::agent_tools::SESSION_ENV)
         .ok()
         .filter(|host| !host.is_empty());
@@ -120,7 +121,7 @@ pub async fn handle_jsonrpc(db: &AsyncMutex<Database>, raw: &str) -> Option<Valu
 /// [`handle_jsonrpc`] for an agent started from the Noyce chat host `host`, if any, sending
 /// handoff proposals to the daemon `daemon` finds.
 async fn respond(
-    db: &AsyncMutex<Database>,
+    db: &Arc<AsyncMutex<Database>>,
     raw: &str,
     host: Option<&str>,
     daemon: DaemonFinder<'_>,
@@ -149,7 +150,7 @@ async fn respond(
                 "name": "noyce-mcp",
                 "version": env!("CARGO_PKG_VERSION"),
             },
-            "instructions": INSTRUCTIONS,
+            "instructions": instructions(db, host).await,
         }),
         "tools/list" => json!({ "tools": tool_definitions() }),
         "tools/call" => {
@@ -172,8 +173,49 @@ async fn respond(
     Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
 }
 
+/// All MCP clients receive the same habits. A hosted chat uses its saved launch folder;
+/// integrated clients use the directory in which they started the Noyce server.
+async fn instructions(db: &Arc<AsyncMutex<Database>>, host: Option<&str>) -> String {
+    let db = Arc::clone(db);
+    let host = host.map(str::to_owned);
+    tokio::task::spawn_blocking(move || {
+        let (settings, tools, project) = {
+            let db = db.blocking_lock();
+            let settings = crate::agent_habits::load(&db).ok();
+            let tools = db
+                .get_feature_toggles()
+                .is_ok_and(|t| t.agent_tools_enabled);
+            let project = host
+                .as_deref()
+                .and_then(|id| db.conversation_launch(id).ok().flatten())
+                .map(|launch| launch.repo);
+            (settings, tools, project)
+        };
+        let mut text = INSTRUCTIONS.to_owned();
+        let Some(settings) = settings else {
+            return text;
+        };
+        if !tools {
+            return text;
+        }
+        let project = project
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                host.as_deref()
+                    .and_then(|id| noyce_pty::load_session_record(id).ok())
+                    .map(|record| record.repo_path.into())
+            })
+            .or_else(|| std::env::current_dir().ok());
+        let selected = crate::agent_habits::project_key(&settings, project.as_deref());
+        text.push_str(&settings.instructions(selected, true));
+        text
+    })
+    .await
+    .unwrap_or_else(|_| INSTRUCTIONS.to_owned())
+}
+
 async fn call_tool(
-    db: &AsyncMutex<Database>,
+    db: &Arc<AsyncMutex<Database>>,
     name: &str,
     args: &Value,
     host: Option<&str>,
@@ -443,7 +485,7 @@ const WEB_OFF: &str = "Let agents use the web is off in Noyce (Settings > Agents
 
 /// "Let agents use the web" for this agent: the setting, unless its launch turned the web off.
 /// An unreadable setting keeps the default, on.
-async fn web_allowed(db: &AsyncMutex<Database>) -> bool {
+async fn web_allowed(db: &Arc<AsyncMutex<Database>>) -> bool {
     let setting = db
         .lock()
         .await
@@ -521,7 +563,7 @@ fn tool_err(message: &str) -> Value {
 ///
 /// # Errors
 /// Returns an I/O error if reading stdin or writing stdout fails.
-pub async fn run_stdio(db: &AsyncMutex<Database>) -> std::io::Result<()> {
+pub async fn run_stdio(db: &Arc<AsyncMutex<Database>>) -> std::io::Result<()> {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     std::thread::spawn(move || {
         let stdin = std::io::stdin();
@@ -549,6 +591,126 @@ pub async fn run_stdio(db: &AsyncMutex<Database>) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn habits_reach_every_agent_and_follow_project_and_tools_settings() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Database::open(&dir.path().join("state.db")).expect("db");
+        let mut settings = noyce_core::agent_habits::HabitSettings::default();
+        settings.defaults.check_limits = false;
+        settings.projects.insert(
+            "/work/project".into(),
+            noyce_core::agent_habits::Habits {
+                check_limits: true,
+                attach_proof: false,
+            },
+        );
+        db.conn_execute_pref(
+            noyce_core::agent_habits::PREF_KEY,
+            &serde_json::to_string(&settings).expect("json"),
+        )
+        .expect("save");
+        let shared = Arc::new(AsyncMutex::new(db));
+        for agent in [
+            "claude-code",
+            "codex",
+            "antigravity",
+            "opencode",
+            "custom-cli",
+        ] {
+            shared
+                .lock()
+                .await
+                .save_conversation_launch("host-habits", agent, "/work/project", None)
+                .expect("launch");
+            let reply = respond(
+                &shared,
+                r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#,
+                Some("host-habits"),
+                &|| None,
+            )
+            .await
+            .expect("reply");
+            let text = reply["result"]["instructions"]
+                .as_str()
+                .expect("instructions");
+            assert!(text.contains("Before long work"), "{agent}");
+            assert!(!text.contains("Before opening a pull request"), "{agent}");
+        }
+        // Reconnecting picks up edits; aliases and subfolders use the same project policy.
+        settings.projects.insert(
+            "C:/Work/Project".into(),
+            noyce_core::agent_habits::Habits {
+                check_limits: true,
+                attach_proof: false,
+            },
+        );
+        shared
+            .lock()
+            .await
+            .conn_execute_pref(
+                noyce_core::agent_habits::PREF_KEY,
+                &serde_json::to_string(&settings).expect("json"),
+            )
+            .expect("save");
+        shared
+            .lock()
+            .await
+            .save_conversation_launch("host-habits", "codex", r"c:\work\PROJECT\subfolder", None)
+            .expect("launch");
+        let text = instructions(&shared, Some("host-habits")).await;
+        assert!(text.contains("Before long work"));
+        assert!(!text.contains("Before opening a pull request"));
+        shared
+            .lock()
+            .await
+            .save_conversation_launch("host-habits", "codex", "/other/project", None)
+            .expect("launch");
+        let text = instructions(&shared, Some("host-habits")).await;
+        assert!(!text.contains("Before long work"));
+        assert!(text.contains("Before opening a pull request"));
+        shared
+            .lock()
+            .await
+            .save_conversation_launch("host-habits", "codex", "/work/project", None)
+            .expect("launch");
+        let mut toggles = shared.lock().await.get_feature_toggles().expect("toggles");
+        toggles.agent_tools_enabled = false;
+        shared
+            .lock()
+            .await
+            .set_feature_toggles(&toggles)
+            .expect("save");
+        let reply = respond(
+            &shared,
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#,
+            Some("host-habits"),
+            &|| None,
+        )
+        .await
+        .expect("reply");
+        assert!(
+            !reply["result"]["instructions"]
+                .as_str()
+                .expect("text")
+                .contains("Before long work")
+        );
+        toggles.agent_tools_enabled = true;
+        shared
+            .lock()
+            .await
+            .set_feature_toggles(&toggles)
+            .expect("enable tools");
+        shared
+            .lock()
+            .await
+            .conn_execute_pref(noyce_core::agent_habits::PREF_KEY, "malformed")
+            .expect("corrupt pref");
+        assert_eq!(
+            instructions(&shared, Some("host-habits")).await,
+            INSTRUCTIONS
+        );
+    }
 
     #[test]
     fn with_the_web_off_the_browser_pane_opens_only_local_pages() {
@@ -616,7 +778,7 @@ mod tests {
 
     /// Calls `tool` as an agent started from chat host `host`, with `daemon` running (or none).
     async fn call(
-        db: &AsyncMutex<Database>,
+        db: &Arc<AsyncMutex<Database>>,
         daemon: Option<&Endpoint>,
         host: Option<&str>,
         tool: &str,
@@ -632,7 +794,7 @@ mod tests {
     }
 
     /// One raw JSON-RPC line, never reaching a daemon running on this machine.
-    async fn rpc(db: &AsyncMutex<Database>, daemon: Option<&Endpoint>, raw: &str) -> Value {
+    async fn rpc(db: &Arc<AsyncMutex<Database>>, daemon: Option<&Endpoint>, raw: &str) -> Value {
         respond(db, raw, None, &|| daemon.cloned())
             .await
             .expect("reply")
@@ -704,7 +866,7 @@ mod tests {
 
     #[tokio::test]
     async fn handoff_proposals_reach_the_running_daemon_with_their_reason() {
-        let db = AsyncMutex::new(database_with(&["sess-handoff"]));
+        let db = Arc::new(AsyncMutex::new(database_with(&["sess-handoff"])));
         let daemon = daemon_with(&["sess-handoff"]).await;
         let propose = |key: &str, reason: &str| {
             json!({"session_id": "sess-handoff", "target_agent": "codex", "target_model": "gpt-5",
@@ -862,7 +1024,7 @@ mod tests {
             note: None,
         })
         .expect("proof");
-        let db = AsyncMutex::new(db);
+        let db = Arc::new(AsyncMutex::new(db));
         let daemon = daemon_with(&["claude-code:native-1"]).await;
 
         let status = call(
@@ -987,7 +1149,7 @@ mod tests {
             },
         )
         .expect("commit");
-        let shared = AsyncMutex::new(db);
+        let shared = Arc::new(AsyncMutex::new(db));
         let daemon = daemon_with(&["sess-mcp-1"]).await;
 
         let init = rpc(
@@ -1000,8 +1162,16 @@ mod tests {
         let instructions = init["result"]["instructions"]
             .as_str()
             .expect("instructions");
-        assert_eq!(instructions, INSTRUCTIONS);
-        assert!(instructions.len() < 1500);
+        assert_eq!(
+            instructions,
+            format!(
+                "{INSTRUCTIONS}{}",
+                noyce_core::agent_habits::HabitSettings::default().instructions(None, true)
+            )
+        );
+        assert!(INSTRUCTIONS.len() < 1500);
+        let habits = noyce_core::agent_habits::HabitSettings::default().instructions(None, true);
+        assert!(habits.len() < 500, "habits text is {} bytes", habits.len());
         for name in [
             "noyce_quota_status",
             "noyce_propose_handoff",

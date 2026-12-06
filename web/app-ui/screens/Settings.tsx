@@ -34,7 +34,7 @@ import { explainServiceError } from '../ui/service-error';
 import { isValidJiraProjectKey, isValidJiraSiteUrl, type JiraConfigPublic, type JiraIssue, type JiraProjectTransitions, type JiraTestResult, type JiraTransition } from '../ui/jira';
 /** Where account requests go when the app cannot do them (matches the privacy notice). */
 const PRIVACY_EMAIL = 'privacy@noyce.dev';
-const SECTIONS = ['General', 'Agents', 'MCP servers', 'Bitbucket', 'GitLab', 'Jira', 'Quick actions', 'Notifications', 'Slack', 'Devices and phone', 'Account', 'Appearance', 'Plugins', 'Security', 'Advanced', 'Diagnostics', 'Report a problem', 'About'] as const;
+const SECTIONS = ['General', 'Agents', 'Agent habits', 'MCP servers', 'Bitbucket', 'GitLab', 'Jira', 'Quick actions', 'Notifications', 'Slack', 'Devices and phone', 'Account', 'Appearance', 'Plugins', 'Security', 'Advanced', 'Diagnostics', 'Report a problem', 'About'] as const;
 export type SettingsSection = (typeof SECTIONS)[number];
 type Section = SettingsSection;
 /** What the website and phone can change; the rest is set on the desktop itself. */
@@ -173,6 +173,7 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira }: {
           ) : (
             <>
               {section === 'General' && api && <General api={api} />}
+              {section === 'Agent habits' && api && <AgentHabits api={api} />}
               {section === 'Agents' && api && <><Agents api={api} />{source.kind === 'local' && onLaunched && <GenericCliSettings api={api} source={source} onLaunched={onLaunched} />}{source.kind === 'local' && <WorkersSettings source={source} />}</>}
               {section === 'Slack' && api && <SlackSettings api={api} />}
               {section === 'MCP servers' && api && <McpServersSettings api={api} source={source} />}
@@ -485,6 +486,64 @@ function Agents({ api }: { api: DesktopApi }) {
       {status.error && <p className="error">{status.error}</p>}
     </>
   );
+}
+
+type Habits = { check_limits: boolean; attach_proof: boolean };
+type HabitSettings = { defaults: Habits; projects: Record<string, Habits> };
+type HabitView = { settings: HabitSettings; projects: string[]; resolved: Habits; project: string; tools_enabled: boolean };
+
+function AgentHabits({ api }: { api: DesktopApi }) {
+  const [project, setProject] = useState('');
+  const path = `settings/agent-habits${project ? `?project=${encodeURIComponent(project)}` : ''}`;
+  const habits = useSetting<HabitView>(api, path);
+  const [busy, setBusy] = useState(false);
+  const value = habits.value?.project === project ? habits.value : null;
+  const settings = value?.settings;
+  const override = project ? settings?.projects[project] : undefined;
+  const current = override ?? (project ? value?.resolved : settings?.defaults);
+  const save = async (next: HabitSettings) => {
+    if (busy || !value) return;
+    setBusy(true);
+    await habits.save(async () => {
+      await api.post('settings/agent-habits', next).catch((e: unknown) => {
+        throw new Error(`Could not save agent habits: ${reason(e, 'the desktop did not answer')}. Try again.`);
+      });
+      habits.setValue(await api.get<HabitView>(path));
+    });
+    setBusy(false);
+  };
+  const change = (key: keyof Habits, on: boolean) => {
+    if (!settings || !current) return;
+    const next = { ...current, [key]: on };
+    void save(project ? { ...settings, projects: { ...settings.projects, [project]: next } } : { ...settings, defaults: next });
+  };
+  return <Group>
+    <Row title="Instructions for agents" desc="Sent to chats Noyce starts or agents connected to Noyce tools. OpenCode and terminal agents need their own Noyce tools connection. Chats already running get changes when they restart. Noyce does not enforce these instructions yet." />
+    {value?.tools_enabled === false && <p className="set-desc" role="status">Turn on Give agents Noyce tools to deliver habits.</p>}
+    {!value ? <LoadingState loading={!habits.error} error={habits.loadReason} what="agent habits" onRetry={habits.reload} skeleton={<SkSettings rows={2} />} /> : <>
+      <Row title="Habits for" desc="Inherits the closest project override or All projects. Saved only in Noyce.">
+        <Select aria-label="Habits for" value={project} disabled={busy} onValueChange={setProject}>
+          <SelectOption value="">All projects</SelectOption>
+          {value.projects.map((folder) => <SelectOption key={folder} value={folder}>{folder}</SelectOption>)}
+        </Select>
+      </Row>
+      {project && <Row title="Use project habits" desc="Turn off to inherit habits again.">
+        <Switch label="Use project habits" on={!!override} disabled={busy} onChange={(on) => {
+          const projects = { ...value.settings.projects };
+          if (on) projects[project] = { ...value.resolved };
+          else delete projects[project];
+          void save({ ...value.settings, projects });
+        }} />
+      </Row>}
+      <Row title="Check limits before long work" desc="Ask agents to check remaining provider limits and propose a handoff when capacity is low.">
+        <Switch label="Check limits before long work" on={current?.check_limits === true} disabled={busy || (!!project && !override)} onChange={(on) => change('check_limits', on)} />
+      </Row>
+      <Row title="Attach proof before a pull request" desc="Ask agents to attach tests, screenshots, logs or traces for you to review before opening a pull request.">
+        <Switch label="Attach proof before a pull request" on={current?.attach_proof === true} disabled={busy || (!!project && !override)} onChange={(on) => change('attach_proof', on)} />
+      </Row>
+    </>}
+    {habits.error && value && <p className="error" role="alert">{habits.error}</p>}
+  </Group>;
 }
 
 type WslDistro = { name: string; label: string; running: boolean; claude_hook: 'integrated' | 'missing' | 'unknown' };
