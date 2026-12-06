@@ -482,17 +482,10 @@ fn cmd_hook(launch: bool) -> Result<()> {
 }
 
 /// Whether the chat running this hook was started by Noyce with the per-launch approval hook,
-/// which then answers in place of a hook from `noyce integrate claude`.
+/// which then answers in place of a hook from `noyce integrate claude`. The flag comes with
+/// the agent process, so it holds whichever Noyce home this hook reads (WSL included).
 fn launch_hook_present() -> bool {
-    std::env::var(noyce_pty::agent_tools::SESSION_ENV)
-        .ok()
-        .filter(|id| {
-            !id.is_empty()
-                && id
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        })
-        .is_some_and(|id| noyce_pty::agent_tools::hook_settings_path(&noyce_home(), &id).is_file())
+    std::env::var(noyce_pty::agent_tools::LAUNCH_HOOK_ENV).as_deref() == Ok("1")
 }
 
 /// `PermissionRequest` hook: ask the daemon whether a phone or the console can answer.

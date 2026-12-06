@@ -1180,6 +1180,11 @@ pub async fn run_pty_host_with_env(
                 .map(|plan| plan.env)
                 .unwrap_or_default(),
         );
+        // The launch hook owns this chat's prompts. The flag travels with the process, so an
+        // integrated hook stands down whichever Noyce home it reads (a WSL distro's included).
+        if agent_tools::prepare_approval_hook(session_id, repo, agent) {
+            agent_tools::mark_launch_hook(&mut child_env);
+        }
     }
     let env_overrides = child_env.as_slice();
     let token = {
