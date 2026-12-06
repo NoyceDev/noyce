@@ -2416,15 +2416,8 @@ fn remote_sessions(sessions: &[Session], hosted: &[noyce_pty::SessionRecord]) ->
 
 /// Live hosts report their own state; observed logs go through the shared presence rules.
 fn displayed_state(session: &Session, hosted: bool) -> &'static str {
-    let state = session.state.as_str();
     let age = (chrono::Utc::now() - session.last_event_at).num_milliseconds();
-    let stale = noyce_core::presence::classify_presence(state, Some(age), false)
-        == noyce_core::presence::SessionPresence::Inactive;
-    if !hosted && stale && matches!(state, "thinking" | "tool" | "awaiting_approval") {
-        "idle"
-    } else {
-        state
-    }
+    noyce_core::presence::settled_state(session.state, age, hosted).as_str()
 }
 
 /// True for host surfaces that run outside Noyce (desktop apps, IDEs), whose sessions are

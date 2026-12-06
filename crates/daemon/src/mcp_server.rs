@@ -203,10 +203,11 @@ async fn call_tool(
             let filter_id = requested_session(args);
             let guard = db.lock().await;
             let current = host.map(|host| chat_session(&guard, host));
-            let items: Vec<Value> = guard
-                .list_active_sessions(50)
-                .unwrap_or_default()
-                .into_iter()
+            let sessions = guard.list_active_sessions(50).unwrap_or_default();
+            let hosts = noyce_pty::list_active_sessions();
+            let now = chrono::Utc::now();
+            let items: Vec<Value> = sessions
+                .iter()
                 .filter(|s| filter_id.is_none_or(|id| s.id == id))
                 .map(|s| {
                     let (cost_usd, cost_basis) = guard
@@ -216,7 +217,15 @@ async fn call_tool(
                         "session_id": s.id,
                         "agent": s.agent.as_str(),
                         "model": s.model,
-                        "state": format!("{:?}", s.state).to_lowercase(),
+                        "state": noyce_core::presence::settled_state(
+                            s.state,
+                            (now - s.last_event_at).num_milliseconds(),
+                            crate::remote::conversation_host(&guard, &s.id, &sessions, &hosts)
+                                .ok()
+                                .flatten()
+                                .is_some(),
+                        )
+                        .as_str(),
                         "title": s.title,
                         "cost_usd": cost_usd,
                         "cost_basis": cost_basis,

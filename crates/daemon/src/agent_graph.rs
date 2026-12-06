@@ -1503,7 +1503,10 @@ fn add_subagent(
     let failed = marks
         .iter()
         .any(|mark| mark.session_id == child.id && mark.kind != "approval_wait");
-    let status = match state_status(child.state) {
+    // Subagents never have their own host; a transcript that stopped without a final event
+    // must not show as working forever.
+    let age = (chrono::Utc::now() - child.last_event_at).num_milliseconds();
+    let status = match state_status(noyce_core::presence::settled_state(child.state, age, false)) {
         Status::Done if failed => Status::Error,
         status => status,
     };
