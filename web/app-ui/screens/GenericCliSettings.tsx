@@ -5,11 +5,11 @@ import { Select, SelectOption } from '../ui/Select';
 
 type Profile = {
   id: string; name: string; command: string; args: string[]; directory: string;
-  env: Record<string, string>; resume: string[]; icon: string;
+  env: Record<string, string>; resume: string[]; icon: string; mcp_config_flag?: string;
 };
 type Preset = { id: string; name: string; binary: string; installed: boolean };
 const PATH = 'generic-cli/profiles';
-const blank: Profile = { id: '', name: '', command: '', args: [], directory: '', env: {}, resume: [], icon: '' };
+const blank: Profile = { id: '', name: '', command: '', args: [], directory: '', env: {}, resume: [], icon: '', mcp_config_flag: '' };
 const lines = (value: string) => value ? value.split('\n') : [];
 
 export function GenericCliSettings({ api, source, onLaunched }: { api: DesktopApi; source: Source; onLaunched: (id: string) => void }) {
@@ -113,6 +113,8 @@ export function GenericCliSettings({ api, source, onLaunched }: { api: DesktopAp
           <textarea id="cli-resume" rows={2} value={resume} onChange={(event) => setResume(event.target.value)} />
           <label htmlFor="cli-icon">Icon (optional short mark)</label>
           <input id="cli-icon" value={profile.icon} onChange={(event) => setProfile({ ...profile, icon: event.target.value })} />
+          <label htmlFor="cli-mcp">MCP config option (optional, gives the agent Noyce tools)</label>
+          <input id="cli-mcp" placeholder="--mcp-config" value={profile.mcp_config_flag ?? ''} onChange={(event) => setProfile({ ...profile, mcp_config_flag: event.target.value.trim() })} />
         </details>
         <label htmlFor="cli-workspace">Workspace folder</label>
         <input id="cli-workspace" value={workspace} placeholder="Full folder path" onChange={(event) => setWorkspace(event.target.value)} />
