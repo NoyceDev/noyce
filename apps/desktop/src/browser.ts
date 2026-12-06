@@ -1,5 +1,6 @@
 import { BROWSER_PARTITION, contextMenuItems, shortcutFor, type MenuItem, type ZoomStore } from './browser-profile';
 import type { BrowserWindow, IpcMain, IpcMainInvokeEvent, WebContentsView as WebContentsViewType } from 'electron';
+import { AGENT_WORLD, CONTROL_CSS, PageLog, SENSITIVE_FIELD, agentScript, keyInput, type AgentJob } from './browser-agent';
 import { ANNOTATE_WORLD, MAX_NOTES, annotateCall, annotateColors, annotateScript, captureRect, type AnnotateColors, type Rect } from './annotate';
 
 export interface BrowserBounds {
@@ -135,6 +136,7 @@ export class EmbeddedBrowserController {
   private annotateColors: AnnotateColors = annotateColors(null);
   private annotateTimer: ReturnType<typeof setInterval> | null = null;
   private draining = false;
+  private readonly log = new PageLog();
 
   constructor(
     private readonly host: BrowserWindow,
@@ -161,7 +163,8 @@ export class EmbeddedBrowserController {
         return { action: 'deny' };
       });
       view.webContents.on('page-favicon-updated', (_event, icons: string[]) => { void this.loadFavicon(icons); });
-      view.webContents.on('did-navigate', (_event, target: string) => {
+      view.webContents.on('did-navigate', (_event, target: string, status?: number) => {
+        if (typeof status === 'number' && status >= 400) this.log.add('network', `HTTP ${status}`, target);
         this.favicon = '';
         this.applyZoom(target);
         this.pageChanged(target, false);
@@ -197,8 +200,16 @@ export class EmbeddedBrowserController {
       view.webContents.on('did-start-navigation', (details) => {
         if (details.isMainFrame && !details.isSameDocument) this.error = '';
       });
-      view.webContents.on('did-fail-load', (_event, code, detail, _url, mainFrame) => {
+      view.webContents.on('did-fail-load', (_event, code, detail, failedUrl, mainFrame) => {
+        if (code !== -3) this.log.add('network', `${detail} (${code})`, String(failedUrl));
         if (mainFrame && code !== -3) this.error = loadError(detail);
+      });
+      view.webContents.on('console-message', (...args: unknown[]) => {
+        // Electron 35+ passes one event with level and message; older versions pass them as arguments.
+        const details = args[0] as { level?: unknown; message?: unknown; sourceId?: unknown };
+        const level = details?.level ?? args[1];
+        if (level !== 'error' && level !== 3) return;
+        this.log.add('console', String(details?.message ?? args[2] ?? ''), String(details?.sourceId ?? args[4] ?? ''));
       });
       view.webContents.on('render-process-gone', () => {
         this.close();
@@ -356,6 +367,101 @@ export class EmbeddedBrowserController {
     else if (action === 'reload') contents.reload();
     else if (action === 'back' && contents.navigationHistory.canGoBack()) contents.navigationHistory.goBack();
     else if (action === 'forward' && contents.navigationHistory.canGoForward()) contents.navigationHistory.goForward();
+  }
+
+  /**
+   * Runs one agent action on the open page with trusted input events, and returns what the agent
+   * is told. Typing refuses payment, bank and verification-code fields; text typed into a password field
+   * is never echoed back. While it runs the page
+   * shows an outline, and Stop (history 'stop') ends it.
+   */
+  async agentAct(job: AgentJob): Promise<Record<string, unknown> | Buffer> {
+    const contents = this.view?.webContents;
+    if (!contents || !isAllowedBrowserNavigation(contents.getURL()) || this.error) {
+      throw new Error('Could not run the agent action because the tab has no loaded page. Open an address first.');
+    }
+    const navigation = this.navigation;
+    const stopped = () => navigation !== this.navigation || contents.isDestroyed();
+    const page = async (step: Parameters<typeof agentScript>[0]) => {
+      const result = await contents.executeJavaScriptInIsolatedWorld(AGENT_WORLD, [{ code: agentScript(step, job) }]) as Record<string, unknown> | null;
+      if (!result || typeof result !== 'object') throw new Error('The page did not respond to the agent action. Wait for it to load and retry.');
+      if (typeof result.error === 'string') throw new Error(result.error);
+      return result;
+    };
+    const zoom = contents.getZoomFactor?.() ?? 1;
+    const css = await contents.insertCSS(CONTROL_CSS).catch(() => null);
+    const run = async (): Promise<Record<string, unknown> | Buffer> => {
+      switch (job.action) {
+        case 'snapshot': return { url: contents.getURL(), ...await page('snapshot') };
+        case 'console': return { url: contents.getURL(), messages: this.log.list() };
+        case 'click': {
+          const spot = await page('locate');
+          if (spot.disabled) throw new Error('Could not click because the element is disabled.');
+          const x = Math.round(Number(spot.x) * zoom);
+          const y = Math.round(Number(spot.y) * zoom);
+          contents.sendInputEvent({ type: 'mouseMove', x, y });
+          contents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+          contents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+          await settle();
+          return { clicked: spot.element, ...(spot.covered_by ? { covered_by: spot.covered_by } : {}), url: contents.getURL() };
+        }
+        case 'type': {
+          const field = await page('focus');
+          if (stopped()) throw new Error(STOPPED);
+          // Check again right before the text goes in: the page may have moved focus.
+          if ((await page('active')).sensitive) throw new Error(SENSITIVE_FIELD);
+          await contents.insertText(job.text ?? '');
+          if (job.submit) await this.press('Enter');
+          await settle();
+          return { typed_characters: (job.text ?? '').length, into: field.element, ...(field.secret ? { secret: true } : {}), submitted: job.submit === true, url: contents.getURL() };
+        }
+        case 'press': {
+          await this.press(job.key ?? '');
+          await settle();
+          return { pressed: job.key, url: contents.getURL() };
+        }
+        case 'select': return { ...await page('select'), url: contents.getURL() };
+        case 'scroll': return { ...await page('scroll'), url: contents.getURL() };
+        case 'wait': {
+          const until = Date.now() + Math.min(15_000, Math.max(100, job.timeout_ms ?? 5000));
+          while (!stopped()) {
+            if (!contents.isLoading() && (await page('present').catch(() => ({ found: false }))).found) return { found: true, url: contents.getURL() };
+            if (Date.now() > until) return { found: false, url: contents.getURL() };
+            await new Promise((resolve) => setTimeout(resolve, 200));
+          }
+          throw new Error(STOPPED);
+        }
+        case 'screenshot': {
+          if (job.target) {
+            const spot = await page('locate');
+            const area = captureRect(spot.rect as Rect, spot.viewport as { width: number; height: number }, zoom);
+            if (!area) throw new Error('Could not capture the element because it has no visible area.');
+            await settle();
+            return (await contents.capturePage(area.rect)).toPNG();
+          }
+          if (job.full_page) return await fullPage(contents);
+          return (await contents.capturePage()).toPNG();
+        }
+        default: throw new Error('Could not run the agent action because it is unknown.');
+      }
+    };
+    let result: Record<string, unknown> | Buffer;
+    try {
+      result = await run();
+    } finally {
+      if (css && !contents.isDestroyed()) void contents.removeInsertedCSS(css).catch(() => undefined);
+    }
+    if (stopped()) throw new Error(STOPPED);
+    return result;
+  }
+
+  private async press(key: string): Promise<void> {
+    const contents = this.view?.webContents;
+    const input = keyInput(key);
+    if (!contents || !input) throw new Error('Could not press the key because it is not supported.');
+    contents.sendInputEvent({ type: 'keyDown', keyCode: input.keyCode, modifiers: input.modifiers });
+    if (input.keyCode === 'Enter' || input.keyCode === 'Space') contents.sendInputEvent({ type: 'char', keyCode: input.keyCode === 'Enter' ? '\r' : ' ', modifiers: input.modifiers });
+    contents.sendInputEvent({ type: 'keyUp', keyCode: input.keyCode, modifiers: input.modifiers });
   }
 
   async pageProof(action: 'text' | 'screenshot'): Promise<string | Buffer> {
@@ -528,6 +634,29 @@ export class EmbeddedBrowserController {
     try { this.host.contentView.removeChildView(this.view); } catch { /* window already closing */ }
     try { this.view.webContents.close(); } catch { /* already closed */ }
     this.view = null;
+  }
+}
+
+const STOPPED = 'The agent action ended because the user stopped it or the tab changed. Ask the user before trying again.';
+
+/** Gives the page a moment to react to input before the agent is answered. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 300));
+
+/** The whole page as a PNG, through the DevTools protocol (capturePage sees only the viewport). */
+async function fullPage(contents: Electron.WebContents): Promise<Buffer> {
+  const devtools = contents.debugger;
+  if (devtools.isAttached()) throw new Error('Could not capture the full page while developer tools are open. Close them, or take a normal screenshot.');
+  devtools.attach('1.3');
+  try {
+    const metrics = await devtools.sendCommand('Page.getLayoutMetrics') as { cssContentSize?: { width: number; height: number } };
+    const size = metrics.cssContentSize ?? { width: 1280, height: 800 };
+    const shot = await devtools.sendCommand('Page.captureScreenshot', {
+      format: 'png', captureBeyondViewport: true,
+      clip: { x: 0, y: 0, width: Math.min(4096, Math.ceil(size.width)), height: Math.min(16_384, Math.ceil(size.height)), scale: 1 },
+    }) as { data: string };
+    return Buffer.from(shot.data, 'base64');
+  } finally {
+    try { devtools.detach(); } catch { /* already detached */ }
   }
 }
 

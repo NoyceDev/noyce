@@ -27,6 +27,7 @@ export interface DesktopBrowserApi {
   clearData(options: { since: number; cookies: boolean; cache: boolean }): Promise<void>;
   history(action: 'back' | 'forward' | 'reload' | 'stop', paneId?: string): Promise<void>;
   proof(action: 'text' | 'screenshot', paneId: string): Promise<string>;
+  act(job: Record<string, unknown>, paneId: string): Promise<Record<string, unknown>>;
   openExternal(url: string): Promise<void>;
 }
 
@@ -75,6 +76,7 @@ const desktop: DesktopApi = Object.freeze({
     state: (paneId?: string) => ipcRenderer.invoke('desktop:browser-state', paneId),
     history: (action: 'back' | 'forward' | 'reload' | 'stop', paneId?: string) => ipcRenderer.invoke('desktop:browser-history', action, paneId),
     proof: (action: 'text' | 'screenshot', paneId: string) => ipcRenderer.invoke('desktop:browser-proof', action, paneId),
+    act: (job: Record<string, unknown>, paneId: string) => ipcRenderer.invoke('desktop:browser-act', job, paneId),
     find: (paneId: string, query: string, forward?: boolean, next?: boolean) => ipcRenderer.invoke('desktop:browser-find', paneId, query, forward, next),
     stopFind: (paneId: string) => ipcRenderer.invoke('desktop:browser-find-stop', paneId),
     zoom: (paneId: string, direction: 'in' | 'out' | 'reset') => ipcRenderer.invoke('desktop:browser-zoom', paneId, direction),

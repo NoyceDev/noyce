@@ -541,6 +541,9 @@ pub struct FeatureToggles {
     /// Let agents started from Noyce search the web and read web pages, in chats and in runs
     /// nobody watches (on by default; see `noyce_pty::web_args`).
     pub agent_web_enabled: bool,
+    /// Let agents click, type and scroll in the browser pane of their own chat (on by default;
+    /// ADR 0067). Reading and opening pages stay available when this is off.
+    pub agent_browser_control_enabled: bool,
 }
 
 impl Default for FeatureToggles {
@@ -552,6 +555,7 @@ impl Default for FeatureToggles {
             keep_awake_for_remote: false,
             agent_tools_enabled: true,
             agent_web_enabled: true,
+            agent_browser_control_enabled: true,
         }
     }
 }

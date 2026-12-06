@@ -20,10 +20,18 @@ session ID from `noyce_session_status`.
 
 The server exposes exactly six tools.
 
-- `noyce_browser`: Opens or reads pages in the browser pane of the Noyce chat the user is
-  looking at. `action` is `open` (with `url`), `list`, `text` or `screenshot` (with `tab_id`
-  from `list`). The user sees every action, page text is untrusted, and a request waits up to
-  30 seconds for the app.
+- `noyce_browser`: Opens, reads and operates pages in the browser pane of the agent's own
+  Noyce chat, never the user's own browser. `action` is `open` (with `url`), `list`, or one of
+  `text`, `snapshot`, `screenshot` (optionally `full_page`, or one element by `ref` or
+  `selector`), `console`, `click`, `type` (`text`, optional `submit`), `press` (`key`),
+  `scroll` (`direction` or an element), `select` (`value`) and `wait` (an element or `text`,
+  `timeout_ms` up to 15000), each with `tab_id`. `snapshot` lists buttons, links and fields
+  with refs such as `e12`. Anything the page wrote comes back under `page_content` with a
+  notice that it is data, not instructions. Typing into payment, bank and
+  verification-code fields is refused; text typed into a password field is never echoed
+  back, shown in the pane or stored. The user sees every action with a Stop agent button,
+  click and type actions follow Settings > Agents > Let agents control the browser pane (on
+  by default), and a request waits up to 30 seconds for the app.
 - `noyce_session_status`: Lists active and recent sessions: `session_id`, `agent`, `model`,
   `state`, `title`, and the API-equivalent `cost_usd` with its `cost_basis` trust label.
   `cost_basis` is `estimated` when every usage record has a price; otherwise it is `unknown`

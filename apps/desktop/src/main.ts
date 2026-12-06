@@ -1,5 +1,6 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, session, shell, Tray, WebContentsView, type MenuItemConstructorOptions } from 'electron';
 import { clampBrowserBounds, EmbeddedBrowserController, isAllowedBrowserNavigation, registerAnnotateIpc } from './browser';
+import type { AgentJob } from './browser-agent';
 import { configureBrowserProfile, type BrowserProfile } from './browser-session';
 import { randomUUID } from 'node:crypto';
 import { mkdir, realpath, writeFile } from 'node:fs/promises';
@@ -383,26 +384,13 @@ async function start(): Promise<void> {
     if (action !== 'text' && action !== 'screenshot') throw new Error('Unknown browser proof action');
     const controller = browserFor(paneId);
     if (action === 'text') return controller.pageProof(action);
-    const image = await controller.pageProof(action);
-    const root = dataHome();
-    try {
-      await mkdir(root, { recursive: true, mode: 0o700 });
-      let folder = await realpath(root);
-      for (const name of ['proof', 'browser']) {
-        folder = path.join(folder, name);
-        try {
-          await mkdir(folder, { mode: 0o700 });
-        } catch (cause) {
-          if ((cause as NodeJS.ErrnoException).code !== 'EEXIST') throw cause;
-        }
-        if (path.relative(folder, await realpath(folder))) throw new Error('Proof folder points elsewhere');
-      }
-      const file = path.join(folder, `${randomUUID()}.png`);
-      await writeFile(file, image, { flag: 'wx', mode: 0o600 });
-      return file;
-    } catch (cause) {
-      throw new Error(`Could not save the screenshot because the proof folder is unavailable. Check write access and free space under ${root}, then retry.`, { cause });
-    }
+    return saveProofImage(await controller.pageProof(action) as Buffer);
+  });
+  ipcMain.handle('desktop:browser-act', async (event, job: unknown, paneId?: unknown) => {
+    assertMainSender(event);
+    if (!job || typeof job !== 'object' || typeof (job as { action?: unknown }).action !== 'string') throw new Error('Invalid agent action');
+    const result = await browserFor(paneId).agentAct(job as AgentJob);
+    return Buffer.isBuffer(result) ? { path: await saveProofImage(result) } : result;
   });
   const profile = () => (browserProfile ??= configureBrowserProfile(() => window));
   ipcMain.handle('desktop:browser-find', (event, paneId: unknown, query: unknown, forward: unknown, next: unknown) => {
@@ -618,4 +606,27 @@ if (process.platform === 'win32' && process.argv.some(arg => arg.startsWith('--s
     dialog.showErrorBox('Noyce could not start', 'Check that the local daemon is installed and try again.');
     app.exit(1);
   });
+}
+
+/** Saves a browser screenshot under the proof folder and returns its path. */
+async function saveProofImage(image: Buffer): Promise<string> {
+  const root = dataHome();
+  try {
+    await mkdir(root, { recursive: true, mode: 0o700 });
+    let folder = await realpath(root);
+    for (const name of ['proof', 'browser']) {
+      folder = path.join(folder, name);
+      try {
+        await mkdir(folder, { mode: 0o700 });
+      } catch (cause) {
+        if ((cause as NodeJS.ErrnoException).code !== 'EEXIST') throw cause;
+      }
+      if (path.relative(folder, await realpath(folder))) throw new Error('Proof folder points elsewhere');
+    }
+    const file = path.join(folder, `${randomUUID()}.png`);
+    await writeFile(file, image, { flag: 'wx', mode: 0o600 });
+    return file;
+  } catch (cause) {
+    throw new Error(`Could not save the screenshot because the proof folder is unavailable. Check write access and free space under ${root}, then retry.`, { cause });
+  }
 }
