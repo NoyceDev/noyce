@@ -11,7 +11,7 @@ test('bots: named bots share a source, say how they connect, and the form explai
   const command = (body: object) => page.request.post(`${daemon.base}/api/v1/command`, { headers: { Authorization: `Bearer ${daemon.token}` }, data: body });
   await openApp('#/automations');
   await page.getByRole('tab', { name: 'Bots' }).click();
-  await expect(page.getByText('Let people ask an agent for work from Slack, GitHub or Linear. Only people you list can ask, and you choose whether each request waits for your approval.')).toBeVisible();
+  await expect(page.getByText('Let people ask an agent for work from Slack, Discord, GitHub or Linear. Only people you list can ask, and you choose whether each request waits for your approval.')).toBeVisible();
 
   const saved = await (await command({ type: 'bot_connector_save', kind: 'slack', enabled: true, intake: true, name: 'Reviewer', alias: 'reviewer', repo: daemon.home, agent: 'claude-code', fallbacks: [{ agent: 'codex' }], allowed_users: ['U012AB3CD'], budget_usd: 2 })).json();
   expect(saved.type).toBe('bot_connector_saved');
@@ -56,5 +56,5 @@ test('bots: named bots share a source, say how they connect, and the form explai
   await page.getByRole('button', { name: 'Keep' }).click();
   await page.getByRole('button', { name: 'Remove bot' }).click();
   await page.getByRole('group', { name: 'Confirm removing the bot' }).getByRole('button', { name: 'Remove' }).click();
-  await expect(page.getByText('Let people ask an agent for work from Slack, GitHub or Linear. Only people you list can ask, and you choose whether each request waits for your approval.')).toBeVisible();
+  await expect(page.getByText('Let people ask an agent for work from Slack, Discord, GitHub or Linear. Only people you list can ask, and you choose whether each request waits for your approval.')).toBeVisible();
 });

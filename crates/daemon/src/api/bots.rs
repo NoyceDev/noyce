@@ -68,8 +68,8 @@ pub(super) async fn bot_secret_handler(
     })?;
     let mut value = body.value.trim().to_owned();
     if body.name == "discord" {
-        value = value.trim_start_matches("Bot ").trim().to_owned();
-        if !value.is_empty() && !discord_token_shape(&value) {
+        value = crate::discord_settings::clean_token(&value);
+        if !value.is_empty() && !crate::discord_settings::token_shape(&value) {
             return Err(fail(
                 StatusCode::BAD_REQUEST,
                 "That does not look like a Discord bot token.",
@@ -107,18 +107,6 @@ pub(super) async fn bot_secret_handler(
     Ok(Json(
         json!({"ok": true, "saved": !body.value.trim().is_empty()}),
     ))
-}
-
-/// Three dot-separated parts with no spaces, the shape every Discord bot token has.
-fn discord_token_shape(value: &str) -> bool {
-    let parts: Vec<&str> = value.split('.').collect();
-    parts.len() == 3
-        && parts.iter().all(|part| {
-            !part.is_empty()
-                && part
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        })
 }
 
 /// `GET /api/v1/bots/setup`: what each source has, without revealing any value.

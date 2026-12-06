@@ -1425,6 +1425,7 @@ dependencies = [
 name = "noyce-daemon"
 version = "2.0.1"
 dependencies = [
+ "aes-gcm",
  "axum",
  "chrono",
  "futures-util",

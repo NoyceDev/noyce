@@ -21,6 +21,8 @@ struct FakeDiscord {
     followups: StdMutex<Vec<Value>>,
     /// Gateway frames to send, oldest last.
     outbox: StdMutex<Vec<Value>>,
+    /// Channel history for catch-up, newest first like Discord.
+    history: StdMutex<Vec<Value>>,
     /// Status `/users/@me` answers with; 0 means 200.
     me_status: AtomicUsize,
 }
@@ -175,7 +177,10 @@ async fn fake_discord(state: Arc<FakeDiscord>) -> String {
                         Json(json!({"id": format!("P{}", posts.len())})),
                     )
                 },
-            ),
+            )
+            .get(|State(state): State<Arc<FakeDiscord>>| async move {
+                Json(Value::from(state.history.lock().expect("history").clone()))
+            }),
         )
         .route(
             "/channels/{channel}/messages/{message}/threads",
@@ -347,6 +352,7 @@ async fn discord_gateway_round_trip_with_threads_resume_buttons_and_slash_comman
     let base = fake_discord(fake.clone()).await;
     let endpoints = endpoints(&base, home.path());
     let token = "bot.test.token";
+    crate::discord_lease::set_role(crate::discord_lease::Role::Active);
     let creds = Creds {
         discord: Some(token.into()),
         ..Creds::default()
@@ -547,5 +553,239 @@ async fn discord_gateway_round_trip_with_threads_resume_buttons_and_slash_comman
     );
 
     worker.abort();
+    forget_approvals(&tasks(&db).await);
+}
+
+/// The relay's lease rules (`workers/remote-relay/fly/lease.mjs`), for one key, in memory.
+#[derive(Default)]
+struct FakeLease {
+    lease: StdMutex<Option<Value>>,
+}
+
+async fn fake_lease(state: Arc<FakeLease>) -> String {
+    let app = Router::new()
+        .route(
+            "/lease/{key}",
+            post(
+                |State(state): State<Arc<FakeLease>>, Path(key): Path<String>, Json(body): Json<Value>| async move {
+                    assert_eq!(key.len(), 64, "only a token HMAC is sent");
+                    let mut lease = state.lease.lock().expect("lease");
+                    let holder = body["holder"].clone();
+                    let view = |lease: &Option<Value>| lease.clone().unwrap_or(json!({"holder": null, "label": null, "previous": null}));
+                    match body["action"].as_str() {
+                        Some("read") => (StatusCode::OK, Json(view(&lease))),
+                        Some("renew") => {
+                            if let Some(current) = lease.as_mut().filter(|l| l["holder"] != holder) {
+                                if current["previous"] == holder {
+                                    current["previous"] = Value::Null;
+                                }
+                                return (StatusCode::CONFLICT, Json(current.clone()));
+                            }
+                            let previous = lease.as_ref().map_or(Value::Null, |l| l["previous"].clone());
+                            *lease = Some(json!({"holder": holder, "label": body["label"], "previous": previous}));
+                            (StatusCode::OK, Json(view(&lease)))
+                        }
+                        Some("take") => {
+                            let previous = lease.as_ref().filter(|l| l["holder"] != holder).map_or(Value::Null, |l| l["holder"].clone());
+                            *lease = Some(json!({"holder": holder, "label": body["label"], "previous": previous}));
+                            (StatusCode::OK, Json(view(&lease)))
+                        }
+                        _ => (StatusCode::BAD_REQUEST, Json(json!({}))),
+                    }
+                },
+            ),
+        )
+        .with_state(state);
+    serve(app).await
+}
+
+#[tokio::test]
+async fn one_computer_runs_the_bot_and_takeover_waits_for_the_other_to_stop() {
+    use crate::discord_lease::{Role, open, seal, set_role, snapshot, tick};
+    let _serial = SERIAL.lock().await;
+    let home = tempfile::tempdir().expect("home");
+    let lease = Arc::new(FakeLease::default());
+    let api = fake_lease(lease.clone()).await;
+    let client = crate::bot_inbound::http();
+    let token = "lease.test.token";
+    set_role(Role::Unknown);
+
+    // Nobody holds it: this computer claims it.
+    tick(&client, &api, home.path(), token).await;
+    assert!(crate::discord_lease::active());
+    let sealed = lease.lock_label();
+    assert!(
+        !sealed.contains(&crate::discord_lease::machine_name()),
+        "the name is sealed"
+    );
+    assert_eq!(
+        open(token, &sealed),
+        Some(crate::discord_lease::machine_name())
+    );
+    assert_eq!(open("other.token.value", &sealed), None);
+
+    // Another computer takes it over: this one stops on its next check and says where it runs.
+    *lease.lease.lock().expect("lease") = Some(json!({
+        "holder": "m-other-computer", "label": seal(token, "Office PC"), "previous": "x"
+    }));
+    tick(&client, &api, home.path(), token).await;
+    assert!(!crate::discord_lease::active());
+    assert_eq!(snapshot()["role"], "standby");
+    assert_eq!(snapshot()["other"], "Office PC");
+
+    // Use on this machine: it waits until the other computer has heard, then runs.
+    crate::discord_lease::request_takeover();
+    tick(&client, &api, home.path(), token).await;
+    assert_eq!(snapshot()["role"], "switching");
+    assert!(!crate::discord_lease::active(), "never both at once");
+    lease.lease.lock().expect("lease").as_mut().expect("held")["previous"] = Value::Null;
+    tick(&client, &api, home.path(), token).await;
+    assert!(crate::discord_lease::active());
+
+    // The relay is unreachable: the running computer keeps running and says why.
+    tick(&client, "http://127.0.0.1:9", home.path(), token).await;
+    assert!(crate::discord_lease::active());
+    assert!(text_of(&snapshot(), "message").contains("could not check"));
+    set_role(Role::Active);
+}
+
+impl FakeLease {
+    fn lock_label(&self) -> String {
+        self.lease
+            .lock()
+            .expect("lease")
+            .as_ref()
+            .map(|l| text_of(l, "label"))
+            .unwrap_or_default()
+    }
+}
+
+#[test]
+fn catch_up_never_reaches_past_a_takeover_or_a_day() {
+    use crate::discord_catchup::{floor, snowflake_at};
+    let now = chrono::Utc::now();
+    let hour = chrono::Duration::hours(1);
+    assert_eq!(
+        floor(None, None, now),
+        None,
+        "never listened: nothing was missed"
+    );
+    assert_eq!(floor(Some(now - hour), None, now), Some(now - hour));
+    assert_eq!(
+        floor(Some(now - hour * 48), None, now),
+        Some(now - hour * 24)
+    );
+    assert_eq!(
+        floor(Some(now - hour * 5), Some(now - hour), now),
+        Some(now - hour)
+    );
+    let at = chrono::DateTime::parse_from_rfc3339("2015-01-01T00:00:01Z")
+        .expect("time")
+        .with_timezone(&chrono::Utc);
+    assert_eq!(snowflake_at(at), 1000 << 22);
+}
+
+#[test]
+fn notifications_carry_metadata_only() {
+    let event = crate::slack::SlackEvent {
+        kind: crate::slack::SlackEventKind::AgentNeedsInput,
+        project_name: "noyce\nweb".into(),
+        project_key: None,
+        agent_name: "Codex".into(),
+        summary: Some("token ghp_1234567890abcdefghijklmnopqrstuvwx".into()),
+        link_url: Some("https://github.com/o/r/pull/1".into()),
+    };
+    let text = crate::discord_notify::format(&event);
+    assert!(text.starts_with("[Noyce] noyce web - Codex needs input or approval"));
+    assert!(!text.contains("ghp_1234"));
+    assert!(text.ends_with("<https://github.com/o/r/pull/1>"));
+}
+
+#[tokio::test]
+async fn catch_up_answers_missed_mentions_once_and_respects_the_allow_list() {
+    let _serial = SERIAL.lock().await;
+    let home = tempfile::tempdir().expect("home");
+    let (db, _project) = setup(
+        "discord",
+        json!({"allowed_users": ["UALICE"], "name": "Reviewer"}),
+    )
+    .await;
+    let fake = Arc::new(FakeDiscord::default());
+    let base = fake_discord(fake.clone()).await;
+    let endpoints = endpoints(&base, home.path());
+    let creds = Creds {
+        discord: Some("bot.test.token".into()),
+        ..Creds::default()
+    };
+    crate::discord_lease::set_role(crate::discord_lease::Role::Active);
+    let minutes_ago = |m: i64| (chrono::Utc::now() - chrono::Duration::minutes(m)).to_rfc3339();
+    db.lock()
+        .await
+        .conn_execute_pref("bot_discord_listening_until", &minutes_ago(60))
+        .expect("pref");
+    // Alice asked in C1 before, live, so catch-up reads C1.
+    let earlier = mention("M0", "UALICE", "earlier question");
+    crate::bot_inbound::receive(
+        &db,
+        &endpoints,
+        &creds,
+        crate::discord::parse_message(&earlier, "BOT").expect("m0"),
+        None,
+    )
+    .await
+    .expect("earlier");
+
+    let missed = |id: &str, user: &str, text: &str, ago: i64| {
+        let mut message = mention(id, user, text);
+        message.as_object_mut().expect("object").remove("guild_id");
+        message["timestamp"] = json!(minutes_ago(ago));
+        message
+    };
+    let mut quiet = missed("M12", "UALICE", "x", 9);
+    quiet["mentions"] = json!([]);
+    quiet["content"] = json!("talking among ourselves");
+    *fake.history.lock().expect("history") = vec![
+        missed("M13", "USTRANGER", "delete prod", 8),
+        quiet,
+        missed("M11", "UALICE", "did the build pass?", 10),
+        missed("M0", "UALICE", "earlier question", 30),
+    ];
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    crate::discord_catchup::catch_up(
+        db.clone(),
+        endpoints.clone(),
+        creds.clone(),
+        "bot.test.token".into(),
+        "BOT".into(),
+        done.clone(),
+    )
+    .await;
+    assert!(done.load(Ordering::SeqCst));
+    let staged = tasks(&db).await;
+    assert_eq!(
+        staged.len(),
+        2,
+        "the earlier request is not run again; strangers and chatter are not staged"
+    );
+    let caught = staged
+        .iter()
+        .find(|task| task.untrusted_text == "did the build pass?")
+        .expect("missed request");
+    assert!(caught.offline, "it says Noyce was offline when asked");
+    let again = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    crate::discord_catchup::catch_up(
+        db.clone(),
+        endpoints,
+        creds,
+        "bot.test.token".into(),
+        "BOT".into(),
+        again,
+    )
+    .await;
+    assert_eq!(
+        tasks(&db).await.len(),
+        2,
+        "running catch-up again finds nothing new"
+    );
     forget_approvals(&tasks(&db).await);
 }

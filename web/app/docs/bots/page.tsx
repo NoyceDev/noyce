@@ -201,6 +201,7 @@ export default function Page() {
         <ul>
           <li><Link href="/docs/automations">Automations</Link></li>
           <li><Link href="/docs/slack-integration">Slack integration</Link></li>
+          <li><Link href="/docs/discord-integration">Discord integration</Link></li>
           <li><Link href="/docs/github-integration">GitHub integration</Link></li>
           <li><Link href="/docs/approve-from-phone">Approve from your phone</Link></li>
         </ul>

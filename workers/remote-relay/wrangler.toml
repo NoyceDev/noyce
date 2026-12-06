@@ -4,9 +4,14 @@ compatibility_date = "2024-09-23"
 
 [durable_objects]
 bindings = [
-  { name = "RELAY_ROOM", class_name = "RelayRoom" }
+  { name = "RELAY_ROOM", class_name = "RelayRoom" },
+  { name = "BOT_LEASE", class_name = "BotLease" }
 ]
 
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["RelayRoom"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["BotLease"]
