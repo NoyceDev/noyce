@@ -92,3 +92,11 @@ const AGENT_NAMES: Record<string, string> = {
 export function agentName(slug: string): string {
   return AGENT_NAMES[slug] ?? slug;
 }
+
+/** Short model label for the compact composer chip (the agent logo sits beside it). */
+export function shortModelName(name: string | null | undefined): string {
+  const raw = (name ?? '').trim();
+  if (!raw) return '';
+  const withoutBrand = /^claude\s+(?!code\b)/i.test(raw) ? raw.replace(/^claude\s+/i, '') : raw;
+  return withoutBrand.replace(/-\d{8}$/, '');
+}

@@ -2981,3 +2981,137 @@ test('a sent message leaves the box at once, and comes back if the send fails', 
   await expect(message).toHaveValue('', { timeout: 1_000 });
   await expect(message).toHaveValue('This one fails', { timeout: 10_000 });
 });
+
+for (const phone of [
+  { name: 'Pixel 7', width: 412, height: 915 },
+  { name: 'iPhone', width: 390, height: 844 },
+  { name: 'compact phone', width: 360, height: 740 },
+]) {
+  test(`on ${phone.name} (${phone.width}px) the compact composer stays one row idle, expands on focus, and shows a limit warning only when low`, async ({ page, openApp }) => {
+    await page.setViewportSize({ width: phone.width, height: phone.height });
+    await page.route(/\/api\/v1\/sessions\?/, async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      for (const s of body.sessions || []) {
+        s.managed = true;
+        s.agent = 'claude-code';
+        s.model = 'claude-sonnet-4-5';
+      }
+      return route.fulfill({ response, json: body });
+    });
+    let leftPct = 82;
+    await page.route('**/api/v1/providers/overview', (route) => route.fulfill({ json: [
+      { provider: 'claude-code', display_name: 'Claude Code', plan: 'Max', windows: [{ label: 'Session', remaining_pct: leftPct, resets_at: null, stale: false, basis: 'official' }], headline_window: 0, enable_hint: null },
+    ] }));
+    await page.route('**/api/v1/model-catalog', (route) => route.fulfill({ json: { providers: [
+      { agent: 'claude-code', models: [{ model: 'claude-sonnet-4-5', display_name: 'Claude Sonnet 4.5', reasoning_effort: null }] },
+    ] } }));
+    await page.route('**/api/v1/command', async (route) => {
+      const body = route.request().postDataJSON?.() ?? {};
+      if (body.type === 'project_trust') {
+        return route.fulfill({ json: { type: 'project_trust', folder: '/repo', project_folder: '/repo', level: 'edits', running: [] } });
+      }
+      return route.continue();
+    });
+
+    await openApp();
+    await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
+    await page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row').first().click();
+
+    const composer = page.locator('.composer[data-compact="true"]');
+    const input = page.getByRole('textbox', { name: 'Message' });
+    const attach = page.getByRole('button', { name: 'Attach files', exact: true });
+    const send = page.getByRole('button', { name: 'Send', exact: true });
+    const model = composer.locator('.model-btn');
+    const approvals = composer.getByRole('button', { name: 'Approval settings', exact: true });
+    const schedule = composer.getByRole('button', { name: 'Send later', exact: true });
+
+    // Idle: one row (attach, input, send), secondary controls hidden, no limit warning when healthy.
+    await expect(composer).toBeVisible();
+    await expect(attach).toBeVisible();
+    await expect(input).toBeVisible();
+    await expect(send).toBeVisible();
+    await expect(model).toBeHidden();
+    await expect(approvals).toBeHidden();
+    await expect(schedule).toBeHidden();
+    await expect(page.getByTestId('composer-limit-warning')).toHaveCount(0);
+
+    const idleAttach = (await attach.boundingBox())!;
+    const idleInput = (await input.boundingBox())!;
+    const idleSend = (await send.boundingBox())!;
+    expect(Math.abs((idleAttach.y + idleAttach.height / 2) - (idleInput.y + idleInput.height / 2))).toBeLessThan(2);
+    expect(Math.abs((idleSend.y + idleSend.height / 2) - (idleInput.y + idleInput.height / 2))).toBeLessThan(2);
+
+    // Focus expands to show model (logo + short name, no limit text), approvals (distinct permissive state), and schedule.
+    await input.focus();
+    await expect(model).toBeVisible();
+    await expect(model.locator('.agent-mark')).toBeVisible();
+    await expect(model).toContainText('Sonnet 4.5');
+    await expect(model).not.toContainText('% left');
+    await expect(approvals).toBeVisible();
+    await expect(approvals).toHaveAttribute('data-trust', 'edits');
+    await expect(approvals.locator('.trust-dot')).toBeVisible();
+    await expect(schedule).toBeVisible();
+
+    for (const control of [attach, model, approvals, schedule, send]) {
+      const b = (await control.boundingBox())!;
+      expect(b.height).toBeGreaterThanOrEqual(44);
+      expect(inside(b, phone)).toBe(true);
+    }
+    const barAttach = (await attach.boundingBox())!;
+    const barModel = (await model.boundingBox())!;
+    const barApprovals = (await approvals.boundingBox())!;
+    const barSchedule = (await schedule.boundingBox())!;
+    expect(Math.abs((barModel.y + barModel.height / 2) - (barAttach.y + barAttach.height / 2))).toBeLessThan(2);
+    expect(Math.abs((barApprovals.y + barApprovals.height / 2) - (barAttach.y + barAttach.height / 2))).toBeLessThan(2);
+    expect(Math.abs((barSchedule.y + barSchedule.height / 2) - (barAttach.y + barAttach.height / 2))).toBeLessThan(2);
+
+    // Approval settings opens inside the composer menu and closes cleanly.
+    await approvals.click();
+    const approvalMenu = page.getByRole('menu', { name: 'Approval settings' });
+    await expect(approvalMenu).toBeVisible();
+    await expect(approvalMenu).toContainText('Trust edits');
+    expect(inside(await approvalMenu.boundingBox(), phone)).toBe(true);
+    await approvalMenu.getByRole('button', { name: 'Close menu' }).click();
+    await expect(approvalMenu).toBeHidden();
+
+    // Blur back to idle, then verify the limit warning appears even when idle if remaining limit is < 30%.
+    leftPct = 15;
+    await page.reload();
+    await expect(composer).toBeVisible();
+    const warn = page.getByTestId('composer-limit-warning');
+    await expect(warn).toBeVisible();
+    await expect(warn).toContainText('15% left');
+    await expect(model).toBeHidden();
+    await warn.click();
+    await expect(page.getByRole('menu', { name: 'Agent' })).toBeVisible();
+  });
+}
+
+test('on desktop an open chat puts Approval settings inside the composer with logo + short model name and low-limit warning', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.route(/\/api\/v1\/sessions\?/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const s of body.sessions || []) {
+      s.managed = true;
+      s.agent = 'claude-code';
+      s.model = 'claude-sonnet-4-5';
+    }
+    return route.fulfill({ response, json: body });
+  });
+  await page.route('**/api/v1/providers/overview', (route) => route.fulfill({ json: [
+    { provider: 'claude-code', display_name: 'Claude Code', plan: 'Max', windows: [{ label: 'Session', remaining_pct: 9, resets_at: null, stale: false, basis: 'official' }], headline_window: 0, enable_hint: null },
+  ] }));
+  await page.route('**/api/v1/model-catalog', (route) => route.fulfill({ json: { providers: [
+    { agent: 'claude-code', models: [{ model: 'claude-sonnet-4-5', display_name: 'Claude Sonnet 4.5', reasoning_effort: null }] },
+  ] } }));
+  await openApp();
+  await page.locator('.chat-row').first().click();
+
+  const composer = page.locator('.composer[data-compact="true"]');
+  await expect(composer.locator('.model-btn')).toContainText('Sonnet 4.5');
+  await expect(composer.locator('.model-btn .agent-mark')).toBeVisible();
+  await expect(composer.getByRole('button', { name: 'Approval settings', exact: true })).toBeVisible();
+  await expect(page.getByTestId('composer-limit-warning')).toContainText('9% left');
+});

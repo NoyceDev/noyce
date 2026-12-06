@@ -7,7 +7,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { limitsForOrigin, noLimitsText, originName, originOfDistro } from '../data/limits-origin';
 import type { Model, Project, ProviderLimits, ProviderProfile, Source } from '../data/source';
 import { useDataChanged } from '../data/changes';
-import { leftTone, when, reason } from '../ui/format';
+import { leftTone, when, reason, shortModelName } from '../ui/format';
 import { Icon } from '../ui/Icon';
 import { LoadingState, SkRows } from '../ui/Skeleton';
 import { commandFor, commandsRecovery, filterSlash, planCommand, slashOptions, slashQuery, type AgentCommand, type CommandHost, type QuickAction } from './slash-menu';
@@ -17,6 +17,9 @@ import { loadTargets, REMOTE_AGENTS, startable, targetLabel, type SshTarget } fr
 import { COMPOSER_HANDOFF, type ComposerHandoff } from '../ui/annotate';
 import { insertQuote } from '../ui/side-chat';
 import { Confirm } from '../ui/Confirm';
+import { AgentMark } from '../ui/AgentMark';
+import { loadTrust, openProjectTrust } from '../ui/ProjectTrust';
+import { TRUST_CHANGED_EVENT, trustTitle, type TrustState } from '../ui/project-trust';
 
 export function effortLabel(value: string): string {
   return ({ low: 'Light', xhigh: 'Extra high' } as Record<string, string>)[value]
@@ -137,7 +140,7 @@ function slashTag(c: AgentCommand): string {
   return '';
 }
 
-export function Composer({ source, limits, agent, model = null, onAgent, project, placeholder, onSend, onPreviewFile, running = false, onStop, stopping = false, chips = true, projects = [], onProject, onBrowse, busy = false, sendBlocked = false, disabled = false, mention, target, onTarget, canSchedule = false, effortOnLaunch = false, effortChat, draftKey = 'new', origin, sessionId, onOpenTerminal }: {
+export function Composer({ source, limits, agent, model = null, onAgent, project, placeholder, onSend, onPreviewFile, running = false, onStop, stopping = false, chips = true, compact = false, approvals, projects = [], onProject, onBrowse, busy = false, sendBlocked = false, disabled = false, mention, target, onTarget, canSchedule = false, effortOnLaunch = false, effortChat, draftKey = 'new', origin, sessionId, onOpenTerminal }: {
   source: Source;
   /** Opens this chat's agent terminal, where terminal-only slash commands show their output. */
   onOpenTerminal?: () => void;
@@ -156,6 +159,10 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   stopping?: boolean;
   /** Where a new chat runs; hidden inside an existing chat. */
   chips?: boolean;
+  /** Collapses to one row when idle on phone and shows logo + short model name. */
+  compact?: boolean;
+  /** Approval settings menu actions for an open chat. */
+  approvals?: { managed?: boolean; onOpenTerminal: () => void; onEndSession: () => void };
   projects?: Project[];
   onProject?: (p: Project) => void;
   /** Opens the folder browser. */
@@ -201,7 +208,9 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const [dragging, setDragging] = useState(false);
   const dragDepth = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
-  const [menu, setMenu] = useState<'agent' | 'folder' | 'target' | 'later' | 'effort' | 'profile' | 'dictate' | null>(null);
+  const [menu, setMenu] = useState<'agent' | 'folder' | 'target' | 'later' | 'effort' | 'profile' | 'dictate' | 'approvals' | null>(null);
+  const [focused, setFocused] = useState(false);
+  const [trust, setTrust] = useState<TrustState | null>(null);
   const [dictModel, setDictModel] = useState('whisper-tiny-en');
   const [dictRecording, setDictRecording] = useState(false);
   const [dictBusy, setDictBusy] = useState(false);
@@ -256,12 +265,18 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const runWhere = target?.label || originName(runOrigin);
   const agentCard = limits?.find((p) => p.provider === agent) || null;
   const current = limitsForOrigin(limits, agent, runOrigin);
+  const currentWindow = current ? matchModelWindow(current, model) : null;
+  const currentLeftPct = currentWindow?.leftPct ?? null;
+  const limitTone = leftTone(currentLeftPct);
+  const limitLow = currentLeftPct != null && currentLeftPct < 30;
   const currentLeft = current ? leftText(current, model) : agentCard ? noLimitsText(agentCard.name, runWhere) : null;
   // One agent row per provider; extra accounts show only in the limits popover.
   const agentCards = (limits || []).filter((p, i, all) => all.findIndex((q) => q.provider === p.provider) === i);
   // Agent presets from plugins that are on (Settings > Plugins); each starts its approved command.
   const pluginAgents = usePluginContributions(source).agents;
   const currentModel = models.find((m) => m.agent === agent && m.id === model) || null;
+  const agentDisplayName = agentCard?.name || pluginAgents.find((a) => a.agent === agent)?.label || genericClis.find((g) => (g.id === 'opencode' ? 'opencode' : `generic-cli:${g.binary}`) === agent)?.label || 'Choose an agent';
+  const modelDisplayName = currentModel?.name || model || '';
   const connectionRevision = useConnectionRevision(source.connection);
   // A profile added or removed anywhere shows in the picker at once.
   const [profilesHeard, setProfilesHeard] = useState(0);
@@ -292,7 +307,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     return () => { current = false; };
   }, [source, sessionId, agent, running, controlsRevision, connectionRevision]);
   const compactBlocked = !connected || running || stopping || busy || sendBlocked || sending || compactSending;
-  const compact = async () => {
+  const compactContext = async () => {
     setCompactConfirm(false);
     if (!sessionId || compactBlocked) return;
     setCompactSending(true);
@@ -309,6 +324,17 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
       compactTrigger.current?.focus();
     }
   };
+
+  useEffect(() => {
+    if (!connected || !approvals || !sessionId) { setTrust(null); return; }
+    let active = true;
+    const refresh = () => {
+      loadTrust(source, { sessionId }).then((next) => { if (active) setTrust(next); }).catch(() => undefined);
+    };
+    refresh();
+    window.addEventListener(TRUST_CHANGED_EVENT, refresh);
+    return () => { active = false; window.removeEventListener(TRUST_CHANGED_EVENT, refresh); };
+  }, [source, connected, Boolean(approvals), sessionId, connectionRevision]);
 
   const levels = effortOnLaunch || effortChat ? currentModel?.reasoningEffort?.levels ?? [] : [];
   const effort = effortChoice && effortChoice.agent === agent && effortChoice.model === model &&
@@ -674,6 +700,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   };
 
   const menuStyle = { left: 0, bottom: 'calc(100% + 8px)' } as const;
+  const expanded = !compact || focused || menu !== null || text.trim().length > 0 || files.length > 0 || dictRecording || dictBusy || uploading;
 
   return (
     <div ref={box} style={{ position: 'relative' }}>
@@ -835,6 +862,25 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
         </form>
       )}
 
+      {menu === 'approvals' && approvals && (
+        <div className="menu chat-approval-menu" role="menu" aria-label="Approval settings" style={{ right: 0, left: 'auto', bottom: 'calc(100% + 8px)', width: 320 }}>
+          <div className="label menu-head" style={{ padding: 0 }}>
+            <span className="grow">Approval settings</span>
+            <button type="button" className="menu-close" aria-label="Close menu" onClick={() => setMenu(null)}><Icon name="close" size={16} /></button>
+          </div>
+          {trust?.projectFolder && (
+            <div className="approval-trust-row">
+              <span className="sub">Mode: <strong>{trustTitle(trust.level ?? 'ask')}</strong></span>
+              <button type="button" className="btn sm" onClick={() => { setMenu(null); openProjectTrust(trust.projectFolder, project || undefined); }}>Change</button>
+            </div>
+          )}
+          <strong>Ask for approval</strong>
+          <p>Allow once applies to the current request. When the provider offers an exact command scope, you can also approve it until the agent session ends.</p>
+          <button type="button" className="btn" onClick={() => { setMenu(null); approvals.onOpenTerminal(); }}>Review in agent terminal</button>
+          {approvals.managed && <button type="button" className="btn" onClick={() => { setMenu(null); approvals.onEndSession(); }}>End agent session to clear approvals</button>}
+        </div>
+      )}
+
       {showSlash && (() => {
         let index = 0;
         const option = (key: string, label: string, detail: string, value: string, tag = '') => {
@@ -875,7 +921,11 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
 
       <div
         className={`composer${disabled ? ' is-disabled' : ''}`}
+        data-compact={compact ? 'true' : undefined}
+        data-expanded={expanded ? 'true' : undefined}
         data-dragging={dragging ? 'true' : undefined}
+        onFocus={(e) => { if (!(e.target instanceof Element && e.target.closest('.composer-limit-row'))) setFocused(true); }}
+        onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocused(false); }}
         onDragEnter={(e) => {
           if (!e.dataTransfer.types.includes('Files')) return;
           e.preventDefault();
@@ -940,6 +990,20 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           </div>
         )}
         {modelsError && <p className="composer-file-error error" role="alert">{modelsError}</p>}
+        {compact && limitLow && currentLeftPct != null && (
+          <div className="composer-limit-row">
+            <button
+              type="button"
+              className={`composer-limit-warn ${limitTone}`}
+              data-testid="composer-limit-warning"
+              aria-label={`${agentDisplayName} limit warning: ${Math.round(currentLeftPct)}% left. Open agent and limits menu`}
+              onClick={() => setMenu(menu === 'agent' ? null : 'agent')}
+            >
+              <span className="limit-dot" aria-hidden="true" />
+              <span>{Math.round(currentLeftPct)}% left</span>
+            </button>
+          </div>
+        )}
         <label htmlFor="composer-input" className="sr">Message</label>
         <textarea
           id="composer-input"
@@ -976,12 +1040,28 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
         />
         <input className="control-file" ref={picker} type="file" multiple hidden accept=".png,.jpg,.jpeg,.webp,.gif,.txt,.md,.log,.json,.csv,.pdf" onChange={(e) => { addFiles(Array.from(e.target.files || [])); e.target.value = ''; }} />
         <div className="bar">
-          <button type="button" className="icon-btn" aria-label="Attach files" onClick={() => picker.current?.click()}><Icon name="attach" size={17} /></button>
-          <button type="button" className="model-btn" aria-haspopup="menu" aria-expanded={menu === 'agent'} onClick={() => setMenu(menu === 'agent' ? null : 'agent')}>
-            <span className="ellipsis">{agentCard?.name || pluginAgents.find((a) => a.agent === agent)?.label || genericClis.find((g) => (g.id === 'opencode' ? 'opencode' : `generic-cli:${g.binary}`) === agent)?.label || 'Choose an agent'}{(currentModel || model) && <span className="sub"> {currentModel?.name || model}</span>}</span>
-            {currentLeft && <span className="sub ellipsis" data-testid="agent-limit">· {currentLeft}</span>}
-            <Icon name="chevronDown" size={14} />
-          </button>
+          <button type="button" className="icon-btn attach-btn" aria-label="Attach files" onClick={() => picker.current?.click()}><Icon name="attach" size={17} /></button>
+          {compact ? (
+            <button
+              type="button"
+              className="model-btn"
+              aria-haspopup="menu"
+              aria-expanded={menu === 'agent'}
+              aria-label={modelDisplayName ? `${agentDisplayName}: ${modelDisplayName}` : agentDisplayName}
+              onClick={() => setMenu(menu === 'agent' ? null : 'agent')}
+            >
+              <AgentMark agent={agent} name={agentDisplayName} size={16} />
+              <span className="ellipsis">{shortModelName(modelDisplayName) || agentDisplayName}</span>
+              <Icon name="chevronDown" size={14} />
+            </button>
+          ) : (
+            <button type="button" className="model-btn" aria-haspopup="menu" aria-expanded={menu === 'agent'} onClick={() => setMenu(menu === 'agent' ? null : 'agent')}>
+              <AgentMark agent={agent} name={agentDisplayName} size={15} />
+              <span className="ellipsis">{agentDisplayName}{modelDisplayName && <span className="sub"> {modelDisplayName}</span>}</span>
+              {currentLeft && <span className="sub ellipsis" data-testid="agent-limit">· {currentLeft}</span>}
+              <Icon name="chevronDown" size={14} />
+            </button>
+          )}
           {compactAvailable && <button type="button" className="icon-btn" ref={compactTrigger}
             aria-label="Compact context" title="Compact context" disabled={compactBlocked}
             onClick={() => setCompactConfirm(true)}><Icon name="compact" size={17} /></button>}
@@ -1086,8 +1166,23 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
               <button type="button" className="btn sm" onClick={() => { stopDictation(true); setMenu(null); }}>Done</button>
             </div>
           )}
-          {canSchedule && text.trim() && (
-            <button type="button" className="icon-btn" aria-label="Send later" aria-expanded={menu === 'later'} onClick={() => setMenu(menu === 'later' ? null : 'later')}><Icon name="clock" size={17} /></button>
+          {approvals && (
+            <button
+              type="button"
+              className="icon-btn approvals-btn"
+              data-trust={trust?.level ?? 'ask'}
+              aria-label="Approval settings"
+              aria-haspopup="menu"
+              aria-expanded={menu === 'approvals'}
+              title={`Approval settings · ${trustTitle(trust?.level ?? 'ask')}`}
+              onClick={() => setMenu(menu === 'approvals' ? null : 'approvals')}
+            >
+              <Icon name="shield" size={17} />
+              {(trust?.level === 'edits' || trust?.level === 'full') && <span className="trust-dot" aria-hidden="true" />}
+            </button>
+          )}
+          {canSchedule && (compact || text.trim()) && (
+            <button type="button" className="icon-btn schedule-btn" aria-label="Send later" aria-expanded={menu === 'later'} onClick={() => setMenu(menu === 'later' ? null : 'later')}><Icon name="clock" size={17} /></button>
           )}
           {sending && uploading && (
             <button type="button" className="btn sm" aria-label="Cancel upload" onClick={() => abortRef.current?.abort()}>Cancel</button>
@@ -1107,7 +1202,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
       {compactConfirm && <Confirm title="Compact context?" tone="primary"
         body="Ask the agent to summarize its context. This can use your agent quota. Noyce keeps your conversation history."
         action="Compact now" disabled={compactBlocked}
-        onConfirm={compact}
+        onConfirm={compactContext}
         onCancel={() => { setCompactConfirm(false); compactTrigger.current?.focus(); }} />}
     </div>
   );
