@@ -518,6 +518,40 @@ test('another chat opens as a pane beside the main chat, and closing it leaves i
   expect(stops).toEqual([]);
 });
 
+test('Open as main chat swaps the pane and the main chat, keeping the pane where it was', async ({ page, openApp }) => {
+  await page.route(/\/api\/v1\/sessions\?/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    const first = body.sessions?.[0];
+    if (first) {
+      first.managed = true;
+      body.sessions.push({ ...first, agent: 'codex', id: 'codex:swap-fixture', title: 'Review worker', hosted_id: 'swap-fixture', managed: true, live: { state: 'working' } });
+    }
+    await route.fulfill({ response, json: body });
+  });
+  await openApp();
+  await page.locator('.chat-row').filter({ hasNotText: /Review worker/ }).first().click();
+  const main = page.locator('[data-pane="chat"]');
+  await page.getByRole('button', { name: 'Add pane', exact: true }).click();
+  await page.getByRole('group', { name: 'Open another chat' }).getByRole('button', { name: /^Open chat: Review worker/ }).click();
+  const worker = page.getByRole('region', { name: 'Chat pane: Review worker' });
+  await expect(worker).toBeVisible();
+  const before = (await worker.boundingBox())!;
+  await worker.getByRole('button', { name: 'Open as main chat' }).click();
+  // The old main chat takes the pane's place, and the worker is now the main chat.
+  const old = page.getByRole('region', { name: /^Chat pane: (?!Review worker)/ });
+  await expect(old).toBeVisible();
+  await expect(worker).toHaveCount(0);
+  await expect(page).toHaveURL(/swap-fixture/);
+  await expect.poll(async () => Math.abs((await old.boundingBox())!.x - before.x)).toBeLessThan(20);
+  expect(Math.abs((await old.boundingBox())!.width - before.width)).toBeLessThan(20);
+  expect((await main.boundingBox())!.x).toBeLessThan(before.x);
+  // Swapping again puts things back.
+  await old.getByRole('button', { name: 'Open as main chat' }).click();
+  await expect(worker).toBeVisible();
+  await expect(old).toHaveCount(0);
+});
+
 test('chat pane docks by drag and keyboard and preserves its position after reload', async ({ page, openApp }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await openApp();
