@@ -199,6 +199,9 @@ fn wsl_protocol_command(
     )?;
     let mut command = std::process::Command::new(wrapped.executable);
     command.args(wrapped.arguments);
+    if let Some(list) = crate::wsl::inherited_wslenv() {
+        command.env("WSLENV", list);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt as _;
