@@ -20,12 +20,12 @@ const palette = {
 };
 const rgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
 
-// The mark in a unit square: a triangle and a square (from the 2048-unit SVG).
+// The mark in a unit square: two halves split by an N-shaped channel (from the 2048-unit SVG).
 function mark(x, y, size, color) {
   const s = v => v / 2048 * size;
   return [
-    { poly: [[x + s(290.67), y + s(1756.53)], [x + s(290.67), y + s(291.47)], [x + s(1755.73), y + s(291.47)]], color },
-    { poly: [[x + s(799.39), y + s(789.88)], [x + s(1757.34), y + s(789.88)], [x + s(1757.34), y + s(1747.83)], [x + s(799.39), y + s(1747.83)]], color },
+    { poly: [[x + s(291.47), y + s(291.47)], [x + s(1146.09), y + s(291.47)], [x + s(1146.09), y + s(973.64)], [x + s(657.74), y + s(485.29)], [x + s(657.74), y + s(1756.53)], [x + s(291.47), y + s(1756.53)]], color },
+    { poly: [[x + s(1756.53), y + s(1756.53)], [x + s(901.91), y + s(1756.53)], [x + s(901.91), y + s(1074.36)], [x + s(1390.26), y + s(1562.71)], [x + s(1390.26), y + s(291.47)], [x + s(1756.53), y + s(291.47)]], color },
   ];
 }
 const rect = (x, y, w, h, color) => ({ poly: [[x, y], [x + w, y], [x + w, y + h], [x, y + h]], color });
