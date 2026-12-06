@@ -22,7 +22,7 @@ const CODEX_TURNS: [string, string, [string, string, string?][]][] = [
   ['Fix the failing picker test, then run the end to end checks.', 'Fixed the focus bug. The end to end run needs your OK because it opens a browser.', [['apply_patch', 'src/checkout/AddressPicker.tsx'], ['shell', 'npm test -- checkout'], ['shell', 'npm run e2e -- --project=checkout', 'working']]],
 ];
 
-function chatGraph(expand: Record<string, number>): { nodes: Node[]; edges: Edge[] } {
+function chatGraph(): { nodes: Node[]; edges: Edge[] } {
   const nodes: Node[] = [];
   const edges: Edge[] = [];
   const add = (node: Node, edgeKind = 'flow') => {
@@ -35,82 +35,41 @@ function chatGraph(expand: Record<string, number>): { nodes: Node[]; edges: Edge
     chat_id: 'checkout', started_at: at(240), updated_at: at(1),
     links: [{ kind: 'open_chat', label: 'Open chat', target: 'checkout' }, { kind: 'open_diff', label: 'Open changes', target: 'checkout' }] });
   add({ id: 'session:claude-code:demo', kind: 'session', rank: 2, parent: 'chat:checkout', title: 'Claude Code · claude-opus-4-5', subtitle: `${CLAUDE_TURNS.length + EARLIER} turns`,
-    status: 'done', agent: 'claude-code', model: 'claude-opus-4-5', chat_id: 'checkout', started_at: at(240), updated_at: at(44),
+    status: 'done', agent: 'claude-code', model: 'claude-opus-4-5', chat_id: 'checkout', session_id: 'claude-code:demo', started_at: at(240), updated_at: at(44),
+    stats: { turns: CLAUDE_TURNS.length + EARLIER, tools: 15, skills: 1, mcp: 1, files_changed: 3, duration_ms: 196 * 60000, cost_usd: 1.42, cost_trust: 'estimated', error_count: 0 },
     input: 'Build the checkout flow with saved addresses. Offer saved addresses first and keep the old form for new ones.',
     output: 'Arrow keys move between addresses; I started two subagents for tests and an API check.', links: [{ kind: 'open_chat', label: 'Open chat', target: 'checkout' }] });
-  const claudeShown = Math.min(CLAUDE_TURNS.length + EARLIER, expand['session:claude-code:demo'] ?? CLAUDE_TURNS.length);
-  const claudeHidden = CLAUDE_TURNS.length + EARLIER - claudeShown;
-  if (claudeHidden > 0) add({ id: 'more:session:claude-code:demo', kind: 'more', rank: 3, parent: 'session:claude-code:demo', title: `${claudeHidden} earlier turns`, subtitle: '', status: 'done',
-    expand: { key: 'session:claude-code:demo', hidden: claudeHidden, shown: claudeShown } });
-  const earlier: typeof CLAUDE_TURNS = Array.from({ length: EARLIER }, (_, i) => [`Early setup step ${i + 1}: read the cart and checkout code.`, 'Read the files and summarized them.', [['Read', `src/cart/part-${i + 1}.ts`]]]);
-  const all = [...earlier, ...CLAUDE_TURNS];
-  all.forEach(([prompt, reply, tools], index) => {
-    if (index < all.length - claudeShown) return;
-    const id = `turn:claude-${index + 1}`;
-    const minutes = 200 - index * 8;
-    add({ id, kind: 'turn', rank: 3, parent: 'session:claude-code:demo', title: `Turn ${index + 1}`, subtitle: prompt, status: 'done', input: prompt, output: reply,
-      started_at: at(minutes), updated_at: at(minutes - 5), chat_id: 'checkout' });
-    tools.forEach(([tool, input], step) => {
-      if (tool === 'Task') return;
-      const kind = tool === 'Skill' ? 'skill' : tool.startsWith('mcp__') ? 'mcp' : 'tool';
-      add({ id: `step:${id}:${step}`, kind, rank: 4, parent: id, title: kind === 'mcp' ? 'figma: get_design_context' : kind === 'skill' ? `Skill: ${input}` : tool,
-        subtitle: kind === 'skill' ? 'Skill' : input, status: 'done', input, started_at: at(minutes - 1), chat_id: 'checkout',
-        note: "The agent's log keeps what each step was asked to do, not its result.",
-        links: ['Edit', 'Write'].includes(tool) ? [{ kind: 'open_diff', label: 'Open diff', target: 'checkout' }] : [] });
-    });
-  });
-  const subTurn = `turn:claude-${all.length}`;
-  add({ id: 'subagent:checkout-sub-1', kind: 'subagent', rank: 4, parent: subTurn, title: 'Write picker keyboard tests', subtitle: 'Claude Code · claude-sonnet-4-5', status: 'working',
-    agent: 'claude-code', model: 'claude-sonnet-4-5', chat_id: 'checkout-sub-1', started_at: at(50), updated_at: at(0),
+  add({ id: 'subagent:checkout-sub-1', kind: 'subagent', rank: 3, parent: 'session:claude-code:demo', title: 'Write picker keyboard tests', subtitle: 'Claude Code · claude-sonnet-4-5', status: 'working',
+    agent: 'claude-code', model: 'claude-sonnet-4-5', chat_id: 'checkout-sub-1', session_id: 'checkout-sub-1', started_at: at(50), updated_at: at(0),
+    stats: { turns: 1, tools: 2, skills: 0, mcp: 0, files_changed: 1, duration_ms: 50 * 60000, cost_trust: 'unknown', error_count: 0 },
     input: 'Write tests for AddressPicker: arrow keys move focus, Enter picks, Escape returns to the form.', output: 'Added 5 tests. Running them now.',
     links: [{ kind: 'open_chat', label: 'Open subagent', target: 'checkout-sub-1' }] }, 'spawned');
-  add({ id: 'step:sub1:1', kind: 'tool', rank: 5, parent: 'subagent:checkout-sub-1', title: 'Write', subtitle: 'src/checkout/AddressPicker.test.tsx', status: 'done', input: 'src/checkout/AddressPicker.test.tsx', chat_id: 'checkout-sub-1' });
-  add({ id: 'step:sub1:2', kind: 'tool', rank: 5, parent: 'subagent:checkout-sub-1', title: 'Bash', subtitle: 'npm test -- AddressPicker', status: 'working', input: 'npm test -- AddressPicker', chat_id: 'checkout-sub-1' });
-  add({ id: 'subagent:checkout-sub-2', kind: 'subagent', rank: 4, parent: subTurn, title: 'Check address API for edge cases', subtitle: 'Claude Code · claude-sonnet-4-5', status: 'done',
-    agent: 'claude-code', model: 'claude-sonnet-4-5', chat_id: 'checkout-sub-2', started_at: at(49), updated_at: at(40),
+  add({ id: 'subagent:checkout-sub-2', kind: 'subagent', rank: 3, parent: 'session:claude-code:demo', title: 'Check address API for edge cases', subtitle: 'Claude Code · claude-sonnet-4-5', status: 'done',
+    agent: 'claude-code', model: 'claude-sonnet-4-5', chat_id: 'checkout-sub-2', session_id: 'checkout-sub-2', started_at: at(49), updated_at: at(40),
+    stats: { turns: 1, tools: 1, skills: 0, mcp: 0, files_changed: 0, duration_ms: 9 * 60000, cost_trust: 'unknown', error_count: 0 },
     input: 'Read the address API and list inputs that could break the picker (empty lines, very long names, missing postcode).',
     output: 'Found 3 edge cases: empty second line, names over 80 characters, and addresses without a postcode.',
     links: [{ kind: 'open_chat', label: 'Open subagent', target: 'checkout-sub-2' }] }, 'spawned');
-  add({ id: 'step:sub2:1', kind: 'tool', rank: 5, parent: 'subagent:checkout-sub-2', title: 'Read', subtitle: 'src/api/addresses.ts', status: 'done', input: 'src/api/addresses.ts', chat_id: 'checkout-sub-2' });
 
   add({ id: 'session:codex:demo', kind: 'session', rank: 2, parent: 'chat:checkout', title: 'Codex · gpt-5-codex', subtitle: `${CODEX_TURNS.length} turns`, status: 'needs_you',
-    agent: 'codex', model: 'gpt-5-codex', chat_id: 'checkout', started_at: at(43), updated_at: at(1),
+    agent: 'codex', model: 'gpt-5-codex', chat_id: 'checkout', session_id: 'codex:demo', started_at: at(43), updated_at: at(1),
+    stats: { turns: CODEX_TURNS.length, tools: 5, skills: 0, mcp: 0, files_changed: 1, duration_ms: 42 * 60000, cost_usd: 0.38, cost_trust: 'estimated', error_count: 1 },
     output: CODEX_TURNS[CODEX_TURNS.length - 1][1], links: [{ kind: 'open_chat', label: 'Open chat', target: 'checkout' }] }, 'handoff');
   edges[edges.length - 1] = { from: 'session:claude-code:demo', to: 'session:codex:demo', kind: 'handoff', at: at(43), reason: 'limit reached' };
-  CODEX_TURNS.forEach(([prompt, reply, tools], index) => {
-    const id = `turn:codex-${index + 1}`;
-    const last = index === CODEX_TURNS.length - 1;
-    const failed = tools.some(([, , state]) => state === 'error');
-    add({ id, kind: 'turn', rank: 3, parent: 'session:codex:demo', title: `Turn ${index + 1}`, subtitle: prompt, status: last ? 'needs_you' : failed ? 'error' : 'done',
-      input: prompt, output: failed ? 'npm test failed: AddressPicker > Enter picks the focused address (expected "12 Mall Road", got null)' : reply,
-      started_at: at(40 - index * 20), updated_at: at(last ? 1 : 25), chat_id: 'checkout' });
-    tools.forEach(([tool, input, state], step) => {
-      add({ id: `step:${id}:${step}`, kind: 'tool', rank: 4, parent: id, title: tool, subtitle: input, status: state === 'error' ? 'error' : state === 'working' ? 'working' : 'done',
-        input, started_at: at(38 - index * 20 - step), chat_id: 'checkout',
-        output: state === 'error' ? 'npm test failed: 1 failing, 23 passing' : undefined,
-        note: state === 'error' ? undefined : "The agent's log keeps what each step was asked to do, not its result.",
-        links: tool === 'apply_patch' ? [{ kind: 'open_diff', label: 'Open diff', target: 'checkout' }] : [] });
-    });
-    if (last) {
-      add({ id: 'permission:demo-1', kind: 'permission', rank: 4, parent: id, title: 'Permission: shell', subtitle: 'npm run e2e -- --project=checkout', status: 'needs_you',
-        approval_id: 'demo-approval-e2e', input: 'npm run e2e -- --project=checkout\n\nOpens a browser and runs the checkout end to end tests.', started_at: at(1), updated_at: new Date(Date.now() + 9 * 60000).toISOString(),
-        chat_id: 'checkout', links: [{ kind: 'approve', label: 'Approve or deny', target: 'demo-approval-e2e' }, { kind: 'open_chat', label: 'Open chat', target: 'checkout' }] }, 'waiting');
-    }
-  });
+  add({ id: 'permission:demo-1', kind: 'permission', rank: 3, parent: 'session:codex:demo', title: 'Permission: shell', subtitle: 'npm run e2e -- --project=checkout', status: 'needs_you',
+    approval_id: 'demo-approval-e2e', input: 'npm run e2e -- --project=checkout\n\nOpens a browser and runs the checkout end to end tests.', started_at: at(1), updated_at: new Date(Date.now() + 9 * 60000).toISOString(),
+    chat_id: 'checkout', links: [{ kind: 'approve', label: 'Approve or deny', target: 'demo-approval-e2e' }, { kind: 'open_chat', label: 'Open chat', target: 'checkout' }] }, 'waiting');
   add({ id: 'worker:wkr-demo-1', kind: 'worker', rank: 2, parent: 'chat:checkout', title: 'Worker · Codex', subtitle: 'Fix the flaky cart total test.', status: 'done',
     agent: 'codex', chat_id: 'flaky', started_at: at(130), updated_at: at(120), input: 'Fix the flaky cart total test.',
     output: 'The test read the total before the discount request settled. It now waits for it; 200 runs in a row pass.',
     links: [{ kind: 'open_chat', label: 'Open worker chat', target: 'flaky' }, { kind: 'open_graph', label: 'Open its graph', target: 'flaky' }] }, 'spawned');
+  add({ id: 'result:pr:128', kind: 'result', rank: 3, parent: 'worker:wkr-demo-1', title: 'PR #128', subtitle: 'https://github.com/acme/storefront/pull/128', status: 'done',
+    chat_id: 'checkout', links: [{ kind: 'open_url', label: 'Open PR #128', target: 'https://github.com/acme/storefront/pull/128' }] });
   return { nodes, edges };
 }
 
-function allGraph(expand: Record<string, number>): { nodes: Node[]; edges: Edge[] } {
-  const chat = chatGraph(expand);
-  const nodes = chat.nodes.filter((n) => !(n.kind === 'turn' && /claude-(\d+)/.test(n.id) && Number(/claude-(\d+)/.exec(n.id)![1]) < 10));
-  const keep = new Set(nodes.map((n) => n.id));
-  const kept = nodes.filter((n) => !n.parent || keep.has(n.parent));
-  const ids = new Set(kept.map((n) => n.id));
-  const edges = chat.edges.filter((e) => ids.has(e.from) && ids.has(e.to));
+function allGraph(): { nodes: Node[]; edges: Edge[] } {
+  const chat = chatGraph();
   const plan: Node[] = [
     { id: 'task:plan:plan-demo', kind: 'task', rank: 0, title: 'Plan: Saved addresses polish', subtitle: '1 of 3 steps done', status: 'working' },
     { id: 'plan-step:w2', kind: 'worker', rank: 1, parent: 'task:plan:plan-demo', title: 'Worker 2', subtitle: 'Swap the old form for the picker in every place found', status: 'working', agent: 'claude-code', chat_id: 'checkout-sub-4',
@@ -120,14 +79,12 @@ function allGraph(expand: Record<string, number>): { nodes: Node[]; edges: Edge[
     { id: 'task:prompt:pipeline', kind: 'task', rank: 0, title: 'Your request', subtitle: 'Clean up the deploy pipeline', status: 'error', input: 'Clean up the deploy pipeline and drop the unused staging job.' },
     { id: 'chat:pipeline', kind: 'chat', rank: 1, parent: 'task:prompt:pipeline', title: 'Clean up deploy pipeline', subtitle: 'infra', status: 'error', chat_id: 'pipeline',
       links: [{ kind: 'open_chat', label: 'Open chat', target: 'pipeline' }] },
-    { id: 'session:antigravity:demo', kind: 'session', rank: 2, parent: 'chat:pipeline', title: 'Antigravity · gemini-3-pro', subtitle: '3 turns', status: 'error', agent: 'antigravity', chat_id: 'pipeline',
+    { id: 'session:antigravity:demo', kind: 'session', rank: 2, parent: 'chat:pipeline', title: 'Antigravity · gemini-3-pro', subtitle: '3 turns', status: 'error', agent: 'antigravity', chat_id: 'pipeline', session_id: 'antigravity:demo',
+      stats: { turns: 3, tools: 4, skills: 0, mcp: 0, files_changed: 1, duration_ms: 14 * 60000, cost_trust: 'unknown', error_count: 1 },
       output: 'Usage limit reached: Gemini 3 Pro quota exhausted. It resets at 18:00.' },
-    { id: 'turn:agy-3', kind: 'turn', rank: 3, parent: 'session:antigravity:demo', title: 'Turn 3', subtitle: 'Drop the unused staging job', status: 'error', chat_id: 'pipeline',
-      input: 'Drop the unused staging job', output: 'Usage limit reached: Gemini 3 Pro quota exhausted. It resets at 18:00.' },
-    { id: 'step:agy-3:1', kind: 'tool', rank: 4, parent: 'turn:agy-3', title: 'run_command', subtitle: 'git rm .github/workflows/staging.yml', status: 'done', input: 'git rm .github/workflows/staging.yml', chat_id: 'pipeline' },
   ];
   const planEdges: Edge[] = plan.filter((n) => n.parent).map((n) => ({ from: n.parent!, to: n.id, kind: n.kind === 'worker' ? 'spawned' : 'flow' }));
-  return { nodes: [...kept, ...plan], edges: [...edges, ...planEdges] };
+  return { nodes: [...chat.nodes, ...plan], edges: [...chat.edges, ...planEdges] };
 }
 
 /** The demo's answer to `agent_graph`. */
@@ -136,25 +93,16 @@ export function demoAgentGraph(request: Record<string, unknown>): Record<string,
   const all = request.scope === 'all-active';
   const id = String(request.session_id || '');
   const compact = typeof window !== 'undefined' && (window as unknown as Record<string, unknown>).__readmeCompactGraph === true;
-  const { nodes, edges } = all ? allGraph(expand) : id === 'checkout' ? chatGraph(expand) : {
+  const { nodes, edges } = all ? allGraph() : id === 'checkout' ? chatGraph() : {
     nodes: [
       { id: `chat:${id}`, kind: 'chat', rank: 1, title: 'This chat', subtitle: '', status: 'done', chat_id: id, links: [{ kind: 'open_chat', label: 'Open chat', target: id }] },
-      { id: `session:${id}`, kind: 'session', rank: 2, parent: `chat:${id}`, title: 'Codex · gpt-5-codex', subtitle: '1 turn', status: 'done', agent: 'codex', chat_id: id },
-      { id: `turn:${id}:1`, kind: 'turn', rank: 3, parent: `session:${id}`, title: 'Turn 1', subtitle: 'Fix the flaky cart total test.', status: 'done', input: 'Fix the flaky cart total test.', output: 'Report written.' },
+      { id: `session:${id}`, kind: 'session', rank: 2, parent: `chat:${id}`, title: 'Codex · gpt-5-codex', subtitle: '1 turn', status: 'done', agent: 'codex', chat_id: id, session_id: id,
+        stats: { turns: 1, tools: 2, skills: 0, mcp: 0, files_changed: 1, duration_ms: 120000, cost_trust: 'unknown', error_count: 0 } },
     ],
-    edges: [{ from: `chat:${id}`, to: `session:${id}`, kind: 'flow' }, { from: `session:${id}`, to: `turn:${id}:1`, kind: 'flow' }],
+    edges: [{ from: `chat:${id}`, to: `session:${id}`, kind: 'flow' }],
   };
-  // README clip only: a small tree (three Claude Code turns, no subagents) so it fits the frame at a readable zoom.
   if (compact && !all && id === 'checkout') {
-    const gone = new Set<string>();
-    for (const n of nodes) {
-      const turn = /^turn:claude-(\d+)$/.exec(n.id);
-      if (n.kind === 'more' || n.kind === 'subagent' || (turn && Number(turn[1]) < 10) || (n.parent && gone.has(n.parent))) gone.add(n.id);
-      if (/^step:turn:(claude-10:1|claude-11:[02]|claude-12:[01]|codex-1:0|codex-2:[01])$/.test(n.id)) gone.add(n.id);
-    }
-    const session = nodes.find((n) => n.id === 'session:claude-code:demo');
-    if (session) session.subtitle = '3 turns';
-    gone.add('task:prompt:checkout');
+    const gone = new Set<string>(['task:prompt:checkout', 'subagent:checkout-sub-1', 'subagent:checkout-sub-2']);
     const chat = nodes.find((n) => n.id === 'chat:checkout');
     if (chat) delete chat.parent;
     for (let i = nodes.length - 1; i >= 0; i--) if (gone.has(nodes[i].id)) nodes.splice(i, 1);
@@ -163,4 +111,80 @@ export function demoAgentGraph(request: Record<string, unknown>): Record<string,
   const counts: Record<string, number> = {};
   for (const n of nodes) counts[n.kind] = (counts[n.kind] ?? 0) + 1;
   return { scope: all ? 'all' : 'chat', revision: `demo-${JSON.stringify(expand)}`, generated_at: new Date().toISOString(), nodes, edges, counts, truncated: false, more_chats: 0, expand_step: 40 };
+}
+
+/** The demo's answer to `agent_graph_session` for the side panel. */
+export function demoAgentGraphSession(request: Record<string, unknown>): Record<string, unknown> {
+  const sid = String(request.session_id || '').replace(/^(session|subagent):/, '');
+  if (sid === 'claude-code:demo') {
+    const earlier: typeof CLAUDE_TURNS = Array.from({ length: EARLIER }, (_, i) => [`Early setup step ${i + 1}: read the cart and checkout code.`, 'Read the files and summarized them.', [['Read', `src/cart/part-${i + 1}.ts`]]]);
+    const all = [...earlier, ...CLAUDE_TURNS];
+    return {
+      type: 'agent_graph_session',
+      session_id: sid,
+      agent: 'claude-code',
+      model: 'claude-opus-4-5',
+      hidden_turns: 0,
+      turns: all.map(([prompt, reply, tools], index) => ({
+        id: `turn:claude-${index + 1}`,
+        title: `Turn ${index + 1}`,
+        status: 'done',
+        started_at: at(200 - index * 8),
+        prompt,
+        reply,
+        steps: tools.filter(([t]) => t !== 'Task').map(([tool, input], step) => {
+          const kind = tool === 'Skill' ? 'skill' : tool.startsWith('mcp__') ? 'mcp' : 'tool';
+          return {
+            id: `step:claude-${index + 1}:${step}`,
+            kind,
+            title: kind === 'mcp' ? 'figma: get_design_context' : kind === 'skill' ? `Skill: ${input}` : tool,
+            subtitle: kind === 'skill' ? tool : input,
+            status: 'done',
+            started_at: at(199 - index * 8),
+            input,
+            edits_files: ['Edit', 'Write'].includes(tool),
+          };
+        }),
+      })),
+    };
+  }
+  if (sid === 'codex:demo') {
+    return {
+      type: 'agent_graph_session',
+      session_id: sid,
+      agent: 'codex',
+      model: 'gpt-5-codex',
+      hidden_turns: 0,
+      turns: CODEX_TURNS.map(([prompt, reply, tools], index) => {
+        const last = index === CODEX_TURNS.length - 1;
+        const failed = tools.some(([, , state]) => state === 'error');
+        return {
+          id: `turn:codex-${index + 1}`,
+          title: `Turn ${index + 1}`,
+          status: last ? 'needs_you' : failed ? 'error' : 'done',
+          started_at: at(40 - index * 20),
+          prompt,
+          reply,
+          error: failed ? 'npm test failed: AddressPicker > Enter picks the focused address' : undefined,
+          steps: tools.map(([tool, input, state], step) => ({
+            id: `step:codex-${index + 1}:${step}`,
+            kind: 'tool',
+            title: tool,
+            subtitle: input,
+            status: state === 'error' ? 'error' : state === 'working' ? 'working' : 'done',
+            started_at: at(38 - index * 20 - step),
+            input,
+            output: state === 'error' ? 'npm test failed: 1 failing, 23 passing' : undefined,
+            edits_files: tool === 'apply_patch',
+          })),
+        };
+      }),
+    };
+  }
+  return {
+    type: 'agent_graph_session',
+    session_id: sid,
+    hidden_turns: 0,
+    turns: [{ id: `turn:${sid}:1`, title: 'Turn 1', status: 'done', started_at: at(10), prompt: 'Inspect and update the target files.', reply: 'Done.', steps: [] }],
+  };
 }
