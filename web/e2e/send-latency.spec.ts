@@ -48,8 +48,14 @@ async function phone(browser: Browser, daemon: Daemon, profile: Profile): Promis
     for (const s of body.sessions || []) s.managed = true;
     return route.fulfill({ response, json: body });
   });
-  const sessions = await (await fetch(`${daemon.base}/api/v1/sessions`, { headers: { Authorization: `Bearer ${daemon.token}` } })).json() as { sessions?: { id: string; title?: string }[] } | { id: string }[];
-  const list = Array.isArray(sessions) ? sessions : sessions.sessions || [];
+  // The daemon indexes the seeded log after it starts listening, and a long log takes longer on a
+  // slow runner, so wait for the chat to be listed instead of reading the list once.
+  let list: { id: string; title?: string }[] = [];
+  await expect.poll(async () => {
+    const sessions = await (await fetch(`${daemon.base}/api/v1/sessions`, { headers: { Authorization: `Bearer ${daemon.token}` } })).json() as { sessions?: { id: string; title?: string }[] } | { id: string }[];
+    list = Array.isArray(sessions) ? sessions : sessions.sessions || [];
+    return list.length;
+  }, { timeout: 60_000 }).toBeGreaterThan(0);
   const chat = list.find((s) => /claude/i.test(JSON.stringify(s))) || list[0];
   if (process.env.NOYCE_LATENCY_REPORT) {
     page.on('requestfinished', async (request) => {

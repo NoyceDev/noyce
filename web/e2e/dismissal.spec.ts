@@ -21,7 +21,7 @@ for (const width of [1440, 390]) {
     if (width === 390) await page.getByRole('button', { name: 'Chats', exact: true }).click();
     await page.locator('.chat-row').first().click();
     const selectors = ['.titlebar .chat-actions'];
-    if (width === 1440) selectors.push('.titlebar .move-workspace-pane', '.add-pane', '.chat-approval-settings');
+    if (width === 1440) selectors.push('.titlebar .move-workspace-pane', '.add-pane', 'approvals');
     for (const selector of selectors) {
       if (selector === '.add-pane') {
         // The Add pane menu is a button with a popup, not a details element.
@@ -32,6 +32,17 @@ for (const width of [1440, 390]) {
         await page.mouse.click(2, 2);
         await expect(trigger).toHaveAttribute('aria-expanded', 'false');
         await expect(page.getByRole('group', { name: 'Add pane' })).toHaveCount(0);
+        continue;
+      }
+      if (selector === 'approvals') {
+        // Approval settings moved into the composer (#623): a button with a popup menu.
+        const trigger = page.getByRole('button', { name: 'Approval settings', exact: true });
+        await trigger.click();
+        await expect(trigger).toHaveAttribute('aria-expanded', 'true');
+        await expect(page.getByRole('menu', { name: 'Approval settings' })).toBeVisible();
+        await page.mouse.click(2, 2);
+        await expect(trigger).toHaveAttribute('aria-expanded', 'false');
+        await expect(page.getByRole('menu', { name: 'Approval settings' })).toHaveCount(0);
         continue;
       }
       const menu = page.locator(selector).first();
