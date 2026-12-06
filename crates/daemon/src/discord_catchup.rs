@@ -8,7 +8,7 @@
 //! It never reads further back than [`MAX_LOOKBACK_HOURS`], nor from before this computer took
 //! the bot over from another one, so it never answers what the other computer already did.
 
-use crate::bot_inbound::{Creds, Endpoints};
+use crate::bot_inbound::{Creds, Endpoints, set_status};
 use crate::bots::{BotConnector, BotTask, ConnectorKind};
 use noyce_store::Database;
 use std::sync::Arc;
@@ -129,20 +129,37 @@ pub(crate) async fn catch_up(
     let client = crate::bot_inbound::http();
     let api = endpoints.discord_api.trim_end_matches('/').to_owned();
     let after = snowflake_at(start);
+    let mut failed: Vec<String> = Vec::new();
     for place in places {
         let url = format!("{api}/channels/{place}");
-        let Ok(channel) =
-            crate::discord::call(&client, reqwest::Method::GET, &url, &token, None).await
-        else {
-            continue;
-        };
+        let channel =
+            match crate::discord::call(&client, reqwest::Method::GET, &url, &token, None).await {
+                Ok(channel) => channel,
+                Err(error) => {
+                    failed.push(format!("channel {place}: {}", error.text()));
+                    continue;
+                }
+            };
         let direct = channel["type"] == 1;
+        // The bot's role may not be known yet (catch-up starts before the server list
+        // arrives), so learn it here; a mention of the role then counts.
+        if let Some(guild) = channel["guild_id"].as_str() {
+            let url = format!("{api}/guilds/{guild}/roles");
+            if let Ok(roles) =
+                crate::discord::call(&client, reqwest::Method::GET, &url, &token, None).await
+            {
+                crate::discord::learn_bot_roles(&serde_json::json!({ "roles": roles }), &bot_id);
+            }
+        }
         let url = format!("{api}/channels/{place}/messages?after={after}&limit={PAGE}");
-        let Ok(messages) =
-            crate::discord::call(&client, reqwest::Method::GET, &url, &token, None).await
-        else {
-            continue;
-        };
+        let messages =
+            match crate::discord::call(&client, reqwest::Method::GET, &url, &token, None).await {
+                Ok(messages) => messages,
+                Err(error) => {
+                    failed.push(format!("messages in {place}: {}", error.text()));
+                    continue;
+                }
+            };
         let mut list = messages.as_array().cloned().unwrap_or_default();
         // Discord lists newest first; oldest first keeps threads in order.
         list.reverse();
@@ -154,7 +171,8 @@ pub(crate) async fn catch_up(
                     message["guild_id"] = serde_json::Value::from("server");
                 }
             }
-            let Some(mut inbound) = crate::discord::parse_message(&message, &bot_id) else {
+            let Some(mut inbound) = crate::discord::parse_or_log(&message, &bot_id, "catch-up")
+            else {
                 continue;
             };
             inbound.posted_at = message["timestamp"]
@@ -170,6 +188,23 @@ pub(crate) async fn catch_up(
             }
         }
     }
+    set_status(ConnectorKind::Discord, |status| {
+        status.catch_up_note = catch_up_note(&failed);
+    });
     mark_listening(&*db.lock().await);
     done.store(true, Ordering::SeqCst);
+}
+
+/// What the Bots screen says when catch-up could not read some places, with what to do.
+pub(crate) fn catch_up_note(failed: &[String]) -> Option<String> {
+    for place in failed {
+        tracing::warn!("discord catch-up could not read {place}");
+    }
+    (!failed.is_empty()).then(|| {
+        format!(
+            "Noyce could not check {} for messages sent while it was away ({}). Make sure the bot can View Channels and Read Message History there, then restart Noyce or choose Test to try again.",
+            if failed.len() == 1 { "one channel".to_owned() } else { format!("{} channels", failed.len()) },
+            failed.join("; ")
+        )
+    })
 }

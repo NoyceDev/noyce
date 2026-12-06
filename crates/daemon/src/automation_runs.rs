@@ -684,16 +684,25 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>) -> Result<(), String> {
                     let screen = noyce_pty::setup_blocker(&record).await;
                     run.limit_hit = noyce_pty::limit_message(&record).await.is_some();
                     let used_token = noyce_pty::claude_token::launched_with(&run.session_id);
+                    let auth_failed = noyce_pty::auth_failed(&record).await;
                     if used_token
                         && !run.token_fallback
                         && crate::claude_token::retry_due(
                             &run.request.agent,
                             used_token,
                             run.token_fallback,
-                            noyce_pty::auth_failed(&record).await,
+                            auth_failed,
                         )
                     {
                         restart_without_token(db, &mut run, &record).await;
+                        save_one(&*db.lock().await, &run)?;
+                        continue;
+                    }
+                    // The agent said its sign-in was refused and is no longer working: the run
+                    // cannot finish, so it fails now with the sign-in step instead of waiting.
+                    if auth_failed && busy != Some(true) {
+                        run.status = RunStatus::Failed;
+                        run.error = Some(crate::vendor_limits::signed_out_run(&run.request.agent));
                         save_one(&*db.lock().await, &run)?;
                         continue;
                     }

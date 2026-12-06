@@ -87,6 +87,24 @@ pub fn signed_out(id: &str) -> String {
     )
 }
 
+/// Why a run stopped when its agent's sign-in was refused, with the step that fixes it. The
+/// same sentence for every agent; an agent without a source gets a general step.
+#[must_use]
+pub fn signed_out_run(agent: &str) -> String {
+    source(agent).map_or_else(
+        || {
+            "The agent is signed out on this computer. Sign in to it again, then ask again."
+                .to_owned()
+        },
+        |source| {
+            format!(
+                "{} is signed out on this computer. {}, then ask again.",
+                source.name, source.login
+            )
+        },
+    )
+}
+
 /// When each provider last stored a reading from its exact-limits source.
 static LAST_OK: std::sync::Mutex<
     std::collections::BTreeMap<String, chrono::DateTime<chrono::Utc>>,
@@ -1091,6 +1109,17 @@ mod tests {
 #[cfg(test)]
 mod source_tests {
     use super::*;
+
+    #[test]
+    fn a_signed_out_run_names_the_agent_and_the_sign_in_step() {
+        assert_eq!(
+            signed_out_run("claude-code"),
+            "Claude is signed out on this computer. Run `claude auth login` in a terminal, then ask again."
+        );
+        assert!(signed_out_run("codex").contains("codex login"));
+        assert!(signed_out_run("agy").contains("Antigravity"));
+        assert!(signed_out_run("opencode").contains("Sign in to it again"));
+    }
 
     #[test]
     fn every_provider_has_one_source_and_one_signed_out_shape() {
