@@ -16,6 +16,107 @@ use tokio::sync::Mutex;
 /// Each one is polled every five minutes whether or not its agent is running, so an idle
 /// account still shows a fresh reading and an early provider reset.
 pub const PROVIDERS: [&str; 3] = ["claude", "codex", "antigravity"];
+
+/// One exact-limits source. Every provider goes through the same poll, the same signed-out
+/// message and the same "fallback credential" answer; only these fields differ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Source {
+    /// Opt-in name (`noyce limits enable <id>`).
+    pub id: &'static str,
+    /// Name shown to people.
+    pub name: &'static str,
+    /// What to do when the agent's own sign-in is missing or refused.
+    pub login: &'static str,
+    /// Whether a second credential could read limits when the normal sign-in is gone, and why
+    /// not. No provider has one today; see each entry.
+    pub fallback: &'static str,
+    /// Whether Noyce may ask the agent's own CLI to renew the sign-in before it expires.
+    pub cli_refresh: bool,
+}
+
+/// The sources, in [`PROVIDERS`] order.
+pub const SOURCES: [Source; 3] = [
+    Source {
+        id: "claude",
+        name: "Claude",
+        login: "Run `claude auth login` in a terminal",
+        // Checked live 2026-12-06: the usage endpoint answers 403 `oauth_scope_insufficient`
+        // (needs `user:profile`) to a `claude setup-token` token.
+        fallback: "The long-lived token in Settings > Agents only starts runs and cannot read limits.",
+        cli_refresh: true,
+    },
+    Source {
+        id: "codex",
+        name: "Codex",
+        login: "Run `codex login` in a terminal",
+        fallback: "Codex has no second sign-in that can read limits.",
+        cli_refresh: false,
+    },
+    Source {
+        id: "antigravity",
+        name: "Antigravity",
+        login: "Open Antigravity and sign in",
+        fallback: "Antigravity has no second sign-in that can read limits.",
+        cli_refresh: false,
+    },
+];
+
+/// The source for an opt-in name or a quota provider alias (`claude-code`, `agy`).
+#[must_use]
+pub fn source(id: &str) -> Option<&'static Source> {
+    let id = match id {
+        "claude-code" => "claude",
+        "agy" => "antigravity",
+        other => other,
+    };
+    SOURCES.iter().find(|source| source.id == id)
+}
+
+/// The one signed-out reason for every provider: what happened, the recovery step, and whether
+/// another credential could have stood in.
+#[must_use]
+pub fn signed_out(id: &str) -> String {
+    source(id).map_or_else(
+        || "Signed out, so limits cannot refresh.".to_owned(),
+        |source| {
+            format!(
+                "{} is signed out, so limits cannot refresh. {}; limits update within five minutes. {}",
+                source.name, source.login, source.fallback
+            )
+        },
+    )
+}
+
+/// When each provider last stored a reading from its exact-limits source.
+static LAST_OK: std::sync::Mutex<
+    std::collections::BTreeMap<String, chrono::DateTime<chrono::Utc>>,
+> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// Settings rows: the same fields for every provider.
+#[must_use]
+pub fn view() -> serde_json::Value {
+    let last = LAST_OK.lock().map(|last| last.clone()).unwrap_or_default();
+    serde_json::Value::Array(
+        SOURCES
+            .iter()
+            .map(|source| {
+                serde_json::json!({
+                    "id": source.id,
+                    "name": source.name,
+                    "enabled": enabled(source.id),
+                    "last_refreshed": last.get(source.id).map(chrono::DateTime::to_rfc3339),
+                    "issue": issue(source.id),
+                    "fallback": source.fallback,
+                })
+            })
+            .collect(),
+    )
+}
+
+/// Fetches one provider now and stores the outcome (used right after it is turned on).
+pub async fn refresh_now(db: &Arc<Mutex<Database>>, provider: &str) {
+    record_outcome(db, provider, check(provider).await).await;
+}
 const POLL: Duration = Duration::from_secs(300);
 
 fn consent_path() -> PathBuf {
@@ -59,7 +160,7 @@ pub fn set_enabled(provider: &str, on: bool) -> std::io::Result<()> {
 }
 
 fn refresh_enabled_in(path: &Path, provider: &str) -> bool {
-    provider == "claude"
+    source(provider).is_some_and(|source| source.cli_refresh)
         && enabled_in(path, provider)
         && read_consent(path)
             .and_then(|value| value.get("claude_refresh").cloned())
@@ -197,11 +298,7 @@ static POOL_MEMBERS: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex:
 
 /// Quota rows name Claude `claude-code`; the opt-in name is `claude`.
 fn issue_key(provider: &str) -> &str {
-    if provider == "claude-code" {
-        "claude"
-    } else {
-        provider
-    }
+    source(provider).map_or(provider, |source| source.id)
 }
 
 pub(crate) fn record_issue(provider: &str, reason: Option<String>) {
@@ -264,15 +361,13 @@ async fn record_outcome(
         tracing::warn!("{provider} limits could not be stored");
         record_issue(provider, Some("Limits could not be stored".to_owned()));
     } else {
+        if let Ok(mut last) = LAST_OK.lock() {
+            last.insert(issue_key(provider).to_owned(), now);
+        }
         let partial = PARTIAL_ISSUE.lock().ok().and_then(|mut p| p.take());
         record_issue(provider, partial);
     }
 }
-
-/// Shown when the normal Claude login is missing, blank or refused. The long-lived token saved
-/// in Settings cannot stand in: Claude gives it inference scope only, and the usage endpoint
-/// answers 403 (`user:profile` scope required), checked live on 2026-12-06.
-pub(crate) const CLAUDE_SIGNED_OUT: &str = "Claude is signed out, so limits cannot refresh. Run `claude auth login` in a terminal; limits update within five minutes. The long-lived token in Settings > Agents only starts runs and cannot read limits.";
 
 fn claude_access_token() -> Result<String, String> {
     claude_access_token_in(&claude_config_dir(), chrono::Utc::now().timestamp_millis())
@@ -280,7 +375,7 @@ fn claude_access_token() -> Result<String, String> {
 
 fn claude_oauth_in(dir: &Path) -> Result<serde_json::Value, String> {
     let file = noyce_platform::read_from_offset(&dir.join(".credentials.json"), 0)
-        .map_err(|_| CLAUDE_SIGNED_OUT.to_owned())?
+        .map_err(|_| signed_out("claude"))?
         .bytes;
     serde_json::from_slice::<serde_json::Value>(&file)
         .ok()
@@ -314,7 +409,7 @@ fn claude_access_token_in(dir: &Path, now_ms: i64) -> Result<String, String> {
         .map(str::to_owned)
         // Claude Code blanks the token when it signs out; sending an empty bearer would only
         // come back as a vague HTTP error.
-        .ok_or_else(|| CLAUDE_SIGNED_OUT.to_owned())
+        .ok_or_else(|| signed_out("claude"))
 }
 
 /// Host reading plus one per signed-in account in each running WSL distro. A distro is its own
@@ -392,7 +487,7 @@ async fn fetch_claude_with(
         .map_err(|error| format!("Claude limits request failed: {error}"))?;
     let status = response.status();
     if status == reqwest::StatusCode::UNAUTHORIZED {
-        return Err(CLAUDE_SIGNED_OUT.to_owned());
+        return Err(signed_out("claude"));
     }
     if !status.is_success() {
         return Err(format!(
@@ -410,8 +505,6 @@ async fn fetch_claude_with(
     ))
 }
 
-const CODEX_SIGNED_OUT: &str = "Codex is signed out, so limits cannot refresh. Run `codex login` in a terminal; limits update within five minutes.";
-
 fn codex_home() -> PathBuf {
     std::env::var_os("CODEX_HOME")
         .filter(|dir| !dir.is_empty())
@@ -425,10 +518,10 @@ fn codex_home() -> PathBuf {
 /// Codex rotates its refresh token itself the next time it runs.
 fn codex_credentials_in(dir: &Path) -> Result<(String, String), String> {
     let bytes = noyce_platform::read_from_offset(&dir.join("auth.json"), 0)
-        .map_err(|_| CODEX_SIGNED_OUT.to_owned())?
+        .map_err(|_| signed_out("codex"))?
         .bytes;
-    let auth = serde_json::from_slice::<serde_json::Value>(&bytes)
-        .map_err(|_| CODEX_SIGNED_OUT.to_owned())?;
+    let auth =
+        serde_json::from_slice::<serde_json::Value>(&bytes).map_err(|_| signed_out("codex"))?;
     let tokens = auth.get("tokens").filter(|tokens| tokens.is_object());
     if tokens.is_none()
         && auth
@@ -447,7 +540,7 @@ fn codex_credentials_in(dir: &Path) -> Result<(String, String), String> {
     };
     match (field("access_token"), field("account_id")) {
         (Some(token), Some(account)) => Ok((token, account)),
-        _ => Err(CODEX_SIGNED_OUT.to_owned()),
+        _ => Err(signed_out("codex")),
     }
 }
 
@@ -465,9 +558,7 @@ async fn fetch_codex(client: &reqwest::Client) -> Result<Vec<QuotaSnapshot>, Str
         .map_err(|error| format!("Codex limits request failed: {error}"))?;
     let status = response.status();
     if status == reqwest::StatusCode::UNAUTHORIZED {
-        return Err(
-            "Codex sign-in expired, so limits cannot refresh. Start Codex once to renew it, or run `codex login` in a terminal.".to_owned(),
-        );
+        return Err(signed_out("codex"));
     }
     if !status.is_success() {
         return Err(format!(
@@ -961,7 +1052,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         assert_eq!(
             claude_access_token_in(dir.path(), NOW_MS),
-            Err(CLAUDE_SIGNED_OUT.to_owned())
+            Err(signed_out("claude"))
         );
         std::fs::write(
             dir.path().join(".credentials.json"),
@@ -970,17 +1061,14 @@ mod tests {
         )
         .expect("credentials");
         let reason = claude_access_token_in(dir.path(), NOW_MS).expect_err("signed out");
-        assert_eq!(reason, CLAUDE_SIGNED_OUT);
+        assert_eq!(reason, signed_out("claude"));
         assert!(reason.contains("claude auth login"));
     }
 
     #[test]
     fn codex_credentials_come_from_its_chatgpt_sign_in() {
         let dir = tempfile::tempdir().expect("temp dir");
-        assert_eq!(
-            codex_credentials_in(dir.path()),
-            Err(CODEX_SIGNED_OUT.to_owned())
-        );
+        assert_eq!(codex_credentials_in(dir.path()), Err(signed_out("codex")));
         let write = |value: serde_json::Value| {
             std::fs::write(dir.path().join("auth.json"), value.to_string()).expect("auth");
         };
@@ -997,5 +1085,25 @@ mod tests {
             codex_credentials_in(dir.path()),
             Ok(("test-token".to_owned(), "acct".to_owned()))
         );
+    }
+}
+
+#[cfg(test)]
+mod source_tests {
+    use super::*;
+
+    #[test]
+    fn every_provider_has_one_source_and_one_signed_out_shape() {
+        assert_eq!(SOURCES.map(|source| source.id), PROVIDERS);
+        for source in SOURCES {
+            let message = signed_out(source.id);
+            assert!(message.starts_with(&format!("{} is signed out", source.name)));
+            assert!(message.contains(source.login) && message.ends_with(source.fallback));
+            assert!(!message.contains('\u{2014}'));
+        }
+        assert_eq!(source("claude-code").map(|s| s.id), Some("claude"));
+        assert_eq!(source("agy").map(|s| s.id), Some("antigravity"));
+        let rows = view();
+        assert_eq!(rows.as_array().map(Vec::len), Some(PROVIDERS.len()));
     }
 }

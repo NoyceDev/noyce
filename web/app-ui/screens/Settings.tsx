@@ -34,6 +34,7 @@ import { SlackSettings } from './SlackSettings';
 import { DiscordSettings } from './DiscordSettings';
 import { McpServersSettings } from './McpServersSettings';
 import { ClaudeTokenSettings } from './ClaudeTokenSettings';
+import { LimitsSettings } from './LimitsSettings';
 import { useDataChanged, type ChangeFeed } from '../data/changes';
 import { deleteAccount, exportAccountData } from '../data/account-privacy';
 import { saveToDevice } from '../ui/save';
@@ -476,6 +477,7 @@ function Agents({ api }: { api: DesktopApi }) {
           })}
         </Group>
       ))}
+      <LimitsSettings api={api} />
       <ClaudeTokenSettings api={api} />
       {(status.value?.providers || []).some((p) => !p.ready || p.steps.some((s) => s.state !== 'done')) && (
         <Group>
