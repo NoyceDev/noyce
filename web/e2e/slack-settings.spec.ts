@@ -64,7 +64,7 @@ test('Settings > Slack connects, searches channels, toggles events, and sends a 
   await page.getByRole('button', { name: 'Settings' }).click();
   await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Slack' }).click();
 
-  await expect(page.getByText('Not connected')).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Connection' }).getByText('Not connected')).toBeVisible();
   await page.locator('#slack-secret-input').fill('xoxb-mock-token-12345');
   await page.getByRole('region', { name: 'Connection' }).getByRole('button', { name: 'Test connection' }).click();
   await expect(page.getByText('Connection verified for Acme Eng.')).toBeVisible();

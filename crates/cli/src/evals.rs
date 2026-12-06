@@ -108,6 +108,6 @@ mod tests {
         let text = super::render(&report);
         assert!(text.contains("[PASS]") && !text.contains("[FAIL]"));
         assert!(text.contains("By receiving provider") && text.contains("[EST]"));
-        assert!(text.contains("long-session") && text.contains("Total: 9/9 passed"));
+        assert!(text.contains("long-session") && text.contains("Total: 10/10 passed"));
     }
 }

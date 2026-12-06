@@ -431,9 +431,24 @@ pub(crate) fn candidates(primary: Option<Writer>, order: &[String]) -> Vec<Write
     list
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Lets a test treat every writer's CLI as installed, so its result does not depend on
+    /// which agent CLIs the machine running the tests happens to have.
+    pub(crate) static ASSUME_INSTALLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn program_installed(writer: Writer) -> bool {
+    #[cfg(test)]
+    if ASSUME_INSTALLED.with(std::cell::Cell::get) {
+        return true;
+    }
+    noyce_platform::executables::executable_available(writer.program())
+}
+
 /// Why an agent is skipped before it runs: not installed, or its usage limit is used up.
 pub(crate) async fn unavailable(db: &Mutex<Database>, writer: Writer) -> Option<String> {
-    if !noyce_platform::executables::executable_available(writer.program()) {
+    if !program_installed(writer) {
         return Some(format!("{} is not installed", writer.label()));
     }
     let snapshots = db.lock().await.get_latest_quota_snapshots().ok()?;

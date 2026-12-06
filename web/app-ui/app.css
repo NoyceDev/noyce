@@ -1196,8 +1196,8 @@ span.diff-ln { cursor: default; }
   .file-editor[data-highlight] .file-edit { color: CanvasText; caret-color: CanvasText; }
 }
 .diff-head .btn { flex-shrink: 0; }
-.mention-menu { max-height: min(50vh, 380px); overflow-y: auto; }
-.slash-menu { max-height: min(50vh, 400px); overflow-y: auto; overflow-x: hidden; }
+.menu.mention-menu { max-height: min(50vh, 380px); overflow-y: auto; }
+.menu.slash-menu { max-height: min(50vh, 400px); overflow-y: auto; overflow-x: hidden; }
 .slash-item .grow { display: flex; flex-direction: column; gap: 2px; }
 .slash-item .sub { font-size: var(--t-small); }
 .limits-pop { padding: 10px 12px; display: flex; flex-direction: column; gap: 12px; }

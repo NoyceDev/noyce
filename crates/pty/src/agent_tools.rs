@@ -1340,18 +1340,25 @@ mod tests {
             custom_claude_dir.join(".claude.json")
         );
 
-        // Codex: ~/.codex/config.toml
+        // Codex: $CODEX_HOME/config.toml, else ~/.codex/config.toml
+        let env_dir = |name: &str| {
+            std::env::var_os(name)
+                .filter(|v| !v.is_empty())
+                .map(std::path::PathBuf::from)
+        };
         assert_eq!(
             locations.codex,
-            home.path().join(".codex").join("config.toml")
+            env_dir("CODEX_HOME")
+                .unwrap_or_else(|| home.path().join(".codex"))
+                .join("config.toml")
         );
 
-        // OpenCode: ~/.config/opencode/opencode.json(c)
+        // OpenCode: $XDG_CONFIG_HOME/opencode/opencode.json(c), else ~/.config/opencode/...
+        // (GitHub's Linux runners set XDG_CONFIG_HOME.)
         assert!(
             locations.opencode.contains(
-                &home
-                    .path()
-                    .join(".config")
+                &env_dir("XDG_CONFIG_HOME")
+                    .unwrap_or_else(|| home.path().join(".config"))
                     .join("opencode")
                     .join("opencode.json")
             )
@@ -1376,10 +1383,19 @@ mod tests {
             });
         }
         assert!(!claude_path.exists());
-        assert!(!locations.codex.exists());
+        // Checked under the temp home: CODEX_HOME or XDG_CONFIG_HOME may point at this machine's real
+        // folders, which can already hold the user's own files.
+        assert!(!home.path().join(".codex").join("config.toml").exists());
         assert!(!locations.gemini_settings.exists());
-        for p in &locations.opencode {
-            assert!(!p.exists());
+        for name in ["opencode.json", "opencode.jsonc"] {
+            assert!(
+                !home
+                    .path()
+                    .join(".config")
+                    .join("opencode")
+                    .join(name)
+                    .exists()
+            );
         }
         assert!(!locations.antigravity.exists());
     }
