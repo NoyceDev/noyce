@@ -1,5 +1,39 @@
 # Changelog
 
+## 2.1.0 - 2026-12-07
+
+Agents can ask you questions and drive the Browser pane, a Discord bot runs agents from your server, and a long list of fixes for chats, the phone and limits.
+
+### Features
+- Question and permission cards: when an agent asks a question or needs permission, a card appears above the composer and on your phone. A Plan mode toggle shows for agents that report one.
+- Discord bot: mention the bot (or its role) or send it a DM to start a run in its own thread. `/noyce run`, `status` and `stop`, with Approve and Deny buttons limited to people you allow. "Default for all bots" sets the model and effort once.
+- Agents can control the Browser pane: click, type, scroll, read the page and take screenshots, only in their own chat's pane, with a Stop button. Card, bank and one-time-code fields are refused.
+- Long-chat handoff keeps pinned messages, the latest plan and decisions from the middle of the chat. Choose Ask, AI summary or Noyce summary, and edit it before it is sent.
+- Agent graph: a big-picture view of sessions, subagents and results.
+- Running view: background tasks, processes and ports each chat started.
+- Media controls: play, pause and skip whatever is playing on your computer from the footer or your phone.
+- Thinking effort for Claude, taken from the CLI's own list of levels, and Compact for agents that have it.
+- Agent habits: ask agents to check limits before long work and more, with per-project overrides.
+- Settings are grouped into six sections with search.
+- Recent chats stay readable on your phone while the desktop is off, stored encrypted on the phone. Turn it off or clear it in Settings > Security.
+- `/` in the composer lists every command the agent's own `/` menu has.
+- Terminals get a shell menu per workspace and a per-project default.
+- Browse images with the arrow keys and swipes.
+- Each place an agent runs has its own sign-in: this computer and each WSL distro can hold their own long-lived Claude token. The limits strip shows the account closest to its limit, with a "+N" button when there are more.
+
+### Fixes
+- A sent message no longer shows twice, finished chats no longer stay "thinking", and the first message to a new chat is sent instead of queued.
+- A message to a hibernated chat no longer sticks in the queue, and Open as main chat swaps the chats.
+- Phone: replies arrive faster, the draft clears after sending, and the chat uses the full screen height.
+- Claude stays signed in for bots and schedules. A run that can't sign in stops and tells you how to sign in for that place, instead of failing quietly.
+- WSL Claude limits refresh, idle agents' limits stay current, and "Limit reset" is no longer repeated.
+- Antigravity file links and links in backticks are clickable, and Antigravity finds the Noyce tools.
+- Codex can use the Noyce tools: their approval requests now show as cards.
+- The Files tab shows the project folder, chats are grouped by project, and chats link to their transcripts.
+- WSL path variables are converted for every agent, and WSL terminals no longer run Windows PowerShell.
+- The overview divider moves past 45 percent, the tab strip scrollbar no longer covers the active tab, and the `/` and `@` menus fit in the window.
+- New logo.
+
 ## 2.0.1 - 2026-12-06
 
 Fixes for the desktop app on macOS and Linux, and a way to uninstall cleanly.
