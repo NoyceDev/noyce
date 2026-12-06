@@ -6,7 +6,15 @@ import { forgetDevice } from '../../lib/remote-device';
 import { removeDevicePushBeforeSignOut } from '../../lib/notifications';
 import { RemoteLink } from './remote';
 import { chatFromRow, limitsFromViews, type RawProvider, type RawSession, type RawWindow } from './local';
-import { CHAT_PAGE, catalogModels, isHiddenProject, projectTotals, type ProviderModels, type ActivityDismissRequest, type ActivityFeedPage, type ActivityFeedQuery, activityDismissBody, type Agent, type Approval, type ApprovalWire, approvalFromWire, type QuestionAnswer, type Change, type Chat, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust, nothingToStop } from './source';
+import {
+  isOfflineHistoryEnabled,
+  offlineChatStore,
+  OFFLINE_CHAT_LIMIT,
+  type CachedAttachmentPayload,
+  type OfflineScope,
+} from './offline-history';
+import { attachmentPreviewKind } from '../shell/sources';
+import { CHAT_PAGE, catalogModels, isHiddenProject, projectTotals, type ProviderModels, type ActivityDismissRequest, type ActivityFeedPage, type ActivityFeedQuery, activityDismissBody, type Agent, type Approval, type Change, type Chat, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust, nothingToStop, type ApprovalWire, approvalFromWire, type QuestionAnswer } from './source';
 import { diffStats } from './local';
 
 type Snapshot = {
@@ -35,21 +43,48 @@ export class AccountSource implements Source {
         await removeDevicePushBeforeSignOut();
         await forgetDevice(session.user.id, this.link.desktopId || undefined).catch(() => undefined);
       }
+      await offlineChatStore?.clearAll?.().catch(() => undefined);
       await supabase.auth.signOut();
       this.liveChats = null;
+      this.ownerId = '';
+      this.offlineSavedAt = {};
+      this.offlineHasMore = {};
+      this.newestOfflineSavedAt = undefined;
       this.link.reconnect();
     },
   };
   private snapshot: Snapshot | null = null;
   private snapshotAt = 0;
   private snapshotHostId = '';
+  private ownerId = '';
+  private offlineSavedAt: Record<string, string> = {};
+  private offlineHasMore: Record<string, boolean> = {};
+  private newestOfflineSavedAt: string | undefined;
+  private dirtyChats = new Set<string>();
+  private syncing = false;
 
   constructor() {
     this.link.start();
   }
 
-  dataAsOf(): string | undefined {
+  private async resolveScope(): Promise<OfflineScope | null> {
+    const desktopId = this.link.desktopId;
+    if (!desktopId) return null;
+    if (!this.ownerId) {
+      const { data: { session } } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
+      if (session?.user.id) this.ownerId = session.user.id;
+    }
+    return this.ownerId ? { owner: this.ownerId, desktopId } : null;
+  }
+
+  dataAsOf(chatId?: string): string | undefined {
+    if (chatId && this.offlineSavedAt[chatId]) return this.offlineSavedAt[chatId];
+    if (!this.live && this.newestOfflineSavedAt) return this.newestOfflineSavedAt;
     return this.snapshot?.generated_at;
+  }
+
+  hasMoreOfflineMessages(chatId: string): boolean {
+    return Boolean(this.offlineHasMore[chatId]);
   }
 
   get live(): boolean {
@@ -70,6 +105,15 @@ export class AccountSource implements Source {
     const stopNotices = this.link.onDataChanged((change) => {
       // A deleted chat must not come back from the last list this phone kept.
       if (change.deleted.length && this.liveChats) this.liveChats = this.liveChats.filter((c) => !change.deleted.includes(c.id) && !change.deleted.includes(c.hostedId || ''));
+      if (change.deleted.length) {
+        void this.resolveScope().then((scope) => {
+          if (!scope) return;
+          for (const id of change.deleted) void offlineChatStore.deleteChat(scope, id).catch(() => undefined);
+        });
+      }
+      if (change.topics.includes('messages') && change.chats?.length) {
+        for (const id of change.chats) this.dirtyChats.add(id);
+      }
       fn(change);
     });
     return () => { stopLink(); stopNotices(); };
@@ -81,6 +125,7 @@ export class AccountSource implements Source {
     if (this.snapshot && this.snapshotHostId === activeHostId && Date.now() - this.snapshotAt < 20000) return this.snapshot;
     const { data: { session } } = await supabase.auth.getSession();
     if (!session) throw new Error('Sign in to see your desktop.');
+    this.ownerId = session.user.id;
     let query = supabase.from('spawnt_desktops').select('live_snapshot,last_seen_at').eq('user_id', session.user.id);
     if (activeHostId) query = query.eq('id', activeHostId);
     const { data, error } = await query.order('last_seen_at', { ascending: false }).limit(1);
@@ -107,6 +152,7 @@ export class AccountSource implements Source {
         const chats = ((reply.sessions as RawSession[]) || []).map(chatFromRow);
         for (const c of chats) this.titles.set(c.id, c.title);
         this.liveChats = chats;
+        void this.reconcileAndSyncOffline(chats);
         return chats;
       }
     }
@@ -114,13 +160,86 @@ export class AccountSource implements Source {
     // While the link is down or reconnecting, keep the live list already on screen: the snapshot is
     // older and leaves out titles and just-started chats, so swapping to it reshuffles everything.
     if (this.liveChats) return idle(this.liveChats);
-    // Snapshots omit titles for privacy. A title already seen over the live link this session is
-    // kept; otherwise name the chat by its agent.
-    return idle(((await this.snap()).sessions || []).filter((s) => !s.parent_session_id).map((s) => {
+    const scope = await this.resolveScope();
+    const offline = scope ? await offlineChatStore.listChats(scope).catch(() => ({ chats: [], savedAtByChat: {}, newestSavedAt: undefined })) : { chats: [], savedAtByChat: {}, newestSavedAt: undefined };
+    this.offlineSavedAt = offline.savedAtByChat;
+    this.newestOfflineSavedAt = offline.newestSavedAt;
+    const snap = await this.snap().catch((err) => {
+      if (offline.chats.length > 0) return null;
+      throw err;
+    });
+    if (!snap) return idle(offline.chats);
+    const offlineById = new Map(offline.chats.map((c) => [c.id, c]));
+    // Snapshots omit titles for privacy. A title already seen over the live link or saved in the
+    // encrypted local copy is kept; otherwise name the chat by its agent.
+    const snapChats = (snap.sessions || []).filter((s) => !s.parent_session_id).map((s) => {
       const chat = chatFromRow(s);
+      const saved = offlineById.get(chat.id);
+      if (saved) {
+        offlineById.delete(chat.id);
+        return { ...chat, title: saved.title, state: 'idle' as const };
+      }
       if (s.title) return chat;
       return { ...chat, title: this.titles.get(chat.id) || `${NAMES[chat.agent] || chat.agent} chat` };
-    }));
+    });
+    return idle([...offlineById.values(), ...snapChats]);
+  }
+
+  private async reconcileAndSyncOffline(chats: Chat[]): Promise<void> {
+    if (!isOfflineHistoryEnabled()) return;
+    const scope = await this.resolveScope();
+    if (!scope) return;
+    const liveIds = new Set<string>();
+    for (const c of chats) {
+      liveIds.add(c.id);
+      for (const s of c.subagents || []) liveIds.add(s.id);
+    }
+    await offlineChatStore.pruneDeletedChats(scope, liveIds).catch(() => undefined);
+    if (this.syncing) return;
+    this.syncing = true;
+    try {
+      const recent = chats
+        .filter((c) => !c.archived)
+        .sort((a, b) => Date.parse(b.lastAt) - Date.parse(a.lastAt))
+        .slice(0, OFFLINE_CHAT_LIMIT);
+      for (const chat of recent) {
+        if (!this.live || !isOfflineHistoryEnabled()) break;
+        const existing = await offlineChatStore.getChat(scope, chat.id).catch(() => null);
+        const dirty = this.dirtyChats.has(chat.id);
+        const upToDate = existing && !dirty && Date.parse(existing.savedAt) >= Date.parse(chat.lastAt);
+        if (upToDate) continue;
+        this.dirtyChats.delete(chat.id);
+        await this.fetchAndSaveChat(scope, chat).catch(() => undefined);
+        await new Promise((r) => setTimeout(r, 150));
+      }
+    } finally {
+      this.syncing = false;
+    }
+  }
+
+  private findChatMeta(chatId: string): Chat {
+    const found = this.liveChats?.find((c) => c.id === chatId || c.subagents?.some((s) => s.id === chatId));
+    if (found) {
+      if (found.id === chatId) return found;
+      const sub = found.subagents.find((s) => s.id === chatId);
+      if (sub) return sub;
+    }
+    return { id: chatId, title: this.titles.get(chatId) || 'Chat', agent: 'claude-code', project: '', state: 'idle', lastAt: new Date().toISOString(), subagents: [] };
+  }
+
+  private async fetchAndSaveChat(scope: OfflineScope, chat: Chat): Promise<Message[]> {
+    const reply = await this.link.request({ type: 'chat', session_id: chat.id, before: null, limit: CHAT_PAGE }, 'chat', (r) => r.session_id === chat.id);
+    const msgs = this.mapMessages(reply);
+    await offlineChatStore.saveChat(scope, chat, msgs, msgs.length >= CHAT_PAGE).catch(() => undefined);
+    this.offlineSavedAt[chat.id] = new Date().toISOString();
+    this.offlineHasMore[chat.id] = msgs.length >= CHAT_PAGE;
+    return msgs;
+  }
+
+  private mapMessages(reply: Reply): Message[] {
+    return ((reply.events as { event_id: string; role: string; content: string; tool_name: string | null; created_at: string; turn_index: number; status?: string | null }[]) || [])
+      .sort((a, b) => a.turn_index - b.turn_index)
+      .map((e) => ({ id: e.event_id, role: (e.status === 'thinking' ? 'assistant' : ['user', 'assistant', 'tool'].includes(e.role) ? e.role : 'system') as Message['role'], text: e.content || '', tool: e.tool_name, at: e.created_at, thought: e.status === 'thinking' || undefined }));
   }
 
   async limits(): Promise<ProviderLimits[]> {
@@ -154,10 +273,39 @@ export class AccountSource implements Source {
   }
 
   async messages(chatId: string, before?: string, limit = CHAT_PAGE): Promise<Message[]> {
+    const scope = await this.resolveScope();
+    if (!this.live) {
+      if (before) return [];
+      if (scope) {
+        const saved = await offlineChatStore.getChat(scope, chatId).catch(() => null);
+        if (saved) {
+          this.offlineSavedAt[chatId] = saved.savedAt;
+          this.offlineHasMore[chatId] = saved.hasMoreOnDesktop;
+          return saved.messages;
+        }
+      }
+      throw new Error('This chat is not saved on this device. Connect to your desktop to read it.');
+    }
     const reply = await this.link.request({ type: 'chat', session_id: chatId, before: before ?? null, limit }, 'chat', (r) => r.session_id === chatId);
-    return ((reply.events as { event_id: string; role: string; content: string; tool_name: string | null; created_at: string; turn_index: number; status?: string | null }[]) || [])
-      .sort((a, b) => a.turn_index - b.turn_index)
-      .map((e) => ({ id: e.event_id, role: (e.status === 'thinking' ? 'assistant' : ['user', 'assistant', 'tool'].includes(e.role) ? e.role : 'system') as Message['role'], text: e.content || '', tool: e.tool_name, at: e.created_at, thought: e.status === 'thinking' || undefined }));
+    const msgs = this.mapMessages(reply);
+    // A short read of a chat's end is not a full page: the next full read saves it instead.
+    if (scope && isOfflineHistoryEnabled() && limit >= CHAT_PAGE) {
+      const chat = this.findChatMeta(chatId);
+      if (!before) {
+        this.dirtyChats.delete(chatId);
+        this.offlineSavedAt[chatId] = new Date().toISOString();
+        this.offlineHasMore[chatId] = msgs.length >= CHAT_PAGE;
+        void offlineChatStore.saveChat(scope, chat, msgs, msgs.length >= CHAT_PAGE).catch(() => undefined);
+      } else {
+        void offlineChatStore.getChat(scope, chatId).then((existing) => {
+          if (!existing) return;
+          const seen = new Set(existing.messages.map((m) => m.id));
+          const merged = [...msgs.filter((m) => !seen.has(m.id)), ...existing.messages].slice(-600);
+          return offlineChatStore.saveChat(scope, chat, merged, msgs.length >= CHAT_PAGE);
+        }).catch(() => undefined);
+      }
+    }
+    return msgs;
   }
 
   async send(chatId: string, text: string): Promise<void> {
@@ -183,6 +331,7 @@ export class AccountSource implements Source {
   }
 
   async changes(chatId: string): Promise<Change[]> {
+    if (!this.live) return [];
     const reply = await this.link.request({ type: 'changes', session_id: chatId }, 'changes', (r) => r.session_id === chatId).catch(() => null);
     return diffStats(typeof reply?.diff === 'string' ? reply.diff : '');
   }
@@ -244,7 +393,52 @@ export class AccountSource implements Source {
 
   async command(request: Record<string, unknown>, reply: string, timeoutMs = 30000): Promise<Reply> {
     const id = typeof request.session_id === 'string' ? request.session_id : null;
-    return (await this.link.request(request, reply, id ? (r) => r.session_id === undefined || r.session_id === id : undefined, timeoutMs)) as Reply;
+    if (!this.live && request.type === 'repo_file' && id && typeof request.path === 'string') {
+      const scope = await this.resolveScope();
+      if (scope) {
+        const cached = await offlineChatStore.getAttachment(scope, id, request.path).catch(() => null);
+        if (cached) return { type: 'repo_file', session_id: id, ...cached } as Reply;
+      }
+      throw new Error('Connect to your desktop to view this attachment.');
+    }
+    const res = (await this.link.request(request, reply, id ? (r) => r.session_id === undefined || r.session_id === id : undefined, timeoutMs)) as Reply;
+    if (this.live && isOfflineHistoryEnabled() && id) {
+      if (request.type === 'repo_file' && res.attachment === true && typeof res.path === 'string') {
+        void this.resolveScope().then((scope) => {
+          if (!scope) return;
+          const payload: CachedAttachmentPayload = {
+            path: String(res.path),
+            name: String(res.name || String(res.path).split(/[\\/]/).pop() || 'file'),
+            kind: String(res.kind || 'text'),
+            language: String(res.language || ''),
+            ...(typeof res.content === 'string' ? { content: res.content } : {}),
+            ...(typeof res.data_url === 'string' ? { data_url: res.data_url } : {}),
+            attachment: true,
+            ...(typeof res.truncated === 'boolean' ? { truncated: res.truncated } : {}),
+          };
+          return offlineChatStore.saveAttachment(scope, id, String(request.path), payload);
+        }).catch(() => undefined);
+      } else if (request.type === 'upload_attachment' && typeof res.workspace_path === 'string' && typeof request.filename === 'string' && typeof request.data_base64 === 'string') {
+        void this.resolveScope().then((scope) => {
+          if (!scope) return;
+          const name = String(request.filename);
+          const preview = attachmentPreviewKind(name);
+          const mime = typeof request.mime_type === 'string' && request.mime_type ? request.mime_type : 'application/octet-stream';
+          const payload: CachedAttachmentPayload = {
+            path: String(res.workspace_path),
+            name,
+            kind: preview.kind,
+            language: preview.language,
+            attachment: true,
+            ...(preview.kind === 'image'
+              ? { data_url: `data:${mime};base64,${String(request.data_base64)}` }
+              : { content: atob(String(request.data_base64)) }),
+          };
+          return offlineChatStore.saveAttachment(scope, id, String(res.workspace_path), payload);
+        }).catch(() => undefined);
+      }
+    }
+    return res;
   }
 
   async chooseFolder(): Promise<string | null> {

@@ -11,6 +11,13 @@ import { LoadingState, SkInline, SkRows, SkSettings } from '../ui/Skeleton';
 import { applyAccent, applyContrast, applyThemeMode, readAccent, readContrast, readThemeMode, type Contrast, type ThemeMode } from '../../lib/theme';
 import { usePref } from '../ui/prefs';
 import { AppLockSettings } from '../../components/AppLockGate';
+import {
+  clearAllOfflineHistory,
+  isOfflineHistoryEnabled,
+  offlineChatStore,
+  onOfflineHistoryChange,
+  setOfflineHistoryEnabled,
+} from '../data/offline-history';
 import { disableDeviceNotifications, getNotificationPermission, requestNotificationPermission, triggerServerPushTest } from '../../lib/notifications';
 import { bytes, reason } from '../ui/format';
 import { notifyDesktopAccountChanged, onDesktopAccountChanged } from '../ui/account-status';
@@ -164,7 +171,12 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira }: {
           </div>
           {section === 'Account' && source.account && <AccountWeb source={source} />}
           {section === 'Notifications' && source.kind === 'account' && <DevicePush />}
-          {section === 'Security' && (source.kind === 'account' ? <Group title="Lock this device"><div className="set-row"><AppLockSettings /></div></Group> : <p className="set-desc">Your desktop is protected by your computer's sign-in. App lock is available in the phone app and website.</p>)}
+          {section === 'Security' && (source.kind === 'account' ? (
+            <>
+              <Group title="Lock this device"><div className="set-row"><AppLockSettings /></div></Group>
+              <OfflineHistorySettings />
+            </>
+          ) : <p className="set-desc">Your desktop is protected by your computer's sign-in. App lock is available in the phone app and website.</p>)}
           {section === 'Devices and phone' && source.kind === 'account' && <AccountDevices source={source} />}
           {section === 'Quick actions' && <QuickActions source={source} />}
           {section === 'Plugins' && <PluginsPanel source={source} />}
@@ -1817,6 +1829,69 @@ function JiraSettings({ api, onOpenIssues }: { api: DesktopApi; onOpenIssues?: (
         )}
       </Group>
     </>
+  );
+}
+
+function OfflineHistorySettings() {
+  const [enabled, setEnabled] = useState(() => isOfflineHistoryEnabled());
+  const [usage, setUsage] = useState<{ bytes: number; chatCount: number }>({ bytes: 0, chatCount: 0 });
+  const [busy, setBusy] = useState(false);
+
+  const refreshUsage = useCallback(() => {
+    void offlineChatStore.storageUsage().then(setUsage).catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    refreshUsage();
+    return onOfflineHistoryChange(() => {
+      setEnabled(isOfflineHistoryEnabled());
+      refreshUsage();
+    });
+  }, [refreshUsage]);
+
+  const toggle = async (next: boolean) => {
+    setBusy(true);
+    try {
+      await setOfflineHistoryEnabled(next);
+      setEnabled(next);
+      refreshUsage();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const clear = async () => {
+    setBusy(true);
+    try {
+      await clearAllOfflineHistory();
+      refreshUsage();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Group title="Offline chats">
+      <Row
+        title="Save chats on this device"
+        desc="Keep an encrypted copy of your last 30 chats on this device so you can read them when your desktop is off."
+      >
+        <Switch on={enabled} label="Save chats on this device" disabled={busy} onChange={(next) => void toggle(next)} />
+      </Row>
+      <Row
+        title="Saved chats"
+        desc={`${usage.chatCount} ${usage.chatCount === 1 ? 'chat' : 'chats'} (${bytes(usage.bytes)} used). Cleared automatically on sign-out or device removal.`}
+      >
+        <button
+          type="button"
+          className="btn outline"
+          disabled={busy || (usage.bytes === 0 && usage.chatCount === 0)}
+          onClick={() => void clear()}
+        >
+          {busy ? 'Clearing...' : 'Clear saved chats'}
+        </button>
+      </Row>
+    </Group>
   );
 }
 

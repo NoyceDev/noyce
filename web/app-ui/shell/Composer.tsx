@@ -137,7 +137,7 @@ function slashTag(c: AgentCommand): string {
   return '';
 }
 
-export function Composer({ source, limits, agent, model = null, onAgent, project, placeholder, onSend, onPreviewFile, running = false, onStop, stopping = false, chips = true, projects = [], onProject, onBrowse, busy = false, sendBlocked = false, mention, target, onTarget, canSchedule = false, effortOnLaunch = false, effortChat, draftKey = 'new', origin, sessionId, onOpenTerminal }: {
+export function Composer({ source, limits, agent, model = null, onAgent, project, placeholder, onSend, onPreviewFile, running = false, onStop, stopping = false, chips = true, projects = [], onProject, onBrowse, busy = false, sendBlocked = false, disabled = false, mention, target, onTarget, canSchedule = false, effortOnLaunch = false, effortChat, draftKey = 'new', origin, sessionId, onOpenTerminal }: {
   source: Source;
   /** Opens this chat's agent terminal, where terminal-only slash commands show their output. */
   onOpenTerminal?: () => void;
@@ -162,6 +162,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   onBrowse?: () => void;
   busy?: boolean;
   sendBlocked?: boolean;
+  disabled?: boolean;
   /** Lists files to mention for a query; absent where there is no folder yet. */
   mention?: (query: string) => Promise<string[]>;
   target?: Target;
@@ -628,7 +629,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   // Files of the send in flight: they leave the box at once, but Cancel stays until they are up.
   const [uploading, setUploading] = useState(false);
   const send = async (dueAt?: number) => {
-    if (busy || sending || (sendBlocked && !dueAt)) return;
+    if (busy || sending || disabled || (sendBlocked && !dueAt)) return;
     const value = text.trim();
     if (!value && files.length === 0) return;
     setMenu(null);
@@ -873,7 +874,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
       )}
 
       <div
-        className="composer"
+        className={`composer${disabled ? ' is-disabled' : ''}`}
         data-dragging={dragging ? 'true' : undefined}
         onDragEnter={(e) => {
           if (!e.dataTransfer.types.includes('Files')) return;
@@ -944,6 +945,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           id="composer-input"
           ref={area}
           rows={1}
+          disabled={disabled}
           placeholder={placeholder}
           onChange={(e) => { setText(e.target.value); keepCaret(); }}
           onSelect={keepCaret}
@@ -1093,7 +1095,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           {running && !text.trim() && files.length === 0 && onStop ? (
             <button type="button" className="send stop" aria-label={stopping ? 'Stopping...' : 'Stop the agent'} title={stopping ? 'Stopping...' : undefined} disabled={stopping} onClick={onStop}><span className="stop-square" /></button>
           ) : (
-            <button type="button" className="send" aria-label={running ? 'Queue message' : 'Send'} disabled={(!text.trim() && files.length === 0) || busy || sending || sendBlocked} onClick={() => send()}><Icon name="send" size={17} /></button>
+            <button type="button" className="send" aria-label={running ? 'Queue message' : 'Send'} disabled={(!text.trim() && files.length === 0) || busy || sending || sendBlocked || disabled} onClick={() => send()}><Icon name="send" size={17} /></button>
           )}
         </div>
       </div>

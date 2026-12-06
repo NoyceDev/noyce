@@ -6,6 +6,7 @@ import { deviceProof, enrollmentDevice, forgetDevice, rememberDevice, savedDevic
 import { remoteRequestParts } from '../../lib/remote-upload.mjs';
 import { supabase } from '../../lib/supabase';
 import { parseHostCapabilities, pickActiveHost, type HostCapabilities, type PairedHost } from './host-selection';
+import { offlineChatStore } from './offline-history';
 import { ago } from '../ui/format';
 import { CommandError } from './source';
 
@@ -345,6 +346,7 @@ export class RemoteLink {
           else if (reply.type === 'resume_rejected') {
             removed = true;
             await forgetDevice(session.user.id, link.desktop_id);
+            await offlineChatStore.clearScope(session.user.id, link.desktop_id).catch(() => undefined);
             ws.close();
           } else this.deliver(reply);
         }).catch(() => ws.close());

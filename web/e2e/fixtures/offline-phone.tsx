@@ -1,0 +1,171 @@
+import '../../app-ui/app.css';
+import { createRoot } from 'react-dom/client';
+import { App } from '../../app-ui/shell/App';
+import { offlineChatStore, type OfflineScope } from '../../app-ui/data/offline-history';
+import type { Chat, Connection, Message, Reply, Source } from '../../app-ui/data/source';
+
+const SCOPE: OfflineScope = { owner: 'user-e2e', desktopId: 'desk-e2e' };
+
+const CHATS: Chat[] = [
+  {
+    id: 'chat-claude',
+    title: 'Fix auth token refresh',
+    agent: 'claude-code',
+    project: 'noyce',
+    state: 'idle',
+    lastAt: '2026-12-06T10:00:00.000Z',
+    subagents: [],
+  },
+  {
+    id: 'chat-codex',
+    title: 'Add offline tests',
+    agent: 'codex',
+    project: 'noyce',
+    state: 'idle',
+    lastAt: '2026-12-06T09:00:00.000Z',
+    subagents: [],
+  },
+];
+
+const MESSAGES: Record<string, Message[]> = {
+  'chat-claude': [
+    {
+      id: 'm1',
+      role: 'user',
+      text: 'Check this screenshot and missing log.\n\nAttached files:\n- ~/.noyce/attachments/chat-claude/cached.png\n- ~/.noyce/attachments/chat-claude/uncached.log',
+      tool: null,
+      at: '2026-12-06T09:59:00.000Z',
+    },
+    {
+      id: 'm2',
+      role: 'assistant',
+      text: 'I checked the token refresh flow and fixed the race.',
+      tool: null,
+      at: '2026-12-06T10:00:00.000Z',
+    },
+  ],
+  'chat-codex': [
+    {
+      id: 'm3',
+      role: 'user',
+      text: 'Run the test suite.',
+      tool: null,
+      at: '2026-12-06T09:00:00.000Z',
+    },
+  ],
+};
+
+const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+
+class MockAccountSource implements Source {
+  readonly kind = 'account' as const;
+  readonly desktop = null;
+  readonly account = {
+    email: async () => 'dev@example.com',
+    signOut: async () => undefined,
+  };
+  private listeners = new Set<() => void>();
+  private state: Connection['state'] = 'ready';
+  private savedAt: Record<string, string> = {};
+  private hasMore: Record<string, boolean> = {};
+
+  readonly connection: Connection = {
+    get state() { return source.state; },
+    desktopName: 'Dev Desktop',
+    desktopId: SCOPE.desktopId,
+    onChange: (fn: () => void) => {
+      this.listeners.add(fn);
+      return () => this.listeners.delete(fn);
+    },
+  };
+
+  setLinkState(next: Connection['state']) {
+    this.state = next;
+    this.listeners.forEach((fn) => fn());
+  }
+
+  dataAsOf(chatId?: string): string | undefined {
+    return (chatId && this.savedAt[chatId]) || '2026-12-06T10:00:00.000Z';
+  }
+
+  hasMoreOfflineMessages(chatId: string): boolean {
+    return Boolean(this.hasMore[chatId]);
+  }
+
+  async chats(): Promise<Chat[]> {
+    if (this.state === 'ready') return CHATS;
+    const offline = await offlineChatStore.listChats(SCOPE);
+    this.savedAt = offline.savedAtByChat;
+    return offline.chats;
+  }
+
+  async limits() { return []; }
+  async today() { return { tokens: 0, costUsd: 0, basis: 'exact' as const }; }
+  async userName() { return 'Dev'; }
+
+  async messages(chatId: string, before?: string): Promise<Message[]> {
+    if (this.state !== 'ready') {
+      if (before) return [];
+      const saved = await offlineChatStore.getChat(SCOPE, chatId);
+      if (!saved) throw new Error('This chat is not saved on this device.');
+      this.savedAt[chatId] = saved.savedAt;
+      this.hasMore[chatId] = saved.hasMoreOnDesktop;
+      return saved.messages;
+    }
+    const msgs = MESSAGES[chatId] || [];
+    const chat = CHATS.find((c) => c.id === chatId) || CHATS[0];
+    await offlineChatStore.saveChat(SCOPE, chat, msgs, chatId === 'chat-claude');
+    this.savedAt[chatId] = new Date().toISOString();
+    this.hasMore[chatId] = chatId === 'chat-claude';
+    return msgs;
+  }
+
+  async send() { throw new Error('offline'); }
+  async interrupt() { return; }
+  async switchModel() { return; }
+  async models() { return []; }
+  async changes() { return []; }
+  async queue() { return []; }
+  async approvals() { return []; }
+  async decide() { return; }
+  async launch() { return ''; }
+  async chooseFolder() { return null; }
+  async projects() { return []; }
+  async archiveProject() { return; }
+  async deleteChat() { return; }
+  async suggestion() { return null; }
+  async insights() {
+    return { tokens: 0, costUsd: 0, basis: 'exact' as const, cacheSavedUsd: 0, days: [], activeDays: 0, streak: 0, agents: [], projects: [] };
+  }
+
+  async command(request: Record<string, unknown>): Promise<Reply> {
+    if (request.type === 'repo_file') {
+      const path = String(request.path || '');
+      const chatId = String(request.session_id || '');
+      if (this.state !== 'ready') {
+        const cached = await offlineChatStore.getAttachment(SCOPE, chatId, path);
+        if (cached) return { type: 'repo_file', session_id: chatId, ...cached };
+        throw new Error('Connect to your desktop to view this attachment.');
+      }
+      if (path.endsWith('cached.png')) {
+        const payload = {
+          path,
+          name: 'cached.png',
+          kind: 'image',
+          language: '',
+          data_url: TINY_PNG,
+          attachment: true,
+        };
+        await offlineChatStore.saveAttachment(SCOPE, chatId, path, payload);
+        return { type: 'repo_file', session_id: chatId, ...payload };
+      }
+      throw new Error('Not opened yet');
+    }
+    return { type: String(request.type || 'ok') };
+  }
+}
+
+const source = new MockAccountSource();
+(window as unknown as { __setOfflineLinkState: (s: Connection['state']) => void }).__setOfflineLinkState = (s) => source.setLinkState(s);
+
+createRoot(document.getElementById('root')!).render(<App source={source} embedded />);

@@ -19,6 +19,7 @@ import {
   type AppLockState,
 } from '../lib/app-lock';
 import { forgetAllDevices } from '../lib/remote-device';
+import { clearAllOfflineHistory } from '../app-ui/data/offline-history';
 
 const APP_LOCK_EVENT = 'noyce-app-lock-change';
 
@@ -133,6 +134,7 @@ export default function AppLockGate({ children }: { children: ReactNode }) {
     try {
       // Recovery must not be a bypass: remembered desktops are erased first, so the app can only be used after pairing again.
       await forgetAllDevices();
+      await clearAllOfflineHistory().catch(() => undefined);
       try { sessionStorage.removeItem('noyce-pairing-offer'); } catch {}
       clearAppLockState();
       setLockState(emptyAppLockState());

@@ -709,7 +709,14 @@ export function SourcesSection({ source, chat, messages, onOpen }: { source: Sou
     setLastPath(path);
     openWorkspaceFile(source, chat.hostedId || chat.id, path)
       .then(onOpen)
-      .catch((e: Error) => setError(hasNoFolder(e.message || '') ? 'This chat has no project folder, so its files cannot open here.' : `Could not open ${path}: ${e.message || 'no answer'}. It may have been moved or deleted.`));
+      .catch((e: Error) => {
+        const offline = Boolean(source.connection && source.connection.state !== 'ready');
+        setError(offline
+          ? 'This file is not saved on this device. Connect to your desktop to view it.'
+          : hasNoFolder(e.message || '')
+            ? 'This chat has no project folder, so its files cannot open here.'
+            : `Could not open ${path}: ${e.message || 'no answer'}. It may have been moved or deleted.`);
+      });
   };
   return (
     <>
@@ -1180,24 +1187,42 @@ const IMAGE = /\.(png|jpe?g|gif|webp|bmp)$/i;
 /** Files attached to a message: images as thumbnails, others as chips; both open in the file view. */
 export function Attachments({ source, chat, files, onOpen }: { source: Source; chat: Chat; files: string[]; onOpen: (p: Preview) => void }) {
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
+  const [missing, setMissing] = useState<Record<string, boolean>>({});
   const [failed, setFailed] = useState('');
+  const isOffline = Boolean(source.connection && source.connection.state !== 'ready');
   useEffect(() => {
     let alive = true;
     for (const path of files.filter((f) => IMAGE.test(f))) {
       source.command({ type: 'repo_file', session_id: chat.id, path }, 'repo_file')
         .then((r) => { if (alive && typeof r.data_url === 'string') setThumbs((t) => ({ ...t, [path]: r.data_url as string })); })
-        .catch(() => undefined);
+        .catch(() => { if (alive && isOffline) setMissing((m) => ({ ...m, [path]: true })); });
     }
     return () => { alive = false; };
-  }, [source, chat.id, files]);
-  const open = (path: string) => { setFailed(''); source.command({ type: 'repo_file', session_id: chat.id, path }, 'repo_file').then((r) => onOpen({ ...toPreview(r), inRepo: r.attachment !== true })).catch((e: Error) => setFailed(`Could not open ${path.split(/[\\/]/).pop() || path}: ${reason(e, 'no answer')}. It may have been moved or deleted.`)); };
+  }, [source, chat.id, files, isOffline]);
+  const open = (path: string) => {
+    setFailed('');
+    source.command({ type: 'repo_file', session_id: chat.id, path }, 'repo_file')
+      .then((r) => onOpen({ ...toPreview(r), inRepo: r.attachment !== true }))
+      .catch((e: Error) => {
+        if (isOffline) {
+          setMissing((m) => ({ ...m, [path]: true }));
+          setFailed('Connect to your desktop to view this attachment.');
+        } else {
+          setFailed(`Could not open ${path.split(/[\\/]/).pop() || path}: ${reason(e, 'no answer')}. It may have been moved or deleted.`);
+        }
+      });
+  };
   return (
     <div className="attachments">
       {files.map((path) => {
         const name = path.split(/[\\/]/).pop() || path;
-        return thumbs[path]
-          ? <button key={path} type="button" className="attach-thumb" title={name} onClick={() => open(path)}><img src={thumbs[path]} alt={name} /></button>
-          : <button key={path} type="button" className="attach-chip" title={path} onClick={() => open(path)}><Icon name={IMAGE.test(path) ? 'file' : 'attach'} size={13} /><span className="ellipsis">{name}</span></button>;
+        if (thumbs[path]) {
+          return <button key={path} type="button" className="attach-thumb" title={name} onClick={() => open(path)}><img src={thumbs[path]} alt={name} /></button>;
+        }
+        if (missing[path]) {
+          return <button key={path} type="button" className="attach-chip is-missing" title="Connect to your desktop to view this attachment." onClick={() => open(path)}><Icon name={IMAGE.test(path) ? 'file' : 'attach'} size={13} /><span className="ellipsis">{name}</span><span className="meta">Needs desktop</span></button>;
+        }
+        return <button key={path} type="button" className="attach-chip" title={path} onClick={() => open(path)}><Icon name={IMAGE.test(path) ? 'file' : 'attach'} size={13} /><span className="ellipsis">{name}</span></button>;
       })}
       {failed && <p className="error small" role="alert">{failed}</p>}
     </div>
