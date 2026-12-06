@@ -368,7 +368,7 @@ fn looks_like_secret_token(val: &str) -> bool {
         "eyJ",
         "sbp_",
     ];
-    if prefixes.iter().any(|p| s.starts_with(p)) {
+    if prefixes.iter().any(|p| s.starts_with(p)) || looks_like_discord_token(s) {
         return true;
     }
 
@@ -382,6 +382,18 @@ fn looks_like_secret_token(val: &str) -> bool {
     }
 
     false
+}
+
+/// A Discord bot token: base64 user id, a timestamp part and an HMAC, joined by dots.
+fn looks_like_discord_token(s: &str) -> bool {
+    let base64 = |part: &str| {
+        part.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    };
+    let parts: Vec<&str> = s.split('.').collect();
+    matches!(parts.as_slice(), [id, time, mac]
+        if id.len() >= 18 && (5..=7).contains(&time.len()) && mac.len() >= 27
+            && parts.iter().all(|part| base64(part)))
 }
 
 fn truncate_summary(input: &str, max_chars: usize) -> String {
@@ -493,6 +505,21 @@ only data"
         );
         assert!(!s3.contains("ghp_12345"));
         assert!(s3.contains("<REDACTED>"));
+    }
+
+    #[test]
+    fn redacts_discord_bot_tokens() {
+        let token = concat!(
+            "MTk4NjIyNDgzNDcxOTI1MjQ4",
+            ".Cl2FMQ.",
+            "ZnCjm1XVW7vRze4b7Cq4se7kKWs"
+        );
+        let out = redact_chat_content(&format!("my token is {token} ok"));
+        assert!(!out.contains("ZnCjm1XVW7"), "{out}");
+        assert_eq!(
+            redact_chat_content("see file.name.txt"),
+            "see file.name.txt"
+        );
     }
 
     #[test]

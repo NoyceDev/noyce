@@ -1,7 +1,7 @@
-//! Inbound bot requests from Slack, GitHub and Linear (`30-bots`).
+//! Inbound bot requests from Slack, Discord, GitHub and Linear (`30-bots`).
 //!
-//! Noyce runs on loopback with no public URL, so requests arrive over Slack Socket Mode and
-//! by polling GitHub and Linear. Every request is checked against "who can ask", rate limited,
+//! Noyce runs on loopback with no public URL, so requests arrive over Slack Socket Mode, the
+//! Discord Gateway, and by polling GitHub and Linear. Every request is checked against "who can ask", rate limited,
 //! deduplicated, stored as untrusted data, and staged as an agent run that waits for the
 //! owner's explicit approval. Status and the final answer go back to the same thread with
 //! secrets removed.
@@ -34,6 +34,7 @@ const MAX_COMMAND_OUTPUT: usize = 64 * 1024;
 pub(crate) const SLACK_APP_TOKEN_KEY: &str = "slack_app_token";
 pub(crate) const GITHUB_TOKEN_KEY: &str = "github_bot_token";
 pub(crate) const LINEAR_KEY: &str = "linear_api_key";
+pub(crate) const DISCORD_TOKEN_KEY: &str = "discord_bot_token";
 
 /// One request received from Slack, GitHub or Linear.
 #[derive(Debug, Clone)]
@@ -93,6 +94,8 @@ pub(crate) struct Endpoints {
     pub slack_api: String,
     pub github_api: String,
     pub linear_api: String,
+    /// Discord REST API base, with the version (`https://discord.com/api/v10`).
+    pub discord_api: String,
     /// Noyce home, where bot memory lives.
     pub home: std::path::PathBuf,
     /// Dry run: replies are recorded here instead of being posted. Only tests set it.
@@ -113,6 +116,10 @@ impl Default for Endpoints {
                 .filter(|url| url.starts_with("http://127.0.0.1:"))
                 .unwrap_or_else(|| "https://api.github.com".to_owned()),
             linear_api: "https://api.linear.app/graphql".to_owned(),
+            discord_api: std::env::var("NOYCE_TEST_DISCORD_API")
+                .ok()
+                .filter(|url| url.starts_with("http://127.0.0.1:"))
+                .unwrap_or_else(|| crate::discord::DEFAULT_API.to_owned()),
             home: noyce_platform::noyce_home(),
             dry_run: None,
         }
@@ -126,6 +133,7 @@ pub(crate) struct Creds {
     pub slack_app: Option<String>,
     pub github: Option<String>,
     pub linear: Option<String>,
+    pub discord: Option<String>,
 }
 
 impl std::fmt::Debug for Creds {
@@ -135,6 +143,7 @@ impl std::fmt::Debug for Creds {
             .field("slack_app", &self.slack_app.is_some())
             .field("github", &self.github.is_some())
             .field("linear", &self.linear.is_some())
+            .field("discord", &self.discord.is_some())
             .finish()
     }
 }
@@ -178,6 +187,7 @@ pub(crate) const fn kind_name(kind: ConnectorKind) -> &'static str {
         ConnectorKind::Github => "github",
         ConnectorKind::Linear => "linear",
         ConnectorKind::Slack => "slack",
+        ConnectorKind::Discord => "discord",
     }
 }
 
@@ -186,6 +196,7 @@ const fn kind_label(kind: ConnectorKind) -> &'static str {
         ConnectorKind::Github => "GitHub",
         ConnectorKind::Linear => "Linear",
         ConnectorKind::Slack => "Slack",
+        ConnectorKind::Discord => "Discord",
     }
 }
 
@@ -235,6 +246,7 @@ pub(crate) fn lost_connections(db: &Database) -> Vec<LostConnection> {
     let all = STATUS.lock().unwrap_or_else(PoisonError::into_inner);
     [
         ConnectorKind::Slack,
+        ConnectorKind::Discord,
         ConnectorKind::Github,
         ConnectorKind::Linear,
     ]
@@ -297,7 +309,7 @@ fn same(a: &str, b: &str) -> bool {
             .eq_ignore_ascii_case(b.trim())
 }
 
-/// Who can ask: Slack by person or channel; GitHub and Linear by person in a watched place.
+/// Who can ask: Slack and Discord by person or channel; GitHub and Linear by person in a watched place.
 /// Whether the sender is on the bot's list by ID or email (not only in an open channel).
 pub(crate) fn listed_person(
     config: &BotConnector,
@@ -312,7 +324,7 @@ pub(crate) fn listed_person(
 pub(crate) fn may_ask(config: &BotConnector, origin: &BotOrigin, email: Option<&str>) -> bool {
     let person = listed_person(config, origin, email);
     match config.kind {
-        ConnectorKind::Slack => {
+        ConnectorKind::Slack | ConnectorKind::Discord => {
             person
                 || config
                     .authorized_targets
@@ -324,7 +336,7 @@ pub(crate) fn may_ask(config: &BotConnector, origin: &BotOrigin, email: Option<&
 }
 
 fn watched(config: &BotConnector, origin: &BotOrigin) -> bool {
-    config.kind == ConnectorKind::Slack
+    config.kind.chat()
         || config
             .authorized_targets
             .iter()
@@ -973,6 +985,7 @@ pub(crate) async fn reply(
     origin: &BotOrigin,
     name: &str,
     text: &str,
+    approval: Option<&str>,
 ) -> Result<String, String> {
     let text = noyce_core::redact::redact_chat_content(text);
     let client = http();
@@ -980,10 +993,15 @@ pub(crate) async fn reply(
     if let Some(log) = &endpoints.dry_run {
         let mut log = log.lock().unwrap_or_else(PoisonError::into_inner);
         log.push(format!(
-            "{} {} to {}: {signed}",
+            "{} {} to {}: {signed}{}",
             kind_name(kind),
             origin.place_label,
-            origin.user_name
+            origin.user_name,
+            if approval.is_some() {
+                " [Approve] [Deny]"
+            } else {
+                ""
+            }
         ));
         return Ok(format!("dry-{}", log.len()));
     }
@@ -1059,10 +1077,25 @@ pub(crate) async fn reply(
             )
             .await
         }
+        ConnectorKind::Discord => {
+            let token = creds
+                .discord
+                .as_deref()
+                .ok_or("Discord replies need the bot token. Paste it in Settings, Discord.")?;
+            crate::discord::post_reply(
+                &client,
+                &endpoints.discord_api,
+                token,
+                origin,
+                &signed,
+                approval,
+            )
+            .await
+        }
     }
 }
 
-/// GitHub and Linear show one account for every bot, so their messages start with its name.
+/// GitHub, Linear and Discord show one account for every bot, so their messages start with its name.
 fn signed(name: &str, text: &str) -> String {
     if name.is_empty() {
         text.to_owned()
@@ -1072,6 +1105,7 @@ fn signed(name: &str, text: &str) -> String {
 }
 
 /// Replaces the text of the message `reference` that [`reply`] posted earlier.
+#[allow(clippy::too_many_arguments)]
 async fn edit(
     endpoints: &Endpoints,
     creds: &Creds,
@@ -1080,6 +1114,7 @@ async fn edit(
     name: &str,
     reference: &str,
     text: &str,
+    approval: Option<&str>,
 ) -> Result<(), String> {
     let text = noyce_core::redact::redact_chat_content(text);
     let client = http();
@@ -1087,10 +1122,15 @@ async fn edit(
     if let Some(log) = &endpoints.dry_run {
         let mut log = log.lock().unwrap_or_else(PoisonError::into_inner);
         log.push(format!(
-            "{} {} to {} (edit {reference}): {signed}",
+            "{} {} to {} (edit {reference}): {signed}{}",
             kind_name(kind),
             origin.place_label,
-            origin.user_name
+            origin.user_name,
+            if approval.is_some() {
+                " [Approve] [Deny]"
+            } else {
+                ""
+            }
         ));
         return Ok(());
     }
@@ -1136,6 +1176,22 @@ async fn edit(
                 key,
                 reference,
                 &signed,
+            )
+            .await
+        }
+        ConnectorKind::Discord => {
+            let token = creds
+                .discord
+                .as_deref()
+                .ok_or("Discord replies need the bot token. Paste it in Settings, Discord.")?;
+            crate::discord::update_message(
+                &client,
+                &endpoints.discord_api,
+                token,
+                origin,
+                reference,
+                &signed,
+                approval,
             )
             .await
         }
@@ -1451,6 +1507,8 @@ pub(crate) async fn notify_tick(
         stage: &'static str,
         text: String,
         answer: Option<String>,
+        /// Approve and Deny buttons, where the source has them (Discord).
+        approval: Option<String>,
     }
     let owed: Vec<Owed> = {
         let guard = db.lock().await;
@@ -1475,6 +1533,9 @@ pub(crate) async fn notify_tick(
                     stage,
                     text,
                     answer,
+                    approval: run
+                        .filter(|_| stage == "waiting" && task.connector == ConnectorKind::Discord)
+                        .and_then(|run| run.approval_id.clone()),
                 })
             })
             .collect()
@@ -1490,6 +1551,7 @@ pub(crate) async fn notify_tick(
                     &owed.origin,
                     &owed.name,
                     answer,
+                    None,
                 )
                 .await
                 .map(|_| ()),
@@ -1505,6 +1567,7 @@ pub(crate) async fn notify_tick(
                 &owed.name,
                 reference,
                 &owed.text,
+                owed.approval.as_deref(),
             )
             .await
             .map(|()| None),
@@ -1515,6 +1578,7 @@ pub(crate) async fn notify_tick(
                 &owed.origin,
                 &owed.name,
                 &owed.text,
+                owed.approval.as_deref(),
             )
             .await
             .map(Some),
@@ -1606,8 +1670,16 @@ pub(crate) async fn receive(
     };
     if let Intake::Refused(text) = &outcome
         && refusal_allowed(&inbound)
-        && let Err(error) =
-            reply(endpoints, creds, inbound.kind, &inbound.origin, &name, text).await
+        && let Err(error) = reply(
+            endpoints,
+            creds,
+            inbound.kind,
+            &inbound.origin,
+            &name,
+            text,
+            None,
+        )
+        .await
     {
         set_error(
             inbound.kind,
@@ -1670,6 +1742,7 @@ pub(crate) async fn load_creds(db: &Arc<Mutex<Database>>) -> Creds {
         slack_app: load_secret(SLACK_APP_TOKEN_KEY).await,
         github,
         linear,
+        discord: load_secret(DISCORD_TOKEN_KEY).await,
     }
 }
 
@@ -1683,7 +1756,7 @@ fn fingerprint(values: &[Option<&str>]) -> Vec<u8> {
     hash.finalize().to_vec()
 }
 
-/// Keeps the Slack connection open, polls GitHub and Linear, fires pull request triggers, and
+/// Keeps the Slack and Discord connections open, polls GitHub and Linear, fires pull request triggers, and
 /// posts status replies.
 pub(crate) async fn serve(db: Arc<Mutex<Database>>) {
     let _ = LISTENING_SINCE.set(chrono::Utc::now());
@@ -1691,6 +1764,7 @@ pub(crate) async fn serve(db: Arc<Mutex<Database>>) {
     let mut creds = Creds::default();
     let mut creds_at: Option<Instant> = None;
     let mut slack: Option<(Vec<u8>, tokio::task::JoinHandle<()>)> = None;
+    let mut discord: Option<(Vec<u8>, tokio::task::JoinHandle<()>)> = None;
     let mut next_poll: HashMap<&'static str, Instant> = HashMap::new();
     let mut ticker = tokio::time::interval(Duration::from_secs(2));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -1705,6 +1779,7 @@ pub(crate) async fn serve(db: Arc<Mutex<Database>>) {
         if !any_listening && !any_triggers {
             for kind in [
                 ConnectorKind::Slack,
+                ConnectorKind::Discord,
                 ConnectorKind::Github,
                 ConnectorKind::Linear,
             ] {
@@ -1715,7 +1790,7 @@ pub(crate) async fn serve(db: Arc<Mutex<Database>>) {
                     };
                 });
             }
-            if let Some((_, handle)) = slack.take() {
+            for (_, handle) in [slack.take(), discord.take()].into_iter().flatten() {
                 handle.abort();
             }
             if !owes_replies(&*db.lock().await) {
@@ -1769,6 +1844,46 @@ pub(crate) async fn serve(db: Arc<Mutex<Database>>) {
             });
         }
 
+        // Discord: one Gateway connection while a Discord bot is listening.
+        let discord_on = connectors
+            .iter()
+            .any(|c| c.kind == ConnectorKind::Discord && c.enabled && c.intake);
+        if discord_on {
+            let print = fingerprint(&[creds.discord.as_deref()]);
+            let restart = discord
+                .as_ref()
+                .is_none_or(|(old, handle)| *old != print || handle.is_finished());
+            if restart {
+                if let Some((_, handle)) = discord.take() {
+                    handle.abort();
+                }
+                match creds.discord.clone() {
+                    Some(token) => {
+                        let handle = tokio::spawn(crate::discord_gateway::run(
+                            db.clone(),
+                            endpoints.clone(),
+                            token,
+                            creds.clone(),
+                        ));
+                        discord = Some((print, handle));
+                    }
+                    None => set_error(
+                        ConnectorKind::Discord,
+                        "No Discord bot token is saved, so Noyce cannot listen to Discord.",
+                        "Copy the bot token from the Bot page of your app in the Discord developer portal, then paste it in Settings, Discord.",
+                    ),
+                }
+            }
+        } else if let Some((_, handle)) = discord.take() {
+            handle.abort();
+            set_status(ConnectorKind::Discord, |status| {
+                *status = ConnectorStatus {
+                    state: "off".into(),
+                    ..ConnectorStatus::default()
+                }
+            });
+        }
+
         // GitHub and Linear: one check per source for all its bots, at the shortest interval.
         for kind in [ConnectorKind::Github, ConnectorKind::Linear] {
             let configs: Vec<&BotConnector> = connectors
@@ -1792,7 +1907,7 @@ pub(crate) async fn serve(db: Arc<Mutex<Database>>) {
                     Some(key) => crate::linear_bot::poll(&db, &endpoints, &creds, &configs, key).await,
                     None => Err("Noyce has no Linear API key.|Create a personal API key in Linear, Settings, Security and access, then paste it in the bot's setup.".to_owned()),
                 },
-                ConnectorKind::Slack => Ok(()),
+                ConnectorKind::Slack | ConnectorKind::Discord => Ok(()),
             };
             match result {
                 Ok(()) => set_status(kind, |status| {

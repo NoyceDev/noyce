@@ -1206,6 +1206,7 @@ fn add_task(
                 crate::bots::ConnectorKind::Github => "GitHub",
                 crate::bots::ConnectorKind::Linear => "Linear",
                 crate::bots::ConnectorKind::Slack => "Slack",
+                crate::bots::ConnectorKind::Discord => "Discord",
             };
             let mut node = Node::new(
                 format!("task:bot:{}", bot.id),

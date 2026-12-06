@@ -30,6 +30,8 @@ mod conflicts;
 mod continue_here;
 mod desktop_control;
 mod dictation;
+mod discord;
+mod discord_gateway;
 pub mod doctor;
 pub mod features;
 pub(crate) mod forge;
