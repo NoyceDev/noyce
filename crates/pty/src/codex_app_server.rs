@@ -2,7 +2,8 @@
 //!
 //! Translates Codex server-initiated approval requests (`item/commandExecution/requestApproval`,
 //! `item/fileChange/requestApproval`, `item/permissions/requestApproval`, `applyPatchApproval`,
-//! `execCommandApproval`) into ADR 0032 `/api/v1/approvals` requests. Nothing is ever
+//! `execCommandApproval`, and the MCP tool-call form of `mcpServer/elicitation/request`) into
+//! ADR 0032 `/api/v1/approvals` requests. Nothing is ever
 //! auto-approved: `NoDecision`, timeout, or missing listener resolves to `cancel`/`abort`/empty
 //! permissions rather than `accept`.
 
@@ -117,6 +118,28 @@ pub fn parse_server_request(msg: &Value) -> Option<CodexApprovalRequest> {
                 session_scope: None,
             })
         }
+        // Codex asks before an MCP tool runs with an empty-form elicitation. Other
+        // elicitations ask for typed input Noyce cannot collect, so they stay unsupported.
+        "mcpServer/elicitation/request"
+            if params.pointer("/_meta/codex_approval_kind") == Some(&json!("mcp_tool_call")) =>
+        {
+            let server = params
+                .get("serverName")
+                .and_then(Value::as_str)
+                .unwrap_or("MCP server");
+            let tool = params
+                .pointer("/_meta/tool_name")
+                .and_then(Value::as_str)
+                .unwrap_or("tool");
+            Some(CodexApprovalRequest {
+                rpc_id,
+                method: method.to_owned(),
+                tool: "MCP".to_owned(),
+                summary: redact_summary("MCP", &format!("{server} {tool}")),
+                requested_permissions: None,
+                session_scope: None,
+            })
+        }
         _ => None,
     }
 }
@@ -189,6 +212,13 @@ pub fn build_approval_response(req: &CodexApprovalRequest, outcome: ApprovalOutc
             };
             json!({ "permissions": permissions })
         }
+        "mcpServer/elicitation/request" => match outcome {
+            ApprovalOutcome::Allow => json!({ "action": "accept", "content": {} }),
+            ApprovalOutcome::Deny => json!({ "action": "decline" }),
+            ApprovalOutcome::NoDecision | ApprovalOutcome::AllowForSession => {
+                json!({ "action": "cancel" })
+            }
+        },
         _ => json!({ "decision": "cancel" }),
     };
 
@@ -539,6 +569,7 @@ mod tests {
                 "method": "applyPatchApproval",
                 "params": { "reason": "Patch file" }
             }),
+            mcp_tool_call(14),
         ];
 
         for raw in cases {
@@ -553,10 +584,43 @@ mod tests {
                 result.get("decision").and_then(Value::as_str),
                 Some("approved")
             );
+            assert_ne!(result.get("action").and_then(Value::as_str), Some("accept"));
             if req.method == "item/permissions/requestApproval" {
                 assert_eq!(result.get("permissions"), Some(&json!({})));
             }
         }
+    }
+
+    /// The request Codex 0.172 sent live before running a Noyce MCP tool.
+    fn mcp_tool_call(id: u64) -> Value {
+        json!({"method":"mcpServer/elicitation/request","id":id,"params":{
+            "threadId":"t1","turnId":"u1","serverName":"noyce","environmentId":null,"mode":"form",
+            "_meta":{"codex_approval_kind":"mcp_tool_call","persist":["session","always"],
+                "tool_name":"noyce_quota_status","tool_description":"Read limits.","tool_params":{},
+                "tool_params_display":[]},
+            "message":"Allow the noyce MCP server to run tool \"noyce_quota_status\"?",
+            "requestedSchema":{"type":"object","properties":{}}}})
+    }
+
+    #[test]
+    fn mcp_tool_calls_become_approvals_and_other_elicitations_do_not() {
+        let req = parse_server_request(&mcp_tool_call(3)).expect("mcp tool approval");
+        assert_eq!(req.tool, "MCP");
+        assert_eq!(req.summary, "MCP: noyce noyce_quota_status");
+        for (outcome, action) in [
+            (ApprovalOutcome::Allow, "accept"),
+            (ApprovalOutcome::Deny, "decline"),
+            (ApprovalOutcome::AllowForSession, "cancel"),
+            (ApprovalOutcome::NoDecision, "cancel"),
+        ] {
+            let resp = build_approval_response(&req, outcome);
+            assert_eq!(resp["id"], json!(3));
+            assert_eq!(resp["result"]["action"], json!(action));
+        }
+        let mut form = mcp_tool_call(4);
+        form["params"]["_meta"] = json!({});
+        form["params"]["requestedSchema"]["properties"] = json!({"name":{"type":"string"}});
+        assert!(parse_server_request(&form).is_none());
     }
 
     #[tokio::test]
