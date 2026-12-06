@@ -337,6 +337,28 @@ impl Database {
         Ok(())
     }
 
+    /// Records the folder seen in a session's log, unless it is a subfolder of the folder already
+    /// recorded: an agent that runs `cd docs` is still working in the folder its chat started in,
+    /// so the Files tab, links and resume stay rooted there.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the lookup or update fails.
+    pub fn record_observed_session_cwd(&self, session_id: &str, cwd: &str) -> Result<(), Error> {
+        let current: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT cwd FROM session WHERE id = ?1",
+                params![session_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        if current.is_some_and(|current| folder_within(cwd, &current)) {
+            return Ok(());
+        }
+        self.record_session_cwd(session_id, cwd)
+    }
+
     /// Sessions that ran in exactly `folder` (separators and case ignored) and started at or
     /// after `since` (RFC 3339, UTC).
     ///
@@ -1591,5 +1613,49 @@ mod tests {
             assert_eq!(rows.len(), 1, "filter {filter} rows");
             assert_eq!(rows[0].id, "hosted-alive");
         }
+    }
+}
+
+/// Whether `path` is `folder` or inside it (separators, trailing slashes and case ignored).
+fn folder_within(path: &str, folder: &str) -> bool {
+    let norm = |p: &str| p.replace('\\', "/").trim_end_matches('/').to_lowercase();
+    let (path, folder) = (norm(path), norm(folder));
+    !folder.is_empty() && (path == folder || path.starts_with(&format!("{folder}/")))
+}
+
+#[cfg(test)]
+mod observed_cwd_tests {
+    use crate::Database;
+
+    #[test]
+    fn a_subfolder_seen_later_keeps_the_starting_folder() {
+        let db = Database::open_in_memory().expect("db");
+        let project = noyce_core::Project::from_origin(None, "C:/repo", None);
+        db.conn
+            .execute(
+                "INSERT INTO project(id,canonical_key,repo_root,name) VALUES (?1,?2,?3,'repo')",
+                rusqlite::params![project.id, project.canonical_key, project.repo_root],
+            )
+            .ok();
+        db.conn
+            .execute(
+                "INSERT INTO session(id,agent,surface,project_id,state,started_at,last_event_at) VALUES ('s','claude-code','cli',?1,'idle','2026-11-11T00:00:00Z','2026-11-11T00:00:00Z')",
+                rusqlite::params![project.id],
+            )
+            .expect("session");
+        let cwd = |db: &Database| -> Option<String> {
+            db.conn
+                .query_row("SELECT cwd FROM session WHERE id='s'", [], |r| r.get(0))
+                .expect("cwd")
+        };
+        db.record_observed_session_cwd("s", r"C:\repo")
+            .expect("first");
+        db.record_observed_session_cwd("s", r"C:\Repo\localdocs\sessions")
+            .expect("cd");
+        assert_eq!(cwd(&db).as_deref(), Some(r"C:\repo"));
+        db.record_observed_session_cwd("s", r"D:\other")
+            .expect("moved");
+        assert_eq!(cwd(&db).as_deref(), Some(r"D:\other"));
+        assert!(!super::folder_within("C:/repository", "C:/repo"));
     }
 }
