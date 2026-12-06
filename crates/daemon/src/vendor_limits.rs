@@ -12,7 +12,10 @@ use std::time::Duration;
 use tokio::sync::Mutex;
 
 /// Providers that can be opted in to API-based limits.
-pub const PROVIDERS: [&str; 2] = ["claude", "antigravity"];
+///
+/// Each one is polled every five minutes whether or not its agent is running, so an idle
+/// account still shows a fresh reading and an early provider reset.
+pub const PROVIDERS: [&str; 3] = ["claude", "codex", "antigravity"];
 const POLL: Duration = Duration::from_secs(300);
 
 fn consent_path() -> PathBuf {
@@ -266,13 +269,18 @@ async fn record_outcome(
     }
 }
 
+/// Shown when the normal Claude login is missing, blank or refused. The long-lived token saved
+/// in Settings cannot stand in: Claude gives it inference scope only, and the usage endpoint
+/// answers 403 (`user:profile` scope required), checked live on 2026-12-06.
+pub(crate) const CLAUDE_SIGNED_OUT: &str = "Claude is signed out, so limits cannot refresh. Run `claude auth login` in a terminal; limits update within five minutes. The long-lived token in Settings > Agents only starts runs and cannot read limits.";
+
 fn claude_access_token() -> Result<String, String> {
     claude_access_token_in(&claude_config_dir(), chrono::Utc::now().timestamp_millis())
 }
 
 fn claude_oauth_in(dir: &Path) -> Result<serde_json::Value, String> {
     let file = noyce_platform::read_from_offset(&dir.join(".credentials.json"), 0)
-        .map_err(|_| "Claude sign-in not found; sign in to Claude Code".to_owned())?
+        .map_err(|_| CLAUDE_SIGNED_OUT.to_owned())?
         .bytes;
     serde_json::from_slice::<serde_json::Value>(&file)
         .ok()
@@ -302,8 +310,11 @@ fn claude_access_token_in(dir: &Path, now_ms: i64) -> Result<String, String> {
     oauth
         .get("accessToken")
         .and_then(serde_json::Value::as_str)
+        .filter(|token| !token.trim().is_empty())
         .map(str::to_owned)
-        .ok_or_else(|| "Claude sign-in has no access token".into())
+        // Claude Code blanks the token when it signs out; sending an empty bearer would only
+        // come back as a vague HTTP error.
+        .ok_or_else(|| CLAUDE_SIGNED_OUT.to_owned())
 }
 
 /// Host reading plus one per signed-in account in each running WSL distro. A distro is its own
@@ -380,6 +391,9 @@ async fn fetch_claude_with(
         .await
         .map_err(|error| format!("Claude limits request failed: {error}"))?;
     let status = response.status();
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        return Err(CLAUDE_SIGNED_OUT.to_owned());
+    }
     if !status.is_success() {
         return Err(format!(
             "Claude limits request returned HTTP {}",
@@ -394,6 +408,82 @@ async fn fetch_claude_with(
         &body,
         chrono::Utc::now(),
     ))
+}
+
+const CODEX_SIGNED_OUT: &str = "Codex is signed out, so limits cannot refresh. Run `codex login` in a terminal; limits update within five minutes.";
+
+fn codex_home() -> PathBuf {
+    std::env::var_os("CODEX_HOME")
+        .filter(|dir| !dir.is_empty())
+        .map_or_else(
+            || noyce_platform::user_home_dir().join(".codex"),
+            PathBuf::from,
+        )
+}
+
+/// `(access token, account id)` from Codex's own ChatGPT sign-in. Noyce never refreshes it:
+/// Codex rotates its refresh token itself the next time it runs.
+fn codex_credentials_in(dir: &Path) -> Result<(String, String), String> {
+    let bytes = noyce_platform::read_from_offset(&dir.join("auth.json"), 0)
+        .map_err(|_| CODEX_SIGNED_OUT.to_owned())?
+        .bytes;
+    let auth = serde_json::from_slice::<serde_json::Value>(&bytes)
+        .map_err(|_| CODEX_SIGNED_OUT.to_owned())?;
+    let tokens = auth.get("tokens").filter(|tokens| tokens.is_object());
+    if tokens.is_none()
+        && auth
+            .get("OPENAI_API_KEY")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|key| !key.is_empty())
+    {
+        return Err("Codex uses an API key, which has no plan limits".to_owned());
+    }
+    let field = |name: &str| {
+        tokens
+            .and_then(|tokens| tokens.get(name))
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_owned)
+    };
+    match (field("access_token"), field("account_id")) {
+        (Some(token), Some(account)) => Ok((token, account)),
+        _ => Err(CODEX_SIGNED_OUT.to_owned()),
+    }
+}
+
+/// Reads Codex's 5-hour and weekly windows from its usage endpoint (a GET, never a model request).
+async fn fetch_codex(client: &reqwest::Client) -> Result<Vec<QuotaSnapshot>, String> {
+    let (token, account) = codex_credentials_in(&codex_home())?;
+    let response = client
+        .get("https://chatgpt.com/backend-api/wham/usage")
+        .bearer_auth(token)
+        .header("ChatGPT-Account-Id", account)
+        .header("Accept", "application/json")
+        .header("User-Agent", concat!("noyce/", env!("CARGO_PKG_VERSION")))
+        .send()
+        .await
+        .map_err(|error| format!("Codex limits request failed: {error}"))?;
+    let status = response.status();
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        return Err(
+            "Codex sign-in expired, so limits cannot refresh. Start Codex once to renew it, or run `codex login` in a terminal.".to_owned(),
+        );
+    }
+    if !status.is_success() {
+        return Err(format!(
+            "Codex limits request returned HTTP {}",
+            status.as_u16()
+        ));
+    }
+    let body = response
+        .json::<serde_json::Value>()
+        .await
+        .map_err(|_| "Codex limits response was not JSON".to_owned())?;
+    let rows = noyce_adapters::codex::parse_wham_usage(&body, chrono::Utc::now());
+    if rows.is_empty() {
+        return Err("Codex limits response had no usage windows".to_owned());
+    }
+    Ok(rows)
 }
 
 /// Asks a running Antigravity language server (loopback only) for per-model quota.
@@ -480,6 +570,7 @@ fn https_client() -> Result<reqwest::Client, String> {
 pub async fn check(provider: &str) -> Result<Vec<QuotaSnapshot>, String> {
     match provider {
         "claude" => fetch_claude(&https_client()?).await,
+        "codex" => fetch_codex(&https_client()?).await,
         "antigravity" => crate::agy_usage::fallback(fetch_antigravity().await).await,
         _ => Err(format!("unsupported provider {provider}")),
     }
@@ -862,6 +953,49 @@ mod tests {
         assert_eq!(
             claude_access_token_in(dir.path(), 2_000),
             Ok("test-token".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_missing_or_blank_claude_login_says_how_to_sign_in() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        assert_eq!(
+            claude_access_token_in(dir.path(), NOW_MS),
+            Err(CLAUDE_SIGNED_OUT.to_owned())
+        );
+        std::fs::write(
+            dir.path().join(".credentials.json"),
+            serde_json::json!({SIGNED_IN: {"accessToken": "", "expiresAt": NOW_MS + MINUTE_MS}})
+                .to_string(),
+        )
+        .expect("credentials");
+        let reason = claude_access_token_in(dir.path(), NOW_MS).expect_err("signed out");
+        assert_eq!(reason, CLAUDE_SIGNED_OUT);
+        assert!(reason.contains("claude auth login"));
+    }
+
+    #[test]
+    fn codex_credentials_come_from_its_chatgpt_sign_in() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        assert_eq!(
+            codex_credentials_in(dir.path()),
+            Err(CODEX_SIGNED_OUT.to_owned())
+        );
+        let write = |value: serde_json::Value| {
+            std::fs::write(dir.path().join("auth.json"), value.to_string()).expect("auth");
+        };
+        write(serde_json::json!({"OPENAI_API_KEY": "sk-test", "tokens": null}));
+        assert!(
+            codex_credentials_in(dir.path())
+                .expect_err("api key")
+                .contains("API key")
+        );
+        write(serde_json::json!({"tokens": {"access_token": "", "account_id": "acct"}}));
+        assert!(codex_credentials_in(dir.path()).is_err());
+        write(serde_json::json!({"tokens": {"access_token": "test-token", "account_id": "acct"}}));
+        assert_eq!(
+            codex_credentials_in(dir.path()),
+            Ok(("test-token".to_owned(), "acct".to_owned()))
         );
     }
 }

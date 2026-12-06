@@ -718,6 +718,54 @@ fn parse_codex_rate_limits(
     (out, is_rate_limited)
 }
 
+/// Parses Codex's own usage endpoint (`/backend-api/wham/usage`, read with the ChatGPT sign-in).
+///
+/// The reply carries the same 5-hour and weekly windows as the session logs, so idle accounts
+/// still show a fresh reading and an early reset. Rows use the session logs' `codex` limit id.
+#[must_use]
+pub fn parse_wham_usage(body: &Value, observed_at: DateTime<Utc>) -> Vec<QuotaSnapshot> {
+    let Some(rl) = body.get("rate_limit").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    let plan = body
+        .get("plan_type")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let mut out = Vec::new();
+    for (key, fallback) in [
+        ("primary_window", QuotaWindow::FiveHour),
+        ("secondary_window", QuotaWindow::Weekly),
+    ] {
+        let Some(win) = rl.get(key).and_then(Value::as_object) else {
+            continue;
+        };
+        let Some(used_pct) = win.get("used_percent").and_then(Value::as_f64) else {
+            continue;
+        };
+        let window = match win.get("limit_window_seconds").and_then(Value::as_i64) {
+            Some(18_000) => QuotaWindow::FiveHour,
+            Some(604_800) => QuotaWindow::Weekly,
+            _ => fallback,
+        };
+        let resets_at = win
+            .get("reset_at")
+            .and_then(Value::as_i64)
+            .and_then(|secs| Utc.timestamp_opt(secs, 0).single());
+        out.push(QuotaSnapshot {
+            provider: "codex".to_owned(),
+            limit_id: "codex".to_owned(),
+            window,
+            used_pct,
+            resets_at,
+            plan: plan.clone(),
+            basis: TrustLevel::Exact,
+            observed_at,
+            origin: String::new(),
+        });
+    }
+    out
+}
+
 /// Extracts the 36-char session UUID from a Codex rollout filename
 /// (`rollout-YYYY-MM-DDTHH-MM-SS-<uuid>.jsonl`), or falls back to the file stem.
 #[must_use]
