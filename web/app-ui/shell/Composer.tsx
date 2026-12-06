@@ -10,7 +10,7 @@ import { useDataChanged } from '../data/changes';
 import { leftTone, when, reason } from '../ui/format';
 import { Icon } from '../ui/Icon';
 import { LoadingState, SkRows } from '../ui/Skeleton';
-import { commandsRecovery, filterSlash, slashOptions, slashQuery, type AgentCommand, type QuickAction } from './slash-menu';
+import { commandFor, commandsRecovery, filterSlash, planCommand, slashOptions, slashQuery, type AgentCommand, type CommandHost, type QuickAction } from './slash-menu';
 import { usePluginContributions } from '../data/plugins';
 import { useConnectionRevision } from '../ui/live';
 import { loadTargets, REMOTE_AGENTS, startable, targetLabel, type SshTarget } from './RemoteSession';
@@ -124,8 +124,22 @@ export function seedComposer(draftKey: string, text: string): void {
   focusOnOpen.add(draftKey);
 }
 
+/** A command's menu label: its name and, dimmed in the title, what goes after it. */
+function slashLabel(c: AgentCommand): string {
+  return c.hint ? `/${c.name} ${c.hint}` : `/${c.name}`;
+}
+
+/** A plain badge for commands that do not answer in the chat. */
+function slashTag(c: AgentCommand): string {
+  if (c.run === 'terminal') return 'Terminal';
+  if (c.run === 'limits') return 'Limits';
+  return '';
+}
+
 export function Composer({ source, limits, agent, model = null, onAgent, project, placeholder, onSend, onPreviewFile, running = false, onStop, stopping = false, chips = true, projects = [], onProject, onBrowse, busy = false, sendBlocked = false, mention, target, onTarget, canSchedule = false, effortOnLaunch = false, effortChat, draftKey = 'new', origin, sessionId, onOpenTerminal }: {
   source: Source;
+  /** Opens this chat's agent terminal, where terminal-only slash commands show their output. */
+  onOpenTerminal?: () => void;
   limits: ProviderLimits[] | null;
   agent: string;
   /** The chosen model id; null means the agent's default. */
@@ -197,7 +211,9 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const recorder = useRef<{ media: MediaRecorder; chunks: Blob[]; discard: boolean; timer: number } | null>(null);
   const [usage, setUsage] = useState(false);
   const [actions, setActions] = useState<QuickAction[] | null>(null);
-  const [agentCommands, setAgentCommands] = useState<{ key: string; items: AgentCommand[] | null; error: string }>({ key: '', items: null, error: '' });
+  const [agentCommands, setAgentCommands] = useState<{ key: string; items: AgentCommand[] | null; error: string; host?: CommandHost }>({ key: '', items: null, error: '' });
+  // What happened to the last slash command that does not answer in the chat.
+  const [commandNotice, setCommandNotice] = useState<{ text: string; terminal: boolean; limits: boolean } | null>(null);
   const [slashActive, setSlashActive] = useState(-1);
   const [slashDismissed, setSlashDismissed] = useState<string | null>(null);
   const slashId = useId();
@@ -560,7 +576,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     setAgentCommands({ key: commandsKey, items: null, error: '' });
     const where = sessionId ? { session_id: sessionId } : { folder: project };
     source.command({ type: 'agent_commands', agent, ...where, distro: target?.distro || undefined }, 'agent_commands', 15000)
-      .then((r) => setAgentCommands((c) => c.key === commandsKey ? { key: commandsKey, items: Array.isArray(r.items) ? r.items as AgentCommand[] : [], error: '' } : c))
+      .then((r) => setAgentCommands((c) => c.key === commandsKey ? { key: commandsKey, items: Array.isArray(r.items) ? r.items as AgentCommand[] : [], error: '', host: r.host === 'protocol' || r.host === 'terminal' ? r.host : null } : c))
       .catch((e: Error) => setAgentCommands((c) => c.key === commandsKey ? { key: commandsKey, items: null, error: reason(e, 'the desktop did not answer') } : c));
   }, [slash, connected, commandsKey, agentCommands.key, source]);
   const commandsReady = agentCommands.key === commandsKey;
@@ -607,6 +623,17 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     if (!value && files.length === 0) return;
     setMenu(null);
     setFileError('');
+    setCommandNotice(null);
+    const plan = dueAt ? { action: 'send' as const } : planCommand(commandFor(value, agentCommands.key === commandsKey ? agentCommands.items : null), agentCommands.host ?? null);
+    if (plan.action === 'explain' || plan.action === 'show-limits') {
+      // Kept in the box: nothing was sent, and the notice says why and what to do.
+      setCommandNotice({ text: plan.notice, terminal: plan.action === 'explain' && Boolean(onOpenTerminal), limits: plan.action === 'show-limits' });
+      return;
+    }
+    if (plan.action === 'send-and-open-terminal') {
+      setCommandNotice({ text: plan.notice, terminal: Boolean(onOpenTerminal), limits: false });
+      onOpenTerminal?.();
+    }
     const controller = new AbortController();
     abortRef.current = controller;
     const sentText = text;
@@ -799,24 +826,25 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
 
       {showSlash && (() => {
         let index = 0;
-        const option = (key: string, label: string, detail: string, value: string) => {
+        const option = (key: string, label: string, detail: string, value: string, tag = '') => {
           const i = index++;
           return (
             <button key={key} id={`${slashId}-${i}`} type="button" role="option" aria-selected={slashActive === i} data-active={slashActive === i} data-slash-index={i}
               className="menu-item slash-item" title={detail || undefined} onClick={() => pickSlash(value)}>
               <span className="grow"><span className="ellipsis">{label}</span>{detail && <span className="sub ellipsis">{detail}</span>}</span>
+              {tag && <span className="badge-pill slash-tag">{tag}</span>}
             </button>
           );
         };
         return (
-          <div className="menu slash-menu" id={slashId} role="listbox" aria-label="Quick actions, skills and commands" style={{ ...menuStyle, width: 400 }}>
+          <div className="menu slash-menu" id={slashId} role="listbox" aria-label="Quick actions, skills and commands" style={{ ...menuStyle, width: 400, maxWidth: 'calc(100vw - 16px)' }}>
             {(slashGroups.actions.length > 0 || actions?.length === 0) && <div className="label">Quick actions</div>}
             {slashGroups.actions.map((a) => option(`a:${a.id}`, a.label, '', a.prompt))}
             {actions?.length === 0 && <div className="foot">No quick actions yet. Add them in Settings.</div>}
             {slashGroups.skills.length > 0 && <div className="label">Skills</div>}
-            {slashGroups.skills.map((c) => option(`s:${c.name}`, `/${c.name}`, c.description, c.insert))}
+            {slashGroups.skills.map((c) => option(`s:${c.name}`, slashLabel(c), c.description, c.insert, slashTag(c)))}
             {slashGroups.commands.length > 0 && <div className="label">Commands</div>}
-            {slashGroups.commands.map((c) => option(`c:${c.name}`, `/${c.name}`, c.description, c.insert))}
+            {slashGroups.commands.map((c) => option(`c:${c.name}`, slashLabel(c), c.description, c.insert, slashTag(c)))}
             <LoadingState loading={commandsLoading} error={commandsError || undefined} what="this agent's skills and commands" compact
               recovery={commandsRecovery(commandsError)} onRetry={() => setAgentCommands({ key: '', items: null, error: '' })}
               skeleton={<SkRows n={2} icon={false} />} />
@@ -884,6 +912,21 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           </ul>
         )}
         {fileError && <p className="composer-file-error error" role="alert">{fileError}</p>}
+        {commandNotice && (
+          <div className="composer-command-notice" role="status">
+            <p>{commandNotice.text}</p>
+            {commandNotice.limits && (current ? (
+              <ul className="command-limits">
+                {current.windows.length === 0 && <li>{current.note || 'No limits reported yet.'}</li>}
+                {current.windows.map((w, i) => <li key={i}><span className="grow">{w.label}</span><span>{w.leftPct == null ? 'No reading' : `${Math.round(w.leftPct)}% left`}</span>{(w.runsOutAt || w.resetsAt) && <span className="faint">{w.runsOutAt ? ` runs out ~${when(w.runsOutAt)}` : ` resets ${when(w.resetsAt)}`}</span>}</li>)}
+              </ul>
+            ) : <p className="faint">{noLimitsText(agentCard?.name || agent, runWhere)}</p>)}
+            <span className="row">
+              {commandNotice.terminal && <button type="button" className="btn sm" onClick={() => onOpenTerminal?.()}>Open in terminal</button>}
+              <button type="button" className="btn ghost sm" onClick={() => setCommandNotice(null)}>Dismiss</button>
+            </span>
+          </div>
+        )}
         {modelsError && <p className="composer-file-error error" role="alert">{modelsError}</p>}
         <label htmlFor="composer-input" className="sr">Message</label>
         <textarea

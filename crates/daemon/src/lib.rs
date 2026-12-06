@@ -163,6 +163,9 @@ pub enum HandoffError {
     /// The new agent session could not be launched or prompted.
     #[error("agent launch or prompt failed: {0}")]
     Launch(String),
+    /// A slash command that cannot run in this chat; the text says why and what to do.
+    #[error("{0}")]
+    Command(String),
 }
 
 /// Resolve an interactive agent for a model, rejecting mismatched agent requests.
@@ -817,6 +820,7 @@ pub(crate) async fn deliver_conversation_prompt_locked(
         })
         .await
         .map_err(|_| HandoffError::Launch("Handoff storage worker stopped".into()))??;
+    let prompt = slash_command_prompt(&record, prompt).await?;
     noyce_pty::send_prompt(&record, &prompt)
         .await
         .map_err(|error| match error {
@@ -833,6 +837,46 @@ pub(crate) async fn deliver_conversation_prompt_locked(
         side_chat::seed_delivered(&*db.lock().await, &record.session_id);
     }
     Ok(())
+}
+
+/// Checks a slash command against how the chat is hosted. A protocol host (no agent screen)
+/// refuses terminal-only built-ins with a way out instead of sending them to the model as text,
+/// and expands Codex custom prompts the way Codex's own terminal app does.
+async fn slash_command_prompt(
+    record: &noyce_pty::SessionRecord,
+    prompt: String,
+) -> Result<String, HandoffError> {
+    use noyce_core::slash_commands::{self, Host};
+    let Some((name, args)) = slash_commands::parse(&prompt) else {
+        return Ok(prompt);
+    };
+    if noyce_pty::turn_busy(record).await.is_none() {
+        return Ok(prompt); // the agent's own terminal app runs every command itself
+    }
+    let agent = match record.agent.as_str() {
+        "claude" => "claude-code",
+        "agy" => "antigravity",
+        other => other,
+    };
+    if let Some(reason) = slash_commands::refusal(agent, Host::Protocol, &prompt) {
+        return Err(HandoffError::Command(reason));
+    }
+    if agent == "codex"
+        && let Some(stem) = name.strip_prefix("prompts:")
+    {
+        let file = stem.to_owned();
+        let body = tokio::task::spawn_blocking(move || agent_commands::codex_prompt_body(&file))
+            .await
+            .ok()
+            .flatten()
+            .ok_or_else(|| {
+                HandoffError::Command(format!(
+                    "Codex has no custom prompt named {stem}. Check the prompts folder in your Codex home, then type / again to pick it."
+                ))
+            })?;
+        return Ok(slash_commands::expand_prompt(&body, args));
+    }
+    Ok(prompt)
 }
 
 /// An agent can swallow the Enter that follows a long paste (a big note, an image path). The

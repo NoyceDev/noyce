@@ -1,0 +1,43 @@
+{
+ "jsonrpc": "2.0",
+ "method": "session/update",
+ "params": {
+  "sessionId": "00000000-0000-0000-0000-000000000000",
+  "update": {
+   "sessionUpdate": "available_commands_update",
+   "availableCommands": [
+    {
+     "name": "goal",
+     "description": "Run until the specified goal is completely finished."
+    },
+    {
+     "name": "compact",
+     "description": "Compact the conversation now (summarize history to free up the context window)."
+    },
+    {
+     "name": "schedule",
+     "description": "Run an instruction on a recurring schedule or as a one-time timer."
+    },
+    {
+     "name": "browser",
+     "description": "Invoke a browser agent for web tasks."
+    },
+    {
+     "name": "plan",
+     "description": "Plan carefully before executing a task."
+    },
+    {
+     "name": "learn",
+     "description": "Reflect on recent successes or corrections to capture reusable skills or rules."
+    },
+    {
+     "name": "find-skills",
+     "description": "Helps users discover and install agent skills.",
+     "input": {
+      "hint": "what you want to do"
+     }
+    }
+   ]
+  }
+ }
+}

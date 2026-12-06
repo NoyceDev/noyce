@@ -311,7 +311,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
             else setBrowsing(true);
           }}
           busy={busy}
-          placeholder={busy ? 'Starting the agent...' : 'Ask anything, / for quick actions'}
+          placeholder={busy ? 'Starting the agent...' : 'Ask anything, / for commands'}
           onPreviewFile={(file) => {
             void previewLocalFile(file)
               .then(setPreview)

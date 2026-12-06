@@ -750,6 +750,13 @@ where
                 }
                 continue;
             }
+            // Codex's terminal app compacts on /compact; the app-server does it on request.
+            if ctx.kind == Kind::Codex && prompt.trim() == "/compact" {
+                wire.request("thread/compact/start", json!({"threadId": remote_id}))
+                    .await?;
+                term.emit("[RUN] compacting the conversation\r\n\r\n> ");
+                continue;
+            }
             let id = match ctx.kind {
                 Kind::Codex => {
                     let prompt = match tools_note.take() {
