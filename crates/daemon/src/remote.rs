@@ -2255,7 +2255,7 @@ pub(crate) fn conversation_chat(
     let mut events = db.conversation_chat(id, limit, before)?;
     for event in &mut events {
         if event.role == noyce_core::ChatRole::User {
-            let shown = noyce_core::redact::clean_user_text(&event.content);
+            let shown = noyce_core::redact::display_user_text(&event.content);
             if shown.len() != event.content.len() {
                 event.content = shown.to_owned();
             }
@@ -2931,7 +2931,28 @@ pub(crate) fn session_bindings<'s, 'h>(
             let root = root.as_deref().unwrap_or(path);
             let project = Project::from_origin(remote.as_deref(), &root.to_string_lossy(), None);
             let workspace_project = Project::from_origin(None, &record.repo_path, None);
+            // Some agents (Antigravity) report the chat's attachment folder, which Noyce passes
+            // with `--add-dir` and names after the host, as their working folder. That names this
+            // launch exactly, so it binds whenever it starts.
+            let attachments_project = Project::from_origin(
+                None,
+                &noyce_platform::attachments_root()
+                    .join(&record.session_id)
+                    .to_string_lossy(),
+                None,
+            );
             let started = chrono::DateTime::parse_from_rfc3339(&record.started_at).ok()?;
+            // Agents start their transcript at the first message, which can come long after the
+            // launch (a trust prompt, a person who waits): measure from that too.
+            let first_input = record
+                .first_input_at
+                .as_deref()
+                .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok());
+            let near = |anchor: chrono::DateTime<chrono::FixedOffset>,
+                        at: chrono::DateTime<chrono::Utc>| {
+                let delta = at.signed_duration_since(anchor);
+                delta >= chrono::Duration::seconds(-5) && delta <= chrono::Duration::minutes(5)
+            };
             let matching: Vec<&'s Session> = sessions
                 .iter()
                 .filter(|candidate| {
@@ -2946,14 +2967,13 @@ pub(crate) fn session_bindings<'s, 'h>(
                             candidate.surface,
                             noyce_core::Surface::DesktopApp | noyce_core::Surface::Ide
                         )
-                        && (project.id == candidate.project_id
-                            || workspace_project.id == candidate.project_id)
                         && candidate.last_event_at >= started - chrono::Duration::seconds(1)
-                        && {
-                            let delta = candidate.started_at.signed_duration_since(started);
-                            delta >= chrono::Duration::seconds(-5)
-                                && delta <= chrono::Duration::minutes(5)
-                        }
+                        && (attachments_project.id == candidate.project_id
+                            || ((project.id == candidate.project_id
+                                || workspace_project.id == candidate.project_id)
+                                && (near(started, candidate.started_at)
+                                    || first_input
+                                        .is_some_and(|first| near(first, candidate.started_at)))))
                 })
                 .collect();
             pick_unique_binding_candidate(&matching, &started).map(|candidate| (candidate, record))
@@ -3051,6 +3071,7 @@ mod tests {
             token: "t".into(),
             started_at: String::new(),
             native_id: None,
+            first_input_at: None,
         };
         let hosted = std::slice::from_ref(&running);
         assert_eq!(
@@ -3302,6 +3323,7 @@ mod tests {
             token: "test".into(),
             started_at: now.to_rfc3339(),
             native_id: None,
+            first_input_at: None,
         };
         assert_eq!(
             conversation_session_id(
@@ -3362,6 +3384,7 @@ mod tests {
             token: "test".into(),
             started_at: now.to_rfc3339(),
             native_id: None,
+            first_input_at: None,
         };
         assert_eq!(
             conversation_session_id(
@@ -3388,6 +3411,7 @@ mod tests {
             token: "test".into(),
             started_at: now.to_rfc3339(),
             native_id: None,
+            first_input_at: None,
         };
         assert_eq!(
             conversation_sessions(&db, &[], std::slice::from_ref(&record))
@@ -3439,6 +3463,7 @@ mod tests {
             token: "test".to_owned(),
             started_at: now.to_rfc3339(),
             native_id: None,
+            first_input_at: None,
         };
         assert!(
             session_host(
@@ -4037,6 +4062,7 @@ mod tests {
             token: "test".into(),
             started_at: chrono::Utc::now().to_rfc3339(),
             native_id: None,
+            first_input_at: None,
         };
         record_model_change(&db, "source", &target).expect("persist request notice");
         db.insert_chat_event(&noyce_core::ChatEvent {
@@ -4153,6 +4179,7 @@ mod tests {
             token: "test".into(),
             started_at: now.to_rfc3339(),
             native_id: None,
+            first_input_at: None,
         };
         // Simulate a concurrent sync_conversation_bindings seeing the newly launched target host.
         sync_conversation_bindings(&db, &[source_session], std::slice::from_ref(&target))
@@ -4225,12 +4252,116 @@ mod tests {
             token: "test".into(),
             started_at: now.to_rfc3339(),
             native_id: None,
+            first_input_at: None,
         };
         let sessions = [prior_ended, prior_boundary, current];
         let matched = session_bindings(&sessions, std::slice::from_ref(&hosted));
         assert_eq!(matched.len(), 1);
         assert_eq!(matched[0].0.id, "claude-code:current");
         assert_eq!(matched[0].1.session_id, "claude-current-host");
+    }
+
+    fn late_session(
+        agent: noyce_core::AgentId,
+        id: &str,
+        folder: &str,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> noyce_core::Session {
+        noyce_core::Session {
+            id: id.into(),
+            agent,
+            surface: noyce_core::Surface::Cli,
+            project_id: noyce_core::Project::from_origin(None, folder, None).id,
+            parent_session_id: None,
+            model: None,
+            title: None,
+            state: noyce_core::SessionState::Idle,
+            pid: None,
+            started_at: at,
+            last_event_at: at + chrono::Duration::seconds(5),
+        }
+    }
+
+    fn late_host(
+        agent: &str,
+        id: &str,
+        folder: &str,
+        started: chrono::DateTime<chrono::Utc>,
+        first_input: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> noyce_pty::SessionRecord {
+        noyce_pty::SessionRecord {
+            session_id: id.into(),
+            agent: agent.into(),
+            repo_path: folder.into(),
+            model: None,
+            host_pid: 1,
+            child_pid: 2,
+            port: 1,
+            token: "test".into(),
+            started_at: started.to_rfc3339(),
+            native_id: None,
+            first_input_at: first_input.map(|at| at.to_rfc3339()),
+        }
+    }
+
+    /// Every agent starts its transcript at the first message, which may come long after the
+    /// launch; the host's first input then anchors the match.
+    #[test]
+    fn a_transcript_started_long_after_launch_binds_from_the_first_input() {
+        let folder = std::env::temp_dir()
+            .join("noyce-late-binding")
+            .to_string_lossy()
+            .into_owned();
+        let launched = chrono::Utc::now() - chrono::Duration::minutes(20);
+        let typed = launched + chrono::Duration::minutes(12);
+        for (host_agent, agent) in [
+            ("codex", noyce_core::AgentId::Codex),
+            ("claude", noyce_core::AgentId::ClaudeCode),
+            ("antigravity", noyce_core::AgentId::Antigravity),
+        ] {
+            let session = late_session(
+                agent,
+                "native",
+                &folder,
+                typed + chrono::Duration::seconds(2),
+            );
+            let sessions = [session];
+            let waiting = late_host(host_agent, "host", &folder, launched, None);
+            assert!(
+                session_bindings(&sessions, std::slice::from_ref(&waiting)).is_empty(),
+                "{host_agent}: no input yet, so a later conversation in the folder is not claimed"
+            );
+            let typed_into = late_host(host_agent, "host", &folder, launched, Some(typed));
+            let matched = session_bindings(&sessions, std::slice::from_ref(&typed_into));
+            assert_eq!(matched.len(), 1, "{host_agent}");
+        }
+    }
+
+    /// Antigravity reports the chat's attachment folder (named after the host) as its folder.
+    #[test]
+    fn a_transcript_in_the_hosts_attachment_folder_binds_to_that_host() {
+        let folder = std::env::temp_dir()
+            .join("noyce-agy-binding")
+            .to_string_lossy()
+            .into_owned();
+        let launched = chrono::Utc::now() - chrono::Duration::minutes(30);
+        let attachments = noyce_platform::attachments_root()
+            .join("antigravity-host")
+            .to_string_lossy()
+            .replace('\\', "/");
+        let session = late_session(
+            noyce_core::AgentId::Antigravity,
+            "antigravity:native",
+            &attachments,
+            launched + chrono::Duration::minutes(20),
+        );
+        let sessions = [session];
+        let host = late_host("antigravity", "antigravity-host", &folder, launched, None);
+        let other = late_host("antigravity", "antigravity-other", &folder, launched, None);
+        let hosted = [other, host];
+        let matched = session_bindings(&sessions, &hosted);
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].1.session_id, "antigravity-host");
     }
 
     /// A launched Claude row once carried the launch slug `claude`, which the console
@@ -4250,6 +4381,7 @@ mod tests {
             token: "test".into(),
             started_at: chrono::Utc::now().to_rfc3339(),
             native_id: None,
+            first_input_at: None,
         };
         let hosted = [record("claude", "claude-1"), record("agy", "agy-1")];
         let rows = conversation_sessions(&db, &[], &hosted).expect("rows");
@@ -4294,6 +4426,7 @@ mod tests {
                 token: "test".into(),
                 started_at: started.to_rfc3339(),
                 native_id: native.map(str::to_owned),
+                first_input_at: None,
             }
         };
         let sessions = [
@@ -4554,6 +4687,7 @@ mod launched_row_tests {
             token: "test".into(),
             started_at: chrono::Utc::now().to_rfc3339(),
             native_id: Some("antigravity:d8216974-1c88-4fab-a4d5-24e637a59236".into()),
+            first_input_at: None,
         };
         let rows = conversation_sessions(&db, &[], std::slice::from_ref(&record)).expect("rows");
         let ids: Vec<&str> = rows.iter().filter_map(|row| row["id"].as_str()).collect();

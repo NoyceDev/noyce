@@ -1215,6 +1215,7 @@ mod tests {
             token: "fixture".into(),
             started_at: chrono::Utc::now().to_rfc3339(),
             native_id: None,
+            first_input_at: None,
         })
         .expect("host record");
         db.lock()
@@ -1330,6 +1331,7 @@ mod tests {
             token: "fixture".into(),
             started_at: chrono::Utc::now().to_rfc3339(),
             native_id: None,
+            first_input_at: None,
         };
         noyce_pty::save_session_record(&record).expect("host record");
         let current = |db: Arc<Mutex<Database>>| async move {
