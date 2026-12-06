@@ -1137,7 +1137,9 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
         Some("side_chat_plan" | "side_chat_link" | "side_chat_info") => {
             crate::side_chat::remote_command(db, &request).await
         }
-        Some("agent_graph") => crate::agent_graph::remote_command(db, &request).await,
+        Some("agent_graph" | "agent_graph_session") => {
+            crate::agent_graph::remote_command(db, &request).await
+        }
         Some("agent_activity") => agent_activity(db, &request).await,
         Some("agent_exit") => agent_exit(db, &request).await,
         Some("switch_target") => {
