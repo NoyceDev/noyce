@@ -3564,3 +3564,33 @@ html[data-resizing='true'] body { user-select: none; }
 .file-fallback .small { margin: 0; }
 .link-menu .menu-item { min-height: 36px; }
 @media (max-width: 760px) { .link-menu .menu-item { min-height: 44px; } }
+
+/* Horizontally scrolling tab strips. A visible scrollbar here sits on the active tab's underline
+   (phones draw it over the strip), so it is hidden on every pointer: wheel, trackpad, touch and the
+   arrow keys still scroll, and an edge fade shows which side has more tabs. */
+@property --tab-fade-start { syntax: '<length>'; inherits: false; initial-value: 0px; }
+@property --tab-fade-end { syntax: '<length>'; inherits: false; initial-value: 0px; }
+.tab-strip {
+  overflow-x: auto; overflow-y: hidden; scrollbar-width: none; overscroll-behavior-x: contain;
+  --tab-fade: 24px; scroll-padding-inline: var(--tab-fade);
+}
+.tab-strip::-webkit-scrollbar { display: none; width: 0; height: 0; }
+@supports (animation-timeline: scroll()) {
+  .tab-strip {
+    mask:
+      linear-gradient(black, black) no-clip subtract,
+      linear-gradient(to right, black, transparent) 0 0 / var(--tab-fade-start) 100% no-repeat no-clip,
+      linear-gradient(to right, transparent, black) 100% 0 / var(--tab-fade-end) 100% no-repeat no-clip;
+    animation: tab-fade-start linear both, tab-fade-end linear both;
+    animation-timeline: scroll(self inline);
+    animation-range: 0 var(--tab-fade), calc(100% - var(--tab-fade)) 100%;
+  }
+  .tab-strip:dir(rtl) {
+    mask:
+      linear-gradient(black, black) no-clip subtract,
+      linear-gradient(to left, black, transparent) 100% 0 / var(--tab-fade-start) 100% no-repeat no-clip,
+      linear-gradient(to left, transparent, black) 0 0 / var(--tab-fade-end) 100% no-repeat no-clip;
+  }
+}
+@keyframes tab-fade-start { to { --tab-fade-start: var(--tab-fade); } }
+@keyframes tab-fade-end { from { --tab-fade-end: var(--tab-fade); } }

@@ -6,6 +6,7 @@ import { useViewportMenu } from './use-viewport-menu';
 import { createPortal } from 'react-dom';
 import { LoadError, SkInline, SlowNotice, useSlowLoading } from './Skeleton';
 import { AnnotateBar, AnnotateButton, AnnotateTray, useAnnotate, type AnnotateBridge, type AnnotateState } from './AnnotateTray';
+import { revealActiveTab } from './tabStrip';
 
 type Bounds = { x: number; y: number; width: number; height: number };
 type Tab = { id: string; url: string };
@@ -262,7 +263,7 @@ export function BrowserPane({ paneId, initialUrl, request, hidden = false, agent
     </div>}
     {!agent && agentStatus && <p className="small faint browser-message" role="status">{agentStatus}</p>}
     <div className="browser-toolbar browser-tabs" data-expanded={switcher}>
-      <div className="browser-tab-strip" role="group" aria-label="Browser tabs">
+      <div className="browser-tab-strip tab-strip" ref={(el) => revealActiveTab(el, model.active)} role="group" aria-label="Browser tabs">
         {model.tabs.map((tab, index) => <div className="browser-tab" key={tab.id}>
           <button type="button" className="btn sm" title={tab.url || undefined} aria-pressed={tab.id === model.active}
             onClick={() => select(tab.id)} onKeyDown={(event) => {
