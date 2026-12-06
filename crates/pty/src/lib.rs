@@ -1144,6 +1144,15 @@ pub async fn run_pty_host_with_env(
         .to_vec();
     // `noyce` commands the agent runs (`noyce proof add`) know which chat started it.
     child_env.extend(agent_tools::launch_env_for(session_id, repo));
+    // OpenCode takes Noyce's tools as inline config in its environment.
+    if custom.is_none() && override_command.is_none() && agent == "opencode" {
+        agent_tools::extend_opencode_env(&mut child_env, session_id, repo);
+    }
+    // A CLI profile gets them through the MCP option it declares, or a note that it cannot.
+    let (custom_tool_args, custom_tool_note) = custom
+        .as_ref()
+        .map(|launch| agent_tools::generic_tools(session_id, child_cwd, &launch.mcp))
+        .unwrap_or_default();
     // Values the managed MCP servers' entries refer to (`${NOYCE_MCP_...}`).
     if custom.is_none() && override_command.is_none() {
         child_env.extend(
@@ -1165,6 +1174,9 @@ pub async fn run_pty_host_with_env(
     } else {
         Scrollback::load_or_new(SCROLLBACK_BYTES, log_path)
     }));
+    if let (Some(note), Ok(mut screen)) = (custom_tool_note, scrollback.lock()) {
+        screen.append(format!("{note}\r\n").as_bytes());
+    }
     let (output_tx, _) = broadcast::channel(128);
     let (input_tx, input_rx) = std::sync::mpsc::channel::<PtyInput>();
     let stopping = Arc::new(AtomicBool::new(false));
@@ -1172,10 +1184,9 @@ pub async fn run_pty_host_with_env(
     #[cfg(windows)]
     let (child_pid, mut writer, session_handle) = {
         let (cmd, args) = if let Some(launch) = &custom {
-            (
-                launch.command.executable.clone(),
-                launch.command.arguments.clone(),
-            )
+            let mut args = launch.command.arguments.clone();
+            args.extend(custom_tool_args.iter().cloned());
+            (launch.command.executable.clone(), args)
         } else if let Some((c, a)) = override_command {
             (c.to_owned(), a.iter().map(|s| (*s).to_owned()).collect())
         } else if let Some(shell) = &terminal {
@@ -1251,10 +1262,9 @@ pub async fn run_pty_host_with_env(
     #[cfg(unix)]
     let (child_pid, mut writer, master, mut child) = {
         let (cmd, args) = if let Some(launch) = &custom {
-            (
-                launch.command.executable.clone(),
-                launch.command.arguments.clone(),
-            )
+            let mut args = launch.command.arguments.clone();
+            args.extend(custom_tool_args.iter().cloned());
+            (launch.command.executable.clone(), args)
         } else if let Some((c, a)) = override_command {
             (c.to_owned(), a.iter().map(|s| (*s).to_owned()).collect())
         } else if let Some(shell) = &terminal {
@@ -2572,6 +2582,9 @@ pub struct GenericLaunch {
     pub cwd: PathBuf,
     /// Child environment overrides.
     pub env: Vec<(String, String)>,
+    /// How the program takes MCP servers, so Noyce's tools can be attached.
+    #[serde(default)]
+    pub mcp: agent_tools::GenericMcp,
 }
 
 const GENERIC_LAUNCH_ENV: &str = "NOYCE_INTERNAL_GENERIC_LAUNCH";

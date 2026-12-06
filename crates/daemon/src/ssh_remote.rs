@@ -1332,6 +1332,7 @@ pub(crate) async fn start_client(
         },
         cwd: local_cwd(),
         env: Vec::new(),
+        mcp: noyce_pty::agent_tools::GenericMcp::Unknown,
     };
     noyce_pty::launch_generic_session(id, Path::new(workspace), &launch)
         .await

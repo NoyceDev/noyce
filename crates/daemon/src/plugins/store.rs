@@ -1087,6 +1087,7 @@ pub(crate) fn agent_profile(
         env: BTreeMap::new(),
         resume: a.resume_argv().unwrap_or_default(),
         icon: String::new(),
+        mcp_config_flag: String::new(),
     })
 }
 
