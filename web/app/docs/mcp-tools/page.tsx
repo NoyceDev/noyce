@@ -36,7 +36,7 @@ export default function Page() {
           <li>{"Approve or grant a permission. A request that tries is refused with Agent requests cannot grant permission."}</li>
           <li>{"Read chat messages, start or stop agents, send prompts, edit files or merge worktrees."}</li>
           <li>{"Use the browser out of your sight. Browser actions show in the pane, and you can stop them. A stopped action tells the agent to ask you before trying again."}</li>
-          <li>{"Type into payment, bank or verification-code fields. The agent is told to ask you to fill those in. It may type into a password field, and Noyce never shows or stores what it typed."}</li>
+          <li>{"Type into card, bank or verification-code fields. The agent is told to ask you to fill those in. It may type into a password field, and Noyce never shows or stores what it typed."}</li>
           <li>{"Act in another chat's browser pane, or in your own browser and its profile."}</li>
         </ul>
       </section>

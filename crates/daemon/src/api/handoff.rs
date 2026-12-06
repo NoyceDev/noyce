@@ -689,6 +689,8 @@ mod tests {
         )
         .expect("quota");
         let db = Arc::new(Mutex::new(db));
+        // The limit is what this test checks, so a runner without the Claude CLI must not change the reason.
+        crate::commit_writer::ASSUME_INSTALLED.with(|assume| assume.set(true));
         let res = prepare_handoff_summary(&db, "handoff-long", "@default", Some("codex"))
             .await
             .expect("prepare");
