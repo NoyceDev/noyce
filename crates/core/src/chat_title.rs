@@ -10,7 +10,7 @@ pub const MAX_TITLE_CHARS: usize = 72;
 
 /// Wrapper blocks that carry harness or IDE context, removed whole. Tags starting with `ide_`
 /// (`ide_selection`, `ide_opened_file`, `ide_diagnostics`, ...) are context too.
-const CONTEXT_TAGS: [&str; 14] = [
+const CONTEXT_TAGS: [&str; 15] = [
     "system-reminder",
     "local-command-caveat",
     "local-command-stdout",
@@ -24,6 +24,7 @@ const CONTEXT_TAGS: [&str; 14] = [
     "user_instructions",
     "spawnt_context",
     "noyce_side_chat",
+    "noyce_tools",
     "command-message",
 ];
 

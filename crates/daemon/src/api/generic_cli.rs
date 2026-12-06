@@ -68,6 +68,13 @@ fn validate(profile: &Profile) -> Result<(), &'static str> {
             "An environment override is invalid or reserved. Use a nonempty variable name without equals signs and remove reserved NOYCE variables.",
         );
     }
+    if !profile.mcp_config_flag.is_empty()
+        && !noyce_pty::agent_tools::valid_mcp_flag(&profile.mcp_config_flag)
+    {
+        return Err(
+            "The MCP config option is invalid. Enter one option such as --mcp-config, or leave it empty.",
+        );
+    }
     command(&profile.command, &profile.args)?;
     if let Some((program, args)) = profile.resume.split_first() {
         command(program, args)?;
@@ -157,10 +164,16 @@ pub(super) fn prepare(
     };
     let cwd = working_folder(workspace, &profile.directory)
         .ok_or("The working directory is unavailable or outside the workspace. Check the profile folder and try again.")?;
+    let mcp = if profile.mcp_config_flag.is_empty() {
+        noyce_pty::agent_tools::GenericMcp::Unsupported
+    } else {
+        noyce_pty::agent_tools::GenericMcp::ConfigFlag(profile.mcp_config_flag)
+    };
     Ok(GenericLaunch {
         command: command(program, args)?,
         cwd,
         env: profile.env.into_iter().collect(),
+        mcp,
     })
 }
 
@@ -343,6 +356,16 @@ mod tests {
         let dir = tempfile::tempdir().expect("workspace");
         let launch = prepare(profile.clone(), dir.path(), false).expect("valid launch");
         assert_eq!(launch.command.arguments, profile.args);
+        assert_eq!(launch.mcp, noyce_pty::agent_tools::GenericMcp::Unsupported);
+        let mut with_flag = profile.clone();
+        with_flag.mcp_config_flag = "--mcp-config".into();
+        let launch = prepare(with_flag.clone(), dir.path(), false).expect("valid launch");
+        assert_eq!(
+            launch.mcp,
+            noyce_pty::agent_tools::GenericMcp::ConfigFlag("--mcp-config".into())
+        );
+        with_flag.mcp_config_flag = "--x; rm".into();
+        assert!(validate(&with_flag).is_err());
         profile.directory = "../outside".into();
         assert!(validate(&profile).is_err());
         assert!(command("noyce-missing-cli-fixture", &[]).is_err());

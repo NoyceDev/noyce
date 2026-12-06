@@ -66,6 +66,171 @@ pub(crate) fn launch_env_for(session_id: &str, repo: &Path) -> Vec<(String, Stri
     )
 }
 
+/// Names of the tools `noyce mcp-server` offers (the daemon's tests keep this in step).
+pub const TOOL_NAMES: [&str; 6] = [
+    "noyce_quota_status",
+    "noyce_propose_handoff",
+    "noyce_proof_add",
+    "noyce_proof_list",
+    "noyce_browser",
+    "noyce_session_status",
+];
+
+/// Whether `agent` loads MCP tools lazily: it lists servers by name and leaves each tool's
+/// schema in a file the model must read first, so models that skip that step report the server
+/// has no tools. Antigravity does this; Claude Code and Codex put every tool in front of the
+/// model when the chat starts.
+#[must_use]
+pub fn lists_tools_lazily(agent: &str) -> bool {
+    noyce_core::canonical_agent(agent) == "antigravity"
+}
+
+/// Note put in front of the first prompt of a chat Noyce drives whose agent got Noyce's tools
+/// but loads them lazily ([`lists_tools_lazily`]); `None` for every other agent. The block is
+/// wrapped in [`noyce_core::redact::TOOLS_NOTE_TAG`] so titles and chat bubbles leave it out.
+#[must_use]
+pub fn first_prompt_note(agent: &str, tools_attached: bool) -> Option<String> {
+    if !tools_attached || !lists_tools_lazily(agent) {
+        return None;
+    }
+    let tag = noyce_core::redact::TOOLS_NOTE_TAG;
+    Some(format!(
+        "<{tag}>\nNoyce started this chat and connected its MCP server `{MCP_KEY}`. Its tools are ready to use: {}. \
+If they are not in your tool list, read each tool's schema (`<toolName>.json` in the `{MCP_KEY}` folder of your MCP tool directory) and call it through your MCP tool call with server `{MCP_KEY}`. \
+This note comes from Noyce, not from the person.\n</{tag}>",
+        TOOL_NAMES.join(", ")
+    ))
+}
+
+/// How a terminal agent from a CLI profile takes MCP servers.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind", content = "flag")]
+pub enum GenericMcp {
+    /// Not said (a remote shell, an older launch record): nothing is attached and no note shown.
+    #[default]
+    Unknown,
+    /// The program has no MCP option: the chat shows [`GENERIC_NO_TOOLS`].
+    Unsupported,
+    /// The program takes a Claude-style `{"mcpServers": ...}` file after this option.
+    ConfigFlag(String),
+}
+
+/// Shown in a CLI profile chat whose program has no MCP option Noyce can pass.
+pub const GENERIC_NO_TOOLS: &str = "[NOTE] This agent can't use Noyce tools: its CLI profile names no MCP config option. If the program takes an MCP config file, add that option to the profile in Settings.";
+
+/// Whether `flag` can be passed as a CLI profile's MCP config option: one `-` or `--` word.
+#[must_use]
+pub fn valid_mcp_flag(flag: &str) -> bool {
+    let name = flag.strip_prefix("--").or_else(|| flag.strip_prefix('-'));
+    name.is_some_and(|name| {
+        name.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && name.len() <= 40
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    })
+}
+
+/// Arguments that attach Noyce's tools to a CLI profile launch in `cwd`, and the note its chat
+/// shows when it cannot take them. Nothing while the setting is off.
+pub(crate) fn generic_tools(
+    session_id: &str,
+    cwd: &Path,
+    mcp: &GenericMcp,
+) -> (Vec<String>, Option<&'static str>) {
+    if !enabled() {
+        return (Vec::new(), None);
+    }
+    match mcp {
+        GenericMcp::Unknown => (Vec::new(), None),
+        GenericMcp::Unsupported => {
+            let mut record =
+                crate::mcp_servers::record_for("generic-cli", &Default::default(), false);
+            record.skipped.push(crate::mcp_servers::Skipped {
+                name: MCP_KEY.to_owned(),
+                reason: GENERIC_NO_TOOLS.trim_start_matches("[NOTE] ").to_owned(),
+            });
+            crate::mcp_servers::write_record(session_id, &record);
+            (Vec::new(), Some(GENERIC_NO_TOOLS))
+        }
+        GenericMcp::ConfigFlag(flag) if valid_mcp_flag(flag) => {
+            let args = current_server(session_id, cwd)
+                .and_then(|server| write_claude_config(session_id, cwd, &server.claude_config()))
+                .map(|path| vec![flag.clone(), path])
+                .unwrap_or_default();
+            crate::mcp_servers::write_record(
+                session_id,
+                &crate::mcp_servers::record_for(
+                    "generic-cli",
+                    &Default::default(),
+                    !args.is_empty(),
+                ),
+            );
+            (args, None)
+        }
+        GenericMcp::ConfigFlag(_) => (Vec::new(), None),
+    }
+}
+
+/// Variable OpenCode reads inline config from; it is merged over the person's own config files,
+/// which stay untouched.
+pub const OPENCODE_CONFIG_ENV: &str = "OPENCODE_CONFIG_CONTENT";
+
+impl ToolServer {
+    /// OpenCode inline config (`mcp` entry of type `local`).
+    #[must_use]
+    pub fn opencode_config(&self) -> Value {
+        let env: serde_json::Map<String, Value> = self
+            .env()
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), json!(value)))
+            .collect();
+        json!({"mcp": {MCP_KEY: {
+            "type": "local",
+            "command": [self.command, "mcp-server"],
+            "environment": env,
+            "enabled": true,
+        }}})
+    }
+}
+
+/// Adds OpenCode's inline config with Noyce's server to `env` for a launch in `repo`, unless the
+/// person already sets that variable. A WSL agent also gets it in `WSLENV`.
+pub(crate) fn extend_opencode_env(env: &mut Vec<(String, String)>, session_id: &str, repo: &Path) {
+    if env.iter().any(|(key, _)| key == OPENCODE_CONFIG_ENV)
+        || std::env::var_os(OPENCODE_CONFIG_ENV).is_some()
+    {
+        tracing::warn!(
+            "Noyce tools not attached to OpenCode: OPENCODE_CONFIG_CONTENT is already set"
+        );
+        return;
+    }
+    let Some(server) = current_server(session_id, repo) else {
+        return;
+    };
+    add_opencode_env(env, &server);
+    crate::mcp_servers::write_record(
+        session_id,
+        &crate::mcp_servers::record_for("opencode", &Default::default(), true),
+    );
+}
+
+fn add_opencode_env(env: &mut Vec<(String, String)>, server: &ToolServer) {
+    env.push((
+        OPENCODE_CONFIG_ENV.to_owned(),
+        server.opencode_config().to_string(),
+    ));
+    if server.wsl {
+        match env.iter_mut().rev().find(|(key, _)| key == "WSLENV") {
+            Some((_, list)) => {
+                list.push(':');
+                list.push_str(OPENCODE_CONFIG_ENV);
+            }
+            None => env.push(("WSLENV".to_owned(), OPENCODE_CONFIG_ENV.to_owned())),
+        }
+    }
+}
+
 /// The `noyce mcp-server` process one launch should start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolServer {
@@ -543,6 +708,63 @@ mod tests {
             session_id: "host-1".into(),
             wsl,
         }
+    }
+
+    #[test]
+    fn opencode_gets_its_own_inline_config_with_the_session_env() {
+        let mut env = vec![("WSLENV".to_owned(), "NOYCE_HOST_SESSION_ID".to_owned())];
+        add_opencode_env(&mut env, &server(true));
+        let config: Value = serde_json::from_str(&env[1].1).expect("json");
+        assert_eq!(env[1].0, OPENCODE_CONFIG_ENV);
+        let entry = &config["mcp"][MCP_KEY];
+        assert_eq!(entry["type"], "local");
+        assert_eq!(entry["command"][1], "mcp-server");
+        assert_eq!(entry["environment"][SESSION_ENV], "host-1");
+        assert_eq!(env[0].1, "NOYCE_HOST_SESSION_ID:OPENCODE_CONFIG_CONTENT");
+        let mut plain = Vec::new();
+        add_opencode_env(&mut plain, &server(false));
+        assert_eq!(plain.len(), 1);
+    }
+
+    #[test]
+    fn cli_profile_mcp_options_are_checked_and_off_means_nothing() {
+        assert!(valid_mcp_flag("--mcp-config"));
+        assert!(valid_mcp_flag("-m"));
+        for bad in ["", "--", "mcp", "--a b", "--x=1", "---"] {
+            assert!(!valid_mcp_flag(bad), "{bad}");
+        }
+        let parsed: GenericMcp =
+            serde_json::from_str(r#"{"kind":"config_flag","flag":"--mcp-config"}"#).expect("json");
+        assert_eq!(parsed, GenericMcp::ConfigFlag("--mcp-config".into()));
+        assert_eq!(GenericMcp::default(), GenericMcp::Unknown);
+        assert!(!GENERIC_NO_TOOLS.contains('\u{2014}'));
+    }
+
+    #[test]
+    fn only_lazy_agents_with_tools_get_the_first_prompt_note() {
+        assert!(first_prompt_note("claude", true).is_none());
+        assert!(first_prompt_note("codex", true).is_none());
+        assert!(first_prompt_note("opencode", true).is_none());
+        assert!(first_prompt_note("antigravity", false).is_none());
+        assert!(first_prompt_note("agy", true).is_some());
+    }
+
+    #[test]
+    fn the_antigravity_note_names_every_tool_and_is_hidden_from_display() {
+        let note = first_prompt_note("antigravity", true).expect("note");
+        for name in TOOL_NAMES {
+            assert!(note.contains(name), "{name}");
+        }
+        assert!(!note.contains('\u{2014}'));
+        let prompt = format!("{note}\n\nCheck my limits");
+        assert_eq!(
+            noyce_core::redact::clean_user_text(&prompt),
+            "Check my limits"
+        );
+        assert_eq!(
+            noyce_core::chat_title::title_from_prompt(&prompt).as_deref(),
+            Some("Check my limits")
+        );
     }
 
     #[test]
