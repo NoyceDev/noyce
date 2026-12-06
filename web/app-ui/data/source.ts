@@ -480,7 +480,9 @@ export interface Source {
   command(request: Record<string, unknown>, reply: string, timeoutMs?: number): Promise<Reply>;
   connection?: Connection;
   /** When the desktop last produced the data being shown (ISO time), if known. */
-  dataAsOf?(): string | undefined;
+  dataAsOf?(chatId?: string): string | undefined;
+  /** True when an offline-cached chat has older messages on the desktop that were not saved locally. */
+  hasMoreOfflineMessages?(chatId: string): boolean;
   /** Full-text searches messages across all non-deleted chats on the desktop. */
   searchMessages?(query: string, filters?: MessageSearchFilters): Promise<MessageSearchPage>;
   /** Null when the desktop is not reachable from here. */

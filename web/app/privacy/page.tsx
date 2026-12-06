@@ -162,7 +162,11 @@ export default function Page() {
         <p>
           noyce.dev is hosted on Vercel. It has no analytics, advertising or tracking, and sets no cookies. In the
           web app and the Android app, your browser storage keeps your sign-in, display preferences and, if you set
-          one, a hashed app-lock PIN. The Android app keeps a small summary on the phone for its home-screen
+          one, a hashed app-lock PIN. When enabled (on by default), the console also keeps an encrypted on-device copy
+          of your last 30 redacted chats and their shown or sent attachments in browser storage so you can read them
+          read-only while your desktop is off. That copy never leaves your device, is never added to account sync, and
+          is cleared automatically on sign-out, device removal, or from Settings &gt; Security. The Android app keeps a
+          small summary on the phone for its home-screen
           widgets (today&apos;s usage, limits, and agents waiting for you, with project names). It is excluded from
           phone backups and asks for no permission beyond internet access.
         </p>
@@ -187,6 +191,7 @@ export default function Page() {
         <ul>
           <li><strong>On your computer:</strong> you control it. Deleting a chat removes Noyce&apos;s copy and its attachments; the agent&apos;s own log stays where the agent wrote it. Noyce deletes its record of agent activity (which tools ran and when) after 30 days. To remove everything, quit Noyce and delete <code>~/.noyce</code>.</li>
           <li><strong>Problem reports:</strong> kept in the Noyce team&apos;s inbox for up to 12 months, then deleted. Ask for earlier deletion at <a href={`mailto:${PRIVACY_EMAIL}`}>{PRIVACY_EMAIL}</a>.</li>
+          <li><strong>On your phone or browser:</strong> you can turn off offline chat saving or press &quot;Clear saved chats&quot; in Settings &gt; Security at any time. Signing out or removing the device also clears the encrypted local copy.</li>
           <li><strong>In your account:</strong> kept while the account exists. Signing out stops new updates and removes that device&apos;s push address, but does not delete what is already stored.</li>
           <li><strong>Deleting your account:</strong> in the web app or the Android app, open Settings &gt; Account and choose Delete my account. Your account, devices, desktop summaries, usage backup and push addresses are deleted straight away. You can also email <a href={`mailto:${PRIVACY_EMAIL}`}>{PRIVACY_EMAIL}</a> from the address you signed up with, and it is done within 30 days.</li>
         </ul>

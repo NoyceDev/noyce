@@ -491,6 +491,15 @@ function useConversation({ source, chat, limits, onChanged, focusEventId = null,
   const [toast, setToast, toastFading] = useTransientNotice();
   const mention = useMemo(() => mentionFiles(source, chat.id), [source, chat.id]);
 
+  const [linkState, setLinkState] = useState(source.connection?.state ?? 'ready');
+  useEffect(() => {
+    const conn = source.connection;
+    if (!conn) return;
+    setLinkState(conn.state);
+    return conn.onChange(() => setLinkState(conn.state));
+  }, [source]);
+  const isOffline = Boolean(source.connection && linkState !== 'ready');
+
   const atBottom = useRef(true);
 
   const loadSeq = useRef(0);
@@ -529,7 +538,7 @@ function useConversation({ source, chat, limits, onChanged, focusEventId = null,
       heldLatest.current = null;
       shownNow.current = m;
       setLatest(m);
-      if (!pagedOlder.current && !partial) setMore(m.length >= CHAT_PAGE);
+      if (!pagedOlder.current && !partial) setMore(m.length >= CHAT_PAGE || Boolean(source.hasMoreOfflineMessages?.(chat.id)));
       finish(null);
     }).catch((e: Error) => {
       if (seq !== loadSeq.current) return;
@@ -537,8 +546,10 @@ function useConversation({ source, chat, limits, onChanged, focusEventId = null,
       setLatest((m) => m ?? []);
       finish(null);
     });
-    source.approvals().then((all) => setApprovals(all.filter((a) => a.chatId === chat.id || a.chatId === chat.hostedId))).catch(() => undefined);
-  }, [source, chat.id, chat.hostedId]);
+    if (!isOffline) {
+      source.approvals().then((all) => setApprovals(all.filter((a) => a.chatId === chat.id || a.chatId === chat.hostedId))).catch(() => undefined);
+    }
+  }, [source, chat.id, chat.hostedId, isOffline]);
 
   useRefreshOnReturn(load);
   // Messages held back while text was selected arrive as soon as the selection ends.
@@ -576,6 +587,7 @@ function useConversation({ source, chat, limits, onChanged, focusEventId = null,
   useEffect(() => {
     // A new chat reads its full page; a state change on the same chat reads only its end.
     load(true);
+    if (isOffline) return;
     // A chat with nothing to show yet is checked often, whatever its state says.
     let stopped = false;
     let timer = 0;
@@ -590,7 +602,7 @@ function useConversation({ source, chat, limits, onChanged, focusEventId = null,
     };
     timer = window.setTimeout(tick, 2500);
     return () => { stopped = true; window.clearTimeout(timer); };
-  }, [load, chat.state, chat.id]);
+  }, [load, chat.state, chat.id, isOffline]);
   // Right after a send, look again soon rather than at the idle timer's next turn.
   useEffect(() => {
     if (sentAt === null) return;
@@ -617,7 +629,7 @@ function useConversation({ source, chat, limits, onChanged, focusEventId = null,
 
   const loadOlder = useCallback(() => {
     const first = messages?.[0];
-    if (!first || !more || loadingOlder.current) return;
+    if (!first || !more || loadingOlder.current || isOffline) return;
     loadingOlder.current = true;
     const id = chat.id;
     source.messages(id, first.id).then((page) => {
@@ -694,7 +706,7 @@ function useConversation({ source, chat, limits, onChanged, focusEventId = null,
     messages, view, loaded, load, loadOlder, more, loadError, scroller, atBottom, approvals, deciding, decide, answer,
     setApproveScope, visibleScope, endingApprovalSession, setEndingApprovalSession, error, setError, toast, setToast,
     toastFading, setup, reloadSetup, mention, watchOnly, chatOrigin, agentLimits, next, switching, setSwitching, act,
-    sentAt, setSentAt, setPending, pendingNow, pendingMarks, repliesAtSend, sendId, busy,
+    sentAt, setSentAt, setPending, pendingNow, pendingMarks, repliesAtSend, sendId, busy, isOffline,
   };
 }
 
@@ -723,8 +735,11 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
     messages, view, loaded, load, loadOlder, more, loadError, scroller, atBottom, approvals, deciding, decide, answer,
     setApproveScope, visibleScope, endingApprovalSession, setEndingApprovalSession, error, setError, toast, setToast,
     toastFading, setup, reloadSetup, mention, watchOnly, chatOrigin, agentLimits, next, switching, setSwitching, act,
-    sentAt, setSentAt, setPending, pendingNow, pendingMarks, repliesAtSend, sendId, busy,
+    sentAt, setSentAt, setPending, pendingNow, pendingMarks, repliesAtSend, sendId, busy, isOffline,
   } = conv;
+  const offlineAt = isOffline ? source.dataAsOf?.(chat.id) : undefined;
+  const offlineStamp = offlineAt ? stamp(offlineAt) : '';
+  const offlineLabel = offlineStamp ? `Offline, as of ${offlineStamp === 'now' ? 'just now' : offlineStamp}` : 'Offline';
   const openPreview = onOpenPreview;
   const pluginPrompts = usePluginContributions(source).commands;
   const openBrowser = onOpenBrowser;
@@ -744,7 +759,8 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
       }}>
         <div className="chat-column" onClick={(e) => { if ((e.target as HTMLElement).closest?.('.md a')) followLink(e, { source, chat, onOpen: openPreview, onBrowser: openBrowser, onError: setToast }); }}>
           <LoadingState loading={messages === null} error={messages === null ? loadError : ''} what="the conversation" onRetry={() => load()} skeleton={<SkChat />} />
-          {more && messages !== null && <p className="older-note">Earlier messages load as you scroll up. <button type="button" className="btn sm" onClick={loadOlder}>Load earlier messages</button></p>}
+          {more && messages !== null && !isOffline && <p className="older-note">Earlier messages load as you scroll up. <button type="button" className="btn sm" onClick={loadOlder}>Load earlier messages</button></p>}
+          {more && messages !== null && isOffline && <p className="older-note" role="status">Older messages are not on this phone; connect to the desktop or view them there.</p>}
           {loadError && messages !== null && <p className="notice" role="alert"><span className="grow">{loadError}</span><button type="button" className="btn sm" onClick={() => load()}>Retry</button></p>}
           {messages !== null && view.length === 0 && !loadError && chat.state !== 'running' && <p className="empty">No messages yet. Say what you want to build.</p>}
           {view.map((b, i) => b.kind === 'tools' ? (
@@ -856,6 +872,12 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
             </button>}
           </div>
         )}
+        {isOffline && (
+          <div className="offline-chat-banner" role="status">
+            <span className="offline-badge">{offlineLabel}</span>
+            <span className="grow">Read-only while your desktop is off.</span>
+          </div>
+        )}
         {error && <div className="composer-notice"><p className="error" role="alert">{error}</p></div>}
         {isRemoteChat(chat) ? (
           <RemoteChatBar source={source} sessionId={chat.hostedId || chat.id} onOpenTerminal={() => openTerminal()} onChanged={() => { load(); onChanged?.(); }} />
@@ -893,10 +915,11 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           onAgent={(provider, model) => !switching && (provider !== chat.agent || (model && model !== chat.model)) && (setSwitching(true), act(() => (model ? Promise.resolve({ id: model }) : firstModel(source, provider)).then((m) => m ? source.switchModel(chat.id, provider, m.id) : Promise.reject(new Error('No model is available for that agent.')))).finally(() => setSwitching(false)))}
           project={chat.project}
           chips={false}
-          placeholder="Reply, @ to mention files, / for commands"
           onOpenTerminal={chat.hostedId || chat.managed ? () => openTerminal() : undefined}
+          disabled={isOffline}
+          placeholder={isOffline ? 'Offline, read-only while your desktop is off' : 'Reply, @ to mention files, / for commands'}
           running={chat.state === 'running' && !setup?.blocker}
-          sendBlocked={Boolean(setup?.blocker)}
+          sendBlocked={Boolean(setup?.blocker) || isOffline}
           onStop={() => void act(() => source.interrupt(chat.id), 'interrupt')}
           stopping={busy.busy('interrupt')}
           onPreviewFile={(file) => { void previewLocalFile(file).then(openPreview).catch((e: Error) => setError(e.message)); }}

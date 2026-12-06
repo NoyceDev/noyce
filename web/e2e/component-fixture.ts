@@ -14,7 +14,7 @@ export async function componentFixture(entry: string) {
     entry: path.resolve(__dirname, entry),
     output: { path: directory, filename: 'fixture.js' },
     resolve: { extensions: ['.tsx', '.ts', '.mjs', '.js'], modules: [path.join(root, 'web/node_modules'), 'node_modules'] },
-    module: { rules: [{ test: /\.tsx?$/, exclude: /node_modules/, use: [{ loader: path.join(root, 'scripts/local-console-loader.cjs') }] }] },
+    module: { rules: [{ test: /\.tsx?$/, exclude: /node_modules/, use: [{ loader: path.join(root, 'scripts/local-console-loader.cjs') }] }, { test: /\.css$/, type: 'asset/source' }] },
   });
   try {
     await new Promise<void>((resolve, reject) => compiler.run((error: Error | null, stats: { hasErrors(): boolean; toString(): string }) => {
