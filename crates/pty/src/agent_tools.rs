@@ -693,6 +693,11 @@ pub(crate) fn attach(
         }
         launch.arguments.extend(args);
     }
+    if matches!(agent, "claude" | "claude-code") {
+        launch
+            .arguments
+            .extend(approval_hook_launch(session_id, repo));
+    }
     if managed.is_some() {
         crate::mcp_servers::write_record(
             session_id,
@@ -700,6 +705,107 @@ pub(crate) fn attach(
         );
     }
     launch
+}
+
+/// Argument that marks the per-launch approval hook, so an integrated hook in the person's
+/// own Claude settings knows to stand down instead of asking twice.
+pub const LAUNCH_HOOK_ARG: &str = "--launch";
+
+/// Where the per-launch Claude settings for `session_id` live under Noyce's data folder.
+#[must_use]
+pub fn hook_settings_path(home: &Path, session_id: &str) -> std::path::PathBuf {
+    home.join("agent-hooks").join(format!("{session_id}.json"))
+}
+
+/// Claude settings holding only Noyce's `PermissionRequest` hook running `command`. Passed
+/// with `--settings` for one launch; the person's own Claude settings are never written.
+#[must_use]
+pub fn hook_settings(command: &str) -> Value {
+    json!({"hooks": {"PermissionRequest": [{"hooks": [{
+        "type": "command",
+        "command": command,
+        "args": ["hook", LAUNCH_HOOK_ARG],
+        "timeout": noyce_core::approval::HOOK_TIMEOUT_SECS,
+        "onFailure": "continue",
+    }]}]}})
+}
+
+/// Variable set on a Claude process whose launch carries Noyce's approval hook. An
+/// integrated hook (from `noyce integrate claude`) seeing it leaves prompts to the launch hook.
+pub const LAUNCH_HOOK_ENV: &str = "NOYCE_LAUNCH_HOOK";
+
+/// Sets [`LAUNCH_HOOK_ENV`] in `env` and lists it in `WSLENV`, so it crosses into WSL too.
+pub fn mark_launch_hook(env: &mut Vec<(String, String)>) {
+    if !env.iter().any(|(key, _)| key == LAUNCH_HOOK_ENV) {
+        env.push((LAUNCH_HOOK_ENV.to_owned(), "1".to_owned()));
+    }
+    let listed = |list: &str| {
+        list.split(':')
+            .any(|item| item.split('/').next() == Some(LAUNCH_HOOK_ENV))
+    };
+    if let Some((_, list)) = env.iter_mut().find(|(key, _)| key == "WSLENV") {
+        if !listed(list) {
+            if !list.is_empty() {
+                list.push(':');
+            }
+            list.push_str(LAUNCH_HOOK_ENV);
+        }
+        return;
+    }
+    let list = match std::env::var("WSLENV").ok().filter(|list| !list.is_empty()) {
+        Some(list) if listed(&list) => list,
+        Some(list) => format!("{list}:{LAUNCH_HOOK_ENV}"),
+        None => LAUNCH_HOOK_ENV.to_owned(),
+    };
+    env.push(("WSLENV".to_owned(), list));
+}
+
+/// Writes the per-launch Claude settings holding Noyce's approval hook for `session_id`.
+/// Returns whether the launch carries the hook: false (fail open, Claude asks in its terminal)
+/// for other agents or when the program path or the file cannot be had.
+pub(crate) fn prepare_approval_hook(session_id: &str, repo: &Path, agent: &str) -> bool {
+    let path = hook_settings_path(&noyce_platform::noyce_home(), session_id);
+    let _ = std::fs::remove_file(&path);
+    if !matches!(agent, "claude" | "claude-code") {
+        return false;
+    }
+    let Some(server) = server_for(session_id, repo, std::env::current_exe().ok().as_deref()) else {
+        return false;
+    };
+    if let (Some(dir), Some(cutoff)) = (
+        path.parent(),
+        std::time::SystemTime::now().checked_sub(KEEP_CONFIG),
+    ) {
+        prune(dir, cutoff);
+    }
+    let written = path
+        .parent()
+        .is_some_and(|dir| std::fs::create_dir_all(dir).is_ok())
+        && noyce_platform::write_private_file(
+            &path,
+            hook_settings(&server.command).to_string().as_bytes(),
+        )
+        .is_ok();
+    if !written {
+        tracing::warn!(
+            "approval cards not attached: the launch settings file could not be written"
+        );
+    }
+    written
+}
+
+/// `--settings <file>` for a launch whose hook file [`prepare_approval_hook`] wrote.
+fn approval_hook_launch(session_id: &str, repo: &Path) -> Vec<String> {
+    let path = hook_settings_path(&noyce_platform::noyce_home(), session_id);
+    if !path.is_file() {
+        return Vec::new();
+    }
+    let shown = if crate::wsl::target(repo).is_some() {
+        noyce_platform::wsl::windows_to_wsl_path(&path.to_string_lossy())
+    } else {
+        Some(path.to_string_lossy().into_owned())
+    };
+    shown.map_or_else(Vec::new, |shown| vec!["--settings".to_owned(), shown])
 }
 
 #[cfg(test)]
@@ -1047,5 +1153,39 @@ mod tests {
             .expect("home");
         assert!(config.ends_with(Path::new("home/me/.gemini/config/mcp_config.json")));
         assert!(antigravity_config_for(Path::new(r"\\wsl.localhost\Ubuntu\srv\proj")).is_none());
+    }
+
+    #[test]
+    fn launch_hook_settings_hold_only_the_marked_permission_hook() {
+        let settings = hook_settings(r"C:\N\noyce-hook.exe");
+        let hooks = settings["hooks"].as_object().expect("hooks");
+        assert_eq!(hooks.len(), 1);
+        let handler = &settings["hooks"]["PermissionRequest"][0]["hooks"][0];
+        assert_eq!(handler["command"], r"C:\N\noyce-hook.exe");
+        assert_eq!(handler["args"], json!(["hook", LAUNCH_HOOK_ARG]));
+        assert_eq!(handler["timeout"], noyce_core::approval::HOOK_TIMEOUT_SECS);
+        assert_eq!(handler["onFailure"], "continue");
+        let home = Path::new("/data");
+        assert_eq!(
+            hook_settings_path(home, "host-1"),
+            home.join("agent-hooks").join("host-1.json")
+        );
+    }
+
+    #[test]
+    fn the_launch_hook_flag_travels_into_wsl() {
+        let mut env = vec![("WSLENV".to_owned(), "NOYCE_HOST_SESSION_ID".to_owned())];
+        mark_launch_hook(&mut env);
+        mark_launch_hook(&mut env);
+        assert_eq!(
+            env,
+            [
+                (
+                    "WSLENV".to_owned(),
+                    "NOYCE_HOST_SESSION_ID:NOYCE_LAUNCH_HOOK".to_owned()
+                ),
+                (LAUNCH_HOOK_ENV.to_owned(), "1".to_owned()),
+            ]
+        );
     }
 }

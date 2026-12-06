@@ -6,7 +6,7 @@ import { forgetDevice } from '../../lib/remote-device';
 import { removeDevicePushBeforeSignOut } from '../../lib/notifications';
 import { RemoteLink } from './remote';
 import { chatFromRow, limitsFromViews, type RawProvider, type RawSession, type RawWindow } from './local';
-import { CHAT_PAGE, catalogModels, isHiddenProject, projectTotals, type ProviderModels, type ActivityDismissRequest, type ActivityFeedPage, type ActivityFeedQuery, activityDismissBody, type Agent, type Approval, type Change, type Chat, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust, nothingToStop } from './source';
+import { CHAT_PAGE, catalogModels, isHiddenProject, projectTotals, type ProviderModels, type ActivityDismissRequest, type ActivityFeedPage, type ActivityFeedQuery, activityDismissBody, type Agent, type Approval, type ApprovalWire, approvalFromWire, type QuestionAnswer, type Change, type Chat, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust, nothingToStop } from './source';
 import { diffStats } from './local';
 
 type Snapshot = {
@@ -194,7 +194,11 @@ export class AccountSource implements Source {
   async approvals(): Promise<Approval[]> {
     if (!this.live) return [];
     const reply = await this.link.request({ type: 'approvals' }, 'approvals');
-    return ((reply.items as { id: string; session_id: string; summary?: string; tool?: string; agent?: string; native_session_scope?: string }[]) || []).map((i) => ({ id: i.id, chatId: i.session_id, summary: i.summary || i.tool || 'The agent wants to continue', nativeSessionScope: i.native_session_scope, bot: i.agent === 'bot' }));
+    return ((reply.items as ApprovalWire[]) || []).map(approvalFromWire);
+  }
+
+  async answer(id: string, answers: QuestionAnswer[]): Promise<void> {
+    await this.link.request({ type: 'approval', id, answers }, 'approval_ack');
   }
 
   // The desktop's Activity feed, through the same Remote dispatcher the desktop app uses, so

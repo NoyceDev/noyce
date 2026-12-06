@@ -125,7 +125,11 @@ enum Commands {
     },
     /// Internal fail-open hook callback.
     #[command(hide = true)]
-    Hook,
+    Hook {
+        /// Set by the per-launch settings Noyce passes to a Claude chat it starts.
+        #[arg(long, hide = true)]
+        launch: bool,
+    },
     /// Opt in or out of exact limits read from a provider API with the agent's own sign-in.
     Limits {
         /// `enable`, `disable`, `status` or `check` (fetch once and print).
@@ -325,7 +329,7 @@ async fn main() -> Result<()> {
             mcp,
         } => cmd_integrate(&agent, remove, !no_approvals, mcp),
         Commands::Evals { action } => evals::run(action),
-        Commands::Hook => cmd_hook(),
+        Commands::Hook { launch } => cmd_hook(launch),
         Commands::Limits {
             action,
             provider,
@@ -406,7 +410,7 @@ fn exit_ctl(code: i32) -> Result<()> {
     }
 }
 
-fn cmd_hook() -> Result<()> {
+fn cmd_hook(launch: bool) -> Result<()> {
     use std::io::Read as _;
     let mut input = String::new();
     if std::io::stdin()
@@ -421,6 +425,10 @@ fn cmd_hook() -> Result<()> {
     };
     match payload.get("hook_event_name").and_then(|e| e.as_str()) {
         Some("PermissionRequest") => {
+            if !launch && launch_hook_present() {
+                // Noyce started this chat with its own hook; it answers, so this one stays out.
+                return Ok(());
+            }
             hook_permission_request(&payload);
             return Ok(());
         }
@@ -473,6 +481,13 @@ fn cmd_hook() -> Result<()> {
     Ok(())
 }
 
+/// Whether the chat running this hook was started by Noyce with the per-launch approval hook,
+/// which then answers in place of a hook from `noyce integrate claude`. The flag comes with
+/// the agent process, so it holds whichever Noyce home this hook reads (WSL included).
+fn launch_hook_present() -> bool {
+    std::env::var(noyce_pty::agent_tools::LAUNCH_HOOK_ENV).as_deref() == Ok("1")
+}
+
 /// `PermissionRequest` hook: ask the daemon whether a phone or the console can answer.
 ///
 /// Prints a decision only when one arrives in time. Every other path (no daemon, slow
@@ -490,14 +505,24 @@ fn hook_permission_request(payload: &serde_json::Value) {
     let Some(endpoint) = Endpoint::from_daemon_info() else {
         return;
     };
-    let summary = approval::summarize_tool(
-        tool,
-        payload
-            .get("tool_input")
-            .unwrap_or(&serde_json::Value::Null),
-    );
+    let tool_input = payload
+        .get("tool_input")
+        .unwrap_or(&serde_json::Value::Null);
+    // A question goes to a card only when every part of it translates; otherwise Claude
+    // asks in its own terminal.
+    let asking = tool == noyce_core::question::CLAUDE_TOOL;
+    let questions = if asking {
+        match noyce_core::question::claude_questions(tool_input) {
+            Some(questions) => questions,
+            None => return,
+        }
+    } else {
+        Vec::new()
+    };
+    let summary = approval::summarize_tool(tool, tool_input);
     let request = serde_json::json!({
-        "agent": "claude-code", "session_id": session, "tool": tool, "summary": summary
+        "agent": "claude-code", "session_id": session, "tool": tool, "summary": summary,
+        "questions": questions,
     });
     let Some(created) = call(
         &endpoint,
@@ -520,12 +545,9 @@ fn hook_permission_request(payload: &serde_json::Value) {
         let _ = reply_tx.send(call(&endpoint, "GET", &path, None, wait));
     });
     let mut transcript = TranscriptWatch::new(payload.get("transcript_path"));
-    let outcome = loop {
+    let reply = loop {
         match reply_rx.recv_timeout(std::time::Duration::from_millis(500)) {
-            Ok(reply) => {
-                break reply
-                    .and_then(|r| r.get("outcome").and_then(|v| v.as_str()).map(str::to_owned));
-            }
+            Ok(reply) => break reply,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                 // Answered at the terminal: stop waiting. Exiting closes the socket, which
                 // cancels the request in the daemon. Claude keeps its own result.
@@ -536,7 +558,29 @@ fn hook_permission_request(payload: &serde_json::Value) {
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break None,
         }
     };
-    match outcome.as_deref() {
+    let outcome = reply
+        .as_ref()
+        .and_then(|r| r.get("outcome").and_then(|v| v.as_str()));
+    if asking {
+        // Only answers that came back are sent on; anything else leaves Claude's own dialog.
+        let answers = reply
+            .as_ref()
+            .and_then(|r| r.get("answers"))
+            .and_then(|a| {
+                serde_json::from_value::<Vec<noyce_core::question::Answer>>(a.clone()).ok()
+            })
+            .and_then(|a| noyce_core::question::validate(&questions, &a));
+        match (outcome, answers) {
+            (Some("allow"), Some(answers)) => println!(
+                "{}",
+                noyce_core::question::claude_answer_output(tool_input, &answers)
+            ),
+            (Some("deny"), _) => println!("{}", approval::claude_hook_output(Decision::Deny)),
+            _ => {}
+        }
+        return;
+    }
+    match outcome {
         Some("allow") => println!("{}", approval::claude_hook_output(Decision::Allow)),
         Some("deny") => println!("{}", approval::claude_hook_output(Decision::Deny)),
         _ => {}

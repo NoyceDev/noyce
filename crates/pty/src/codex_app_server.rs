@@ -7,6 +7,7 @@
 //! permissions rather than `accept`.
 
 use crate::Error;
+use noyce_core::question::{Answer, Choice, Question};
 use noyce_core::redact::redact_summary;
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -341,6 +342,172 @@ pub async fn request_daemon_approval(
     }
 }
 
+/// A Codex `item/tool/requestUserInput` request translated for a question card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodexQuestionRequest {
+    /// JSON-RPC request `id` to echo in the response.
+    pub rpc_id: Value,
+    /// The questions, cleaned and bounded.
+    pub questions: Vec<Question>,
+}
+
+/// What the person did with a question card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuestionOutcome {
+    /// Answered, one answer per question.
+    Answered(Vec<Answer>),
+    /// Chose to skip the questions.
+    Skipped,
+    /// Nobody answered in time, or no one could: the request is refused, never guessed.
+    NoDecision,
+}
+
+/// Translates a Codex `item/tool/requestUserInput` server request. `None` for any other
+/// message, and for questions that cannot go on a card (a secret, or nothing answerable).
+#[must_use]
+pub fn parse_user_input_request(msg: &Value) -> Option<CodexQuestionRequest> {
+    if msg.get("method").and_then(Value::as_str) != Some("item/tool/requestUserInput") {
+        return None;
+    }
+    let rpc_id = msg.get("id").filter(|id| !id.is_null())?.clone();
+    let raw = msg.pointer("/params/questions")?.as_array()?;
+    let mut questions = Vec::with_capacity(raw.len());
+    for item in raw {
+        // A secret is typed where it is asked, never sent through a card or a phone.
+        if item.get("isSecret").and_then(Value::as_bool) == Some(true) {
+            return None;
+        }
+        let options = match item.get("options") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(options) => options
+                .as_array()?
+                .iter()
+                .map(|o| {
+                    Some(Choice {
+                        label: o.get("label")?.as_str()?.to_owned(),
+                        description: o
+                            .get("description")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned(),
+                    })
+                })
+                .collect::<Option<Vec<_>>>()?,
+        };
+        let free_text =
+            options.is_empty() || item.get("isOther").and_then(Value::as_bool) == Some(true);
+        questions.push(Question {
+            id: item.get("id")?.as_str()?.to_owned(),
+            header: item
+                .get("header")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            text: item.get("question")?.as_str()?.to_owned(),
+            options,
+            multi: false,
+            free_text,
+        });
+    }
+    let cleaned = noyce_core::question::sanitize(&questions)?;
+    // Codex matches answers by id: an id changed by cleaning would not match.
+    cleaned
+        .iter()
+        .zip(&questions)
+        .all(|(c, q)| c.id == q.id)
+        .then_some(CodexQuestionRequest {
+            rpc_id,
+            questions: cleaned,
+        })
+}
+
+/// JSON-RPC reply to a Codex `item/tool/requestUserInput` request.
+#[must_use]
+pub fn build_user_input_response(req: &CodexQuestionRequest, outcome: &QuestionOutcome) -> Value {
+    match outcome {
+        QuestionOutcome::Answered(answers) => {
+            let map: serde_json::Map<String, Value> = answers
+                .iter()
+                .map(|a| (a.question_id.clone(), json!({"answers": a.values})))
+                .collect();
+            json!({"jsonrpc": "2.0", "id": req.rpc_id, "result": {"answers": map}})
+        }
+        QuestionOutcome::Skipped => {
+            json!({"jsonrpc": "2.0", "id": req.rpc_id, "result": {"answers": {}}})
+        }
+        QuestionOutcome::NoDecision => json!({
+            "jsonrpc": "2.0",
+            "id": req.rpc_id,
+            "error": {"code": -32000, "message": "No answer was given in Noyce."},
+        }),
+    }
+}
+
+/// Sends questions to the daemon's approval API and waits for the person's answers.
+pub async fn request_daemon_answers(
+    daemon_port: u16,
+    bearer_token: &str,
+    session_id: &str,
+    req: &CodexQuestionRequest,
+) -> QuestionOutcome {
+    let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
+        .connect_timeout(Duration::from_millis(50))
+        .timeout(Duration::from_secs(95))
+        .build()
+    else {
+        return QuestionOutcome::NoDecision;
+    };
+    let auth = format!("Bearer {bearer_token}");
+    let Ok(created) = client
+        .post(format!("http://127.0.0.1:{daemon_port}/api/v1/approvals"))
+        .header("Authorization", &auth)
+        .json(&json!({
+            "agent": "codex",
+            "session_id": session_id,
+            "tool": "Question",
+            "summary": "",
+            "questions": req.questions,
+        }))
+        .send()
+        .await
+    else {
+        return QuestionOutcome::NoDecision;
+    };
+    let Ok(created) = created.json::<Value>().await else {
+        return QuestionOutcome::NoDecision;
+    };
+    let Some(id) = created
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|_| created.get("hold").and_then(Value::as_bool) == Some(true))
+    else {
+        return QuestionOutcome::NoDecision;
+    };
+    let Ok(waited) = client
+        .get(format!(
+            "http://127.0.0.1:{daemon_port}/api/v1/approvals/{id}/wait"
+        ))
+        .header("Authorization", &auth)
+        .send()
+        .await
+    else {
+        return QuestionOutcome::NoDecision;
+    };
+    let Ok(waited) = waited.json::<Value>().await else {
+        return QuestionOutcome::NoDecision;
+    };
+    match waited.get("outcome").and_then(Value::as_str) {
+        Some("allow") => waited
+            .get("answers")
+            .and_then(|a| serde_json::from_value::<Vec<Answer>>(a.clone()).ok())
+            .and_then(|a| noyce_core::question::validate(&req.questions, &a))
+            .map_or(QuestionOutcome::NoDecision, QuestionOutcome::Answered),
+        Some("deny") => QuestionOutcome::Skipped,
+        _ => QuestionOutcome::NoDecision,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -465,5 +632,112 @@ mod native_scope_tests {
                 .session_scope
                 .is_none()
         );
+    }
+
+    fn user_input(questions: Value) -> Value {
+        json!({"jsonrpc":"2.0","id":31,"method":"item/tool/requestUserInput",
+               "params":{"threadId":"t","turnId":"u","itemId":"i","isBlocking":true,"questions":questions}})
+    }
+
+    #[test]
+    fn codex_questions_translate_and_answers_go_back_by_id() {
+        let req = parse_user_input_request(&user_input(json!([
+            {"id":"db","header":"Database","question":"Which database?","isOther":true,
+             "options":[{"label":"Postgres","description":"Server"},{"label":"SQLite","description":"File"}]},
+            {"id":"name","header":"Name","question":"Project name?","options":null}
+        ])))
+        .expect("questions");
+        assert_eq!(req.rpc_id, json!(31));
+        assert!(req.questions[0].free_text && !req.questions[0].multi);
+        assert_eq!(req.questions[0].options[1].label, "SQLite");
+        assert!(req.questions[1].free_text && req.questions[1].options.is_empty());
+        let answers = vec![
+            Answer {
+                question_id: "db".into(),
+                values: vec!["SQLite".into()],
+            },
+            Answer {
+                question_id: "name".into(),
+                values: vec!["widget".into()],
+            },
+        ];
+        let reply = build_user_input_response(&req, &QuestionOutcome::Answered(answers));
+        assert_eq!(reply["id"], 31);
+        assert_eq!(
+            reply["result"]["answers"]["db"]["answers"],
+            json!(["SQLite"])
+        );
+        assert_eq!(
+            reply["result"]["answers"]["name"]["answers"],
+            json!(["widget"])
+        );
+        let skipped = build_user_input_response(&req, &QuestionOutcome::Skipped);
+        assert_eq!(skipped["result"]["answers"], json!({}));
+        let none = build_user_input_response(&req, &QuestionOutcome::NoDecision);
+        assert!(none.get("result").is_none() && none["error"]["code"] == -32000);
+    }
+
+    #[test]
+    fn secret_or_unreadable_codex_questions_stay_in_the_terminal() {
+        assert!(
+            parse_user_input_request(&user_input(json!([
+                {"id":"key","header":"Key","question":"API key?","isSecret":true}
+            ])))
+            .is_none()
+        );
+        assert!(parse_user_input_request(&user_input(json!([]))).is_none());
+        assert!(parse_user_input_request(&user_input(json!([{"id":"x"}]))).is_none());
+        assert!(
+            parse_user_input_request(
+                &json!({"jsonrpc":"2.0","method":"item/tool/requestUserInput","params":{}})
+            )
+            .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn daemon_answers_reach_codex_only_when_they_fit() {
+        use axum::routing::{get, post};
+        async fn serve(wait: Value) -> u16 {
+            let app = axum::Router::new()
+                .route(
+                    "/api/v1/approvals",
+                    post(|| async { axum::Json(json!({"hold": true, "id": "q1"})) }),
+                )
+                .route(
+                    "/api/v1/approvals/q1/wait",
+                    get(move || async move { axum::Json(wait) }),
+                );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind");
+            let port = listener.local_addr().expect("addr").port();
+            tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            });
+            port
+        }
+        let req = parse_user_input_request(&user_input(json!([
+            {"id":"db","header":"","question":"Which?","options":[{"label":"A","description":""}]}
+        ])))
+        .expect("questions");
+        for (wait, expected) in [
+            (
+                json!({"outcome":"allow","answers":[{"question_id":"db","values":["A"]}]}),
+                QuestionOutcome::Answered(vec![Answer {
+                    question_id: "db".into(),
+                    values: vec!["A".into()],
+                }]),
+            ),
+            (
+                json!({"outcome":"allow","answers":[{"question_id":"db","values":["B"]}]}),
+                QuestionOutcome::NoDecision,
+            ),
+            (json!({"outcome":"deny"}), QuestionOutcome::Skipped),
+            (json!({"outcome":"none"}), QuestionOutcome::NoDecision),
+        ] {
+            let port = serve(wait).await;
+            assert_eq!(request_daemon_answers(port, "t", "s", &req).await, expected);
+        }
     }
 }
