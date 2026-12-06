@@ -152,7 +152,7 @@ pub(crate) fn within(child: &str, parent: &str) -> bool {
 
 /// The spellings a launch folder is matched by: itself, its real path, and for a worktree or
 /// subfolder of a git repository, that repository's main folder.
-fn candidates(path: &Path) -> Vec<String> {
+pub(crate) fn candidates(path: &Path) -> Vec<String> {
     let text = path.to_string_lossy();
     let mut out = vec![normalize(&text)];
     if text.starts_with("ssh://") {

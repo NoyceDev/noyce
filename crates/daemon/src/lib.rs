@@ -5,6 +5,7 @@ mod account_devices;
 mod accounts;
 mod agent_commands;
 mod agent_graph;
+mod agent_habits;
 #[cfg(test)]
 mod agy_resume_tests;
 mod agy_usage;

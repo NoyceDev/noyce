@@ -391,6 +391,10 @@ pub fn build_router(state: AppState) -> Router {
             get(crate::features::get_handler).post(crate::features::post_handler),
         )
         .route(
+            "/api/v1/settings/agent-habits",
+            get(crate::agent_habits::get_handler).post(crate::agent_habits::post_handler),
+        )
+        .route(
             "/api/v1/settings/mcp-servers",
             get(crate::mcp_servers::list_handler)
                 .post(crate::mcp_servers::save_handler)
