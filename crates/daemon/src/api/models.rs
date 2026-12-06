@@ -267,12 +267,13 @@ pub(super) async fn routing_policy_get_handler(
         .unwrap_or(noyce_core::RoutingPolicy::AskFirst);
     let order = db.get_fallback_order().unwrap_or_default();
     let models = db.get_fallback_models().unwrap_or_default();
+    let handoff_summary = db.get_handoff_summary_mode().unwrap_or_default();
     let suggestion = query
         .current
         .as_deref()
         .and_then(|current| switch_target(&db, current).0);
     Ok(Json(
-        json!({ "policy": policy.as_str(), "fallback_order": order, "fallback_models": models, "suggestion": suggestion }),
+        json!({ "policy": policy.as_str(), "fallback_order": order, "fallback_models": models, "handoff_summary": handoff_summary.as_str(), "suggestion": suggestion }),
     ))
 }
 
@@ -307,6 +308,8 @@ pub struct UpdateRoutingPolicyRequest {
     pub fallback_order: Option<Vec<String>>,
     /// The model to switch to per agent; an empty value clears it. Unchanged when absent.
     pub fallback_models: Option<std::collections::BTreeMap<String, String>>,
+    /// How Noyce summarizes long chats on handoff (`ask`, `ai`, `noyce`); unchanged when absent.
+    pub handoff_summary: Option<String>,
 }
 
 /// Turns the opt-in vendor limits reading on or off for `claude` or `antigravity`
@@ -346,6 +349,13 @@ pub(super) async fn routing_policy_post_handler(
     let Some(policy) = noyce_core::RoutingPolicy::parse_policy(&payload.policy) else {
         return Err(StatusCode::BAD_REQUEST);
     };
+    let handoff_mode = match payload.handoff_summary.as_deref() {
+        Some(raw) => Some(
+            noyce_core::handoff::HandoffSummaryMode::parse_mode(raw)
+                .ok_or(StatusCode::BAD_REQUEST)?,
+        ),
+        None => None,
+    };
 
     let _control = crate::CONVERSATION_CONTROL.lock().await;
     let db = state.db.lock().await;
@@ -370,6 +380,11 @@ pub(super) async fn routing_policy_post_handler(
             })
             .collect();
         db.save_fallback_models(&models)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    }
+
+    if let Some(mode) = handoff_mode {
+        db.save_handoff_summary_mode(mode)
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     }
 

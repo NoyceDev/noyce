@@ -10,6 +10,7 @@ pub mod chat_title;
 pub mod env;
 pub mod file_preview;
 pub mod gitchanges;
+pub mod handoff;
 pub mod handoff_eval;
 pub mod hibernation;
 pub mod integration;

@@ -373,6 +373,92 @@ impl Database {
         self.save_context_relay_config(&cfg)
     }
 
+    /// Returns how Noyce summarizes the middle of long chats on cross-agent handoff.
+    ///
+    /// # Errors
+    /// Returns [`Error`] on SQLite query failure.
+    pub fn get_handoff_summary_mode(
+        &self,
+    ) -> Result<noyce_core::handoff::HandoffSummaryMode, Error> {
+        let raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM desktop_preferences WHERE key = 'handoff_summary_mode'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(raw
+            .as_deref()
+            .and_then(noyce_core::handoff::HandoffSummaryMode::parse_mode)
+            .unwrap_or_default())
+    }
+
+    /// Saves how Noyce summarizes the middle of long chats on cross-agent handoff.
+    ///
+    /// # Errors
+    /// Returns [`Error`] on SQLite write failure.
+    pub fn save_handoff_summary_mode(
+        &self,
+        mode: noyce_core::handoff::HandoffSummaryMode,
+    ) -> Result<(), Error> {
+        self.conn.execute(
+            "INSERT INTO desktop_preferences(key,value) VALUES ('handoff_summary_mode',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [mode.as_str()],
+        )?;
+        Ok(())
+    }
+
+    /// Reads an optional user-reviewed or AI-written handoff summary waiting for delivery.
+    ///
+    /// # Errors
+    /// Returns [`Error`] on SQLite query failure.
+    pub fn get_pending_handoff_summary(&self, id: &str) -> Result<Option<String>, Error> {
+        let root = self.conversation_id(id)?;
+        let key = format!("handoff_summary:{root}");
+        self.conn
+            .query_row(
+                "SELECT value FROM desktop_preferences WHERE key = ?1",
+                [key],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(Error::from)
+    }
+
+    /// Saves a redacted handoff summary to be delivered with the next prompt after a switch.
+    ///
+    /// # Errors
+    /// Returns [`Error`] on SQLite write failure.
+    pub fn save_pending_handoff_summary(&self, id: &str, summary: &str) -> Result<(), Error> {
+        let root = self.conversation_id(id)?;
+        let key = format!("handoff_summary:{root}");
+        let trimmed = summary.trim();
+        if trimmed.is_empty() {
+            self.conn
+                .execute("DELETE FROM desktop_preferences WHERE key = ?1", [key])?;
+            return Ok(());
+        }
+        let redacted = noyce_core::redact::redact_chat_content(trimmed);
+        self.conn.execute(
+            "INSERT INTO desktop_preferences(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [key, redacted],
+        )?;
+        Ok(())
+    }
+
+    /// Clears any pending handoff summary once context has been delivered.
+    ///
+    /// # Errors
+    /// Returns [`Error`] on SQLite write failure.
+    pub fn clear_pending_handoff_summary(&self, id: &str) -> Result<(), Error> {
+        let root = self.conversation_id(id)?;
+        let key = format!("handoff_summary:{root}");
+        self.conn
+            .execute("DELETE FROM desktop_preferences WHERE key = ?1", [key])?;
+        Ok(())
+    }
+
     /// Returns whether automatic background desktop update checks are enabled (default `true`).
     ///
     /// # Errors

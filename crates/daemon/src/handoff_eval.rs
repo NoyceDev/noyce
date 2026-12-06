@@ -24,11 +24,12 @@ const DEFAULT_BUDGET_CHARS: usize = 18_000;
 /// Upper bound on events one case may expand to, so a bad fixture cannot exhaust memory.
 const MAX_EVENTS_PER_CASE: usize = 2_000;
 
-const EMBEDDED: [&str; 9] = [
+const EMBEDDED: [&str; 10] = [
     include_str!("../../../fixtures/evals/handoff/dark-mode-css.json"),
     include_str!("../../../fixtures/evals/handoff/antigravity-to-claude.json"),
     include_str!("../../../fixtures/evals/handoff/login-redirect.json"),
     include_str!("../../../fixtures/evals/handoff/long-session.json"),
+    include_str!("../../../fixtures/evals/handoff/mid-chat-decision.json"),
     include_str!("../../../fixtures/evals/handoff/orm-migration.json"),
     include_str!("../../../fixtures/evals/handoff/pricing-table.json"),
     include_str!("../../../fixtures/evals/handoff/secret-in-prompt.json"),
@@ -133,13 +134,14 @@ fn chat_events(case: &FixtureCase) -> Result<Vec<ChatEvent>, EvalError> {
 fn run_case(case: &FixtureCase) -> Result<EvalCaseResult, EvalError> {
     let started = std::time::Instant::now();
     let mut events = chat_events(case)?;
-    // Production fetches the first retained request independently of the newest page.
+    // Production fetches up to 1000 recent events plus the first retained request.
+    const HANDOFF_FETCH_CAP: usize = 1_000;
     let original = events
         .iter()
         .find(|event| event.role == ChatRole::User)
         .cloned();
-    if events.len() > crate::HANDOFF_CONTEXT_EVENTS {
-        events.drain(..events.len() - crate::HANDOFF_CONTEXT_EVENTS);
+    if events.len() > HANDOFF_FETCH_CAP {
+        events.drain(..events.len() - HANDOFF_FETCH_CAP);
     }
     if let Some(first) = original
         && !events.iter().any(|event| event.event_id == first.event_id)
@@ -309,7 +311,15 @@ mod tests {
                 .collect()
         };
         assert_eq!(scores(&first), scores(&second));
-        assert_eq!(first.summary.total_cases, 9);
+        assert_eq!(first.summary.total_cases, 10);
+        assert!(
+            first
+                .cases
+                .iter()
+                .find(|c| c.id == "mid-chat-decision")
+                .is_some_and(|c| c.outcome == "passed"),
+            "mid-chat-decision should pass"
+        );
         let providers: Vec<&str> = first
             .by_provider
             .iter()
@@ -357,7 +367,7 @@ mod tests {
             .expect("case");
         assert_eq!(case.outcome, "passed", "{}", case.summary);
         assert!(case.details.goals.missing.is_empty());
-        assert_eq!(report.summary.passed_cases, 9);
+        assert_eq!(report.summary.passed_cases, 10);
     }
 
     #[test]

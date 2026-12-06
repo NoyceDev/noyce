@@ -1,5 +1,5 @@
 // LocalSource: reads the desktop daemon's API on this computer (Electron and the local console).
-import { CHAT_PAGE, catalogModels, isHiddenProject, projectTotals, type AddProofInput, type ProofAttachment, type ProofListResponse, type ProofReviewState, type ProofSummary, type ActivityFeedPage, type ActivityFeedQuery, type ActivityDismissRequest, activityDismissBody, type ProviderModels, type Agent, type Approval, type ApprovalWire, approvalFromWire, type QuestionAnswer, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust, nothingToStop, CommandError } from './source';
+import { CHAT_PAGE, catalogModels, isHiddenProject, projectTotals, type AddProofInput, type ProofAttachment, type ProofListResponse, type ProofReviewState, type ProofSummary, type ActivityFeedPage, type ActivityFeedQuery, type ActivityDismissRequest, activityDismissBody, type ProviderModels, type Agent, type Approval, type ApprovalWire, approvalFromWire, type QuestionAnswer, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust, nothingToStop, CommandError, type HandoffPrepare, type HandoffSummaryResult } from './source';
 
 function token(): string {
   try {
@@ -401,8 +401,23 @@ export class LocalSource implements Source {
     if (reply?.sent === false) throw nothingToStop(reply);
   }
 
-  async switchModel(chatId: string, agent: Agent, model: string): Promise<void> {
-    await send(`/api/v1/sessions/${enc(chatId)}/switch`, 'POST', { target_model: model, agent });
+  async switchModel(chatId: string, agent: Agent, model: string, handoffSummary?: string): Promise<void> {
+    await send(`/api/v1/sessions/${enc(chatId)}/switch`, 'POST', {
+      target_model: model,
+      agent,
+      ...(handoffSummary?.trim() ? { handoff_summary: handoffSummary } : {}),
+    });
+  }
+
+  async prepareHandoffSummary(chatId: string, agent: Agent, model: string): Promise<HandoffPrepare> {
+    return send<HandoffPrepare>(`/api/v1/sessions/${enc(chatId)}/handoff/prepare`, 'POST', {
+      target_model: model,
+      agent,
+    });
+  }
+
+  async generateAiHandoffSummary(chatId: string): Promise<HandoffSummaryResult> {
+    return send<HandoffSummaryResult>(`/api/v1/sessions/${enc(chatId)}/handoff/summarize`, 'POST', {});
   }
 
   async models(): Promise<Model[]> {

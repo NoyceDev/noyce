@@ -2058,6 +2058,12 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
                 return json!({"type":"error","message":"Invalid switch request"});
             }
             let agent = request.get("agent").and_then(Value::as_str);
+            let handoff_summary = request
+                .get("handoff_summary")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
             let prepared = crate::prepare_model_change(db, session_id, model, agent).await;
             let Ok(prepared) = prepared else {
                 return json!({"type":"error","message":match prepared {Err(crate::HandoffError::Busy)=>"Wait for the current response or approval to finish before changing models.",Err(crate::HandoffError::NotReady)=>"The agent is starting or needs native approval. Finish setup on your laptop, then retry.",Err(crate::HandoffError::ImportedSession)=>"This imported session is view-only. Start a Noyce conversation to change models.",_=>"Could not prepare model switch. Check the selected agent and workspace on your desktop."}});
@@ -2067,9 +2073,46 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
                     if persist_model_change(db, session_id, &record).await.is_err() {
                         return json!({"type":"error","message":"Could not save the model change. Reload and try again."});
                     }
+                    if let Some(summary) = handoff_summary.as_deref()
+                        && db
+                            .lock()
+                            .await
+                            .save_pending_handoff_summary(session_id, summary)
+                            .is_err()
+                    {
+                        return json!({"type":"error","message":"Could not save the handoff summary. Reload and try again."});
+                    }
                     json!({"type":"switch_ack","session_id":session_id,"new_session_id":session_id})
                 }
                 Err(_) => json!({"type":"error","message":"Model switch failed"}),
+            }
+        }
+        Some("handoff_prepare") => {
+            let Some(session_id) = request.get("session_id").and_then(Value::as_str) else {
+                return json!({"type":"error","message":"Missing session"});
+            };
+            let Some(model) = request.get("model").and_then(Value::as_str) else {
+                return json!({"type":"error","message":"Missing model"});
+            };
+            let agent = request.get("agent").and_then(Value::as_str);
+            match crate::api::prepare_handoff_summary(db, session_id, model, agent).await {
+                Ok(mut value) => {
+                    value["type"] = json!("handoff_prepare");
+                    value
+                }
+                Err(_) => json!({"type":"error","message":"Could not prepare handoff summary"}),
+            }
+        }
+        Some("handoff_summarize") => {
+            let Some(session_id) = request.get("session_id").and_then(Value::as_str) else {
+                return json!({"type":"error","message":"Missing session"});
+            };
+            match crate::api::summarize_handoff(db, session_id).await {
+                Ok(mut value) => {
+                    value["type"] = json!("handoff_summarize");
+                    value
+                }
+                Err(_) => json!({"type":"error","message":"Could not summarize handoff"}),
             }
         }
         Some("interrupt") => crate::interrupt::command(db, request.clone()).await,
@@ -2315,14 +2358,7 @@ pub(crate) fn conversation_handoff_chat(
     native: &str,
     sessions: &[Session],
 ) -> Result<(Vec<noyce_core::ChatEvent>, Option<String>), noyce_store::Error> {
-    let mut events = conversation_chat(
-        db,
-        requested,
-        native,
-        sessions,
-        Some(crate::HANDOFF_CONTEXT_EVENTS),
-        None,
-    )?;
+    let mut events = conversation_chat(db, requested, native, sessions, None, None)?;
     let id = if db.conversation_target(requested)?.is_some() {
         requested
     } else {

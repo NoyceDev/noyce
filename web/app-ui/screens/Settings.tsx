@@ -314,7 +314,7 @@ const AGENT_NAMES: Record<string, string> = { 'claude-code': 'Claude Code', code
 type CliStatus = { supported: boolean; installed: boolean; linkPath: string; other: string | null };
 
 function General({ api }: { api: DesktopApi }) {
-  const routing = useSetting<{ policy: string; fallback_order: string[]; fallback_models?: Record<string, string> }>(api, 'routing/policy');
+  const routing = useSetting<{ policy: string; fallback_order: string[]; fallback_models?: Record<string, string>; handoff_summary?: string }>(api, 'routing/policy');
   const catalog = useSetting<{ providers?: { agent: string; models?: { model: string; display_name: string }[] }[] }>(api, 'model-catalog');
   const notify = useSetting<Record<string, boolean | number>>(api, 'settings/notifications');
   const hibernation = useSetting<{ enabled: boolean; idle_minutes: number }>(api, 'settings/hibernation');
@@ -375,6 +375,16 @@ function General({ api }: { api: DesktopApi }) {
           ) : notify.error ? (
             <button type="button" className="btn outline" onClick={notify.reload}>Retry</button>
           ) : <SkInline w={44} />}
+        </Row>
+      </Group>
+      <Group title="Handoff summary">
+        <Row title="Long-chat summary" desc="How context from long chats is carried when switching agents. AI summary uses tokens from the outgoing agent's plan.">
+          <Segmented
+            label="Handoff summary"
+            value={routing.value?.handoff_summary || 'ask'}
+            options={[['ask', 'Ask each time'], ['ai', 'AI summary'], ['noyce', 'Noyce summary (no tokens)']]}
+            onChange={(handoff_summary) => routing.save(() => api.post('routing/policy', { policy: routing.value?.policy || 'ask_first', handoff_summary }))}
+          />
         </Row>
       </Group>
       <Group title="Session hibernation">

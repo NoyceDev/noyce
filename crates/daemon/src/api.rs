@@ -535,6 +535,14 @@ pub fn build_router(state: AppState) -> Router {
             axum::routing::delete(crate::proof::delete_handler),
         )
         .route("/api/v1/sessions/{id}/switch", post(switch_session_handler))
+        .route(
+            "/api/v1/sessions/{id}/handoff/prepare",
+            post(prepare_handoff_summary_handler),
+        )
+        .route(
+            "/api/v1/sessions/{id}/handoff/summarize",
+            post(summarize_handoff_handler),
+        )
         .route("/api/v1/sessions/{id}/resume", post(resume_session_handler))
         .route(
             "/api/v1/sessions/{id}/continue",
