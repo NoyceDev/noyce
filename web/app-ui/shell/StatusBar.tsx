@@ -5,6 +5,8 @@ import type { ProviderLimits, Source } from '../data/source';
 import { AgentMark } from '../ui/AgentMark';
 import { Icon } from '../ui/Icon';
 import { ago } from '../ui/format';
+import { MediaPlayer } from './MediaPlayer';
+import { usePref } from '../ui/prefs';
 import { loadTargets, targetLabel, type SshCheck } from './RemoteSession';
 
 /** `reachable` is set for SSH hosts: true or false from the last Test, null when never tested. */
@@ -43,6 +45,7 @@ export function StatusBar({ source, limits, onOpenInsights, onReport }: { source
   const [hosts, setHosts] = useState<Host[] | null>(null);
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
+  const [mediaOn] = usePref('media-controls', true);
 
   useEffect(() => {
     if (!source.desktop) return;
@@ -84,7 +87,7 @@ export function StatusBar({ source, limits, onOpenInsights, onReport }: { source
   // Every account with limits gets a chip, like Insights: an old reading shows dimmed, and a
   // window with no current number shows a dash instead of hiding the account.
   const usage = (limits || []).filter((p) => p.headline || p.windows.length > 0);
-  if (!source.desktop && usage.length === 0) return null;
+  if (!source.desktop && usage.length === 0 && !mediaOn) return null;
 
   return (
     <footer className="status-bar" aria-label="Status">
@@ -126,6 +129,7 @@ export function StatusBar({ source, limits, onOpenInsights, onReport }: { source
           );
         })}
       </div>
+      <MediaPlayer source={source} />
       {source.desktop && (
         <div className="status-hosts" ref={box}>
           {onReport && (

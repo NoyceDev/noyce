@@ -1275,6 +1275,50 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
                 }),
             }
         }
+        // OS media controls (footer player). Track names go to the console only, never to logs.
+        Some("media") => {
+            let player = request["player"]
+                .as_str()
+                .filter(|p| !p.is_empty())
+                .map(str::to_owned);
+            let action = match request["action"].as_str() {
+                None | Some("status") => None,
+                Some("play_pause") => Some(noyce_platform::media::Action::PlayPause),
+                Some("next") => Some(noyce_platform::media::Action::Next),
+                Some("previous") => Some(noyce_platform::media::Action::Previous),
+                Some("seek") => match request["position"].as_f64() {
+                    Some(at) => Some(noyce_platform::media::Action::Seek(at)),
+                    None => return json!({"type":"error","message":"Choose a point in the track."}),
+                },
+                Some("shuffle") => Some(noyce_platform::media::Action::Shuffle(
+                    request["on"].as_bool().unwrap_or(false),
+                )),
+                Some("repeat") => match request["mode"]
+                    .as_str()
+                    .and_then(noyce_platform::media::Repeat::parse)
+                {
+                    Some(mode) => Some(noyce_platform::media::Action::Repeat(mode)),
+                    None => return json!({"type":"error","message":"Unknown repeat setting."}),
+                },
+                Some(_) => return json!({"type":"error","message":"Unsupported media action."}),
+            };
+            let outcome = tokio::task::spawn_blocking(move || {
+                let result =
+                    action.map(|action| noyce_platform::media::control(player.as_deref(), action));
+                (result, noyce_platform::media::status(player.as_deref()))
+            })
+            .await;
+            match outcome {
+                Ok((Some(Err(noyce_platform::media::MediaError::Unsupported)), _)) => {
+                    json!({"type":"error","message":"Media controls are not available on this computer."})
+                }
+                Ok((Some(Err(_)), _)) => {
+                    json!({"type":"error","message":"The player did not respond. Open it and try again."})
+                }
+                Ok((_, status)) => json!({"type":"media","status":status.to_json()}),
+                Err(_) => json!({"type":"error","message":"Could not read the media controls."}),
+            }
+        }
         // "Run in" picker on the phone (ADR 0060): registry plus running list, never boots.
         Some("wsl_distros") => {
             let distros = tokio::task::spawn_blocking(|| {
