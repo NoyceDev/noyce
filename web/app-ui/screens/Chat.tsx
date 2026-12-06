@@ -22,7 +22,7 @@ import { useBusy } from '../ui/busy';
 import { LoadingState, SkChat, SkInline } from '../ui/Skeleton';
 import { Resizer, useStoredWidth } from '../ui/Resizer';
 import { WorkspaceToolControls, WorkspaceToolTabs } from '../ui/WorkspaceToolTabs';
-import { GRID_LIMIT, isToolPane, type ToolName, type WorkspacePane } from '../ui/workspace-layout';
+import { GRID_LIMIT, isToolPane, renamePane, type ToolName, type WorkspacePane } from '../ui/workspace-layout';
 import { registerLinkHost } from '../ui/links';
 import { BrowserPane, desktopBrowser, useBrowserStatus, type BrowserReply, type BrowserRequest } from '../ui/BrowserPane';
 import { ANNOTATE_TOGGLE, notesLabel } from '../ui/annotate';
@@ -1010,6 +1010,18 @@ function AddPaneMenu({ onOpen, children }: { onOpen: () => void; children: React
   );
 }
 
+/**
+ * Open as main chat swaps the two chats: the next Chat screen (a new mount, keyed by chat id)
+ * picks up the chat panes from here, with the old main chat where the pane was.
+ */
+let paneSwap: { to: string; views: string[] } | null = null;
+function takePaneSwap(chat: ChatT): string[] {
+  const swap = paneSwap;
+  if (!swap || (swap.to !== chat.id && swap.to !== chat.hostedId)) return [];
+  paneSwap = null;
+  return swap.views;
+}
+
 export function Chat({ source, chat, chats = null, limits, onOpenChat, panelOpen, onOpenPanel, onClosePanel, layout, onChanged, workspaceBridgeRef, focusEventId, onFocused, openDiffRequest = null, onDiffOpened }: {
   source: Source;
   chat: ChatT;
@@ -1061,7 +1073,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, panelOpen
   const paneChoices = addPaneChoices(agentChoices, chat.id);
   const chatChoices = chatPaneChoices(agentChoices, chat);
   // Other chats open as panes beside this one, by id. Their state comes from the shell's list.
-  const [chatViews, setChatViews] = useState<string[]>([]);
+  const [chatViews, setChatViews] = useState<string[]>(() => takePaneSwap(chat));
   // Pull requests open as tabs, by number; `new` is the create form for this branch.
   const [prViews, setPrViews] = useState<(number | 'new')[]>([]);
   // Agent graphs open as tabs: a chat id, or `all` for every active chat (AgentGraphPane.tsx).
@@ -1092,6 +1104,17 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, panelOpen
       setChatViews((ids) => ids.includes(id) ? ids : [...ids, id]);
       activatePane(`chat:${id}`);
     });
+  };
+  /** Swaps a chat pane with the main chat: the old main chat takes the pane's place and size. */
+  const openAsMain = (id: string, other: ChatT) => {
+    const views: string[] = [];
+    for (const item of chatViews) {
+      const next = item === id ? chat.id : item;
+      if (next !== other.id && next !== other.hostedId && !views.includes(next)) views.push(next);
+    }
+    layout.apply(renamePane(layout.saved, `chat:${id}`, `chat:${chat.id}`), false);
+    paneSwap = { to: other.id, views };
+    onOpenChat(other.id);
   };
   // Closing a chat pane only hides it: nothing is sent to its agent.
   const closeChatPane = (id: string) => setChatViews((ids) => ids.filter((item) => item !== id));
@@ -1756,7 +1779,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, panelOpen
           </section>
         );
         return <ChatPane key={id} paneId={paneId} source={source} chat={other} limits={limits} position={splitPanes.positions[paneId]} onChanged={onChanged}
-          onOpenMain={() => { closeChatPane(id); onOpenChat(other.id); }} onClose={() => closeChatPane(id)}
+          onOpenMain={() => openAsMain(id, other)} onClose={() => closeChatPane(id)}
           // Files from another chat open read-only here: saving would write into this chat's folder.
           onOpenPreview={(p) => openPreview({ ...p, inRepo: false })} onOpenBrowser={openBrowser}
           onOpenTerminal={() => attachTerminal(other.hostedId || other.id, other, false)}
