@@ -461,6 +461,11 @@ pub struct SessionRecord {
     /// conversation it owns: a resumed session, or the ID a protocol agent returned at start-up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_id: Option<String>,
+    /// When the agent first received a submitted line (RFC3339). Agents start their transcript
+    /// at the first message, which can come long after launch, so linking a chat to its
+    /// transcript measures from here as well as from `started_at`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_input_at: Option<String>,
 }
 
 /// Composite native session ID (`"<agent>:<id>"`) as ingestion stores it.
@@ -486,6 +491,20 @@ pub(crate) async fn record_native_id(session_id: &str, native_id: &str) {
             return;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Notes in the host's record when its agent first received a submitted line (kept once).
+fn record_first_input(session_id: &str) {
+    let Ok(mut record) = load_session_record(session_id) else {
+        return;
+    };
+    if record.first_input_at.is_some() {
+        return;
+    }
+    record.first_input_at = Some(chrono::Utc::now().to_rfc3339());
+    if let Err(error) = save_session_record(&record) {
+        tracing::warn!(%error, "could not record when a hosted agent first got input");
     }
 }
 
@@ -1345,9 +1364,15 @@ pub async fn run_pty_host_with_env(
     };
 
     // Background thread: write received input to child PTY stdin
+    let input_session = session_id.to_owned();
     std::thread::spawn(move || {
+        let mut submitted = false;
         while let Ok(input) = input_rx.recv() {
             let written = writer.write_all(&input.bytes).is_ok() && writer.flush().is_ok();
+            if written && !submitted && input.bytes.iter().any(|b| matches!(b, b'\r' | b'\n')) {
+                submitted = true;
+                record_first_input(&input_session);
+            }
             if let Some(acknowledge) = input.written {
                 let _ = acknowledge.send(written);
             }
@@ -1533,6 +1558,7 @@ pub(crate) async fn serve_host(parts: HostParts<'_>) -> Result<(), Error> {
         token: token.clone(),
         started_at: chrono::Utc::now().to_rfc3339(),
         native_id,
+        first_input_at: None,
     };
     save_session_record(&record)?;
 
@@ -3173,6 +3199,7 @@ mod tests {
             token: "t".into(),
             started_at: String::new(),
             native_id: None,
+            first_input_at: None,
         };
         fs::write(
             dir.join(format!("{id}.json")),
@@ -3274,6 +3301,7 @@ mod tests {
             token: "t".into(),
             started_at: String::new(),
             native_id: None,
+            first_input_at: None,
         };
         for r in [
             record("gone", 4_000_000_000),
@@ -3959,6 +3987,7 @@ mod tests {
             token: "input-test".into(),
             started_at: String::new(),
             native_id: None,
+            first_input_at: None,
         };
         let pending_record = record.clone();
         let pending = tokio::spawn(async move { send_input(&pending_record, b"hello\r").await });
@@ -4090,6 +4119,7 @@ mod tests {
             token: String::new(),
             started_at: String::new(),
             native_id: None,
+            first_input_at: None,
         };
         assert!(save_session_record(&record).is_err());
         for id in [
@@ -4126,6 +4156,7 @@ mod tests {
             token: "test".to_owned(),
             started_at: String::new(),
             native_id: None,
+            first_input_at: None,
         };
         assert!(send_stop(&record).await.is_err());
     }
@@ -4149,6 +4180,7 @@ mod tests {
             token: "wrong".to_owned(),
             started_at: String::new(),
             native_id: None,
+            first_input_at: None,
         };
         assert!(send_stop(&record).await.is_err());
         server.abort();
@@ -4166,6 +4198,7 @@ mod tests {
             token: "t".into(),
             started_at: String::new(),
             native_id: None,
+            first_input_at: None,
         }
     }
 
@@ -4949,6 +4982,7 @@ mod launch_effort_tests {
             token: "tok".into(),
             started_at: String::new(),
             native_id: None,
+            first_input_at: None,
         };
         let r1 = record.clone();
         let first =

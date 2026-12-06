@@ -203,6 +203,26 @@ pub fn clean_user_text(mut text: &str) -> &str {
     }
 }
 
+/// A user message as a chat shows it: [`clean_user_text`], then without a paste wrapper that
+/// surrounds the whole message (Claude Code saves text Noyce typed into it that way). Titles and
+/// notifications keep using [`clean_user_text`], which marks a person's own paste.
+#[must_use]
+pub fn display_user_text(text: &str) -> &str {
+    let text = clean_user_text(text);
+    let trimmed = text.trim();
+    if trimmed.starts_with("<pasted_content")
+        && let Some((tag, body)) = trimmed.split_once('>')
+        && tag["<pasted_content".len()..].starts_with([' ', '\t', '\n', '\r'])
+        && !tag[1..].contains('<')
+    {
+        let inner = strip_paste_close(body);
+        if inner.len() != body.trim().len() && !inner.contains("<pasted_content") {
+            return inner;
+        }
+    }
+    text
+}
+
 /// Redacts secrets, tokens, and sensitive environment variables from a tool
 /// activity summary, collapses whitespace onto a single line, and truncates to
 /// [`MAX_SUMMARY_CHARS`].
@@ -572,5 +592,25 @@ mod side_chat_context_tests {
         ] {
             assert_eq!(strip_side_chat_context(kept), kept);
         }
+    }
+
+    #[test]
+    fn a_whole_message_paste_is_shown_without_its_wrapper() {
+        let sent = "<pasted_content id=\"d881\">\nPaste test.\n> quoted\ncol1\tcol2\nend\n</pasted_content id=\"d881\">";
+        assert_eq!(
+            super::display_user_text(sent),
+            "Paste test.\n> quoted\ncol1\tcol2\nend"
+        );
+        assert_eq!(
+            super::display_user_text("<pasted_content id=\"x\">bare close</pasted_content>"),
+            "bare close"
+        );
+        // Titles still see the paste as a paste.
+        assert!(super::clean_user_text(sent).starts_with("<pasted_content"));
+        // A paste inside the person's own words, or an unclosed one, is left alone.
+        let partial = "See this: <pasted_content id=\"x\">a</pasted_content>";
+        assert_eq!(super::display_user_text(partial), partial);
+        let open = "<pasted_content id=\"x\">never closed";
+        assert_eq!(super::display_user_text(open), open);
     }
 }

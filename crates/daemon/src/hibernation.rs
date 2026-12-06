@@ -856,6 +856,7 @@ mod tests {
             token: "fixture".into(),
             started_at: Utc::now().to_rfc3339(),
             native_id: Some("codex:native-1".into()),
+            first_input_at: None,
         })
         .expect("live host record");
         {

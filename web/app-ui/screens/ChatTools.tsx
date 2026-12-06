@@ -1142,10 +1142,9 @@ export function FolderBrowser({ source, start, onPick, onClose }: { source: Sour
 
 /** Splits "Attached files:" off a message sent from Noyce: the words, then the file paths. */
 export function splitAttachments(raw: string): { body: string; files: string[] } {
-  // A message Noyce typed into Claude Code comes back as one paste; without unwrapping, its
-  // closing tag would read as the last file path.
-  const inner = unwrapWholePaste(raw);
-  const text = inner.includes('\n\nAttached files:\n') ? inner : raw;
+  // A message Noyce typed into Claude Code comes back as one paste. Show the words without the
+  // wrapper (from any agent), and keep its closing tag from reading as the last file path.
+  const text = unwrapWholePaste(raw);
   const at = text.lastIndexOf('\n\nAttached files:\n');
   if (at < 0) return { body: text, files: [] };
   const files = text.slice(at + 18).split('\n').map((l) => l.replace(/^- /, '').trim()).filter(Boolean);
