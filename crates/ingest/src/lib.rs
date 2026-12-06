@@ -318,7 +318,7 @@ fn map_wsl_projects(batch: &mut noyce_adapters::ParsedBatch, distro: &str) {
 
 fn record_cwds(db: &Database, cwds: &[(String, String)]) {
     for (session, cwd) in cwds {
-        if let Err(error) = db.record_session_cwd(session, cwd) {
+        if let Err(error) = db.record_observed_session_cwd(session, cwd) {
             tracing::warn!("session folder could not be recorded: {error}");
         }
     }
