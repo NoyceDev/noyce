@@ -26,6 +26,17 @@ export default function Page() {
         <p>{"To stop a shell, select End shell in its header. Noyce asks End Workspace terminal N? first, because anything still running in it stops. Other shells and the agent keep running."}</p>
       </section>
       <section>
+        <h2>{"Choose a shell"}</h2>
+        <p>{"The + on a workspace terminal lists the shells installed for the chat's folder and marks the project's default, which you can change there. Terminals already open keep running when the default changes."}</p>
+        <ul>
+          <li>{"Windows: PowerShell 7, Windows PowerShell, Command Prompt, Git Bash and each installed WSL distro, opened in the same folder."}</li>
+          <li>{"A folder inside a WSL distro: that distro's own login shell."}</li>
+          <li>{"macOS and Linux: the shells in /etc/shells and your $SHELL, which is the default."}</li>
+          <li>{"SSH chats: the remote machine's login shell, shown as Remote shell."}</li>
+        </ul>
+        <p>{"If a saved shell is no longer installed, Noyce names it and opens the platform default instead."}</p>
+      </section>
+      <section>
         <h2>{"Watch another agent"}</h2>
         <p>{"Add pane > Attach another running agent lists agents running in other Noyce chats. Pick one to open its terminal as a pane, named Agent terminal · title. Agents running outside Noyce are listed under Running outside Noyce: Noyce can watch them but cannot attach a terminal until you open the chat and choose Continue in Noyce."}</p>
       </section>

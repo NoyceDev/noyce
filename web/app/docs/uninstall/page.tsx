@@ -4,7 +4,7 @@ import { pageMetadata } from "../../../lib/seo";
 export const metadata = pageMetadata(
   "/docs/uninstall",
   "Uninstall Noyce on Windows, macOS, Linux, npm and Android | Noyce",
-  "Remove Noyce's agent hooks and PATH links with noyce uninstall, remove the app for how you installed it, and delete your data if you want."
+  "Remove Noyce's agent hooks and PATH links with noyce uninstall, remove the app for how you installed it, clean up Antigravity and saved tokens, and delete your data if you want."
 );
 
 export default function Page() {
@@ -12,7 +12,7 @@ export default function Page() {
     <DocPage
       path="/docs/uninstall"
       title="Uninstall Noyce"
-      answer="Run noyce uninstall first. It removes what Noyce added outside its own folder: its Claude Code hooks, status line and MCP entry, and the noyce links on PATH. Then remove the app the way you installed it. Your chats, settings and projects stay in the Noyce data folder unless you run noyce uninstall --purge."
+      answer="Run noyce uninstall first. It removes what Noyce added outside its own folder: its Claude Code hooks, status line and MCP entry, and the noyce links on PATH. Then remove the app the way you installed it, the Antigravity entry and any saved bot tokens. Your chats, settings and projects stay in the Noyce data folder unless you run noyce uninstall --purge."
     >
       <section>
         <h2>{"1. Run noyce uninstall"}</h2>
@@ -31,13 +31,27 @@ export default function Page() {
         </ul>
       </section>
       <section>
+        <h2>{"3. Remove what Noyce added to other agents"}</h2>
+        <ul>
+          <li>{"Claude Code: noyce uninstall already removed Noyce's hooks, status line and MCP entry from ~/.claude/settings.json and ~/.claude.json (or the folder in CLAUDE_CONFIG_DIR). A copy of your settings from before Noyce changed them is kept as settings.json.noyce.bak in the same folder. To remove only these entries and keep Noyce, run noyce integrate claude --remove --mcp."}</li>
+          <li>{"Antigravity: Noyce adds an entry named noyce, and any MCP servers you set up in Noyce (marked noyceManaged), to ~/.gemini/config/mcp_config.json. Before you uninstall, turn off Settings > Agents > Give agents Noyce tools, which removes the noyce entry. Otherwise open the file and delete the noyce entry and any entry with noyceManaged. For a WSL project the file is in that distro's home folder."}</li>
+          <li>{"Codex: Noyce passes its tools and MCP servers to each Codex it starts and does not write to ~/.codex, so there is nothing to remove."}</li>
+        </ul>
+      </section>
+      <section>
+        <h2>{"4. Remove saved tokens"}</h2>
+        <p>{"Bot and integration tokens, such as the Discord bot token and Slack tokens, are encrypted with your system's protection. On Windows they are files in the secrets folder inside the Noyce data folder, so noyce uninstall --purge removes them. On macOS they are in the Keychain and on Linux in the Secret Service, which deleting the data folder does not touch. Before you uninstall, open Settings > Discord and select Remove, and do the same for Slack and any other integration you connected. To stop a bot for good, also reset its token in the Discord Developer Portal or the Slack app settings."}</p>
+      </section>
+      <section>
         <h2>{"Where is my data?"}</h2>
-        <p>{"In ~/.noyce, or the folder in NOYCE_HOME if you set it. Logs from Claude Code, Codex and Antigravity live in their own folders (~/.claude, ~/.codex and ~/.gemini); Noyce only reads them, and uninstalling Noyce never deletes them."}</p>
+        <p>{"In ~/.noyce, or the folder in NOYCE_HOME if you set it. On Windows ~ is your user folder, such as C:\\Users\\you\\.noyce. It holds your chats, settings, projects, logs and managed worktrees. Logs from Claude Code, Codex and Antigravity live in their own folders (~/.claude, ~/.codex and ~/.gemini); Noyce only reads them, and uninstalling Noyce never deletes them."}</p>
+        <p>{"The desktop app also keeps its window state and the Browser pane's profile (cookies and sign-ins) in its own folder under %APPDATA% on Windows, ~/Library/Application Support on macOS or ~/.config on Linux. Delete that folder too if you want the Browser pane's sign-ins gone."}</p>
+        <p>{"On Android, uninstalling the app deletes everything it kept on the phone, including offline chats. On the website, Settings > Security > Clear saved chats removes the chats saved in that browser, and signing out does the same."}</p>
         <p>{"If you signed in, your noyce.dev account is separate from the app. Delete it in Settings > Account > Delete account, on the desktop, the web app or the Android app."}</p>
       </section>
       <section>
         <h2>{"Something was left behind"}</h2>
-        <p>{"If noyce uninstall could not remove a link because it needs administrator rights, it prints the sudo rm command to run. If Claude Code's settings file has invalid JSON, fix the file, then run noyce integrate claude --remove --mcp."}</p>
+        <p>{"If noyce uninstall could not remove a link because it needs administrator rights, it prints the sudo rm command to run. If Claude Code's settings file has invalid JSON, fix the file, then run noyce integrate claude --remove --mcp. If Antigravity's mcp_config.json is not valid JSON, Noyce leaves it alone: fix it, then remove the noyce entry by hand."}</p>
       </section>
     </DocPage>
   );

@@ -24,7 +24,7 @@ export const faqGroups = [
       },
       {
         "question": "How do I uninstall Noyce?",
-        "answer": "On Windows, open Settings, Installed apps, and uninstall Noyce; the uninstaller removes the app, its shortcuts, the sign-in entry and the PATH entry it added, and keeps files it did not create. For an npm install, run npm uninstall -g noyce. Local history stays in your Noyce data folder until you delete it."
+        "answer": "On Windows, open Settings, Installed apps, and uninstall Noyce; the uninstaller removes the app, its shortcuts, the sign-in entry and the PATH entry it added, and keeps files it did not create. For an npm install, run npm uninstall -g @noycedev/cli. Run noyce uninstall first to remove Noyce's Claude Code hooks; the Uninstall guide covers every platform. Local history stays in your Noyce data folder until you delete it."
       },
       {
         "question": "Do I install agent CLIs separately?",

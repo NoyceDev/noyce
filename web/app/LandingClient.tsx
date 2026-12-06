@@ -49,6 +49,7 @@ const forges: Integration[] = [
   { name: "Jira", note: "Start a chat from an issue" },
   { name: "Linear", note: "Start from an issue, plus a bot" },
   { name: "Slack", note: "A bot, plus alerts when an agent needs you" },
+  { name: "Discord", note: "A bot with slash commands and approval buttons" },
   { name: "MCP", note: "Add a server once for every agent, and use Noyce as one" },
 ];
 
@@ -58,7 +59,8 @@ const capabilities: { title: string; body: ReactNode }[] = [
   { title: "Report a problem", body: "One button sends a redacted report you can preview first. A setup wizard installs on Windows, and a long-lived Claude token can be set once." },
   { title: "Every agent in its own worktree", body: "Nobody edits anybody else's files. Send one request to two agents with Compare, keep the better result and merge it." },
   { title: "Ask without losing your place", body: "An activity feed of what needs you, a side chat that leaves the main conversation alone, and a toolbar on selected text to ask or quote." },
-  { title: "A browser it can use", body: "A real Chromium pane with your sign-ins. Agents can read and click; you see every action and can stop it. They never see passwords or cookies." },
+  { title: "A browser it can use", body: "A real Chromium pane with your sign-ins. Agents can click, type and scroll in their own chat's pane; you see every action and can stop it. They never get cookies, and Noyce will not let them type into password, payment or verification-code fields." },
+  { title: "Questions, plans and commands", body: "Answer an agent's question on a card, turn on plan mode where the agent has one, and use every one of its / commands from the chat." },
   { title: "Tasks and integrations", body: "Start from GitHub, Linear and Jira issues. Slack alerts, an MCP server, and open-in for VS Code, Cursor, Zed and more." },
   { title: "Scriptable", body: <>Everything has a command: <code>{CLI} worktree</code>, <code>session</code>, <code>worker</code>, <code>schedule</code> and <code>browser</code>. Full-text search across every chat, on your machine.</> },
 ];
@@ -120,7 +122,7 @@ export default function LandingPage() {
       <section className="pm-integrations pm-width" id="integrations" aria-labelledby="integrations-title">
         <div className="pm-section-head">
           <h2 id="integrations-title">Connects to where work already lives.</h2>
-          <p>Agents, forges, trackers and chat. Bots exist for Slack, GitHub and Linear; GitLab, Bitbucket and Jira are pull request and issue integrations.</p>
+          <p>Agents, forges, trackers and chat. Bots exist for Slack, Discord, GitHub and Linear; GitLab, Bitbucket and Jira are pull request and issue integrations.</p>
         </div>
         <ul className="pm-chips" aria-label="Integrations">{forges.map((item) => <li key={item.name}><b>{item.name}</b><span>{item.note}</span></li>)}</ul>
       </section>
