@@ -722,7 +722,7 @@ async fn run_connection(
                 };
                 let request_type = value.get("type").cloned().unwrap_or(Value::Null);
                 if request_type.as_str()==Some("interrupt") {room.activity().await;}
-                if matches!(request_type.as_str(),Some("terminal_screen"|"terminal_input"|"activity"|"prompt"|"launch"|"switch"|"workspaces"|"schedule"|"cancel_schedule"|"send_now"|"resume_on_reset"|"approval"|"repo_files"|"repo_file"|"save_repo_file"|"workspace_terminal"|"close_workspace_terminal"|"changes"|"artifacts"|"upload_attachment"|"quick_actions"|"continue_here"|"worktree_status"|"worktree_merge"|"worktree_discard"|"worktree_open_pr"|"worktree_archive"|"worktree_recover"|"git_pr_status"|"git_stage"|"git_unstage"|"git_commit"|"git_push"|"git_sync"|"git_branches" | "git_switch_branch"|"git_open_pr"|"git_stashes"|"git_stash_apply"|"git_stash_pop"|"git_stash_drop"|"git_log"|"git_commit_diff"|"git_file_diff"|"git_apply_selection"|"git_discard_file"|"git_pull"|"git_amend"|"git_force_push_preview"|"git_force_push"|"git_repo_state"|"git_conflict_details"|"git_continue"|"git_abort"|"git_write_commit_message"|"git_merge_pr"|"git_approve_pr"|"git_ready_pr"|"git_unapprove_pr"|"worktree_ports"|"worktree_move"|"approvals"|"trust_folder"|"profiles"|"save_profile"|"delete_profile"|"tasks"|"task_preview"|"task_start_worktree"|"orchestration_list"|"orchestration_create"|"orchestration_run"|"orchestration_cancel"|"orchestration_worker_update"|"remote_design_start"|"remote_design_status"|"remote_design_frame"|"remote_design_input"|"remote_design_revoke"|"playwright_status"|"playwright_configure"|"playwright_run"|"playwright_cancel"|"android_devices"|"android_action"|"ios_simulators"|"ios_action"|"desktop_qa_windows"|"desktop_qa_authorize"|"desktop_qa_action"|"desktop_qa_stop"|"host_capabilities"|"ssh_targets"|"ssh_target_save"|"ssh_target_delete"|"ssh_tunnel_open"|"ssh_tunnel_close"|"ssh_probe"|"cloud_env_list"|"cloud_env_preview"|"cloud_env_provision"|"cloud_env_reconcile"|"cloud_env_teardown"|"plugin_list"|"plugin_preview"|"plugin_install"|"plugin_toggle"|"plugin_remove"|"plugin_rollback"|"automation_jobs_list"|"automation_job_create"|"automation_job_update"|"automation_job_pause"|"automation_job_cancel"|"automation_job_trigger"|"spending_limit_resume"|"chat_queue_list"|"chat_queue_add"|"chat_queue_update"|"chat_queue_delete"|"bot_connectors_list"|"bot_connector_save"|"bot_connector_delete"|"bot_ingest_event"|"bot_task_action"|"bot_memory_get"|"bot_memory_save"|"bot_memory_clear"|"bot_memory_export"|"bot_memory_delete"|"dictation_status"|"dictation_configure"|"dictation_transcribe")) {room.activity().await;}
+                if matches!(request_type.as_str(),Some("terminal_screen"|"terminal_input"|"activity"|"prompt"|"launch"|"switch"|"workspaces"|"schedule"|"cancel_schedule"|"send_now"|"resume_on_reset"|"approval"|"repo_files"|"repo_file"|"save_repo_file"|"workspace_terminal"|"close_workspace_terminal"|"changes"|"artifacts"|"upload_attachment"|"quick_actions"|"continue_here"|"worktree_status"|"worktree_merge"|"worktree_discard"|"worktree_open_pr"|"worktree_archive"|"worktree_recover"|"git_pr_status"|"git_stage"|"git_unstage"|"git_commit"|"git_push"|"git_sync"|"git_branches" | "git_switch_branch"|"git_open_pr"|"git_stashes"|"git_stash_apply"|"git_stash_pop"|"git_stash_drop"|"git_log"|"git_commit_diff"|"git_file_diff"|"git_apply_selection"|"git_discard_file"|"git_pull"|"git_amend"|"git_force_push_preview"|"git_force_push"|"git_repo_state"|"git_conflict_details"|"git_continue"|"git_abort"|"git_write_commit_message"|"git_merge_pr"|"git_approve_pr"|"git_ready_pr"|"git_unapprove_pr"|"worktree_ports"|"worktree_move"|"approvals"|"trust_folder"|"profiles"|"save_profile"|"delete_profile"|"tasks"|"task_preview"|"task_start_worktree"|"orchestration_list"|"orchestration_create"|"orchestration_run"|"orchestration_cancel"|"orchestration_worker_update"|"remote_design_start"|"remote_design_status"|"remote_design_frame"|"remote_design_input"|"remote_design_revoke"|"playwright_status"|"playwright_configure"|"playwright_run"|"playwright_cancel"|"android_devices"|"android_action"|"ios_simulators"|"ios_action"|"desktop_qa_windows"|"desktop_qa_authorize"|"desktop_qa_action"|"desktop_qa_stop"|"host_capabilities"|"ssh_targets"|"ssh_target_save"|"ssh_target_delete"|"ssh_tunnel_open"|"ssh_tunnel_close"|"ssh_probe"|"cloud_env_list"|"cloud_env_preview"|"cloud_env_provision"|"cloud_env_reconcile"|"cloud_env_teardown"|"plugin_list"|"plugin_preview"|"plugin_install"|"plugin_toggle"|"plugin_remove"|"plugin_rollback"|"automation_jobs_list"|"automation_job_create"|"automation_job_update"|"automation_job_pause"|"automation_job_cancel"|"automation_job_trigger"|"spending_limit_resume"|"chat_queue_list"|"chat_queue_add"|"chat_queue_update"|"chat_queue_delete"|"bot_connectors_list"|"bot_connector_save"|"bot_connector_delete"|"bot_defaults_save"|"bot_ingest_event"|"bot_task_action"|"bot_memory_get"|"bot_memory_save"|"bot_memory_clear"|"bot_memory_export"|"bot_memory_delete"|"dictation_status"|"dictation_configure"|"dictation_transcribe")) {room.activity().await;}
                 if request_type.as_str()==Some("activity") {continue;}
                 let mut response = if matches!(request_type.as_str(),Some("devices")) {
                     if let Some(controller)=room.controller.upgrade() { controller.command(value).await } else {json!({"type":"error","message":"Update your desktop to manage devices."})}
@@ -1195,7 +1195,7 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
                     return json!({"type":"error","message":"Choose a supported thinking effort."});
                 };
                 if !crate::api::allows_effort(agent, Some(model), value).await {
-                    return json!({"type":"error","message":"This model does not support that thinking effort."});
+                    return json!({"type":"error","message":noyce_core::effort::unsupported_message(agent, value, noyce_core::effort::EffortPlace::Chat)});
                 }
             }
             let db = db.lock().await;
@@ -1460,7 +1460,7 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
             if let Some(effort) = effort
                 && !crate::api::allows_effort(agent, model, effort).await
             {
-                return json!({"type":"error","message":"This model does not support that thinking effort."});
+                return json!({"type":"error","message":noyce_core::effort::unsupported_message(agent, effort, noyce_core::effort::EffortPlace::Chat)});
             }
             let profile_id = request.get("profile_id").and_then(Value::as_str);
             let (bound_profile_id, env_overrides) = {
@@ -2008,7 +2008,9 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
             | "bot_connector_delete"
             | "bot_ingest_event"
             | "bot_task_create"
-            | "bot_task_action",
+            | "bot_task_action"
+            | "bot_defaults_get"
+            | "bot_defaults_save",
         ) => crate::bots::remote_command(db, &request).await,
         Some(
             "bot_memory_get" | "bot_memory_save" | "bot_memory_clear" | "bot_memory_export"
@@ -4591,6 +4593,7 @@ mod tests {
                 token: "test".into(),
                 started_at: (now - chrono::Duration::seconds(2)).to_rfc3339(),
                 native_id: Some(native.clone()),
+                first_input_at: None,
             };
             let sessions = [session];
             let rows =

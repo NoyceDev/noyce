@@ -120,18 +120,14 @@ fn claude_effort(agent: &str, row: &Value) -> Option<crate::api::ReasoningEffort
     })
 }
 
-pub(crate) async fn claude_allows_effort(model: &str, effort: &str) -> bool {
+pub(crate) async fn claude_effort_levels(model: &str) -> Option<Vec<String>> {
     discover_provider("claude", "Claude Code")
         .await
         .models
-        .iter()
-        .any(|entry| {
-            entry.model == model
-                && entry
-                    .reasoning_effort
-                    .as_ref()
-                    .is_some_and(|choices| choices.levels.iter().any(|level| level == effort))
-        })
+        .into_iter()
+        .find(|entry| entry.model == model)
+        .and_then(|entry| entry.reasoning_effort)
+        .map(|choices| choices.levels)
 }
 
 async fn command_output(

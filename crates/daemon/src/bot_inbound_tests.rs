@@ -1068,6 +1068,109 @@ fn bot_runs_use_the_model_and_effort_fixed_when_the_request_arrived() {
 }
 
 #[test]
+fn bot_effort_is_kept_only_when_the_agent_and_model_support_it() {
+    use crate::bots::{AgentChoice, BotDefaults, pick_effort, pick_model};
+    let none = BotDefaults::default();
+    let choice = |agent: &str, model: &str, effort: &str| AgentChoice {
+        agent: agent.into(),
+        model: model.into(),
+        effort: effort.into(),
+    };
+    // The live failure: Claude Code on the bot default (sonnet, low) now runs.
+    let claude = choice("claude-code", "", "");
+    assert_eq!(pick_model(&claude, &none).as_deref(), Some("sonnet"));
+    assert_eq!(pick_effort(&claude, &none, None).as_deref(), Some("low"));
+    // A model whose catalog levels lack the effort uses the agent's own default.
+    let levels = vec!["medium".to_owned(), "high".to_owned()];
+    assert_eq!(pick_effort(&claude, &none, Some(&levels)), None);
+    assert_eq!(
+        pick_effort(&choice("claude-code", "opus", "minimal"), &none, None),
+        Some("low".into()),
+        "an unsupported own choice falls through to the next default"
+    );
+    assert_eq!(
+        pick_effort(&choice("codex", "", ""), &none, None).as_deref(),
+        Some("low")
+    );
+    assert_eq!(
+        pick_effort(&choice("codex", "", "minimal"), &none, None).as_deref(),
+        Some("minimal")
+    );
+    for agent in ["antigravity", "opencode", "cli:custom", "unknown-agent"] {
+        assert_eq!(
+            pick_effort(&choice(agent, "", "high"), &none, None),
+            None,
+            "{agent} has no effort flag, so it runs on its own default"
+        );
+        assert_eq!(pick_model(&choice(agent, "", ""), &none), None);
+    }
+}
+
+#[test]
+fn bot_choice_wins_then_all_bots_default_then_economical_default() {
+    use crate::bots::{AgentChoice, BotDefaults, pick_effort, pick_model};
+    let all = BotDefaults {
+        agent: "claude-code".into(),
+        model: "opus".into(),
+        effort: "high".into(),
+    };
+    let left_on_default = AgentChoice {
+        agent: "claude-code".into(),
+        ..AgentChoice::default()
+    };
+    assert_eq!(pick_model(&left_on_default, &all).as_deref(), Some("opus"));
+    assert_eq!(
+        pick_effort(&left_on_default, &all, None).as_deref(),
+        Some("high")
+    );
+    let own = AgentChoice {
+        agent: "claude-code".into(),
+        model: "haiku".into(),
+        effort: "medium".into(),
+    };
+    assert_eq!(pick_model(&own, &all).as_deref(), Some("haiku"));
+    assert_eq!(pick_effort(&own, &all, None).as_deref(), Some("medium"));
+    // The all-bots model is for its own agent; another agent keeps its economical default.
+    let codex = AgentChoice {
+        agent: "codex".into(),
+        ..AgentChoice::default()
+    };
+    assert_eq!(pick_model(&codex, &all), None);
+    assert_eq!(pick_effort(&codex, &all, None).as_deref(), Some("low"));
+    // An all-bots effort with no agent applies to any agent that supports it.
+    let any = BotDefaults {
+        effort: "xhigh".into(),
+        ..BotDefaults::default()
+    };
+    assert_eq!(pick_effort(&codex, &any, None).as_deref(), Some("xhigh"));
+    let agy = AgentChoice {
+        agent: "antigravity".into(),
+        ..AgentChoice::default()
+    };
+    assert_eq!(pick_effort(&agy, &any, None), None);
+}
+
+#[test]
+fn bot_runs_use_the_all_bots_default_saved_in_the_store() {
+    let db = Database::open_in_memory().expect("db");
+    db.conn_execute_pref(
+        crate::bots::DEFAULTS_KEY,
+        r#"{"agent":"codex","model":"gpt-5.5","effort":"high"}"#,
+    )
+    .expect("save");
+    let run: AutomationRun = serde_json::from_value(json!({
+        "id": "r1", "session_id": "r1", "status": "queued", "created_at": "", "updated_at": "",
+        "approval_id": null, "error": null, "saw_busy": false, "launched": false,
+        "source":"bot","source_id":"missing","event_key":"k","name":"n","repo":"/r","agent":"codex","prompt":"p","budget_usd":1.0
+    }))
+    .expect("run");
+    assert_eq!(
+        crate::bots::run_model(&db, &run),
+        (Some("gpt-5.5".into()), Some("high".into()))
+    );
+}
+
+#[test]
 fn fallback_reasons_cover_limits_missing_agents_and_failed_starts_only() {
     let run = |status: &str, error: Option<&str>, launched: bool, agent: &str| -> AutomationRun {
         serde_json::from_value(json!({

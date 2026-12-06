@@ -799,9 +799,15 @@ pub(crate) async fn interaction(
                 tracing::warn!("discord click not acknowledged: {}", error.message);
                 return;
             }
-            let outcome = decide(&*db.lock().await, approval, decision, &user_id);
-            match outcome {
-                Ok(done) => {
+            // Who decided goes in the thread before the decision is recorded: recording it
+            // lets the run start, and a quick run would otherwise post its result first.
+            let checked = may_decide(&*db.lock().await, approval, &user_id);
+            match checked {
+                Ok(()) => {
+                    let done = match decision {
+                        noyce_core::approval::Decision::Allow => "Approved",
+                        noyce_core::approval::Decision::Deny => "Denied",
+                    };
                     let removed = reply
                         .edit_original(&client, api, &token, json!({"components": []}))
                         .await
@@ -822,6 +828,9 @@ pub(crate) async fn interaction(
                             false,
                         )
                         .await;
+                    if let Err(refusal) = record_decision(approval, decision) {
+                        reply.follow_up(&client, api, &token, &refusal, true).await;
+                    }
                     removed
                 }
                 Err(refusal) => {
@@ -850,21 +859,23 @@ pub(crate) fn parse_button(custom: &str) -> Option<(noyce_core::approval::Decisi
     (!id.is_empty()).then_some((decision, id))
 }
 
-/// Records an Approve or Deny click. Only people listed on the bot that took the request may
-/// decide; being in an open channel is not enough. Returns what happened, or why it was refused.
-pub(crate) fn decide(
-    db: &Database,
-    approval: &str,
-    decision: noyce_core::approval::Decision,
-    user_id: &str,
-) -> Result<&'static str, String> {
-    use noyce_core::approval::{Decider, Decision};
-    let gone = || "This request was already decided, or it lapsed.".to_owned();
+fn gone() -> String {
+    "This request was already decided, or it lapsed.".to_owned()
+}
+
+/// Whether `user_id` may decide an Approve or Deny click: the request still waits, and the
+/// person is listed on the bot that took it (being in an open channel is not enough). The
+/// click handler posts who decided between this check and [`record_decision`], so the
+/// notice comes before the run's result.
+pub(crate) fn may_decide(db: &Database, approval: &str, user_id: &str) -> Result<(), String> {
     let runs = crate::automation_runs::load(db).map_err(|_| gone())?;
     let run = runs
         .iter()
         .find(|run| run.approval_id.as_deref() == Some(approval))
         .ok_or_else(gone)?;
+    if crate::approvals::global().state(approval) != Some(noyce_core::approval::State::Pending) {
+        return Err(gone());
+    }
     let tasks: Vec<BotTask> =
         crate::bots::load_json(db, crate::bots::INBOX_KEY).unwrap_or_default();
     let connectors: Vec<BotConnector> =
@@ -884,6 +895,15 @@ pub(crate) fn decide(
     if !listed {
         return Err("Only people on this bot's list in Noyce can approve or deny requests. Ask the owner to add your Discord user ID.".into());
     }
+    Ok(())
+}
+
+/// Records a decision [`may_decide`] allowed.
+fn record_decision(
+    approval: &str,
+    decision: noyce_core::approval::Decision,
+) -> Result<&'static str, String> {
+    use noyce_core::approval::{Decider, Decision};
     crate::approvals::global()
         .decide(approval, decision, Decider::Chat)
         .map_err(|_| gone())?;

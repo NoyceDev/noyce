@@ -3,7 +3,7 @@
 // agent and fallbacks, people who can ask, pull request setting, instructions and memory.
 // Several bots can share one source.
 import { Select, SelectOption } from '../../ui/Select';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type { DesktopApi, Model, Source } from '../../data/source';
 import { useDataChanged } from '../../data/changes';
 import { useBusy } from '../../ui/busy';
@@ -14,6 +14,10 @@ import { effortLabel } from '../../shell/Composer';
 
 type Kind = 'slack' | 'discord' | 'github' | 'linear';
 type Choice = { agent: string; model?: string; effort?: string };
+/** "Default for all bots", stored by the daemon (`bots::BotDefaults`). */
+type AllBots = { agent: string; model: string; effort: string };
+/** Economical model and effort per agent from the daemon (`bots::bot_default`). */
+type Economical = Record<string, { model?: string | null; effort?: string | null }>;
 type Bot = {
   id?: string; name?: string; alias?: string; model?: string; effort?: string; fallbacks?: Choice[];
   kind: Kind; enabled: boolean; authorized_targets: string[]; budget_usd: number; token_valid: boolean;
@@ -91,6 +95,7 @@ export function BotsTab({ source, onShowRuns }: { source: Source; onShowRuns: ()
   const [failed, setFailed] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
   const [error, setError] = useState('');
+  const [defaults, setDefaults] = useState<Defaults>(NO_DEFAULTS);
   // Turning a bot on or off runs once at a time per bot.
   const busy = useBusy();
 
@@ -100,6 +105,7 @@ export function BotsTab({ source, onShowRuns }: { source: Source; onShowRuns: ()
       setBots(Array.isArray(reply.connectors) ? (reply.connectors as Bot[]) : []);
       setRequests(Array.isArray(reply.tasks) ? (reply.tasks as Request[]) : []);
       setStatus((reply.status as Record<string, Status>) ?? {});
+      setDefaults({ all: { ...NO_DEFAULTS.all, ...(reply.defaults as Partial<AllBots> | undefined) }, economical: (reply.economical as Economical) ?? {} });
     }).catch(() => setFailed(true));
     api?.get<Setup>('bots/setup').then(setSetup).catch(() => undefined);
   }, [api, source]);
@@ -120,7 +126,11 @@ export function BotsTab({ source, onShowRuns }: { source: Source; onShowRuns: ()
   if (!api) return <p className="set-desc">Open Noyce on your computer to set up bots.</p>;
   if (editing) {
     const existing = editing === 'new' ? undefined : shown.find((bot) => botId(bot) === editing);
-    return <BotForm api={api} source={source} setup={setup} existing={existing} others={shown.filter((bot) => botId(bot) !== editing)} onDone={() => { setEditing(null); load(); }} />;
+    return (
+      <DefaultsContext.Provider value={defaults}>
+        <BotForm api={api} source={source} setup={setup} existing={existing} others={shown.filter((bot) => botId(bot) !== editing)} onDone={() => { setEditing(null); load(); }} />
+      </DefaultsContext.Provider>
+    );
   }
   return (
     <section aria-labelledby="bots-title" className="bots-tab">
@@ -131,6 +141,7 @@ export function BotsTab({ source, onShowRuns }: { source: Source; onShowRuns: ()
         </div>
         {shown.length > 0 && <button type="button" className="btn primary" onClick={() => setEditing('new')}>Add a bot</button>}
       </div>
+      {!failed && bots !== null && <AllBotsDefault source={source} defaults={defaults} onSaved={load} />}
       {failed && <LoadError what="your bots" onRetry={load} />}
       {!failed && bots !== null && shown.length === 0 && (
         <div className="automation-empty bots-empty">
@@ -187,11 +198,77 @@ export function BotsTab({ source, onShowRuns }: { source: Source; onShowRuns: ()
   );
 }
 
-/** What a bot run uses when model or effort is left on default (matches `bots::bot_default`). */
-const BOT_DEFAULT: Record<string, { model?: string; effort?: string }> = {
-  'claude-code': { model: 'Sonnet', effort: 'low' },
-  codex: { effort: 'low' },
-};
+type Defaults = { all: AllBots; economical: Economical };
+const NO_DEFAULTS: Defaults = { all: { agent: '', model: '', effort: '' }, economical: {} };
+/** What Default means for a bot: the all-bots setting and the daemon's economical choice. */
+const DefaultsContext = createContext<Defaults>(NO_DEFAULTS);
+
+/**
+ * What a bot left on Default runs with, for the option label only. The daemon decides the
+ * run (`bots::pick_model`, `bots::pick_effort`) in the same order: the bot's own choice, the
+ * all-bots default, the economical default, then the agent's own default. An effort the
+ * model does not list is skipped.
+ */
+function resolvedDefault(defaults: Defaults, value: Choice, models: Model[]): { model?: string; effort?: string } {
+  const { all, economical } = defaults;
+  const own = models.filter((m) => m.agent === value.agent);
+  const model = value.model || (all.agent === value.agent ? all.model : '') || economical[value.agent]?.model || '';
+  const levels = own.find((m) => m.id === model)?.reasoningEffort?.levels;
+  const fits = (effort?: string | null) => Boolean(effort) && (levels ? levels.includes(effort as string) : own.some((m) => m.reasoningEffort?.levels.includes(effort as string)));
+  const effort = [all.agent === '' || all.agent === value.agent ? all.effort : '', economical[value.agent]?.effort].find(fits) ?? undefined;
+  const name = model ? (own.find((m) => m.id === model || m.id.toLowerCase() === model.toLowerCase())?.name ?? model) : undefined;
+  return { model: name, effort: effort || undefined };
+}
+
+/** "Default for all bots": agent, model and effort a bot left on Default uses. */
+function AllBotsDefault({ source, defaults, onSaved }: { source: Source; defaults: Defaults; onSaved: () => void }) {
+  const [value, setValue] = useState<AllBots>(defaults.all);
+  const [models, setModels] = useState<Model[]>([]);
+  const [saving, setSaving] = useState(false);
+  const [note, setNote] = useState('');
+  const [error, setError] = useState('');
+  useEffect(() => { setValue(defaults.all); }, [defaults.all.agent, defaults.all.model, defaults.all.effort]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { source.models().then(setModels).catch(() => setModels([])); }, [source]);
+  const own = models.filter((m) => m.agent === value.agent);
+  const current = own.find((m) => m.id === value.model);
+  // Only efforts the chosen model supports; with no model, those every listed model shares.
+  const levels = value.agent === '' ? [] : current?.reasoningEffort?.levels
+    ?? (own.length > 0 ? own.map((m) => m.reasoningEffort?.levels ?? []).reduce((a, b) => a.filter((level) => b.includes(level))) : []);
+  const changed = value.agent !== defaults.all.agent || value.model !== defaults.all.model || value.effort !== defaults.all.effort;
+  const save = () => {
+    setSaving(true); setError(''); setNote('');
+    source.command({ type: 'bot_defaults_save', ...value }, 'bot_defaults', 5000)
+      .then(() => { setNote('Saved. Bots left on Default use this from their next request.'); onSaved(); })
+      .catch((e: Error) => setError(`Could not save the default for all bots: ${e.message}`))
+      .finally(() => setSaving(false));
+  };
+  return (
+    <section className="bots-defaults" aria-labelledby="bots-defaults-title">
+      <h3 id="bots-defaults-title">Default for all bots</h3>
+      <p className="set-desc">A bot left on Default uses this agent's model and effort. A bot's own choice wins. Leave a field on Default for an economical choice, or the agent's own default.</p>
+      <div className="bots-agent-row">
+        <Select id="bots-default-agent" aria-label="Default agent for all bots" value={value.agent} onValueChange={(agent) => setValue({ agent, model: '', effort: '' })}>
+          <SelectOption value="">No preference</SelectOption>
+          {AGENTS.map(([agentId, name]) => <SelectOption key={agentId} value={agentId}>{name}</SelectOption>)}
+        </Select>
+        <Select aria-label="Default model for all bots" value={value.model} disabled={value.agent === ''} onValueChange={(model) => setValue({ ...value, model, effort: '' })}>
+          <SelectOption value="">Default model{defaults.economical[value.agent]?.model ? ` · ${defaults.economical[value.agent]?.model}` : ''}</SelectOption>
+          {own.map((m) => <SelectOption key={m.id} value={m.id}>{m.name}</SelectOption>)}
+        </Select>
+        <Select aria-label="Default effort for all bots" value={levels.includes(value.effort) ? value.effort : ''} disabled={levels.length === 0} onValueChange={(effort) => setValue({ ...value, effort })}>
+          <SelectOption value="">Default effort{defaults.economical[value.agent]?.effort && levels.includes(defaults.economical[value.agent]?.effort as string) ? ` · ${effortLabel(defaults.economical[value.agent]?.effort as string)}` : ''}</SelectOption>
+          {levels.map((level) => <SelectOption key={level} value={level}>{effortLabel(level)}</SelectOption>)}
+        </Select>
+      </div>
+      {value.agent !== '' && levels.length === 0 && <p className="faint small">{AGENTS.find(([id]) => id === value.agent)?.[1]} has no effort setting here, so it uses its own.</p>}
+      <div className="bots-defaults-actions">
+        <button type="button" className="btn primary" disabled={!changed || saving} onClick={save}>{saving ? 'Saving...' : 'Save default'}</button>
+        {note && <span className="faint small" role="status">{note}</span>}
+      </div>
+      {error && <p className="error" role="alert">{error}</p>}
+    </section>
+  );
+}
 
 /** Agent, model and effort, from the same model list the composer uses. */
 function AgentPicker({ id, label, value, onChange, models, agents }: {
@@ -201,6 +278,7 @@ function AgentPicker({ id, label, value, onChange, models, agents }: {
   const current = own.find((m) => m.id === value.model);
   const levels = current?.reasoningEffort?.levels ?? [];
   const cli = value.agent.startsWith('cli:');
+  const resolved = resolvedDefault(useContext(DefaultsContext), { ...value, effort: '' }, models);
   return (
     <div className="bots-agent-row">
       <Select id={id} aria-label={label} value={value.agent} onValueChange={(agent) => onChange({ agent, model: '', effort: '' })}>
@@ -208,13 +286,13 @@ function AgentPicker({ id, label, value, onChange, models, agents }: {
       </Select>
       {!cli && (
         <Select aria-label={`${label} model`} value={value.model ?? ''} onValueChange={(model) => onChange({ ...value, model, effort: '' })}>
-          <SelectOption value="">{BOT_DEFAULT[value.agent]?.model ? `Bot default · ${BOT_DEFAULT[value.agent].model}` : "Agent's default model"}</SelectOption>
+          <SelectOption value="">{resolved.model ? `Default · ${resolved.model}` : "Default · agent's own model"}</SelectOption>
           {own.map((m) => <SelectOption key={m.id} value={m.id}>{m.name}</SelectOption>)}
         </Select>
       )}
       {!cli && levels.length > 0 && (
         <Select aria-label={`${label} effort`} value={value.effort ?? ''} onValueChange={(effort) => onChange({ ...value, effort })}>
-          <SelectOption value="">Default effort{BOT_DEFAULT[value.agent]?.effort ? ` · ${effortLabel(BOT_DEFAULT[value.agent].effort as string)}` : current?.reasoningEffort?.default ? ` · ${effortLabel(current.reasoningEffort.default)}` : ''}</SelectOption>
+          <SelectOption value="">Default effort · {resolved.effort ? effortLabel(resolved.effort) : current?.reasoningEffort?.default ? effortLabel(current.reasoningEffort.default) : "agent's own"}</SelectOption>
           {levels.map((level) => <SelectOption key={level} value={level}>{effortLabel(level)}</SelectOption>)}
         </Select>
       )}
@@ -232,7 +310,8 @@ function BotForm({ api, source, setup, existing, others, onDone }: { api: Deskto
   const [phrase, setPhrase] = useState(existing?.trigger ?? '');
   const [poll, setPoll] = useState(String(existing?.poll_seconds ?? 60));
   const [repo, setRepo] = useState(existing?.repo ?? '');
-  const [primary, setPrimary] = useState<Choice>({ agent: existing?.agent ?? 'claude-code', model: existing?.model ?? '', effort: existing?.effort ?? '' });
+  const allBots = useContext(DefaultsContext).all;
+  const [primary, setPrimary] = useState<Choice>({ agent: existing?.agent ?? (allBots.agent || 'claude-code'), model: existing?.model ?? '', effort: existing?.effort ?? '' });
   const [fallbacks, setFallbacks] = useState<Choice[]>(existing?.fallbacks ?? []);
   const [instructions, setInstructions] = useState(existing?.instructions ?? '');
   const [budget, setBudget] = useState(String(existing?.budget_usd ?? 2));

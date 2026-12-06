@@ -58,3 +58,34 @@ test('bots: named bots share a source, say how they connect, and the form explai
   await page.getByRole('group', { name: 'Confirm removing the bot' }).getByRole('button', { name: 'Remove' }).click();
   await expect(page.getByText('Let people ask an agent for work from Slack, Discord, GitHub or Linear. Only people you list can ask, and you choose whether each request waits for your approval.')).toBeVisible();
 });
+
+test('bots: a default for all bots is saved by the daemon, shown in each bot, and works by keyboard', async ({ page, openApp, daemon }) => {
+  const command = (body: object) => page.request.post(`${daemon.base}/api/v1/command`, { headers: { Authorization: `Bearer ${daemon.token}` }, data: body });
+  await openApp('#/automations');
+  await page.getByRole('tab', { name: 'Bots' }).click();
+  const section = page.getByRole('region', { name: 'Default for all bots' });
+  await expect(section).toBeVisible();
+  const agent = section.getByRole('combobox', { name: 'Default agent for all bots' });
+  await expect(agent).toContainText('No preference');
+  // Effort is only offered for what the chosen agent's model supports.
+  await expect(section.getByRole('combobox', { name: 'Default effort for all bots' })).toBeDisabled();
+  await agent.focus();
+  await page.keyboard.press('Enter');
+  await page.getByRole('option', { name: 'Codex' }).click();
+  const save = section.getByRole('button', { name: 'Save default' });
+  await expect(save).toBeEnabled();
+  await save.focus();
+  await page.keyboard.press('Enter');
+  await expect(section.getByRole('status')).toContainText('Saved.');
+  const stored = await (await command({ type: 'bot_defaults_get' })).json();
+  expect(stored.defaults).toEqual({ agent: 'codex', model: '', effort: '' });
+  // An effort the agent cannot use is refused with what happened and how to fix it.
+  const refused = await (await command({ type: 'bot_defaults_save', agent: 'antigravity', effort: 'high' })).json();
+  expect(refused.message).toBe('Antigravity cannot use high thinking effort. Pick another effort in Automations, Bots, or leave it on Default.');
+  expect((await new AxeBuilder({ page }).include('.bots-defaults').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze()).violations).toEqual([]);
+  // A new bot starts on the all-bots agent, and its Default options say what they resolve to.
+  await page.getByRole('button', { name: 'Add a bot' }).click();
+  const form = page.getByRole('form', { name: 'Add a bot' });
+  await expect(form.getByRole('combobox', { name: 'Agent', exact: true })).toContainText('Codex');
+  await expect(form.getByRole('combobox', { name: 'Agent model' })).toContainText('Default');
+});

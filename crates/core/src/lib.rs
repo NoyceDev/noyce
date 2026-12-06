@@ -7,6 +7,7 @@ pub mod approval;
 pub mod branding;
 pub mod chat_meta;
 pub mod chat_title;
+pub mod effort;
 pub mod env;
 pub mod file_preview;
 pub mod gitchanges;

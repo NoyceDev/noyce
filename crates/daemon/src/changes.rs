@@ -178,6 +178,7 @@ pub(crate) fn command_topics(kind: &str) -> &'static [&'static str] {
         | "automation_run_action" => AUTOMATIONS,
         "bot_connector_save"
         | "bot_connector_delete"
+        | "bot_defaults_save"
         | "bot_task_action"
         | "bot_memory_save"
         | "bot_memory_clear"
