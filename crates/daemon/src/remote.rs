@@ -2935,6 +2935,36 @@ fn attachment_folder_project_id(host_id: &str) -> String {
     .id
 }
 
+/// For a chat listed under the folder `project_name`: when that folder is the chat's own
+/// attachment folder (named after its host), the project and folder the chat runs in.
+pub(crate) fn attachment_folder_chat_project(
+    db: &Database,
+    id: &str,
+    project_name: &str,
+) -> Option<(Project, String)> {
+    let host_id = db
+        .conversation_target(id)
+        .ok()
+        .flatten()
+        .map_or_else(|| id.to_owned(), |(host, _, _)| host);
+    if project_name != host_id {
+        return None;
+    }
+    let repo = db
+        .conversation_launch(&host_id)
+        .ok()
+        .flatten()
+        .map(|launch| launch.repo)
+        .or_else(|| {
+            noyce_pty::list_active_sessions()
+                .into_iter()
+                .find(|record| record.session_id == host_id)
+                .map(|record| record.repo_path)
+        })
+        .filter(|path| !path.trim().is_empty())?;
+    Some((folder_project(&repo), repo))
+}
+
 /// The project a folder belongs to, keyed like ingestion keys it (by its Git remote if any).
 fn folder_project(folder: &str) -> Project {
     let path = Path::new(folder);
@@ -4296,6 +4326,29 @@ mod tests {
             );
             assert_eq!(row["repo_path"], repo_str.as_str(), "{host_agent}");
             assert_eq!(row["project_name"], folder.as_str(), "{host_agent}");
+        }
+    }
+
+    /// The desktop list names a chat by its folder; the attachment folder is named after the
+    /// host, so such a row takes the folder the chat was launched in, for every agent.
+    #[test]
+    fn a_list_row_named_after_its_host_takes_the_launch_folder() {
+        let repo = tempfile::tempdir().expect("repo");
+        let repo_str = repo.path().to_string_lossy().into_owned();
+        let db = Database::open_in_memory().expect("database");
+        for agent in ["antigravity", "codex", "claude"] {
+            let host = format!("{agent}-1796570160971628900");
+            db.save_conversation_launch(&host, agent, &repo_str, None)
+                .expect("launch");
+            let (project, path) =
+                attachment_folder_chat_project(&db, &host, &host).expect("override");
+            assert_eq!(project.id, folder_project(&repo_str).id, "{agent}");
+            assert_ne!(project.name, host, "{agent}");
+            assert_eq!(path, repo_str, "{agent}");
+            assert!(
+                attachment_folder_chat_project(&db, &host, "my-project").is_none(),
+                "{agent}: a real project name is kept"
+            );
         }
     }
 

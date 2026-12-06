@@ -1218,6 +1218,14 @@ fn list_session_rows(
                 &s.surface,
             );
             let mut row = serde_json::to_value(&s).unwrap_or_default();
+            // Grouped by the project the chat runs in, never by its attachment folder (some
+            // agents report that folder as their working folder).
+            if let Some((project, repo)) =
+                crate::remote::attachment_folder_chat_project(db, &s.id, &s.project_name)
+            {
+                row["project_name"] = serde_json::json!(project.name);
+                row["repo_path"] = serde_json::json!(repo);
+            }
             row["managed"] = serde_json::json!(managed);
             row["archived"] = serde_json::json!(
                 db.chat_presentation(&s.id)
