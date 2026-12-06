@@ -25,7 +25,7 @@ const TOTAL_BUDGET: Duration = Duration::from_secs(62);
 const MAX_PROMPT_DIFF: usize = 24 * 1024;
 /// Agents that take the prompt as an argument get a smaller diff, to stay under the
 /// operating system's command line limit (32,767 characters on Windows).
-const MAX_ARGUMENT_DIFF: usize = 14 * 1024;
+pub(crate) const MAX_ARGUMENT_DIFF: usize = 14 * 1024;
 const MAX_ANSWER: usize = 6 * 1024;
 
 /// An agent that can write text in one non-interactive run.
@@ -365,7 +365,7 @@ pub(crate) struct ChatAgent {
 }
 
 /// A plain name for any agent id: built-in agents, saved CLI profiles, plugin agents.
-fn agent_name(db: &Database, agent: &str) -> String {
+pub(crate) fn agent_name(db: &Database, agent: &str) -> String {
     if let Some(writer) = Writer::for_agent(agent) {
         return writer.label().to_owned();
     }
@@ -432,7 +432,7 @@ pub(crate) fn candidates(primary: Option<Writer>, order: &[String]) -> Vec<Write
 }
 
 /// Why an agent is skipped before it runs: not installed, or its usage limit is used up.
-async fn unavailable(db: &Mutex<Database>, writer: Writer) -> Option<String> {
+pub(crate) async fn unavailable(db: &Mutex<Database>, writer: Writer) -> Option<String> {
     if !noyce_platform::executables::executable_available(writer.program()) {
         return Some(format!("{} is not installed", writer.label()));
     }
@@ -609,7 +609,7 @@ async fn agy_list() -> Vec<(String, String)> {
 }
 
 /// Runs one writer in Noyce's writer folder.
-async fn run_writer(writer: Writer, prompt: &str, limit: Duration) -> Attempt {
+pub(crate) async fn run_writer(writer: Writer, prompt: &str, limit: Duration) -> Attempt {
     // One fixed, empty folder in Noyce's data folder, so the agent reads no project files or
     // instructions, repeated runs leave nothing new behind, and ingest knows to skip it.
     let folder = noyce_ingest::agent_writer_folder();
