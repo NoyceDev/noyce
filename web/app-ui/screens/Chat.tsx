@@ -826,7 +826,8 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           onAgent={(provider, model) => !switching && (provider !== chat.agent || (model && model !== chat.model)) && (setSwitching(true), act(() => (model ? Promise.resolve({ id: model }) : firstModel(source, provider)).then((m) => m ? source.switchModel(chat.id, provider, m.id) : Promise.reject(new Error('No model is available for that agent.')))).finally(() => setSwitching(false)))}
           project={chat.project}
           chips={false}
-          placeholder="Reply, @ to mention files, / for quick actions"
+          placeholder="Reply, @ to mention files, / for commands"
+          onOpenTerminal={chat.hostedId ? () => openTerminal() : undefined}
           running={chat.state === 'running' && !setup?.blocker}
           sendBlocked={Boolean(setup?.blocker)}
           onStop={() => void act(() => source.interrupt(chat.id), 'interrupt')}

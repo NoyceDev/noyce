@@ -60,3 +60,28 @@ test('error recovery tells an old desktop to update and does not repeat the daem
   assert.equal(commandsRecovery('WSL distribution Ubuntu is not running. Open a Ubuntu terminal, then retry.'), '');
   assert.match(commandsRecovery('the desktop did not answer'), /Quick actions still work/);
 });
+
+const { commandFor, planCommand } = await import(new URL('../app-ui/shell/slash-menu.ts', import.meta.url));
+
+test('a sent message finds its listed command by exact name', () => {
+  const list = [{ ...cmd('command', 'usage'), run: 'terminal' }, cmd('command', 'review')];
+  assert.equal(commandFor('/usage', list)?.name, 'usage');
+  assert.equal(commandFor('  /review the diff', list)?.name, 'review');
+  assert.equal(commandFor('/use', list), null);
+  assert.equal(commandFor('see /usage', list), null);
+  assert.equal(commandFor('/usage', null), null);
+});
+
+test('every command has a plan, and none is dropped without a notice', () => {
+  const terminal = { ...cmd('command', 'status'), run: 'terminal' };
+  assert.deepEqual(planCommand(null, 'protocol'), { action: 'send' });
+  assert.deepEqual(planCommand(cmd('command', 'review'), 'protocol'), { action: 'send' });
+  const inTerminal = planCommand(terminal, 'terminal');
+  assert.equal(inTerminal.action, 'send-and-open-terminal');
+  assert.match(inTerminal.notice, /runs in the agent's terminal/);
+  const protocol = planCommand(terminal, 'protocol');
+  assert.equal(protocol.action, 'explain');
+  assert.match(protocol.notice, /was not sent/);
+  assert.equal(planCommand({ ...terminal, run: 'limits' }, 'protocol').action, 'show-limits');
+  for (const plan of [inTerminal, protocol]) assert.ok(!plan.notice.includes('—'));
+});

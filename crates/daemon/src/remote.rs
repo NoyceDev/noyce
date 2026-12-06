@@ -1671,7 +1671,10 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
                     queue_or_reject_prompt(db, session_id, text, prompt_id, queue_if_busy, error)
                         .await
                 }
-                Err(error @ crate::HandoffError::ImportedSession) => {
+                Err(
+                    error
+                    @ (crate::HandoffError::ImportedSession | crate::HandoffError::Command(_)),
+                ) => {
                     json!({"type":"error","message":error.to_string()})
                 }
                 Err(_) => {

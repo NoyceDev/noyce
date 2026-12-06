@@ -3572,3 +3572,12 @@ html[data-resizing='true'] body { user-select: none; }
 .file-fallback .small { margin: 0; }
 .link-menu .menu-item { min-height: 36px; }
 @media (max-width: 760px) { .link-menu .menu-item { min-height: 44px; } }
+
+/* A slash command that answers outside the chat: what happened and where to look. */
+.composer-command-notice { border: 1px solid var(--border); border-radius: var(--r2, 8px); padding: var(--s2) var(--s3); margin-bottom: var(--s2); font-size: 13px; }
+.composer-command-notice p { margin: 0 0 var(--s2); }
+.composer-command-notice .row { display: flex; gap: var(--s2); flex-wrap: wrap; }
+.composer-command-notice .btn { min-height: 32px; }
+.command-limits { list-style: none; margin: 0 0 var(--s2); padding: 0; }
+.command-limits li { display: flex; gap: var(--s2); }
+.slash-tag { flex: none; margin-left: var(--s2); }
