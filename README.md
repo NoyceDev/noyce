@@ -339,7 +339,7 @@ Open the same workspace from a phone or any browser through an end-to-end encryp
 - **Every slash command.** Type `/` to list the agent's own commands. Commands that need the agent's own screen open in its terminal, with an Open in terminal button.
 - **Thinking effort and compact.** Pick Claude Code's thinking effort per chat, and compact a long context with one button.
 - **Long-chat handoff.** Choose a free Noyce summary or an AI summary when a long chat moves to another agent, and edit it before it is sent.
-- **Agents in the Browser pane.** Agents can click, type and scroll in their own chat's Browser pane while you watch, with a Stop button. They cannot type into password, payment or verification-code fields.
+- **Agents in the Browser pane.** Agents can click, type and scroll in their own chat's Browser pane while you watch, with a Stop button. They can fill a password field, but Noyce shows only its length and never returns the value, and they cannot type into card, bank or one-time-code fields.
 - **Running.** See the background tasks, processes and ports each chat's agent left running.
 - **Agent habits.** Ask every agent to check its limits before long work and attach proof before a pull request, globally or per project.
 - **Exact limits for every provider.** One switch each for Claude, Codex and Antigravity under Settings > Agents > Exact limits.
