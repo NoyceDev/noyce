@@ -79,6 +79,11 @@ pub struct HibernateCandidate {
     pub waiting_for_approval: bool,
     /// True if the user has an unsent draft or queued prompt for this session.
     pub has_unsent_input: bool,
+    /// Whether `idle_seconds` was measured from real activity. False when the session's
+    /// activity could not be read at all, in which case nothing below may be trusted: a
+    /// session whose record is missing looks idle, unapproved and empty no matter what it is
+    /// doing, and its launch time is not an idle time.
+    pub activity_known: bool,
     /// Elapsed seconds since the last activity in this session.
     pub idle_seconds: u64,
 }
@@ -92,6 +97,8 @@ pub enum SkipReason {
     AlreadyHibernated,
     /// External/observed session is read-only and never stopped by Noyce.
     NotManaged,
+    /// How long the session has been idle could not be established, so it is left alone.
+    ActivityUnknown,
     /// Agent is actively working on a turn.
     Working,
     /// Session is waiting for user approval.
@@ -114,7 +121,8 @@ pub enum HibernateDecision {
 /// Evaluates whether an idle session may be hibernated.
 ///
 /// Guarantees that working sessions, sessions waiting for approval, sessions with unsent input,
-/// unmanaged sessions, and already-hibernated sessions are never hibernated.
+/// unmanaged sessions, sessions whose activity cannot be read, and already-hibernated sessions
+/// are never hibernated.
 #[must_use]
 pub const fn evaluate_idle_policy(
     candidate: &HibernateCandidate,
@@ -128,6 +136,9 @@ pub const fn evaluate_idle_policy(
     }
     if !candidate.is_managed {
         return HibernateDecision::Skip(SkipReason::NotManaged);
+    }
+    if !candidate.activity_known {
+        return HibernateDecision::Skip(SkipReason::ActivityUnknown);
     }
     if candidate.is_working {
         return HibernateDecision::Skip(SkipReason::Working);
@@ -347,12 +358,42 @@ mod tests {
     fn idle_candidate(idle_seconds: u64) -> HibernateCandidate {
         HibernateCandidate {
             is_managed: true,
+            activity_known: true,
             already_hibernated: false,
             is_working: false,
             waiting_for_approval: false,
             has_unsent_input: false,
             idle_seconds,
         }
+    }
+
+    /// A session Noyce hosts but cannot read the activity of must be left alone. Measuring it
+    /// from its launch time instead stopped healthy chats exactly `idle_minutes` after they
+    /// started, however busy they were, and took their tools config and approval hook with
+    /// them: the chat left the app while the agent kept running in its terminal.
+    #[test]
+    fn a_session_whose_activity_cannot_be_read_is_never_hibernated() {
+        let settings = HibernationSettings::default();
+        let mut unknown = idle_candidate(settings.idle_threshold_seconds() * 10);
+        unknown.activity_known = false;
+        assert_eq!(
+            evaluate_idle_policy(&unknown, &settings),
+            HibernateDecision::Skip(SkipReason::ActivityUnknown)
+        );
+        // Unknown activity also makes "not working" and "no unsent input" meaningless, so it
+        // is checked before them rather than after.
+        unknown.is_working = false;
+        unknown.has_unsent_input = false;
+        unknown.waiting_for_approval = false;
+        assert_eq!(
+            evaluate_idle_policy(&unknown, &settings),
+            HibernateDecision::Skip(SkipReason::ActivityUnknown)
+        );
+        unknown.activity_known = true;
+        assert_eq!(
+            evaluate_idle_policy(&unknown, &settings),
+            HibernateDecision::Hibernate
+        );
     }
 
     #[test]

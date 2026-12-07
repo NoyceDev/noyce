@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.1.1 - 2026-12-08
+
+Chats are no longer stopped while they are working, panes stay where you put them, and agents can use the browser from any chat.
+
+### Fixes
+- Chats are no longer stopped half an hour after they start. Noyce measured how long a chat had been idle from the moment it launched whenever it could not read its activity, so a busy chat was hibernated exactly on its idle timeout and lost its tools and approval settings. A chat whose activity cannot be read is now left alone, and a terminal or other agent Noyce does not record is measured from what it actually wrote.
+- A chat that was stopped this way no longer comes back as somebody else's, read-only, asking you to continue it in Noyce. Its own records were being deleted; they are kept now.
+- Stop works on a chat whose host has gone. It stopped the bookkeeping but left the agent running in its terminal.
+- Panes stay where you put them. Dragging could leave two panes drawn on top of each other, lose one on a narrow window, or move a pane you had not touched.
+- Opening two files in one chat no longer shows one file's contents under the other's tab.
+- Agents can use the Browser pane in any chat. An action used to wait for you to be looking at the pane, so an agent working in a chat you had left did nothing and gave up after thirty seconds. You still see the tab it opens, what it is doing and a Stop button, and Noyce tells you when it is happening in another chat and takes you there.
+- When a browser action cannot run, Noyce says whether the chat was open or the page did not finish, instead of one message for both.
+- Workers no longer report a cancelled or unfinished task as finished, and no longer open a pull request on work with no report behind it.
+- Workers find Claude, Codex and Antigravity installed for a whole WSL distribution, not only inside a home folder, and Windows and each distribution are offered separately.
+- Compact is offered only for agents whose own command list has it.
+- Subagents that have just started are listed as starting, not finished.
+- Codex MCP permission prompts are recognised by their own wording, so chat input is no longer held open on menus that need no answer.
+- The process monitor is gone from Home, a long track title no longer pushes the media controls out of the footer, and Limits opens in its own window instead of a clipped menu.
+- A chat keeps its folder when the agent running it reports none.
+- Security: takes the patched serde_json for RUSTSEC-2026-0649 and RUSTSEC-2026-0650.
+
 ## 2.1.0 - 2026-12-07
 
 Agents can ask you questions and drive the Browser pane, a Discord bot runs agents from your server, and a long list of fixes for chats, the phone and limits.

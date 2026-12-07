@@ -818,3 +818,136 @@ async fn a_restart_finishes_or_fails_first_messages_it_cut_off() {
         let _ = rig.supervisor.host.stop(id).await;
     }
 }
+
+#[test]
+fn cancellation_and_idle_without_report_are_not_worker_completion() {
+    let mut probe = Probe {
+        alive: true,
+        exit_code: None,
+        stopped: false,
+        tail: vec![],
+        busy: Some(false),
+    };
+    // Going quiet between turns is not finishing a task.
+    assert!(!worker_completion_evidence(&probe, false));
+    assert!(worker_completion_evidence(&probe, true));
+    probe.tail.push("[DONE] cancelled".into());
+    assert!(worker_cancelled(&probe));
+    assert!(!worker_completion_evidence(&probe, true));
+    probe.tail.clear();
+    // Nor is the process ending: a clean exit with nothing written is not a completed task, and
+    // taking it as one is what opens a pull request on work that was never done.
+    probe.alive = false;
+    probe.exit_code = Some(0);
+    probe.stopped = true;
+    assert!(worker_cancelled(&probe));
+    assert!(!worker_completion_evidence(&probe, false));
+    probe.stopped = false;
+    assert!(!worker_completion_evidence(&probe, false));
+    assert!(worker_completion_evidence(&probe, true));
+}
+
+#[test]
+fn a_report_holding_only_a_prompt_is_not_a_finished_task() {
+    assert!(!reported_work(None));
+    for empty in ["", ">", "> ", "...", "---", "│ │", "❯", "1."] {
+        assert!(!reported_work(Some(empty)), "{empty:?} is not a report");
+    }
+    assert!(reported_work(Some(
+        "Added the parser and a test for the truncated-line case; all checks pass."
+    )));
+    // The shortest report a worker legitimately writes still reads as words.
+    assert!(reported_work(Some("All-done")));
+}
+
+#[test]
+fn an_agent_choice_names_the_environment_it_runs_in() {
+    assert_eq!(split_environment("claude-code"), ("claude-code", ""));
+    assert_eq!(
+        split_environment("claude-code@wsl:Ubuntu"),
+        ("claude-code", "wsl:Ubuntu")
+    );
+    // Both installs report the same provider, so limits and stop thresholds still line up.
+    assert_eq!(provider_for("claude-code@wsl:Ubuntu"), "claude-code");
+    assert_eq!(provider_for("claude@wsl:Ubuntu"), "claude-code");
+    // Anything that is not a real origin is not trusted as one.
+    for crafted in [
+        "claude-code@wsl:../../etc",
+        "claude-code@wsl:",
+        "claude-code@elsewhere",
+        "claude-code@",
+    ] {
+        assert_eq!(split_environment(crafted).1, "", "{crafted}");
+    }
+}
+
+#[tokio::test]
+async fn a_worker_is_refused_when_its_agent_cannot_reach_the_folder() {
+    let rig = rig(FINISH_AND_EXIT, 50);
+    // A distro cannot read another distro's files: refused before anything is created.
+    let refused = rig
+        .supervisor
+        .start(StartRequest {
+            lead_id: "lead-1".into(),
+            agent: "claude-code@wsl:Ubuntu".into(),
+            task: "Do the thing".into(),
+            repo_path: r"\\wsl.localhost\Debian\home\a\proj".into(),
+        })
+        .await
+        .expect_err("a worker in Ubuntu cannot work in Debian's files");
+    let why = match refused {
+        StartError::Invalid(why) | StartError::Failed(why) => why,
+        StartError::Refused { message, .. } => message,
+    };
+    assert!(why.contains("Debian") && why.contains("Ubuntu"), "{why}");
+    // On a Windows host a bare Linux folder is out of reach too. On a macOS or Linux host the
+    // same path is an ordinary local folder, so this half is about the host, not the path.
+    #[cfg(windows)]
+    {
+        let linux = rig
+            .supervisor
+            .start(StartRequest {
+                lead_id: "lead-1".into(),
+                agent: "claude-code".into(),
+                task: "Do the thing".into(),
+                repo_path: "/home/a/proj".into(),
+            })
+            .await
+            .expect_err("a Windows agent cannot open a Linux-only folder");
+        assert!(
+            matches!(&linux, StartError::Invalid(why) if why.contains("Linux folder")),
+            "{linux:?}"
+        );
+    }
+    // The repository this rig actually works in is unaffected, on every platform.
+    assert!(
+        noyce_core::wsl::workspace_in_origin(&rig.repo.to_string_lossy(), "").is_ok(),
+        "a plain repository is still allowed"
+    );
+}
+
+#[tokio::test]
+async fn a_distro_agent_takes_only_a_repository_that_distro_holds() {
+    let rig = rig(FINISH_AND_EXIT, 50);
+    // The worktree is cut beside the repository, so a Windows repository would run the Windows
+    // copy of the agent. That is refused with the two ways out rather than silently done.
+    let wrong = rig
+        .supervisor
+        .start(StartRequest {
+            lead_id: "lead-1".into(),
+            agent: "claude-code@wsl:Ubuntu".into(),
+            task: "Do the thing".into(),
+            repo_path: rig.repo.to_string_lossy().into_owned(),
+        })
+        .await
+        .expect_err("a distro agent cannot take a Windows repository");
+    let why = match wrong {
+        StartError::Invalid(why) | StartError::Failed(why) => why,
+        StartError::Refused { message, .. } => message,
+    };
+    assert!(
+        why.contains("Claude Code") && why.contains("Ubuntu"),
+        "{why}"
+    );
+    assert!(why.contains("Pick the Windows agent"), "{why}");
+}

@@ -95,8 +95,10 @@ pub(super) async fn command_handler(
             .is_some_and(|action| crate::browser_commands::CONTROL_ACTIONS.contains(&action));
     let mut response = if control && !browser_control_allowed(&state.db).await {
         json!({ "type": "error", "message": crate::browser_commands::CONTROL_OFF })
+    } else if kind == "browser_waiting" {
+        crate::browser_commands::waiting().await
     } else if matches!(kind, "browser_agent" | "browser_poll" | "browser_reply") {
-        crate::browser_commands::handle(request.clone()).await
+        crate::browser_commands::handle_for_conversation(&state.db, request.clone()).await
     } else if kind.starts_with("plugin_") {
         crate::plugins::local_command(&state.bearer_token, request.clone()).await
     } else if kind == "browser_library" {

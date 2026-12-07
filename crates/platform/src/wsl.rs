@@ -235,6 +235,90 @@ pub fn windows_to_wsl_path(path: &str) -> Option<String> {
     Some(format!("/mnt/{}{rest}", drive.to_ascii_lowercase()))
 }
 
+/// Where a CLI agent is installed inside a distro, searched on that distro's share. Covers the
+/// paths the official installers and the usual npm prefixes use.
+#[cfg(windows)]
+fn distro_cli_paths(home: &Path, binary: &str) -> Vec<PathBuf> {
+    vec![
+        home.join(".local").join("bin").join(binary),
+        home.join(".claude").join("local").join(binary),
+        home.join(".npm-global").join("bin").join(binary),
+        home.join(".nvm").join("versions"),
+        home.join("bin").join(binary),
+    ]
+}
+
+/// Where an agent installed for the whole distro sits, read from the distro's share root. A
+/// package manager, a `curl | sh` installer run with `sudo` and a snap all put the binary
+/// outside any home folder, so a distro whose only copy is one of these is missed entirely
+/// when just the homes are searched.
+#[cfg(windows)]
+fn distro_system_cli_paths(share: &Path, binary: &str) -> Vec<PathBuf> {
+    vec![
+        share.join("usr").join("bin").join(binary),
+        share.join("usr").join("local").join("bin").join(binary),
+        share.join("bin").join(binary),
+        share.join("snap").join("bin").join(binary),
+        share.join("usr").join("lib").join(binary).join(binary),
+        share.join("opt").join(binary).join("bin").join(binary),
+    ]
+}
+
+/// Whether `path` names an installed CLI. An `.nvm/versions` entry names a folder of versions,
+/// so it is searched one level in for a `bin/<binary>` rather than expected to be the file.
+#[cfg(windows)]
+fn cli_at(path: &Path, binary: &str) -> bool {
+    if path.ends_with("versions") {
+        return std::fs::read_dir(path)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|entry| {
+                std::fs::read_dir(entry.path())
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .any(|v| v.path().join("bin").join(binary).is_file())
+            });
+    }
+    path.is_file()
+}
+
+/// Running distros that have `binary` installed, found by reading each distro's share. Never
+/// boots a distro: a distro that is not already running is not reported, because starting one
+/// to answer a picker would be a surprising thing for opening a menu to do.
+///
+/// The host's own copy is not included; the caller checks that separately, so that the Windows
+/// install and each distro's install are offered as the separate things they are.
+#[must_use]
+pub fn distros_with_cli(binary: &str) -> Vec<String> {
+    #[cfg(windows)]
+    {
+        let mut found = Vec::new();
+        for distro in running_distros() {
+            let share = distro_share(&distro);
+            let in_home = distro_homes(&share).into_iter().any(|home| {
+                distro_cli_paths(&home, binary)
+                    .iter()
+                    .any(|path| cli_at(path, binary))
+            });
+            let installed = in_home
+                || distro_system_cli_paths(&share, binary)
+                    .iter()
+                    .any(|path| cli_at(path, binary));
+            if installed {
+                found.push(distro);
+            }
+        }
+        found
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = binary;
+        Vec::new()
+    }
+}
+
 /// Claude config folders (`~/.claude`) of a running distro, with whether each has the
 /// Noyce hook. Reads only; empty for a stopped distro (never boots it).
 #[must_use]
@@ -312,6 +396,48 @@ mod tests {
     use super::*;
 
     const REG: &str = "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss\r\n    DefaultDistribution    REG_SZ    {8a}\r\n\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss\\{8a}\r\n    State    REG_DWORD    0x1\r\n    DistributionName    REG_SZ    Ubuntu-22.04\r\n    BasePath    REG_SZ    C:\\x\r\n\r\nHKEY_CURRENT_USER\\Lxss\\{9b}\r\n    DistributionName    REG_SZ    Debian\r\n";
+
+    /// Issue: Workers offered no WSL Claude at all on a machine running it, because the
+    /// distro's only copy was `/usr/bin/claude`. A distro's agent is as often installed for
+    /// the whole system (a package, a `sudo` installer, a snap) as into a home folder, and
+    /// searching only the homes made those installs invisible.
+    #[cfg(windows)]
+    #[test]
+    fn a_distro_agent_installed_for_the_whole_system_is_found() {
+        let share = tempfile::tempdir().expect("share");
+        let share = share.path();
+        std::fs::create_dir_all(share.join("home").join("dev")).expect("home");
+        std::fs::create_dir_all(share.join("root")).expect("root");
+        // No copy in any home folder yet.
+        assert!(!distro_homes(share).into_iter().any(|home| {
+            distro_cli_paths(&home, "claude")
+                .iter()
+                .any(|path| cli_at(path, "claude"))
+        }));
+        for dir in ["usr/bin", "usr/local/bin", "snap/bin"] {
+            let share2 = tempfile::tempdir().expect("share");
+            let binary = share2.path().join(dir).join("claude");
+            std::fs::create_dir_all(binary.parent().expect("parent")).expect("dirs");
+            std::fs::write(
+                &binary,
+                b"#!/bin/sh
+",
+            )
+            .expect("write");
+            assert!(
+                distro_system_cli_paths(share2.path(), "claude")
+                    .iter()
+                    .any(|path| cli_at(path, "claude")),
+                "{dir} should count as installed"
+            );
+        }
+        // A distro with the agent nowhere is still reported as not having it.
+        assert!(
+            !distro_system_cli_paths(share, "claude")
+                .iter()
+                .any(|path| cli_at(path, "claude"))
+        );
+    }
 
     #[test]
     fn parses_registry_distros() {

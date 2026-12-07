@@ -72,6 +72,65 @@ pub fn unc_to_linux(path: &str) -> Option<(String, String)> {
     Some((distro, out))
 }
 
+/// Where a worker may run: the Windows host (an empty origin) or one WSL distro (`wsl:<distro>`).
+/// Workers run in whichever environment holds the agent the person picked, and a repository is
+/// not always reachable from there, so the two are checked against each other before a run.
+///
+/// Returns how the folder is spelled inside that environment, or why it cannot be worked in.
+///
+/// # Errors
+/// Returns a message for the person when the folder cannot be reached from `origin`.
+pub fn workspace_in_origin(path: &str, origin: &str) -> Result<String, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("This worker has no folder to work in.".to_owned());
+    }
+    let in_distro = distro_of(trimmed);
+    let Some(target) = origin.strip_prefix("wsl:") else {
+        // The host this copy of Noyce runs on. A Windows host reaches its own drives and a
+        // distro's files over the WSL share, but never a bare Linux path: that names a folder
+        // only the distro itself can see. On a macOS or Linux host the very same path is just
+        // a local folder, so the rule is about the host, not about the shape of the path.
+        if cfg!(windows) && trimmed.starts_with('/') {
+            return Err(format!(
+                "{trimmed} is a Linux folder, and this agent runs on Windows. Pick the agent in the WSL distro that holds the folder, or choose a folder on a Windows drive."
+            ));
+        }
+        return Ok(trimmed.to_owned());
+    };
+    if let Some(distro) = in_distro {
+        // One distro cannot read another's files; they are separate filesystems.
+        if !distro.eq_ignore_ascii_case(target) {
+            return Err(format!(
+                "That folder is in WSL: {distro}, and this agent runs in WSL: {target}. Pick the agent in {distro}, or choose a folder that {target} can see."
+            ));
+        }
+        return unc_to_linux(trimmed)
+            .map(|(_, linux)| linux)
+            .ok_or_else(|| format!("Noyce could not read a Linux path out of {trimmed}."));
+    }
+    if trimmed.starts_with('/') {
+        return Ok(trimmed.to_owned());
+    }
+    // A Windows drive, reached inside the distro through /mnt.
+    drive_to_mnt(trimmed)
+        .ok_or_else(|| format!("Noyce could not work out how WSL: {target} would reach {trimmed}."))
+}
+
+/// `C:\work\app` as a distro sees it: `/mnt/c/work/app`. `None` unless the path starts with a
+/// drive letter.
+#[must_use]
+pub fn drive_to_mnt(path: &str) -> Option<String> {
+    let mut chars = path.chars();
+    let drive = chars.next().filter(char::is_ascii_alphabetic)?;
+    if chars.next() != Some(':') {
+        return None;
+    }
+    let rest = chars.as_str().replace('\\', "/");
+    let rest = rest.strip_suffix('/').unwrap_or(&rest);
+    Some(format!("/mnt/{}{rest}", drive.to_ascii_lowercase()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -106,5 +165,62 @@ mod tests {
         );
         assert_eq!(linux_to_unc("Ubuntu", "relative"), None);
         assert_eq!(linux_to_unc("Ubuntu", r"C:\x"), None);
+    }
+
+    #[test]
+    fn a_worker_folder_is_checked_against_the_environment_its_agent_runs_in() {
+        // The Windows host.
+        assert_eq!(
+            workspace_in_origin(r"C:\work\app", ""),
+            Ok(r"C:\work\app".to_owned())
+        );
+        assert_eq!(
+            workspace_in_origin(r"\\wsl.localhost\Ubuntu\home\a", ""),
+            Ok(r"\\wsl.localhost\Ubuntu\home\a".to_owned())
+        );
+        // A bare Linux path is out of reach from a Windows host, and is an ordinary local
+        // folder on a macOS or Linux one. The host decides, not the shape of the path.
+        if cfg!(windows) {
+            assert!(workspace_in_origin("/home/a/proj", "").is_err());
+        } else {
+            assert_eq!(
+                workspace_in_origin("/home/a/proj", ""),
+                Ok("/home/a/proj".to_owned())
+            );
+        }
+
+        // Inside a distro: its own share becomes a Linux path, a Windows drive becomes /mnt.
+        assert_eq!(
+            workspace_in_origin(r"\\wsl.localhost\Ubuntu\home\a", "wsl:Ubuntu"),
+            Ok("/home/a".to_owned())
+        );
+        assert_eq!(
+            workspace_in_origin(r"C:\work\app", "wsl:Ubuntu"),
+            Ok("/mnt/c/work/app".to_owned())
+        );
+        assert_eq!(
+            workspace_in_origin("/home/a/proj", "wsl:Ubuntu"),
+            Ok("/home/a/proj".to_owned())
+        );
+
+        // Another distro's files are not reachable, and the message says which to pick.
+        let other = workspace_in_origin(r"\\wsl.localhost\Debian\home\a", "wsl:Ubuntu")
+            .expect_err("a distro cannot read another distro");
+        assert!(
+            other.contains("Debian") && other.contains("Ubuntu"),
+            "{other}"
+        );
+
+        // Case differences in a distro name are still the same distro.
+        assert!(workspace_in_origin(r"\\wsl$\ubuntu\srv", "wsl:Ubuntu").is_ok());
+        assert!(workspace_in_origin("   ", "").is_err());
+    }
+
+    #[test]
+    fn windows_drives_map_onto_the_distro_mount_point() {
+        assert_eq!(drive_to_mnt(r"D:\a\b"), Some("/mnt/d/a/b".to_owned()));
+        assert_eq!(drive_to_mnt(r"C:\"), Some("/mnt/c".to_owned()));
+        assert_eq!(drive_to_mnt("relative"), None);
+        assert_eq!(drive_to_mnt("/already/linux"), None);
     }
 }

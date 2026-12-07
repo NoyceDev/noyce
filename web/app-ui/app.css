@@ -2903,11 +2903,12 @@ span.git-hunk-pick { display: inline-block; width: 14px; }
 .status-icon-btn { display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: var(--r-sm); background: transparent; color: inherit; cursor: pointer; }
 .status-icon-btn:hover { background: var(--hover); color: var(--text); }
 .media { position: relative; display: flex; align-items: center; gap: 2px; flex: 0 1 auto; min-width: 0; max-width: 340px; }
-.media-track { display: flex; align-items: center; gap: var(--s2); min-width: 0; height: 24px; padding: 0 6px 0 3px; border: 0; border-radius: var(--r-sm); background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.media-track { flex: 1 1 0; overflow: hidden; display: flex; align-items: center; gap: var(--s2); min-width: 0; height: 24px; padding: 0 6px 0 3px; border: 0; border-radius: var(--r-sm); background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .media-track:hover { background: var(--hover); color: var(--text); }
 .media-art { flex: none; width: 18px; height: 18px; border-radius: 3px; object-fit: cover; }
 .media-art.empty, .media-pane-art.empty { display: grid; place-items: center; background: var(--hover); color: var(--faint); }
-.media-text { min-width: 0; }
+.media-text { display: block; min-width: 0; }
+.media > .status-icon-btn { flex: 0 0 24px; }
 .media-title { color: var(--text-2); }
 .media-artist { color: var(--faint); }
 .media-pane { right: 0; bottom: calc(100% + 6px); width: 300px; min-width: 0; padding: 14px; display: flex; flex-direction: column; gap: 6px; }

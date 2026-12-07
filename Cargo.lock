@@ -1366,7 +1366,7 @@ dependencies = [
 
 [[package]]
 name = "noyce"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -1391,7 +1391,7 @@ dependencies = [
 
 [[package]]
 name = "noyce-adapters"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "chrono",
  "insta",
@@ -1405,7 +1405,7 @@ dependencies = [
 
 [[package]]
 name = "noyce-core"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "aes-gcm",
  "chrono",
@@ -1423,7 +1423,7 @@ dependencies = [
 
 [[package]]
 name = "noyce-daemon"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "aes-gcm",
  "axum",
@@ -1452,7 +1452,7 @@ dependencies = [
 
 [[package]]
 name = "noyce-ingest"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "chrono",
  "notify",
@@ -1471,7 +1471,7 @@ dependencies = [
 
 [[package]]
 name = "noyce-platform"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "libc",
  "noyce-core",
@@ -1484,7 +1484,7 @@ dependencies = [
 
 [[package]]
 name = "noyce-pty"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "axum",
  "chrono",
@@ -1508,7 +1508,7 @@ dependencies = [
 
 [[package]]
 name = "noyce-store"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "chrono",
  "noyce-core",
@@ -1523,7 +1523,7 @@ dependencies = [
 
 [[package]]
 name = "noyce-tray"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "noyce-core",
  "noyce-daemon",
@@ -2117,9 +2117,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",

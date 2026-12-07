@@ -206,10 +206,34 @@ fn save_all(db: &Database, workers: &[Worker]) {
 /// The key a launch agent's limits are stored under. Noyce's own agent ids match the stored
 /// provider names except Claude's short launch alias.
 pub(crate) fn provider_for(agent: &str) -> String {
+    let agent = split_environment(agent).0;
     if agent == "claude" {
         "claude-code".to_owned()
     } else {
         agent.to_owned()
+    }
+}
+
+/// Splits a worker's agent choice into the agent and the environment it runs in. An id carries
+/// its environment after an `@`, as in `claude-code@wsl:Ubuntu`; a plain id is the Windows host,
+/// whose origin is empty. An environment that is not a valid origin is ignored rather than
+/// trusted, so a crafted id can never name something else.
+/// The agent's plain name for a message written before the database is read.
+fn agent_label_for_error(agent: &str) -> String {
+    let (agent, _) = split_environment(agent);
+    match agent {
+        "claude" | "claude-code" => "Claude Code".to_owned(),
+        "codex" => "Codex".to_owned(),
+        "antigravity" => "Antigravity".to_owned(),
+        "opencode" => "OpenCode".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+pub(crate) fn split_environment(agent: &str) -> (&str, &str) {
+    match agent.split_once('@') {
+        Some((id, origin)) if noyce_core::wsl::valid_origin(origin) => (id, origin),
+        _ => (agent, ""),
     }
 }
 
@@ -342,6 +366,38 @@ pub(crate) struct Probe {
     pub(crate) tail: Vec<String>,
     /// Whether the agent says it is mid-turn; `None` when it cannot say.
     pub(crate) busy: Option<bool>,
+}
+
+/// Letters a report must carry before it is taken as a record of finished work. An agent cut off
+/// mid-turn leaves a file holding its prompt character, a rule or a line of box drawing, none of
+/// which contain a word; the shortest report a worker legitimately writes still does.
+const REPORT_SUBSTANCE: usize = 3;
+
+/// True when the worker's run ended because it was cancelled rather than completed: the person
+/// pressed Stop, or the protocol host recorded the turn as cancelled.
+fn worker_cancelled(probe: &Probe) -> bool {
+    probe.stopped
+        || probe
+            .tail
+            .iter()
+            .rev()
+            .find(|line| line.starts_with("[DONE]"))
+            .is_some_and(|line| line.trim() == "[DONE] cancelled")
+}
+
+/// Whether a report says enough to stand as the record of a completed task. A worker reaching
+/// `Finished` is what starts its checks, pull request and merge, so a file holding only a prompt
+/// character must not count: that is the whole of the evidence those steps run on.
+fn reported_work(report: Option<&str>) -> bool {
+    report
+        .is_some_and(|text| text.chars().filter(|c| c.is_alphabetic()).count() >= REPORT_SUBSTANCE)
+}
+
+/// Whether the worker has shown that it finished the task, as opposed to merely going quiet or
+/// exiting. Nothing else may be read as success: going idle is what an agent does between turns,
+/// and an exit code says the process ended, not that the work is done.
+fn worker_completion_evidence(probe: &Probe, reported: bool) -> bool {
+    !worker_cancelled(probe) && reported
 }
 
 /// Starts, feeds, observes and stops a worker's hosted session.
@@ -922,6 +978,27 @@ impl Supervisor {
                     .to_owned(),
             ));
         }
+        // The agent and the folder have to belong to the same world. A Windows agent cannot open
+        // a folder only a distro can see, and a distro cannot read another distro's files, so
+        // this is refused up front with the fix rather than failing part-way through a run.
+        let (_, origin) = split_environment(&request.agent);
+        if let Err(why) = noyce_core::wsl::workspace_in_origin(&request.repo_path, origin) {
+            return Err(StartError::Invalid(why));
+        }
+        // A worker runs the agent in the folder its worktree is cut from, and that folder is what
+        // decides which distro the agent starts in. So a distro's agent can take a repository
+        // that distro already holds, but not one on a Windows drive: the worktree would be made
+        // on the Windows side and the Windows install would run it, which is not what was asked
+        // for. Say so, rather than quietly running the wrong copy of the agent.
+        if let Some(distro) = origin.strip_prefix("wsl:")
+            && !noyce_core::wsl::distro_of(&request.repo_path)
+                .is_some_and(|holder| holder.eq_ignore_ascii_case(distro))
+        {
+            return Err(StartError::Invalid(format!(
+                "{} runs inside WSL: {distro}, and this repository is on a Windows drive. A worker builds its worktree beside the repository, so it would run the Windows copy of the agent instead. Pick the Windows agent for this repository, or open one that WSL: {distro} holds.",
+                agent_label_for_error(&request.agent),
+            )));
+        }
         let (settings, snapshots, agent_name) = {
             let guard = self.db.lock().await;
             let name = agent_label(&guard, &request.agent);
@@ -1100,6 +1177,7 @@ impl Supervisor {
             Duration::from_secs_f64(minutes * 60.0)
         };
         let report = read_report(&worker.worktree).await;
+        let reported = reported_work(report.as_deref());
         let digest = digest_of(&probe.tail);
         let changed = probe.alive && digest != worker.digest;
         let last_output = if changed {
@@ -1130,22 +1208,29 @@ impl Supervisor {
             Outcome::Failed(crate::claude_token::RUN_FALLBACK.to_owned())
         } else if signed_out {
             Outcome::Failed(SIGNED_OUT.to_owned())
+        } else if worker_cancelled(&probe) {
+            Outcome::Stopped
         } else if !probe.alive {
-            match (probe.exit_code, report.is_some(), probe.stopped) {
-                (Some(0), _, _) | (None, true, _) => Outcome::Finished,
-                (Some(code), _, _) => Outcome::Failed(format!(
+            // A clean exit says the process ended, not that the task is done: without a report
+            // there is nothing for the checks and the pull request to stand on.
+            if matches!(probe.exit_code, Some(0) | None) && reported {
+                Outcome::Finished
+            } else if let Some(code) = probe.exit_code.filter(|code| *code != 0) {
+                Outcome::Failed(format!(
                     "The agent exited with code {code} before it finished. Open the worker's chat to read what it printed, fix the cause, then Retry."
-                )),
-                (None, false, true) => Outcome::Stopped,
-                (None, false, false) => Outcome::Failed(
+                ))
+            } else if probe.exit_code.is_some() {
+                Outcome::Failed(
+                    "The agent's session ended without leaving a report, so Noyce cannot tell whether the task is complete and will not open a pull request for it. Open the worker's chat to check, then Retry or finish it by hand.".to_owned(),
+                )
+            } else {
+                Outcome::Failed(
                     "The agent's session ended without a report and without an exit code, so Noyce cannot tell if the work is complete. Open the worker's chat to check, then Retry or finish it by hand.".to_owned(),
-                ),
+                )
             }
         } else if worker.state == WorkerState::Starting {
             Outcome::Unchanged
-        } else if quiet >= self.timing.settle
-            && (report.is_some() || (seen_busy && probe.busy == Some(false)))
-        {
+        } else if quiet >= self.timing.settle && worker_completion_evidence(&probe, reported) {
             Outcome::Finished
         } else if quiet >= stall_after {
             Outcome::Stalled
@@ -1612,6 +1697,16 @@ pub(crate) async fn write_task_text(
 
 /// The agent's display name: a saved CLI profile's own name, or the built-in agent's.
 pub(crate) fn agent_label(db: &Database, agent: &str) -> String {
+    // An id can name the environment it runs in; the label says which, so two installs of one
+    // agent never read as the same thing in a list.
+    let (agent, origin) = split_environment(agent);
+    if let Some(distro) = origin.strip_prefix("wsl:") {
+        return format!(
+            "{} ({})",
+            agent_label(db, agent),
+            noyce_core::wsl::distro_label(distro)
+        );
+    }
     if let Some(profile) = agent.strip_prefix("generic-cli:")
         && let Ok(rows) = db.generic_cli_profiles()
         && let Some(row) = rows.iter().find(|r| r["id"].as_str() == Some(profile))
@@ -1772,12 +1867,17 @@ fn agent_choices(db: &Database) -> Vec<Value> {
     let snapshots = db.get_latest_quota_snapshots().unwrap_or_default();
     let now = Utc::now();
     let mut choices = Vec::new();
-    let mut push = |id: String, name: String, installed: bool| {
+    // Each environment is offered on its own: the same agent installed on Windows and inside a
+    // distro is two installs, with their own sign-in, their own limits and their own view of the
+    // filesystem, and picking between them is the point.
+    let mut push = |id: String, name: String, installed: bool, origin: &str| {
         let provider = provider_for(&id);
-        let used = tightest(&snapshots, &provider, now).map(|(used, _, _)| used);
+        let scoped = noyce_core::quota::prefer_origin(&snapshots, origin);
+        let used = tightest(&scoped, &provider, now).map(|(used, _, _)| used);
         let stop = settings.stop_for(&provider);
         choices.push(json!({
             "id": id, "name": name, "installed": installed, "provider": provider,
+            "origin": origin,
             "used_pct": used, "stop_pct": stop,
             "blocked": used.is_some_and(|u| u >= stop),
         }));
@@ -1790,16 +1890,30 @@ fn agent_choices(db: &Database) -> Vec<Value> {
     ] {
         let id = agent.as_str();
         let binary = if id == "claude-code" { "claude" } else { id };
-        push(
-            id.to_owned(),
-            agent_label(db, id),
-            noyce_platform::executables::executable_available(binary),
-        );
+        let label = agent_label(db, id);
+        let on_host = noyce_platform::executables::executable_available(binary);
+        // Name the host explicitly once a distro also offers this agent, so the two are told
+        // apart in the picker instead of one standing for both.
+        let distros = noyce_platform::wsl::distros_with_cli(binary);
+        let host_name = if distros.is_empty() {
+            label.clone()
+        } else {
+            format!("{label} (Windows)")
+        };
+        push(id.to_owned(), host_name, on_host, "");
+        for distro in distros {
+            push(
+                format!("{id}@wsl:{distro}"),
+                format!("{label} ({})", noyce_core::wsl::distro_label(&distro)),
+                true,
+                &format!("wsl:{distro}"),
+            );
+        }
     }
     for row in db.generic_cli_profiles().unwrap_or_default() {
         if let Some(id) = row["id"].as_str() {
             let name = row["name"].as_str().unwrap_or(id).to_owned();
-            push(format!("generic-cli:{id}"), name, true);
+            push(format!("generic-cli:{id}"), name, true, "");
         }
     }
     choices

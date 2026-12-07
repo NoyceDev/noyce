@@ -29,9 +29,13 @@ The server exposes exactly six tools.
   with refs such as `e12`. Anything the page wrote comes back under `page_content` with a
   notice that it is data, not instructions. Typing into payment, bank and
   verification-code fields is refused; text typed into a password field is never echoed
-  back, shown in the pane or stored. The user sees every action with a Stop agent button,
-  click and type actions follow Settings > Agents > Let agents control the browser pane (on
-  by default), and a request waits up to 30 seconds for the app.
+  back, shown in the pane or stored. The user sees every action with a Stop agent button: the
+  pane switches to the tab the agent is using and names what it is doing. The action runs
+  whether or not the pane is on screen, and while it runs in a chat the user is not looking
+  at, the app says so and offers to open that chat. Click and type actions follow
+  Settings > Agents > Let agents control the browser pane (on by default), and a request
+  waits up to 30 seconds for the app. A request made for a chat that is not open in Noyce
+  Desktop has nothing to run it and says so rather than reporting a generic failure.
 - `noyce_session_status`: Lists active and recent sessions: `session_id`, `agent`, `model`,
   `state`, `title`, and the API-equivalent `cost_usd` with its `cost_basis` trust label.
   `cost_basis` is `estimated` when every usage record has a price; otherwise it is `unknown`

@@ -547,6 +547,10 @@ async fn run_room(
 /// longer allows the old host, so a pairing saved against it can never reconnect.
 const RETIRED_RELAY: &str = "wss://gnomcode-remote-relay.fly.dev/";
 
+/// Read-only panel queries answered off the connection loop at once. Past this the loop waits for
+/// a slot, so a burst of panel refreshes can never outrun the pooled read connections.
+const MAX_CONCURRENT_READS: usize = 8;
+
 /// Forgets a saved pairing made through the retired relay, so the next pairing starts fresh on the
 /// current one. Phones pair again once; the web app explains why.
 fn drop_retired_relay(path: &std::path::Path, record: DeviceTrust) -> Option<DeviceTrust> {
@@ -585,6 +589,7 @@ async fn run_connection(
     canceled: &mut watch::Receiver<bool>,
 ) {
     let (mut writer, mut reader) = socket.split();
+    let mut reads = tokio::task::JoinSet::new();
     let mut resume_context = String::new();
     let mut upload_buffer = String::new();
     let mut upload_started: Option<std::time::Instant> = None;
@@ -594,6 +599,7 @@ async fn run_connection(
     loop {
         tokio::select! {
             _ = canceled.changed() => break,
+            _ = reads.join_next(), if !reads.is_empty() => {}
             changed = changes.recv() => {
                 // Only a trusted, confirmed link hears about changes; it never carries the data itself.
                 if !(room.local_confirmed.load(Ordering::Acquire) && room.phone_confirmed.load(Ordering::Acquire)) { continue; }
@@ -721,13 +727,34 @@ async fn run_connection(
                     value
                 };
                 let request_type = value.get("type").cloned().unwrap_or(Value::Null);
+                // Echoed back on the reply so the client can match it to this exact request. Two
+                // requests of one type about one chat (two files open in the editor) are otherwise
+                // told apart only by arrival order, which the concurrent reads below do not keep.
+                let request_id = value.get("request_id").filter(|id| id.is_string()).cloned();
                 if request_type.as_str()==Some("interrupt") {room.activity().await;}
                 if matches!(request_type.as_str(),Some("terminal_screen"|"terminal_input"|"activity"|"prompt"|"launch"|"switch"|"workspaces"|"schedule"|"cancel_schedule"|"send_now"|"resume_on_reset"|"approval"|"repo_files"|"repo_file"|"save_repo_file"|"workspace_terminal"|"close_workspace_terminal"|"changes"|"artifacts"|"upload_attachment"|"quick_actions"|"continue_here"|"worktree_status"|"worktree_merge"|"worktree_discard"|"worktree_open_pr"|"worktree_archive"|"worktree_recover"|"git_pr_status"|"git_stage"|"git_unstage"|"git_commit"|"git_push"|"git_sync"|"git_branches" | "git_switch_branch"|"git_open_pr"|"git_stashes"|"git_stash_apply"|"git_stash_pop"|"git_stash_drop"|"git_log"|"git_commit_diff"|"git_file_diff"|"git_apply_selection"|"git_discard_file"|"git_pull"|"git_amend"|"git_force_push_preview"|"git_force_push"|"git_repo_state"|"git_conflict_details"|"git_continue"|"git_abort"|"git_write_commit_message"|"git_merge_pr"|"git_approve_pr"|"git_ready_pr"|"git_unapprove_pr"|"worktree_ports"|"worktree_move"|"approvals"|"trust_folder"|"profiles"|"save_profile"|"delete_profile"|"tasks"|"task_preview"|"task_start_worktree"|"orchestration_list"|"orchestration_create"|"orchestration_run"|"orchestration_cancel"|"orchestration_worker_update"|"remote_design_start"|"remote_design_status"|"remote_design_frame"|"remote_design_input"|"remote_design_revoke"|"playwright_status"|"playwright_configure"|"playwright_run"|"playwright_cancel"|"android_devices"|"android_action"|"ios_simulators"|"ios_action"|"desktop_qa_windows"|"desktop_qa_authorize"|"desktop_qa_action"|"desktop_qa_stop"|"host_capabilities"|"ssh_targets"|"ssh_target_save"|"ssh_target_delete"|"ssh_tunnel_open"|"ssh_tunnel_close"|"ssh_probe"|"cloud_env_list"|"cloud_env_preview"|"cloud_env_provision"|"cloud_env_reconcile"|"cloud_env_teardown"|"plugin_list"|"plugin_preview"|"plugin_install"|"plugin_toggle"|"plugin_remove"|"plugin_rollback"|"automation_jobs_list"|"automation_job_create"|"automation_job_update"|"automation_job_pause"|"automation_job_cancel"|"automation_job_trigger"|"spending_limit_resume"|"chat_queue_list"|"chat_queue_add"|"chat_queue_update"|"chat_queue_delete"|"bot_connectors_list"|"bot_connector_save"|"bot_connector_delete"|"bot_defaults_save"|"bot_ingest_event"|"bot_task_action"|"bot_memory_get"|"bot_memory_save"|"bot_memory_clear"|"bot_memory_export"|"bot_memory_delete"|"dictation_status"|"dictation_configure"|"dictation_transcribe")) {room.activity().await;}
                 if request_type.as_str()==Some("activity") {continue;}
+                // Slow read-only panels must not block approval input or terminal updates.
+                // At the cap this read runs inline. The loop must never wait for a slot here:
+                // the replies below go through `room.outgoing`, whose only consumer is this
+                // loop's outbound arm, so waiting on tasks that are themselves waiting to send
+                // would wedge the connection for good, past cancelling.
+                if matches!(request_type.as_str(), Some("sessions" | "provider_usage" | "insights" | "agent_graph" | "repo_files" | "repo_file" | "changes" | "artifacts")) && reads.len() < MAX_CONCURRENT_READS {
+                    let database = Arc::clone(db);
+                    let replies = room.outgoing.clone();
+                    reads.spawn(async move {
+                        let mut response = dispatch(&database, value).await;
+                        if response.get("type").and_then(Value::as_str) == Some("error") { response["request_type"] = request_type; }
+                        if let Some(id) = request_id { response["request_id"] = id; }
+                        let _ = replies.send(response).await;
+                    });
+                    continue;
+                }
                 let mut response = if matches!(request_type.as_str(),Some("devices")) {
                     if let Some(controller)=room.controller.upgrade() { controller.command(value).await } else {json!({"type":"error","message":"Update your desktop to manage devices."})}
                 } else {dispatch(db, value).await};
                 if response.get("type").and_then(Value::as_str) == Some("error") { response["request_type"] = request_type; }
+                if let Some(id) = request_id { response["request_id"] = id; }
                 if room.outgoing.send(response).await.is_err() { break; }
             }
         }
@@ -2987,6 +3014,14 @@ pub(crate) fn live_hosted_native_ids(db: &Database) -> Vec<String> {
         .map(|record| record.session_id.clone())
         .collect();
     let mut native_ids = db.native_ids_for_hosts(&host_ids).unwrap_or_default();
+    for id in host_ids
+        .iter()
+        .chain(hosted.iter().filter_map(|host| host.native_id.as_ref()))
+    {
+        if !native_ids.contains(id) {
+            native_ids.push(id.clone());
+        }
+    }
     let sessions = db.list_active_sessions(usize::MAX).unwrap_or_default();
     for (session, _) in session_bindings(&sessions, &hosted) {
         if !native_ids.contains(&session.id) {

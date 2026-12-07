@@ -333,10 +333,20 @@ export class LocalSource implements Source {
     // A chat Noyce just started has no history yet; list it so it opens right away
     // (the same rule the Remote session list uses).
     for (const h of hosted.sessions || []) {
-      const existing = chats.find((chat) => chat.id === h.session_id);
-      if (existing && h.agent === 'generic-cli') {
+      // A chat is listed under whichever id its history carries, which for an agent that
+      // writes its own transcript is the native one, not the id Noyce started it with. Matching
+      // only the host id left those chats without the folder their host is running in, so the
+      // composer read limits for the wrong place: a chat working inside a distro was shown the
+      // Windows account's usage.
+      const existing = chats.find((chat) => chat.id === h.session_id
+        || chat.hostedId === h.session_id
+        || (!!h.native_id && chat.id === h.native_id));
+      if (existing) {
+        existing.managed = true;
         existing.hostedId = h.session_id;
-        existing.workspace = h.repo_path;
+        // Only when the host actually knows a folder: an empty one would replace the chat's
+        // own workspace with nothing, and the chat then looks like it belongs nowhere.
+        if (h.repo_path) existing.workspace = h.repo_path;
       }
       if (
         existing

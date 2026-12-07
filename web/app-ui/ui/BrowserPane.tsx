@@ -81,6 +81,9 @@ export const desktopBrowser = () => typeof window === 'undefined' ? undefined
   : (window as unknown as { noyceDesktop?: { browser?: BrowserBridge } }).noyceDesktop?.browser;
 
 /** The browser pane. While `hidden` (after Close preview) it keeps its tabs and pages and shows no page view. */
+/** How long an agent's action is announced on the pane before it runs, so it can be declined. */
+const AGENT_HOLD_MS = 2000;
+
 export function BrowserPane({ paneId, initialUrl, request, hidden = false, agent, onAgentReply, source, chat, onClose, layoutControl, onToast }: {
   paneId: string; initialUrl: string; request?: number; hidden?: boolean; source: Source; chat: Chat; onClose: () => void; layoutControl: ReactNode;
   /** Shows a short message in the chat, such as "Sent 3 notes to Claude Code". */
@@ -259,21 +262,15 @@ export function BrowserPane({ paneId, initialUrl, request, hidden = false, agent
   };
   const runPending = useRef(runAgent);
   runPending.current = runAgent;
+  // Every action waits a moment before it runs, named on the pane with a Stop button, so a
+  // person watching can turn it down before it happens. What it no longer waits for is being
+  // looked at: counting only the time the pane was on screen meant an agent working in a chat
+  // the person had left did nothing at all and failed a half-minute later. The chat list says
+  // the browser is in use elsewhere instead.
   useEffect(() => {
     if (!agentId || !bridge || running) return;
-    let visibleSince: number | null = null;
-    const timer = window.setInterval(() => {
-      const element = pane.current?.querySelector<HTMLElement>('.browser-agent');
-      const visible = element && !document.hidden && element.getClientRects().length > 0
-        && getComputedStyle(element).visibility !== 'hidden' && !paneCovered(element);
-      if (!visible) { visibleSince = null; return; }
-      visibleSince ??= performance.now();
-      if (performance.now() - visibleSince >= 2000) {
-        clearInterval(timer);
-        runPending.current();
-      }
-    }, 100);
-    return () => clearInterval(timer);
+    const timer = window.setTimeout(() => runPending.current(), AGENT_HOLD_MS);
+    return () => clearTimeout(timer);
   }, [agentId, bridge, running]);
 
   return <section ref={pane} className="panel browser-pane" aria-label="Browser preview">

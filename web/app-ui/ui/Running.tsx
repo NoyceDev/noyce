@@ -54,6 +54,6 @@ export function Running({ source, sessionId, onOpenChat }: { source: Source; ses
       </div>)}
   </>;
   return sessionId ? <details className="running-monitor" role="group" aria-label="Running in this chat"><summary>Running in this chat</summary>{body}</details> :
-    <section className="running-monitor" aria-label="Running"><h2>Running</h2>{body}</section>;
+    <details className="running-monitor" role="region" aria-label="Running"><summary>Running</summary>{body}</details>;
 }
 

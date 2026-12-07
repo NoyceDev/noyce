@@ -395,8 +395,17 @@ function normalizeGrid(grid: GridModel): GridModel {
   });
   const rowColWeights: number[][] = Array.from({ length: rowWeights.length }, () => []);
   for (let r = 0; r < rowWeights.length; r++) {
+    // Columns a cell from an earlier row still occupies here are already spoken for. Numbering the
+    // cells that start in this row from zero regardless would put one in the same column as the
+    // spanning cell, and the grid would draw the two on top of each other.
+    const taken = new Set(cells.filter((c) => c.row < r && c.row + c.rowSpan > r).map((c) => c.col));
     const starting = cells.filter((c) => c.row === r).sort((a, b) => a.col - b.col);
-    starting.forEach((c, idx) => { c.col = idx; });
+    let col = 0;
+    for (const c of starting) {
+      while (taken.has(col)) col += 1;
+      c.col = col;
+      col += 1;
+    }
     const inRow = cells.filter((c) => c.row <= r && c.row + c.rowSpan > r).sort((a, b) => a.col - b.col);
     const oldRow = usedRows[r];
     const prev = oldRow !== undefined ? (grid.rowColWeights[oldRow] ?? []) : [];
@@ -471,10 +480,34 @@ export function computeGridLayout(grid: GridModel, open: ReadonlySet<WorkspacePa
     while (cell.rowSpan > 1 && !hasNeighbor(cell.row + cell.rowSpan - 1)) cell.rowSpan--;
   }
 
+  // A multi-row cell is drawn as a reservation against one side of every row it covers, so it has
+  // a shape only while it stays on that same side the whole way down: one that is leftmost in one
+  // row and rightmost in another, or hemmed in between two cells, would be drawn in two places at
+  // once and overlap them. Saved layouts can hold either (an older build wrote them, and a drag
+  // can produce them), so those are drawn in their own row instead.
+  const spanSide = new Map<GridCell, 'left' | 'right'>();
+  // One pass per possible collapse, plus the pass that confirms nothing more collapses.
+  for (let pass = 0; pass <= visible.length; pass++) {
+    spanSide.clear();
+    const rows = [...new Set(visible.map((c) => c.row))];
+    const colsCovering = (r: number) => visible.filter((c) => c.row <= r && c.row + c.rowSpan > r).map((c) => c.col);
+    let collapsed = false;
+    for (const cell of visible) {
+      if (cell.rowSpan <= 1) continue;
+      const covered = rows.filter((r) => r >= cell.row && r < cell.row + cell.rowSpan);
+      if (covered.every((r) => cell.col === Math.min(...colsCovering(r)))) spanSide.set(cell, 'left');
+      else if (covered.every((r) => cell.col === Math.max(...colsCovering(r)))) spanSide.set(cell, 'right');
+      else { cell.rowSpan = 1; collapsed = true; break; }
+    }
+    if (!collapsed) break;
+  }
+
   // Compact columns for narrower desktop viewports without mutating persisted layout.
   if (maxCols < GRID_LIMIT) {
     const compacted: GridCell[] = [];
-    for (let r = 0; r < grid.rowWeights.length; r++) {
+    // Over the rows that actually hold a cell, not the stored weight count: trimming a span above
+    // can move a cell past the last stored row, and walking the weights would drop it from view.
+    for (const r of [...new Set(visible.map((c) => c.row))].sort((a, b) => a - b)) {
       const spanningAbove = compacted.filter((c) => c.row < r && c.row + c.rowSpan > r).length;
       const slots = Math.max(1, maxCols - spanningAbove);
       const rowCells = visible.filter((c) => c.row === r).sort((a, b) => a.col - b.col);
@@ -511,8 +544,16 @@ export function computeGridLayout(grid: GridModel, open: ReadonlySet<WorkspacePa
       const idx = rowCells.indexOf(cell);
       const weights = normalizeWeights(rowCells.map((c) => storedWeight(grid, cell.row, c) ?? 1 / rowCells.length));
       const widthPct = Math.max(MIN_RATIO, Math.min(1 - MIN_RATIO, weights[idx] ?? 0.3)) * 100;
-      spanningWidths.set(cell, { side: idx === 0 ? 'left' : 'right', widthPct });
+      spanningWidths.set(cell, { side: spanSide.get(cell) ?? (idx === 0 ? 'left' : 'right'), widthPct });
     }
+  }
+
+  for (const r of activeRows) {
+    const covering = visible.filter((c) => c.row <= r && c.row + c.rowSpan > r);
+    const spans = covering.filter((c) => spanningWidths.has(c));
+    const reserved = spans.reduce((sum, c) => sum + spanningWidths.get(c)!.widthPct, 0);
+    const available = covering.some((c) => !spanningWidths.has(c)) ? 100 * (1 - MIN_RATIO) : 100;
+    if (reserved > available) for (const cell of spans) spanningWidths.get(cell)!.widthPct *= available / reserved;
   }
 
   const computedCells: ComputedCell[] = [];
@@ -532,7 +573,7 @@ export function computeGridLayout(grid: GridModel, open: ReadonlySet<WorkspacePa
       if (info.side === 'left') leftOffset += info.widthPct;
       else rightReserved += info.widthPct;
     }
-    const availW = Math.max(MIN_RATIO * 100, 100 - leftOffset - rightReserved);
+    const availW = Math.max(0, 100 - leftOffset - rightReserved);
     // Scale the shown cells to the full width first, then apply the minimum: hidden or stale cells
     // can hold most of a row's stored weight, and clamping the raw weights made every shown cell
     // equal, so the divider seemed stuck.
@@ -541,30 +582,35 @@ export function computeGridLayout(grid: GridModel, open: ReadonlySet<WorkspacePa
         .map((w) => Math.max(localCells.length > 1 ? MIN_RATIO : 1, w)))
       : [];
 
-    const orderedCells = [
-      ...spannedInRow.filter((c) => spanningWidths.get(c)?.side === 'left'),
-      ...localCells,
-      ...spannedInRow.filter((c) => spanningWidths.get(c)?.side === 'right'),
-    ];
-    let curX = 0;
+    // Placed in three runs, not one: a right-hand multi-row cell is anchored to the right edge, so
+    // it keeps the same column in every row it covers. Advancing from the left instead would, in a
+    // row with no cells of its own, slide it inward over the cells below it.
     const rowRects: { cell: GridCell; x: number; w: number }[] = [];
-    orderedCells.forEach((cell) => {
-      const spanInfo = spanningWidths.get(cell);
-      let w: number;
-      if (spanInfo) {
-        w = spanInfo.widthPct;
-      } else {
-        const localIdx = localCells.indexOf(cell);
-        w = localWeights[localIdx] * availW;
-      }
+    let curX = 0;
+    for (const cell of spannedInRow.filter((c) => spanningWidths.get(c)?.side === 'left')) {
+      const w = spanningWidths.get(cell)!.widthPct;
+      rowRects.push({ cell, x: curX, w });
+      curX += w;
+    }
+    curX = leftOffset;
+    localCells.forEach((cell, index) => {
+      const w = localWeights[index] * availW;
       rowRects.push({ cell, x: curX, w });
       curX += w;
     });
+    curX = 100 - rightReserved;
+    for (const cell of spannedInRow.filter((c) => spanningWidths.get(c)?.side === 'right')) {
+      const w = spanningWidths.get(cell)!.widthPct;
+      rowRects.push({ cell, x: curX, w });
+      curX += w;
+    }
 
-    // Fix rounding drift on last cell in row.
+    // Fix rounding drift on last cell in row. A multi-row cell keeps the width it reserves in
+    // every row it covers, so widening it here would push it over the cells beside it in those
+    // other rows; the few tenths of a percent are left as a gap instead.
     if (rowRects.length) {
       const last = rowRects[rowRects.length - 1];
-      last.w = 100 - last.x;
+      if (!spanningWidths.has(last.cell)) last.w = 100 - last.x;
     }
 
     for (const { cell, x, w } of rowRects) {
@@ -766,12 +812,28 @@ export function movePane(layout: Layout, pane: WorkspacePane, target: WorkspaceP
     targetCell.tabs.push(pane);
     return { ...layout, version: 4, grid: normalizeGrid(grid) };
   }
-  const insertRow = placement === 'top' ? targetCell.row : targetCell.row + 1;
+  const targetRow = targetCell.row;
+  const insertRow = placement === 'top' ? targetRow : targetRow + 1;
+  // A neighbour keeps its full height over the new row only while it stays against one side of
+  // the row: the grid draws a multi-row cell as a reservation on the left or the right, so a
+  // spanning cell between two others has no shape it can be given. The rest move down instead.
+  const covering = grid.cells.filter((c) => c.row <= targetRow && c.row + c.rowSpan > targetRow);
+  const cols = covering.map((c) => c.col);
+  const atSide = (c: GridCell) => c.col === Math.min(...cols) || c.col === Math.max(...cols);
   for (const c of grid.cells) {
-    if (c.row >= insertRow) c.row += 1;
-    else if (c.row + c.rowSpan > insertRow) c.rowSpan = 1;
+    if (c === targetCell) {
+      // The target gives up the room the new cell takes in its own column. One that reaches
+      // past the new row is shortened to stop there; stretching it over the new row instead
+      // would leave the two sharing a column, which is no place to put anything.
+      if (placement === 'top') c.row += 1;
+      else if (c.row + c.rowSpan > insertRow) c.rowSpan = insertRow - c.row;
+      continue;
+    }
+    if (covering.includes(c) && (atSide(c) || c.row + c.rowSpan > insertRow)) c.rowSpan += 1;
+    else if (c.row >= insertRow) c.row += 1;
+    else if (c.row + c.rowSpan > insertRow) c.rowSpan += 1;
   }
-  grid.cells.push({ row: insertRow, col: 0, rowSpan: 1, colSpan: 1, tabs: [pane] });
+  grid.cells.push({ row: insertRow, col: targetCell.col, rowSpan: 1, colSpan: targetCell.colSpan, tabs: [pane] });
   return { ...layout, version: 4, grid: normalizeGrid(grid) };
 }
 

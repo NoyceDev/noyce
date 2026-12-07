@@ -562,6 +562,21 @@ pub fn load_session_record(session_id: &str) -> Result<SessionRecord, Error> {
     Ok(record)
 }
 
+/// When this session's host last wrote anything, from its transcript log. Real evidence of
+/// activity for a session Noyce hosts but does not ingest into its database (a terminal pane,
+/// a generic CLI agent): without it such a session has no readable activity at all, and
+/// anything deciding whether it is idle would be guessing.
+///
+/// `None` when the session has no log yet or its age cannot be read.
+#[must_use]
+pub fn last_output_at(session_id: &str) -> Option<std::time::SystemTime> {
+    if !valid_session_id(session_id) {
+        return None;
+    }
+    let log = session_file_path(session_id).with_extension("pty.log");
+    fs::metadata(&log).and_then(|meta| meta.modified()).ok()
+}
+
 /// Removes a session record from disk.
 pub fn remove_session_record(session_id: &str) {
     if !valid_session_id(session_id) {
@@ -1883,12 +1898,21 @@ pub enum SetupBlocker {
     Permission,
 }
 
-/// The last option of each agent's tool-permission prompt (lower-cased screen text). Claude Code
-/// and Codex end every such prompt with it; it appears on no other screen.
+/// Wording unique to each agent's tool-permission prompt (lower-cased screen text). Every such
+/// prompt carries one of these, and no other screen does.
+///
+/// Codex words a command approval and an MCP tool approval differently, so both are listed. A
+/// bare option label such as "allow for this session" is deliberately not one of them: the same
+/// label appears on menus nobody has to answer, and matching it would hold chat input open on a
+/// screen that is not a permission prompt.
 fn permission_marks(agent: &str) -> &'static [&'static str] {
     match agent {
         "claude" | "claude-code" => &["tell claude what to do differently"],
-        "codex" => &["tell codex what to do differently"],
+        "codex" => &[
+            "tell codex what to do differently",
+            "mcp server to run tool",
+            "run the tool and remember this choice",
+        ],
         _ => &[],
     }
 }
@@ -2837,11 +2861,25 @@ async fn stop_session_in(dir: &Path, session_id: &str) -> Result<(), Error> {
     let record: SessionRecord = serde_json::from_str(&fs::read_to_string(&path)?)?;
     if let Err(error) = send_stop(&record).await {
         // A host still running that will not take the request keeps its record: nothing
-        // stopped. A host that already exited (the agent was quitting as Stop was pressed) is
-        // stopped; recording that keeps the sweep from treating it as lost and restarting it.
+        // stopped, and saying otherwise would hide a working agent.
         if is_pid_alive(record.host_pid) {
             return Err(error);
         }
+        // The host is gone but its agent is not, so the request reached nothing. Stop the agent
+        // itself: leaving it running while its record is removed is how a chat left Noyce and
+        // kept working, and reporting a failed Stop while it carries on is no better. The pid
+        // comes from the record Noyce wrote when it launched the agent; a stale record whose
+        // pid the system has since reused is the one case this could reach the wrong process,
+        // and the lost-host sweep clears such records within its next pass.
+        if is_pid_alive(record.child_pid) {
+            let stopped = noyce_platform::stop_owned_process(record.child_pid).is_ok()
+                || !is_pid_alive(record.child_pid);
+            if !stopped {
+                return Err(error);
+            }
+        }
+        // A host that already exited (the agent was quitting as Stop was pressed) is stopped;
+        // recording that keeps the sweep from treating it as lost and restarting it.
         if !dir.join(format!("{session_id}.exit")).exists() {
             write_exit_info_in(dir, session_id, &exit_now(ExitReason::Stopped));
         }
@@ -2893,11 +2931,23 @@ pub async fn send_prompt(record: &SessionRecord, text: &str) -> Result<(), Error
 }
 
 /// Whether the native CLI has a compact-context command. Unknown terminal agents opt out.
+///
+/// Each agent here is listed because its own CLI reports the command, not because a context
+/// size was guessed for it: Claude Code lists `compact` in its `initialize` reply
+/// (`fixtures/claude-code/2.1.240/initialize-commands.json`), Antigravity lists `compact` in
+/// its ACP `availableCommands` (`fixtures/antigravity/1.5.25/available-commands.json`), and
+/// Codex compacts through its own RPC, which its transcript records as `context_compacted`
+/// (`fixtures/codex/v0.162/compaction_context.jsonl`).
+///
+/// OpenCode is deliberately absent: nothing it reports shows a compact command, and it runs as
+/// a terminal agent, so `/compact` would be typed into its composer as plain text. Offering the
+/// button for it put a control in front of people that quietly did nothing. Add an agent here
+/// once a fixture shows its CLI offering the command, never on the assumption that it does.
 #[must_use]
 pub fn supports_compact(agent: &str) -> bool {
     matches!(
         agent,
-        "claude" | "claude-code" | "codex" | "antigravity" | "agy" | "opencode"
+        "claude" | "claude-code" | "codex" | "antigravity" | "agy"
     )
 }
 
@@ -3306,18 +3356,15 @@ mod tests {
             *received.lock().unwrap(),
             [b"/compact".to_vec(), b"\r".to_vec()]
         );
-        for agent in [
-            "claude",
-            "claude-code",
-            "codex",
-            "antigravity",
-            "agy",
-            "opencode",
-        ] {
+        for agent in ["claude", "claude-code", "codex", "antigravity", "agy"] {
             assert!(supports_compact(agent));
         }
         assert!(!supports_compact("terminal"));
         assert!(!supports_compact("generic-cli:unknown"));
+        // Only an agent whose own CLI reports the command is offered it. OpenCode reports no
+        // compact command and runs as a terminal agent, so the control would have typed
+        // "/compact" into its composer and appeared to do nothing.
+        assert!(!supports_compact("opencode"));
         let unsupported = SessionRecord {
             agent: "terminal".into(),
             ..record
@@ -3923,6 +3970,23 @@ mod tests {
             blocker("codex", b"? for shortcuts\r\n2 hooks are new or changed."),
             Some(SetupBlocker::Setup)
         );
+    }
+
+    #[test]
+    fn codex_mcp_permission_is_reported_until_the_prompt_is_answered() {
+        let prompt = b"? for shortcuts\r\nAllow the noyce MCP server to run tool \"noyce_quota_status\"?\r\n> 1. Allow\r\n2. Allow for this session\r\n3. Always allow\r\n4. Cancel\r\nenter to submit | esc to cancel";
+        assert_eq!(blocker("codex", prompt), Some(SetupBlocker::Permission));
+        assert!(startup_needs_setup("codex", prompt));
+        let mut answered = prompt.to_vec();
+        answered.extend_from_slice(b"\x1b[2J? for shortcuts");
+        assert_eq!(blocker("codex", &answered), None);
+        // A menu that merely offers the same option is not a prompt anyone has to answer, so it
+        // must not hold chat input: only the approval's own wording counts.
+        let settings = b"? for shortcuts\r\nApprovals\r\n  1. Ask every time\r\n  2. Allow for this session\r\n  3. Always allow\r\nesc back";
+        assert_eq!(blocker("codex", settings), None);
+        // The other wording Codex uses, for a tool it remembers the answer to.
+        let remember = b"? for shortcuts\r\nRun the tool and remember this choice?\r\n> 1. Yes\r\n  2. No\r\nenter to submit";
+        assert_eq!(blocker("codex", remember), Some(SetupBlocker::Permission));
     }
 
     #[test]

@@ -38,6 +38,11 @@ export interface Setup {
   agent: string;
   limitMessage: string;
   nativeTerminal: boolean;
+  busy: boolean | null;
+  /** When this reading was taken. A `busy: false` from before a message was sent says nothing
+   * about the turn that message started, and hiding the Stop button on it left a send with no
+   * sign anything was happening until the next poll. */
+  at: number;
   /** Why this agent's prompt is answered in its terminal, from the shared prompt route. */
   fallbackReason: string;
   /** Plan mode, when the agent offers one: whether turns start in it. Null when it has none. */
@@ -47,9 +52,15 @@ export interface Setup {
 export function useSetup(source: Source, chat: Chat): [Setup | null, () => void] {
   const [setup, setSetup] = useState<Setup | null>(null);
   const load = useCallback(() => {
+    // Stamped when the request goes out, not when it lands: `busy` describes the agent at the
+    // moment it was sampled, and a reply that arrives after a message was sent still describes
+    // the moment before it. Stamping on arrival made a fresh send look already finished.
+    const asked = Date.now();
     source.command({ type: 'setup', session_id: chat.id }, 'setup')
       .then((r) => setSetup({
         blocker: (r.blocker as Setup['blocker']) || null,
+        busy: typeof r.busy === 'boolean' ? r.busy : null,
+        at: asked,
         folder: str(r.folder),
         agent: str(r.agent, 'The agent'),
         limitMessage: str(r.limit_message),
@@ -61,6 +72,9 @@ export function useSetup(source: Source, chat: Chat): [Setup | null, () => void]
       .catch(() => setSetup(null));
   }, [source, chat.id]);
   const waiting = Boolean(setup?.blocker);
+  // A different chat's reading says nothing about this one, and keeping it would judge the new
+  // chat by the old chat's turn for a whole round-trip.
+  useEffect(() => { setSetup(null); }, [chat.id]);
   useEffect(() => {
     load();
     const t = window.setInterval(load, waiting ? 2000 : chat.state === 'idle' ? 15000 : 4000);
