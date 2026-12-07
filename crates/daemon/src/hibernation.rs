@@ -559,7 +559,18 @@ pub(crate) async fn reap_idle_sessions_once(db: &Arc<Mutex<Database>>) {
             let root = guard
                 .conversation_id(&record.session_id)
                 .unwrap_or_else(|_| record.session_id.clone());
-            let session = sessions.iter().find(|s| s.id == root);
+            // A conversation is known by several ids (its own, each host, each native
+            // session) and the ingested rows are keyed by the native one, so matching only the
+            // conversation id finds nothing for a hosted chat and makes it look idle.
+            let aliases = guard
+                .conversation_member_ids(&record.session_id)
+                .unwrap_or_default();
+            let session = sessions.iter().find(|s| {
+                s.id == root
+                    || s.id == record.session_id
+                    || record.native_id.as_deref() == Some(s.id.as_str())
+                    || aliases.iter().any(|alias| alias == &s.id)
+            });
             let is_working = session.is_some_and(|s| {
                 matches!(
                     s.state,
@@ -572,17 +583,25 @@ pub(crate) async fn reap_idle_sessions_once(db: &Arc<Mutex<Database>>) {
                 .scheduled_messages(&root)
                 .map(|msgs| msgs.iter().any(|m| m.status == "pending"))
                 .unwrap_or(false);
+            // Only real activity counts. Falling back to the launch time would measure the
+            // session's age, so a chat that Noyce cannot read the activity of was stopped
+            // exactly `idle_minutes` after it started however hard it was working.
+            //
+            // A terminal pane or a generic CLI agent is hosted but never ingested, so it has no
+            // row here. Its host's transcript log still records when it last wrote, which is
+            // activity; without it those sessions could never be hibernated at all, and they
+            // are the ones most likely to sit idle holding memory.
             let last_ts = session.map(|s| s.last_event_at).or_else(|| {
-                chrono::DateTime::parse_from_rfc3339(&record.started_at)
-                    .ok()
-                    .map(|dt| dt.with_timezone(&Utc))
+                noyce_pty::last_output_at(&record.session_id).map(chrono::DateTime::<Utc>::from)
             });
             let idle_seconds = last_ts
                 .map(|t| now.signed_duration_since(t).num_seconds().max(0) as u64)
                 .unwrap_or(0);
 
             let candidate = HibernateCandidate {
-                is_managed: true,
+                // Only a session whose host process Noyce is still running is Noyce's to stop.
+                is_managed: noyce_pty::is_pid_alive(record.host_pid),
+                activity_known: last_ts.is_some(),
                 already_hibernated: hibernated.contains_key(&root),
                 is_working,
                 waiting_for_approval,
