@@ -63,21 +63,34 @@ test('nine rows remain independently addressable without silently tabbing', () =
 
 test('repeated instance moves keep visible rectangles within bounds and disjoint', () => {
   const panes = ['chat', 'overview', 'terminal', 'file:a', 'file:b', 'terminal:one', 'terminal:two'];
-  let layout = ensurePanes(defaultLayout, panes);
-  let seed = 17;
-  const next = (max) => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed % max; };
   const placements = ['left', 'right', 'top', 'bottom', 'tab', 'swap'];
-  for (let step = 0; step < 300; step++) {
-    layout = movePane(layout, panes[next(panes.length)], panes[next(panes.length)], placements[next(placements.length)]);
-    const { cells } = computeGridLayout(layout.grid, new Set(panes), 9);
-    for (const cell of cells) {
-      assert.ok(cell.x >= 0 && cell.y >= 0 && cell.x + cell.w <= 100.001 && cell.y + cell.h <= 100.001);
-      for (const other of cells) {
-        if (cell === other) continue;
-        const overlap = Math.min(cell.x + cell.w, other.x + other.w) - Math.max(cell.x, other.x) > 0.001
-          && Math.min(cell.y + cell.h, other.y + other.h) - Math.max(cell.y, other.y) > 0.001;
-        assert.equal(overlap, false, `overlap at move ${step}`);
+  // Several seeds and viewport widths: one run of drags only reaches a narrow set of shapes, and
+  // the overlaps this covers came from shapes a single seed never built (a cell spanning rows down
+  // one side, a row holding nothing but that cell, a column a spanning cell already occupies).
+  for (let start = 1; start <= 40; start++) {
+    let layout = ensurePanes(defaultLayout, panes);
+    let seed = start;
+    const next = (max) => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed % max; };
+    for (let step = 0; step < 200; step++) {
+      layout = movePane(layout, panes[next(panes.length)], panes[next(panes.length)], placements[next(placements.length)]);
+      const where = `seed ${start} move ${step}`;
+      for (const maxCols of [9, 3, 1]) {
+        const { cells } = computeGridLayout(layout.grid, new Set(panes), maxCols);
+        for (const cell of cells) {
+          assert.ok(cell.x >= -0.001 && cell.y >= -0.001 && cell.x + cell.w <= 100.001 && cell.y + cell.h <= 100.001, `out of bounds at ${where}`);
+          for (const other of cells) {
+            if (cell === other) continue;
+            const overlap = Math.min(cell.x + cell.w, other.x + other.w) - Math.max(cell.x, other.x) > 0.001
+              && Math.min(cell.y + cell.h, other.y + other.h) - Math.max(cell.y, other.y) > 0.001;
+            assert.equal(overlap, false, `overlap at ${where}, ${maxCols} columns: ${cell.tabs[0]} over ${other.tabs[0]}`);
+          }
+        }
+        // Nothing may be dropped or drawn twice on the way through the grid.
+        const shown = cells.flatMap((cell) => cell.tabs);
+        assert.equal(new Set(shown).size, panes.length, `pane lost at ${where}, ${maxCols} columns`);
+        assert.equal(shown.length, panes.length, `pane drawn twice at ${where}, ${maxCols} columns`);
       }
+      assert.deepEqual(readLayout(JSON.stringify(layout)).grid, layout.grid, `does not survive a reload at ${where}`);
     }
   }
 });
@@ -332,4 +345,21 @@ test('renamePane gives a chat pane\'s cell to another chat and never lists a pan
   const once = renamePane(stale, 'chat:b', 'chat:a');
   assert.equal(once.grid.cells.filter((cell) => cell.tabs.includes('chat:a')).length, 1);
   assert.equal(renamePane(base, 'chat:missing', 'chat:a'), base);
+});
+
+test('stacking a pane below chat preserves the full-height Overview column', () => {
+  const layout = { ...defaultLayout, grid: {
+    rowWeights: [1], rowColWeights: [[0.7, 0.3]], cells: [
+      { row: 0, col: 0, rowSpan: 1, colSpan: 1, tabs: ['chat', 'terminal', 'file', 'diff'] },
+      { row: 0, col: 1, rowSpan: 1, colSpan: 1, tabs: ['overview'] },
+    ],
+  } };
+  const moved = movePane(layout, 'terminal', 'chat', 'bottom');
+  const overview = moved.grid.cells.find(c => c.tabs.includes('overview'));
+  const terminal = moved.grid.cells.find(c => c.tabs.includes('terminal'));
+  const chat = moved.grid.cells.find(c => c.tabs.includes('chat'));
+  assert.equal(overview.rowSpan, 2);
+  assert.equal(terminal.col, chat.col);
+  assert.equal(terminal.row, chat.row + 1);
+  assert.deepEqual(readLayout(JSON.stringify(moved)).grid, moved.grid);
 });
