@@ -16,6 +16,7 @@ import { shortcutAction, type PaletteMode } from './quick-open';
 import { useRefreshOnReturn } from '../ui/live';
 import { announceChange, useDataChanged, wasDeleted, type DataTopic } from '../data/changes';
 import { useBusy } from '../ui/busy';
+import { desktopBrowser } from '../ui/BrowserPane';
 import { applyAccent, readAccent, syncNativeBars } from '../../lib/theme';
 import { usePluginThemeSync } from '../data/plugins';
 import { Resizer, useStoredWidth } from '../ui/Resizer';
@@ -69,6 +70,45 @@ function readRoute(): Route {
 
 function hashGo(view: string, id?: string) {
   window.location.hash = id ? `#/${view}/${encodeURIComponent(id)}` : `#/${view}`;
+}
+
+/**
+ * Says when an agent is using the browser in a chat the person is not looking at, and takes
+ * them there. The action itself runs whether or not its pane is on screen, so this is how a
+ * person still sees that it is happening and can go and watch or stop it.
+ */
+function BrowserUseBar({ source, chats, activeChat, onOpen }: { source: Source; chats: ChatItem[] | null; activeChat: string | null; onOpen: (id: string) => void }) {
+  const [busy, setBusy] = useState<{ session_id: string; action?: string }[]>([]);
+  useEffect(() => {
+    if (source.kind !== 'local' || !desktopBrowser()) return;
+    let live = true;
+    const load = () => source.command({ type: 'browser_waiting' }, 'browser_waiting', 3000)
+      .then((reply) => { if (live) setBusy(Array.isArray(reply.waiting) ? reply.waiting as { session_id: string }[] : []); })
+      .catch(() => { /* The pane keeps working while the daemon reconnects. */ });
+    void load();
+    const timer = window.setInterval(load, 2000);
+    return () => { live = false; window.clearInterval(timer); };
+  }, [source]);
+  // The chat being looked at shows the agent on its own pane already.
+  const elsewhere = busy.filter((job) => job.session_id !== activeChat
+    && !chats?.some((chat) => chat.id === activeChat && chat.hostedId === job.session_id));
+  if (!elsewhere.length) return null;
+  return (
+    <section className="approval-bar" aria-label="Browser in use by an agent">
+      {elsewhere.slice(0, 3).map((job) => {
+        const chat = chats?.find((c) => c.id === job.session_id || c.hostedId === job.session_id);
+        return (
+          <div key={job.session_id} className="approval-row" role="group">
+            <div className="grow">
+              <b>An agent is using the browser in {chat?.title || 'another chat'}</b>
+              <div className="set-desc ellipsis">Open the chat to watch what it does, or to stop it.</div>
+            </div>
+            <button type="button" className="btn" onClick={() => onOpen(chat?.id || job.session_id)}>Open</button>
+          </div>
+        );
+      })}
+    </section>
+  );
 }
 
 /** Approvals waiting in any chat, answerable from any screen. Never approves anything by itself. */
@@ -608,6 +648,7 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
         </section>
       )}
       {link === 'ready' && <ApprovalBar source={source} chats={chats} activeChat={route.chatId} onOpen={(id) => go('chat', id)} />}
+      {link === 'ready' && <BrowserUseBar source={source} chats={chats} activeChat={route.chatId} onOpen={(id) => go('chat', id)} />}
       {link !== 'ready' && LINK_TEXT[link] && (
         <div className="link-bar" role="status">
           <span className="grow">{link === 'offline' && source.connection?.reason ? `Showing the last numbers it shared. ${source.connection.reason}` : LINK_TEXT[link]}{(() => { const at = source.dataAsOf?.(); const rel = at ? ago(at) : ''; return rel ? (rel === 'now' ? ' Last updated just now.' : ` Last updated ${rel} ago.`) : ''; })()}</span>

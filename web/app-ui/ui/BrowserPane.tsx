@@ -259,21 +259,14 @@ export function BrowserPane({ paneId, initialUrl, request, hidden = false, agent
   };
   const runPending = useRef(runAgent);
   runPending.current = runAgent;
+  // The action runs as soon as the pane can run it, whether or not it is on screen. Waiting for
+  // the pane to be looked at meant an agent working in a chat the person had left did nothing at
+  // all and failed a half-minute later; the chat list shows that the browser is in use instead,
+  // and every action stays on the record here with a Stop button.
   useEffect(() => {
     if (!agentId || !bridge || running) return;
-    let visibleSince: number | null = null;
-    const timer = window.setInterval(() => {
-      const element = pane.current?.querySelector<HTMLElement>('.browser-agent');
-      const visible = element && !document.hidden && element.getClientRects().length > 0
-        && getComputedStyle(element).visibility !== 'hidden' && !paneCovered(element);
-      if (!visible) { visibleSince = null; return; }
-      visibleSince ??= performance.now();
-      if (performance.now() - visibleSince >= 2000) {
-        clearInterval(timer);
-        runPending.current();
-      }
-    }, 100);
-    return () => clearInterval(timer);
+    const timer = window.setTimeout(() => runPending.current(), 0);
+    return () => clearTimeout(timer);
   }, [agentId, bridge, running]);
 
   return <section ref={pane} className="panel browser-pane" aria-label="Browser preview">

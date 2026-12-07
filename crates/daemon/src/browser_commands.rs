@@ -13,10 +13,58 @@ struct Job {
 
 static JOBS: LazyLock<Mutex<HashMap<String, Job>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 const WAIT: Duration = Duration::from_secs(30);
-const UNAVAILABLE: &str = "The agent action expired because the browser did not respond in time. Open the target chat in Noyce Desktop and request the action again.";
+/// Nothing ever asked for the queued job. Only an open chat polls for one, so this means the
+/// chat is not open in Noyce Desktop and the action was never going to run: waiting the full
+/// [`WAIT`] only delayed saying so.
+const NO_PANE: &str = "This chat is not open in Noyce Desktop, so nothing picked up the browser action. Open this chat in the Noyce Desktop window (the browser pane opens by itself), then request the action again.";
+/// The chat picked the job up and never came back. The pane runs the action whether or not it
+/// is on screen, so this is the page or the pane itself taking too long.
+const NO_REPLY: &str = "The browser action started but did not finish within 30 seconds. The page is probably still loading, or is waiting for something the action cannot answer. Open this chat's Browser pane to see where it stopped, then request the action again.";
 
 fn error(message: &str) -> Value {
     json!({ "type": "error", "message": message })
+}
+
+/// What to say when a queued browser action ran out of time, told apart by whether a browser
+/// pane ever claimed it. The two have different causes and different things to do about them.
+const fn timeout_message(claimed: bool) -> &'static str {
+    if claimed { NO_REPLY } else { NO_PANE }
+}
+
+/// Route native, original and continued chat IDs to the same browser queue.
+pub(crate) async fn handle_for_conversation(
+    db: &std::sync::Arc<Mutex<noyce_store::Database>>,
+    mut request: Value,
+) -> Value {
+    if let Some(id) = request["session_id"].as_str() {
+        let target = db.lock().await.conversation_target(id);
+        match target {
+            Ok(Some((host, _, _))) => request["session_id"] = json!(host),
+            Ok(None) => {}
+            Err(_) => return error("Could not resolve this chat's browser. Retry the action."),
+        }
+    }
+    handle(request).await
+}
+
+/// Chats with a browser action queued, and whether each has been picked up. Claims nothing:
+/// this answers "who is waiting", so the app can say an agent is using the browser in a chat
+/// the person is not looking at and offer to take them there. Without it an agent working in
+/// another chat sat silent until it expired.
+pub(crate) async fn waiting() -> Value {
+    let mut jobs = JOBS.lock().await;
+    jobs.retain(|_, job| !job.reply.is_closed());
+    let waiting: Vec<Value> = jobs
+        .iter()
+        .map(|(session, job)| {
+            json!({
+                "session_id": session,
+                "action": job.request["action"],
+                "claimed": job.claimed,
+            })
+        })
+        .collect();
+    json!({ "type": "browser_waiting", "waiting": waiting })
 }
 
 pub(crate) async fn handle(request: Value) -> Value {
@@ -64,7 +112,16 @@ pub(crate) async fn handle(request: Value) -> Value {
             drop(jobs);
             match tokio::time::timeout(WAIT, response).await {
                 Ok(Ok(result)) => mark_page_content(&action, result),
-                _ => error(UNAVAILABLE),
+                // Say which of the two happened. Reporting one "did not respond" for both sent
+                // people to check a browser pane that was never open.
+                _ => {
+                    let claimed = JOBS
+                        .lock()
+                        .await
+                        .remove(session)
+                        .is_none_or(|job| job.claimed);
+                    error(timeout_message(claimed))
+                }
             }
         }
         Some("browser_poll") => {
@@ -325,6 +382,97 @@ pub(crate) async fn call_daemon(payload: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn continued_chat_and_host_share_the_browser_queue() {
+        let database = noyce_store::Database::open_in_memory().expect("database");
+        database
+            .save_conversation_launch("browser-old", "codex", "/work", None)
+            .expect("launch");
+        database
+            .bind_conversation_host("browser-old", "codex:browser-native")
+            .expect("binding");
+        database
+            .continue_conversation("browser-old", "browser-new")
+            .expect("continue");
+        let db = std::sync::Arc::new(Mutex::new(database));
+        let sender = db.clone();
+        let submit = tokio::spawn(async move {
+            handle_for_conversation(
+                &sender,
+                json!({"type":"browser_agent", "session_id":"browser-old", "action":"list"}),
+            )
+            .await
+        });
+        let mut job = Value::Null;
+        for _ in 0..100 {
+            let poll = handle_for_conversation(
+                &db,
+                json!({"type":"browser_poll", "session_id":"browser-new"}),
+            )
+            .await;
+            if !poll["request"].is_null() {
+                job = poll["request"].clone();
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(job["id"].is_string());
+        handle_for_conversation(&db, json!({"type":"browser_reply", "session_id":"codex:browser-native", "id":job["id"], "result":{"tabs":[]}})).await;
+        assert_eq!(submit.await.expect("submit")["result"]["tabs"], json!([]));
+    }
+
+    /// Issue: the browser list reported only that the browser "did not respond", whether the
+    /// chat had a browser pane open or not, so the advice was to go and look at a pane that
+    /// was never there.
+    #[test]
+    fn an_expired_browser_action_says_whether_a_pane_was_listening() {
+        assert_eq!(timeout_message(false), NO_PANE);
+        assert_eq!(timeout_message(true), NO_REPLY);
+        assert!(NO_PANE.contains("not open in Noyce Desktop"));
+        assert!(NO_REPLY.contains("did not finish"));
+        // The pane runs the action off screen too, so the advice must not be "go and look".
+        assert!(NO_REPLY.contains("did not finish within"));
+        assert_ne!(NO_PANE, NO_REPLY);
+    }
+
+    /// A chat's browser queue is reached by the native session ID as well as by the host and
+    /// the continued ID, so an agent that knows a chat only by its native ID still finds it.
+    #[tokio::test]
+    async fn the_native_session_id_reaches_the_same_browser_queue() {
+        let database = noyce_store::Database::open_in_memory().expect("database");
+        database
+            .save_conversation_launch("native-host", "codex", "/work", None)
+            .expect("launch");
+        database
+            .bind_conversation_host("native-host", "codex:native-123")
+            .expect("binding");
+        let db = std::sync::Arc::new(Mutex::new(database));
+        let sender = db.clone();
+        let submit = tokio::spawn(async move {
+            handle_for_conversation(
+                &sender,
+                json!({"type":"browser_agent", "session_id":"codex:native-123", "action":"list"}),
+            )
+            .await
+        });
+        let mut job = Value::Null;
+        for _ in 0..100 {
+            let poll = handle_for_conversation(
+                &db,
+                json!({"type":"browser_poll", "session_id":"native-host"}),
+            )
+            .await;
+            if !poll["request"].is_null() {
+                job = poll["request"].clone();
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(job["id"].is_string(), "the native id must reach the queue");
+        handle_for_conversation(&db, json!({"type":"browser_reply", "session_id":"native-host", "id":job["id"], "result":{"tabs":[]}})).await;
+        assert_eq!(submit.await.expect("submit")["result"]["tabs"], json!([]));
+    }
 
     #[test]
     fn requests_pass_on_only_checked_fields() {
