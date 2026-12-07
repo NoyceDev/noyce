@@ -13,7 +13,7 @@ import { CommandError } from './source';
 export type LinkState = 'signed-out' | 'finding' | 'no-desktop' | 'approving' | 'connecting' | 'ready' | 'offline';
 
 type Reply = { type: string; session_id?: string; [key: string]: unknown };
-type Waiter = { requestType?: string; type: string; match?: (r: Reply) => boolean; resolve: (r: Reply) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> };
+type Waiter = { id: string; requestType?: string; type: string; match?: (r: Reply) => boolean; resolve: (r: Reply) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> };
 type Sealed = { seal(value: unknown): Promise<unknown>; open(frame: unknown): Promise<unknown> };
 
 /** How long the page may be hidden before its link is rebuilt on return (a locked phone). */
@@ -69,6 +69,7 @@ export class RemoteLink {
   private socket: WebSocket | null = null;
   private channel: Sealed | null = null;
   private waiters: Waiter[] = [];
+  private nextRequestId = 0;
   private chunks = '';
   private outgoing: Promise<void> = Promise.resolve();
   private incoming: Promise<void> = Promise.resolve();
@@ -146,12 +147,17 @@ export class RemoteLink {
   request(value: Record<string, unknown>, type: string, match?: (r: Reply) => boolean, timeoutMs = 15000): Promise<Reply> {
     return new Promise((resolve, reject) => {
       if (this.state !== 'ready') return reject(new Error('Your desktop is not connected.'));
-      const waiter: Waiter = { requestType: typeof value.type === 'string' ? value.type : undefined, type, match, resolve, reject, timer: setTimeout(() => {
+      // The desktop echoes this back, so a reply is matched to the request that asked for it. Two
+      // requests of one type about one chat (two files in the editor) answer out of order when the
+      // desktop reads them concurrently, and `type` alone would hand one the other's answer.
+      const id = typeof value.request_id === 'string' ? value.request_id : `rq-${(this.nextRequestId += 1).toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      const sent = { ...value, request_id: id };
+      const waiter: Waiter = { id, requestType: typeof value.type === 'string' ? value.type : undefined, type, match, resolve, reject, timer: setTimeout(() => {
         this.waiters = this.waiters.filter((w) => w !== waiter);
         reject(new Error('Your desktop did not answer. Check that it is awake.'));
       }, timeoutMs) };
       this.waiters.push(waiter);
-      this.send(value).catch((e: Error) => {
+      this.send(sent).catch((e: Error) => {
         clearTimeout(waiter.timer);
         this.waiters = this.waiters.filter((w) => w !== waiter);
         reject(e);
@@ -184,6 +190,23 @@ export class RemoteLink {
       const deleted = Array.isArray(reply.deleted) ? reply.deleted.map(String) : [];
       const chats = Array.isArray(reply.chats) ? reply.chats.map(String) : undefined;
       if (topics.length) this.changeListeners.forEach((fn) => fn({ topics, deleted, chats }));
+      return;
+    }
+    // A desktop that echoes the request id answers exactly one waiter, whatever order replies
+    // arrive in. Older desktops send none, so the type and request_type paths below still stand.
+    // Only when the reply is the one this request waits for: a request whose answer arrives later
+    // as its own message must not be settled by an echo that happens to carry the same id.
+    if (typeof reply.request_id === 'string') {
+      const exact = this.waiters.findIndex((w) => w.id === reply.request_id && (reply.type === 'error' || w.type === reply.type));
+      if (exact >= 0) {
+        const [waiter] = this.waiters.splice(exact, 1);
+        clearTimeout(waiter.timer);
+        if (reply.type === 'error') waiter.reject(new CommandError(reply));
+        else waiter.resolve(reply);
+      }
+      // A reply that names its request and finds no one waiting is late: its asker has already
+      // timed out. Falling through to match it by type alone would hand it to a different
+      // request of the same kind, which is how one file's contents reached another file's tab.
       return;
     }
     if (reply.type === 'error') {
