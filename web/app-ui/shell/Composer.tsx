@@ -208,7 +208,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const [dragging, setDragging] = useState(false);
   const dragDepth = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
-  const [menu, setMenu] = useState<'agent' | 'folder' | 'target' | 'later' | 'effort' | 'profile' | 'dictate' | 'approvals' | null>(null);
+  const [menu, setMenu] = useState<'agent' | 'limits' | 'folder' | 'target' | 'later' | 'effort' | 'profile' | 'dictate' | 'approvals' | null>(null);
   const [focused, setFocused] = useState(false);
   const [trust, setTrust] = useState<TrustState | null>(null);
   const [dictModel, setDictModel] = useState('whisper-tiny-en');
@@ -219,7 +219,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   // Dictation shows only when the daemon has a local speech engine to turn audio into text.
   const [dictAvailable, setDictAvailable] = useState(false);
   const recorder = useRef<{ media: MediaRecorder; chunks: Blob[]; discard: boolean; timer: number } | null>(null);
-  const [usage, setUsage] = useState(false);
+
   const [actions, setActions] = useState<QuickAction[] | null>(null);
   const [agentCommands, setAgentCommands] = useState<{ key: string; items: AgentCommand[] | null; error: string; host?: CommandHost }>({ key: '', items: null, error: '' });
   // What happened to the last slash command that does not answer in the chat.
@@ -283,6 +283,9 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   useDataChanged(source, ['profiles'], () => setProfilesHeard((n) => n + 1));
   const connected = !source.connection || source.connection.state === 'ready';
   const [compactAvailable, setCompactAvailable] = useState(false);
+  // Why the agent cannot compact right now, as the desktop reported it. Shown on the control
+  // rather than guessed in the UI, so the reason matches what pressing it would actually say.
+  const [compactReason, setCompactReason] = useState('');
   const [compactConfirm, setCompactConfirm] = useState(false);
   const [compactSending, setCompactSending] = useState(false);
   const [compactResult, setCompactResult] = useState('');
@@ -302,11 +305,16 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     if (!sessionId || !connected) return;
     let current = true;
     source.command({ type: 'chat_controls', session_id: sessionId }, 'chat_controls')
-      .then((reply) => { if (current) setCompactAvailable(reply.compact === true); })
+      .then((reply) => {
+        if (!current) return;
+        setCompactAvailable(reply.compact === true);
+        // An older desktop reports no readiness; treat it as ready so the control still works.
+        setCompactReason(reply.ready === false && typeof reply.reason === 'string' ? reply.reason : '');
+      })
       .catch(() => undefined);
     return () => { current = false; };
   }, [source, sessionId, agent, running, controlsRevision, connectionRevision]);
-  const compactBlocked = !connected || running || stopping || busy || sendBlocked || sending || compactSending;
+  const compactBlocked = !connected || running || stopping || busy || sendBlocked || sending || compactSending || compactReason !== '';
   const compactContext = async () => {
     setCompactConfirm(false);
     if (!sessionId || compactBlocked) return;
@@ -536,7 +544,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
         if (menu === 'effort' && e instanceof KeyboardEvent) effortTrigger.current?.focus();
         if (menu === 'profile' && e instanceof KeyboardEvent) profileTrigger.current?.focus();
         setMenu(null);
-        setUsage(false);
+
       }
     };
     window.addEventListener('pointerdown', close);
@@ -704,17 +712,17 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
 
   return (
     <div ref={box} style={{ position: 'relative' }}>
-      {menu !== null && <div className="menu-backdrop" aria-hidden="true" onPointerDown={() => { setMenu(null); setUsage(false); }} />}
+      {menu !== null && <div className="menu-backdrop" aria-hidden="true" onPointerDown={() => { setMenu(null); }} />}
       {menu === 'agent' && (
         <div className="menu agent-menu" role="menu" aria-label="Agent" style={{ ...menuStyle, width: 360 }}>
-          <div className="label menu-head"><span className="grow">Agent</span><button type="button" className="menu-close" aria-label="Close menu" onClick={() => { setMenu(null); setUsage(false); }}><Icon name="close" size={16} /></button></div>
+          <div className="label menu-head"><span className="grow">Agent</span><button type="button" className="menu-close" aria-label="Close menu" onClick={() => { setMenu(null); }}><Icon name="close" size={16} /></button></div>
           {agentCards.map((card) => {
             const p = limitsForOrigin(limits, card.provider, runOrigin);
             const missing = Boolean(target?.ssh && !target.ssh.agents.includes(card.provider));
             const sub = missing ? `Not found on ${target?.label}` : p ? leftText(p) : noLimitsText(card.name, runWhere);
             return (
             <button key={card.provider} type="button" role="menuitemradio" aria-checked={card.provider === agent} className="menu-item" data-active={card.provider === agent} disabled={missing}
-              title={missing ? `Install it on ${target?.label}, then press Test for that machine in Devices.` : undefined} onClick={() => { onAgent(card.provider, null); if (card.provider === agent) setMenu(null); setUsage(false); }}>
+              title={missing ? `Install it on ${target?.label}, then press Test for that machine in Devices.` : undefined} onClick={() => { onAgent(card.provider, null); if (card.provider === agent) setMenu(null); }}>
               <span className="grow">{card.name}{p?.plan && <span className="sub"> {p.plan}</span>}</span>
               {sub && <span className={`sub left ${leftTone(p?.headline?.leftPct ?? null)}`} title={sub}>{missing || /% left$/.test(sub) ? sub : 'No reading yet'}</span>}
               <span style={{ width: 16, color: 'var(--accent)' }}>{card.provider === agent && !model && <Icon name="check" />}</span>
@@ -725,7 +733,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             if (p.provider !== agent) return [row];
             const list = models.filter((m) => m.agent === agent);
             return [row, list.length > 0 && <div key={`${p.provider}:models`} className="model-list" role="group" aria-label={`${p.name} models`}>{list.map((m) => (
-              <button key={`${p.provider}:${m.id}`} type="button" role="menuitemradio" aria-checked={m.id === model} className="menu-item model-item" data-active={m.id === model} onClick={() => { onAgent(p.provider, m.id); setMenu(null); setUsage(false); }}>
+              <button key={`${p.provider}:${m.id}`} type="button" role="menuitemradio" aria-checked={m.id === model} className="menu-item model-item" data-active={m.id === model} onClick={() => { onAgent(p.provider, m.id); setMenu(null); }}>
                 <span className="grow ellipsis">{m.name}</span>
                 <span style={{ width: 16, color: 'var(--accent)' }}>{m.id === model && <Icon name="check" />}</span>
               </button>
@@ -740,7 +748,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
                 return (
                   <button key={a.agent} type="button" role="menuitemradio" aria-checked={picked} className="menu-item" data-active={picked} disabled={!a.installed}
                     title={a.installed ? `Runs ${a.command_line}` : `${a.label} is not installed. Install it so ${a.command_line.split(' ')[0]} runs in a terminal, then reopen this menu.`}
-                    onClick={() => { onAgent(a.agent, null); setMenu(null); setUsage(false); }}>
+                    onClick={() => { onAgent(a.agent, null); setMenu(null); }}>
                     <span className="grow ellipsis">{a.label}{!a.installed && <span className="sub"> Not installed</span>}</span>
                     <span style={{ width: 16, color: 'var(--accent)' }}>{picked && <Icon name="check" />}</span>
                   </button>
@@ -758,7 +766,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
                 {more.map((a) => (
                   <button key={a.agent} type="button" role="menuitemradio" aria-checked={agent === a.agent} className="menu-item" data-active={agent === a.agent}
                     title={`Runs ${a.cli} on ${target.label}. Your first message is typed into it once it starts.`}
-                    onClick={() => { onAgent(a.agent, null); setMenu(null); setUsage(false); }}>
+                    onClick={() => { onAgent(a.agent, null); setMenu(null); }}>
                     <span className="grow ellipsis">{a.name}</span>
                     <span style={{ width: 16, color: 'var(--accent)' }}>{agent === a.agent && <Icon name="check" />}</span>
                   </button>
@@ -775,7 +783,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
                 const picked = agent === agentId;
                 return (
                   <button key={g.id} type="button" role="menuitemradio" aria-checked={picked} className="menu-item" data-active={picked}
-                    onClick={() => { onAgent(agentId, null); setMenu(null); setUsage(false); }}>
+                    onClick={() => { onAgent(agentId, null); setMenu(null); }}>
                     <span className="grow ellipsis">{g.label}</span>
                     <span style={{ width: 16, color: 'var(--accent)' }}>{picked && <Icon name="check" />}</span>
                   </button>
@@ -784,32 +792,34 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             </>
           )}
           <hr />
-          <button type="button" className="menu-item" data-active={usage} aria-expanded={usage} onClick={() => setUsage(true)} onPointerEnter={(e) => { if (e.pointerType === 'mouse') setUsage(true); }}>
+          <button type="button" className="menu-item" aria-haspopup="dialog" onClick={() => setMenu('limits')}>
             <span className="grow">Limits for every agent</span>
             <Icon name="chevronRight" size={14} />
           </button>
-          {usage && (
-            <div className="menu submenu limits-pop" aria-label="Limits" style={{ left: 'calc(100% + 8px)', bottom: 0, width: 340 }}>
-              {(limits || []).map((p) => (
-                <div key={`${p.provider}:${p.account ?? ''}`} className="lp-agent">
-                  <div className="lp-name">{p.name}{p.account && <span className="faint"> {p.account}</span>}{p.plan && <span className="faint"> {p.plan}</span>}</div>
-                  {p.windows.length === 0 && <div className="lp-none">{p.note || 'No limits reported yet.'}</div>}
-                  {p.windows.map((w, i) => (
-                    <div key={i} className="lp-row">
-                      <span className="lp-label ellipsis" title={w.label}>{w.label}</span>
-                      <span className="meter lp-meter" aria-hidden="true">{w.leftPct != null && <span className={leftTone(w.leftPct)} style={{ width: `${Math.max(0, Math.min(100, w.leftPct))}%` }} />}</span>
-                      <span className={`lp-pct ${leftTone(w.leftPct)}`}>{w.leftPct == null ? '-' : `${Math.round(w.leftPct)}%`}</span>
-                      {(w.runsOutAt || w.resetsAt) && <span className="lp-when">{w.runsOutAt ? `Runs out ~${when(w.runsOutAt)}` : `Resets ${when(w.resetsAt)}`}</span>}
-                    </div>
-                  ))}
-                </div>
-              ))}
-              <div className="foot">Run-out times are estimates at your current pace.</div>
-            </div>
-          )}
+
         </div>
       )}
 
+      {menu === 'limits' && (
+        <div className="menu limits-pop" role="dialog" aria-label="Limits" style={{ ...menuStyle, width: 340, maxWidth: 'calc(100vw - 32px)' }}>
+          <div className="label menu-head"><span className="grow">Limits</span><button type="button" className="menu-close" aria-label="Close limits" onClick={() => setMenu(null)}><Icon name="close" size={16} /></button></div>
+          {(limits || []).map((p) => (
+            <div key={`${p.provider}:${p.account ?? ''}`} className="lp-agent">
+              <div className="lp-name">{p.name}{p.account && <span className="faint"> {p.account}</span>}{p.plan && <span className="faint"> {p.plan}</span>}</div>
+              {p.windows.length === 0 && <div className="lp-none">{p.note || 'No limits reported yet.'}</div>}
+              {p.windows.map((w, i) => (
+                <div key={i} className="lp-row">
+                  <span className="lp-label ellipsis" title={w.label}>{w.label}</span>
+                  <span className="meter lp-meter" aria-hidden="true">{w.leftPct != null && <span className={leftTone(w.leftPct)} style={{ width: `${Math.max(0, Math.min(100, w.leftPct))}%` }} />}</span>
+                  <span className={`lp-pct ${leftTone(w.leftPct)}`}>{w.leftPct == null ? '-' : `${Math.round(w.leftPct)}%`}</span>
+                  {(w.runsOutAt || w.resetsAt) && <span className="lp-when">{w.runsOutAt ? `Runs out ~${when(w.runsOutAt)}` : `Resets ${when(w.resetsAt)}`}</span>}
+                </div>
+              ))}
+            </div>
+          ))}
+          <div className="foot">Run-out times are estimates at your current pace.</div>
+        </div>
+      )}
       {menu === 'folder' && (
         <div className="menu" role="menu" aria-label="Folder" style={{ ...menuStyle, width: 320, maxHeight: 360, overflowY: 'auto' }}>
           <div className="label">Run in</div>
@@ -1063,7 +1073,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             </button>
           )}
           {compactAvailable && <button type="button" className="icon-btn" ref={compactTrigger}
-            aria-label="Compact context" title="Compact context" disabled={compactBlocked}
+            aria-label="Compact context" title={compactReason || 'Compact context'} disabled={compactBlocked}
             onClick={() => setCompactConfirm(true)}><Icon name="compact" size={17} /></button>}
           {levels.length > 0 && <button type="button" className="model-btn effort-btn" ref={effortTrigger}
             aria-label={effort ? effortLabel(effort) : 'Select effort'}
