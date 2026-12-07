@@ -334,9 +334,12 @@ export class LocalSource implements Source {
     // (the same rule the Remote session list uses).
     for (const h of hosted.sessions || []) {
       const existing = chats.find((chat) => chat.id === h.session_id);
-      if (existing && h.agent === 'generic-cli') {
+      if (existing) {
+        existing.managed = true;
         existing.hostedId = h.session_id;
-        existing.workspace = h.repo_path;
+        // Only when the host actually knows a folder: an empty one would replace the chat's
+        // own workspace with nothing, and the chat then looks like it belongs nowhere.
+        if (h.repo_path) existing.workspace = h.repo_path;
       }
       if (
         existing
