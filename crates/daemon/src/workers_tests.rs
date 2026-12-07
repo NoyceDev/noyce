@@ -900,22 +900,26 @@ async fn a_worker_is_refused_when_its_agent_cannot_reach_the_folder() {
         StartError::Refused { message, .. } => message,
     };
     assert!(why.contains("Debian") && why.contains("Ubuntu"), "{why}");
-    // The host agent cannot open a bare Linux folder either.
-    let linux = rig
-        .supervisor
-        .start(StartRequest {
-            lead_id: "lead-1".into(),
-            agent: "claude-code".into(),
-            task: "Do the thing".into(),
-            repo_path: "/home/a/proj".into(),
-        })
-        .await
-        .expect_err("a Windows agent cannot open a Linux-only folder");
-    assert!(
-        matches!(&linux, StartError::Invalid(why) if why.contains("Linux folder")),
-        "{linux:?}"
-    );
-    // A normal Windows repository is unaffected.
+    // On a Windows host a bare Linux folder is out of reach too. On a macOS or Linux host the
+    // same path is an ordinary local folder, so this half is about the host, not the path.
+    #[cfg(windows)]
+    {
+        let linux = rig
+            .supervisor
+            .start(StartRequest {
+                lead_id: "lead-1".into(),
+                agent: "claude-code".into(),
+                task: "Do the thing".into(),
+                repo_path: "/home/a/proj".into(),
+            })
+            .await
+            .expect_err("a Windows agent cannot open a Linux-only folder");
+        assert!(
+            matches!(&linux, StartError::Invalid(why) if why.contains("Linux folder")),
+            "{linux:?}"
+        );
+    }
+    // The repository this rig actually works in is unaffected, on every platform.
     assert!(
         noyce_core::wsl::workspace_in_origin(&rig.repo.to_string_lossy(), "").is_ok(),
         "a plain repository is still allowed"

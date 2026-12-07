@@ -87,9 +87,11 @@ pub fn workspace_in_origin(path: &str, origin: &str) -> Result<String, String> {
     }
     let in_distro = distro_of(trimmed);
     let Some(target) = origin.strip_prefix("wsl:") else {
-        // The Windows host. It reaches its own drives, and a distro's files over the WSL share,
-        // but never a bare Linux path: that names a folder only the distro itself can see.
-        if trimmed.starts_with('/') {
+        // The host this copy of Noyce runs on. A Windows host reaches its own drives and a
+        // distro's files over the WSL share, but never a bare Linux path: that names a folder
+        // only the distro itself can see. On a macOS or Linux host the very same path is just
+        // a local folder, so the rule is about the host, not about the shape of the path.
+        if cfg!(windows) && trimmed.starts_with('/') {
             return Err(format!(
                 "{trimmed} is a Linux folder, and this agent runs on Windows. Pick the agent in the WSL distro that holds the folder, or choose a folder on a Windows drive."
             ));
@@ -176,7 +178,16 @@ mod tests {
             workspace_in_origin(r"\\wsl.localhost\Ubuntu\home\a", ""),
             Ok(r"\\wsl.localhost\Ubuntu\home\a".to_owned())
         );
-        assert!(workspace_in_origin("/home/a/proj", "").is_err());
+        // A bare Linux path is out of reach from a Windows host, and is an ordinary local
+        // folder on a macOS or Linux one. The host decides, not the shape of the path.
+        if cfg!(windows) {
+            assert!(workspace_in_origin("/home/a/proj", "").is_err());
+        } else {
+            assert_eq!(
+                workspace_in_origin("/home/a/proj", ""),
+                Ok("/home/a/proj".to_owned())
+            );
+        }
 
         // Inside a distro: its own share becomes a Linux path, a Windows drive becomes /mnt.
         assert_eq!(
