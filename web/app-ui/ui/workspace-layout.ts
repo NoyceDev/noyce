@@ -821,7 +821,15 @@ export function movePane(layout: Layout, pane: WorkspacePane, target: WorkspaceP
   const cols = covering.map((c) => c.col);
   const atSide = (c: GridCell) => c.col === Math.min(...cols) || c.col === Math.max(...cols);
   for (const c of grid.cells) {
-    if (c !== targetCell && covering.includes(c) && (atSide(c) || c.row + c.rowSpan > insertRow)) c.rowSpan += 1;
+    if (c === targetCell) {
+      // The target gives up the room the new cell takes in its own column. One that reaches
+      // past the new row is shortened to stop there; stretching it over the new row instead
+      // would leave the two sharing a column, which is no place to put anything.
+      if (placement === 'top') c.row += 1;
+      else if (c.row + c.rowSpan > insertRow) c.rowSpan = insertRow - c.row;
+      continue;
+    }
+    if (covering.includes(c) && (atSide(c) || c.row + c.rowSpan > insertRow)) c.rowSpan += 1;
     else if (c.row >= insertRow) c.row += 1;
     else if (c.row + c.rowSpan > insertRow) c.rowSpan += 1;
   }
