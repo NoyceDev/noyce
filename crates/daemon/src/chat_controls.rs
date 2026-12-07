@@ -44,7 +44,28 @@ pub(crate) async fn command(db: &Arc<Mutex<Database>>, request: &Value) -> Value
     .ok()
     .flatten();
     if request["type"] == "chat_controls" {
-        return json!({"type":"chat_controls","session_id":id,"compact":host.is_some()});
+        // Capability and readiness are separate answers. Whether this agent can compact at all
+        // decides if the control belongs in the composer; whether it is idle right now decides
+        // if pressing it would do anything. Reporting only the first is what put an enabled
+        // button in front of a session that then refused the command.
+        let Some(record) = host else {
+            return json!({
+                "type": "chat_controls", "session_id": id, "compact": false,
+                "ready": false,
+                "reason": "This chat has no active agent that supports compacting. Resume it first.",
+            });
+        };
+        let ready = crate::conversation_accepts_prompt(db, id)
+            .await
+            .unwrap_or(false);
+        return json!({
+            "type": "chat_controls", "session_id": id, "compact": true,
+            "ready": ready,
+            "agent": record.agent,
+            "reason": if ready { Value::Null } else {
+                json!("The agent is working or waiting for approval. Compacting is available once it is idle.")
+            },
+        });
     }
     let Some(host) = host else {
         return json!({"type":"error","message":"This chat has no active agent that supports compacting. Resume it first."});

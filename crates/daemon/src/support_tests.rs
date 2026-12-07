@@ -87,14 +87,46 @@ fn keeps_only_the_reply_email() {
 
 #[test]
 fn removes_home_directory_user_names() {
-    let out = r(
-        "/home/alice/proj/a.rs C:\\Users\\Wahaj\\AppData\\x /Users/sam/code /mnt/c/Users/Wahaj/Documents {\"p\":\"C:\\\\Users\\\\Wahaj\\\\x\"}",
-    );
-    assert!(!out.to_lowercase().contains("wahaj"), "{out}");
+    // A name that is not this machine's own user. The real home folder is replaced with `~`
+    // before the `C:\Users\NAME\` rule runs, so hard-coding a name that happens to be the user
+    // running the tests would assert the wrong shape on that machine only.
+    let home = noyce_platform::user_home_dir();
+    let own = home
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let other = if own.eq_ignore_ascii_case("Dana") {
+        "Jordan"
+    } else {
+        "Dana"
+    };
+    let out = r(&format!(
+        "/home/alice/proj/a.rs C:\\Users\\{other}\\AppData\\x /Users/sam/code /mnt/c/Users/{other}/Documents {{\"p\":\"C:\\\\Users\\\\{other}\\\\x\"}}",
+    ));
+    assert!(!out.to_lowercase().contains(&other.to_lowercase()), "{out}");
     assert!(!out.contains("sam") && !out.contains("alice"), "{out}");
     assert!(out.contains("/home/[user]/proj/a.rs"), "{out}");
-    assert!(out.contains("C:\\Users\\[user]\\AppData"));
-    assert!(out.contains("/mnt/c/Users/[user]/Documents"));
+    assert!(out.contains("C:\\Users\\[user]\\AppData"), "{out}");
+    assert!(out.contains("/mnt/c/Users/[user]/Documents"), "{out}");
+    assert!(
+        out.contains("{\"p\":\"C:\\\\Users\\\\[user]\\\\x\"}"),
+        "{out}"
+    );
+}
+
+#[test]
+fn removes_the_real_home_folder_whatever_it_is_called() {
+    let home = noyce_platform::user_home_dir();
+    let home = home.to_string_lossy();
+    if home.len() <= 3 || home == "." {
+        return;
+    }
+    let out = r(&format!("opened {home}/notes.txt just now"));
+    assert!(!out.contains(home.as_ref()), "{out}");
+    assert!(
+        out.contains("~/notes.txt") || out.contains("[user]"),
+        "{out}"
+    );
 }
 
 #[test]
