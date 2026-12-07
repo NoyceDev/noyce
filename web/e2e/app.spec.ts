@@ -198,6 +198,7 @@ test('on a desktop the chat header keeps its controls and the chat menu stays a 
 
 test('home greets, lists projects with their chats and offers a composer', async ({ page, openApp }) => {
   await openApp();
+  await expect(page.getByRole('region', { name: 'Running', exact: true })).toHaveCount(0);
   await expect(page.getByRole('heading', { level: 1 })).toContainText('What are we building');
   await expect(page.getByRole('navigation', { name: 'Projects and chats' })).toContainText('sample-project');
   await expect(page.getByRole('textbox', { name: 'Message' })).toBeVisible();
@@ -210,7 +211,8 @@ test('the agent menu shows limits for every agent', async ({ page, openApp }) =>
   const menu = page.getByRole('menu', { name: 'Agent' });
   await expect(menu).toBeVisible();
   await menu.getByRole('button', { name: 'Limits for every agent' }).click();
-  await expect(page.getByLabel('Limits')).toContainText('Codex');
+  await expect(menu).toBeHidden();
+  await expect(page.getByRole('dialog', { name: 'Limits', exact: true })).toContainText('Codex');
   await page.keyboard.press('Escape');
   await expect(menu).toBeHidden();
 });

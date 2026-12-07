@@ -17,6 +17,8 @@ for (const width of [1200, 390]) {
       if (url.pathname === '/api/v1/sessions') return route.fulfill({ json: { sessions: [{ id: 'monitor-chat', title: 'Monitor tests', agent: 'codex', repo_path: '/workspace/test', managed: true }] } });
       if (url.pathname === '/api/v1/command') {
         const request = route.request().postDataJSON();
+        if (request.type === 'setup') return route.fulfill({ json: { type: 'setup', blocker: 'permission', agent: 'Codex', busy: null } });
+        if (request.type === 'media') return route.fulfill({ json: { type: 'media', status: { supported: true, players: [], now: { player: 'test', player_name: 'Music', title: 'A very long song title '.repeat(20), artist: 'A long artist name', playing: true } } } });
         if (request.type === 'running') return route.fulfill({ json: unavailable ? { type: 'error', message: 'Inspection unavailable' } : {
           type: 'running', observed_at: '2026-12-06T10:01:00Z', chats: [{ session_id: 'monitor-chat', agent: 'codex',
             tasks_notice: 'Background task status unknown: this agent has no verified job lifecycle schema.',
@@ -30,17 +32,21 @@ for (const width of [1200, 390]) {
       return route.fulfill({ status: 404 });
     });
     await page.goto(origin);
-    const running = page.getByRole('region', { name: 'Running', exact: true });
-    await expect(running.getByText('Run checks')).toBeVisible();
-    await expect(running.getByText('127.0.0.1:3000')).toBeVisible();
-    await expect(running.getByText(/60 s.*estimated/)).toBeVisible();
-    const monitorBox = await running.boundingBox();
-    const composerBox = await page.locator('.composer-wrap').boundingBox();
-    const contentBottom = await running.locator('li').last().evaluate(el => el.getBoundingClientRect().bottom);
-    expect(contentBottom).toBeLessThanOrEqual(composerBox!.y);
-    expect(monitorBox!.y + monitorBox!.height).toBeLessThanOrEqual(composerBox!.y);
-    await running.getByRole('button', { name: 'Open chat' }).click();
+    const media = page.locator('.media');
+    await expect(media).toBeVisible();
+    const mediaBounds = await media.boundingBox();
+    const nextBounds = await media.getByRole('button', { name: 'Next track', exact: true }).boundingBox();
+    expect(nextBounds!.x + nextBounds!.width).toBeLessThanOrEqual(mediaBounds!.x + mediaBounds!.width + 1);
+    await expect(page.getByRole('region', { name: 'Running', exact: true })).toHaveCount(0);
+    await page.locator('.model-btn').click();
+    await page.getByRole('button', { name: 'Limits for every agent' }).click();
+    await expect(page.getByRole('menu', { name: 'Agent', exact: true })).toBeHidden();
+    await expect(page.getByRole('dialog', { name: 'Limits', exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await page.evaluate(() => { location.hash = '/chat/monitor-chat'; });
     const chatMonitor = page.getByRole('group', { name: 'Running in this chat' });
+    await expect(page.getByRole('alert').filter({ hasText: 'waiting for your permission' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Answer in terminal' })).toBeVisible();
     await chatMonitor.locator('summary').click();
     await expect(chatMonitor.getByText('node')).toBeVisible();
     live = false;
@@ -52,6 +58,7 @@ for (const width of [1200, 390]) {
     await expect(chatMonitor.getByText(/Inspection unavailable/)).toBeVisible();
     await expect(chatMonitor.getByText('127.0.0.1:3000')).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+    await page.screenshot({ path: `test-results/home-media-${width}.png` });
     await page.unrouteAll({ behavior: 'ignoreErrors' });
   });
 }
@@ -76,8 +83,7 @@ test('real daemon projects ingested background tasks without exposing results', 
       return data.chats?.[0]?.tasks?.[0]?.state;
     }, { timeout: 30000 }).toBe('completed');
     await page.goto(daemon.consoleUrl);
-    await expect(page.getByRole('region', { name: 'Running', exact: true }).getByText('Run checks')).toBeVisible();
-    await page.getByRole('region', { name: 'Running', exact: true }).getByRole('button', { name: 'Open chat' }).click();
+    await page.locator('.chat-row').first().click();
     const monitor = page.getByRole('group', { name: 'Running in this chat' });
     await monitor.locator('summary').click();
     await expect(monitor.getByText(/completed/)).toBeVisible();
