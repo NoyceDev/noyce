@@ -2095,7 +2095,7 @@ function BrowserRow({ chatId, previewUrl, hidden, onBrowser }: { chatId: string;
  */
 const STARTING_MS = 90_000;
 
-/** A chat's subagents: a live count on the summary, active ones first, quiet ones behind "Show all". */
+/** A chat's subagents: a live count on the summary, active ones first, finished ones behind "Show all". */
 function SubagentList({ subagents, onOpenChat }: { subagents: ChatT[]; onOpenChat: (id: string) => void }) {
   const [showAll, setShowAll] = useState(false);
   // A subagent that has just been handed its task has not reported anything yet, so its stored
@@ -2107,7 +2107,7 @@ function SubagentList({ subagents, onOpenChat }: { subagents: ChatT[]; onOpenCha
   const working = subagents.filter((c) => c.state === 'running').length;
   const waiting = subagents.filter((c) => c.state === 'waiting').length;
   const active = subagents.filter(isActive).sort((a, b) => (a.state === b.state ? 0 : a.state === 'running' ? -1 : 1));
-  const quiet = subagents.filter((c) => !isActive(c)).sort((a, b) => String(b.lastAt).localeCompare(String(a.lastAt)));
+  const finished = subagents.filter((c) => !isActive(c)).sort((a, b) => String(b.lastAt).localeCompare(String(a.lastAt)));
   const row = (c: ChatT) => (
     <button key={c.id} type="button" className="ov-row" onClick={() => onOpenChat(c.id)}>
       <span className={`dot ${dotState(c)}`} aria-hidden="true" />
@@ -2124,12 +2124,10 @@ function SubagentList({ subagents, onOpenChat }: { subagents: ChatT[]; onOpenCha
       </summary>
       {active.map(row)}
       {active.length === 0 && <p className="small sub-none">None are working right now.</p>}
-      {quiet.length > 0 && (
+      {finished.length > 0 && (
         <details className="sub-all" open={showAll} onToggle={(e) => setShowAll((e.currentTarget as HTMLDetailsElement).open)}>
-          {/* "Quiet", not "finished": a transcript often just stops, and Noyce is not told that
-              a subagent completed its work. Saying so would be claiming something unobserved. */}
-          <summary className="btn sm ghost"><Icon name="chevronDown" size={14} /> {showAll ? 'Hide quiet' : `Show all · ${quiet.length} quiet`}</summary>
-          {showAll && quiet.map(row)}
+          <summary className="btn sm ghost"><Icon name="chevronDown" size={14} /> {showAll ? 'Hide finished' : `Show all · ${finished.length} finished`}</summary>
+          {showAll && finished.map(row)}
         </details>
       )}
     </details>
