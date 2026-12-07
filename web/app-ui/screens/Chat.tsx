@@ -490,6 +490,10 @@ function useConversation({ source, chat, limits, onChanged, focusEventId = null,
   const setup = hostSetup?.nativeTerminal && !hostSetup.blocker && chat.state === 'waiting' && approvals.length === 0
     ? { ...hostSetup, blocker: 'setup' as const }
     : hostSetup;
+  // The protocol host says the turn is over. Only trust that against a message just sent when
+  // the reading was taken after it: an older `busy: false` describes the turn before this one,
+  // and acting on it hid the Working line and the Stop button for a whole poll interval.
+  const settled = setup?.busy === false && setup.at > (sentAt ?? 0);
   const [toast, setToast, toastFading] = useTransientNotice();
   const mention = useMemo(() => mentionFiles(source, chat.id), [source, chat.id]);
 
@@ -739,7 +743,7 @@ function useConversation({ source, chat, limits, onChanged, focusEventId = null,
   return {
     messages, view, loaded, load, loadOlder, more, loadError, scroller, atBottom, approvals, deciding, decide, answer,
     setApproveScope, visibleScope, endingApprovalSession, setEndingApprovalSession, error, setError, toast, setToast,
-    toastFading, setup, reloadSetup, mention, watchOnly, chatOrigin, agentLimits, next, switching, setSwitching,
+    toastFading, setup, settled, reloadSetup, mention, watchOnly, chatOrigin, agentLimits, next, switching, setSwitching,
     pendingHandoff, setPendingHandoff, beginSwitch, act,
     sentAt, setSentAt, setPending, pendingNow, pendingMarks, repliesAtSend, sendId, busy, isOffline,
   };
@@ -771,7 +775,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
     setApproveScope, visibleScope, endingApprovalSession, setEndingApprovalSession, error, setError, toast, setToast,
     toastFading, setup, reloadSetup, mention, watchOnly, chatOrigin, agentLimits, next, switching,
     pendingHandoff, setPendingHandoff, beginSwitch, act,
-    sentAt, setSentAt, setPending, pendingNow, pendingMarks, repliesAtSend, sendId, busy, isOffline,
+    sentAt, setSentAt, setPending, pendingNow, pendingMarks, repliesAtSend, sendId, busy, isOffline, settled,
   } = conv;
   const offlineAt = isOffline ? source.dataAsOf?.(chat.id) : undefined;
   const offlineStamp = offlineAt ? stamp(offlineAt) : '';
@@ -825,7 +829,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
             </div>
           ))}
 
-          {(chat.state === 'running' || sentAt !== null) && approvals.length === 0 && !setup?.blocker && messages !== null && <Working source={source} chat={chat} messages={messages} />}
+          {(chat.state === 'running' || sentAt !== null) && !settled && approvals.length === 0 && !setup?.blocker && messages !== null && <Working source={source} chat={chat} messages={messages} />}
           {approvals.map((a) => a.questions?.length ? (
             <QuestionCard key={a.id} approval={a} busy={deciding.has(a.id)} onAnswer={(answers) => answer(a.id, answers)}
               onSkip={() => decide(a.id, false, false)} />
@@ -951,7 +955,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
             onEndSession: () => setEndingApprovalSession(true),
           } : undefined}
           placeholder={isOffline ? 'Offline, read-only while your desktop is off' : 'Reply, @ to mention files, / for commands'}
-          running={chat.state === 'running' && !setup?.blocker}
+          running={chat.state === 'running' && !settled && !setup?.blocker}
           sendBlocked={Boolean(setup?.blocker) || isOffline}
           onStop={() => void act(() => source.interrupt(chat.id), 'interrupt')}
           stopping={busy.busy('interrupt')}
@@ -2084,19 +2088,31 @@ function BrowserRow({ chatId, previewUrl, hidden, onBrowser }: { chatId: string;
   </button>;
 }
 
-/** A chat's subagents: a live count on the summary, active ones first, finished ones behind "Show all". */
+/**
+ * How long after its last event a silent subagent is still treated as starting rather than
+ * quiet. A subagent is created, then reports nothing until its first turn produces output,
+ * which is comfortably inside this.
+ */
+const STARTING_MS = 90_000;
+
+/** A chat's subagents: a live count on the summary, active ones first, quiet ones behind "Show all". */
 function SubagentList({ subagents, onOpenChat }: { subagents: ChatT[]; onOpenChat: (id: string) => void }) {
   const [showAll, setShowAll] = useState(false);
-  const isActive = (c: ChatT) => c.state === 'running' || c.state === 'waiting';
+  // A subagent that has just been handed its task has not reported anything yet, so its stored
+  // state is idle. Idle is "nothing is being observed", not "the work is done": calling it
+  // finished told people three agents had completed in the second they were started. Until a
+  // subagent has been quiet for longer than a turn takes to begin, it counts as starting.
+  const starting = (c: ChatT) => c.state === 'idle' && Date.now() - Date.parse(c.lastAt) < STARTING_MS;
+  const isActive = (c: ChatT) => c.state === 'running' || c.state === 'waiting' || starting(c);
   const working = subagents.filter((c) => c.state === 'running').length;
   const waiting = subagents.filter((c) => c.state === 'waiting').length;
   const active = subagents.filter(isActive).sort((a, b) => (a.state === b.state ? 0 : a.state === 'running' ? -1 : 1));
-  const finished = subagents.filter((c) => !isActive(c)).sort((a, b) => String(b.lastAt).localeCompare(String(a.lastAt)));
+  const quiet = subagents.filter((c) => !isActive(c)).sort((a, b) => String(b.lastAt).localeCompare(String(a.lastAt)));
   const row = (c: ChatT) => (
     <button key={c.id} type="button" className="ov-row" onClick={() => onOpenChat(c.id)}>
       <span className={`dot ${dotState(c)}`} aria-hidden="true" />
       <span className="grow ellipsis">{c.title}</span>
-      <span className="meta">{c.state === 'running' ? 'working' : c.state === 'waiting' ? 'waiting' : ago(c.lastAt)}</span>
+      <span className="meta">{c.state === 'running' ? 'working' : c.state === 'waiting' ? 'waiting' : starting(c) ? 'starting' : ago(c.lastAt)}</span>
     </button>
   );
   return (
@@ -2108,10 +2124,12 @@ function SubagentList({ subagents, onOpenChat }: { subagents: ChatT[]; onOpenCha
       </summary>
       {active.map(row)}
       {active.length === 0 && <p className="small sub-none">None are working right now.</p>}
-      {finished.length > 0 && (
+      {quiet.length > 0 && (
         <details className="sub-all" open={showAll} onToggle={(e) => setShowAll((e.currentTarget as HTMLDetailsElement).open)}>
-          <summary className="btn sm ghost"><Icon name="chevronDown" size={14} /> {showAll ? 'Hide finished' : `Show all · ${finished.length} finished`}</summary>
-          {showAll && finished.map(row)}
+          {/* "Quiet", not "finished": a transcript often just stops, and Noyce is not told that
+              a subagent completed its work. Saying so would be claiming something unobserved. */}
+          <summary className="btn sm ghost"><Icon name="chevronDown" size={14} /> {showAll ? 'Hide quiet' : `Show all · ${quiet.length} quiet`}</summary>
+          {showAll && quiet.map(row)}
         </details>
       )}
     </details>
