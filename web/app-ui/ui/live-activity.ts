@@ -1,0 +1,53 @@
+import type { Chat } from '../data/source';
+
+export type LiveTask = {
+  id: string;
+  label: string;
+  state: string;
+  elapsed_seconds: number | null;
+};
+
+const STARTING_MS = 90_000;
+const INACTIVE_TASK_STATES = new Set(['completed', 'done', 'finished', 'stopped', 'failed', 'cancelled', 'canceled']);
+
+/** Returns subagents that are currently working, waiting on input, or just started. */
+export function activeSubagentsForChat(subagents: Chat[], now: number = Date.now()): Chat[] {
+  const isStarting = (c: Chat) => {
+    if (c.state !== 'idle' || !c.lastAt) return false;
+    const at = Date.parse(c.lastAt);
+    return Number.isFinite(at) && now - at < STARTING_MS;
+  };
+  return subagents
+    .filter((c) => c.state === 'running' || c.state === 'waiting' || isStarting(c))
+    .sort((a, b) => {
+      const rank = (c: Chat) => (c.state === 'running' ? 0 : c.state === 'waiting' ? 1 : 2);
+      return rank(a) - rank(b);
+    });
+}
+
+/** Filters background tasks to active ones only, omitting finished or stopped entries. */
+export function activeTasksForChat(tasks: LiveTask[]): LiveTask[] {
+  return tasks.filter((t) => !INACTIVE_TASK_STATES.has(t.state.toLowerCase()));
+}
+
+/** Concise label for the bottom live activity pill. */
+export function liveActivityPillLabel(subagentCount: number, taskCount: number): string {
+  if (subagentCount <= 0 && taskCount <= 0) return '';
+  const subPart = subagentCount > 0 ? `${subagentCount} ${subagentCount === 1 ? 'subagent' : 'subagents'}` : '';
+  const taskPart = taskCount > 0 ? `${taskCount} ${taskCount === 1 ? 'background task' : 'background tasks'}` : '';
+  if (subPart && taskPart) return `${subPart} · ${taskPart} running`;
+  return `${subPart || taskPart} running`;
+}
+
+/** Formats elapsed seconds compactly for the live activity modal, omitting unknown values. */
+export function formatElapsedSeconds(seconds: number | null | undefined): string {
+  if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return '';
+  const total = Math.floor(seconds);
+  if (total < 60) return `${total}s`;
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  if (total < 3600) return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
+  const hours = Math.floor(total / 3600);
+  const remMins = Math.floor((total % 3600) / 60);
+  return remMins > 0 ? `${hours}h ${remMins}m` : `${hours}h`;
+}

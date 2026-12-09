@@ -102,6 +102,12 @@ export interface Chat {
   hibernated?: boolean;
   /** Resident memory freed when hibernated, in bytes, if measurable. */
   freedMemoryBytes?: number | null;
+  /** How `Send now` delivers into an active turn: background, steer, or interrupt. */
+  sendNowMode?: string;
+  /** True when the session host can move the active foreground task to the background. */
+  canBackground?: boolean;
+  /** Read-only messages queued inside the agent's own terminal UI. */
+  nativeQueue?: { id: string; text: string }[];
 }
 
 export interface HibernationSettings {

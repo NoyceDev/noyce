@@ -629,6 +629,8 @@ a.btn { text-decoration: none; cursor: pointer; }
 .overview .ov-row > .meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* End Overview section bodies */
 .ov-queued { margin: 0; padding: 6px 10px; color: var(--text-2); }
+.ov-label-row { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); padding-right: 10px; }
+.ov-badge { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--raised); color: var(--muted); font-size: var(--t-micro); line-height: 1; }
 .grow { flex: 1; min-width: 0; }
 .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .add { color: var(--ok); font-size: var(--t-small); }
@@ -3787,6 +3789,35 @@ details.running-monitor { flex: 0 0 auto; max-height: 40%; overflow-y: auto; }
 @media (max-width: 899px), (pointer: coarse) { .running-monitor summary { min-height: 44px; align-content: center; } }
 
 .home > .running-monitor, .home > .composer-wrap { flex-shrink: 0; }
+
+/* Live activity pill + modal above chat composer */
+.live-activity-bar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s2); margin-bottom: var(--s2); }
+.live-activity-pill { display: inline-flex; align-items: center; gap: 7px; height: 28px; max-width: 100%; padding: 0 11px; border: 1px solid var(--line); border-radius: 999px; background: var(--raised); color: var(--text-2); font: inherit; font-size: var(--t-small); cursor: pointer; transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease; }
+.live-activity-pill:hover { background: var(--hover); border-color: var(--line-strong); color: var(--text); }
+.live-activity-pill:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.live-activity-pill-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.live-activity-modal { width: min(460px, calc(100vw - 32px)); max-height: min(560px, 80dvh); display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+.live-activity-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); padding: var(--s3) var(--s4); border-bottom: 1px solid var(--line); }
+.live-activity-head h2 { margin: 0; font-size: var(--t-body); font-weight: 600; }
+.live-activity-close { min-width: 28px; padding: 0 6px; }
+.live-activity-body { overflow-y: auto; padding: var(--s3) var(--s4) var(--s4); display: flex; flex-direction: column; gap: var(--s4); }
+.live-activity-group h3 { margin: 0 0 var(--s2); font-size: var(--t-micro); font-weight: 600; color: var(--faint); text-transform: uppercase; letter-spacing: 0.04em; }
+.live-activity-list { display: flex; flex-direction: column; gap: 2px; }
+.live-activity-row { display: flex; align-items: center; gap: var(--s2); width: 100%; min-height: 36px; padding: 6px 8px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text); font: inherit; font-size: var(--t-small); text-align: left; cursor: pointer; transition: background 0.12s ease; }
+.live-activity-row:hover { background: var(--hover); }
+.live-activity-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.live-activity-row.static { cursor: default; }
+.live-activity-row.static:hover { background: transparent; }
+.live-activity-name { flex: 1; min-width: 0; font-weight: 500; }
+.live-activity-meta { flex: none; color: var(--muted); font-size: var(--t-micro); }
+.live-activity-time { flex: none; color: var(--faint); font-size: var(--t-micro); font-variant-numeric: tabular-nums; }
+@media (pointer: coarse) {
+  .live-activity-pill { min-height: 36px; }
+  .live-activity-row { min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .live-activity-pill, .live-activity-row { transition: none; }
+}
 /* Long-chat handoff summary dialog */
 .handoff-modal { width: min(520px, calc(100vw - 32px)); display: flex; flex-direction: column; gap: var(--s3); }
 .handoff-choices { display: flex; flex-direction: column; gap: var(--s2); }

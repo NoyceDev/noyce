@@ -1,4 +1,4 @@
-import { attachmentPreviewKind, collectSessionSources } from '../shell/sources';
+import { attachmentPreviewKind, collectSessionSources, splitAttachmentsText } from '../shell/sources';
 import { OpenExternalFile } from '../ui/OpenExternalFile';
 import { openLink } from '../ui/links';
 import { isRemoteChat } from '../shell/RemoteSession';
@@ -21,6 +21,7 @@ import { MonacoEditor, type MonacoDiagnostic } from '../ui/MonacoEditor';
 import { saveToDevice } from '../ui/save';
 import { LoadError, LoadingState, SkRows } from '../ui/Skeleton';
 import { unwrapWholePaste } from '../ui/side-chat';
+import { normalizeNativeQueue, sendAllQueued, sendNowLabel, type NativeQueueItem } from '../ui/queue';
 
 const str = (v: unknown, fallback = '') => (typeof v === 'string' ? v : fallback);
 
@@ -815,11 +816,14 @@ const localInput = (seconds: number) => { const d = new Date(seconds * 1000); re
 
 export function QueueSection({ source, chat }: { source: Source; chat: Chat }) {
   const [items, setItems] = useState<Scheduled[] | null>(null);
+  const [nativeItems, setNativeItems] = useState<NativeQueueItem[]>(() => chat.nativeQueue ?? []);
+  const [sendNowMode, setSendNowMode] = useState<string | undefined>(chat.sendNowMode);
   const [loadFailed, setLoadFailed] = useState(false);
   const loadSequence = useRef(0);
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const [draftAt, setDraftAt] = useState('');
+  const [sendingAll, setSendingAll] = useState(false);
   const [error, setError] = useState('');
   const load = useCallback(() => {
     const sequence = ++loadSequence.current;
@@ -827,10 +831,16 @@ export function QueueSection({ source, chat }: { source: Source; chat: Chat }) {
       .then((r) => {
         if (sequence !== loadSequence.current) return;
         setItems(((r.messages as Scheduled[]) || []).filter((m) => m.status === 'pending' || m.status === 'queued').reverse());
+        if (typeof r.send_now_mode === 'string') setSendNowMode(r.send_now_mode);
+        else if (chat.sendNowMode) setSendNowMode(chat.sendNowMode);
+        setNativeItems(normalizeNativeQueue(r.native_queue ?? chat.nativeQueue));
         setLoadFailed(false);
       })
       .catch(() => { if (sequence === loadSequence.current) setLoadFailed(true); });
-  }, [source, chat.id]);
+  }, [source, chat.id, chat.nativeQueue, chat.sendNowMode]);
+  useEffect(() => {
+    setNativeItems(chat.nativeQueue ?? []);
+  }, [chat.nativeQueue]);
   useEffect(() => {
     const refresh = () => { void load(); };
     window.addEventListener('noyce:queue-changed', refresh);
@@ -857,9 +867,32 @@ export function QueueSection({ source, chat }: { source: Source; chat: Chat }) {
       req.type === 'send_now' && /unsupported/i.test(e.message) ? 'Update Noyce on your computer to use Send now.' : e.message,
     ));
   };
+  const handleSendAll = () => {
+    if (!items || items.length < 2 || sendingAll) return;
+    setError('');
+    setSendingAll(true);
+    void sendAllQueued((req, reply) => source.command(req, reply), chat.id, items)
+      .then(() => load())
+      .catch((e: Error) => setError(e.message))
+      .finally(() => setSendingAll(false));
+  };
+  const sendNow = sendNowLabel(sendNowMode ?? chat.sendNowMode);
   return (
     <>
-      <div className="ov-label">Queued</div>
+      <div className="ov-label-row">
+        <div className="ov-label">Queued</div>
+        {items && items.length > 1 && (
+          <button
+            type="button"
+            className="btn outline sm"
+            disabled={sendingAll}
+            title="Send all queued messages one by one as separate turns"
+            onClick={handleSendAll}
+          >
+            {sendingAll ? 'Sending...' : 'Send all'}
+          </button>
+        )}
+      </div>
       <LoadingState
         loading={items === null}
         error={loadFailed ? 'the desktop did not answer' : ''}
@@ -868,7 +901,7 @@ export function QueueSection({ source, chat }: { source: Source; chat: Chat }) {
         compact
         skeleton={<SkRows n={2} icon={false} />}
       />
-      {!loadFailed && items?.length === 0 && <p className="ov-empty">Messages you send while the agent works, or schedule for later, wait here.</p>}
+      {!loadFailed && items?.length === 0 && nativeItems.length === 0 && <p className="ov-empty">Messages you send while the agent works, or schedule for later, wait here.</p>}
       {items?.map((q) => {
         const timed = scheduledLater(q);
         const at = Date.parse(draftAt);
@@ -889,13 +922,19 @@ export function QueueSection({ source, chat }: { source: Source; chat: Chat }) {
           <p className="meta">{timed ? `Sends ${when(new Date(q.due_at * 1000).toISOString())}` : 'When the agent is free'}</p>
           <p>{q.text}</p>
           <div className="row-actions" role="group" aria-label="Queued message actions">
-            <button type="button" className="btn outline sm" title="Stop the current turn and send this next" onClick={() => run({ type: 'send_now', session_id: chat.id, id: q.id }, 'send_now_ack')}>Send now</button>
+            <button type="button" className="btn outline sm" title={sendNow.title} onClick={() => run({ type: 'send_now', session_id: chat.id, id: q.id }, 'send_now_ack')}>{sendNow.label}</button>
             <button type="button" className="btn ghost sm" onClick={() => { setEditing(q.id); setDraft(q.text); setDraftAt(timed ? localInput(q.due_at) : ''); }}>Edit</button>
             <button type="button" className="btn ghost sm" onClick={() => run({ type: 'cancel_schedule', session_id: chat.id, id: q.id }, 'cancel_schedule_ack')}>Remove</button>
           </div>
         </div>
         );
       })}
+      {nativeItems.map((q) => (
+        <div key={q.id} className="ov-queued ov-queued-native">
+          <p className="meta"><span className="ov-badge">In terminal</span></p>
+          <p>{q.text}</p>
+        </div>
+      ))}
       {error && <p className="ov-empty" role="alert">{error}</p>}
     </>
   );
@@ -1190,11 +1229,7 @@ export function FolderBrowser({ source, start, onPick, onClose }: { source: Sour
 export function splitAttachments(raw: string): { body: string; files: string[] } {
   // A message Noyce typed into Claude Code comes back as one paste. Show the words without the
   // wrapper (from any agent), and keep its closing tag from reading as the last file path.
-  const text = unwrapWholePaste(raw);
-  const at = text.lastIndexOf('\n\nAttached files:\n');
-  if (at < 0) return { body: text, files: [] };
-  const files = text.slice(at + 18).split('\n').map((l) => l.replace(/^- /, '').trim()).filter(Boolean);
-  return { body: text.slice(0, at), files };
+  return splitAttachmentsText(unwrapWholePaste(raw));
 }
 
 const IMAGE = /\.(png|jpe?g|gif|webp|bmp)$/i;
