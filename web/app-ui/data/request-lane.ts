@@ -31,6 +31,14 @@ export function requestPriority(type: unknown): number {
   return HIGH;
 }
 
+/** Reads that are not in `READ_ONLY` (they need no dedupe) but change nothing on the desktop. */
+const HARMLESS = new Set(['terminal_screen', 'terminal_subscribe', 'terminal_unsubscribe']);
+
+/** True for any request that changes something on the desktop (a prompt, an approval, a launch, keystrokes). */
+export function isWrite(type: unknown): boolean {
+  return typeof type !== 'string' || !(READ_ONLY.has(type) || HARMLESS.has(type));
+}
+
 /** A key for a read that may share an in-flight answer; null for anything else. */
 export function dedupeKey(value: Record<string, unknown>, replyType: string): string | null {
   const type = value.type;

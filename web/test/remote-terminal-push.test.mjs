@@ -121,3 +121,24 @@ test('startTerminalTransport falls back to polling on older desktops without ter
   assert.equal(timers.length, 1);
   assert.equal(timers[0], 350);
 });
+
+test('subscribe carries the screen cursor so output between the two is not lost, and reattach ends the old stream first', async () => {
+  const sent = [];
+  const source = {
+    connection: { capabilities: { platform: 'linux', arch: 'x64', features: { terminal: true, terminal_push: true } } },
+    onTerminalOutput: () => () => {},
+    command: async (req) => {
+      sent.push(req);
+      return req.type === 'terminal_screen' ? { type: 'terminal_screen', terminal_data: [65], cursor: 42, reset: true } : { type: `${req.type}_ack` };
+    },
+  };
+  const transport = startTerminalTransport({ source, sessionId: 's1', getSizing: () => ({}), onFrame: () => {}, onError: () => {} });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(sent.find((r) => r.type === 'terminal_subscribe').after, 42);
+  sent.length = 0;
+  transport.reattach();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.deepEqual(sent.map((r) => r.type), ['terminal_unsubscribe', 'terminal_screen', 'terminal_subscribe']);
+  assert.equal(sent.at(-1).after, 42);
+  transport.stop();
+});

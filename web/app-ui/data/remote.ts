@@ -9,7 +9,7 @@ import { parseHostCapabilities, pickActiveHost, type HostCapabilities, type Pair
 import { offlineChatStore } from './offline-history';
 import { ago } from '../ui/format';
 import { CommandError } from './source';
-import { dedupeKey, requestPriority, RequestLane } from './request-lane';
+import { dedupeKey, isWrite, requestPriority, RequestLane } from './request-lane';
 
 export type LinkState = 'signed-out' | 'finding' | 'no-desktop' | 'approving' | 'connecting' | 'ready' | 'offline';
 
@@ -30,6 +30,12 @@ export const FIRST_RETRY_MS = 2000;
 const DIRECTORY_SHARE_MS = 2000;
 /** The last link that reached ready: lets a cold open try the relay before the account answers. */
 const LAST_LINK_KEY = 'noyce-last-link';
+/**
+ * A link opened from the saved offer may read at once, but writes wait for the account directory
+ * to confirm the desktop. If the directory errors or never answers, they go ahead after this
+ * long: the end-to-end handshake still proves the desktop is the one this phone paired with.
+ */
+export const WRITE_GATE_MS = 10000;
 
 /** What the link needs from the outside; tests replace these. */
 export interface RemoteDeps {
@@ -117,6 +123,9 @@ export class RemoteLink {
   private readonly deps: RemoteDeps;
   private readonly lane = new RequestLane();
   private readonly inflightReads = new Map<string, Promise<Reply>>();
+  private writesOpen = true;
+  private writeWaiters: Array<() => void> = [];
+  private writeGateTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly shared = new Map<string, { at: number; promise: Promise<unknown> }>();
 
   constructor(deps: Partial<RemoteDeps> = {}) { this.deps = { ...defaultDeps, ...deps }; }
@@ -207,10 +216,22 @@ export class RemoteLink {
    */
   request(value: Record<string, unknown>, type: string, match?: (r: Reply) => boolean, timeoutMs = 15000): Promise<Reply> {
     if (this.state !== 'ready') return Promise.reject(new Error('Your desktop is not connected.'));
+    const write = isWrite(value.type);
+    if (write && !this.writesOpen) {
+      return new Promise<void>((resolve) => this.writeWaiters.push(resolve)).then(() => this.request(value, type, match, timeoutMs));
+    }
     const key = dedupeKey(value, type);
     if (key) {
       const open = this.inflightReads.get(key);
       if (open) return open;
+    }
+    if (write) {
+      // What this changes makes any read still in flight out of date: a read asked after it must not join one.
+      this.inflightReads.clear();
+      const sent = this.lane.run(requestPriority(value.type), () => this.dispatch(value, type, match, timeoutMs));
+      const settled = () => this.inflightReads.clear();
+      sent.then(settled, settled);
+      return sent;
     }
     const sent = this.lane.run(requestPriority(value.type), () => this.dispatch(value, type, match, timeoutMs));
     if (key) {
@@ -219,6 +240,19 @@ export class RemoteLink {
       sent.then(forget, forget);
     }
     return sent;
+  }
+
+  private closeWrites() {
+    this.writesOpen = false;
+    if (this.writeGateTimer) clearTimeout(this.writeGateTimer);
+    this.writeGateTimer = setTimeout(() => this.openWrites(), WRITE_GATE_MS);
+  }
+
+  private openWrites() {
+    this.writesOpen = true;
+    if (this.writeGateTimer) clearTimeout(this.writeGateTimer);
+    this.writeGateTimer = null;
+    this.writeWaiters.splice(0).forEach((resolve) => resolve());
   }
 
   private dispatch(value: Record<string, unknown>, type: string, match?: (r: Reply) => boolean, timeoutMs = 15000): Promise<Reply> {
@@ -266,6 +300,8 @@ export class RemoteLink {
       const topics = Array.isArray(reply.topics) ? reply.topics.map(String) : [];
       const deleted = Array.isArray(reply.deleted) ? reply.deleted.map(String) : [];
       const chats = Array.isArray(reply.chats) ? reply.chats.map(String) : undefined;
+      // A read started before this notice describes the old state; a refetch must ask again.
+      this.inflightReads.clear();
       if (topics.length) this.changeListeners.forEach((fn) => fn({ topics, deleted, chats }));
       return;
     }
@@ -392,6 +428,8 @@ export class RemoteLink {
     this.outgoing = Promise.resolve();
     this.incoming = Promise.resolve();
     this.chunks = '';
+    this.openWrites();
+    this.inflightReads.clear();
     let early: { owner: string; room: string; key: string; cancel: () => void } | null = null;
     try {
       const sessionRead = within(this.deps.supabase.auth.getSession(), 10000);
@@ -414,7 +452,7 @@ export class RemoteLink {
       if (epoch !== this.epoch) return;
       if (early) {
         const same = typeof found === 'object' && found !== null && found.offer.room === early.room && found.offer.key === early.key && session.user.id === early.owner;
-        if (same) return;
+        if (same) { this.openWrites(); return; }
         // The directory does not stand behind what the cache said: drop that socket and start over from the directory.
         early.cancel();
         early = null;
@@ -466,8 +504,10 @@ export class RemoteLink {
     const link = { ...offer, owner_id: last.owner, desktop_id: last.desktop };
     if (!this.desktopId) this.desktopId = last.desktop;
     this.set('connecting');
+    // Reads may start as soon as the link is ready; writes wait for the directory to confirm it.
+    this.closeWrites();
     const handle = await this.openSocket(epoch, last.owner, link, saved.proofKey, undefined);
-    return { owner: last.owner, room: offer.room, key: offer.key, cancel: () => { if (this.socket === handle) { this.socket = null; this.channel = null; } handle.close(); } };
+    return { owner: last.owner, room: offer.room, key: offer.key, cancel: () => { if (this.socket === handle) { this.socket = null; this.channel = null; } handle.close(); this.openWrites(); } };
   }
 
   private async openSocket(epoch: number, owner: string, link: DeviceOffer, savedProof: CryptoKey | null, enrollment: Awaited<ReturnType<typeof generateKeyPair>> | undefined): Promise<WebSocket> {
