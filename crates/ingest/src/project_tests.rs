@@ -137,7 +137,7 @@ fn new_batches_record_the_sessions_own_folder_even_when_the_project_merges_folde
         };
         db.commit_batch(&batch.projects, &batch.sessions, &[], &[], &[], &checkpoint)
             .expect("commit");
-        record_cwds(&db, &cwds);
+        record_cwds(&db, &cwds, &[]);
     }
     assert_eq!(
         db.list_projects().expect("projects").len(),

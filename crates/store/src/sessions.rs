@@ -337,6 +337,18 @@ impl Database {
         Ok(())
     }
 
+    /// Records `cwd` only for a session with no folder yet.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the update fails.
+    pub fn record_missing_session_cwd(&self, session_id: &str, cwd: &str) -> Result<(), Error> {
+        self.conn.execute(
+            "UPDATE session SET cwd = ?2 WHERE id = ?1 AND cwd IS NULL",
+            params![session_id, cwd],
+        )?;
+        Ok(())
+    }
+
     /// Records the folder seen in a session's log, unless it is a subfolder of the folder already
     /// recorded: an agent that runs `cd docs` is still working in the folder its chat started in,
     /// so the Files tab, links and resume stay rooted there.

@@ -316,16 +316,21 @@ fn map_wsl_projects(batch: &mut noyce_adapters::ParsedBatch, distro: &str) {
     }
 }
 
-/// Drops folders a Claude Code log reports after the agent ran `cd` elsewhere. Claude stores a
+/// Maps folders a Claude Code log reports back to the folder the chat started in. Claude stores a
 /// chat under `projects/<start folder, encoded>/`, and `claude --resume` finds it only from that
-/// folder, so a folder whose encoding differs from the transcript's directory would break resume.
-fn keep_claude_start_folders(transcript: &Path, cwds: &mut Vec<(String, String)>) {
+/// folder. Folders with no matching ancestor (the agent ran `cd` elsewhere, or Claude shortened a
+/// long name) move out of `cwds` and are returned: they may fill an empty folder, never replace one.
+fn keep_claude_start_folders(
+    transcript: &Path,
+    cwds: &mut Vec<(String, String)>,
+) -> Vec<(String, String)> {
+    let mut unmatched = Vec::new();
     // A subagent's log sits under its parent's folder but may run in its own worktree.
     if transcript
         .components()
         .any(|c| c.as_os_str() == "subagents")
     {
-        return;
+        return unmatched;
     }
     let Some(encoded) = transcript
         .ancestors()
@@ -337,22 +342,25 @@ fn keep_claude_start_folders(transcript: &Path, cwds: &mut Vec<(String, String)>
         .and_then(Path::file_name)
         .map(|name| name.to_string_lossy().into_owned())
     else {
-        return;
+        return unmatched;
     };
-    cwds.retain_mut(
-        |(_, cwd)| match noyce_core::claude_start_folder(cwd, &encoded) {
-            Some(start) => {
-                *cwd = start.to_owned();
-                true
-            }
-            None => false,
-        },
-    );
+    for (session, cwd) in std::mem::take(cwds) {
+        match noyce_core::claude_start_folder(&cwd, &encoded) {
+            Some(start) => cwds.push((session, start.to_owned())),
+            None => unmatched.push((session, cwd)),
+        }
+    }
+    unmatched
 }
 
-fn record_cwds(db: &Database, cwds: &[(String, String)]) {
+fn record_cwds(db: &Database, cwds: &[(String, String)], fallback: &[(String, String)]) {
     for (session, cwd) in cwds {
         if let Err(error) = db.record_observed_session_cwd(session, cwd) {
+            tracing::warn!("session folder could not be recorded: {error}");
+        }
+    }
+    for (session, cwd) in fallback {
+        if let Err(error) = db.record_missing_session_cwd(session, cwd) {
             tracing::warn!("session folder could not be recorded: {error}");
         }
     }
@@ -786,13 +794,15 @@ fn ingest_file_list(
             map_wsl_projects(&mut batch, distro);
         }
         let mut cwds = resolve_batch_projects(&mut batch);
-        if file.agent == AgentId::ClaudeCode {
-            keep_claude_start_folders(&file.path, &mut cwds);
-        }
+        let fallback_cwds = if file.agent == AgentId::ClaudeCode {
+            keep_claude_start_folders(&file.path, &mut cwds)
+        } else {
+            Vec::new()
+        };
         if repair_chat_format {
             db.repair_chat_contents(&batch.chat_events)?;
             db.repair_session_metadata(&batch.projects, &batch.sessions)?;
-            record_cwds(db, &cwds);
+            record_cwds(db, &cwds, &fallback_cwds);
             continue;
         }
         if archived
@@ -825,7 +835,7 @@ fn ingest_file_list(
         ) {
             tracing::warn!("failed to commit batch for {path_str}: {e}");
         } else {
-            record_cwds(db, &cwds);
+            record_cwds(db, &cwds, &fallback_cwds);
             report
                 .sessions
                 .extend(batch.sessions.iter().map(|s| s.id.clone()));
@@ -1286,7 +1296,9 @@ mod claude_start_folder_tests {
                     .to_owned(),
             ),
         ];
-        keep_claude_start_folders(&transcript, &mut cwds);
+        let unmatched = keep_claude_start_folders(&transcript, &mut cwds);
+        assert_eq!(unmatched.len(), 1);
+        assert_eq!(unmatched[0].0, "b");
         assert_eq!(
             cwds,
             [(
