@@ -1,5 +1,6 @@
 // The app frame shared by desktop, web and phone. Navigation lives in the URL hash so
 // Back/Forward and reloads keep your place.
+import { chatMatches } from '../data/snapshot-chats';
 import { sidebarChatHits } from './message-search';
 import { explainServiceError } from '../ui/service-error';
 import { gatedRefresh, newRefreshGate } from './refresh-gate';
@@ -493,7 +494,7 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
   }, [refresh, source, embedded]);
 
   // A subagent opens like any chat; it is found inside its parent.
-  const found = route.chatId ? (chats || []).flatMap((c) => [c, ...c.subagents]).find((c) => c.id === route.chatId || c.hostedId === route.chatId) : null;
+  const found = route.chatId ? (chats || []).flatMap((c) => [c, ...c.subagents]).find((c) => chatMatches(c, route.chatId!)) : null;
   // A list read over a wobbly connection can briefly leave out the open chat; keep showing it
   // rather than blanking the screen. A chat that is really gone disappears on the next good read.
   const shown = useRef<{ route: string; chat: ChatItem; misses: number } | null>(null);
@@ -685,7 +686,16 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
               <p>This chat was deleted.</p>
               <button type="button" className="btn primary" onClick={() => go('home')}>New chat</button>
             </div>
-          ) : 'This chat is not on this computer.'}</main>
+          ) : (
+            <div className="gone-state" role="status">
+              <p>This chat is not on this computer.</p>
+              <p className="faint small">It may have been deleted, or the list is out of date. Refresh the list to look again.</p>
+              <div className="row">
+                <button type="button" className="btn" onClick={refresh}>Refresh list</button>
+                <button type="button" className="btn primary" onClick={() => go('home')}>Back to Home</button>
+              </div>
+            </div>
+          )}</main>
         )}
         {route.view === 'compare' && route.chatId && route.chatId.split(',').length === 2 && <Compare source={source} ids={route.chatId.split(',') as [string, string]} chats={chats} onOpenChat={(id) => go('chat', id)} onChanged={refresh} onDone={() => go('home')} />}
         {route.view === 'insights' && <Insights source={source} limits={limits} limitsError={limitsError || undefined} onRetryLimits={refresh} />}

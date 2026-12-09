@@ -2712,9 +2712,16 @@ pub(crate) fn conversation_sessions(
             row["project_id"] = json!(source.project_id);
         }
         let host = conversation_host_in(db, id, hosted, || bindings.clone())?;
-        let native = mapping
-            .as_ref()
-            .and_then(|(_, native, _)| native.as_deref())
+        // The session the host is on now (a later turn may have started a new one), else the
+        // first one recorded for the conversation.
+        let native = host
+            .and_then(|record| record.native_id.as_deref())
+            .filter(|current| sessions.iter().any(|session| session.id == *current))
+            .or_else(|| {
+                mapping
+                    .as_ref()
+                    .and_then(|(_, native, _)| native.as_deref())
+            })
             .unwrap_or(id);
         let observed = sessions.iter().find(|session| session.id == native);
         let launch = db.conversation_launch(id)?;
@@ -2786,6 +2793,14 @@ pub(crate) fn conversation_sessions(
             row["state"] = json!(displayed_state(session, host.is_some()));
         }
         row["id"] = json!(root);
+        // Other names this conversation answers to (hosts and native sessions), so a phone
+        // holding an older id can still find it.
+        row["alias_ids"] = json!(
+            db.conversation_member_ids(&root)?
+                .into_iter()
+                .filter(|alias| *alias != root)
+                .collect::<Vec<_>>()
+        );
         if let Some(record) = worktrees.get(&root).or_else(|| worktrees.get(id))
             && let (Value::Object(fields), Value::Object(extra)) =
                 (&mut row, crate::worktree_api::fields(record))
@@ -3131,6 +3146,43 @@ pub(crate) fn session_bindings<'s, 'h>(
         })
         .copied()
         .collect()
+}
+
+/// Puts the cloud snapshot's chat rows under the same ids the live list uses. The snapshot reads
+/// native sessions, whose ids change when an agent starts a new log file for a later turn; the live
+/// list and the phone's saved copy key chats by the durable conversation id. Without this the
+/// phone shows one chat twice and loses the open one. Several native sessions of one conversation
+/// collapse into the newest, a deleted conversation is left out, and each row says whether Noyce
+/// owns the chat (`managed`) so the phone does not label it an external session.
+pub(crate) fn snapshot_conversation_rows(
+    db: &Database,
+    rows: Vec<Value>,
+    live_hosted: &[String],
+) -> Vec<Value> {
+    let hidden = db.hidden_conversations().unwrap_or_default();
+    let mut out: Vec<Value> = Vec::new();
+    for mut row in rows {
+        let native = row["id"].as_str().unwrap_or_default().to_owned();
+        let root = db
+            .conversation_id(&native)
+            .unwrap_or_else(|_| native.clone());
+        if hidden.contains(&native) || hidden.contains(&root) {
+            continue;
+        }
+        let managed = live_hosted.contains(&native)
+            || (db.conversation_launch(&root).ok().flatten().is_some()
+                && !external_surface(row["surface"].as_str().unwrap_or_default()));
+        row["id"] = json!(root);
+        row["managed"] = json!(managed);
+        match out.iter_mut().find(|seen| seen["id"] == row["id"]) {
+            Some(seen) if row["last_event_at"].as_str() > seen["last_event_at"].as_str() => {
+                *seen = row;
+            }
+            Some(_) => {}
+            None => out.push(row),
+        }
+    }
+    out
 }
 
 /// The project id of the attachment folder Noyce gives the chat hosted as `host_id`.
@@ -5080,5 +5132,179 @@ mod idle_trust_tests {
         manager.restore(db).await.expect("restore");
         assert!(!path.exists(), "idle trust is deleted, not restored");
         assert!(!manager.status().await.enabled);
+    }
+}
+
+#[cfg(test)]
+mod stable_identity_tests {
+    use super::*;
+
+    fn native(id: &str, surface: &str, at: &str) -> Value {
+        json!({"id": id, "surface": surface, "last_event_at": at})
+    }
+
+    fn two_natives_one_chat(db: &Database) {
+        db.save_conversation_launch("host-1", "codex", "repo", None)
+            .expect("launch");
+        db.bind_conversation_host("host-1", "codex:first")
+            .expect("bind");
+        // The agent starts a new log file for a later turn: a second native session joins.
+        db.continue_conversation("host-1", "host-2")
+            .expect("continue");
+        db.bind_conversation_host("host-2", "codex:second")
+            .expect("bind second");
+    }
+
+    #[test]
+    fn snapshot_keys_both_native_sessions_to_one_conversation_id() {
+        let db = Database::open_in_memory().expect("db");
+        two_natives_one_chat(&db);
+        let rows = snapshot_conversation_rows(
+            &db,
+            vec![
+                native("codex:first", "cli", "2026-12-10T10:00:00Z"),
+                native("codex:second", "cli", "2026-12-10T10:05:00Z"),
+            ],
+            &[],
+        );
+        assert_eq!(rows.len(), 1, "one chat, not two: {rows:?}");
+        assert_eq!(
+            rows[0]["id"],
+            db.conversation_id("codex:first").expect("id")
+        );
+        assert_eq!(rows[0]["last_event_at"], "2026-12-10T10:05:00Z");
+    }
+
+    #[test]
+    fn snapshot_marks_noyce_launched_chats_managed_but_not_desktop_app_ones() {
+        let db = Database::open_in_memory().expect("db");
+        db.save_conversation_launch("host-1", "codex", "repo", None)
+            .expect("launch");
+        db.bind_conversation_host("host-1", "codex:a")
+            .expect("bind");
+        db.save_conversation_launch("app-1", "antigravity", "repo", None)
+            .expect("stale launch");
+        let rows = snapshot_conversation_rows(
+            &db,
+            vec![
+                native("codex:a", "cli", "2026-12-10T10:00:00Z"),
+                native("app-1", "desktop_app", "2026-12-10T09:00:00Z"),
+                native("loose", "cli", "2026-12-10T08:00:00Z"),
+            ],
+            &[],
+        );
+        let managed = |id: &str| {
+            rows.iter()
+                .find(|r| r["id"] == id)
+                .map(|r| r["managed"].clone())
+        };
+        assert_eq!(managed("host-1"), Some(json!(true)));
+        assert_eq!(managed("app-1"), Some(json!(false)));
+        assert_eq!(managed("loose"), Some(json!(false)));
+    }
+
+    #[test]
+    fn snapshot_leaves_out_a_deleted_conversation() {
+        let db = Database::open_in_memory().expect("db");
+        two_natives_one_chat(&db);
+        db.hide_conversation("host-1").expect("hide");
+        let rows = snapshot_conversation_rows(
+            &db,
+            vec![native("codex:first", "cli", "2026-12-10T10:00:00Z")],
+            &[],
+        );
+        assert!(rows.is_empty());
+    }
+
+    #[test]
+    fn live_list_row_lists_every_other_id_the_chat_answers_to() {
+        let db = Database::open_in_memory().expect("db");
+        two_natives_one_chat(&db);
+        let now = chrono::Utc::now();
+        let observed = |id: &str| Session {
+            id: id.into(),
+            agent: noyce_core::AgentId::Codex,
+            surface: noyce_core::Surface::Cli,
+            project_id: "p".into(),
+            parent_session_id: None,
+            model: None,
+            title: None,
+            state: noyce_core::SessionState::Idle,
+            pid: None,
+            started_at: now,
+            last_event_at: now,
+        };
+        let sessions = [observed("codex:first"), observed("codex:second")];
+        let rows = conversation_sessions(&db, &sessions, &[]).expect("rows");
+        let row = rows
+            .iter()
+            .find(|row| row["id"] == db.conversation_id("host-1").expect("root"))
+            .expect("chat row");
+        let aliases: Vec<&str> = row["alias_ids"]
+            .as_array()
+            .expect("aliases")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        for expected in ["host-2", "codex:first", "codex:second"] {
+            assert!(
+                aliases.contains(&expected),
+                "{expected} missing in {aliases:?}"
+            );
+        }
+        assert!(!aliases.contains(&row["id"].as_str().unwrap_or_default()));
+    }
+
+    #[test]
+    fn a_second_native_session_of_one_host_stays_one_row_with_a_stable_id() {
+        let db = Database::open_in_memory().expect("db");
+        let now = chrono::Utc::now();
+        db.save_conversation_launch("host-1", "codex", "repo", None)
+            .expect("launch");
+        let observed = |id: &str| Session {
+            id: id.into(),
+            agent: noyce_core::AgentId::Codex,
+            surface: noyce_core::Surface::Cli,
+            project_id: "p".into(),
+            parent_session_id: None,
+            model: None,
+            title: None,
+            state: noyce_core::SessionState::Idle,
+            pid: Some(7),
+            started_at: now,
+            last_event_at: now,
+        };
+        let record = |native: &str| noyce_pty::SessionRecord {
+            session_id: "host-1".into(),
+            agent: "codex".into(),
+            repo_path: "repo".into(),
+            model: None,
+            host_pid: 6,
+            child_pid: 7,
+            port: 1,
+            token: "t".into(),
+            started_at: now.to_rfc3339(),
+            native_id: Some(native.into()),
+            first_input_at: None,
+        };
+        // First turn: the host is bound to the first native session.
+        let first = [observed("codex:first")];
+        let before = conversation_sessions(&db, &first, &[record("codex:first")]).expect("rows");
+        assert_eq!(before.len(), 1);
+        let stable = before[0]["id"].clone();
+        // Second turn: the agent starts a new session id on the same host.
+        let both = [observed("codex:first"), observed("codex:second")];
+        let after = conversation_sessions(&db, &both, &[record("codex:second")]).expect("rows");
+        assert_eq!(after.len(), 1, "one conversation, one row: {after:?}");
+        assert_eq!(after[0]["id"], stable);
+        let aliases = after[0]["alias_ids"].to_string();
+        assert!(
+            aliases.contains("codex:first") && aliases.contains("codex:second"),
+            "{aliases}"
+        );
+        assert_eq!(after[0]["state"], "idle");
+        db.hide_conversation("host-1").expect("hide");
+        let gone = conversation_sessions(&db, &both, &[record("codex:second")]).expect("rows");
+        assert!(gone.is_empty(), "a deleted chat stays deleted: {gone:?}");
     }
 }

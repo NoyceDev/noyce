@@ -16,6 +16,7 @@ import {
 import { attachmentPreviewKind } from '../shell/sources';
 import { CHAT_PAGE, catalogModels, isHiddenProject, projectTotals, type ProviderModels, type ActivityDismissRequest, type ActivityFeedPage, type ActivityFeedQuery, activityDismissBody, type Agent, type Approval, type Change, type Chat, type DeleteChatOptions, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust, nothingToStop, type ApprovalWire, approvalFromWire, type QuestionAnswer, type HandoffPrepare, type HandoffSummaryResult, type SwitchResult } from './source';
 import { diffStats } from './local';
+import { mergeSnapshotChats } from './snapshot-chats';
 
 type Snapshot = {
   generated_at?: string;
@@ -169,20 +170,10 @@ export class AccountSource implements Source {
       throw err;
     });
     if (!snap) return idle(offline.chats);
-    const offlineById = new Map(offline.chats.map((c) => [c.id, c]));
     // Snapshots omit titles for privacy. A title already seen over the live link or saved in the
     // encrypted local copy is kept; otherwise name the chat by its agent.
-    const snapChats = (snap.sessions || []).filter((s) => !s.parent_session_id).map((s) => {
-      const chat = chatFromRow(s);
-      const saved = offlineById.get(chat.id);
-      if (saved) {
-        offlineById.delete(chat.id);
-        return { ...chat, title: saved.title, state: 'idle' as const };
-      }
-      if (s.title) return chat;
-      return { ...chat, title: this.titles.get(chat.id) || `${NAMES[chat.agent] || chat.agent} chat` };
-    });
-    return idle([...offlineById.values(), ...snapChats]);
+    const snapChats = (snap.sessions || []).filter((s) => !s.parent_session_id).map((s) => ({ ...chatFromRow(s), title: s.title ? chatFromRow(s).title : '' }));
+    return idle(mergeSnapshotChats(snapChats, offline.chats, this.titles, (agent) => NAMES[agent] || agent));
   }
 
   private async reconcileAndSyncOffline(chats: Chat[]): Promise<void> {

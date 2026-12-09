@@ -86,6 +86,8 @@ export interface Chat {
   surface?: string;
   /** The id Noyce gave the chat when it started it, before the agent's own history existed. */
   hostedId?: string;
+  /** Other ids this chat answers to (hosts, native sessions); a phone holding an older id still finds it. */
+  aliasIds?: string[];
   project: string;
   workspace?: string;
   state: ChatState;

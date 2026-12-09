@@ -148,6 +148,7 @@ fn build_remote_snapshot(db: &Database) -> Result<Value, noyce_store::Error> {
             })
         })
         .collect();
+    let sessions = crate::remote::snapshot_conversation_rows(db, sessions, &live_hosted);
     let (_, ongoing_count) =
         db.list_sessions_paginated_with_hosts(None, Some("ongoing"), &live_hosted, 0, 1)?;
     let (_, active_count) =
@@ -1229,6 +1230,7 @@ mod tests {
                 "is_active",
                 "is_ongoing",
                 "last_event_at",
+                "managed",
                 "model",
                 "output_tokens",
                 "presence",

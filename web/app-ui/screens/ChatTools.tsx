@@ -1,3 +1,4 @@
+import { agentTerminalAvailable, terminalNote } from './terminal-note';
 import { attachmentPreviewKind, collectSessionSources, splitAttachmentsText } from '../shell/sources';
 import { OpenExternalFile } from '../ui/OpenExternalFile';
 import { openLink } from '../ui/links';
@@ -416,13 +417,7 @@ export function TerminalPane({ source, chat, workspace = false, terminalId, labe
         <button type="button" className="icon-btn" aria-label="Hide terminal" title={workspace ? 'Hide. The shell keeps running.' : 'Hide. The agent keeps running.'} onClick={onClose}><Icon name="close" size={16} /></button>
       </header>
       <p className="term-note small">
-        {workspace
-          ? 'Workspace shell · Separate from the agent. Hide keeps it running; End shell stops it.'
-          : !chat.managed && !chat.hostedId
-            ? chat.canContinueHere === false
-              ? 'External session · Its terminal belongs to the app that started it. Use Workspace terminal for your own shell.'
-              : 'External session · Raw agent terminal is unavailable here. Use Workspace terminal or Continue in Noyce.'
-            : 'Agent terminal · Hiding this pane keeps the agent running. Use Stop in chat to end it.'}
+        {terminalNote(chat, workspace)}
       </p>
       {error && <p className="term-note" role="alert">{error}</p>}
       {ending === 'ask' && <Confirm
@@ -432,7 +427,7 @@ export function TerminalPane({ source, chat, workspace = false, terminalId, labe
         onCancel={() => setEnding(null)}
         onConfirm={end}
       />}
-      {(workspace || chat.managed || chat.hostedId) && <XTermView key={id} source={source} terminalId={id} />}
+      {(workspace || agentTerminalAvailable(chat)) && <XTermView key={id} source={source} terminalId={id} />}
     </section>
   );
 }

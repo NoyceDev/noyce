@@ -1,3 +1,4 @@
+import { planWorkspaceShells, workspaceShellFailure } from './workspace-shell';
 import { LiveActivityPill } from '../ui/LiveActivityPill';
 // A conversation: readable centred column, quiet tool activity, approvals and the
 // run-out switch inline, and the overview panel on the right.
@@ -1352,9 +1353,10 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
   const attachTerminal = (id: string, agentChat: ChatT, workspace: boolean) =>
     withRoom(`terminal:${id}`, `the terminal of ${agentChat.title || agentChat.project}`, () => showTerminal(id, agentChat, workspace));
   const shellSession = chat.hostedId || chat.id;
+  const shellOpening = useRef(false);
   const startShell = (fresh: boolean, shell?: string) => source.command({ type: 'workspace_terminal', session_id: shellSession, fresh, ...(shell ? { shell } : {}) }, 'workspace_terminal', 30000)
     .then((reply) => { if (typeof reply.terminal_id !== 'string') throw new Error('Noyce returned no terminal.'); showTerminal(reply.terminal_id, chat, true); })
-    .catch((e: Error) => setError(/Choose another shell|No shell was found/.test(e.message) ? e.message : `Could not open a workspace terminal: ${reason(e, 'no answer')}. Check that Noyce is running, then try again.`));
+    .catch((e: Error) => { const text = workspaceShellFailure(e); setError(text); setToast(text); });
   /**
    * The agent terminal, or workspace shells. `fresh` starts a new shell; otherwise the newest open
    * shell is shown, else every shell still running (hidden ones included) comes back, else one starts.
@@ -1364,15 +1366,20 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
     if (fresh) { withRoom(null, 'a new workspace terminal', () => void startShell(true, shell)); return; }
     const open = terminalViews.filter((view) => view.workspace).at(-1);
     if (open) { activatePane(`terminal:${open.id}`); return; }
+    // A second tap while the first is still asking the computer must not start a second shell.
+    if (shellOpening.current) return;
+    shellOpening.current = true;
+    setToast('Opening a workspace terminal...');
     void source.command({ type: 'workspace_terminals', session_id: shellSession }, 'workspace_terminals')
       .then((reply) => (Array.isArray(reply.terminals) ? reply.terminals.filter((id): id is string => typeof id === 'string') : []))
       .catch(() => [] as string[])
       .then((running) => {
-        if (!running.length) { withRoom(null, 'a workspace terminal', () => void startShell(false)); return; }
-        const room = Math.max(1, GRID_LIMIT - panesRef.current.length);
-        withRoom(null, 'the workspace terminal', () => running.slice(0, room).forEach((id) => showTerminal(id, chat, true)));
-        if (running.length > room) setToast(`${running.length - room} more workspace ${running.length - room === 1 ? 'shell is' : 'shells are'} still running. Close a pane to make room, then choose Workspace terminal again.`);
-      });
+        const plan = planWorkspaceShells(running, GRID_LIMIT - panesRef.current.length);
+        if (plan.kind === 'start') { withRoom(null, 'a workspace terminal', () => void startShell(false)); return; }
+        withRoom(null, 'the workspace terminal', () => plan.ids.forEach((id) => showTerminal(id, chat, true)));
+        if (plan.hidden) setToast(`${plan.hidden} more workspace ${plan.hidden === 1 ? 'shell is' : 'shells are'} still running. Close a pane to make room, then choose Workspace terminal again.`);
+      })
+      .finally(() => { shellOpening.current = false; });
   };
   const resourceKey = `noyce-workspace-resources:${chat.id}`;
   const [restoringResources, setRestoringResources] = useState(true);
