@@ -270,11 +270,25 @@ pub fn set_project_trust_resolver(resolver: ProjectTrustResolver) {
 ///   Antigravity accepts edits (`--mode accept-edits`).
 /// - `full`: as `edits`, and Claude Code may run any command (`Bash`), Codex's sandboxed
 ///   commands may use the network, and Antigravity approves every tool.
+/// - `skip_all` (or `yolo`): explicit user-confirmed mode that skips all permission prompts and
+///   sandboxing (`--dangerously-skip-permissions` for Claude,
+///   `--dangerously-bypass-approvals-and-sandbox` for Codex, `--yolo` for Antigravity).
 ///
 /// `ask`, any other value, or an agent without a permission system Noyce can set (OpenCode,
 /// whose default already allows everything, and any other CLI) adds nothing.
 #[must_use]
 pub fn project_trust_args(agent: &str, level: &str) -> Vec<String> {
+    if matches!(level, "skip_all" | "yolo") {
+        let args: &[&str] = match agent {
+            "claude" | "claude-code" => &["--dangerously-skip-permissions"],
+            "codex" => &["--dangerously-bypass-approvals-and-sandbox"],
+            "agy" | "antigravity" => &["--yolo"],
+            // OpenCode already runs without per-tool approval prompts by default; generic CLIs
+            // have no uniform skip-all flag.
+            _ => &[],
+        };
+        return args.iter().map(|arg| (*arg).to_owned()).collect();
+    }
     let full = match level {
         "edits" => false,
         "full" => true,
@@ -1883,19 +1897,31 @@ async fn host_health_handler(
         .ok()
         .map(|output| native_turn_state(&state.agent, state.protocol, &output.screen_rows()))
         .unwrap_or_default();
+    let (limit_message, auth_failed) = state
+        .scrollback
+        .lock()
+        .ok()
+        .map_or((None, false), |output| {
+            (output.limit_message.clone(), output.auth_failed)
+        });
     Json(serde_json::json!({
         "ok": true,
         "session_id": state.session_id,
         "child_pid": state.child_pid,
         "setup": setup,
-        "limit_message": state.scrollback.lock().ok().and_then(|output| output.limit_message.clone()),
-        "auth_failed": state.scrollback.lock().ok().is_some_and(|output| output.auth_failed),
+        "limit_message": limit_message,
+        "auth_failed": auth_failed,
         // Only a protocol host knows this for certain; a PTY host reports null and the
         // daemon keeps reading the transcript for it.
-        "busy": state
-            .turn
-            .as_ref()
-            .map(|turn| turn.busy.load(Ordering::Relaxed)).or(native.busy),
+        "busy": if limit_message.is_some() || auth_failed {
+            Some(false)
+        } else {
+            state
+                .turn
+                .as_ref()
+                .map(|turn| turn.busy.load(Ordering::Relaxed))
+                .or(native.busy)
+        },
         "can_background": native.can_background,
         "native_queue": native.native_queue,
         "background_tasks": native.background_tasks,
@@ -2145,12 +2171,15 @@ fn limit_blocks_prompt(agent: &str, rows: &[String], has_limit_message: bool) ->
     let recent = screen_text_from_rows(rows);
     let limit_pos = [
         "individual quota reached",
+        "quota reached",
         "usage limit reached",
         "you've hit your limit",
+        "rate limit reached",
         "rate limit exceeded",
         "quota exceeded",
         "rate_limit_exceeded",
         "resource_exhausted",
+        "too many requests",
     ]
     .iter()
     .filter_map(|marker| recent.rfind(marker))
@@ -4958,6 +4987,47 @@ mod tests {
             with_project_trust(base, "claude", Some("edits"), Some("full")).arguments,
             ["--model", "opus"]
         );
+    }
+
+    #[test]
+    fn skip_all_trust_maps_to_explicit_yolo_flags_and_unattended_never_escalates() {
+        for level in ["skip_all", "yolo"] {
+            assert_eq!(
+                project_trust_args("claude", level),
+                ["--dangerously-skip-permissions"]
+            );
+            assert_eq!(
+                project_trust_args("claude-code", level),
+                ["--dangerously-skip-permissions"]
+            );
+            assert_eq!(
+                project_trust_args("codex", level),
+                ["--dangerously-bypass-approvals-and-sandbox"]
+            );
+            assert_eq!(project_trust_args("agy", level), ["--yolo"]);
+            assert_eq!(project_trust_args("antigravity", level), ["--yolo"]);
+            assert!(project_trust_args("opencode", level).is_empty());
+            assert!(project_trust_args("generic-cli:aider", level).is_empty());
+        }
+        // Unattended/auto-resume runs must NEVER escalate to skip_all/yolo flags.
+        for agent in ["claude", "codex", "agy", "antigravity"] {
+            assert!(unattended_args(agent, "skip_all").is_empty());
+            assert!(unattended_args(agent, "yolo").is_empty());
+        }
+        let repo = tempfile::tempdir().unwrap();
+        let base = launch_command("claude", repo.path(), None).unwrap();
+        let unattended = with_project_trust(base, "claude", Some("commands"), Some("skip_all"));
+        assert!(
+            !unattended
+                .arguments
+                .iter()
+                .any(|a| a == "--dangerously-skip-permissions")
+        );
+    }
+
+    #[test]
+    fn project_trust_env_skips_when_already_set_or_unattended() {
+        let repo = tempfile::tempdir().unwrap();
         // A caller's own choice, or an unattended run, is never second-guessed by the lookup.
         let env = |key: &str| vec![(key.to_owned(), "edits".to_owned())];
         for key in [UNATTENDED_ENV, PROJECT_TRUST_ENV] {

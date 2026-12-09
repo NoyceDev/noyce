@@ -22,11 +22,13 @@ const MAX_FOLDER: usize = 4096;
 
 /// How far a project's agents may go without asking.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum Level {
     Ask,
     Edits,
     Full,
+    #[serde(alias = "yolo")]
+    SkipAll,
 }
 
 impl Level {
@@ -35,6 +37,7 @@ impl Level {
             "ask" => Some(Self::Ask),
             "edits" => Some(Self::Edits),
             "full" => Some(Self::Full),
+            "skip_all" | "yolo" => Some(Self::SkipAll),
             _ => None,
         }
     }
@@ -44,6 +47,7 @@ impl Level {
             Self::Ask => "ask",
             Self::Edits => "edits",
             Self::Full => "full",
+            Self::SkipAll => "skip_all",
         }
     }
 
@@ -257,17 +261,19 @@ pub(crate) fn covers(path: &Path, tool: &str) -> bool {
         Level::Full => {
             EDIT_TOOLS.contains(&tool.as_str()) || COMMAND_TOOLS.contains(&tool.as_str())
         }
+        Level::SkipAll => true,
     }
 }
 
 /// The access a scheduled task nobody watches gets in `path` from the project's level
 /// (`noyce_pty::unattended_args`): `edits`, `commands`, or none at Ask.
+/// Unattended runs and auto-resume never escalate to `SkipAll`.
 #[allow(dead_code)] // for the scheduled-task runner (automation_runs.rs)
 pub(crate) fn unattended_access(path: &Path) -> Option<&'static str> {
     match level_for(path) {
         Level::Ask => None,
         Level::Edits => Some("edits"),
-        Level::Full => Some("commands"),
+        Level::Full | Level::SkipAll => Some("commands"),
     }
 }
 
@@ -461,7 +467,7 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                 .and_then(Value::as_str)
                 .and_then(Level::parse)
             else {
-                return failure("Choose Ask, Trust edits or Trust fully.");
+                return failure("Choose Ask, Trust edits, Trust fully or Skip all permissions.");
             };
             let guard = db.lock().await;
             let folder = match folder_of(&guard, request) {
@@ -651,7 +657,7 @@ mod tests {
             "never chosen: the first-open question shows"
         );
         for bad in [
-            json!({"level": "yolo", "folder": folder}),
+            json!({"level": "invalid_level", "folder": folder}),
             json!({"level": "full"}),
         ] {
             let mut request = bad.clone();
@@ -681,6 +687,22 @@ mod tests {
         let restart =
             remote_command(&db, &json!({"type": "restart_agent", "session_id": "nope"})).await;
         assert_eq!(restart["type"], "error");
+        let skip = remote_command(
+            &db,
+            &json!({"type": "set_project_trust", "folder": folder, "level": "skip_all"}),
+        )
+        .await;
+        assert_eq!(skip["level"], "skip_all");
+        assert_eq!(unattended_access(&sub), Some("commands"));
+        assert_eq!(
+            args_for("claude", &sub.to_string_lossy()),
+            ["--dangerously-skip-permissions"]
+        );
+        assert_eq!(
+            args_for("codex", &sub.to_string_lossy()),
+            ["--dangerously-bypass-approvals-and-sandbox"]
+        );
+        assert_eq!(args_for("antigravity", &sub.to_string_lossy()), ["--yolo"]);
         cache().write().unwrap().clear();
     }
 }

@@ -770,6 +770,31 @@ pub(crate) fn build_chat(
             ids.contains(&session) || ids.contains(&approval.session_id)
         })
         .collect();
+    // Filter out empty superseded placeholder sessions in a multi-session switch chain,
+    // keeping only real sessions (with events, subagents, marks, or approvals) and the active tail.
+    let chain = if chain.len() > 1 {
+        let last_idx = chain.len() - 1;
+        let filtered: Vec<Member> = chain
+            .into_iter()
+            .enumerate()
+            .filter(|(idx, member)| {
+                *idx == last_idx
+                    || collected.events.iter().any(|e| e.session_id == member.id)
+                    || children
+                        .iter()
+                        .any(|s| s.parent_session_id.as_deref() == Some(&member.id))
+                    || marks.iter().any(|m| m.session_id == member.id)
+                    || approvals
+                        .iter()
+                        .any(|a| Context::approval_session(a) == member.id)
+            })
+            .map(|(_, member)| member)
+            .collect();
+        filtered
+    } else {
+        chain
+    };
+    let chain_ids: Vec<String> = chain.iter().map(|member| member.id.clone()).collect();
 
     // The chat.
     let chat_id = format!("chat:{root}");

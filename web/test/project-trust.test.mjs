@@ -10,11 +10,11 @@ import {
   trustUnsupported,
 } from '../app-ui/ui/project-trust.ts';
 
-test('the three levels read plainly, Trust edits is recommended and only Trust fully warns', () => {
-  assert.deepEqual(TRUST_OPTIONS.map((o) => o.level), ['ask', 'edits', 'full']);
-  assert.deepEqual(TRUST_OPTIONS.map((o) => o.title), ['Ask', 'Trust edits', 'Trust fully']);
+test('the four levels read plainly, Trust edits is recommended and Trust fully / Skip all warn', () => {
+  assert.deepEqual(TRUST_OPTIONS.map((o) => o.level), ['ask', 'edits', 'full', 'skip_all']);
+  assert.deepEqual(TRUST_OPTIONS.map((o) => o.title), ['Ask', 'Trust edits', 'Trust fully', 'Skip all permissions']);
   assert.deepEqual(TRUST_OPTIONS.filter((o) => o.recommended).map((o) => o.level), ['edits']);
-  assert.deepEqual(TRUST_OPTIONS.filter((o) => o.warning).map((o) => o.level), ['full']);
+  assert.deepEqual(TRUST_OPTIONS.filter((o) => o.warning).map((o) => o.level), ['full', 'skip_all']);
   const full = TRUST_OPTIONS.find((o) => o.level === 'full');
   assert.match(full.warning, /this computer, not just this project/);
   assert.match(full.warning, /Worktrees only protect your code from edits/);

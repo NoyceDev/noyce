@@ -2,7 +2,7 @@
 // edit files or run commands there. The desktop keeps it (`project_trust` commands); this file
 // holds the words and the reply handling every screen shares, so phone, web and desktop agree.
 
-export type TrustLevel = 'ask' | 'edits' | 'full';
+export type TrustLevel = 'ask' | 'edits' | 'full' | 'skip_all';
 
 export interface TrustOption {
   level: TrustLevel;
@@ -32,6 +32,12 @@ export const TRUST_OPTIONS: TrustOption[] = [
     description: 'Agents edit files and run commands without asking.',
     warning: 'Commands run without asking and can affect this computer, not just this project. Worktrees only protect your code from edits.',
   },
+  {
+    level: 'skip_all',
+    title: 'Skip all permissions',
+    description: 'Bypass all permission prompts and sandboxes for this repository (Claude --dangerously-skip-permissions, Codex --dangerously-bypass-approvals-and-sandbox, Antigravity --yolo). OpenCode already runs without per-tool prompts.',
+    warning: 'Dangerous: agents can run any command, modify any file, and access the network or system outside this repository without asking. Auto-resume and scheduled runs never escalate to this mode.',
+  },
 ];
 
 /** Which agents follow the setting, in one plain sentence. */
@@ -56,7 +62,7 @@ export interface TrustState {
 }
 
 function isLevel(value: unknown): value is TrustLevel {
-  return value === 'ask' || value === 'edits' || value === 'full';
+  return value === 'ask' || value === 'edits' || value === 'full' || value === 'skip_all';
 }
 
 /** Reads the desktop's `project_trust` reply; anything unexpected reads as never chosen. */
@@ -80,6 +86,7 @@ export function parseTrust(reply: Record<string, unknown>): TrustState {
 export function trustBadge(level: TrustLevel | null): string {
   if (level === 'edits') return 'Trusted: edits';
   if (level === 'full') return 'Trusted: fully';
+  if (level === 'skip_all') return 'Skip all';
   return 'Trust: ask';
 }
 
