@@ -11,6 +11,7 @@ import { leftTone, when, reason, shortModelName } from '../ui/format';
 import { Icon } from '../ui/Icon';
 import { LoadingState, SkRows } from '../ui/Skeleton';
 import { commandFor, commandsRecovery, filterSlash, planCommand, slashOptions, slashQuery, type AgentCommand, type CommandHost, type QuickAction } from './slash-menu';
+import { mergeProviderCommands, shouldSendSlashOnEnter } from '../ui/slash-commands';
 import { usePluginContributions } from '../data/plugins';
 import { useConnectionRevision } from '../ui/live';
 import { loadTargets, REMOTE_AGENTS, startable, targetLabel, type SshTarget } from './RemoteSession';
@@ -625,7 +626,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
       .catch((e: Error) => setAgentCommands((c) => c.key === commandsKey ? { key: commandsKey, items: null, error: reason(e, 'the desktop did not answer') } : c));
   }, [slash, connected, commandsKey, agentCommands.key, source]);
   const commandsReady = agentCommands.key === commandsKey;
-  const slashGroups = filterSlash(slashText ?? '', actions, commandsReady ? agentCommands.items : null);
+  const slashGroups = filterSlash(slashText ?? '', actions, mergeProviderCommands(agent, commandsReady ? agentCommands.items : null));
   const slashChoices = slash ? slashOptions(slashGroups) : [];
   const commandsLoading = slash && connected && !(commandsReady && (agentCommands.items || agentCommands.error));
   const commandsError = slash && commandsReady ? agentCommands.error : '';
@@ -1047,8 +1048,10 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             }
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault();
-              if (showSlash && slashActive >= 0 && slashChoices[slashActive]) { pickSlash(slashChoices[slashActive]); return; }
-              if (showSlash && slashChoices.length === 1) { pickSlash(slashChoices[0]); return; }
+              if (showSlash && !shouldSendSlashOnEnter(text, slashChoices, slashActive)) {
+                const choice = slashActive >= 0 ? slashChoices[slashActive] : slashChoices[0];
+                if (choice) { pickSlash(choice); return; }
+              }
               send();
             }
           }}
