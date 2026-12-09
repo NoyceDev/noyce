@@ -612,6 +612,11 @@ async fn run_connection(
                 .get("type")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
+            #[cfg(test)]
+            if kind == "test_slow" {
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                return json!({"type":"test_slow_done"});
+            }
             if kind == "terminal_input" {
                 let queued = {
                     let mut router = router.lock().await;
@@ -655,10 +660,17 @@ async fn run_connection(
     let mut changes = crate::changes::subscribe();
     let mut notices = crate::changes::NoticeBatcher::default();
     let mut terminal_subs = crate::remote_terminal::TerminalSubscriptions::new();
+    let (prepared_tx, mut prepared_rx) = mpsc::unbounded_channel();
     loop {
         tokio::select! {
             _ = canceled.changed() => break,
             _ = lane.settle() => {}
+            Some((prepared, request_type, request_id)) = prepared_rx.recv() => {
+                let mut response = crate::remote_terminal::install_subscription(&mut terminal_subs, prepared, room.outgoing.clone());
+                if response.get("type").and_then(Value::as_str) == Some("error") { response["request_type"] = request_type; }
+                if let Some(id) = request_id { response["request_id"] = id; }
+                if room.outgoing.send(response).await.is_err() { break; }
+            }
             changed = changes.recv() => {
                 // Only a trusted, confirmed link hears about changes; it never carries the data itself.
                 if !(room.local_confirmed.load(Ordering::Acquire) && room.phone_confirmed.load(Ordering::Acquire)) { continue; }
@@ -801,22 +813,14 @@ async fn run_connection(
                 // Every other request goes to the lane: it runs on its own task, so nothing here
                 // ever waits on a slow request (see `remote_lane`).
                 if request_type.as_str() == Some("terminal_subscribe") {
-                    let mut response = crate::remote_terminal::subscribe(
-                        &mut terminal_subs,
-                        db,
-                        room.outgoing.clone(),
-                        &value,
-                    )
-                    .await;
-                    if response.get("type").and_then(Value::as_str) == Some("error") {
-                        response["request_type"] = request_type;
-                    }
-                    if let Some(id) = request_id {
-                        response["request_id"] = id;
-                    }
-                    if room.outgoing.send(response).await.is_err() {
-                        break;
-                    }
+                    // Host lookup and connecting run off the loop; the result comes back through
+                    // `prepared_rx` and is installed there.
+                    let database = Arc::clone(db);
+                    let ready = prepared_tx.clone();
+                    tokio::spawn(async move {
+                        let prepared = crate::remote_terminal::prepare_subscribe(&database, &value).await;
+                        let _ = ready.send((prepared, request_type, request_id));
+                    });
                     continue;
                 }
                 if request_type.as_str() == Some("terminal_unsubscribe") {
@@ -3916,6 +3920,172 @@ mod tests {
                 return packet;
             }
         }
+    }
+
+    /// Drives the real room loop over a loopback relay: a slow request and a slow terminal
+    /// subscribe must not delay terminal replies, and frames keep being read meanwhile.
+    #[tokio::test]
+    async fn slow_requests_never_block_the_live_frame_loop() {
+        if std::env::var_os("NOYCE_TEST_ISOLATED_LOOP").is_none() {
+            let home = tempfile::tempdir().expect("isolated home");
+            let output =
+                std::process::Command::new(std::env::current_exe().expect("test executable"))
+                    .args([
+                        "--exact",
+                        "remote::tests::slow_requests_never_block_the_live_frame_loop",
+                    ])
+                    .env("NOYCE_HOME", home.path())
+                    .env("NOYCE_TEST_ISOLATED_LOOP", "1")
+                    .output()
+                    .expect("isolated loop test");
+            assert!(
+                output.status.success(),
+                "{} {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener");
+        let port = listener.local_addr().expect("address").port();
+        let relay_task = tokio::spawn(async move {
+            let (desktop_tcp, _) = listener.accept().await.expect("desktop");
+            let desktop = tokio_tungstenite::accept_async(desktop_tcp)
+                .await
+                .expect("desktop websocket");
+            let (phone_tcp, _) = listener.accept().await.expect("phone");
+            let phone = tokio_tungstenite::accept_async(phone_tcp)
+                .await
+                .expect("phone websocket");
+            let (mut desktop_out, mut desktop_in) = desktop.split();
+            let (mut phone_out, mut phone_in) = phone.split();
+            loop {
+                tokio::select! {
+                    message = desktop_in.next() => { let Some(Ok(message)) = message else { break; }; if phone_out.send(message).await.is_err() { break; } }
+                    message = phone_in.next() => { let Some(Ok(message)) = message else { break; }; if desktop_out.send(message).await.is_err() { break; } }
+                }
+            }
+        });
+        let phone_keys = RemoteKeyPair::from_private([29; 32]);
+        let manager = Arc::new(RemoteManager::for_device(
+            crate::remote_trust::path(),
+            phone_keys.public_key_hex(),
+            std::sync::Weak::new(),
+        ));
+        let db = Arc::new(Mutex::new(Database::open_in_memory().expect("database")));
+        let base = format!("ws://127.0.0.1:{port}/relay");
+        let status = manager
+            .start_with_url(db, base.clone())
+            .await
+            .expect("pairing");
+        let room = status.room_id.expect("room");
+        let desktop_public = RemoteKeyPair::parse_public_hex(&status.public_key.expect("public"))
+            .expect("desktop key");
+        let (mut phone, _) = tokio_tungstenite::connect_async(format!("{base}/{room}?role=phone"))
+            .await
+            .expect("phone connect");
+        phone
+            .send(Message::Binary(
+                serde_json::to_vec(
+                    &json!({"type":"hello","public_key":phone_keys.public_key_hex()}),
+                )
+                .expect("hello")
+                .into(),
+            ))
+            .await
+            .expect("hello");
+        let challenge: Value = serde_json::from_slice(
+            &phone
+                .next()
+                .await
+                .expect("challenge")
+                .expect("frame")
+                .into_data(),
+        )
+        .expect("challenge json");
+        let context = format!("{room}:{}", challenge["nonce"].as_str().expect("nonce"));
+        let mut channel =
+            RemoteChannel::new(&phone_keys, desktop_public, &context, PeerRole::Phone)
+                .expect("channel");
+        let confirm = channel.seal(br#"{"type":"enroll"}"#).expect("seal");
+        phone
+            .send(Message::Binary(
+                serde_json::to_vec(&confirm).expect("frame").into(),
+            ))
+            .await
+            .expect("enroll");
+        let trusted = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            next_packet(&mut phone, &mut channel),
+        )
+        .await
+        .expect("trusted");
+        assert_eq!(trusted["type"], "trusted");
+
+        async fn send(
+            phone: &mut (impl futures_util::Sink<Message> + Unpin),
+            channel: &mut RemoteChannel,
+            request: Value,
+        ) {
+            let frame = channel
+                .seal(&serde_json::to_vec(&request).expect("request"))
+                .expect("seal");
+            assert!(
+                phone
+                    .send(Message::Binary(
+                        serde_json::to_vec(&frame).expect("frame").into()
+                    ))
+                    .await
+                    .is_ok()
+            );
+        }
+        for slow in [
+            json!({"type":"test_slow","request_id":"slow"}),
+            json!({"type":"terminal_subscribe","session_id":"slow-resolve","request_id":"slow"}),
+        ] {
+            send(&mut phone, &mut channel, slow).await;
+            let began = std::time::Instant::now();
+            send(
+                &mut phone,
+                &mut channel,
+                json!({"type":"terminal_input","session_id":"nobody","text":"x","request_id":"i"}),
+            )
+            .await;
+            send(
+                &mut phone,
+                &mut channel,
+                json!({"type":"terminal_screen","session_id":"nobody","request_id":"s"}),
+            )
+            .await;
+            send(
+                &mut phone,
+                &mut channel,
+                json!({"type":"sessions","request_id":"l"}),
+            )
+            .await;
+            let mut seen = std::collections::HashSet::new();
+            while seen.len() < 3 {
+                let reply = tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    next_packet(&mut phone, &mut channel),
+                )
+                .await
+                .expect("reply while a slow request runs");
+                assert_ne!(
+                    reply["request_id"], "slow",
+                    "the slow request must still be running: {reply}"
+                );
+                seen.insert(reply["request_id"].as_str().unwrap_or_default().to_owned());
+            }
+            assert!(
+                began.elapsed() < std::time::Duration::from_millis(200),
+                "took {:?}",
+                began.elapsed()
+            );
+        }
+        relay_task.abort();
     }
 
     #[tokio::test]

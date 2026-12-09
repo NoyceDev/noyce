@@ -223,35 +223,52 @@ pub(crate) async fn resolve_terminal_host(
     })
 }
 
-/// Handles `terminal_subscribe`: connects to the session's `/stream?initial=false` WebSocket and
-/// starts coalesced `terminal_output` pushing.
-pub(crate) async fn subscribe(
-    subs: &mut TerminalSubscriptions,
+/// A terminal stream connected off the connection loop, ready to be installed on it.
+pub(crate) type PtyByteStream = std::pin::Pin<Box<dyn Stream<Item = Result<Vec<u8>, ()>> + Send>>;
+
+/// The outcome of preparing a `terminal_subscribe`: the reply for the phone and, when it
+/// succeeded, the stream to push from.
+pub(crate) struct PreparedSubscribe {
+    pub(crate) reply: Value,
+    pub(crate) stream: Option<(String, PtyByteStream)>,
+}
+
+/// Does all the database and network work of `terminal_subscribe` (host lookup, connecting to
+/// the PTY stream, the first resize). It owns no connection state, so it runs on its own task and
+/// hands the result back to the loop, which only installs it.
+pub(crate) async fn prepare_subscribe(
     db: &Arc<Mutex<Database>>,
-    outgoing: mpsc::Sender<Value>,
     request: &Value,
-) -> Value {
+) -> PreparedSubscribe {
+    let fail = |reply| PreparedSubscribe {
+        reply,
+        stream: None,
+    };
     let Some(id) = request
         .get("session_id")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|id| !id.is_empty())
     else {
-        return json!({"type": "error", "message": "Choose a conversation first."});
+        return fail(json!({"type": "error", "message": "Choose a conversation first."}));
     };
+    #[cfg(test)]
+    if id == "slow-resolve" {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
     let host = match resolve_terminal_host(db, id).await {
         Ok(host) => host,
-        Err(err) => return err,
+        Err(err) => return fail(err),
     };
     let url = format!(
         "ws://127.0.0.1:{}/stream?token={}&initial=false",
         host.port, host.token
     );
     let Ok((mut ws, _)) = tokio_tungstenite::connect_async(&url).await else {
-        return json!({
+        return fail(json!({
             "type": "error",
             "message": "Native terminal unavailable. Protocol-mode agents use conversation controls; open a native CLI session for an interactive terminal."
-        });
+        }));
     };
     if let (Some(cols), Some(rows)) = (
         request["cols"].as_u64().and_then(|n| u16::try_from(n).ok()),
@@ -266,17 +283,25 @@ pub(crate) async fn subscribe(
     let byte_stream = read.filter_map(|msg| async move {
         match msg {
             Ok(WsMessage::Binary(b)) => Some(Ok::<Vec<u8>, ()>(b.to_vec())),
-            Ok(WsMessage::Close(_)) | Err(_) => None,
-            Ok(_) => None,
+            _ => None,
         }
     });
-    subs.subscribe_with_stream(
-        id.to_owned(),
-        Box::pin(byte_stream),
-        outgoing,
-        COALESCE_WINDOW,
-    );
-    json!({"type": "terminal_subscribe_ack", "session_id": id})
+    PreparedSubscribe {
+        reply: json!({"type": "terminal_subscribe_ack", "session_id": id}),
+        stream: Some((id.to_owned(), Box::pin(byte_stream))),
+    }
+}
+
+/// Installs a prepared stream on the connection's subscriptions and returns the phone's reply.
+pub(crate) fn install_subscription(
+    subs: &mut TerminalSubscriptions,
+    prepared: PreparedSubscribe,
+    outgoing: mpsc::Sender<Value>,
+) -> Value {
+    if let Some((id, stream)) = prepared.stream {
+        subs.subscribe_with_stream(id, stream, outgoing, COALESCE_WINDOW);
+    }
+    prepared.reply
 }
 
 /// Handles `terminal_unsubscribe`: stops pushing `terminal_output` for `session_id`.
