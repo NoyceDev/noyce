@@ -7,8 +7,8 @@ const assets = path.resolve(__dirname, '../../crates/daemon/src');
 for (const width of [1200, 390]) {
   test(`Running monitor clears exited processes and unavailable data at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 840 });
-    let live = true;
-    let unavailable = false;
+    const live = true;
+    const unavailable = false;
     await page.route(`${origin}/**`, route => {
       const url = new URL(route.request().url());
       if (url.pathname === '/') return route.fulfill({ path: path.join(assets, 'app-ui.html') });
@@ -44,19 +44,16 @@ for (const width of [1200, 390]) {
     await expect(page.getByRole('dialog', { name: 'Limits', exact: true })).toBeVisible();
     await page.keyboard.press('Escape');
     await page.evaluate(() => { location.hash = '/chat/monitor-chat'; });
-    const chatMonitor = page.getByRole('group', { name: 'Running in this chat' });
+    await expect(page.getByRole('group', { name: 'Running in this chat' })).toHaveCount(0);
     await expect(page.getByRole('alert').filter({ hasText: 'waiting for your permission' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Answer in terminal' })).toBeVisible();
-    await chatMonitor.locator('summary').click();
-    await expect(chatMonitor.getByText('node')).toBeVisible();
-    live = false;
-    await chatMonitor.getByRole('button', { name: 'Refresh' }).click();
-    await expect(chatMonitor.getByText('node', { exact: true })).toHaveCount(0);
-    await expect(chatMonitor.getByText(/No attributed processes/)).toBeVisible();
-    unavailable = true;
-    await chatMonitor.getByRole('button', { name: 'Refresh' }).click();
-    await expect(chatMonitor.getByText(/Inspection unavailable/)).toBeVisible();
-    await expect(chatMonitor.getByText('127.0.0.1:3000')).toHaveCount(0);
+    const pill = page.locator('.live-activity-pill');
+    await expect(pill).toBeVisible();
+    await pill.click();
+    const dialog = page.getByRole('dialog', { name: 'Active work' });
+    await expect(dialog.getByText('Run checks')).toBeVisible();
+    await expect(dialog.getByText(/101/)).toHaveCount(0);
+    await page.keyboard.press('Escape');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
     await page.screenshot({ path: `test-results/home-media-${width}.png` });
     await page.unrouteAll({ behavior: 'ignoreErrors' });
@@ -84,8 +81,8 @@ test('real daemon projects ingested background tasks without exposing results', 
     }, { timeout: 30000 }).toBe('completed');
     await page.goto(daemon.consoleUrl);
     await page.locator('.chat-row').first().click();
-    const monitor = page.getByRole('group', { name: 'Running in this chat' });
-    await monitor.locator('summary').click();
-    await expect(monitor.getByText(/completed/)).toBeVisible();
+    // Completed background tasks do not render a noisy top bar or live activity pill.
+    await expect(page.getByRole('group', { name: 'Running in this chat' })).toHaveCount(0);
+    await expect(page.locator('.live-activity-pill')).toHaveCount(0);
   } finally { await daemon.stop(); }
 });

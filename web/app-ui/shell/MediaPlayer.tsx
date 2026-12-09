@@ -135,9 +135,9 @@ export function MediaPlayer({ source }: { source: Source }) {
           <span className="media-title">{now.title}</span>{now.artist && <span className="media-artist"> · {now.artist}</span>}
         </Marquee>
       </button>
-      {now.can_previous && <button type="button" className="status-icon-btn" aria-label="Previous track" onClick={() => send({ action: 'previous' })}><Icon name="media-previous" size={14} /></button>}
-      {now.can_play_pause && <button type="button" className="status-icon-btn" aria-label={playPause} onClick={() => send({ action: 'play_pause' })}><Icon name={now.playing ? 'media-pause' : 'media-play'} size={14} /></button>}
-      {now.can_next && <button type="button" className="status-icon-btn" aria-label="Next track" onClick={() => send({ action: 'next' })}><Icon name="media-next" size={14} /></button>}
+      {now.can_previous !== false && <button type="button" className="status-icon-btn" aria-label="Previous track" onClick={() => send({ action: 'previous' })}><Icon name="media-previous" size={14} /></button>}
+      {now.can_play_pause !== false && <button type="button" className="status-icon-btn" aria-label={playPause} onClick={() => send({ action: 'play_pause' })}><Icon name={now.playing ? 'media-pause' : 'media-play'} size={14} /></button>}
+      {now.can_next !== false && <button type="button" className="status-icon-btn" aria-label="Next track" onClick={() => send({ action: 'next' })}><Icon name="media-next" size={14} /></button>}
       {open && (
         <div className="menu media-pane" role="dialog" aria-label="Now playing">
           {now.art && <img className="media-pane-art" src={now.art} alt="" />}
@@ -162,9 +162,9 @@ export function MediaPlayer({ source }: { source: Source }) {
           )}
           <div className="media-pane-controls">
             {now.shuffle != null && <button type="button" className="btn ghost media-btn" aria-label="Shuffle" aria-pressed={now.shuffle} onClick={() => send({ action: 'shuffle', on: !now.shuffle })}><Icon name="shuffle" size={16} /></button>}
-            {now.can_previous && <button type="button" className="btn ghost media-btn" aria-label="Previous track" onClick={() => send({ action: 'previous' })}><Icon name="media-previous" size={18} /></button>}
-            {now.can_play_pause && <button type="button" className="btn primary media-btn media-pane-play" aria-label={playPause} onClick={() => send({ action: 'play_pause' })}><Icon name={now.playing ? 'media-pause' : 'media-play'} size={18} /></button>}
-            {now.can_next && <button type="button" className="btn ghost media-btn" aria-label="Next track" onClick={() => send({ action: 'next' })}><Icon name="media-next" size={18} /></button>}
+            {now.can_previous !== false && <button type="button" className="btn ghost media-btn" aria-label="Previous track" onClick={() => send({ action: 'previous' })}><Icon name="media-previous" size={18} /></button>}
+            {now.can_play_pause !== false && <button type="button" className="btn primary media-btn media-pane-play" aria-label={playPause} onClick={() => send({ action: 'play_pause' })}><Icon name={now.playing ? 'media-pause' : 'media-play'} size={18} /></button>}
+            {now.can_next !== false && <button type="button" className="btn ghost media-btn" aria-label="Next track" onClick={() => send({ action: 'next' })}><Icon name="media-next" size={18} /></button>}
             {now.repeat != null && (
               <button type="button" className="btn ghost media-btn" aria-label={`Repeat: ${now.repeat === 'track' ? 'this track' : now.repeat === 'list' ? 'all' : 'off'}`} aria-pressed={now.repeat !== 'off'} onClick={() => send({ action: 'repeat', mode: nextRepeat(now.repeat) })}>
                 <Icon name="repeat" size={16} />{now.repeat === 'track' && <span className="media-repeat-one" aria-hidden="true">1</span>}
