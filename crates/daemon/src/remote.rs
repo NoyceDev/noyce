@@ -665,8 +665,8 @@ async fn run_connection(
         tokio::select! {
             _ = canceled.changed() => break,
             _ = lane.settle() => {}
-            Some((prepared, request_type, request_id)) = prepared_rx.recv() => {
-                let mut response = crate::remote_terminal::install_subscription(&mut terminal_subs, prepared, room.outgoing.clone());
+            Some((prepared, token, request_type, request_id)) = prepared_rx.recv() => {
+                let mut response = crate::remote_terminal::install_subscription(&mut terminal_subs, prepared, token, room.outgoing.clone());
                 if response.get("type").and_then(Value::as_str) == Some("error") { response["request_type"] = request_type; }
                 if let Some(id) = request_id { response["request_id"] = id; }
                 if room.outgoing.send(response).await.is_err() { break; }
@@ -816,10 +816,16 @@ async fn run_connection(
                     // Host lookup and connecting run off the loop; the result comes back through
                     // `prepared_rx` and is installed there.
                     let database = Arc::clone(db);
+                    let token = value
+                        .get("session_id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|id| !id.is_empty())
+                        .map_or(0, |id| terminal_subs.begin(id));
                     let ready = prepared_tx.clone();
                     tokio::spawn(async move {
                         let prepared = crate::remote_terminal::prepare_subscribe(&database, &value).await;
-                        let _ = ready.send((prepared, request_type, request_id));
+                        let _ = ready.send((prepared, token, request_type, request_id));
                     });
                     continue;
                 }

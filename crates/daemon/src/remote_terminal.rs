@@ -118,12 +118,18 @@ struct SubscriptionEntry {
 /// unsubscribe, session end, or room close (`Drop`).
 pub(crate) struct TerminalSubscriptions {
     active: HashMap<String, SubscriptionEntry>,
+    /// Latest subscribe token per session. A subscribe that is still preparing installs only
+    /// while its token is the latest, so an unsubscribe (or a newer subscribe) cancels it.
+    generations: HashMap<String, u64>,
+    next_token: u64,
 }
 
 impl TerminalSubscriptions {
     pub(crate) fn new() -> Self {
         Self {
             active: HashMap::new(),
+            generations: HashMap::new(),
+            next_token: 0,
         }
     }
 
@@ -147,7 +153,11 @@ impl TerminalSubscriptions {
         E: Send + 'static,
     {
         self.prune_finished();
+        let token = self.generations.get(&session_id).copied();
         self.unsubscribe(&session_id);
+        if let Some(token) = token {
+            self.generations.insert(session_id.clone(), token);
+        }
         let (cancel_tx, cancel_rx) = watch::channel(false);
         let id = session_id.clone();
         let task = tokio::spawn(async move {
@@ -162,7 +172,21 @@ impl TerminalSubscriptions {
         );
     }
 
+    /// Starts a subscribe for `session_id` and returns its token. Any earlier pending one is stale.
+    pub(crate) fn begin(&mut self, session_id: &str) -> u64 {
+        self.next_token += 1;
+        self.generations
+            .insert(session_id.to_owned(), self.next_token);
+        self.next_token
+    }
+
+    /// Cancels a pending subscribe by making its token stale.
+    pub(crate) fn cancel_pending(&mut self, session_id: &str) {
+        self.generations.remove(session_id);
+    }
+
     pub(crate) fn unsubscribe(&mut self, session_id: &str) -> bool {
+        self.cancel_pending(session_id);
         let Some(entry) = self.active.remove(session_id) else {
             return false;
         };
@@ -296,9 +320,12 @@ pub(crate) async fn prepare_subscribe(
 pub(crate) fn install_subscription(
     subs: &mut TerminalSubscriptions,
     prepared: PreparedSubscribe,
+    token: u64,
     outgoing: mpsc::Sender<Value>,
 ) -> Value {
-    if let Some((id, stream)) = prepared.stream {
+    if let Some((id, stream)) = prepared.stream
+        && subs.generations.get(&id) == Some(&token)
+    {
         subs.subscribe_with_stream(id, stream, outgoing, COALESCE_WINDOW);
     }
     prepared.reply
@@ -603,6 +630,35 @@ mod tests {
         drop(subs);
         tokio::time::sleep(Duration::from_millis(20)).await;
         assert!(tx2.is_closed());
+    }
+
+    fn prepared(id: &str) -> PreparedSubscribe {
+        let (_tx, rx) = mpsc::channel::<Result<Vec<u8>, ()>>(1);
+        PreparedSubscribe {
+            reply: json!({"type": "terminal_subscribe_ack", "session_id": id}),
+            stream: Some((id.to_owned(), Box::pin(tokio_stream_from_mpsc(rx)))),
+        }
+    }
+
+    #[tokio::test]
+    async fn unsubscribe_while_preparing_drops_the_late_stream() {
+        let mut subs = TerminalSubscriptions::new();
+        let (out, _rx) = mpsc::channel(4);
+        let token = subs.begin("s");
+        subs.unsubscribe("s");
+        install_subscription(&mut subs, prepared("s"), token, out.clone());
+        assert_eq!(
+            subs.active_count(),
+            0,
+            "a cancelled subscribe must not resurrect"
+        );
+        // A newer subscribe supersedes an older one still preparing.
+        let old = subs.begin("s");
+        let new = subs.begin("s");
+        install_subscription(&mut subs, prepared("s"), old, out.clone());
+        assert_eq!(subs.active_count(), 0);
+        install_subscription(&mut subs, prepared("s"), new, out);
+        assert_eq!(subs.active_count(), 1);
     }
 
     #[tokio::test]
