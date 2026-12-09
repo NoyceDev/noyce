@@ -1197,7 +1197,7 @@ mod tests {
                     "s",
                     2,
                     ChatRole::Assistant,
-                    "Set token=ghp_abcdefghijklmnopqrstuvwxyz0123456789 in CI",
+                    "Set token=ghp_abcdefghijklmnopqrstuvwxyz0123456789 in CI; https://example.test/?key=private-value",
                 ),
             ],
             older_unread: false,
@@ -1216,6 +1216,7 @@ mod tests {
                 "{brief_only}"
             );
             assert!(!export.markdown.contains("ghp_abcdefghij"), "{brief_only}");
+            assert!(!export.markdown.contains("private-value"), "{brief_only}");
             assert!(export.markdown.contains("<REDACTED>"), "{brief_only}");
         }
         let brief = render(

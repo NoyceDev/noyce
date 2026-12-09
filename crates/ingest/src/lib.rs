@@ -222,6 +222,51 @@ fn complete_jsonl_prefix_len(bytes: &[u8]) -> usize {
         .map_or(0, |i| i + 1)
 }
 
+fn resolve_full_transcript(path: &Path, bytes: &[u8]) -> Vec<u8> {
+    use serde_json::Value;
+    let truncated = |value: &Value| {
+        value.get("truncated_fields").is_some()
+            || value
+                .get("content")
+                .and_then(Value::as_str)
+                .is_some_and(|text| text.contains("<truncated "))
+    };
+    let lines: Vec<_> = bytes.split_inclusive(|byte| *byte == b'\n').collect();
+    if !lines
+        .iter()
+        .any(|line| serde_json::from_slice::<Value>(line).is_ok_and(|v| truncated(&v)))
+    {
+        return bytes.to_vec();
+    }
+    let Ok(full) = read_from_offset(&path.with_file_name("transcript_full.jsonl"), 0) else {
+        return bytes.to_vec();
+    };
+    let full: std::collections::HashMap<_, _> = full.bytes
+        [..complete_jsonl_prefix_len(&full.bytes)]
+        .split(|byte| *byte == b'\n')
+        .filter_map(|line| {
+            let value: Value = serde_json::from_slice(line).ok()?;
+            let index = value.get("step_index")?.as_u64()?;
+            (!truncated(&value)).then_some((index, value))
+        })
+        .collect();
+    let mut resolved = Vec::new();
+    for line in lines {
+        let replacement = serde_json::from_slice::<Value>(line)
+            .ok()
+            .filter(|value| truncated(value))
+            .and_then(|value| value.get("step_index")?.as_u64())
+            .and_then(|index| full.get(&index));
+        if let Some(value) = replacement.and_then(|value| serde_json::to_vec(value).ok()) {
+            resolved.extend(value);
+            resolved.push(b'\n');
+        } else {
+            resolved.extend_from_slice(line);
+        }
+    }
+    resolved
+}
+
 /// Resolves a session folder to its repository: the Git remote when there is one, otherwise the
 /// repository root (worktrees and subfolders share their repository). Scratch folders, unassigned
 /// folders and folders outside any usable repository keep their path identity.
@@ -780,7 +825,12 @@ fn ingest_file_list(
         if parsed_len == 0 {
             continue;
         }
-        let mut batch = adapter.parse(&ctx, &read_result.bytes[..parsed_len]);
+        let parse_bytes = if file.agent == AgentId::Antigravity {
+            resolve_full_transcript(&file.path, &read_result.bytes[..parsed_len])
+        } else {
+            read_result.bytes[..parsed_len].to_vec()
+        };
+        let mut batch = adapter.parse(&ctx, &parse_bytes);
         // Noyce's own one-shot writer runs (commit messages, pull request text) are not chats.
         agent_writer::drop_writer_sessions(&mut batch);
         if file.agent == AgentId::Antigravity
@@ -1322,5 +1372,32 @@ mod claude_start_folder_tests {
         let mut cwds = vec![("s".to_owned(), r"C:\repo\app".to_owned())];
         keep_claude_start_folders(&windows, &mut cwds);
         assert_eq!(cwds.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod full_transcript_tests {
+    use super::*;
+    #[test]
+    fn anonymized_full_transcript_golden() {
+        let dir = tempfile::tempdir().expect("directory");
+        let compact = include_bytes!("../../../fixtures/antigravity/cli-1.5.27/transcript.jsonl");
+        let full = include_bytes!("../../../fixtures/antigravity/cli-1.5.27/transcript_full.jsonl");
+        std::fs::write(dir.path().join("transcript_full.jsonl"), full).expect("full");
+        let resolved = resolve_full_transcript(&dir.path().join("transcript.jsonl"), compact);
+        let actual: serde_json::Value = serde_json::from_slice(&resolved).expect("resolved");
+        let expected: serde_json::Value = serde_json::from_slice(full).expect("golden");
+        assert_eq!(actual, expected);
+    }
+    #[test]
+    fn full_transcript_resolves_by_step_and_preserves_compact_fallback() {
+        let dir = tempfile::tempdir().expect("directory");
+        let compact = b"{\"step_index\":7,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"content\":\"<truncated 42 bytes>\"}\n";
+        let path = dir.path().join("transcript.jsonl");
+        assert_eq!(resolve_full_transcript(&path, compact), compact);
+        std::fs::write(dir.path().join("transcript_full.jsonl"), b"{\"step_index\":8,\"content\":\"wrong step\"}\n{\"step_index\":7,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"content\":\"complete answer\"}\n").expect("full");
+        let resolved = resolve_full_transcript(&path, compact);
+        assert!(String::from_utf8_lossy(&resolved).contains("complete answer"));
+        assert!(!String::from_utf8_lossy(&resolved).contains("wrong step"));
     }
 }

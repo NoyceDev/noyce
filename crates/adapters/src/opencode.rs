@@ -5,7 +5,6 @@ use chrono::{DateTime, Utc};
 use noyce_core::{
     AgentId, ChatEvent, ChatRole, Project, Session, SessionState, Surface, UsageRecord,
     pricing::{TokenBreakdown, calculate_cost},
-    redact::redact_chat_content,
 };
 use serde_json::Value;
 use std::collections::HashSet;
@@ -111,7 +110,7 @@ impl SourceAdapter for OpenCodeAdapter {
                             session_id: session_id.clone(),
                             turn_index,
                             role,
-                            content: redact_chat_content(content),
+                            content: content.to_owned(),
                             tool_name: None,
                             status: None,
                             created_at: ts,

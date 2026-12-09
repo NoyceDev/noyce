@@ -14,7 +14,7 @@ use chrono::{DateTime, TimeZone as _, Utc};
 use noyce_core::handoff_eval::{
     EvalCaseResult, EvalReport, HandoffExpectation, build_report, describe, score_handoff,
 };
-use noyce_core::{ChatEvent, ChatRole, TrustLevel, handoff_summary, redact};
+use noyce_core::{ChatEvent, ChatRole, TrustLevel, handoff_summary};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
@@ -116,11 +116,11 @@ fn chat_events(case: &FixtureCase) -> Result<Vec<ChatEvent>, EvalError> {
                 session_id: session_id.clone(),
                 turn_index: i64::try_from(index).unwrap_or(0),
                 role,
-                // The store redacts chat content when it is read back; do the same here.
+                // Match local storage; the handoff builder redacts on egress.
                 content: if role == ChatRole::Tool {
                     String::new()
                 } else {
-                    redact::redact_chat_content(&item.content)
+                    item.content.clone()
                 },
                 tool_name: item.tool_name.clone(),
                 status: item.status.clone(),

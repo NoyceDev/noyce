@@ -193,6 +193,23 @@ fn load_all(db: &Database) -> Vec<Worker> {
         .unwrap_or_default()
 }
 
+/// Active and stalled workers own their lifetime; idle hibernation must leave them running.
+pub(crate) fn protects_from_hibernation(db: &Database, session_id: &str) -> bool {
+    db.conn_query_pref(WORKERS_KEY)
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<Vec<Value>>(&raw).ok())
+        .is_some_and(|workers| {
+            workers.iter().any(|worker| {
+                worker.get("session_id").and_then(Value::as_str) == Some(session_id)
+                    && matches!(
+                        worker.get("state").and_then(Value::as_str),
+                        Some("starting" | "running" | "stalled")
+                    )
+            })
+        })
+}
+
 fn save_all(db: &Database, workers: &[Worker]) {
     if let Ok(raw) = serde_json::to_string(workers)
         && db.conn_execute_pref(WORKERS_KEY, &raw).is_err()
@@ -393,11 +410,25 @@ fn reported_work(report: Option<&str>) -> bool {
         .is_some_and(|text| text.chars().filter(|c| c.is_alphabetic()).count() >= REPORT_SUBSTANCE)
 }
 
-/// Whether the worker has shown that it finished the task, as opposed to merely going quiet or
-/// exiting. Nothing else may be read as success: going idle is what an agent does between turns,
-/// and an exit code says the process ended, not that the work is done.
+/// A report or a clean idle end-of-turn with output establishes completion. Merely going
+/// quiet or exiting does not establish that the worker finished its task.
 fn worker_completion_evidence(probe: &Probe, reported: bool) -> bool {
-    !worker_cancelled(probe) && reported
+    let clean_turn = probe.busy == Some(false)
+        && probe
+            .tail
+            .iter()
+            .rev()
+            .find(|line| line.starts_with("[DONE]"))
+            .is_some_and(|line| matches!(line.trim(), "[DONE] end_turn" | "[DONE] done"))
+        && probe
+            .tail
+            .iter()
+            .any(|line| worker_output_line(line) && !line.starts_with("[DONE]"));
+    clean_turn || (!worker_cancelled(probe) && reported)
+}
+
+fn worker_output_line(line: &str) -> bool {
+    !matches!(line.trim(), "" | ">" | "$" | "\u{276f}")
 }
 
 /// Starts, feeds, observes and stops a worker's hosted session.
@@ -877,7 +908,15 @@ pub(crate) async fn read_report_in(cwd: &str) -> Option<String> {
     } else {
         crate::project_dir::read_path(Path::new(cwd), REPORT_IN_PROJECT_DIR)
     };
-    let bytes = crate::ssh_host::read_file(&path).await.ok()?;
+    let bytes = match crate::ssh_host::read_file(&path).await {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            crate::ssh_host::read_file(&Path::new(cwd).join("REPORT.md"))
+                .await
+                .ok()?
+        }
+        Err(_) => return None,
+    };
     let text = noyce_core::redact::redact_chat_content(String::from_utf8_lossy(&bytes).trim());
     (!text.is_empty()).then_some(text)
 }
@@ -1188,7 +1227,9 @@ impl Supervisor {
         let quiet = (now - last_output).to_std().unwrap_or_default();
         let last_line = probe
             .tail
-            .last()
+            .iter()
+            .rev()
+            .find(|line| worker_output_line(line))
             .map_or_else(|| worker.last_line.clone(), |line| line.trim().to_owned());
         let seen_busy = worker.seen_busy || probe.busy == Some(true);
         let tail_text = probe.tail.join("\n");
@@ -1208,6 +1249,8 @@ impl Supervisor {
             Outcome::Failed(crate::claude_token::RUN_FALLBACK.to_owned())
         } else if signed_out {
             Outcome::Failed(SIGNED_OUT.to_owned())
+        } else if quiet >= self.timing.settle && worker_completion_evidence(&probe, reported) {
+            Outcome::Finished
         } else if worker_cancelled(&probe) {
             Outcome::Stopped
         } else if !probe.alive {
@@ -1230,8 +1273,6 @@ impl Supervisor {
             }
         } else if worker.state == WorkerState::Starting {
             Outcome::Unchanged
-        } else if quiet >= self.timing.settle && worker_completion_evidence(&probe, reported) {
-            Outcome::Finished
         } else if quiet >= stall_after {
             Outcome::Stalled
         } else {
@@ -1246,7 +1287,10 @@ impl Supervisor {
             w.seen_busy = seen_busy;
             w.last_output_at = last_output.to_rfc3339();
             if !last_line.is_empty() && w.state != WorkerState::Starting {
-                w.last_line = last_line.chars().take(300).collect();
+                w.last_line = noyce_core::redact::redact_chat_content(&last_line)
+                    .chars()
+                    .take(300)
+                    .collect();
             }
             match &outcome {
                 Outcome::Finished => {
