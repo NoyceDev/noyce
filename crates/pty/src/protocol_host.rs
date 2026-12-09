@@ -378,6 +378,10 @@ pub async fn run_protocol_host(
         model: model.map(ToOwned::to_owned),
         daemon,
         tools_note: crate::agent_tools::first_prompt_note(agent, tools.is_some()),
+        skip_all_permissions: matches!(
+            std::env::var(crate::PROJECT_TRUST_ENV).ok().as_deref(),
+            Some("skip_all" | "yolo")
+        ) && std::env::var(crate::UNATTENDED_ENV).is_err(),
     };
     let driver_term = term.clone();
     let driver_busy = Arc::clone(&busy_flag);
@@ -436,6 +440,8 @@ struct Context {
     daemon: DaemonEndpoint,
     /// Put in front of the first prompt (see [`crate::agent_tools::first_prompt_note`]).
     tools_note: Option<String>,
+    /// Explicit user-confirmed `SkipAll` (`--yolo`) project trust: never enabled by unattended runs.
+    skip_all_permissions: bool,
 }
 
 struct Wire<W> {
@@ -577,6 +583,22 @@ where
     }
 }
 
+fn codex_thread_start_params(
+    cwd: &str,
+    model: Option<&str>,
+    skip_all_permissions: bool,
+) -> Value {
+    let mut params = json!({"cwd": cwd});
+    if let Some(model) = model {
+        params["model"] = json!(model);
+    }
+    if skip_all_permissions {
+        params["approvalPolicy"] = json!("never");
+        params["sandbox"] = json!("danger-full-access");
+    }
+    params
+}
+
 fn safe_model(model: &str) -> bool {
     !model.is_empty()
         && !model.starts_with('-')
@@ -618,10 +640,8 @@ where
         Kind::Codex => {
             codex_app_server::send_initialize(&mut wire.out, 1).await?;
             response_to(&mut lines, 1).await?;
-            let mut params = json!({"cwd": ctx.cwd});
-            if let Some(model) = &model {
-                params["model"] = json!(model);
-            }
+            let params =
+                codex_thread_start_params(&ctx.cwd, model.as_deref(), ctx.skip_all_permissions);
             let id = wire.request("thread/start", params).await?;
             let result = response_to(&mut lines, id).await?;
             thread_model = result
@@ -1069,6 +1089,18 @@ async fn answer_server_request<W: AsyncWrite + Unpin>(
     if ctx.kind == Kind::Acp
         && let Some(request) = acp_approvals::parse_permission_request(message)
     {
+        if ctx.skip_all_permissions {
+            term.emit(&format!(
+                "\r\n[ALLOW] skipped permission prompt (Skip all): {} {}\r\n",
+                request.tool, request.summary
+            ));
+            return wire
+                .send(&acp_approvals::build_permission_response(
+                    &request,
+                    AcpApprovalOutcome::Allow,
+                ))
+                .await;
+        }
         term.emit(&format!(
             "\r\n[WAIT] approval needed: {} {}\r\n",
             request.tool, request.summary
@@ -1370,6 +1402,7 @@ mod tests {
             effort: (kind == Kind::Codex).then(|| "low".to_owned()),
             daemon,
             tools_note: None,
+            skip_all_permissions: false,
         }
     }
 
@@ -1699,5 +1732,47 @@ mod tests {
             &mut busy,
         );
         assert!(!busy, "error notification must clear busy state");
+    }
+
+    #[tokio::test]
+    async fn skip_all_permissions_sets_codex_app_server_and_auto_approves_acp() {
+        let normal = codex_thread_start_params("C:/work", Some("o3"), false);
+        assert!(normal.get("approvalPolicy").is_none());
+        assert!(normal.get("sandbox").is_none());
+
+        let skip = codex_thread_start_params("C:/work", Some("o3"), true);
+        assert_eq!(skip["approvalPolicy"], "never");
+        assert_eq!(skip["sandbox"], "danger-full-access");
+
+        let mut ctx = context(Kind::Acp, Arc::new(|| None));
+        ctx.skip_all_permissions = true;
+        let (tx, _) = broadcast::channel(8);
+        let term = Term {
+            scrollback: Arc::new(Mutex::new(Scrollback::new(4096))),
+            tx,
+        };
+        let mut wire = Wire {
+            out: Vec::<u8>::new(),
+            next_id: 1,
+        };
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "session/request_permission",
+            "params": {
+                "toolCall": { "kind": "Bash", "title": "Run tests" },
+                "options": [
+                    { "optionId": "opt-allow", "kind": "allow_once" },
+                    { "optionId": "opt-deny", "kind": "reject_once" }
+                ]
+            }
+        });
+        answer_server_request(&ctx, &term, &mut wire, &req)
+            .await
+            .expect("answer");
+        let sent: Value = serde_json::from_slice(&wire.out).expect("json");
+        assert_eq!(sent["id"], 99);
+        assert_eq!(sent["result"]["outcome"]["outcome"], "selected");
+        assert_eq!(sent["result"]["outcome"]["optionId"], "opt-allow");
     }
 }
