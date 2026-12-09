@@ -2100,7 +2100,8 @@ mod tests {
 
         {
             let mut guard = db.lock().await;
-            let project = noyce_core::Project::from_origin(None, &dir.path().to_string_lossy(), None);
+            let project =
+                noyce_core::Project::from_origin(None, &dir.path().to_string_lossy(), None);
             for (sid, path) in [
                 ("claude-code:claude-keep-12345678", &keep_path),
                 ("claude-code:claude-dropq-12345678", &drop_query_path),
@@ -2127,7 +2128,14 @@ mod tests {
                     last_ingested_at: now,
                 };
                 guard
-                    .commit_batch(std::slice::from_ref(&project), &[session], &[], &[], &[], &cp)
+                    .commit_batch(
+                        std::slice::from_ref(&project),
+                        &[session],
+                        &[],
+                        &[],
+                        &[],
+                        &cp,
+                    )
                     .expect("commit");
             }
         }
@@ -2149,7 +2157,10 @@ mod tests {
             .expect("req1");
         let res1 = app.clone().oneshot(req1).await.expect("res1");
         assert_eq!(res1.status(), StatusCode::OK);
-        assert!(keep_path.exists(), "default delete must keep transcript file");
+        assert!(
+            keep_path.exists(),
+            "default delete must keep transcript file"
+        );
 
         // 2. ?delete_everywhere=1 removes the transcript file on disk.
         let req2 = Request::builder()
@@ -2161,7 +2172,10 @@ mod tests {
             .expect("req2");
         let res2 = app.clone().oneshot(req2).await.expect("res2");
         assert_eq!(res2.status(), StatusCode::OK);
-        assert!(!drop_query_path.exists(), "?delete_everywhere=1 must remove transcript file");
+        assert!(
+            !drop_query_path.exists(),
+            "?delete_everywhere=1 must remove transcript file"
+        );
 
         // 3. JSON body {"delete_everywhere": true} removes the transcript file on disk.
         let req3 = Request::builder()
@@ -2174,7 +2188,10 @@ mod tests {
             .expect("req3");
         let res3 = app.clone().oneshot(req3).await.expect("res3");
         assert_eq!(res3.status(), StatusCode::OK);
-        assert!(!drop_body_path.exists(), "JSON delete_everywhere must remove transcript file");
+        assert!(
+            !drop_body_path.exists(),
+            "JSON delete_everywhere must remove transcript file"
+        );
 
         // 4. Re-deleting when file is already gone fails open (200 OK).
         let req4 = Request::builder()

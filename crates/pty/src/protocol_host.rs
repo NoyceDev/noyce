@@ -583,11 +583,7 @@ where
     }
 }
 
-fn codex_thread_start_params(
-    cwd: &str,
-    model: Option<&str>,
-    skip_all_permissions: bool,
-) -> Value {
+fn codex_thread_start_params(cwd: &str, model: Option<&str>, skip_all_permissions: bool) -> Value {
     let mut params = json!({"cwd": cwd});
     if let Some(model) = model {
         params["model"] = json!(model);

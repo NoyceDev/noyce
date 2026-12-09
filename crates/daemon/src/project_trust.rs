@@ -694,8 +694,14 @@ mod tests {
         .await;
         assert_eq!(skip["level"], "skip_all");
         assert_eq!(unattended_access(&sub), Some("commands"));
-        assert_eq!(args_for("claude", &sub.to_string_lossy()), ["--dangerously-skip-permissions"]);
-        assert_eq!(args_for("codex", &sub.to_string_lossy()), ["--dangerously-bypass-approvals-and-sandbox"]);
+        assert_eq!(
+            args_for("claude", &sub.to_string_lossy()),
+            ["--dangerously-skip-permissions"]
+        );
+        assert_eq!(
+            args_for("codex", &sub.to_string_lossy()),
+            ["--dangerously-bypass-approvals-and-sandbox"]
+        );
         assert_eq!(args_for("antigravity", &sub.to_string_lossy()), ["--yolo"]);
         cache().write().unwrap().clear();
     }

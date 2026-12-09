@@ -548,7 +548,13 @@ pub(crate) async fn prepare_model_change(
     } else {
         false
     };
-    prepare_switch_with_host_state(&*db.lock().await, id, model, requested_agent, host_unblocked)
+    prepare_switch_with_host_state(
+        &*db.lock().await,
+        id,
+        model,
+        requested_agent,
+        host_unblocked,
+    )
 }
 
 /// Prompt delivery ids seen in the last ten minutes, so a send retried after a timeout is
@@ -1027,8 +1033,7 @@ fn session_hit_rate_limit_since(db: &Database, session_id: &str, started_at: &st
     };
     marks.iter().any(|mark| {
         mark.kind == "rate_limited"
-            && chrono::DateTime::parse_from_rfc3339(&mark.timestamp)
-                .is_ok_and(|ts| ts >= started)
+            && chrono::DateTime::parse_from_rfc3339(&mark.timestamp).is_ok_and(|ts| ts >= started)
     })
 }
 
