@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   branchNameForIssue,
   initialPromptForIssue,
@@ -80,4 +81,36 @@ test('error codes decide when the settings shortcut shows', () => {
   assert.equal(jiraErrorCode(new Error('x')), '');
   assert.equal(jiraErrorNeedsSettings('jira_bad_token'), true);
   assert.equal(jiraErrorNeedsSettings('jira_not_found'), false);
+});
+
+const readUi = (file) => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
+
+test('Jira CSS uses valid theme tokens and compact status badge', () => {
+  const css = readUi('app-ui/app.css');
+  const jiraSection = css.slice(css.indexOf('/* Jira integration:'), css.indexOf('/* Browser pane:'));
+  assert.doesNotMatch(jiraSection, /var\(--(border|r|surface)\)/, 'undefined tokens removed from Jira CSS');
+  assert.match(css, /\.jira-status-badge\s*\{/, 'compact jira-status-badge defined');
+  assert.match(jiraSection, /\.jira-issue-row\s*\{[^}]*white-space:\s*normal/, 'jira-issue-row allows text wrapping');
+  assert.match(jiraSection, /\.jira-picker\s*\{[^}]*height:/, 'jira-picker has stabilized height');
+  assert.match(jiraSection, /\.jira-picker-footer\s*>\s*\.jira-actions\s*\{[^}]*justify-content:\s*flex-end/, 'jira-picker-footer actions right-aligned');
+  assert.match(css, /\.jira-unlink-btn::after/, 'jira-unlink-btn expands touch target');
+});
+
+test('JiraPicker and SessionToolbar wire compact badge, JQL inside form, and settings callback', () => {
+  const picker = readUi('app-ui/shell/JiraPicker.tsx');
+  const toolbar = readUi('app-ui/shell/SessionToolbar.tsx');
+  const settings = readUi('app-ui/screens/Settings.tsx');
+  assert.match(picker, /className="jira-status-badge"/);
+  assert.doesNotMatch(picker, /<span className="pill">\{issue\.status\}<\/span>/);
+  assert.match(toolbar, /className="jira-status-badge"/);
+  assert.doesNotMatch(toolbar, /<span className="pill">\{jiraLink\.status\}<\/span>/);
+  const formStart = picker.indexOf('<form');
+  const formEnd = picker.indexOf('</form>');
+  const jqlRow = picker.indexOf('className="jira-jql-row"');
+  assert.ok(formStart !== -1 && formEnd !== -1 && jqlRow > formStart && jqlRow < formEnd, 'jira-jql-row is inside <form>');
+  assert.match(toolbar, /onOpenSettings\?:/, 'SessionToolbar accepts onOpenSettings');
+  assert.match(toolbar, /onOpenSettings=\{onOpenSettings\}/, 'SessionToolbar forwards onOpenSettings to JiraPicker');
+  const jiraSettings = settings.slice(settings.indexOf('function JiraSettings'));
+  assert.match(jiraSettings, /btn danger[^>]*onClick=\{disconnect\}/, 'Disconnect uses danger button styling');
+  assert.match(jiraSettings, /<FormResult/, 'JiraSettings uses shared FormResult');
 });

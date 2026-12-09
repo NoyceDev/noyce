@@ -1853,30 +1853,32 @@ function JiraSettings({ api, onOpenIssues }: { api: DesktopApi; onOpenIssues?: (
         <Row title="Site URL" desc="Your Atlassian Cloud site, e.g. https://your-team.atlassian.net.">
           <input
             type="url"
-            className="input"
             aria-label="Jira site URL"
             placeholder="https://your-team.atlassian.net"
             value={siteUrl}
             onChange={(e) => setSiteUrl(e.target.value)}
+            style={{ width: '100%', maxWidth: 260 }}
           />
         </Row>
         <Row title="Account email" desc="The Atlassian email associated with your API token.">
           <input
             type="email"
-            className="input"
             aria-label="Jira account email"
             placeholder="you@company.com"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
+            style={{ width: '100%', maxWidth: 260 }}
           />
         </Row>
         <Row title="API token" desc="Stored in a private file on this computer, never in settings or logs.">
-          <PasswordInput
-            aria-label="Jira API token"
-            placeholder={cfg.value?.has_token ? 'Saved (enter new token to replace)' : 'Paste Atlassian API token'}
-            value={apiToken}
-            onChange={(e) => setApiToken(e.target.value)}
-          />
+          <div style={{ width: '100%', maxWidth: 260 }}>
+            <PasswordInput
+              aria-label="Jira API token"
+              placeholder={cfg.value?.has_token ? 'Saved (enter new token to replace)' : 'Paste Atlassian API token'}
+              value={apiToken}
+              onChange={(e) => setApiToken(e.target.value)}
+            />
+          </div>
         </Row>
         <Row title="Connection" desc={connected ? 'API token saved on this computer.' : 'Test your credentials before saving.'}>
           <div className="jira-actions">
@@ -1890,21 +1892,21 @@ function JiraSettings({ api, onOpenIssues }: { api: DesktopApi; onOpenIssues?: (
               <button type="button" className="btn" onClick={onOpenIssues}>Browse issues</button>
             )}
             {connected && (
-              <button type="button" className="btn outline" disabled={busy !== ''} onClick={disconnect}>
+              <button type="button" className="btn danger" disabled={busy !== ''} onClick={disconnect}>
                 {busy === 'disconnect' ? 'Disconnecting...' : 'Disconnect'}
               </button>
             )}
           </div>
         </Row>
+        {(err || cfg.error) ? (
+          <div className="set-row" role="alert">
+            <div className="grow"><p className="error small">{err || cfg.error}</p></div>
+            {err && retry && <button type="button" className="btn outline" disabled={busy !== '' || loadingTransitions} onClick={retry}>Retry</button>}
+          </div>
+        ) : (
+          <FormResult notice={notice} />
+        )}
       </Group>
-
-      {(err || cfg.error) && (
-        <div className="jira-error-box" role="alert">
-          <p className="error">{err || cfg.error}</p>
-          {err && retry && <button type="button" className="btn outline" disabled={busy !== '' || loadingTransitions} onClick={retry}>Retry</button>}
-        </div>
-      )}
-      {notice && <p className="status ok" role="status">{notice}</p>}
 
       <Group title="Automatic transitions per project">
         <Row title="Transition rules" desc="Optionally move the linked Jira issue when its pull request is opened or merged. Load a project's transitions, then pick one for each event.">

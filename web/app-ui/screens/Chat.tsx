@@ -1120,13 +1120,14 @@ function AddPaneMenu({ onOpen, children }: { onOpen: () => void; children: React
   );
 }
 
-export function Chat({ source, chat, chats = null, limits, onOpenChat, panelOpen, onOpenPanel, onClosePanel, layout, onChanged, workspaceBridgeRef, focusEventId, onFocused, openDiffRequest = null, onDiffOpened, initialLaunch = null }: {
+export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJiraSettings, panelOpen, onOpenPanel, onClosePanel, layout, onChanged, workspaceBridgeRef, focusEventId, onFocused, openDiffRequest = null, onDiffOpened, initialLaunch = null }: {
   source: Source;
   chat: ChatT;
   /** Every chat the shell has listed, so chat panes follow their chat's state. */
   chats?: ChatT[] | null;
   limits: ProviderLimits[] | null;
   onOpenChat: (id: string) => void;
+  onOpenJiraSettings?: () => void;
   panelOpen: boolean;
   onOpenPanel?: () => void;
   onClosePanel?: () => void;
@@ -1699,6 +1700,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, panelOpen
           stashCount={stashCount}
           gitPaneOpen={gitPaneOpen}
           onOpenGit={openGitPane}
+          onOpenSettings={onOpenJiraSettings}
           remoteHost={remoteChat ? (chat.workspace || '').replace(/^ssh:\/\//, '').split('/')[0] || 'a remote host' : undefined}
           previewPorts={<PreviewPorts key={chat.id} source={source} sessionId={chat.hostedId || chat.id} onOpenPane={openBrowser} />}
           onRefresh={() => setChangesTick((t) => t + 1)}

@@ -450,7 +450,7 @@ a.btn { text-decoration: none; cursor: pointer; }
 .session-toolbar .st-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .jira-session-badge { min-width: 0; }
 .jira-session-link { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.session-toolbar .jira-session-badge .pill { flex: none; white-space: nowrap; }
+.session-toolbar .jira-session-badge .jira-status-badge { flex: none; white-space: nowrap; }
 /* When space runs short anyway, the least needed labels give way first; the branch gives way last. */
 .st-right > .st-preview, .st-right > .st-jira { flex-shrink: 8; }
 .st-right > .jira-session-badge, .st-left > .st-trust { flex-shrink: 4; }
@@ -459,7 +459,7 @@ a.btn { text-decoration: none; cursor: pointer; }
    ports, project trust, then the branch. Every button keeps its icon, tooltip and name for
    screen readers. */
 @container (max-width: 999px) {
-  .session-toolbar .st-jira .st-label, .session-toolbar .jira-session-badge .pill { display: none; }
+  .session-toolbar .st-jira .st-label, .session-toolbar .jira-session-badge .jira-status-badge { display: none; }
 }
 @container (max-width: 899px) {
   .session-toolbar .st-preview .st-label { display: none; }
@@ -2827,26 +2827,33 @@ span.git-hunk-pick { display: inline-block; width: 14px; }
 .jira-filter-bar .btn[aria-pressed='true'], .jira-filter-bar .btn[aria-expanded='true'] { background: var(--selected); border-color: var(--accent); color: var(--text); }
 .jira-rule-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .jira-rule-form .input { flex: 1 1 130px; min-width: 0; }
-.jira-picker { width: min(680px, calc(100vw - 32px)); max-height: min(82vh, 720px); display: flex; flex-direction: column; gap: 12px; padding: 18px; }
+.jira-picker { width: min(680px, calc(100vw - 32px)); height: min(82vh, 720px); max-height: min(82vh, 720px); display: flex; flex-direction: column; gap: 12px; padding: 18px; }
+.jira-filter-form { display: flex; flex-direction: column; gap: 8px; }
 .jira-filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .jira-filter-bar .input { min-width: 180px; }
 .jira-jql-row { display: flex; gap: 8px; }
-.jira-error-box { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--line-strong)); border-radius: var(--r); background: color-mix(in srgb, var(--danger) 8%, var(--raised)); }
+.jira-error-box { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--line-strong)); border-radius: var(--r-md); background: color-mix(in srgb, var(--danger) 8%, var(--raised)); }
 .jira-error-box .error { flex: 1 1 240px; margin: 0; }
-.jira-issue-list { flex: 0 1 auto; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; min-height: 0; max-height: 360px; padding: 2px; }
-.jira-issue-row { width: 100%; text-align: left; display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--r); background: var(--surface); color: var(--text); cursor: pointer; }
+.jira-issue-list { flex: 1 1 auto; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; min-height: 0; padding: 2px; }
+.jira-issue-row { width: 100%; min-width: 0; text-align: left; white-space: normal; display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--raised); color: var(--text); cursor: pointer; }
 .jira-issue-row:hover { border-color: var(--muted); }
 .jira-issue-row.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .jira-issue-top { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 12px; }
 .jira-key { font-family: var(--mono); font-weight: 600; color: var(--accent); }
-.jira-issue-summary { font-weight: 500; line-height: 1.35; }
-.jira-picker-footer { display: flex; flex-direction: column; gap: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
-.jira-folder-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.jira-branch-hint { font-family: var(--mono); font-size: 12px; }
+.jira-status-badge { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line-strong); background: var(--selected); color: var(--text-2); font-size: 11px; font-weight: 500; line-height: 1.3; white-space: nowrap; flex: none; }
+.jira-issue-summary { font-weight: 500; line-height: 1.35; min-width: 0; overflow-wrap: anywhere; }
+.jira-issue-row .set-desc { max-width: 100%; min-width: 0; }
+.jira-picker-footer { display: flex; flex-direction: column; gap: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.jira-picker-footer > .jira-actions { justify-content: flex-end; }
+.jira-folder-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.jira-branch-hint { font-family: var(--mono); font-size: 12px; flex-basis: 100%; }
 .jira-session-badge { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; max-width: 240px; }
 .jira-session-link { font-family: var(--mono); font-weight: 600; color: var(--accent); text-decoration: none; white-space: nowrap; }
 .jira-session-link:hover { text-decoration: underline; }
-.jira-unlink-btn { width: 20px; height: 20px; min-width: 20px; min-height: 20px; padding: 0; }
+.jira-unlink-btn { position: relative; width: 20px; height: 20px; min-width: 20px; min-height: 20px; padding: 0; }
+@media (max-width: 760px), (pointer: coarse) {
+  .jira-unlink-btn::after { content: ''; position: absolute; inset: -12px; }
+}
 @media (max-width: 760px) {
   .jira-picker { width: calc(100vw - 16px); max-height: calc(100vh - 24px); padding: 14px; }
   .jira-filter-bar .input { flex: 1 1 100%; }

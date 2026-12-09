@@ -205,59 +205,60 @@ export function JiraPicker({
         </div>
 
         <form
-          className="jira-filter-bar"
+          className="jira-filter-form"
           onSubmit={(e) => {
             e.preventDefault();
             void search();
           }}
         >
-          <input
-            type="search"
-            className="input grow"
-            aria-label="Search Jira issues"
-            placeholder="Filter by key or summary (e.g. ENG-42)"
-            disabled={customJql}
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-          <button
-            type="button"
-            className="btn"
-            aria-pressed={mineOnly}
-            disabled={customJql}
-            onClick={() => {
-              const next = !mineOnly;
-              setMineOnly(next);
-              void search({ mine: next });
-            }}
-          >
-            Assigned to me
-          </button>
-          <button
-            type="button"
-            className="btn outline"
-            aria-expanded={showJql}
-            onClick={() => setShowJql((v) => !v)}
-          >
-            JQL
-          </button>
-          <button type="submit" className="btn primary" disabled={loading}>
-            {loading ? 'Searching...' : 'Search'}
-          </button>
-        </form>
-
-        {showJql && (
-          <div className="jira-jql-row">
+          <div className="jira-filter-bar">
             <input
-              type="text"
+              type="search"
               className="input grow"
-              aria-label="JQL query"
-              placeholder="assignee = currentUser() AND resolution = Unresolved ORDER BY updated DESC"
-              value={jql}
-              onChange={(e) => setJql(e.target.value)}
+              aria-label="Search Jira issues"
+              placeholder="Filter by key or summary (e.g. ENG-42)"
+              disabled={customJql}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
             />
+            <button
+              type="button"
+              className="btn"
+              aria-pressed={mineOnly}
+              disabled={customJql}
+              onClick={() => {
+                const next = !mineOnly;
+                setMineOnly(next);
+                void search({ mine: next });
+              }}
+            >
+              Assigned to me
+            </button>
+            <button
+              type="button"
+              className="btn outline"
+              aria-expanded={showJql}
+              onClick={() => setShowJql((v) => !v)}
+            >
+              JQL
+            </button>
+            <button type="submit" className="btn primary" disabled={loading}>
+              {loading ? 'Searching...' : 'Search'}
+            </button>
           </div>
-        )}
+          {showJql && (
+            <div className="jira-jql-row">
+              <input
+                type="text"
+                className="input grow"
+                aria-label="JQL query"
+                placeholder="assignee = currentUser() AND resolution = Unresolved ORDER BY updated DESC"
+                value={jql}
+                onChange={(e) => setJql(e.target.value)}
+              />
+            </div>
+          )}
+        </form>
         {customJql && (
           <p className="set-desc jira-jql-note">Your JQL is being used, so the search box and Assigned to me are paused. Clear the JQL to use them again.</p>
         )}
@@ -296,7 +297,7 @@ export function JiraPicker({
               >
                 <div className="jira-issue-top">
                   <span className="jira-key">{issue.key}</span>
-                  <span className="pill">{issue.status}</span>
+                  <span className="jira-status-badge">{issue.status}</span>
                   {issue.issue_type && <span className="faint">{issue.issue_type}</span>}
                 </div>
                 <div className="jira-issue-summary">{issue.summary}</div>
