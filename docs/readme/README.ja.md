@@ -17,7 +17,7 @@
 
 <p align="center"><sub><a href="https://github.com/NoyceDev/noyce/blob/main/README.md">English</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.zh-CN.md">简体中文</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.ja.md">日本語</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.es.md">Español</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.pt-BR.md">Português (Brasil)</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.ko.md">한국어</a></sub></p>
 
-<p align="center"><a href="https://github.com/NoyceDev/noyce/releases/latest"><img src="media/hero.jpg" alt="Noyce のワークスペース。上限の通知が出た Claude Code のチャット、変更されたファイル、プルリクエスト、エージェントグラフが 1 つのウィンドウに並んでいる" width="960"></a></p>
+<p align="center"><a href="https://github.com/NoyceDev/noyce/releases/latest"><picture><source srcset="media/parallel.webp" type="image/webp"><img src="media/parallel.poster.jpg" alt="Claude Code、Codex、Antigravity のチャットが 1 つのウィンドウに並び、上限が近づいた Claude Code がワンクリックで Codex にタスクを引き継ぐ" width="960"></picture></a></p>
 
 ## Noyce とは
 
@@ -73,38 +73,6 @@ Windows のインストーラーには Authenticode 署名がないため、Smar
 <tr>
 <td width="40%" valign="top">
 
-<h3>ワークスペース、エディター、ターミナル</h3>
-
-ペインをグリッドに配置し、Quick Open で任意のファイルへ移動し、Monaco で編集し、チャットの隣のワークスペースターミナルでコマンドを実行できます。
-
-<a href="https://noyce.dev/docs">詳しく見る</a>
-
-</td>
-<td width="60%">
-
-<picture><source srcset="media/workspace.webp" type="image/webp"><img src="media/workspace.poster.jpg" alt="Quick Open でファイルをエディターに開き、その下にワークスペースターミナルがある" width="100%"></picture>
-
-</td>
-</tr>
-<tr>
-<td width="40%" valign="top">
-
-<h3>Git ペイン</h3>
-
-Noyce を離れずに、変更のステージ、コミットメッセージの入力、コミットができます。ブランチ、スタッシュ、最近のコミットも同じペインにあります。
-
-<a href="https://noyce.dev/docs">詳しく見る</a>
-
-</td>
-<td width="60%">
-
-<picture><source srcset="media/git.webp" type="image/webp"><img src="media/git.poster.jpg" alt="Git ペインで変更されたファイルをステージし、メッセージ付きでコミットする" width="100%"></picture>
-
-</td>
-</tr>
-<tr>
-<td width="40%" valign="top">
-
 <h3>上限とフォールバック</h3>
 
 Claude Code が上限に近づいています。ボタンを 1 回押すと、目的と変更ファイルの短い説明を添えてチャットが Codex に移ります。
@@ -115,6 +83,22 @@ Claude Code が上限に近づいています。ボタンを 1 回押すと、�
 <td width="60%">
 
 <picture><source srcset="media/limits.webp" type="image/webp"><img src="media/limits.poster.jpg" alt="上限の通知で Switch to Codex を押すと、チャットが Codex で続く" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>ワーカー</h3>
+
+作業の一部を他のエージェントに任せます。各ワーカーは専用の worktree で動き、先のワーカーが終わると Noyce が次を開始します。
+
+<a href="https://noyce.dev/docs">詳しく見る</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/workers.webp" type="image/webp"><img src="media/workers.poster.jpg" alt="作業を他のエージェントに任せるためのワーカーペインと New plan ボタン" width="100%"></picture>
 
 </td>
 </tr>
@@ -153,6 +137,60 @@ Noyce を離れずに、プルリクエストの状態、チェック、レビ�
 <tr>
 <td width="40%" valign="top">
 
+<h3>スマートフォンのリモート</h3>
+
+コンピューターがオンラインの間、エンドツーエンド暗号化されたリレー経由で、スマートフォンや任意のブラウザーから同じワークスペースを開けます。
+
+<a href="https://noyce.dev/docs">詳しく見る</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/phone.webp" type="image/webp"><img src="media/phone.poster.jpg" alt="スマートフォン上の Noyce ワークスペース。チャットを開き、上限の通知で Switch to Codex を押す" width="100%"></picture>
+
+</td>
+</tr>
+</table>
+
+<details>
+<summary><b>さらに多くの機能</b></summary>
+
+<table>
+<tr>
+<td width="40%" valign="top">
+
+<h3>ワークスペース、エディター、ターミナル</h3>
+
+ペインをグリッドに配置し、Quick Open で任意のファイルへ移動し、Monaco で編集し、チャットの隣のワークスペースターミナルでコマンドを実行できます。
+
+<a href="https://noyce.dev/docs">詳しく見る</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/workspace.webp" type="image/webp"><img src="media/workspace.poster.jpg" alt="Quick Open でファイルをエディターに開き、その下にワークスペースターミナルがある" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>Git ペイン</h3>
+
+Noyce を離れずに、変更のステージ、コミットメッセージの入力、コミットができます。ブランチ、スタッシュ、最近のコミットも同じペインにあります。
+
+<a href="https://noyce.dev/docs">詳しく見る</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/git.webp" type="image/webp"><img src="media/git.poster.jpg" alt="Git ペインで変更されたファイルをステージし、メッセージ付きでコミットする" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
 <h3>エージェントグラフ</h3>
 
 ターン、ツール呼び出し、サブエージェントをグラフで見渡し、あなたの返答を待っているリクエストを見つけられます。
@@ -163,22 +201,6 @@ Noyce を離れずに、プルリクエストの状態、チェック、レビ�
 <td width="60%">
 
 <picture><source srcset="media/graph.webp" type="image/webp"><img src="media/graph.poster.jpg" alt="ウィンドウ全体に広がるエージェントグラフと、回答待ちの権限リクエスト" width="100%"></picture>
-
-</td>
-</tr>
-<tr>
-<td width="40%" valign="top">
-
-<h3>ワーカー</h3>
-
-作業の一部を他のエージェントに任せます。各ワーカーは専用の worktree で動き、先のワーカーが終わると Noyce が次を開始します。
-
-<a href="https://noyce.dev/docs">詳しく見る</a>
-
-</td>
-<td width="60%">
-
-<picture><source srcset="media/workers.webp" type="image/webp"><img src="media/workers.poster.jpg" alt="作業を他のエージェントに任せるためのワーカーペインと New plan ボタン" width="100%"></picture>
 
 </td>
 </tr>
@@ -310,22 +332,6 @@ MCP サーバーの一覧を 1 つだけ管理すれば、どのエージェン�
 
 </td>
 </tr>
-<tr>
-<td width="40%" valign="top">
-
-<h3>スマートフォンのリモート</h3>
-
-コンピューターがオンラインの間、エンドツーエンド暗号化されたリレー経由で、スマートフォンや任意のブラウザーから同じワークスペースを開けます。
-
-<a href="https://noyce.dev/docs">詳しく見る</a>
-
-</td>
-<td width="60%">
-
-<picture><source srcset="media/phone.webp" type="image/webp"><img src="media/phone.poster.jpg" alt="スマートフォン上の Noyce ワークスペース。チャットを開き、上限の通知で Switch to Codex を押す" width="100%"></picture>
-
-</td>
-</tr>
 </table>
 
 ### その他の機能
@@ -337,6 +343,8 @@ MCP サーバーの一覧を 1 つだけ管理すれば、どのエージェン�
 - **ブラウザーペインと Annotate。** デスクトップアプリで、ページにメモを付けてスクリーンショットと要素のコードと一緒にエージェントへ送れます。
 - **リモートホスト。** `noyce host` でヘッドレスホストを登録するか、SSH 経由でエージェントを動かします。
 - **`noyce` CLI。** worktree、セッション、ワーカー、スケジュール、ブラウザーをスクリプトで操作します。
+
+</details>
 
 ## 対応エージェント
 

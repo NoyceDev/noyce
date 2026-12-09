@@ -15,7 +15,7 @@
 
 <p align="center"><sub><a href="https://github.com/NoyceDev/noyce/blob/main/README.md">English</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.zh-CN.md">简体中文</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.ja.md">日本語</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.es.md">Español</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.pt-BR.md">Português (Brasil)</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.ko.md">한국어</a></sub></p>
 
-<p align="center"><a href="https://github.com/NoyceDev/noyce/releases/latest"><img src="docs/readme/media/hero.jpg" alt="The Noyce workspace: a Claude Code chat with a limit notice, changed files, a pull request and the agent graph, all in one window" width="960"></a></p>
+<p align="center"><a href="https://github.com/NoyceDev/noyce/releases/latest"><picture><source srcset="docs/readme/media/parallel.webp" type="image/webp"><img src="docs/readme/media/parallel.poster.jpg" alt="Claude Code, Codex and Antigravity chats side by side in one window, then Claude Code nears its limit and hands the task to Codex with one press" width="960"></picture></a></p>
 
 ## What Noyce is
 
@@ -71,38 +71,6 @@ Every clip below is the real app running on made-up demo data.
 <tr>
 <td width="40%" valign="top">
 
-<h3>Workspace, editor and terminals</h3>
-
-Dock panes in a grid, jump to any file with Quick Open, edit in Monaco and run commands in a workspace terminal next to the chat.
-
-<a href="https://noyce.dev/docs">Learn more</a>
-
-</td>
-<td width="60%">
-
-<picture><source srcset="docs/readme/media/workspace.webp" type="image/webp"><img src="docs/readme/media/workspace.poster.jpg" alt="Opening a file with Quick Open into the editor, with a workspace terminal below it" width="100%"></picture>
-
-</td>
-</tr>
-<tr>
-<td width="40%" valign="top">
-
-<h3>Git pane</h3>
-
-Stage changes, write a commit message and commit without leaving Noyce. Branches, stashes and recent commits sit in the same pane.
-
-<a href="https://noyce.dev/docs">Learn more</a>
-
-</td>
-<td width="60%">
-
-<picture><source srcset="docs/readme/media/git.webp" type="image/webp"><img src="docs/readme/media/git.poster.jpg" alt="Staging a changed file in the Git pane and committing it with a message" width="100%"></picture>
-
-</td>
-</tr>
-<tr>
-<td width="40%" valign="top">
-
 <h3>Limits and fallback</h3>
 
 Claude Code is close to its limit. One press moves the chat to Codex with a short briefing of the goal and the changed files.
@@ -113,6 +81,22 @@ Claude Code is close to its limit. One press moves the chat to Codex with a shor
 <td width="60%">
 
 <picture><source srcset="docs/readme/media/limits.webp" type="image/webp"><img src="docs/readme/media/limits.poster.jpg" alt="Pressing Switch to Codex on a limit notice, after which the chat continues with Codex" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>Workers</h3>
+
+Hand parts of a job to other agents. Each worker runs in its own worktree, and Noyce starts the next ones as earlier ones finish.
+
+<a href="https://noyce.dev/docs">Learn more</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="docs/readme/media/workers.webp" type="image/webp"><img src="docs/readme/media/workers.poster.jpg" alt="The workers pane and the New plan button for handing parts of a job to other agents" width="100%"></picture>
 
 </td>
 </tr>
@@ -151,6 +135,60 @@ See the state of a pull request, its checks and review threads, and send failing
 <tr>
 <td width="40%" valign="top">
 
+<h3>Phone remote</h3>
+
+Open the same workspace from a phone or any browser through an end-to-end encrypted relay while your computer is online.
+
+<a href="https://noyce.dev/docs">Learn more</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="docs/readme/media/phone.webp" type="image/webp"><img src="docs/readme/media/phone.poster.jpg" alt="The Noyce workspace on a phone: opening a chat and pressing Switch to Codex on the limit notice" width="100%"></picture>
+
+</td>
+</tr>
+</table>
+
+<details>
+<summary><b>More features</b></summary>
+
+<table>
+<tr>
+<td width="40%" valign="top">
+
+<h3>Workspace, editor and terminals</h3>
+
+Dock panes in a grid, jump to any file with Quick Open, edit in Monaco and run commands in a workspace terminal next to the chat.
+
+<a href="https://noyce.dev/docs">Learn more</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="docs/readme/media/workspace.webp" type="image/webp"><img src="docs/readme/media/workspace.poster.jpg" alt="Opening a file with Quick Open into the editor, with a workspace terminal below it" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>Git pane</h3>
+
+Stage changes, write a commit message and commit without leaving Noyce. Branches, stashes and recent commits sit in the same pane.
+
+<a href="https://noyce.dev/docs">Learn more</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="docs/readme/media/git.webp" type="image/webp"><img src="docs/readme/media/git.poster.jpg" alt="Staging a changed file in the Git pane and committing it with a message" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
 <h3>Agent graph</h3>
 
 See turns, tool calls and subagents as a graph, and spot the request that is waiting for you.
@@ -161,22 +199,6 @@ See turns, tool calls and subagents as a graph, and spot the request that is wai
 <td width="60%">
 
 <picture><source srcset="docs/readme/media/graph.webp" type="image/webp"><img src="docs/readme/media/graph.poster.jpg" alt="The agent graph filling the window, with a permission request that needs an answer" width="100%"></picture>
-
-</td>
-</tr>
-<tr>
-<td width="40%" valign="top">
-
-<h3>Workers</h3>
-
-Hand parts of a job to other agents. Each worker runs in its own worktree, and Noyce starts the next ones as earlier ones finish.
-
-<a href="https://noyce.dev/docs">Learn more</a>
-
-</td>
-<td width="60%">
-
-<picture><source srcset="docs/readme/media/workers.webp" type="image/webp"><img src="docs/readme/media/workers.poster.jpg" alt="The workers pane and the New plan button for handing parts of a job to other agents" width="100%"></picture>
 
 </td>
 </tr>
@@ -308,22 +330,6 @@ On first run Noyce checks each agent CLI and shows the command that fixes a miss
 
 </td>
 </tr>
-<tr>
-<td width="40%" valign="top">
-
-<h3>Phone remote</h3>
-
-Open the same workspace from a phone or any browser through an end-to-end encrypted relay while your computer is online.
-
-<a href="https://noyce.dev/docs">Learn more</a>
-
-</td>
-<td width="60%">
-
-<picture><source srcset="docs/readme/media/phone.webp" type="image/webp"><img src="docs/readme/media/phone.poster.jpg" alt="The Noyce workspace on a phone: opening a chat and pressing Switch to Codex on the limit notice" width="100%"></picture>
-
-</td>
-</tr>
 </table>
 
 ### Also included
@@ -344,12 +350,14 @@ Open the same workspace from a phone or any browser through an end-to-end encryp
 - **Agent habits.** Ask every agent to check its limits before long work and attach proof before a pull request, globally or per project.
 - **Exact limits for every provider.** One switch each for Claude, Codex and Antigravity under Settings > Agents > Exact limits.
 - **Shell picker.** Open a workspace terminal in PowerShell, Command Prompt, Git Bash, a WSL distro or any shell in `/etc/shells`.
-- **Discord bot.** Take requests from Discord with `/noyce` commands and Approve and Deny buttons. When two computers share a bot token, only one answers Mentioning the bot's role works too, and messages it did not answer are logged with the reason.
+- **Discord bot.** Take requests from Discord with `/noyce` commands and Approve and Deny buttons. When two computers share a bot token, only one answers. Mentioning the bot's role works too, and messages it did not answer are logged with the reason.
 - **Default for all bots.** Set one agent, model and thinking effort for every bot left on Default.
 - **Sign-ins per environment.** This computer and each WSL distro keep their own Claude sign-in and their own long-lived token. Bots and schedules check the agent is signed in before they start and say how to fix it if not.
 - **MCP tool approvals for Codex.** In Codex protocol chats, Codex's request to run an MCP tool shows as an approval card on the desktop and phone.
 - **Offline chats on the phone.** The phone keeps an encrypted copy of your 30 most recent chats, readable while the desktop is off.
 - **Media player.** See what is playing and control it from the status bar.
+
+</details>
 
 ## Works with
 

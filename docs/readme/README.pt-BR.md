@@ -17,7 +17,7 @@
 
 <p align="center"><sub><a href="https://github.com/NoyceDev/noyce/blob/main/README.md">English</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.zh-CN.md">简体中文</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.ja.md">日本語</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.es.md">Español</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.pt-BR.md">Português (Brasil)</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.ko.md">한국어</a></sub></p>
 
-<p align="center"><a href="https://github.com/NoyceDev/noyce/releases/latest"><img src="media/hero.jpg" alt="O espaço de trabalho do Noyce: um chat do Claude Code com um aviso de limite, arquivos alterados, um pull request e o grafo de agentes em uma única janela" width="960"></a></p>
+<p align="center"><a href="https://github.com/NoyceDev/noyce/releases/latest"><picture><source srcset="media/parallel.webp" type="image/webp"><img src="media/parallel.poster.jpg" alt="Chats do Claude Code, Codex e Antigravity lado a lado em uma janela; o Claude Code chega perto do limite e passa a tarefa para o Codex com um clique" width="960"></picture></a></p>
 
 ## O que é o Noyce
 
@@ -73,38 +73,6 @@ Cada clipe abaixo é o app real funcionando com dados de demonstração inventad
 <tr>
 <td width="40%" valign="top">
 
-<h3>Espaço de trabalho, editor e terminais</h3>
-
-Organize os painéis em uma grade, vá a qualquer arquivo com Quick Open, edite no Monaco e execute comandos em um terminal do espaço de trabalho ao lado do chat.
-
-<a href="https://noyce.dev/docs">Saiba mais</a>
-
-</td>
-<td width="60%">
-
-<picture><source srcset="media/workspace.webp" type="image/webp"><img src="media/workspace.poster.jpg" alt="Abrir um arquivo com Quick Open no editor, com um terminal do espaço de trabalho abaixo" width="100%"></picture>
-
-</td>
-</tr>
-<tr>
-<td width="40%" valign="top">
-
-<h3>Painel do Git</h3>
-
-Prepare mudanças, escreva uma mensagem de commit e faça o commit sem sair do Noyce. Branches, stashes e commits recentes ficam no mesmo painel.
-
-<a href="https://noyce.dev/docs">Saiba mais</a>
-
-</td>
-<td width="60%">
-
-<picture><source srcset="media/git.webp" type="image/webp"><img src="media/git.poster.jpg" alt="Preparar um arquivo alterado no painel do Git e fazer commit com uma mensagem" width="100%"></picture>
-
-</td>
-</tr>
-<tr>
-<td width="40%" valign="top">
-
 <h3>Limites e alternativa</h3>
 
 O Claude Code está perto do limite. Com um clique, o chat passa para o Codex com um resumo curto do objetivo e dos arquivos alterados.
@@ -115,6 +83,22 @@ O Claude Code está perto do limite. Com um clique, o chat passa para o Codex co
 <td width="60%">
 
 <picture><source srcset="media/limits.webp" type="image/webp"><img src="media/limits.poster.jpg" alt="Clicar em Switch to Codex em um aviso de limite, depois do qual o chat continua com o Codex" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>Workers</h3>
+
+Entregue partes de um trabalho a outros agentes. Cada worker roda no seu próprio worktree, e o Noyce inicia os próximos conforme os anteriores terminam.
+
+<a href="https://noyce.dev/docs">Saiba mais</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/workers.webp" type="image/webp"><img src="media/workers.poster.jpg" alt="O painel de workers e o botão New plan para entregar partes de um trabalho a outros agentes" width="100%"></picture>
 
 </td>
 </tr>
@@ -153,6 +137,60 @@ Veja o estado de um pull request, suas verificações e seus threads de revisão
 <tr>
 <td width="40%" valign="top">
 
+<h3>Controle pelo celular</h3>
+
+Abra o mesmo espaço de trabalho em um celular ou em qualquer navegador, por um relay criptografado de ponta a ponta, enquanto o seu computador estiver online.
+
+<a href="https://noyce.dev/docs">Saiba mais</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/phone.webp" type="image/webp"><img src="media/phone.poster.jpg" alt="O espaço de trabalho do Noyce em um celular: abrir um chat e clicar em Switch to Codex no aviso de limite" width="100%"></picture>
+
+</td>
+</tr>
+</table>
+
+<details>
+<summary><b>Mais recursos</b></summary>
+
+<table>
+<tr>
+<td width="40%" valign="top">
+
+<h3>Espaço de trabalho, editor e terminais</h3>
+
+Organize os painéis em uma grade, vá a qualquer arquivo com Quick Open, edite no Monaco e execute comandos em um terminal do espaço de trabalho ao lado do chat.
+
+<a href="https://noyce.dev/docs">Saiba mais</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/workspace.webp" type="image/webp"><img src="media/workspace.poster.jpg" alt="Abrir um arquivo com Quick Open no editor, com um terminal do espaço de trabalho abaixo" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>Painel do Git</h3>
+
+Prepare mudanças, escreva uma mensagem de commit e faça o commit sem sair do Noyce. Branches, stashes e commits recentes ficam no mesmo painel.
+
+<a href="https://noyce.dev/docs">Saiba mais</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/git.webp" type="image/webp"><img src="media/git.poster.jpg" alt="Preparar um arquivo alterado no painel do Git e fazer commit com uma mensagem" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
 <h3>Grafo de agentes</h3>
 
 Veja turnos, chamadas de ferramentas e subagentes como um grafo, e encontre o pedido que está esperando por você.
@@ -163,22 +201,6 @@ Veja turnos, chamadas de ferramentas e subagentes como um grafo, e encontre o pe
 <td width="60%">
 
 <picture><source srcset="media/graph.webp" type="image/webp"><img src="media/graph.poster.jpg" alt="O grafo de agentes ocupando a janela, com uma solicitação de permissão que precisa de resposta" width="100%"></picture>
-
-</td>
-</tr>
-<tr>
-<td width="40%" valign="top">
-
-<h3>Workers</h3>
-
-Entregue partes de um trabalho a outros agentes. Cada worker roda no seu próprio worktree, e o Noyce inicia os próximos conforme os anteriores terminam.
-
-<a href="https://noyce.dev/docs">Saiba mais</a>
-
-</td>
-<td width="60%">
-
-<picture><source srcset="media/workers.webp" type="image/webp"><img src="media/workers.poster.jpg" alt="O painel de workers e o botão New plan para entregar partes de um trabalho a outros agentes" width="100%"></picture>
 
 </td>
 </tr>
@@ -310,22 +332,6 @@ No primeiro uso, o Noyce verifica cada CLI de agente e mostra o comando que reso
 
 </td>
 </tr>
-<tr>
-<td width="40%" valign="top">
-
-<h3>Controle pelo celular</h3>
-
-Abra o mesmo espaço de trabalho em um celular ou em qualquer navegador, por um relay criptografado de ponta a ponta, enquanto o seu computador estiver online.
-
-<a href="https://noyce.dev/docs">Saiba mais</a>
-
-</td>
-<td width="60%">
-
-<picture><source srcset="media/phone.webp" type="image/webp"><img src="media/phone.poster.jpg" alt="O espaço de trabalho do Noyce em um celular: abrir um chat e clicar em Switch to Codex no aviso de limite" width="100%"></picture>
-
-</td>
-</tr>
 </table>
 
 ### Também incluído
@@ -337,6 +343,8 @@ Abra o mesmo espaço de trabalho em um celular ou em qualquer navegador, por um 
 - **Painel de navegador e Annotate.** No app de desktop, fixe notas em uma página e envie ao agente com uma captura de tela e o código do elemento.
 - **Hosts remotos.** Registre um host sem interface com `noyce host`, ou rode agentes por SSH.
 - **A CLI `noyce`.** Automatize worktrees, sessões, workers, agendamentos e o navegador.
+
+</details>
 
 ## Funciona com
 
