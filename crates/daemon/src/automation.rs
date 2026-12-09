@@ -54,6 +54,58 @@ async fn send_now(
     if !moved {
         return Err("That message was already sent.".into());
     }
+    let host = store(db, {
+        let conversation = conversation.clone();
+        move |db| {
+            let sessions = db.list_active_sessions(usize::MAX)?;
+            let hosted = noyce_pty::list_active_sessions();
+            Ok(crate::remote::conversation_host(db, &conversation, &sessions, &hosted)?.cloned())
+        }
+    })
+    .await?;
+    if let Some(host) = host
+        && let Some(controls) = noyce_pty::native_turn_controls(&host).await
+    {
+        if controls.can_background {
+            noyce_pty::native_turn_action(&host, "background", "")
+                .await
+                .map_err(|e| e.to_string())?;
+            return Ok(
+                json!({"type":"send_now_ack","session_id":conversation,"id":id,"interrupted":false,"send_now_mode":"background"}),
+            );
+        }
+        if controls.send_now_mode == "steer" && controls.busy == Some(true) {
+            let message = store(db, {
+                let conversation = conversation.clone();
+                let id = id.clone();
+                move |db| {
+                    let message = db.get_scheduled_message(&conversation, &id)?;
+                    Ok(if db.claim_message(&id)? {
+                        message
+                    } else {
+                        None
+                    })
+                }
+            })
+            .await?
+            .ok_or("That message was already sent.")?;
+            let result = noyce_pty::native_turn_action(&host, "steer", &message.text).await;
+            let status = if result.is_ok() {
+                "delivered"
+            } else {
+                "uncertain"
+            };
+            store(db, {
+                let id = id.clone();
+                move |db| db.finish_message(&id, status)
+            })
+            .await?;
+            result.map_err(|e| e.to_string())?;
+            return Ok(
+                json!({"type":"send_now_ack","session_id":conversation,"id":id,"interrupted":false,"send_now_mode":"steer"}),
+            );
+        }
+    }
     let nanos = chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default();
     let stop = crate::interrupt::command(
         db,
@@ -62,7 +114,9 @@ async fn send_now(
     .await;
     // The message is first either way; it goes as soon as the agent is free.
     let interrupted = stop["sent"].as_bool().unwrap_or(false);
-    Ok(json!({"type":"send_now_ack","session_id":conversation,"id":id,"interrupted":interrupted}))
+    Ok(
+        json!({"type":"send_now_ack","session_id":conversation,"id":id,"interrupted":interrupted,"send_now_mode":"interrupt"}),
+    )
 }
 
 async fn request_inner(db: &Arc<Mutex<Database>>, request: Value) -> Result<Value, String> {

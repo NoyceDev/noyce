@@ -2147,7 +2147,7 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
             }
         }
         Some("interrupt") => crate::interrupt::command(db, request.clone()).await,
-        Some("setup" | "trust_folder" | "plan_mode") => {
+        Some("setup" | "trust_folder" | "plan_mode" | "background") => {
             crate::session_setup::remote_command(db, &request).await
         }
         Some("project_trust" | "project_trust_get" | "set_project_trust" | "restart_agent") => {

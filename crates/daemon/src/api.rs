@@ -453,6 +453,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/alerts", get(alerts_get_handler))
         .route("/api/v1/export", get(export_handler))
         .route("/api/v1/automation", post(automation_handler))
+        .route(
+            "/api/v1/sessions/{id}/background",
+            post(crate::session_setup::background_handler),
+        )
         .route("/api/v1/resume-queue", get(resume_queue_get_handler))
         .route("/api/v1/resume-queue/arm", post(resume_queue_arm_handler))
         .route(
