@@ -527,12 +527,19 @@ async fn continue_chat(db: &Arc<Mutex<Database>>, run: &mut AutomationRun) -> Re
     let raw = native
         .strip_prefix(&format!("{}:", run.request.agent))
         .ok_or(ended)?;
+    let cwd = Path::new(&worktree.cwd);
+    if let Err(crate::wsl_launch::Refusal::Missing(hint)) =
+        crate::wsl_launch::preflight(&run.request.agent, cwd).await
+    {
+        return Err(hint);
+    }
+    crate::agent_ready::check_unattended(&run.request.agent, cwd).await?;
     let env = unattended_env(run);
     let (model, effort) = crate::bots::run_model_checked(db, run).await;
     let record = noyce_pty::resume_session_with_env(
         &run.id,
         &run.request.agent,
-        Path::new(&worktree.cwd),
+        cwd,
         raw,
         effort.as_deref(),
         &env,
@@ -1482,6 +1489,106 @@ mod tests {
         assert_eq!(
             load(&*db.lock().await).expect("runs")[0].status,
             RunStatus::Stopped
+        );
+    }
+
+    #[tokio::test]
+    async fn continue_chat_refuses_signed_out_agent_before_resuming() {
+        const CHILD: &str = "NOYCE_CONTINUE_SIGNED_OUT_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let home = tempfile::tempdir().expect("home");
+            let bin = tempfile::tempdir().expect("bin");
+            #[cfg(windows)]
+            {
+                std::fs::write(bin.path().join("codex.cmd"), "@echo off\r\n")
+                    .expect("write fake codex shim");
+                let pkg = bin
+                    .path()
+                    .join("node_modules")
+                    .join("@openai")
+                    .join("codex");
+                std::fs::create_dir_all(&pkg).expect("pkg dir");
+                std::fs::write(pkg.join("package.json"), r#"{"bin":{"codex":"cli.js"}}"#)
+                    .expect("write package.json");
+                std::fs::write(
+                    pkg.join("cli.js"),
+                    "console.error('Not logged in'); process.exit(1);\n",
+                )
+                .expect("write cli.js");
+            }
+            #[cfg(not(windows))]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let script = bin.path().join("codex");
+                std::fs::write(&script, "#!/bin/sh\necho 'Not logged in' >&2\nexit 1\n")
+                    .expect("write fake codex");
+                std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+                    .expect("chmod");
+            }
+            let path_env = {
+                let mut entries = vec![bin.path().to_path_buf()];
+                if let Some(existing) = std::env::var_os("PATH") {
+                    entries.extend(std::env::split_paths(&existing));
+                }
+                std::env::join_paths(entries).expect("join paths")
+            };
+            let result = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args([
+                    "--exact",
+                    "automation_runs::tests::continue_chat_refuses_signed_out_agent_before_resuming",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env("NOYCE_HOME", home.path())
+                .env("PATH", path_env)
+                .status()
+                .expect("isolated process");
+            assert!(result.success());
+            return;
+        }
+        let work = tempfile::tempdir().expect("worktree");
+        let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
+        let mut first_req = request();
+        first_req.agent = "codex".into();
+        first_req.repo = work.path().to_string_lossy().into_owned();
+        let mut first = enqueue(&*db.lock().await, first_req, None).expect("enqueue first");
+        first.status = RunStatus::Completed;
+        first.native_id = Some("codex:orig-1".into());
+        save_one(&*db.lock().await, &first).expect("save first");
+
+        let wt_record = crate::worktree_session::WorktreeRecord {
+            session_id: first.id.clone(),
+            repo: work.path().to_string_lossy().into_owned(),
+            path: work.path().to_string_lossy().into_owned(),
+            cwd: work.path().to_string_lossy().into_owned(),
+            branch: "automation/test".into(),
+            base_branch: "main".into(),
+            base_commit: "abc1234".into(),
+            created_at: chrono::Utc::now().to_rfc3339(),
+            owner_kind: Some("bot".into()),
+            archived: false,
+        };
+        let records_dir = crate::worktree_session::managed_root().join("records");
+        std::fs::create_dir_all(&records_dir).expect("records dir");
+        std::fs::write(
+            records_dir.join(format!("{}.json", first.id)),
+            serde_json::to_vec(&wt_record).expect("wt json"),
+        )
+        .expect("write wt");
+
+        let mut follow_req = request();
+        follow_req.event_key = "follow-up".into();
+        follow_req.agent = "codex".into();
+        follow_req.repo = work.path().to_string_lossy().into_owned();
+        follow_req.continues = Some(first.id.clone());
+        let mut follow = enqueue(&*db.lock().await, follow_req, None).expect("enqueue follow");
+
+        let err = continue_chat(&db, &mut follow)
+            .await
+            .expect_err("signed-out agent must be refused before resume");
+        assert!(
+            err.to_lowercase().contains("signed out") && err.contains("codex login"),
+            "expected signed-out recovery error, got: {err}"
         );
     }
 }
