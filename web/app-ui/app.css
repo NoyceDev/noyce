@@ -629,6 +629,8 @@ a.btn { text-decoration: none; cursor: pointer; }
 .overview .ov-row > .meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* End Overview section bodies */
 .ov-queued { margin: 0; padding: 6px 10px; color: var(--text-2); }
+.ov-label-row { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); padding-right: 10px; }
+.ov-badge { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--raised); color: var(--muted); font-size: var(--t-micro); line-height: 1; }
 .grow { flex: 1; min-width: 0; }
 .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .add { color: var(--ok); font-size: var(--t-small); }
