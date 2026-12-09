@@ -951,3 +951,51 @@ async fn a_distro_agent_takes_only_a_repository_that_distro_holds() {
     );
     assert!(why.contains("Pick the Windows agent"), "{why}");
 }
+
+#[tokio::test]
+async fn report_falls_back_to_worktree_root() {
+    let dir = tempfile::tempdir().expect("directory");
+    std::fs::write(dir.path().join("REPORT.md"), "Completed work").expect("report");
+    assert_eq!(
+        read_report_in(&dir.path().to_string_lossy())
+            .await
+            .as_deref(),
+        Some("Completed work")
+    );
+}
+
+#[test]
+fn worker_preview_skips_shell_prompts() {
+    assert!(!worker_output_line(">"));
+    assert!(!worker_output_line("$"));
+    assert!(!worker_output_line("\u{276f}"));
+    assert!(worker_output_line("Implemented tests"));
+}
+
+#[test]
+fn active_worker_sessions_are_protected_from_hibernation() {
+    let db = Database::open_in_memory().expect("db");
+    db.conn_execute_pref(
+        WORKERS_KEY,
+        r#"[{"session_id":"worker","state":"stalled"}]"#,
+    )
+    .expect("stored");
+    assert!(protects_from_hibernation(&db, "worker"));
+    assert!(!protects_from_hibernation(&db, "other"));
+}
+
+#[test]
+fn clean_end_of_turn_with_output_is_completion() {
+    let probe = Probe {
+        alive: true,
+        exit_code: None,
+        stopped: true,
+        tail: vec![
+            "Implemented the requested change".into(),
+            "[DONE] end_turn".into(),
+            ">".into(),
+        ],
+        busy: Some(false),
+    };
+    assert!(worker_completion_evidence(&probe, false));
+}
