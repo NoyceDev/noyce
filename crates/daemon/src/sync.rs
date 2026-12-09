@@ -226,7 +226,7 @@ pub fn spawn_cloud_sync(
             tracing::warn!("could not record the account sync default");
         }
         let Ok(client) = reqwest::Client::builder()
-            .https_only(true)
+            .https_only(crate::loopback_http::https_only())
             .timeout(Duration::from_secs(10))
             .build()
         else {
@@ -650,7 +650,7 @@ pub(crate) async fn restore_usage_history(
 ) -> Result<RestoreUsageSummary, (axum::http::StatusCode, String)> {
     use axum::http::StatusCode;
     let client = reqwest::Client::builder()
-        .https_only(true)
+        .https_only(crate::loopback_http::https_only())
         .timeout(Duration::from_secs(30))
         .build()
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
@@ -739,7 +739,7 @@ pub(crate) async fn delete_cloud_usage_history(
 ) -> Result<(), (axum::http::StatusCode, String)> {
     use axum::http::StatusCode;
     let client = reqwest::Client::builder()
-        .https_only(true)
+        .https_only(crate::loopback_http::https_only())
         .timeout(Duration::from_secs(30))
         .build()
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;

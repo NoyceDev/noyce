@@ -53,6 +53,7 @@ pub mod jira;
 pub mod legacy_settings;
 mod linear_bot;
 mod live_ingest;
+mod loopback_http;
 mod lsp;
 pub mod mcp_server;
 mod mcp_servers;
