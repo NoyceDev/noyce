@@ -618,10 +618,7 @@ async fn run_connection(
                 return json!({"type":"test_slow_done"});
             }
             if kind == "terminal_input" {
-                let queued = {
-                    let mut router = router.lock().await;
-                    crate::remote_terminal::enqueue_input(&mut router, &db, &value).await
-                };
+                let queued = crate::remote_terminal::enqueue_input(&router, &db, &value).await;
                 return match queued {
                     Ok((id, req_id, rx)) => match rx.await {
                         Ok(Ok(())) => {
@@ -661,6 +658,7 @@ async fn run_connection(
     let mut notices = crate::changes::NoticeBatcher::default();
     let mut terminal_subs = crate::remote_terminal::TerminalSubscriptions::new();
     let (prepared_tx, mut prepared_rx) = mpsc::unbounded_channel();
+    let mut streak = 0u32;
     loop {
         tokio::select! {
             _ = canceled.changed() => break,
@@ -669,7 +667,7 @@ async fn run_connection(
                 let mut response = crate::remote_terminal::install_subscription(&mut terminal_subs, prepared, token, room.outgoing.clone());
                 if response.get("type").and_then(Value::as_str) == Some("error") { response["request_type"] = request_type; }
                 if let Some(id) = request_id { response["request_id"] = id; }
-                if room.outgoing.send(response).await.is_err() { break; }
+                crate::remote_lane::send_detached(&room.outgoing, response);
             }
             changed = changes.recv() => {
                 // Only a trusted, confirmed link hears about changes; it never carries the data itself.
@@ -703,7 +701,7 @@ async fn run_connection(
                     && !(room.local_confirmed.load(Ordering::Acquire)
                         && room.phone_confirmed.load(Ordering::Acquire)) { break; }
             }
-            outbound = crate::remote_lane::next_outbound(outgoing, bulk) => {
+            outbound = crate::remote_lane::next_outbound(outgoing, bulk, &mut streak) => {
                 let Some(outbound) = outbound else { break; };
                 let Ok(parts) = chunk_response(&outbound) else { break; };
                 for part in parts {
@@ -780,11 +778,11 @@ async fn run_connection(
                 }
                 if value.get("type").and_then(Value::as_str)==Some("resume") {
                     let trusted=room.trusted.lock().await;
-                    if !trusted.as_ref().is_some_and(|trust|trust.valid(chrono::Utc::now().timestamp()) && trust.verify(&resume_context,value.get("proof").and_then(Value::as_str).unwrap_or(""))) {drop(trusted);let _=room.outgoing.send(json!({"type":"resume_rejected"})).await;continue;}
+                    if !trusted.as_ref().is_some_and(|trust|trust.valid(chrono::Utc::now().timestamp()) && trust.verify(&resume_context,value.get("proof").and_then(Value::as_str).unwrap_or(""))) {drop(trusted);crate::remote_lane::send_detached(&room.outgoing,json!({"type":"resume_rejected"}));continue;}
                     drop(trusted);
                     room.local_confirmed.store(true,Ordering::Release);room.phone_confirmed.store(true,Ordering::Release);room.discovery_changed.notify_one();
                     room.device_connected().await;
-                    let _=room.outgoing.send(json!({"type":"resumed"})).await;continue;
+                    crate::remote_lane::send_detached(&room.outgoing,json!({"type":"resumed"}));continue;
                 }
                 if !(room.local_confirmed.load(Ordering::Acquire)
                     && room.phone_confirmed.load(Ordering::Acquire)) { break; }
@@ -813,6 +811,13 @@ async fn run_connection(
                 // Every other request goes to the lane: it runs on its own task, so nothing here
                 // ever waits on a slow request (see `remote_lane`).
                 if request_type.as_str() == Some("terminal_subscribe") {
+                    let wanted = value.get("session_id").and_then(Value::as_str).map(str::trim).unwrap_or_default();
+                    if terminal_subs.at_capacity(wanted) {
+                        let mut response = json!({"type":"error","request_type":request_type,"message":"Too many terminals are open on this phone. Close one and try again."});
+                        if let Some(id) = request_id { response["request_id"] = id; }
+                        crate::remote_lane::send_detached(&room.outgoing, response);
+                        continue;
+                    }
                     // Host lookup and connecting run off the loop; the result comes back through
                     // `prepared_rx` and is installed there.
                     let database = Arc::clone(db);
@@ -838,9 +843,7 @@ async fn run_connection(
                     if let Some(id) = request_id {
                         response["request_id"] = id;
                     }
-                    if room.outgoing.send(response).await.is_err() {
-                        break;
-                    }
+                    crate::remote_lane::send_detached(&room.outgoing, response);
                     continue;
                 }
                 lane.submit(value);
