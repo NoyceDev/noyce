@@ -122,7 +122,8 @@ export class RemoteLink {
   private hiddenAt = 0;
   private readonly deps: RemoteDeps;
   private readonly lane = new RequestLane();
-  private readonly inflightReads = new Map<string, Promise<Reply>>();
+  /** In-flight reads that identical requests may join; `stale` ones started before the latest change or write. */
+  private readonly inflightReads = new Map<string, { promise: Promise<Reply>; started: boolean; stale: boolean }>();
   private writesOpen = true;
   private writeWaiters: Array<() => void> = [];
   private writeGateTimer: ReturnType<typeof setTimeout> | null = null;
@@ -221,25 +222,31 @@ export class RemoteLink {
       return new Promise<void>((resolve) => this.writeWaiters.push(resolve)).then(() => this.request(value, type, match, timeoutMs));
     }
     const key = dedupeKey(value, type);
-    if (key) {
-      const open = this.inflightReads.get(key);
-      if (open) return open;
-    }
+    const send = () => this.lane.run(requestPriority(value.type), () => this.dispatch(value, type, match, timeoutMs));
     if (write) {
       // What this changes makes any read still in flight out of date: a read asked after it must not join one.
-      this.inflightReads.clear();
-      const sent = this.lane.run(requestPriority(value.type), () => this.dispatch(value, type, match, timeoutMs));
-      const settled = () => this.inflightReads.clear();
+      this.markReadsStale();
+      const sent = send();
+      const settled = () => this.markReadsStale();
       sent.then(settled, settled);
       return sent;
     }
-    const sent = this.lane.run(requestPriority(value.type), () => this.dispatch(value, type, match, timeoutMs));
-    if (key) {
-      this.inflightReads.set(key, sent);
-      const forget = () => { if (this.inflightReads.get(key) === sent) this.inflightReads.delete(key); };
-      sent.then(forget, forget);
-    }
-    return sent;
+    if (!key) return send();
+    const open = this.inflightReads.get(key);
+    if (open && !open.stale) return open.promise;
+    // A stale read is already out, so one fresh read waits behind it and every later request joins that
+    // one: a burst of change notices still costs one extra read, not one per notice.
+    const entry = { promise: undefined as unknown as Promise<Reply>, started: !open, stale: false };
+    const begin = () => { entry.started = true; return send(); };
+    entry.promise = open ? open.promise.then(begin, begin) : begin();
+    this.inflightReads.set(key, entry);
+    const forget = () => { if (this.inflightReads.get(key) === entry) this.inflightReads.delete(key); };
+    entry.promise.then(forget, forget);
+    return entry.promise;
+  }
+
+  private markReadsStale() {
+    this.inflightReads.forEach((entry) => { if (entry.started) entry.stale = true; });
   }
 
   private closeWrites() {
@@ -301,7 +308,7 @@ export class RemoteLink {
       const deleted = Array.isArray(reply.deleted) ? reply.deleted.map(String) : [];
       const chats = Array.isArray(reply.chats) ? reply.chats.map(String) : undefined;
       // A read started before this notice describes the old state; a refetch must ask again.
-      this.inflightReads.clear();
+      this.markReadsStale();
       if (topics.length) this.changeListeners.forEach((fn) => fn({ topics, deleted, chats }));
       return;
     }

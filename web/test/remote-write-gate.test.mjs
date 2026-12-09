@@ -117,24 +117,38 @@ test('a cached link of another account is dropped and sends no write', async () 
 });
 
 test('a refetch after a change notice or a write does not join an older in-flight read', async () => {
-  let release;
   const { link } = await readyFromCache({ session: Promise.resolve(OWNER) });
   try {
     await tick(80);
     const socket = FakeSocket.all[0];
-    void link.request({ type: 'chat', session_id: 'c' }, 'chat').catch(() => undefined);
+    const chats = () => requests(socket).filter((r) => r.type === 'chat');
+    const answerFirst = async () => socket.answer({ type: 'chat', request_id: chats().at(-1).request_id });
+    const read = () => void link.request({ type: 'chat', session_id: 'c' }, 'chat').catch(() => undefined);
+    read();
     await tick(20);
-    void link.request({ type: 'chat', session_id: 'c' }, 'chat').catch(() => undefined);
+    read();
     await tick(20);
-    assert.equal(requests(socket).filter((r) => r.type === 'chat').length, 1, 'identical reads still share');
+    assert.equal(chats().length, 1, 'identical reads still share');
+    // The notice makes the read in flight old: a refetch waits for one fresh read, shared by the rest.
     await socket.answer({ type: 'changed', topics: ['chat'], deleted: [] });
-    void link.request({ type: 'chat', session_id: 'c' }, 'chat').catch(() => undefined);
+    read();
+    read();
     await tick(20);
-    assert.equal(requests(socket).filter((r) => r.type === 'chat').length, 2, 'a change notice ends sharing');
+    assert.equal(chats().length, 1, 'the fresh read goes out once the old one is done');
+    await answerFirst();
+    await tick(20);
+    assert.equal(chats().length, 2, 'a change notice ends sharing, and the burst costs one read');
+    await answerFirst();
+    await tick(20);
+    // A write does the same.
+    read();
+    await tick(20);
     void link.request({ type: 'prompt', session_id: 'c', text: 'x' }, 'prompt_ack').catch(() => undefined);
     await tick(20);
-    void link.request({ type: 'chat', session_id: 'c' }, 'chat').catch(() => undefined);
+    read();
     await tick(20);
-    assert.equal(requests(socket).filter((r) => r.type === 'chat').length, 3, 'a write ends sharing');
+    await answerFirst();
+    await tick(20);
+    assert.equal(chats().length, 4, 'a write ends sharing');
   } finally { teardown(); }
 });
