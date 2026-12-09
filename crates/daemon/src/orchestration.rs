@@ -65,6 +65,10 @@ pub(crate) struct WorkerNode {
     pub agent: String,
     pub prompt: String,
     #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default)]
     pub depends_on: Vec<String>,
     #[serde(default)]
     pub worktree_branch: Option<String>,
@@ -449,6 +453,8 @@ async fn launch_worker(
     let launched = host
         .launch(&crate::workers::LaunchRequest {
             agent: worker.agent.clone(),
+            model: worker.model.clone(),
+            effort: worker.effort.clone(),
             repo_path: plan.repo_path.clone(),
             branch,
         })
@@ -553,6 +559,8 @@ async fn retry_worker(
         label: worker.label.clone(),
         agent: worker.agent.clone(),
         prompt: worker.prompt.clone(),
+        model: worker.model.clone(),
+        effort: worker.effort.clone(),
         depends_on: worker.depends_on.clone(),
         attempt: worker.attempt + 1,
         worktree_branch: None,
@@ -1088,10 +1096,12 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                     .and_then(Value::as_str)
                     .unwrap_or("claude-code")
                     .to_owned();
-                let prompt = crate::tasks::sanitize_task_text(
-                    w.get("prompt").and_then(Value::as_str).unwrap_or(""),
-                    2000,
-                );
+                let prompt = w
+                    .get("prompt")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_owned();
                 if prompt.is_empty() {
                     return json!({"type":"error","message":format!("Worker '{label}' needs a prompt")});
                 }
@@ -1110,6 +1120,8 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                     label,
                     agent,
                     prompt,
+                    model: w.get("model").and_then(Value::as_str).map(str::to_owned),
+                    effort: w.get("effort").and_then(Value::as_str).map(str::to_owned),
                     depends_on,
                     worktree_branch: None,
                     session_id: None,
@@ -1273,6 +1285,17 @@ mod tests {
         Arc::new(Mutex::new(
             Database::open(&tempfile::tempdir().unwrap().path().join("orch.db")).unwrap(),
         ))
+    }
+
+    #[tokio::test]
+    async fn plan_workers_preserve_angle_brackets_and_pinned_model() {
+        let db = test_db();
+        let prompt = "Keep <instructions>Use <T> and x < y</instructions> exactly.";
+        let reply = remote_command(&db, &json!({"type":"orchestration_create", "title":"Pinned worker", "repo_path":"/repo", "workers":[{"id":"one","agent":"codex","prompt":prompt,"model":"gpt-6.2-sol","effort":"high"}]})).await;
+        assert_eq!(reply["type"], "orchestration_ack");
+        assert_eq!(reply["plan"]["workers"][0]["prompt"], prompt);
+        assert_eq!(reply["plan"]["workers"][0]["model"], "gpt-6.2-sol");
+        assert_eq!(reply["plan"]["workers"][0]["effort"], "high");
     }
 
     #[tokio::test]

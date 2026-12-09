@@ -13,7 +13,7 @@ use noyce_core::{
     ActivityEvent, ActivityKind, AgentId, ChatEvent, ChatRole, Project, QuotaSnapshot, QuotaWindow,
     Session, SessionState, Surface, TrustLevel, UsageRecord,
     pricing::{TokenBreakdown, calculate_cost},
-    redact::{redact_chat_content, redact_summary},
+    redact::redact_summary,
 };
 use serde_json::Value;
 use std::collections::HashSet;
@@ -189,7 +189,7 @@ impl SourceAdapter for AntigravityAdapter {
                         session_id: session_id.clone(),
                         turn_index: i64::try_from(step_idx).unwrap_or(i64::MAX),
                         role,
-                        content: redact_chat_content(&content),
+                        content,
                         tool_name: None,
                         status: None,
                         created_at: ts,
@@ -668,20 +668,7 @@ pub fn generation_usage(
 }
 
 fn step_mentions_resource_exhausted(obj: &serde_json::Map<String, Value>) -> bool {
-    for key in [
-        "content",
-        "error",
-        "error_message",
-        "message",
-        "status_message",
-    ] {
-        if let Some(text) = obj.get(key).and_then(Value::as_str)
-            && text.contains("RESOURCE_EXHAUSTED")
-        {
-            return true;
-        }
-    }
-    false
+    crate::json_map_mentions_rate_limit(obj)
 }
 
 /// Extracts the model name from `<USER_SETTINGS_CHANGE>` text:

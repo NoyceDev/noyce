@@ -270,23 +270,47 @@ pub fn set_project_trust_resolver(resolver: ProjectTrustResolver) {
 ///   Antigravity accepts edits (`--mode accept-edits`).
 /// - `full`: as `edits`, and Claude Code may run any command (`Bash`), Codex's sandboxed
 ///   commands may use the network, and Antigravity approves every tool.
+/// - `skip_all` (or `yolo`): explicit user-confirmed mode that skips all permission prompts and
+///   sandboxing (`--dangerously-skip-permissions` for Claude,
+///   `--dangerously-bypass-approvals-and-sandbox` for Codex, `--yolo` for Antigravity).
 ///
 /// `ask`, any other value, or an agent without a permission system Noyce can set (OpenCode,
 /// whose default already allows everything, and any other CLI) adds nothing.
 #[must_use]
 pub fn project_trust_args(agent: &str, level: &str) -> Vec<String> {
+    if matches!(level, "skip_all" | "yolo") {
+        let args: &[&str] = match agent {
+            "claude" | "claude-code" => &["--dangerously-skip-permissions"],
+            "codex" => &["--dangerously-bypass-approvals-and-sandbox"],
+            "agy" | "antigravity" => &["--yolo"],
+            // OpenCode already runs without per-tool approval prompts by default; generic CLIs
+            // have no uniform skip-all flag.
+            _ => &[],
+        };
+        return args.iter().map(|arg| (*arg).to_owned()).collect();
+    }
     let full = match level {
         "edits" => false,
         "full" => true,
         _ => return Vec::new(),
     };
     let args: &[&str] = match (agent, full) {
-        ("claude" | "claude-code", false) => &["--permission-mode", "acceptEdits"],
+        ("claude" | "claude-code", false) => &[
+            "--allowedTools",
+            "mcp__noyce__*",
+            "--permission-mode",
+            "acceptEdits",
+        ],
         // `--allowedTools` takes several values: the option after it ends the list, so a
         // first message that follows the arguments is never read as a tool name.
-        ("claude" | "claude-code", true) => {
-            &["--allowedTools", "Bash", "--permission-mode", "acceptEdits"]
-        }
+        ("claude" | "claude-code", true) => &[
+            "--allowedTools",
+            "Bash",
+            "PowerShell",
+            "mcp__noyce__*",
+            "--permission-mode",
+            "acceptEdits",
+        ],
         ("codex", false) => &[
             "--sandbox",
             "workspace-write",
@@ -1649,6 +1673,8 @@ pub(crate) async fn serve_host(parts: HostParts<'_>) -> Result<(), Error> {
         )
         .route("/confirm-trust", post(host_confirm_trust_handler))
         .route("/interrupt", post(host_interrupt_handler))
+        .route("/background", post(host_background_handler))
+        .route("/steer", post(host_steer_handler))
         .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
         .route("/stop", post(host_stop_handler))
         .with_state(state);
@@ -1811,6 +1837,49 @@ async fn host_screen_handler(
     Json(screen).into_response()
 }
 
+/// Native turn controls advertised by a hosted agent.
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct NativeTurnState {
+    /// Screen evidence that the terminal agent is working; absent when unknown.
+    pub busy: Option<bool>,
+    /// Whether the current tool offers native backgrounding.
+    pub can_background: bool,
+    /// Whether the terminal shows its own read-only message queue.
+    pub native_queue: bool,
+    /// Background work indicators reported by the terminal.
+    pub background_tasks: Vec<String>,
+    /// Native action used by Send now.
+    pub send_now_mode: String,
+}
+
+fn native_turn_state(agent: &str, protocol: bool, rows: &[String]) -> NativeTurnState {
+    let text = rows.join("\n").to_lowercase();
+    let claude = matches!(agent, "claude" | "claude-code");
+    let can_background = !protocol
+        && matches!(agent, "claude" | "claude-code" | "agy" | "antigravity")
+        && text.contains("ctrl+b to run in background");
+    NativeTurnState {
+        busy: (claude && text.contains("esc to interrupt")).then_some(true),
+        can_background,
+        native_queue: claude
+            && (text.contains("ctrl+x ctrl+s to send now")
+                || text.contains("press up to edit queued messages")),
+        background_tasks: rows
+            .iter()
+            .filter(|row| row.to_lowercase().contains("background task"))
+            .map(|_| "Background task".to_owned())
+            .collect(),
+        send_now_mode: if can_background {
+            "background"
+        } else if protocol && agent == "codex" {
+            "steer"
+        } else {
+            "interrupt"
+        }
+        .to_owned(),
+    }
+}
+
 async fn host_health_handler(
     headers: HeaderMap,
     State(state): State<Arc<HostState>>,
@@ -1832,19 +1901,41 @@ async fn host_health_handler(
             setup_blocker_from_rows(&state.agent, &output.screen_rows(), output.len())
         })
     };
+    let native = state
+        .scrollback
+        .lock()
+        .ok()
+        .map(|output| native_turn_state(&state.agent, state.protocol, &output.screen_rows()))
+        .unwrap_or_default();
+    let (limit_message, auth_failed) = state
+        .scrollback
+        .lock()
+        .ok()
+        .map_or((None, false), |output| {
+            (output.limit_message.clone(), output.auth_failed)
+        });
     Json(serde_json::json!({
         "ok": true,
         "session_id": state.session_id,
         "child_pid": state.child_pid,
         "setup": setup,
-        "limit_message": state.scrollback.lock().ok().and_then(|output| output.limit_message.clone()),
-        "auth_failed": state.scrollback.lock().ok().is_some_and(|output| output.auth_failed),
+        "limit_message": limit_message,
+        "auth_failed": auth_failed,
         // Only a protocol host knows this for certain; a PTY host reports null and the
         // daemon keeps reading the transcript for it.
-        "busy": state
-            .turn
-            .as_ref()
-            .map(|turn| turn.busy.load(Ordering::Relaxed)),
+        "busy": if limit_message.is_some() || auth_failed {
+            Some(false)
+        } else {
+            state
+                .turn
+                .as_ref()
+                .map(|turn| turn.busy.load(Ordering::Relaxed))
+                .or(native.busy)
+        },
+        "can_background": native.can_background,
+        "native_queue": native.native_queue,
+        "background_tasks": native.background_tasks,
+        "send_now_mode": native.send_now_mode,
         // Reported only when the agent offers it: the composer shows its toggle then.
         "plan_mode": state
             .turn
@@ -2090,12 +2181,15 @@ fn limit_blocks_prompt(agent: &str, rows: &[String], has_limit_message: bool) ->
     let recent = screen_text_from_rows(rows);
     let limit_pos = [
         "individual quota reached",
+        "quota reached",
         "usage limit reached",
         "you've hit your limit",
+        "rate limit reached",
         "rate limit exceeded",
         "quota exceeded",
         "rate_limit_exceeded",
         "resource_exhausted",
+        "too many requests",
     ]
     .iter()
     .filter_map(|marker| recent.rfind(marker))
@@ -2480,6 +2574,56 @@ async fn host_confirm_trust_handler(
 
 /// Cancels the turn a protocol-mode agent is working on. `409` when no turn is running,
 /// and `404` on a PTY host, whose agent is interrupted with an Esc keystroke instead.
+async fn host_background_handler(
+    headers: HeaderMap,
+    State(state): State<Arc<HostState>>,
+) -> StatusCode {
+    if let Err(status) = authorize_loopback(&headers, &state.token) {
+        return status;
+    }
+    let allowed = state.scrollback.lock().ok().is_some_and(|output| {
+        native_turn_state(&state.agent, state.protocol, &output.screen_rows()).can_background
+    });
+    if !allowed {
+        return StatusCode::CONFLICT;
+    }
+    host_input_handler(
+        headers,
+        State(state),
+        axum::body::Bytes::from_static(b"\x02"),
+    )
+    .await
+}
+
+async fn host_steer_handler(
+    headers: HeaderMap,
+    State(state): State<Arc<HostState>>,
+    body: axum::body::Bytes,
+) -> StatusCode {
+    if let Err(status) = authorize_loopback(&headers, &state.token) {
+        return status;
+    }
+    if !state.protocol || state.agent != "codex" {
+        return StatusCode::NOT_FOUND;
+    }
+    if !state
+        .turn
+        .as_ref()
+        .is_some_and(|turn| turn.busy.load(Ordering::Relaxed))
+    {
+        return StatusCode::CONFLICT;
+    }
+    let Ok(text) = std::str::from_utf8(&body) else {
+        return StatusCode::BAD_REQUEST;
+    };
+    host_input_handler(
+        headers,
+        State(state),
+        axum::body::Bytes::from(format!("\0noyce-steer\0{text}")),
+    )
+    .await
+}
+
 async fn host_interrupt_handler(
     headers: HeaderMap,
     State(state): State<Arc<HostState>>,
@@ -2488,6 +2632,16 @@ async fn host_interrupt_handler(
         return status;
     }
     let Some(turn) = state.turn.as_ref() else {
+        if state.scrollback.lock().ok().is_some_and(|output| {
+            native_turn_state(&state.agent, false, &output.screen_rows()).busy == Some(true)
+        }) {
+            return host_input_handler(
+                headers,
+                State(state),
+                axum::body::Bytes::from_static(b"\x1b"),
+            )
+            .await;
+        }
         return StatusCode::NOT_FOUND;
     };
     if !turn.busy.load(Ordering::Relaxed) {
@@ -3156,6 +3310,46 @@ pub async fn turn_busy(record: &SessionRecord) -> Option<bool> {
     health.get("busy")?.as_bool()
 }
 
+/// Reads the native queue and turn controls without persisting terminal content.
+pub async fn native_turn_controls(record: &SessionRecord) -> Option<NativeTurnState> {
+    host_client()
+        .ok()?
+        .get(format!("http://127.0.0.1:{}/health", record.port))
+        .bearer_auth(&record.token)
+        .send()
+        .await
+        .ok()?
+        .json()
+        .await
+        .ok()
+}
+
+/// Invokes an advertised native turn action through the authenticated host.
+pub async fn native_turn_action(
+    record: &SessionRecord,
+    action: &str,
+    text: &str,
+) -> Result<(), Error> {
+    if !matches!(action, "background" | "steer") {
+        return Err(Error::Process("Unsupported turn action".into()));
+    }
+    let response = host_client()?
+        .post(format!("http://127.0.0.1:{}/{action}", record.port))
+        .bearer_auth(&record.token)
+        .body(text.to_owned())
+        .send()
+        .await
+        .map_err(|error| Error::Process(error.to_string()))?;
+    if response.status().is_success() {
+        Ok(())
+    } else {
+        Err(Error::Process(format!(
+            "Native turn action status {}",
+            response.status()
+        )))
+    }
+}
+
 /// `Some(on)` when the hosted protocol agent offers a plan mode; `None` otherwise.
 pub async fn plan_mode(record: &SessionRecord) -> Option<bool> {
     let health: serde_json::Value = host_client()
@@ -3286,6 +3480,29 @@ pub async fn send_input_with_id(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn terminal_turn_controls_require_native_screen_evidence() {
+        let rows = vec![
+            "esc to interrupt (ctrl+b to run in background)".into(),
+            "Queued · ctrl+x ctrl+s to send now".into(),
+        ];
+        let state = super::native_turn_state("claude-code", false, &rows);
+        assert_eq!(state.busy, Some(true));
+        assert!(state.can_background);
+        assert!(state.native_queue);
+        assert_eq!(state.send_now_mode, "background");
+        let idle = super::native_turn_state("claude-code", false, &["> ready".into()]);
+        assert_eq!(idle.busy, None);
+        assert!(!idle.can_background);
+        assert_eq!(
+            super::native_turn_state("antigravity", true, &rows).send_now_mode,
+            "interrupt"
+        );
+        assert_eq!(
+            super::native_turn_state("codex", true, &[]).send_now_mode,
+            "steer"
+        );
+    }
     use super::*;
 
     #[test]
@@ -4736,10 +4953,25 @@ mod tests {
         // Codex may still ask to go past its sandbox (`on-request`, never `never`).
         let edits = |agent| project_trust_args(agent, "edits");
         let full = |agent| project_trust_args(agent, "full");
-        assert_eq!(edits("claude-code"), ["--permission-mode", "acceptEdits"]);
+        assert_eq!(
+            edits("claude-code"),
+            [
+                "--allowedTools",
+                "mcp__noyce__*",
+                "--permission-mode",
+                "acceptEdits"
+            ]
+        );
         assert_eq!(
             full("claude"),
-            ["--allowedTools", "Bash", "--permission-mode", "acceptEdits"]
+            [
+                "--allowedTools",
+                "Bash",
+                "PowerShell",
+                "mcp__noyce__*",
+                "--permission-mode",
+                "acceptEdits"
+            ]
         );
         assert_eq!(
             edits("codex"),
@@ -4780,6 +5012,47 @@ mod tests {
             with_project_trust(base, "claude", Some("edits"), Some("full")).arguments,
             ["--model", "opus"]
         );
+    }
+
+    #[test]
+    fn skip_all_trust_maps_to_explicit_yolo_flags_and_unattended_never_escalates() {
+        for level in ["skip_all", "yolo"] {
+            assert_eq!(
+                project_trust_args("claude", level),
+                ["--dangerously-skip-permissions"]
+            );
+            assert_eq!(
+                project_trust_args("claude-code", level),
+                ["--dangerously-skip-permissions"]
+            );
+            assert_eq!(
+                project_trust_args("codex", level),
+                ["--dangerously-bypass-approvals-and-sandbox"]
+            );
+            assert_eq!(project_trust_args("agy", level), ["--yolo"]);
+            assert_eq!(project_trust_args("antigravity", level), ["--yolo"]);
+            assert!(project_trust_args("opencode", level).is_empty());
+            assert!(project_trust_args("generic-cli:aider", level).is_empty());
+        }
+        // Unattended/auto-resume runs must NEVER escalate to skip_all/yolo flags.
+        for agent in ["claude", "codex", "agy", "antigravity"] {
+            assert!(unattended_args(agent, "skip_all").is_empty());
+            assert!(unattended_args(agent, "yolo").is_empty());
+        }
+        let repo = tempfile::tempdir().unwrap();
+        let base = launch_command("claude", repo.path(), None).unwrap();
+        let unattended = with_project_trust(base, "claude", Some("commands"), Some("skip_all"));
+        assert!(
+            !unattended
+                .arguments
+                .iter()
+                .any(|a| a == "--dangerously-skip-permissions")
+        );
+    }
+
+    #[test]
+    fn project_trust_env_skips_when_already_set_or_unattended() {
+        let repo = tempfile::tempdir().unwrap();
         // A caller's own choice, or an unattended run, is never second-guessed by the lookup.
         let env = |key: &str| vec![(key.to_owned(), "edits".to_owned())];
         for key in [UNATTENDED_ENV, PROJECT_TRUST_ENV] {

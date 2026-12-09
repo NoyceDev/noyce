@@ -12,7 +12,7 @@ export interface DesktopBrowserApi {
   removeAnnotation(paneId: string, id: string): Promise<void>;
   clearAnnotations(paneId: string): Promise<void>;
   close(paneId?: string): Promise<void>;
-  setVisible(visible: boolean, paneId?: string): Promise<void>;
+  setVisible(visible: boolean, paneId?: string): Promise<string | null | void>;
   state(paneId?: string): Promise<BrowserState>;
   find(paneId: string, query: string, forward?: boolean, next?: boolean): Promise<void>;
   stopFind(paneId: string): Promise<void>;

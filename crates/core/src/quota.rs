@@ -545,12 +545,15 @@ pub fn terminal_limit_message(text: &str) -> Option<String> {
         let lower = line.to_ascii_lowercase();
         [
             "individual quota reached",
+            "quota reached",
             "usage limit reached",
             "you've hit your limit",
+            "rate limit reached",
             "rate limit exceeded",
             "quota exceeded",
             "rate_limit_exceeded",
             "resource_exhausted",
+            "too many requests",
         ]
         .iter()
         .any(|marker| lower.contains(marker))

@@ -10,7 +10,7 @@ use noyce_core::{
     ActivityEvent, ActivityKind, AgentId, ChatEvent, ChatRole, Project, QuotaSnapshot, QuotaWindow,
     Session, SessionState, Surface, TrustLevel, UsageRecord,
     pricing::{TokenBreakdown, calculate_cost},
-    redact::{redact_chat_content, redact_summary},
+    redact::redact_summary,
 };
 use serde_json::Value;
 use std::collections::HashSet;
@@ -375,7 +375,7 @@ impl SourceAdapter for ClaudeAdapter {
                         session_id: session_id.clone(),
                         turn_index: offset,
                         role,
-                        content: redact_chat_content(&text),
+                        content: text,
                         tool_name: None,
                         status,
                         created_at: ts,
@@ -404,7 +404,7 @@ impl SourceAdapter for ClaudeAdapter {
                     session_id: session_id.clone(),
                     turn_index: i64::try_from(current_offset).unwrap_or(i64::MAX),
                     role: ChatRole::User,
-                    content: redact_chat_content(&text),
+                    content: text,
                     tool_name: None,
                     status: None,
                     created_at: ts,
@@ -740,11 +740,7 @@ fn handle_claude_error_or_rate_limit(
 
     if record_type == Some("result") && obj.get("is_error").and_then(Value::as_bool) == Some(true) {
         let result_text = obj.get("result").and_then(Value::as_str).unwrap_or("");
-        let lower = result_text.to_ascii_lowercase();
-        let is_limit = lower.contains("rate limit")
-            || lower.contains("usage limit")
-            || lower.contains("hit your limit")
-            || lower.contains("429");
+        let is_limit = crate::text_mentions_rate_limit(result_text);
         emit_claude_error(
             sess,
             session_id,
@@ -777,7 +773,8 @@ fn handle_claude_error_or_rate_limit(
     let is_limit = status == Some(429)
         || rejected_limit
         || err_kind == Some("rate_limit")
-        || api_err.is_some_and(|s| s.contains("limit"));
+        || err_kind.is_some_and(crate::text_mentions_rate_limit)
+        || api_err.is_some_and(crate::text_mentions_rate_limit);
 
     if is_limit {
         if let Some(info) = limit_info

@@ -69,6 +69,49 @@ pub trait SourceAdapter {
     fn parse(&mut self, ctx: &FileCtx, chunk: &[u8]) -> ParsedBatch;
 }
 
+/// Returns `true` when an error/status string mentions a provider quota or rate limit.
+pub(crate) fn text_mentions_rate_limit(text: &str) -> bool {
+    if noyce_core::quota::terminal_limit_message(text).is_some() {
+        return true;
+    }
+    let lower = text.to_ascii_lowercase();
+    lower.contains("rate limit")
+        || lower.contains("rate_limit")
+        || lower.contains("usage limit")
+        || lower.contains("hit your limit")
+        || lower.contains("429")
+}
+
+/// Returns `true` when a JSON error payload (string, 429 code, or nested error fields) indicates a rate limit.
+pub(crate) fn json_value_mentions_rate_limit(val: &serde_json::Value) -> bool {
+    match val {
+        serde_json::Value::String(s) => text_mentions_rate_limit(s),
+        serde_json::Value::Number(n) => n.as_u64() == Some(429) || n.as_i64() == Some(429),
+        serde_json::Value::Object(map) => json_map_mentions_rate_limit(map),
+        serde_json::Value::Array(items) => items.iter().any(json_value_mentions_rate_limit),
+        _ => false,
+    }
+}
+
+/// Returns `true` when any error/message field of a JSON object indicates a rate limit.
+pub(crate) fn json_map_mentions_rate_limit(
+    map: &serde_json::Map<String, serde_json::Value>,
+) -> bool {
+    [
+        "content",
+        "error",
+        "error_message",
+        "message",
+        "status_message",
+        "status",
+        "reason",
+        "code",
+        "details",
+    ]
+    .iter()
+    .any(|key| map.get(*key).is_some_and(json_value_mentions_rate_limit))
+}
+
 #[cfg(test)]
 mod antigravity_tests;
 
@@ -1296,6 +1339,69 @@ mod tests {
             .expect("rate limited event");
         assert_eq!(event.tool_name, None);
         assert!(batch.quota_snapshots.is_empty());
+    }
+
+    #[test]
+    fn all_four_adapters_detect_individual_quota_reached_and_rate_limits() {
+        use super::{
+            FileCtx, SourceAdapter, antigravity::AntigravityAdapter, claude::ClaudeAdapter,
+            codex::CodexAdapter, opencode::OpenCodeAdapter,
+        };
+        let msg = "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 23m27s.";
+
+        // 1. Antigravity (string error + nested error object)
+        let ag_line = format!(
+            r#"{{"type":"ERROR","status":"error","timestamp":"2026-12-01T10:00:00Z","error":{{"message":"{msg}"}}}}"#
+        );
+        let ag_batch = AntigravityAdapter::new().parse(&FileCtx::default(), ag_line.as_bytes());
+        assert_eq!(ag_batch.sessions[0].state, noyce_core::SessionState::Error);
+        assert!(
+            ag_batch
+                .activity_events
+                .iter()
+                .any(|e| e.kind == noyce_core::ActivityKind::RateLimited)
+        );
+
+        // 2. Claude Code (result is_error with Individual quota reached)
+        let cl_line = format!(
+            r#"{{"type":"result","sessionId":"c-1","timestamp":"2026-12-01T10:00:00Z","is_error":true,"result":"{msg}"}}"#
+        );
+        let cl_batch = ClaudeAdapter::new().parse(&FileCtx::default(), cl_line.as_bytes());
+        assert_eq!(cl_batch.sessions[0].state, noyce_core::SessionState::Error);
+        assert!(
+            cl_batch
+                .activity_events
+                .iter()
+                .any(|e| e.kind == noyce_core::ActivityKind::RateLimited)
+        );
+
+        // 3. Codex (event_msg error with Individual quota reached, and rate_limits >= 100%)
+        let cx_line = format!(
+            "{{\"type\":\"session_meta\",\"timestamp\":\"2026-12-01T10:00:00Z\",\"payload\":{{\"id\":\"cx-1\",\"cwd\":\".\"}}}}\n\
+             {{\"type\":\"event_msg\",\"timestamp\":\"2026-12-01T10:00:01Z\",\"payload\":{{\"type\":\"error\",\"message\":\"{msg}\"}}}}"
+        );
+        let cx_batch = CodexAdapter::new().parse(&FileCtx::default(), cx_line.as_bytes());
+        assert_eq!(cx_batch.sessions[0].state, noyce_core::SessionState::Error);
+        assert!(
+            cx_batch
+                .activity_events
+                .iter()
+                .any(|e| e.kind == noyce_core::ActivityKind::RateLimited)
+        );
+
+        // 4. OpenCode (error event with Individual quota reached)
+        let oc_line = format!(
+            "{{\"type\":\"session\",\"id\":\"oc-1\",\"timestamp\":\"2026-12-01T10:00:00Z\"}}\n\
+             {{\"type\":\"error\",\"id\":\"e-1\",\"timestamp\":\"2026-12-01T10:00:01Z\",\"error\":\"{msg}\"}}"
+        );
+        let oc_batch = OpenCodeAdapter::new().parse(&FileCtx::default(), oc_line.as_bytes());
+        assert_eq!(oc_batch.sessions[0].state, noyce_core::SessionState::Error);
+        assert!(
+            oc_batch
+                .activity_events
+                .iter()
+                .any(|e| e.kind == noyce_core::ActivityKind::RateLimited)
+        );
     }
 
     #[test]

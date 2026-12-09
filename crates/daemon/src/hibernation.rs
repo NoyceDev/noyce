@@ -556,6 +556,9 @@ pub(crate) async fn reap_idle_sessions_once(db: &Arc<Mutex<Database>>) {
 
         let mut list = Vec::new();
         for record in hosted {
+            if crate::workers::protects_from_hibernation(&guard, &record.session_id) {
+                continue;
+            }
             let root = guard
                 .conversation_id(&record.session_id)
                 .unwrap_or_else(|_| record.session_id.clone());

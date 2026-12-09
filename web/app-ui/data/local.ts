@@ -1,5 +1,6 @@
 // LocalSource: reads the desktop daemon's API on this computer (Electron and the local console).
-import { CHAT_PAGE, catalogModels, isHiddenProject, projectTotals, type AddProofInput, type ProofAttachment, type ProofListResponse, type ProofReviewState, type ProofSummary, type ActivityFeedPage, type ActivityFeedQuery, type ActivityDismissRequest, activityDismissBody, type ProviderModels, type Agent, type Approval, type ApprovalWire, approvalFromWire, type QuestionAnswer, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust, nothingToStop, CommandError, type HandoffPrepare, type HandoffSummaryResult } from './source';
+import { CHAT_PAGE, catalogModels, isHiddenProject, projectTotals, type AddProofInput, type DeleteChatOptions, type ProofAttachment, type ProofListResponse, type ProofReviewState, type ProofSummary, type ActivityFeedPage, type ActivityFeedQuery, type ActivityDismissRequest, activityDismissBody, type ProviderModels, type Agent, type Approval, type ApprovalWire, approvalFromWire, type QuestionAnswer, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust, nothingToStop, CommandError, type HandoffPrepare, type HandoffSummaryResult, type SwitchResult } from './source';
+import { normalizeNativeQueue } from '../ui/queue';
 
 function token(): string {
   try {
@@ -172,7 +173,11 @@ export type RawSession = {
   archived?: boolean;
   hibernated?: boolean;
   freed_memory_bytes?: number | null;
-  live?: { state?: string };
+  live?: { state?: string; send_now_mode?: string | null; can_background?: boolean; native_queue?: unknown };
+  status?: string;
+  send_now_mode?: string | null;
+  can_background?: boolean;
+  native_queue?: unknown;
   last_event_at?: string;
   total_cost_usd?: number;
   /** Measured session tokens with cache counted once. */
@@ -205,23 +210,30 @@ export type RawProvider = {
 };
 
 function state(raw: RawSession): ChatState {
-  if (raw.live?.state === 'waiting_for_you' || raw.home_group === 'needs_you') return 'waiting';
-  if (raw.live?.state === 'working') return 'running';
+  if (raw.live?.state === 'waiting_for_you' || raw.home_group === 'needs_you' || raw.status === 'waiting_for_you' || raw.status === 'waiting') return 'waiting';
+  if (raw.live?.state === 'working' || raw.status === 'working') return 'running';
   return 'idle';
 }
 
 export function chatFromRow(raw: RawSession): Chat {
-  const title = raw.title?.trim() || raw.name?.trim() || 'Untitled chat';
+  const rawTitle = raw.title?.trim();
+  const rawName = raw.name?.trim();
+  const title = (rawTitle && rawTitle !== 'Subagent' ? rawTitle : rawName) || rawTitle || 'Untitled chat';
   const project = raw.project_name || raw.repo_path?.split(/[\\/]/).filter(Boolean).pop() || 'No project';
   return {
     id: raw.id,
     ...(raw.hosted_id && { hostedId: raw.hosted_id }),
     title,
     parentSessionId: raw.parent_session_id || undefined,
-    subagentDescription: raw.title?.trim() === 'Subagent' ? undefined : raw.title?.trim(),
+    subagentDescription: rawTitle === 'Subagent' ? undefined : rawTitle,
     archived: raw.archived,
     hibernated: Boolean(raw.hibernated),
     freedMemoryBytes: raw.freed_memory_bytes ?? null,
+    ...((raw.send_now_mode || raw.live?.send_now_mode) && { sendNowMode: (raw.send_now_mode || raw.live?.send_now_mode) as string }),
+    ...((typeof raw.can_background === 'boolean' || typeof raw.live?.can_background === 'boolean') && {
+      canBackground: Boolean(raw.can_background ?? raw.live?.can_background),
+    }),
+    ...((raw.native_queue || raw.live?.native_queue) ? { nativeQueue: normalizeNativeQueue(raw.native_queue ?? raw.live?.native_queue) } : {}),
     agent: (raw.agent || 'unknown') as Agent,
     model: raw.model || undefined,
     // Older desktops send no project name to the phone; the folder's name is the same thing.
@@ -358,9 +370,9 @@ export class LocalSource implements Source {
       const known = h.native_id ? chats.find((c) => c.id === h.native_id || c.id.endsWith(`:${h.native_id}`)) : undefined;
       if (known) { known.hostedId = h.session_id; known.managed = true; continue; }
       const project = h.repo_path.split(/[\\/]/).filter(Boolean).pop() || 'No project';
-      // Started, but the agent has written nothing yet: it is not working on anything, so the box
-      // sends (the computer waits for the agent's prompt) instead of showing Working and queueing.
-      chats.unshift({ id: h.session_id, title: h.title || project, archived: h.archived, agent: (h.agent === 'claude' ? 'claude-code' : h.agent === 'agy' ? 'antigravity' : h.agent) as Agent, project, state: h.waiting ? 'waiting' : 'idle', lastAt: h.started_at, subagents: [], managed: true, workspace: h.repo_path });
+      // Started, but the agent has not written its transcript yet: start as working so the chat
+      // does not flash an idle empty state before the first turn flushes to disk.
+      chats.unshift({ id: h.session_id, title: h.title || project, archived: h.archived, agent: (h.agent === 'claude' ? 'claude-code' : h.agent === 'agy' ? 'antigravity' : h.agent) as Agent, project, state: h.waiting ? 'waiting' : 'running', lastAt: h.started_at, subagents: [], managed: true, workspace: h.repo_path });
     }
     return chats;
   }
@@ -411,12 +423,14 @@ export class LocalSource implements Source {
     if (reply?.sent === false) throw nothingToStop(reply);
   }
 
-  async switchModel(chatId: string, agent: Agent, model: string, handoffSummary?: string): Promise<void> {
-    await send(`/api/v1/sessions/${enc(chatId)}/switch`, 'POST', {
+  async switchModel(chatId: string, agent: Agent, model: string, handoffSummary?: string): Promise<SwitchResult> {
+    const res = await send<{ session_id?: string; new_session_id?: string }>(`/api/v1/sessions/${enc(chatId)}/switch`, 'POST', {
       target_model: model,
       agent,
       ...(handoffSummary?.trim() ? { handoff_summary: handoffSummary } : {}),
     });
+    const sessionId = res?.new_session_id || res?.session_id;
+    return sessionId ? { sessionId } : undefined;
   }
 
   async prepareHandoffSummary(chatId: string, agent: Agent, model: string): Promise<HandoffPrepare> {
@@ -548,8 +562,9 @@ export class LocalSource implements Source {
     await send(`/api/v1/projects/${enc(id)}/archive`, 'POST', { archived });
   }
 
-  async deleteChat(id: string): Promise<void> {
-    await send(`/api/v1/sessions/${enc(id)}`, 'DELETE');
+  async deleteChat(id: string, options?: DeleteChatOptions): Promise<void> {
+    const query = options?.deleteEverywhere ? '?delete_everywhere=1' : '';
+    await send(`/api/v1/sessions/${enc(id)}${query}`, 'DELETE');
   }
 
   /**

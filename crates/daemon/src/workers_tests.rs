@@ -579,6 +579,19 @@ async fn finished_worker_runs_checks_then_pr_then_merges_only_on_click() {
         .await;
     assert_eq!(*rig.forge.merged.lock().expect("merged"), vec![7]);
     assert!(merged.steps[2].detail.contains("#7"));
+    // Merging a worker auto-deletes/hides its worker chat so it doesn't clutter the sidebar.
+    let hidden = rig
+        .supervisor
+        .db
+        .lock()
+        .await
+        .hidden_conversations()
+        .expect("hidden");
+    assert!(
+        hidden.contains(&worker.session_id),
+        "merged worker chat {} must be hidden",
+        worker.session_id
+    );
     rig.cleanup(&worker).await;
 }
 
@@ -753,6 +766,8 @@ async fn a_restart_finishes_or_fails_first_messages_it_cut_off() {
     let launch = |n: u32| {
         let request = LaunchRequest {
             agent: "generic-cli:stub".into(),
+            model: None,
+            effort: None,
             repo_path: rig.repo.to_string_lossy().into_owned(),
             branch: format!("worker/restart-{n}"),
         };
@@ -950,4 +965,140 @@ async fn a_distro_agent_takes_only_a_repository_that_distro_holds() {
         "{why}"
     );
     assert!(why.contains("Pick the Windows agent"), "{why}");
+}
+
+#[tokio::test]
+async fn report_falls_back_to_worktree_root() {
+    let dir = tempfile::tempdir().expect("directory");
+    std::fs::write(dir.path().join("REPORT.md"), "Completed work").expect("report");
+    assert_eq!(
+        read_report_in(&dir.path().to_string_lossy())
+            .await
+            .as_deref(),
+        Some("Completed work")
+    );
+}
+
+#[test]
+fn worker_preview_skips_shell_prompts() {
+    assert!(!worker_output_line(">"));
+    assert!(!worker_output_line("$"));
+    assert!(!worker_output_line("\u{276f}"));
+    assert!(worker_output_line("Implemented tests"));
+}
+
+#[test]
+fn active_worker_sessions_are_protected_from_hibernation() {
+    let db = Database::open_in_memory().expect("db");
+    db.conn_execute_pref(
+        WORKERS_KEY,
+        r#"[{"session_id":"worker","state":"stalled"}]"#,
+    )
+    .expect("stored");
+    assert!(protects_from_hibernation(&db, "worker"));
+    assert!(!protects_from_hibernation(&db, "other"));
+}
+
+#[test]
+fn clean_end_of_turn_with_output_is_completion() {
+    let probe = Probe {
+        alive: true,
+        exit_code: None,
+        stopped: true,
+        tail: vec![
+            "Implemented the requested change".into(),
+            "[DONE] end_turn".into(),
+            ">".into(),
+        ],
+        busy: Some(false),
+    };
+    assert!(worker_completion_evidence(&probe, false));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn worker_transition_pings_spawner_once_per_state() {
+    if !crate::isolated_home("workers::tests::worker_transition_pings_spawner_once_per_state") {
+        return;
+    }
+    let rig = rig(FINISH_AND_EXIT, 50);
+    // Register lead-1 as a known session in the DB so queued pings are persisted for it.
+    let now = chrono::Utc::now();
+    {
+        let mut guard = rig.supervisor.db.lock().await;
+        let project = noyce_core::Project::from_origin(None, &rig.repo.to_string_lossy(), None);
+        let lead = noyce_core::Session {
+            id: "lead-1".into(),
+            agent: noyce_core::AgentId::ClaudeCode,
+            surface: noyce_core::Surface::Cli,
+            project_id: project.id.clone(),
+            parent_session_id: None,
+            model: None,
+            title: Some("Coordinator".into()),
+            state: noyce_core::SessionState::Thinking,
+            pid: None,
+            started_at: now,
+            last_event_at: now,
+        };
+        let cp = noyce_store::SourceCheckpoint {
+            file_path: "lead-1.jsonl".into(),
+            last_read_offset: 0,
+            file_size: 0,
+            fingerprint: "lead".into(),
+            last_ingested_at: now,
+        };
+        guard
+            .commit_batch(&[project], &[lead], &[], &[], &[], &cp)
+            .expect("commit lead");
+    }
+
+    let worker = rig
+        .supervisor
+        .start(StartRequest {
+            lead_id: "lead-1".into(),
+            agent: "codex".into(),
+            task: "Finish and ping".into(),
+            repo_path: rig.repo.to_string_lossy().into_owned(),
+        })
+        .await
+        .expect("start");
+    let finished = rig
+        .until(&worker.id, "finished", |w| w.state == WorkerState::Finished)
+        .await;
+
+    // The state turns Finished before `advance` and `ping_spawner` run, so wait for the ping.
+    let msg_id = format!("worker-ping-{}-finished", worker.id);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let queued = loop {
+        let found = rig
+            .supervisor
+            .db
+            .lock()
+            .await
+            .get_scheduled_message("lead-1", &msg_id)
+            .expect("query scheduled");
+        if let Some(found) = found {
+            break found;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "spawner ping must be queued"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    };
+    assert!(queued.text.contains(&worker.id));
+    assert!(queued.text.contains("finished"));
+
+    // Calling ping_spawner again for the same state is deduped.
+    rig.supervisor
+        .ping_spawner(&finished, WorkerState::Running)
+        .await;
+    assert!(
+        rig.supervisor
+            .db
+            .lock()
+            .await
+            .has_automation_notice(&format!("worker-ping:{}:finished", worker.id))
+            .expect("notice")
+    );
+    rig.cleanup(&worker).await;
 }

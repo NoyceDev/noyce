@@ -39,6 +39,7 @@ export function ProjectTrustDialog({ source, folder, name, mode, initial, chats 
 }) {
   const [state, setState] = useState<TrustState | null>(initial ?? null);
   const [choice, setChoice] = useState<TrustLevel>(initial?.level ?? 'ask');
+  const [confirmSkipAll, setConfirmSkipAll] = useState(initial?.level === 'skip_all');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState<TrustState | null>(null);
@@ -51,7 +52,7 @@ export function ProjectTrustDialog({ source, folder, name, mode, initial, chats 
     if (initial) return undefined;
     let live = true;
     loadTrust(source, { folder })
-      .then((next) => { if (live) { setState(next); setChoice(next.level ?? 'ask'); } })
+      .then((next) => { if (live) { setState(next); setChoice(next.level ?? 'ask'); setConfirmSkipAll(next.level === 'skip_all'); } })
       .catch((e) => { if (live) setError(`Noyce could not read this project's trust: ${reason(e, 'no answer')}. Check that Noyce is running on your computer, then try again.`); });
     return () => { live = false; };
   }, [source, folder, initial]);
@@ -93,6 +94,7 @@ export function ProjectTrustDialog({ source, folder, name, mode, initial, chats 
   };
 
   const selected = TRUST_OPTIONS.find((option) => option.level === choice);
+  const needsSkipAllConfirm = choice === 'skip_all' && state?.level !== 'skip_all' && !confirmSkipAll;
   const rows = saved ? restartRows(saved.running, chats) : [];
 
   return createPortal(
@@ -126,7 +128,7 @@ export function ProjectTrustDialog({ source, folder, name, mode, initial, chats 
             <div className="trust-options" role="radiogroup" aria-label="Project trust" ref={group}>
               {TRUST_OPTIONS.map((option) => (
                 <label key={option.level} className="auto-choice">
-                  <input type="radio" name="project-trust" value={option.level} checked={choice === option.level} disabled={!state && !error} onChange={() => setChoice(option.level)} />
+                  <input type="radio" name="project-trust" value={option.level} checked={choice === option.level} disabled={!state && !error} onChange={() => { setChoice(option.level); if (option.level !== 'skip_all') setConfirmSkipAll(false); }} />
                   <span>
                     <span className="auto-choice-title"><b>{option.title}</b>{option.recommended && <span className="auto-tag">Recommended</span>}</span>
                     <span className="auto-choice-desc">{option.description}</span>
@@ -136,11 +138,17 @@ export function ProjectTrustDialog({ source, folder, name, mode, initial, chats 
               ))}
             </div>
             {selected?.warning && <p className="notice trust-warning" role="note"><Icon name="info" size={15} /><span className="grow">{selected.warning}</span></p>}
+            {choice === 'skip_all' && state?.level !== 'skip_all' && (
+              <label className="auto-choice">
+                <input className="control-check" type="checkbox" checked={confirmSkipAll} onChange={(e) => setConfirmSkipAll(e.target.checked)} />
+                <span><b>I understand the risk</b><span className="auto-choice-desc">Skip all permission prompts and sandboxing for this repository.</span></span>
+              </label>
+            )}
             <p className="faint small">{TRUST_AGENTS_NOTE}</p>
             {error && <p className="error" role="alert">{error}</p>}
             <div className="confirm-actions">
               <button type="button" className="btn outline lg" onClick={onCancel}>Cancel</button>
-              <button type="button" className="btn primary lg" disabled={busy || !state} onClick={() => void save()}>
+              <button type="button" className="btn primary lg" disabled={busy || !state || needsSkipAllConfirm} onClick={() => void save()}>
                 {busy ? 'Saving...' : mode === 'first' ? 'Start chat' : 'Save'}
               </button>
             </div>

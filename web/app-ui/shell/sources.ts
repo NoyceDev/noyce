@@ -69,18 +69,49 @@ export function attachmentPreviewKind(filename: string): { kind: string; languag
   return { kind: 'text', language: '' };
 }
 
+/** Splits `Attached files:` blocks (each a header plus contiguous `- <path>` lines) from message text. */
+export function splitAttachmentsText(raw: string): { body: string; files: string[] } {
+  const lines = raw.replace(/\r\n/g, '\n').split('\n');
+  const files: string[] = [];
+  const kept: string[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    if (lines[i] === 'Attached files:') {
+      let j = i + 1;
+      const blockFiles: string[] = [];
+      while (j < lines.length && lines[j].startsWith('- ')) {
+        const path = lines[j].slice(2).trim();
+        if (!path) break;
+        blockFiles.push(path);
+        j++;
+      }
+      if (blockFiles.length > 0) {
+        files.push(...blockFiles);
+        if (kept.length > 0 && kept[kept.length - 1] === '' && (j >= lines.length || lines[j] === '')) {
+          kept.pop();
+        }
+        if (kept.length === 0 && j < lines.length && lines[j] === '') {
+          j++;
+        }
+        i = j;
+        continue;
+      }
+    }
+    kept.push(lines[i]);
+    i++;
+  }
+  while (kept.length > 0 && kept[kept.length - 1] === '') kept.pop();
+  return { body: kept.join('\n'), files };
+}
+
 /** Extracts unique attached workspace paths from conversation user messages. */
 export function collectSessionSources(messages: { role: string; text: string }[]): SessionSourceItem[] {
   const seen = new Set<string>();
   const items: SessionSourceItem[] = [];
   for (const message of messages) {
     if (message.role !== 'user') continue;
-    const marker = message.text.lastIndexOf('\n\nAttached files:\n');
-    if (marker < 0) continue;
-    const lines = message.text.slice(marker + 18).split('\n');
-    for (const line of lines) {
-      const path = line.replace(/^- /, '').trim();
-      if (!path || seen.has(path)) continue;
+    for (const path of splitAttachmentsText(message.text).files) {
+      if (seen.has(path)) continue;
       seen.add(path);
       const name = path.split(/[\\/]/).pop() || path;
       items.push({ path, name, kind: attachmentPreviewKind(name).kind });

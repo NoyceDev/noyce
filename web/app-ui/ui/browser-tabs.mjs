@@ -183,3 +183,35 @@ export function showBrowserView(views, url, id, fresh = false) {
     : url !== undefined ? { id: view.id, url, request: (view.request ?? 0) + 1 }
       : view.hidden ? { ...view, hidden: false } : view);
 }
+
+/** How long the steady agent indicator stays up after an action finishes while the chat still runs. */
+export const AGENT_GRACE_MS = 5000;
+
+/** Constant strip reserved below the native view while the floating agent pill is visible. */
+export const AGENT_STRIP_PX = 44;
+
+/**
+ * Compute native view bounds, reserving a constant strip while the agent pill is visible so
+ * consecutive agent actions never shift the view.
+ * @param {{ x: number, y: number, width: number, height: number }} host
+ * @param {boolean} agentActive
+ * @returns {{ x: number, y: number, width: number, height: number }}
+ */
+export function browserViewBounds(host, agentActive) {
+  return {
+    x: host.x,
+    y: host.y,
+    width: host.width,
+    height: Math.max(0, host.height - (agentActive ? AGENT_STRIP_PX : 0)),
+  };
+}
+
+/**
+ * Whether to keep the steady agent indicator up for the grace window after an action completes.
+ * @param {{ stopped?: boolean, error?: string, result?: unknown }} reply
+ * @param {string} chatState
+ * @returns {boolean}
+ */
+export function shouldKeepAgentToast(reply, chatState) {
+  return 'result' in reply && chatState === 'running';
+}

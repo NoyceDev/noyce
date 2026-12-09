@@ -12,6 +12,8 @@ export type ProofSource = 'agent' | 'terminal' | 'user';
 
 export type HandoffSummaryMode = 'ask' | 'ai' | 'noyce';
 
+export type SwitchResult = { sessionId?: string } | void;
+
 export type HandoffPrepare = {
   needs_question: boolean;
   trimmed: boolean;
@@ -100,6 +102,12 @@ export interface Chat {
   hibernated?: boolean;
   /** Resident memory freed when hibernated, in bytes, if measurable. */
   freedMemoryBytes?: number | null;
+  /** How `Send now` delivers into an active turn: background, steer, or interrupt. */
+  sendNowMode?: string;
+  /** True when the session host can move the active foreground task to the background. */
+  canBackground?: boolean;
+  /** Read-only messages queued inside the agent's own terminal UI. */
+  nativeQueue?: { id: string; text: string }[];
 }
 
 export interface HibernationSettings {
@@ -441,6 +449,12 @@ export interface MessageSearchPage {
   indexing: boolean;
 }
 
+/** Options when deleting a chat. */
+export interface DeleteChatOptions {
+  /** When true, also remove the agent's own local session history files on this computer. */
+  deleteEverywhere?: boolean;
+}
+
 export interface Source {
   /** "local" on the desktop, "account" on the website and phone. */
   readonly kind: 'local' | 'account';
@@ -462,7 +476,7 @@ export interface Source {
   sendWithReceipt?(chatId: string, text: string, id?: string): Promise<Reply>;
   interrupt(chatId: string): Promise<void>;
   /** Moves the conversation to another model, carrying it over. */
-  switchModel(chatId: string, agent: Agent, model: string, handoffSummary?: string): Promise<void>;
+  switchModel(chatId: string, agent: Agent, model: string, handoffSummary?: string): Promise<SwitchResult>;
   prepareHandoffSummary?(chatId: string, agent: Agent, model: string): Promise<HandoffPrepare>;
   generateAiHandoffSummary?(chatId: string): Promise<HandoffSummaryResult>;
   models(): Promise<Model[]>;
@@ -491,7 +505,7 @@ export interface Source {
   /** Hides a project from lists; its usage still counts. */
   archiveProject(id: string, archived: boolean): Promise<void>;
   /** Deletes chats from Noyce. Usage records stay, so totals never change. */
-  deleteChat(id: string): Promise<void>;
+  deleteChat(id: string, options?: DeleteChatOptions): Promise<void>;
   /** Which agent to suggest if `current` runs out, from the user's fallback order (Rust). */
   suggestion(current: Agent): Promise<Agent | null>;
   insights(range: Range): Promise<Insights>;

@@ -1,9 +1,10 @@
-import { Running } from '../ui/Running';
+import { LiveActivityPill } from '../ui/LiveActivityPill';
 // A conversation: readable centred column, quiet tool activity, approvals and the
 // run-out switch inline, and the overview panel on the right.
 import { dotState } from '../data/activity';
 import { addPaneChoices, chatPaneChoices } from './addPaneChoices';
 import { beginPaneSwap, registerChatScroll, takePaneSwap, takeSwapScroll } from './paneSwap';
+import { applySwitchedChatPane, switchedSessionId } from './switchSession';
 import { highlightLines, isCode } from '../ui/highlight';
 import MarkdownIt from 'markdown-it';
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -33,6 +34,7 @@ import { ANNOTATE_TOGGLE, notesLabel } from '../ui/annotate';
 import { allowedBrowserUrl, hideBrowserView, showBrowserView, type BrowserView } from '../ui/browser-tabs.mjs';
 import { PreviewPorts } from '../ui/PreviewPorts';
 import { DiffView, type NewChatOffer } from '../ui/DiffView';
+import { seedInitialLaunch, type InitialLaunch } from './new-chat-seed';
 import { PluginPane, PluginPrompts } from '../ui/PluginPane';
 import { usePluginContributions } from '../data/plugins';
 import { reviewTargets } from '../ui/diff-review';
@@ -154,7 +156,7 @@ function ToolGroup({ source, steps, images, onOpen }: { source: Source; steps: S
           {steps.map((s, i) => <li key={i}><b>{s.tool}</b>{s.text && <span className="ellipsis" title={s.text}>{s.text}</span>}</li>)}
         </ul>
       )}
-      {images.map((img) => <HistoryImages key={img.id} source={source} eventId={img.id} count={img.count} onOpen={onOpen} label={`Screenshot from ${steps[0]?.tool ? steps[0].tool : 'the agent'}`} left />)}
+      {images.length > 0 && <HistoryImages source={source} entries={images.map((img) => ({ eventId: img.id, count: img.count }))} onOpen={onOpen} label={`Screenshot from ${steps[0]?.tool ? steps[0].tool : 'the agent'}`} left compact />}
     </div>
   );
 }
@@ -300,21 +302,40 @@ function imageName(eventId: string, index: number, base: string): string {
   return name;
 }
 
-function HistoryImages({ source, eventId, count, onOpen, names, label = 'Image', left = false }: { source: Source; eventId: string; count: number; onOpen: (p: Preview) => void; names?: (string | null)[]; label?: string; left?: boolean }) {
-  const nameOf = (i: number) => imageName(eventId, i, names?.[i] || (count > 1 ? `${label}, ${i + 1} of ${count}` : label));
-  const [urls, setUrls] = useState<(string | null | undefined)[]>(() => Array(count).fill(undefined));
+function HistoryImages({ source, eventId, count = 0, entries, onOpen, names, label = 'Image', left = false, compact = false }: { source: Source; eventId?: string; count?: number; entries?: { eventId: string; count: number }[]; onOpen: (p: Preview) => void; names?: (string | null)[]; label?: string; left?: boolean; compact?: boolean }) {
+  const slotsKey = (entries ?? (eventId ? [{ eventId, count }] : [])).map((e) => `${e.eventId}:${e.count}`).join(',');
+  const slots = slotsKey ? slotsKey.split(',').flatMap((part) => {
+    const sep = part.lastIndexOf(':');
+    const id = part.slice(0, sep);
+    const n = Number(part.slice(sep + 1));
+    return Array.from({ length: n }, (_, index) => ({ eventId: id, index }));
+  }) : [];
+  const total = slots.length;
+  const nameOf = (slot: { eventId: string; index: number }, flatIndex: number) =>
+    imageName(slot.eventId, slot.index, names?.[flatIndex] || (total > 1 ? `${label}, ${flatIndex + 1} of ${total}` : label));
+  const [urls, setUrls] = useState<(string | null | undefined)[]>(() => Array(total).fill(undefined));
   useEffect(() => {
     let alive = true;
-    Array.from({ length: count }, (_, i) => source.command({ type: 'chat_image', event_id: eventId, index: i }, 'chat_image', 30000)
-      .then((r) => alive && setUrls((u) => u.map((v, j) => (j === i ? String(r.data_url) : v))))
-      .catch(() => alive && setUrls((u) => u.map((v, j) => (j === i ? null : v)))));
+    setUrls(Array(total).fill(undefined));
+    slots.forEach((slot, flatIndex) => {
+      source.command({ type: 'chat_image', event_id: slot.eventId, index: slot.index }, 'chat_image', 30000)
+        .then((r) => alive && setUrls((u) => u.map((v, j) => (j === flatIndex ? String(r.data_url) : v))))
+        .catch(() => alive && setUrls((u) => u.map((v, j) => (j === flatIndex ? null : v))));
+    });
     return () => { alive = false; };
-  }, [source, eventId, count]);
-  if (urls.every((u) => u === null)) return null;
-  const ready = urls.flatMap((url, i) => (url ? [{ name: nameOf(i), dataUrl: url, focusKey: `${eventId}:${i}`, i }] : []));
-  const open = (i: number, url: string) => {
-    const at = ready.findIndex((r) => r.i === i);
-    onOpen({ path: nameOf(i), name: nameOf(i), kind: 'image', language: '', dataUrl: url, truncated: false, gallery: { items: ready.map(({ name, dataUrl, focusKey }) => ({ name, dataUrl, focusKey })), index: Math.max(0, at) } });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [source, slotsKey]);
+  if (total === 0 || urls.every((u) => u === null)) return null;
+  const ready = urls.flatMap((url, flatIndex) => {
+    if (!url || !slots[flatIndex]) return [];
+    const slot = slots[flatIndex];
+    return [{ name: nameOf(slot, flatIndex), dataUrl: url, focusKey: `${slot.eventId}:${slot.index}`, i: flatIndex }];
+  });
+  const open = (flatIndex: number, url: string) => {
+    const slot = slots[flatIndex];
+    if (!slot) return;
+    const at = ready.findIndex((r) => r.i === flatIndex);
+    onOpen({ path: nameOf(slot, flatIndex), name: nameOf(slot, flatIndex), kind: 'image', language: '', dataUrl: url, truncated: false, gallery: { items: ready.map(({ name, dataUrl, focusKey }) => ({ name, dataUrl, focusKey })), index: Math.max(0, at) } });
   };
   // Arrow keys move between the pictures of the group (Home and End jump to the ends); Enter or Space opens one.
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -329,11 +350,15 @@ function HistoryImages({ source, eventId, count, onOpen, names, label = 'Image',
     thumbs[next].focus();
   };
   return (
-    <div className={`attachments${left ? ' left' : ''}`} role={count > 1 ? 'group' : undefined} aria-label={count > 1 ? `${count} images. Use the arrow keys to move between them.` : undefined} onKeyDown={onKeyDown}>
-      {urls.map((url, i) => url
-        ? <button key={i} type="button" className="attach-thumb" data-thumb-key={`${eventId}:${i}`} aria-label={nameOf(i)} title={nameOf(i)} onClick={() => open(i, url)}><img src={url} alt={nameOf(i)} /></button>
-        : url === null ? null
-        : <span key={i} className="attach-thumb sk" aria-label="Loading image" />)}
+    <div className={`attachments${left ? ' left' : ''}${compact ? ' compact' : ''}`} role={total > 1 ? 'group' : undefined} aria-label={total > 1 ? `${total} images. Use the arrow keys to move between them.` : undefined} onKeyDown={onKeyDown}>
+      {urls.map((url, flatIndex) => {
+        const slot = slots[flatIndex];
+        if (!slot) return null;
+        return url
+          ? <button key={`${slot.eventId}:${slot.index}`} type="button" className="attach-thumb" data-thumb-key={`${slot.eventId}:${slot.index}`} aria-label={nameOf(slot, flatIndex)} title={nameOf(slot, flatIndex)} onClick={() => open(flatIndex, url)}><img src={url} alt={nameOf(slot, flatIndex)} /></button>
+          : url === null ? null
+          : <span key={`${slot.eventId}:${slot.index}`} className="attach-thumb sk" aria-label="Loading image" />;
+      })}
     </div>
   );
 }
@@ -420,15 +445,17 @@ type ConversationOptions = {
   chat: ChatT;
   limits: ProviderLimits[] | null;
   onChanged?: () => void;
+  onSwitchedSession?: (nextId: string) => void;
   focusEventId?: string | null;
   onFocused?: () => void;
+  initialLaunch?: InitialLaunch | null;
 };
 
 /**
  * One chat's conversation: its messages (paged and polled), what you just sent, approvals, setup
  * blockers and limit notices. The main chat and every chat pane each hold their own.
  */
-function useConversation({ source, chat, limits, onChanged, focusEventId = null, onFocused }: ConversationOptions) {
+function useConversation({ source, chat, limits, onChanged, onSwitchedSession, focusEventId = null, onFocused, initialLaunch = null }: ConversationOptions) {
   const [latest, setLatest] = useState<Message[] | null>(null);
   const heldLatest = useRef<Message[] | null>(null);
   const [loadError, setLoadError] = useState('');
@@ -440,7 +467,7 @@ function useConversation({ source, chat, limits, onChanged, focusEventId = null,
   const keepFrom = useRef<number | null>(null);
 
   // What you just sent shows at once, until the agent's own history has it.
-  const [pending, setPending] = useState<Message[]>([]);
+  const [pending, setPending] = useState<Message[]>(() => seedInitialLaunch(chat, initialLaunch).pending);
   const pendingNow = useRef<Message[]>([]);
   pendingNow.current = pending;
   // What each pending message knew when sent, to match it however the agent stores your words.
@@ -449,7 +476,7 @@ function useConversation({ source, chat, limits, onChanged, focusEventId = null,
     try { sessionStorage.removeItem(`noyce-pending:${chat.id}`); } catch { /* unavailable storage */ }
   }, [chat.id]);
   // When you last sent: the chat shows the agent working until its first sign of a reply.
-  const [sentAt, setSentAt] = useState<number | null>(null);
+  const [sentAt, setSentAt] = useState<number | null>(() => seedInitialLaunch(chat, initialLaunch).sentAt);
   // A send waits for its reply (sentAt clears on the reply, or after two minutes); the poll timer
   // reads this without restarting.
   const awaitingReply = useRef(false);
@@ -494,7 +521,7 @@ function useConversation({ source, chat, limits, onChanged, focusEventId = null,
   // The protocol host says the turn is over. Only trust that against a message just sent when
   // the reading was taken after it: an older `busy: false` describes the turn before this one,
   // and acting on it hid the Working line and the Stop button for a whole poll interval.
-  const settled = setup?.busy === false && setup.at > (sentAt ?? 0);
+  const settled = Boolean(setup?.limitMessage) || (setup?.busy === false && setup.at > (sentAt ?? 0));
   const [toast, setToast, toastFading] = useTransientNotice();
   const mention = useMemo(() => mentionFiles(source, chat.id), [source, chat.id]);
 
@@ -572,16 +599,19 @@ function useConversation({ source, chat, limits, onChanged, focusEventId = null,
     document.addEventListener('selectionchange', release);
     return () => document.removeEventListener('selectionchange', release);
   }, []);
+  const mountedChatId = useRef(chat.id);
   // Only a different chat starts from a blank conversation. Its state changing (a turn ending, or
   // the list read again over a wobbly connection) keeps what is on screen and just polls differently.
   useEffect(() => {
+    const seeded = mountedChatId.current === chat.id ? seedInitialLaunch(chat, initialLaunch) : { pending: [], sentAt: null };
+    mountedChatId.current = chat.id;
     // A load still running for the chat left behind must not hold up this one.
     loadSeq.current += 1;
     loading.current = false;
     loadAgain.current = null;
     shownNow.current = null;
-    setPending([]);
-    setSentAt(null);
+    setPending(seeded.pending);
+    setSentAt(seeded.sentAt);
     setLatest(null);
     heldLatest.current = null;
     setLoadError('');
@@ -750,7 +780,8 @@ function useConversation({ source, chat, limits, onChanged, focusEventId = null,
             return;
           }
         }
-        await source.switchModel(chat.id, provider, resolved.id);
+        const nextId = switchedSessionId(await source.switchModel(chat.id, provider, resolved.id));
+        if (nextId) onSwitchedSession?.(nextId);
       });
     } finally {
       setSwitching(false);
@@ -761,7 +792,7 @@ function useConversation({ source, chat, limits, onChanged, focusEventId = null,
     messages, view, loaded, load, loadOlder, more, loadError, scroller, atBottom, approvals, deciding, decide, answer,
     setApproveScope, visibleScope, endingApprovalSession, setEndingApprovalSession, error, setError, toast, setToast,
     toastFading, setup, settled, reloadSetup, mention, watchOnly, chatOrigin, agentLimits, next, switching, setSwitching,
-    pendingHandoff, setPendingHandoff, beginSwitch, act,
+    pendingHandoff, setPendingHandoff, beginSwitch, onSwitchedSession, act,
     sentAt, setSentAt, setPending, pendingNow, pendingMarks, repliesAtSend, sendId, busy, isOffline,
   };
 }
@@ -791,7 +822,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
     messages, view, loaded, load, loadOlder, more, loadError, scroller, atBottom, approvals, deciding, decide, answer,
     setApproveScope, visibleScope, endingApprovalSession, setEndingApprovalSession, error, setError, toast, setToast,
     toastFading, setup, reloadSetup, mention, watchOnly, chatOrigin, agentLimits, next, switching,
-    pendingHandoff, setPendingHandoff, beginSwitch, act,
+    pendingHandoff, setPendingHandoff, beginSwitch, onSwitchedSession, act,
     sentAt, setSentAt, setPending, pendingNow, pendingMarks, repliesAtSend, sendId, busy, isOffline, settled,
   } = conv;
   const offlineAt = isOffline ? source.dataAsOf?.(chat.id) : undefined;
@@ -807,7 +838,6 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
         onQuote={(text) => { if (!quoteIntoBox(chat, text)) setToast('The message box is not open, so the quote has nowhere to go. Reopen the chat and try again.'); }}
         onSide={(text) => (onAskSideChat ? onAskSideChat(text) : setToast('Side chats open beside a chat. Open this chat in the workspace, then try again.'))}
         onNotice={setToast} />
-      <Running source={source} sessionId={chat.id} />
       <SideChatBanner source={source} chat={chat} messages={messages} onOpenChat={onOpenChat} />
       <AskRail scroller={scroller} asks={(messages || []).filter((m) => m.role === 'user' && ownWords(m.text).trim()).map((m) => (splitSideContext(m.text) ? { ...m, text: ownWords(m.text) } : m))} />
       <div className="chat-scroll" ref={scroller} onScroll={(e) => {
@@ -898,6 +928,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           });
         }} />}
       <div className="chat-composer">
+        <LiveActivityPill source={source} chat={chat} onOpenChat={onOpenChat} onError={setError} />
         {!watchOnly && setup?.planMode != null && <PlanModeToggle source={source} chat={chat} on={setup.planMode} onChanged={reloadSetup} onError={setError} />}
         {setup && <div className="composer-notice"><SetupNotice source={source} chat={chat} setup={setup} onDone={() => { reloadSetup(); load(); }} onTerminal={() => openTerminal()} /></div>}
         {chat.hibernated && (
@@ -972,7 +1003,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
             onEndSession: () => setEndingApprovalSession(true),
           } : undefined}
           placeholder={isOffline ? 'Offline, read-only while your desktop is off' : 'Reply, @ to mention files, / for commands'}
-          running={chat.state === 'running' && !settled && !setup?.blocker}
+          running={chat.state === 'running' && !settled && !setup?.blocker && !setup?.limitMessage}
           sendBlocked={Boolean(setup?.blocker) || isOffline}
           onStop={() => void act(() => source.interrupt(chat.id), 'interrupt')}
           stopping={busy.busy('interrupt')}
@@ -1021,8 +1052,10 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           targetModel={pendingHandoff.targetModel}
           prep={pendingHandoff.prep}
           onCancel={() => setPendingHandoff(null)}
-          onSwitched={() => {
+          onSwitched={(result) => {
             setPendingHandoff(null);
+            const nextId = switchedSessionId(result);
+            if (nextId) onSwitchedSession?.(nextId);
             load();
             onChanged?.();
           }}
@@ -1047,13 +1080,14 @@ function chatStateLabel(item: ChatT, short = false): string {
  * two agents can be watched and answered side by side. Closing the pane only hides it; the
  * agent keeps running.
  */
-function ChatPane({ paneId, source, chat, limits, position, onChanged, onOpenMain, onClose, onOpenPreview, onOpenBrowser, onOpenTerminal, onAskSideChat, onOpenChat }: {
+function ChatPane({ paneId, source, chat, limits, position, onChanged, onSwitchedSession, onOpenMain, onClose, onOpenPreview, onOpenBrowser, onOpenTerminal, onAskSideChat, onOpenChat }: {
   paneId: WorkspacePane;
   source: Source;
   chat: ChatT;
   limits: ProviderLimits[] | null;
   position?: CSSProperties;
   onChanged?: () => void;
+  onSwitchedSession?: (nextId: string) => void;
   onOpenMain: () => void;
   onClose: () => void;
   onOpenPreview: (p: Preview) => void;
@@ -1062,7 +1096,7 @@ function ChatPane({ paneId, source, chat, limits, position, onChanged, onOpenMai
   onAskSideChat?: (text: string) => void;
   onOpenChat?: (id: string) => void;
 }) {
-  const conv = useConversation({ source, chat, limits, onChanged });
+  const conv = useConversation({ source, chat, limits, onChanged, onSwitchedSession });
   const title = chat.title || chat.project;
   const agent = agentName(chat.agent);
   return (
@@ -1115,19 +1149,22 @@ function AddPaneMenu({ onOpen, children }: { onOpen: () => void; children: React
   );
 }
 
-export function Chat({ source, chat, chats = null, limits, onOpenChat, panelOpen, onOpenPanel, onClosePanel, layout, onChanged, workspaceBridgeRef, focusEventId, onFocused, openDiffRequest = null, onDiffOpened }: {
+export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJiraSettings, panelOpen, onOpenPanel, onClosePanel, layout, onChanged, onSwitchedSession, workspaceBridgeRef, focusEventId, onFocused, openDiffRequest = null, onDiffOpened, initialLaunch = null }: {
   source: Source;
   chat: ChatT;
   /** Every chat the shell has listed, so chat panes follow their chat's state. */
   chats?: ChatT[] | null;
   limits: ProviderLimits[] | null;
   onOpenChat: (id: string) => void;
+  onOpenJiraSettings?: () => void;
   panelOpen: boolean;
   onOpenPanel?: () => void;
   onClosePanel?: () => void;
   layout: ReturnType<typeof useWorkspaceLayout>;
   /** Tells the shell to reload the chat list after an action (e.g. a switch changes the agent). */
   onChanged?: () => void;
+  /** Transitions the active route/session when a switch creates or moves to a new session id. */
+  onSwitchedSession?: (nextId: string) => void;
   workspaceBridgeRef?: React.MutableRefObject<WorkspaceBridge | null>;
   /** Optional message event id to scroll into view and briefly highlight (e.g. from search). */
   focusEventId?: string | null;
@@ -1135,8 +1172,23 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, panelOpen
   /** Set (to any new number) to open this chat's diff, as Activity's Open diff does. */
   openDiffRequest?: number | null;
   onDiffOpened?: () => void;
+  initialLaunch?: InitialLaunch | null;
 }) {
-  const conv = useConversation({ source, chat, limits, onChanged, focusEventId, onFocused });
+  const chatViewsRef = useRef<string[]>([]);
+  const conv = useConversation({
+    source,
+    chat,
+    limits,
+    onChanged,
+    onSwitchedSession: (nextId) => {
+      if (nextId !== chat.id && chatViewsRef.current.length) beginPaneSwap(nextId, chatViewsRef.current);
+      if (onSwitchedSession) onSwitchedSession(nextId);
+      else if (nextId !== chat.id) onOpenChat(nextId);
+    },
+    focusEventId,
+    onFocused,
+    initialLaunch,
+  });
   const { messages, load, act, setError, setToast, watchOnly } = conv;
   const [openDiff, setOpenDiffState] = useState<Change | null>(null);
   const [sessionChanges, setSessionChanges] = useState<Change[]>([]);
@@ -1167,6 +1219,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, panelOpen
   const chatChoices = chatPaneChoices(agentChoices, chat);
   // Other chats open as panes beside this one, by id. Their state comes from the shell's list.
   const [chatViews, setChatViews] = useState<string[]>(() => takePaneSwap(chat.id, chat.hostedId));
+  chatViewsRef.current = chatViews;
   // Pull requests open as tabs, by number; `new` is the create form for this branch.
   const [prViews, setPrViews] = useState<(number | 'new')[]>([]);
   // Agent graphs open as tabs: a chat id, or `all` for every active chat (AgentGraphPane.tsx).
@@ -1693,6 +1746,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, panelOpen
           stashCount={stashCount}
           gitPaneOpen={gitPaneOpen}
           onOpenGit={openGitPane}
+          onOpenSettings={onOpenJiraSettings}
           remoteHost={remoteChat ? (chat.workspace || '').replace(/^ssh:\/\//, '').split('/')[0] || 'a remote host' : undefined}
           previewPorts={<PreviewPorts key={chat.id} source={source} sessionId={chat.hostedId || chat.id} onOpenPane={openBrowser} />}
           onRefresh={() => setChangesTick((t) => t + 1)}
@@ -1745,7 +1799,6 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, panelOpen
           </>}
         </section>}
         <WorkerOfBanner source={source} chat={chat} onOpenChat={onOpenChat} />
-        {chat.subagents.length > 0 && <SubagentList subagents={chat.subagents} onOpenChat={onOpenChat} />}
         <WorktreeSetupPanel
           source={source}
           sessionId={chat.id}
@@ -1872,6 +1925,13 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, panelOpen
           </section>
         );
         return <ChatPane key={id} paneId={paneId} source={source} chat={other} limits={limits} position={splitPanes.positions[paneId]} onChanged={onChanged}
+          onSwitchedSession={(nextId) => {
+            const next = applySwitchedChatPane({ fromId: id, toId: nextId, views: chatViews, layout: layout.saved });
+            if (next.changed) {
+              setChatViews(next.views);
+              layout.apply(next.layout, false);
+            }
+          }}
           onOpenMain={() => openAsMain(id, other)} onClose={() => closeChatPane(id)}
           // Files from another chat open read-only here: saving would write into this chat's folder.
           onOpenPreview={(p) => openPreview({ ...p, inRepo: false })} onOpenBrowser={openBrowser}
@@ -2091,50 +2151,4 @@ function BrowserRow({ chatId, previewUrl, hidden, onBrowser }: { chatId: string;
   return <button type="button" className="ov-row" title={hidden ? 'Show the browser again with the tabs you left open' : target ? `Open ${host(target)} in the Browser pane` : 'Open the Browser pane'} onClick={() => onBrowser(target)}>
     <Icon name="globe" /><span className="grow">Browser</span><span className="meta">{meta}</span><Icon name="forward" size={14} />
   </button>;
-}
-
-/**
- * How long after its last event a silent subagent is still treated as starting rather than
- * quiet. A subagent is created, then reports nothing until its first turn produces output,
- * which is comfortably inside this.
- */
-const STARTING_MS = 90_000;
-
-/** A chat's subagents: a live count on the summary, active ones first, finished ones behind "Show all". */
-function SubagentList({ subagents, onOpenChat }: { subagents: ChatT[]; onOpenChat: (id: string) => void }) {
-  const [showAll, setShowAll] = useState(false);
-  // A subagent that has just been handed its task has not reported anything yet, so its stored
-  // state is idle. Idle is "nothing is being observed", not "the work is done": calling it
-  // finished told people three agents had completed in the second they were started. Until a
-  // subagent has been quiet for longer than a turn takes to begin, it counts as starting.
-  const starting = (c: ChatT) => c.state === 'idle' && Date.now() - Date.parse(c.lastAt) < STARTING_MS;
-  const isActive = (c: ChatT) => c.state === 'running' || c.state === 'waiting' || starting(c);
-  const working = subagents.filter((c) => c.state === 'running').length;
-  const waiting = subagents.filter((c) => c.state === 'waiting').length;
-  const active = subagents.filter(isActive).sort((a, b) => (a.state === b.state ? 0 : a.state === 'running' ? -1 : 1));
-  const finished = subagents.filter((c) => !isActive(c)).sort((a, b) => String(b.lastAt).localeCompare(String(a.lastAt)));
-  const row = (c: ChatT) => (
-    <button key={c.id} type="button" className="ov-row" onClick={() => onOpenChat(c.id)}>
-      <span className={`dot ${dotState(c)}`} aria-hidden="true" />
-      <span className="grow ellipsis">{c.title}</span>
-      <span className="meta">{c.state === 'running' ? 'working' : c.state === 'waiting' ? 'waiting' : starting(c) ? 'starting' : ago(c.lastAt)}</span>
-    </button>
-  );
-  return (
-    <details className="chat-lineage chat-subagents">
-      <summary className="btn sm">
-        <Icon name="chevronDown" size={14} /> Subagents · {subagents.length}
-        {working > 0 && <span className="sub-live" title={`${working} of ${subagents.length} subagents are working now`}><span className="dot running" aria-hidden="true" />{working} working</span>}
-        {waiting > 0 && <span className="sub-live waiting" title={`${waiting} subagents are waiting for an answer`}><span className="dot waiting" aria-hidden="true" />{waiting} waiting</span>}
-      </summary>
-      {active.map(row)}
-      {active.length === 0 && <p className="small sub-none">None are working right now.</p>}
-      {finished.length > 0 && (
-        <details className="sub-all" open={showAll} onToggle={(e) => setShowAll((e.currentTarget as HTMLDetailsElement).open)}>
-          <summary className="btn sm ghost"><Icon name="chevronDown" size={14} /> {showAll ? 'Hide finished' : `Show all · ${finished.length} finished`}</summary>
-          {showAll && finished.map(row)}
-        </details>
-      )}
-    </details>
-  );
 }

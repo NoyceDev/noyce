@@ -193,6 +193,23 @@ fn load_all(db: &Database) -> Vec<Worker> {
         .unwrap_or_default()
 }
 
+/// Active and stalled workers own their lifetime; idle hibernation must leave them running.
+pub(crate) fn protects_from_hibernation(db: &Database, session_id: &str) -> bool {
+    db.conn_query_pref(WORKERS_KEY)
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<Vec<Value>>(&raw).ok())
+        .is_some_and(|workers| {
+            workers.iter().any(|worker| {
+                worker.get("session_id").and_then(Value::as_str) == Some(session_id)
+                    && matches!(
+                        worker.get("state").and_then(Value::as_str),
+                        Some("starting" | "running" | "stalled")
+                    )
+            })
+        })
+}
+
 fn save_all(db: &Database, workers: &[Worker]) {
     if let Ok(raw) = serde_json::to_string(workers)
         && db.conn_execute_pref(WORKERS_KEY, &raw).is_err()
@@ -347,6 +364,8 @@ pub(crate) type HostFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, String
 /// What the supervisor asks the host to start.
 pub(crate) struct LaunchRequest {
     pub(crate) agent: String,
+    pub(crate) model: Option<String>,
+    pub(crate) effort: Option<String>,
     pub(crate) repo_path: String,
     pub(crate) branch: String,
 }
@@ -393,11 +412,25 @@ fn reported_work(report: Option<&str>) -> bool {
         .is_some_and(|text| text.chars().filter(|c| c.is_alphabetic()).count() >= REPORT_SUBSTANCE)
 }
 
-/// Whether the worker has shown that it finished the task, as opposed to merely going quiet or
-/// exiting. Nothing else may be read as success: going idle is what an agent does between turns,
-/// and an exit code says the process ended, not that the work is done.
+/// A report or a clean idle end-of-turn with output establishes completion. Merely going
+/// quiet or exiting does not establish that the worker finished its task.
 fn worker_completion_evidence(probe: &Probe, reported: bool) -> bool {
-    !worker_cancelled(probe) && reported
+    let clean_turn = probe.busy == Some(false)
+        && probe
+            .tail
+            .iter()
+            .rev()
+            .find(|line| line.starts_with("[DONE]"))
+            .is_some_and(|line| matches!(line.trim(), "[DONE] end_turn" | "[DONE] done"))
+        && probe
+            .tail
+            .iter()
+            .any(|line| worker_output_line(line) && !line.starts_with("[DONE]"));
+    clean_turn || (!worker_cancelled(probe) && reported)
+}
+
+fn worker_output_line(line: &str) -> bool {
+    !matches!(line.trim(), "" | ">" | "$" | "\u{276f}")
 }
 
 /// Starts, feeds, observes and stops a worker's hosted session.
@@ -449,7 +482,14 @@ impl Host for LiveHost {
     fn launch<'a>(&'a self, request: &'a LaunchRequest) -> HostFuture<'a, Launched> {
         Box::pin(async move {
             // The lead chat runs on an SSH target: the worker starts there, in its own worktree.
-            if let Some(started) = crate::ssh_host::scoped_launch(&self.db, &request.agent).await {
+            if let Some(started) = crate::ssh_host::scoped_launch(
+                &self.db,
+                &request.agent,
+                request.model.as_deref(),
+                request.effort.as_deref(),
+            )
+            .await
+            {
                 let (session_id, worktree) = started?;
                 return Ok(Launched {
                     session_id,
@@ -460,8 +500,8 @@ impl Host for LiveHost {
                 let launch = crate::api::LaunchSessionRequest {
                     agent: "generic-cli".to_owned(),
                     repo_path: request.repo_path.clone(),
-                    model: None,
-                    effort: None,
+                    model: request.model.clone(),
+                    effort: request.effort.clone(),
                     worktree: true,
                     worktree_branch: Some(request.branch.clone()),
                     profile_id: Some(profile.to_owned()),
@@ -487,6 +527,8 @@ impl Host for LiveHost {
                     json!({
                         "type": "launch",
                         "agent": request.agent,
+                        "model": request.model,
+                        "effort": request.effort,
                         "repo_path": request.repo_path,
                         "worktree": true,
                         "worktree_branch": request.branch,
@@ -877,7 +919,15 @@ pub(crate) async fn read_report_in(cwd: &str) -> Option<String> {
     } else {
         crate::project_dir::read_path(Path::new(cwd), REPORT_IN_PROJECT_DIR)
     };
-    let bytes = crate::ssh_host::read_file(&path).await.ok()?;
+    let bytes = match crate::ssh_host::read_file(&path).await {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            crate::ssh_host::read_file(&Path::new(cwd).join("REPORT.md"))
+                .await
+                .ok()?
+        }
+        Err(_) => return None,
+    };
     let text = noyce_core::redact::redact_chat_content(String::from_utf8_lossy(&bytes).trim());
     (!text.is_empty()).then_some(text)
 }
@@ -1035,6 +1085,8 @@ impl Supervisor {
             .host
             .launch(&LaunchRequest {
                 agent: request.agent.clone(),
+                model: None,
+                effort: None,
                 repo_path: request.repo_path.clone(),
                 branch,
             })
@@ -1085,6 +1137,7 @@ impl Supervisor {
         let Some(worker) = self.get(id).await else {
             return;
         };
+        let prev_state = worker.state;
         let sent = self
             .host
             .send_task(&worker.session_id, &prompt_text())
@@ -1105,6 +1158,9 @@ impl Supervisor {
             }
         })
         .await;
+        if let Some(updated) = self.get(id).await {
+            self.ping_spawner(&updated, prev_state).await;
+        }
     }
 
     /// Settles a worker whose first message a restart cut off (still Starting): Running once the
@@ -1116,6 +1172,7 @@ impl Supervisor {
         if worker.state != WorkerState::Starting {
             return;
         }
+        let prev_state = worker.state;
         let resumed = resume_first_message(&*self.host, &worker.session_id, &worker.worktree.cwd);
         let sent = self.on_host(id, resumed).await;
         self.update(id, |w| {
@@ -1132,6 +1189,9 @@ impl Supervisor {
             }
         })
         .await;
+        if let Some(updated) = self.get(id).await {
+            self.ping_spawner(&updated, prev_state).await;
+        }
     }
 
     /// Runs `work` for a worker whose chat runs on an SSH target on that host (see `ssh_host`).
@@ -1188,7 +1248,9 @@ impl Supervisor {
         let quiet = (now - last_output).to_std().unwrap_or_default();
         let last_line = probe
             .tail
-            .last()
+            .iter()
+            .rev()
+            .find(|line| worker_output_line(line))
             .map_or_else(|| worker.last_line.clone(), |line| line.trim().to_owned());
         let seen_busy = worker.seen_busy || probe.busy == Some(true);
         let tail_text = probe.tail.join("\n");
@@ -1208,6 +1270,8 @@ impl Supervisor {
             Outcome::Failed(crate::claude_token::RUN_FALLBACK.to_owned())
         } else if signed_out {
             Outcome::Failed(SIGNED_OUT.to_owned())
+        } else if quiet >= self.timing.settle && worker_completion_evidence(&probe, reported) {
+            Outcome::Finished
         } else if worker_cancelled(&probe) {
             Outcome::Stopped
         } else if !probe.alive {
@@ -1230,14 +1294,13 @@ impl Supervisor {
             }
         } else if worker.state == WorkerState::Starting {
             Outcome::Unchanged
-        } else if quiet >= self.timing.settle && worker_completion_evidence(&probe, reported) {
-            Outcome::Finished
         } else if quiet >= stall_after {
             Outcome::Stalled
         } else {
             Outcome::Running
         };
         let finished = matches!(outcome, Outcome::Finished);
+        let prev_state = worker.state;
         self.update(id, |w| {
             if !w.state.active() {
                 return;
@@ -1246,7 +1309,10 @@ impl Supervisor {
             w.seen_busy = seen_busy;
             w.last_output_at = last_output.to_rfc3339();
             if !last_line.is_empty() && w.state != WorkerState::Starting {
-                w.last_line = last_line.chars().take(300).collect();
+                w.last_line = noyce_core::redact::redact_chat_content(&last_line)
+                    .chars()
+                    .take(300)
+                    .collect();
             }
             match &outcome {
                 Outcome::Finished => {
@@ -1292,6 +1358,89 @@ impl Supervisor {
         }
         if finished {
             self.advance(id).await;
+        }
+        if let Some(updated) = self.get(id).await {
+            self.ping_spawner(&updated, prev_state).await;
+        }
+    }
+
+    /// Delivers a concise, deduped status ping to the spawner session when a worker transitions
+    /// to `Finished`, `Failed`, or `Stalled` (fail-open).
+    pub(crate) async fn ping_spawner(&self, worker: &Worker, prev_state: WorkerState) {
+        if worker.state == prev_state || worker.lead_id.trim().is_empty() {
+            return;
+        }
+        let state_slug = match worker.state {
+            WorkerState::Finished => "finished",
+            WorkerState::Failed => "failed",
+            WorkerState::Stalled => "stalled",
+            _ => return,
+        };
+        let detail = match worker.state {
+            WorkerState::Finished => worker
+                .report
+                .as_deref()
+                .and_then(|r| r.lines().find(|l| !l.trim().is_empty()))
+                .map(str::trim)
+                .unwrap_or("Worktree ready for review."),
+            WorkerState::Failed => worker.error.as_deref().unwrap_or("Worker failed."),
+            WorkerState::Stalled => "Worker stalled with no recent output.",
+            _ => return,
+        };
+        let summary: String = noyce_core::redact::redact_chat_content(detail)
+            .chars()
+            .take(240)
+            .collect();
+        let ping_text = format!(
+            "[Worker {} ({}) {}] {}",
+            worker.id, worker.agent, state_slug, summary
+        );
+        let dedup_key = format!("worker-ping:{}:{state_slug}", worker.id);
+        let (should_ping, has_session) = {
+            let guard = self.db.lock().await;
+            let ok = matches!(
+                guard.automation_notice(&dedup_key, &worker.lead_id, &ping_text),
+                Ok(true)
+            );
+            let known = guard.session_exists(&worker.lead_id).unwrap_or(false)
+                || guard
+                    .conversation_launch(&worker.lead_id)
+                    .ok()
+                    .flatten()
+                    .is_some();
+            (ok, known)
+        };
+        if !should_ping {
+            return;
+        }
+        let msg_id = format!("worker-ping-{}-{state_slug}", worker.id);
+        let has_live_host = {
+            let guard = self.db.lock().await;
+            let sessions = guard.list_active_sessions(usize::MAX).unwrap_or_default();
+            let hosted = noyce_pty::list_active_sessions();
+            crate::remote::conversation_host(&guard, &worker.lead_id, &sessions, &hosted)
+                .ok()
+                .flatten()
+                .is_some()
+        };
+        if has_live_host {
+            match crate::deliver_conversation_prompt(&self.db, &worker.lead_id, &ping_text).await {
+                Ok(()) => return,
+                Err(crate::HandoffError::Busy | crate::HandoffError::NotReady) => {}
+                Err(error) => {
+                    tracing::debug!(
+                        worker = %worker.id,
+                        spawner = %worker.lead_id,
+                        %error,
+                        "worker-to-spawner ping skipped (fail-open)"
+                    );
+                    return;
+                }
+            }
+        }
+        if has_session {
+            let guard = self.db.lock().await;
+            let _ = guard.schedule_message(&msg_id, &worker.lead_id, &ping_text, 0);
         }
     }
 
@@ -1603,6 +1752,19 @@ impl Supervisor {
             .await
         {
             Ok(()) => {
+                {
+                    let _control = crate::CONVERSATION_CONTROL.lock().await;
+                    if let Err(error) =
+                        crate::api::delete_conversation(&self.db, &worker.session_id).await
+                    {
+                        tracing::debug!(
+                            worker = id,
+                            session = %worker.session_id,
+                            %error,
+                            "could not auto-delete merged worker chat"
+                        );
+                    }
+                }
                 self.finish_step(
                     id,
                     "merge",

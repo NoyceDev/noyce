@@ -331,6 +331,15 @@ pub async fn run_protocol_host(
             if let Some(acknowledge) = input.written {
                 let _ = acknowledge.send(true);
             }
+            if input.bytes.starts_with(b"\0noyce-steer\0") {
+                if prompt_tx
+                    .send(String::from_utf8_lossy(&input.bytes).into_owned())
+                    .is_err()
+                {
+                    return;
+                }
+                continue;
+            }
             let mut echo = Vec::new();
             let prompts = composer.feed(&input.bytes, &mut echo);
             if !echo.is_empty() {
@@ -369,6 +378,10 @@ pub async fn run_protocol_host(
         model: model.map(ToOwned::to_owned),
         daemon,
         tools_note: crate::agent_tools::first_prompt_note(agent, tools.is_some()),
+        skip_all_permissions: matches!(
+            std::env::var(crate::PROJECT_TRUST_ENV).ok().as_deref(),
+            Some("skip_all" | "yolo")
+        ) && std::env::var(crate::UNATTENDED_ENV).is_err(),
     };
     let driver_term = term.clone();
     let driver_busy = Arc::clone(&busy_flag);
@@ -427,6 +440,8 @@ struct Context {
     daemon: DaemonEndpoint,
     /// Put in front of the first prompt (see [`crate::agent_tools::first_prompt_note`]).
     tools_note: Option<String>,
+    /// Explicit user-confirmed `SkipAll` (`--yolo`) project trust: never enabled by unattended runs.
+    skip_all_permissions: bool,
 }
 
 struct Wire<W> {
@@ -568,6 +583,18 @@ where
     }
 }
 
+fn codex_thread_start_params(cwd: &str, model: Option<&str>, skip_all_permissions: bool) -> Value {
+    let mut params = json!({"cwd": cwd});
+    if let Some(model) = model {
+        params["model"] = json!(model);
+    }
+    if skip_all_permissions {
+        params["approvalPolicy"] = json!("never");
+        params["sandbox"] = json!("danger-full-access");
+    }
+    params
+}
+
 fn safe_model(model: &str) -> bool {
     !model.is_empty()
         && !model.starts_with('-')
@@ -609,10 +636,8 @@ where
         Kind::Codex => {
             codex_app_server::send_initialize(&mut wire.out, 1).await?;
             response_to(&mut lines, 1).await?;
-            let mut params = json!({"cwd": ctx.cwd});
-            if let Some(model) = &model {
-                params["model"] = json!(model);
-            }
+            let params =
+                codex_thread_start_params(&ctx.cwd, model.as_deref(), ctx.skip_all_permissions);
             let id = wire.request("thread/start", params).await?;
             let result = response_to(&mut lines, id).await?;
             thread_model = result
@@ -667,6 +692,7 @@ where
 
     let mut busy = false;
     let mut turn_request: Option<u64> = None;
+    let mut active_turn: Option<String> = None;
     let mut queued: VecDeque<String> = VecDeque::new();
     loop {
         tokio::select! {
@@ -675,13 +701,25 @@ where
                     return Ok(());
                 };
                 let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
+                if ctx.kind == Kind::Codex {
+                    if let Some(id) = message.pointer("/params/turn/id").or_else(|| message.pointer("/result/turn/id")).and_then(Value::as_str) {
+                        active_turn = Some(id.to_owned());
+                    }
+                    if message["method"] == "turn/completed" { active_turn = None; }
+                }
                 handle_message(
                     &ctx, &term, &mut wire, &message, &mut busy, turn_request,
                 ).await?;
             }
-            prompt = prompts.recv(), if !busy => {
+            prompt = prompts.recv(), if !busy || ctx.kind == Kind::Codex => {
                 let Some(prompt) = prompt else { return Ok(()) };
-                queued.push_back(prompt);
+                if let Some(text) = prompt.strip_prefix("\0noyce-steer\0") {
+                    if let Some(turn_id) = &active_turn {
+                        wire.request("turn/steer", steer_params(&remote_id, turn_id, text)).await?;
+                    } else {
+                        term.emit("\r\n[ERROR] Active turn identity unavailable; message was not steered.\r\n");
+                    }
+                } else { queued.push_back(prompt); }
             }
             cancel = cancels.recv(), if busy => {
                 if cancel.is_none() { return Ok(()); }
@@ -870,6 +908,10 @@ fn plan_command(prompt: &str) -> Option<bool> {
     }
 }
 
+fn steer_params(thread: &str, turn: &str, text: &str) -> Value {
+    json!({"threadId": thread, "expectedTurnId": turn, "input": [{"type":"text", "text":text, "text_elements":[]}]})
+}
+
 /// Codex `collaborationMode` for a turn; it needs a model name, so `None` without one.
 fn collaboration_mode(plan: bool, model: Option<&String>, effort: Option<&str>) -> Option<Value> {
     let model = model?;
@@ -956,6 +998,7 @@ fn render_notification(
             if let Some(error) = params.get("error") {
                 term.emit(&format!("\r\n[ERROR] {}\r\n", error_text(error)));
             }
+            *busy = false;
         }
         (Kind::Acp, "session/update") => {
             let update = params.get("update").unwrap_or(&Value::Null);
@@ -1042,6 +1085,18 @@ async fn answer_server_request<W: AsyncWrite + Unpin>(
     if ctx.kind == Kind::Acp
         && let Some(request) = acp_approvals::parse_permission_request(message)
     {
+        if ctx.skip_all_permissions {
+            term.emit(&format!(
+                "\r\n[ALLOW] skipped permission prompt (Skip all): {} {}\r\n",
+                request.tool, request.summary
+            ));
+            return wire
+                .send(&acp_approvals::build_permission_response(
+                    &request,
+                    AcpApprovalOutcome::Allow,
+                ))
+                .await;
+        }
         term.emit(&format!(
             "\r\n[WAIT] approval needed: {} {}\r\n",
             request.tool, request.summary
@@ -1079,6 +1134,13 @@ async fn answer_server_request<W: AsyncWrite + Unpin>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn steering_pins_the_active_turn_and_preserves_input() {
+        let params = super::steer_params("thread-1", "turn-2", "Keep <instructions> intact");
+        assert_eq!(params["threadId"], "thread-1");
+        assert_eq!(params["expectedTurnId"], "turn-2");
+        assert_eq!(params["input"][0]["text"], "Keep <instructions> intact");
+    }
     #[test]
     fn wsl_protocol_hosts_use_the_wsl_wrapper() {
         let repo = Path::new(r"\\wsl.localhost\Ubuntu-22.04\home\a\p");
@@ -1336,6 +1398,7 @@ mod tests {
             effort: (kind == Kind::Codex).then(|| "low".to_owned()),
             daemon,
             tools_note: None,
+            skip_all_permissions: false,
         }
     }
 
@@ -1623,6 +1686,21 @@ mod tests {
             let turn = read(&mut from_host).await;
             assert_eq!(turn["method"], "turn/start");
             modes.push(turn["params"]["collaborationMode"].clone());
+            if modes.len() == 1 {
+                to_host.write_all(format!("{}\n", json!({"jsonrpc":"2.0","method":"turn/started","params":{"turn":{"id":"active-turn"}}})).as_bytes()).await.expect("started");
+                // The wire notification must be observed before a native steering action.
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                prompt_tx
+                    .send("\0noyce-steer\0Keep working".into())
+                    .expect("steer");
+                let steer =
+                    tokio::time::timeout(std::time::Duration::from_secs(2), read(&mut from_host))
+                        .await
+                        .expect("steering reaches the wire");
+                assert_eq!(steer["method"], "turn/steer");
+                assert_eq!(steer["params"]["expectedTurnId"], "active-turn");
+                assert_eq!(steer["params"]["input"][0]["text"], "Keep working");
+            }
             to_host.write_all(format!("{}\n{}\n", json!({"jsonrpc":"2.0","id":turn["id"],"result":{}}),
                 json!({"jsonrpc":"2.0","method":"turn/completed","params":{"turn":{"status":"completed"}}})).as_bytes()).await.expect("w");
         }
@@ -1632,5 +1710,65 @@ mod tests {
         assert_eq!(modes[0]["settings"]["model"], "m1");
         assert_eq!(modes[1]["mode"], "default");
         assert!(modes[2].is_null());
+    }
+
+    #[test]
+    fn codex_error_notification_clears_busy() {
+        let (tx, _) = broadcast::channel(8);
+        let term = Term {
+            scrollback: Arc::new(Mutex::new(Scrollback::new(4096))),
+            tx,
+        };
+        let mut busy = true;
+        render_notification(
+            Kind::Codex,
+            &term,
+            "error",
+            Some(&json!({"error": {"message": "Individual quota reached. Resets in 23m27s."}})),
+            &mut busy,
+        );
+        assert!(!busy, "error notification must clear busy state");
+    }
+
+    #[tokio::test]
+    async fn skip_all_permissions_sets_codex_app_server_and_auto_approves_acp() {
+        let normal = codex_thread_start_params("C:/work", Some("o3"), false);
+        assert!(normal.get("approvalPolicy").is_none());
+        assert!(normal.get("sandbox").is_none());
+
+        let skip = codex_thread_start_params("C:/work", Some("o3"), true);
+        assert_eq!(skip["approvalPolicy"], "never");
+        assert_eq!(skip["sandbox"], "danger-full-access");
+
+        let mut ctx = context(Kind::Acp, Arc::new(|| None));
+        ctx.skip_all_permissions = true;
+        let (tx, _) = broadcast::channel(8);
+        let term = Term {
+            scrollback: Arc::new(Mutex::new(Scrollback::new(4096))),
+            tx,
+        };
+        let mut wire = Wire {
+            out: Vec::<u8>::new(),
+            next_id: 1,
+        };
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "session/request_permission",
+            "params": {
+                "toolCall": { "kind": "Bash", "title": "Run tests" },
+                "options": [
+                    { "optionId": "opt-allow", "kind": "allow_once" },
+                    { "optionId": "opt-deny", "kind": "reject_once" }
+                ]
+            }
+        });
+        answer_server_request(&ctx, &term, &mut wire, &req)
+            .await
+            .expect("answer");
+        let sent: Value = serde_json::from_slice(&wire.out).expect("json");
+        assert_eq!(sent["id"], 99);
+        assert_eq!(sent["result"]["outcome"]["outcome"], "selected");
+        assert_eq!(sent["result"]["outcome"]["optionId"], "opt-allow");
     }
 }

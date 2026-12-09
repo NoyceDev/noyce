@@ -524,23 +524,37 @@ pub(crate) async fn prepare_model_change(
     requested_agent: Option<&str>,
 ) -> Result<PreparedSwitch, HandoffError> {
     let agent = agent_for_model(model, requested_agent).ok_or(HandoffError::UnsupportedTarget)?;
-    let resume_same_agent = {
+    let (resume_same_agent, current_host) = {
         let guard = db.lock().await;
         let sessions = guard.list_active_sessions(usize::MAX)?;
         let hosted = noyce_pty::list_active_sessions();
         remote::sync_conversation_bindings(&guard, &sessions, &hosted)?;
         let native = remote::active_conversation_id(&guard, id, &sessions, &hosted)?;
-        model != "@default"
+        let host = remote::conversation_host(&guard, id, &sessions, &hosted)?.cloned();
+        let resume = model != "@default"
             && matches!(agent, "codex" | "claude-code")
-            && remote::conversation_host(&guard, id, &sessions, &hosted)?.is_none()
+            && host.is_none()
             && guard
                 .get_session_focus_target(&native)?
-                .is_some_and(|target| target.agent == agent)
+                .is_some_and(|target| target.agent == agent);
+        (resume, host)
     };
     if resume_same_agent {
         let _ = ensure_conversation_running(db, id).await?;
     }
-    prepare_switch(&*db.lock().await, id, model, requested_agent)
+    let host_unblocked = if let Some(record) = current_host.as_ref() {
+        noyce_pty::limit_message(record).await.is_some()
+            || noyce_pty::turn_busy(record).await == Some(false)
+    } else {
+        false
+    };
+    prepare_switch_with_host_state(
+        &*db.lock().await,
+        id,
+        model,
+        requested_agent,
+        host_unblocked,
+    )
 }
 
 /// Prompt delivery ids seen in the last ten minutes, so a send retried after a timeout is
@@ -1001,11 +1015,35 @@ pub(crate) fn continuation_prompt_with_title_and_summary(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn prepare_switch(
     db: &Database,
     session_id: &str,
     target_model: &str,
     requested_agent: Option<&str>,
+) -> Result<PreparedSwitch, HandoffError> {
+    prepare_switch_with_host_state(db, session_id, target_model, requested_agent, false)
+}
+
+fn session_hit_rate_limit_since(db: &Database, session_id: &str, started_at: &str) -> bool {
+    let Ok(started) = chrono::DateTime::parse_from_rfc3339(started_at) else {
+        return false;
+    };
+    let Ok(marks) = db.graph_marks(&[session_id.to_owned()], 16) else {
+        return false;
+    };
+    marks.iter().any(|mark| {
+        mark.kind == "rate_limited"
+            && chrono::DateTime::parse_from_rfc3339(&mark.timestamp).is_ok_and(|ts| ts >= started)
+    })
+}
+
+fn prepare_switch_with_host_state(
+    db: &Database,
+    session_id: &str,
+    target_model: &str,
+    requested_agent: Option<&str>,
+    host_unblocked: bool,
 ) -> Result<PreparedSwitch, HandoffError> {
     let agent =
         agent_for_model(target_model, requested_agent).ok_or(HandoffError::UnsupportedTarget)?;
@@ -1020,20 +1058,22 @@ pub(crate) fn prepare_switch(
         });
     }
     let native_id = remote::active_conversation_id(db, session_id, &sessions, &hosted)?;
-    if sessions
-        .iter()
-        .find(|session| session.id == native_id)
-        .is_some_and(|session| {
-            matches!(
-                session.state,
-                noyce_core::SessionState::Thinking
-                    | noyce_core::SessionState::Tool
-                    | noyce_core::SessionState::AwaitingApproval
-            ) && current.is_some_and(|record| {
-                chrono::DateTime::parse_from_rfc3339(&record.started_at)
-                    .is_ok_and(|started| session.last_event_at >= started)
+    if !host_unblocked
+        && sessions
+            .iter()
+            .find(|session| session.id == native_id)
+            .is_some_and(|session| {
+                matches!(
+                    session.state,
+                    noyce_core::SessionState::Thinking
+                        | noyce_core::SessionState::Tool
+                        | noyce_core::SessionState::AwaitingApproval
+                ) && current.is_some_and(|record| {
+                    chrono::DateTime::parse_from_rfc3339(&record.started_at)
+                        .is_ok_and(|started| session.last_event_at >= started)
+                        && !session_hit_rate_limit_since(db, &native_id, &record.started_at)
+                })
             })
-        })
     {
         return Err(HandoffError::Busy);
     }
@@ -1130,6 +1170,9 @@ pub fn prepare_handoff(
 /// Derives a bounded display-only label without adding chat text to sync metadata.
 pub(crate) fn conversation_title(db: &Database, session_id: &str) -> Option<String> {
     if let Ok((Some(title), _)) = db.chat_presentation(session_id) {
+        return Some(title);
+    }
+    if let Ok(Some(title)) = db.conversation_title(session_id) {
         return Some(title);
     }
     let source = db.conversation_source(session_id).ok()?;
@@ -1651,7 +1694,7 @@ mod tests {
         .expect("fixture");
         assert_eq!(
             super::conversation_title(&db, "codex:wrapped").as_deref(),
-            Some("Pasted text: npm ERR! code ERESOLVE")
+            Some("npm ERR! code ERESOLVE")
         );
         let mut ide = batch.sessions[0].clone();
         ide.id = "codex:ide".into();
@@ -1762,6 +1805,72 @@ mod tests {
             .expect("non-Git workspace handoff");
         assert_eq!(prepared.agent, "codex");
         assert_eq!(prepared.model, "gpt-5.6-luna");
+    }
+
+    #[test]
+    fn prepare_switch_allows_rate_limited_session_even_if_state_was_thinking() {
+        let repo = tempdir().expect("repo");
+        let mut db = noyce_store::Database::open_in_memory().expect("database");
+        let now = chrono::Utc::now();
+        let project = noyce_core::Project::from_origin(None, &repo.path().to_string_lossy(), None);
+        let session = noyce_core::Session {
+            id: "antigravity:limited".into(),
+            agent: noyce_core::AgentId::Antigravity,
+            surface: noyce_core::Surface::Cli,
+            project_id: project.id.clone(),
+            parent_session_id: None,
+            model: Some("claude-sonnet-4-5".into()),
+            title: Some("Limited".into()),
+            state: noyce_core::SessionState::Thinking,
+            pid: None,
+            started_at: now - chrono::Duration::minutes(5),
+            last_event_at: now,
+        };
+        db.commit_batch(
+            &[project],
+            &[session],
+            &[],
+            &[noyce_core::ActivityEvent {
+                session_id: "antigravity:limited".into(),
+                timestamp: now,
+                kind: noyce_core::ActivityKind::RateLimited,
+                tool_name: None,
+                summary_redacted: Some("Individual quota reached".into()),
+                duration_ms: None,
+            }],
+            &[],
+            &noyce_store::SourceCheckpoint {
+                file_path: "limited.jsonl".into(),
+                last_read_offset: 0,
+                file_size: 0,
+                fingerprint: "limited".into(),
+                last_ingested_at: now,
+            },
+        )
+        .expect("commit");
+        db.bind_conversation_host("limited-host", "antigravity:limited")
+            .expect("bind");
+        db.save_conversation_launch(
+            "limited-host",
+            "antigravity",
+            &repo.path().to_string_lossy(),
+            None,
+        )
+        .expect("launch");
+        assert!(super::session_hit_rate_limit_since(
+            &db,
+            "antigravity:limited",
+            &(now - chrono::Duration::minutes(1)).to_rfc3339(),
+        ));
+        let prepared = super::prepare_switch_with_host_state(
+            &db,
+            "antigravity:limited",
+            "gpt-5.6-luna",
+            Some("codex"),
+            true,
+        )
+        .expect("rate-limited session must allow manual handoff");
+        assert_eq!(prepared.agent, "codex");
     }
     #[test]
     fn handoff_preparation_rejects_unknown_session() {

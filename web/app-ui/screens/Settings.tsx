@@ -89,7 +89,7 @@ function matchSections(query: string, sections: readonly Section[]): Set<Section
     return words.every((w) => text.includes(w));
   }));
 }
-const phone = () => typeof window !== 'undefined' && window.matchMedia('(max-width: 720px)').matches;
+const phone = () => typeof window !== 'undefined' && window.matchMedia('(max-width: 760px)').matches;
 
 export function Row({ title, desc, children }: { title: string; desc?: ReactNode; children?: ReactNode }) {
   return (
@@ -212,6 +212,14 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira }: {
   const integrations = useIntegrationStatus(source.kind === 'account' ? null : api, section, source);
 
   useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(max-width: 760px)');
+    const onChange = () => { if (!mq.matches) setSection((curr) => curr ?? first); };
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, [first]);
+
+  useEffect(() => {
     const before = document.activeElement as HTMLElement | null;
     dialog.current?.focus();
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
@@ -253,7 +261,7 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira }: {
                   const statusId = status ? `set-status-${s.replace(/\W+/g, '-')}` : undefined;
                   return (
                     <button key={s} type="button" className="nav-row" aria-describedby={statusId} aria-current={s === section ? 'page' : undefined} onClick={() => setSection(s)}>
-                      <span className="grow">{s}</span>
+                      <span className="grow ellipsis">{s}</span>
                       {status && <span className="nav-status" id={statusId} aria-hidden="true" data-on={status === 'Connected' ? true : undefined}>{status}</span>}
                       <Icon name="chevronRight" size={14} />
                     </button>
@@ -574,7 +582,7 @@ function Agents({ api }: { api: DesktopApi }) {
                 {action.kind === 'limits' ? (
                   <button type="button" className="btn outline" onClick={() => status.save(() => api.post(`limits/${p.provider}`, { enabled: true }))}>Turn on</button>
                 ) : action.kind === 'link' ? (
-                  /* External: a download page, which must open in the system browser. */ <a className="btn outline" data-external href={action.href} target="_blank" rel="noopener noreferrer" aria-label={`Download ${p.name}, opens in your browser`}>Open download page <Icon name="external" size={14} /></a>
+                  <a className="btn outline" data-external href={action.href} target="_blank" rel="noopener noreferrer" aria-label={`Download ${p.name}, opens in your browser`}>Open download page <Icon name="external" size={14} /></a>
                 ) : (
                   <span className={`status ${state.tone}`}>{state.label}</span>
                 )}
@@ -1123,7 +1131,6 @@ function Advanced({ api }: { api: DesktopApi }) {
         </Row>
       </Group>
       <ChatAttachments api={api} />
-      {user.error && <p className="error">{user.error}</p>}
     </>
   );
 }
@@ -1288,7 +1295,8 @@ function About({ api }: { api: DesktopApi }) {
           <button type="button" className="btn primary" onClick={() => bridge?.restartToUpdate?.()}>Restart to update</button>
         ) : shown.action.kind === 'link' ? (
           <span className="row-actions">
-            /* External: a download page, which must open in the system browser. */ <a className="btn primary" data-external href={shown.action.href} target="_blank" rel="noopener noreferrer" aria-label="Open the downloads page, opens in your browser">Open downloads page <Icon name="external" size={14} /></a>
+            {/* External: a download page, which must open in the system browser. */}
+            <a className="btn primary" data-external href={shown.action.href} target="_blank" rel="noopener noreferrer" aria-label="Open the downloads page, opens in your browser">Open downloads page <Icon name="external" size={14} /></a>
             {checkButton}
           </span>
         ) : checkButton}
@@ -1853,30 +1861,32 @@ function JiraSettings({ api, onOpenIssues }: { api: DesktopApi; onOpenIssues?: (
         <Row title="Site URL" desc="Your Atlassian Cloud site, e.g. https://your-team.atlassian.net.">
           <input
             type="url"
-            className="input"
             aria-label="Jira site URL"
             placeholder="https://your-team.atlassian.net"
             value={siteUrl}
             onChange={(e) => setSiteUrl(e.target.value)}
+            style={{ width: '100%', maxWidth: 260 }}
           />
         </Row>
         <Row title="Account email" desc="The Atlassian email associated with your API token.">
           <input
             type="email"
-            className="input"
             aria-label="Jira account email"
             placeholder="you@company.com"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
+            style={{ width: '100%', maxWidth: 260 }}
           />
         </Row>
         <Row title="API token" desc="Stored in a private file on this computer, never in settings or logs.">
-          <PasswordInput
-            aria-label="Jira API token"
-            placeholder={cfg.value?.has_token ? 'Saved (enter new token to replace)' : 'Paste Atlassian API token'}
-            value={apiToken}
-            onChange={(e) => setApiToken(e.target.value)}
-          />
+          <div style={{ width: '100%', maxWidth: 260 }}>
+            <PasswordInput
+              aria-label="Jira API token"
+              placeholder={cfg.value?.has_token ? 'Saved (enter new token to replace)' : 'Paste Atlassian API token'}
+              value={apiToken}
+              onChange={(e) => setApiToken(e.target.value)}
+            />
+          </div>
         </Row>
         <Row title="Connection" desc={connected ? 'API token saved on this computer.' : 'Test your credentials before saving.'}>
           <div className="jira-actions">
@@ -1890,21 +1900,21 @@ function JiraSettings({ api, onOpenIssues }: { api: DesktopApi; onOpenIssues?: (
               <button type="button" className="btn" onClick={onOpenIssues}>Browse issues</button>
             )}
             {connected && (
-              <button type="button" className="btn outline" disabled={busy !== ''} onClick={disconnect}>
+              <button type="button" className="btn danger" disabled={busy !== ''} onClick={disconnect}>
                 {busy === 'disconnect' ? 'Disconnecting...' : 'Disconnect'}
               </button>
             )}
           </div>
         </Row>
+        {(err || cfg.error) ? (
+          <div className="set-row" role="alert">
+            <div className="grow"><p className="error small">{err || cfg.error}</p></div>
+            {err && retry && <button type="button" className="btn outline" disabled={busy !== '' || loadingTransitions} onClick={retry}>Retry</button>}
+          </div>
+        ) : (
+          <FormResult notice={notice} />
+        )}
       </Group>
-
-      {(err || cfg.error) && (
-        <div className="jira-error-box" role="alert">
-          <p className="error">{err || cfg.error}</p>
-          {err && retry && <button type="button" className="btn outline" disabled={busy !== '' || loadingTransitions} onClick={retry}>Retry</button>}
-        </div>
-      )}
-      {notice && <p className="status ok" role="status">{notice}</p>}
 
       <Group title="Automatic transitions per project">
         <Row title="Transition rules" desc="Optionally move the linked Jira issue when its pull request is opened or merged. Load a project's transitions, then pick one for each event.">

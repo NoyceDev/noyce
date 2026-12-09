@@ -33,8 +33,8 @@ const CONTEXT_TAGS: [&str; 15] = [
 /// Wrapper tags count only where they open a line, so a tag named mid-sentence stays as written.
 /// Context blocks are dropped whole. A slash-command record reads as the command typed, and a
 /// `!` shell or `#` memory prompt reads as `! <command>` or `# <note>`. Pasted
-/// text gives way to the person's own words around it; a message that is only a paste reads
-/// `Pasted text: <its first line>`. Whitespace collapses and long titles end at a word.
+/// text gives way to the person's own words around it; a message that is only a paste uses
+/// its first meaningful line. Whitespace collapses and long titles end at a word.
 #[must_use]
 pub fn title_from_prompt(text: &str) -> Option<String> {
     derive(text).0
@@ -56,6 +56,8 @@ pub fn clean_title(title: Option<&str>) -> Option<String> {
 fn derive(original: &str) -> (Option<String>, bool) {
     let text = crate::redact::clean_user_text(original).trim_start();
     let mut wrapped = text.len() != original.trim_start().len();
+    wrapped |=
+        text.starts_with("Pasted text:") || text.lines().next().is_some_and(title_boilerplate);
     let text = if text.starts_with("# Files pasted by the user:")
         || text.starts_with("# Files mentioned by the user:")
     {
@@ -155,15 +157,30 @@ fn derive(original: &str) -> (Option<String>, bool) {
             })
         })
         .or(typed)
-        .or_else(|| paste.map(|line| format!("Pasted text: {line}")));
+        .or(paste);
     (title.map(|title| shorten(&title)), wrapped)
 }
 
 /// The first nonblank line with its whitespace collapsed.
 fn first_line(text: &str) -> Option<String> {
     text.lines()
+        .map(str::trim)
+        .map(|line| line.strip_prefix("Pasted text:").unwrap_or(line).trim())
+        .filter(|line| !title_boilerplate(line))
+        .map(|line| line.trim_start_matches('#').trim())
         .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
         .find(|line| !line.is_empty())
+}
+
+fn title_boilerplate(line: &str) -> bool {
+    let lower = line.trim().to_ascii_lowercase();
+    lower.starts_with("you are a ")
+        || lower.starts_with("you are an ")
+        || (lower.starts_with("read ")
+            && (lower.contains(".md ") || lower.contains(".txt "))
+            && (lower.contains(" and execute")
+                || lower.contains(" and implement")
+                || lower.contains(" and complete")))
 }
 
 /// Bounds a title to [`MAX_TITLE_CHARS`], ending at a word where one ends late enough.
@@ -214,7 +231,25 @@ mod tests {
         let prompt = "<pasted_content id=\"p1\" lines=\"42\">\nerror[E0382]: borrow of moved value: `config`\n  --> src/main.rs:14:20\n   |\n12 |     let config = load();\n</pasted_content>";
         assert_eq!(
             title(prompt).as_deref(),
-            Some("Pasted text: error[E0382]: borrow of moved value: `config`")
+            Some("error[E0382]: borrow of moved value: `config`")
+        );
+    }
+
+    #[test]
+    fn boilerplate_gives_way_to_the_first_meaningful_heading() {
+        assert_eq!(title("Pasted text: You are an experienced developer.\n\n# Fix queue ordering\nKeep each turn separate").as_deref(), Some("Fix queue ordering"));
+        assert_eq!(
+            title("Read .noyce/worker/TASK.md and execute all items.\n## Backend queue fixes")
+                .as_deref(),
+            Some("Backend queue fixes")
+        );
+        assert_eq!(
+            title("Read .noyce/worker/TASK.md and execute all items."),
+            None
+        );
+        assert_eq!(
+            title("Pasted text: Repair the parser").as_deref(),
+            Some("Repair the parser")
         );
     }
 
@@ -350,7 +385,7 @@ see <ide_selection> docs"
                 "<pasted_content id=\"a1\">\nnpm ERR! code ERESOLVE\n</pasted_content>"
             ))
             .as_deref(),
-            Some("Pasted text: npm ERR! code ERESOLVE")
+            Some("npm ERR! code ERESOLVE")
         );
         assert_eq!(
             clean_title(Some("Native app title")).as_deref(),

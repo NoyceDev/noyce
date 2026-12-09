@@ -238,7 +238,7 @@ export function plansForFolder(plans: Plan[], folder: string | undefined): Plan[
  * "Running 2" while any work, else "3 of 5 done", else "None yet".
  */
 export function workersRowStatus(workers: Worker[], plans: Plan[]): string {
-  const planWorkers = plans.flatMap((plan) => plan.workers);
+  const planWorkers = plans.filter((plan) => plan.state !== 'cancelled').flatMap((plan) => plan.workers);
   const running = workers.filter((w) => isActive(w.state)).length + planWorkers.filter((w) => w.status === 'running').length;
   if (running) return `Running ${running}`;
   const total = workers.length + planWorkers.length;

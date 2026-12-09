@@ -237,3 +237,43 @@ test('a site icon that is missing, not an image or unsafe leaves the tab with no
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(controller.state().favicon, 'data:image/svg+xml,<svg/>');
 });
+
+test('hideWithSnapshot captures before hiding and cancels hide if shown again mid-capture', async () => {
+  const order = [];
+  let resolveCapture;
+  const view = {
+    visible: true,
+    setBounds() {},
+    setVisible(value) { this.visible = value; order.push(`visible:${value}`); },
+    webContents: {
+      setWindowOpenHandler() {}, on() {}, async loadURL() {}, getURL: () => 'http://localhost:3000',
+      isLoading: () => false, navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+      close() {},
+      capturePage() {
+        order.push('capture');
+        return new Promise((resolve) => {
+          resolveCapture = () => resolve({ isEmpty: () => false, toJPEG: () => Buffer.from('jpg') });
+        });
+      },
+    },
+  };
+  const host = { contentView: { addChildView() {}, removeChildView() {} } };
+  const controller = new EmbeddedBrowserController(host, () => view);
+  await controller.open('repo', 'http://localhost:3000', { x: 0, y: 0, width: 400, height: 400 });
+  order.length = 0;
+
+  const hiding = controller.hideWithSnapshot();
+  resolveCapture();
+  const shot = await hiding;
+  assert.equal(shot, `data:image/jpeg;base64,${Buffer.from('jpg').toString('base64')}`);
+  assert.equal(view.visible, false);
+  assert.deepEqual(order, ['capture', 'visible:false']);
+
+  // If setVisible(true) arrives before capturePage finishes, the stale hide must not hide the view.
+  controller.setVisible(true);
+  const staleHide = controller.hideWithSnapshot();
+  controller.setVisible(true);
+  resolveCapture();
+  await staleHide;
+  assert.equal(view.visible, true);
+});

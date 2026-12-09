@@ -145,6 +145,7 @@ pub(crate) fn command_topics(kind: &str) -> &'static [&'static str] {
         | "spending_limit_resume"
         | "restart_agent"
         | "send_now"
+        | "send_all"
         | "schedule"
         | "cancel_schedule"
         | "update_schedule"

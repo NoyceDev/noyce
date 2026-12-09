@@ -16,6 +16,7 @@ export function SessionToolbar({
   stashCount = 0,
   gitPaneOpen = false,
   onOpenGit,
+  onOpenSettings,
   previewPorts,
   onRefresh,
   onToast,
@@ -31,6 +32,7 @@ export function SessionToolbar({
   stashCount?: number;
   gitPaneOpen?: boolean;
   onOpenGit: () => void;
+  onOpenSettings?: () => void;
   previewPorts?: ReactNode;
   onRefresh: () => void;
   onToast: (m: string) => void;
@@ -106,7 +108,7 @@ export function SessionToolbar({
             <a href={jiraLink.url} target="_blank" rel="noreferrer" className="jira-session-link" title={jiraLink.summary}>
               {jiraLink.key}
             </a>
-            <span className="pill">{jiraLink.status}</span>
+            <span className="jira-status-badge">{jiraLink.status}</span>
             <button
               type="button"
               className="icon-btn jira-unlink-btn"
@@ -133,6 +135,7 @@ export function SessionToolbar({
             projects={[]}
             sessionId={chat.id}
             onClose={() => setJiraPickerOpen(false)}
+            onOpenSettings={onOpenSettings}
             onLinked={(link) => { setJiraLink(link); onToast(`Linked ${link.key}.`); }}
           />,
           document.body,
@@ -151,7 +154,7 @@ export function SessionToolbar({
               <path d="M13.5 6.5A5.5 5.5 0 0 0 3.2 4.6M2.5 9.5a5.5 5.5 0 0 0 10.3 1.9" />
               <path d="M3 2v3h3M13 14v-3h-3" />
             </svg>
-            <span className="tabular">{gitBranch.behind}&darr; {gitBranch.ahead}&uarr;</span>
+            <span className="tabular st-label">{gitBranch.behind}&darr; {gitBranch.ahead}&uarr;</span>
           </button>
         )}
 

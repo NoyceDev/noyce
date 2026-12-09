@@ -4,6 +4,7 @@ import {
   MAX_ATTACHMENT_BYTES,
   attachmentPreviewKind,
   collectSessionSources,
+  splitAttachmentsText,
   validateAttachmentFiles,
 } from '../app-ui/shell/sources.ts';
 
@@ -68,4 +69,55 @@ test('collectSessionSources names attachments kept in the data folder by their f
     },
   ]);
   assert.deepEqual(sources.map((s) => s.name), ['a1-shot.png', 'b2-notes.md']);
+});
+
+test('splitAttachmentsText consumes only contiguous bullet lines and preserves trailing text', () => {
+  const afterBlank = splitAttachmentsText(
+    'First message\n\nAttached files:\n- .noyce/attachments/a1-notes.md\n\nSecond queued message',
+  );
+  assert.deepEqual(afterBlank, {
+    body: 'First message\n\nSecond queued message',
+    files: ['.noyce/attachments/a1-notes.md'],
+  });
+
+  const afterNonBullet = splitAttachmentsText(
+    'First message\n\nAttached files:\n- .noyce/attachments/a1-notes.md\nNot a bullet line',
+  );
+  assert.deepEqual(afterNonBullet, {
+    body: 'First message\n\nNot a bullet line',
+    files: ['.noyce/attachments/a1-notes.md'],
+  });
+});
+
+test('splitAttachmentsText and collectSessionSources handle multiple Attached files blocks and queued messages', () => {
+  const merged = [
+    'First queued prompt',
+    '',
+    'Attached files:',
+    '- .noyce/attachments/a1-notes.md',
+    '- .noyce/attachments/b2-spec.pdf',
+    '',
+    'Second queued prompt',
+    '',
+    'Attached files:',
+    '- .noyce/attachments/c3-shot.png',
+    '- .noyce/attachments/a1-notes.md',
+  ].join('\n');
+
+  assert.deepEqual(splitAttachmentsText(merged), {
+    body: 'First queued prompt\n\nSecond queued prompt',
+    files: [
+      '.noyce/attachments/a1-notes.md',
+      '.noyce/attachments/b2-spec.pdf',
+      '.noyce/attachments/c3-shot.png',
+      '.noyce/attachments/a1-notes.md',
+    ],
+  });
+
+  const sources = collectSessionSources([{ role: 'user', text: merged }]);
+  assert.deepEqual(sources, [
+    { path: '.noyce/attachments/a1-notes.md', name: 'a1-notes.md', kind: 'markdown' },
+    { path: '.noyce/attachments/b2-spec.pdf', name: 'b2-spec.pdf', kind: 'pdf' },
+    { path: '.noyce/attachments/c3-shot.png', name: 'c3-shot.png', kind: 'image' },
+  ]);
 });

@@ -368,10 +368,15 @@ async function start(): Promise<void> {
     if (typeof paneId !== 'string') throw new Error('Invalid browser pane');
     browserPanes.get(paneId)?.close(); browserPanes.delete(paneId);
   });
-  ipcMain.handle('desktop:browser-visible', (event, visible: unknown, paneId?: unknown) => {
+  ipcMain.handle('desktop:browser-visible', async (event, visible: unknown, paneId?: unknown) => {
     assertMainSender(event);
     if (typeof visible !== 'boolean') throw new Error('Invalid visibility');
-    browserFor(paneId).setVisible(visible);
+    const browser = browserFor(paneId);
+    if (visible) {
+      browser.setVisible(true);
+      return null;
+    }
+    return browser.hideWithSnapshot();
   });
   ipcMain.handle('desktop:browser-state', (event, paneId?: unknown) => { assertMainSender(event); return browserFor(paneId).state(); });
   ipcMain.handle('desktop:browser-history', (event, action: unknown, paneId?: unknown) => {

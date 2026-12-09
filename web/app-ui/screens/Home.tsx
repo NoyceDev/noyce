@@ -26,6 +26,8 @@ function wslRoot(distro: string): string {
   return `\\\\wsl.localhost\\${distro}\\`;
 }
 
+import type { InitialLaunch } from './new-chat-seed';
+
 export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, onLaunched, onCompare, startIn = null, checklist }: {
   source: Source;
   /** What first-run setup still lacks, shown under the greeting until it is done or hidden. */
@@ -37,7 +39,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
   agent: string;
   onAgent: (provider: string) => void;
   onOpenChat: (id: string) => void;
-  onLaunched: (id: string) => void;
+  onLaunched: (id: string, initial?: Omit<InitialLaunch, 'chatId'>) => void;
   /** Opens the side-by-side view for two chats that got the same request. */
   onCompare?: (a: string, b: string) => void;
 }) {
@@ -55,8 +57,9 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
   useDataChanged(source, ['projects'], () => setProjectsHeard((n) => n + 1));
   useEffect(() => {
     source.projects().then((list) => {
-      setProjects(list.filter((p) => !p.archived));
-      setFolder((f) => f ?? list[0] ?? null);
+      const active = list.filter((p) => !p.archived);
+      setProjects(active);
+      setFolder((f) => f ?? active[0] ?? null);
     }).catch(() => undefined);
   }, [source, projectsHeard]);
 
@@ -124,13 +127,13 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
         try {
           second = await launch(compareWith, secondModel, true);
         } catch (e) {
-          onLaunched(first);
+          onLaunched(first, { prompt: text, sentAt: Date.now() });
           throw new Error(`The first agent started, but the second did not: ${reason(e, 'no answer')}`);
         }
         onCompare(first, second);
         return true;
       }
-      onLaunched(first);
+      onLaunched(first, { prompt: text, sentAt: Date.now() });
       return true;
     } catch (e) {
       const message = reason(e, 'The remote agent did not start');
@@ -182,12 +185,14 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
       const key = JSON.stringify([where, agent, model, compare ? [compareWith, secondModel, secondEffort, secondProfile] : '', worktree]);
       const reuse = launched.current?.key === key ? launched.current.ids : [];
       const sent = new Set(launched.current?.key === key ? launched.current.sent || [] : []);
-      const deliver = async (id: string) => {
-        if (sent.has(id)) return;
+      const deliver = async (id: string): Promise<string> => {
+        const body = await withAttachments(source, id, text, files);
+        if (sent.has(id)) return body;
         try {
-          await source.send(id, await withAttachments(source, id, text, files));
+          await source.send(id, body);
           sent.add(id);
           if (launched.current) launched.current.sent = [...sent];
+          return body;
         } catch (e) {
           throw new Error(`The agent started, but your message did not reach it: ${e instanceof Error ? e.message : 'no answer'}. Send again to retry in the same chat.`);
         }
@@ -207,9 +212,9 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
       const id = reuse[0] || await source.launch(agent, where, model ?? undefined, { effort, ...(profileId ? { profileId } : {}), ...(worktree ? { worktree: true } : {}) });
       if (!id) throw new Error('The agent did not start. Check that it is installed and signed in.');
       launched.current = { key, ids: [id] };
-      await deliver(id);
+      const body = await deliver(id);
       launched.current = null;
-      onLaunched(id);
+      onLaunched(id, { prompt: body, sentAt: Date.now() });
       return true;
     } catch (e) {
       setError(e instanceof Error ? e.message : 'The chat could not start.');

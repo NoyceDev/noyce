@@ -657,6 +657,8 @@ fn unreachable_entry(record: &WorktreeRecord, reply: &Value) -> crate::conflicts
 pub(crate) async fn scoped_launch(
     db: &Db,
     agent: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
 ) -> Option<Result<(String, WorktreeRecord), String>> {
     let runner = scoped()?;
     let agent = if agent == "claude" {
@@ -680,6 +682,8 @@ pub(crate) async fn scoped_launch(
         db,
         &json!({
             "type": "ssh_launch",
+            "model": model,
+            "effort": effort,
             "target_id": runner.target.id,
             "agent": agent,
             "worktree": true,

@@ -34,7 +34,6 @@ pub(crate) fn chat_event_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<C
             }
         }
     }
-    let content = noyce_core::redact::redact_chat_content(&content);
     let created_at = DateTime::parse_from_rfc3339(&created_at_str)
         .map(|dt| dt.with_timezone(&Utc))
         .unwrap_or_else(|_| Utc::now());
@@ -472,7 +471,6 @@ impl Database {
             if !seen.insert(session.clone()) {
                 continue;
             }
-            let content = noyce_core::redact::redact_chat_content(&content);
             if let Some(snippet) = noyce_core::chat_meta::search_snippet(&content, needle, 60) {
                 hits.push((session, snippet, at));
                 if hits.len() >= limit {
@@ -521,7 +519,7 @@ impl Database {
                             event.event_id,
                             event.session_id,
                             event.turn_index,
-                            noyce_core::redact::redact_chat_content(&event.content),
+                            event.content,
                             event.created_at.to_rfc3339(),
                             event_marker(&event.event_id),
                         ])?;
@@ -531,7 +529,7 @@ impl Database {
                             event.session_id,
                             event.turn_index,
                             event.role.as_str(),
-                            noyce_core::redact::redact_chat_content(&event.content),
+                            event.content,
                             event
                                 .tool_name
                                 .as_deref()
@@ -559,7 +557,7 @@ impl Database {
                 if !old.split_whitespace().eq(content.split_whitespace()) {
                     continue;
                 }
-                statement.execute(params![content, event.event_id, event.session_id])?;
+                statement.execute(params![event.content, event.event_id, event.session_id])?;
             }
         }
         transaction.commit()?;
@@ -593,13 +591,16 @@ impl Database {
                 .query_row([id], |row| row.get::<_, String>(0))
                 .optional()?
             {
-                out.insert(id.clone(), content);
+                out.insert(
+                    id.clone(),
+                    noyce_core::redact::redact_chat_content(&content),
+                );
             }
         }
         Ok(out)
     }
 
-    /// Inserts a local redacted structured chat event.
+    /// Inserts a local structured chat event.
     ///
     /// # Errors
     /// Returns [`Error`] on SQLite insert failure.
@@ -620,7 +621,7 @@ impl Database {
                 event.session_id,
                 event.turn_index,
                 event.role.as_str(),
-                noyce_core::redact::redact_chat_content(&event.content),
+                event.content,
                 event.tool_name.as_deref().map(noyce_core::redact::redact_chat_content),
                 event.status.as_deref().map(noyce_core::redact::redact_chat_content),
                 created_at,
@@ -635,20 +636,19 @@ impl Database {
     /// # Errors
     /// Returns [`Error`] if the query fails.
     pub fn conversation_title_candidates(&self, session_id: &str) -> Result<Vec<String>, Error> {
-        let mut titles: Vec<String> = self
-            .conn
-            .query_row(
-                "SELECT title FROM session WHERE id=?1 AND title IS NOT NULL AND trim(title)<>''",
-                [session_id],
-                |row| row.get(0),
-            )
-            .optional()?
-            .into_iter()
-            .collect();
+        let mut titles: Vec<String> = self.conversation_title(session_id)?.into_iter().collect();
         let mut statement = self.conn.prepare("SELECT substr(content, 1, 8192) FROM chat_event WHERE session_id = ?1 AND role = 'user' ORDER BY turn_index, created_at, event_id LIMIT 16")?;
         let rows = statement.query_map(params![session_id], |row| row.get(0))?;
-        titles.extend(rows.collect::<Result<Vec<_>, _>>()?);
-        Ok(titles)
+        for row in rows {
+            let prompt: String = row?;
+            if let Some(title) = noyce_core::chat_title::title_from_prompt(&prompt) {
+                titles.push(title);
+            }
+        }
+        Ok(titles
+            .into_iter()
+            .map(|title| noyce_core::redact::redact_chat_content(&title))
+            .collect())
     }
 
     /// Updates a native app's redacted label without changing activity timestamps.
@@ -1009,13 +1009,13 @@ mod tests {
             db.get_session_chat("codex:format", None)
                 .expect("legacy read")[0]
                 .content,
-            "**<REDACTED>**\n\nbody"
+            old_secret
         );
         assert_eq!(
             db.conversation_chat("codex:format", None, None)
                 .expect("continuous legacy read")[0]
                 .content,
-            "**<REDACTED>**\n\nbody"
+            old_secret
         );
         db.conn
             .execute(
@@ -1351,11 +1351,11 @@ mod tests {
         assert_eq!(events.len(), 2);
         assert_eq!(events[0].event_id, "evt-1");
         assert_eq!(events[0].role, ChatRole::User);
-        assert!(!events[0].content.contains("secret-value"));
+        assert!(events[0].content.contains("secret-value"));
         assert_eq!(events[1].event_id, "evt-2");
         assert_eq!(events[1].tool_name.as_deref(), Some("Bash"));
         assert!(events[1].content.contains("cargo test"));
-        assert!(!events[1].content.contains("secret-value"));
+        assert!(events[1].content.contains("secret-value"));
         let packet = db
             .prepare_handoff("chat-sess-1", "o3", vec!["src/main.rs".into()])
             .expect("handoff")
@@ -1594,5 +1594,50 @@ mod tests {
             super::format_fts_snippet("a \x02retry\x03 <b>"),
             "a <mark>retry</mark> &lt;b&gt;"
         );
+    }
+}
+
+#[cfg(test)]
+mod local_content_tests {
+    use super::*;
+    #[test]
+    fn local_chat_round_trips_url_key() {
+        let mut db = Database::open_in_memory().expect("db");
+        let event = ChatEvent {
+            event_id: "local-key".into(),
+            session_id: "local-session".into(),
+            turn_index: 0,
+            role: ChatRole::Assistant,
+            content: "https://example.test/?key=private-value".into(),
+            tool_name: None,
+            status: None,
+            created_at: Utc::now(),
+        };
+        let project = noyce_core::Project::from_origin(None, "/fixture", None);
+        let session = noyce_core::Session {
+            id: event.session_id.clone(),
+            agent: noyce_core::AgentId::Codex,
+            surface: noyce_core::Surface::Cli,
+            project_id: project.id.clone(),
+            parent_session_id: None,
+            model: None,
+            title: None,
+            state: noyce_core::SessionState::Idle,
+            pid: None,
+            started_at: event.created_at,
+            last_event_at: event.created_at,
+        };
+        let checkpoint = SourceCheckpoint {
+            file_path: "local".into(),
+            last_read_offset: 0,
+            file_size: 0,
+            fingerprint: "local".into(),
+            last_ingested_at: event.created_at,
+        };
+        db.commit_batch(&[project], &[session], &[], &[], &[], &checkpoint)
+            .expect("metadata");
+        db.insert_chat_event(&event).expect("insert");
+        let rows = db.get_session_chat("local-session", None).expect("read");
+        assert_eq!(rows[0].content, event.content);
     }
 }

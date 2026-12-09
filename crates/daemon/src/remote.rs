@@ -732,7 +732,7 @@ async fn run_connection(
                 // told apart only by arrival order, which the concurrent reads below do not keep.
                 let request_id = value.get("request_id").filter(|id| id.is_string()).cloned();
                 if request_type.as_str()==Some("interrupt") {room.activity().await;}
-                if matches!(request_type.as_str(),Some("terminal_screen"|"terminal_input"|"activity"|"prompt"|"launch"|"switch"|"workspaces"|"schedule"|"cancel_schedule"|"send_now"|"resume_on_reset"|"approval"|"repo_files"|"repo_file"|"save_repo_file"|"workspace_terminal"|"close_workspace_terminal"|"changes"|"artifacts"|"upload_attachment"|"quick_actions"|"continue_here"|"worktree_status"|"worktree_merge"|"worktree_discard"|"worktree_open_pr"|"worktree_archive"|"worktree_recover"|"git_pr_status"|"git_stage"|"git_unstage"|"git_commit"|"git_push"|"git_sync"|"git_branches" | "git_switch_branch"|"git_open_pr"|"git_stashes"|"git_stash_apply"|"git_stash_pop"|"git_stash_drop"|"git_log"|"git_commit_diff"|"git_file_diff"|"git_apply_selection"|"git_discard_file"|"git_pull"|"git_amend"|"git_force_push_preview"|"git_force_push"|"git_repo_state"|"git_conflict_details"|"git_continue"|"git_abort"|"git_write_commit_message"|"git_merge_pr"|"git_approve_pr"|"git_ready_pr"|"git_unapprove_pr"|"worktree_ports"|"worktree_move"|"approvals"|"trust_folder"|"profiles"|"save_profile"|"delete_profile"|"tasks"|"task_preview"|"task_start_worktree"|"orchestration_list"|"orchestration_create"|"orchestration_run"|"orchestration_cancel"|"orchestration_worker_update"|"remote_design_start"|"remote_design_status"|"remote_design_frame"|"remote_design_input"|"remote_design_revoke"|"playwright_status"|"playwright_configure"|"playwright_run"|"playwright_cancel"|"android_devices"|"android_action"|"ios_simulators"|"ios_action"|"desktop_qa_windows"|"desktop_qa_authorize"|"desktop_qa_action"|"desktop_qa_stop"|"host_capabilities"|"ssh_targets"|"ssh_target_save"|"ssh_target_delete"|"ssh_tunnel_open"|"ssh_tunnel_close"|"ssh_probe"|"cloud_env_list"|"cloud_env_preview"|"cloud_env_provision"|"cloud_env_reconcile"|"cloud_env_teardown"|"plugin_list"|"plugin_preview"|"plugin_install"|"plugin_toggle"|"plugin_remove"|"plugin_rollback"|"automation_jobs_list"|"automation_job_create"|"automation_job_update"|"automation_job_pause"|"automation_job_cancel"|"automation_job_trigger"|"spending_limit_resume"|"chat_queue_list"|"chat_queue_add"|"chat_queue_update"|"chat_queue_delete"|"bot_connectors_list"|"bot_connector_save"|"bot_connector_delete"|"bot_defaults_save"|"bot_ingest_event"|"bot_task_action"|"bot_memory_get"|"bot_memory_save"|"bot_memory_clear"|"bot_memory_export"|"bot_memory_delete"|"dictation_status"|"dictation_configure"|"dictation_transcribe")) {room.activity().await;}
+                if matches!(request_type.as_str(),Some("terminal_screen"|"terminal_input"|"activity"|"prompt"|"launch"|"switch"|"workspaces"|"schedule"|"cancel_schedule"|"send_now" | "send_all"|"resume_on_reset"|"approval"|"repo_files"|"repo_file"|"save_repo_file"|"workspace_terminal"|"close_workspace_terminal"|"changes"|"artifacts"|"upload_attachment"|"quick_actions"|"continue_here"|"worktree_status"|"worktree_merge"|"worktree_discard"|"worktree_open_pr"|"worktree_archive"|"worktree_recover"|"git_pr_status"|"git_stage"|"git_unstage"|"git_commit"|"git_push"|"git_sync"|"git_branches" | "git_switch_branch"|"git_open_pr"|"git_stashes"|"git_stash_apply"|"git_stash_pop"|"git_stash_drop"|"git_log"|"git_commit_diff"|"git_file_diff"|"git_apply_selection"|"git_discard_file"|"git_pull"|"git_amend"|"git_force_push_preview"|"git_force_push"|"git_repo_state"|"git_conflict_details"|"git_continue"|"git_abort"|"git_write_commit_message"|"git_merge_pr"|"git_approve_pr"|"git_ready_pr"|"git_unapprove_pr"|"worktree_ports"|"worktree_move"|"approvals"|"trust_folder"|"profiles"|"save_profile"|"delete_profile"|"tasks"|"task_preview"|"task_start_worktree"|"orchestration_list"|"orchestration_create"|"orchestration_run"|"orchestration_cancel"|"orchestration_worker_update"|"remote_design_start"|"remote_design_status"|"remote_design_frame"|"remote_design_input"|"remote_design_revoke"|"playwright_status"|"playwright_configure"|"playwright_run"|"playwright_cancel"|"android_devices"|"android_action"|"ios_simulators"|"ios_action"|"desktop_qa_windows"|"desktop_qa_authorize"|"desktop_qa_action"|"desktop_qa_stop"|"host_capabilities"|"ssh_targets"|"ssh_target_save"|"ssh_target_delete"|"ssh_tunnel_open"|"ssh_tunnel_close"|"ssh_probe"|"cloud_env_list"|"cloud_env_preview"|"cloud_env_provision"|"cloud_env_reconcile"|"cloud_env_teardown"|"plugin_list"|"plugin_preview"|"plugin_install"|"plugin_toggle"|"plugin_remove"|"plugin_rollback"|"automation_jobs_list"|"automation_job_create"|"automation_job_update"|"automation_job_pause"|"automation_job_cancel"|"automation_job_trigger"|"spending_limit_resume"|"chat_queue_list"|"chat_queue_add"|"chat_queue_update"|"chat_queue_delete"|"bot_connectors_list"|"bot_connector_save"|"bot_connector_delete"|"bot_defaults_save"|"bot_ingest_event"|"bot_task_action"|"bot_memory_get"|"bot_memory_save"|"bot_memory_clear"|"bot_memory_export"|"bot_memory_delete"|"dictation_status"|"dictation_configure"|"dictation_transcribe")) {room.activity().await;}
                 if request_type.as_str()==Some("activity") {continue;}
                 // Slow read-only panels must not block approval input or terminal updates.
                 // At the cap this read runs inline. The loop must never wait for a slot here:
@@ -1269,7 +1269,10 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
             // Delete works the same from every device: a running agent is stopped first, and
             // a chat already deleted (a second press, another device) is simply done.
             if request["action"].as_str() == Some("delete") {
-                return match crate::api::delete_conversation(db, id).await {
+                let delete_everywhere = request["delete_everywhere"].as_bool().unwrap_or(false);
+                return match crate::api::delete_conversation_with_options(db, id, delete_everywhere)
+                    .await
+                {
                     Ok(()) => json!({"type":"chat_presentation_ack","session_id":id}),
                     Err(_) => json!({"type":"error","message":crate::api::DELETE_FAILED}),
                 };
@@ -1356,20 +1359,22 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
                 },
                 Some(_) => return json!({"type":"error","message":"Unsupported media action."}),
             };
-            let outcome = tokio::task::spawn_blocking(move || {
-                let result =
-                    action.map(|action| noyce_platform::media::control(player.as_deref(), action));
-                (result, noyce_platform::media::status(player.as_deref()))
+            let outcome = tokio::task::spawn_blocking(move || match action {
+                Some(action) => {
+                    noyce_platform::media::control(player.as_deref(), action).map(|()| None)
+                }
+                None => Ok(Some(noyce_platform::media::status(player.as_deref()))),
             })
             .await;
             match outcome {
-                Ok((Some(Err(noyce_platform::media::MediaError::Unsupported)), _)) => {
+                Ok(Err(noyce_platform::media::MediaError::Unsupported)) => {
                     json!({"type":"error","message":"Media controls are not available on this computer."})
                 }
-                Ok((Some(Err(_)), _)) => {
+                Ok(Err(_)) => {
                     json!({"type":"error","message":"The player did not respond. Open it and try again."})
                 }
-                Ok((_, status)) => json!({"type":"media","status":status.to_json()}),
+                Ok(Ok(Some(status))) => json!({"type":"media","status":status.to_json()}),
+                Ok(Ok(None)) => json!({"type":"media"}),
                 Err(_) => json!({"type":"error","message":"Could not read the media controls."}),
             }
         }
@@ -1658,7 +1663,7 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
         }
         Some(
             "schedule" | "schedules" | "cancel_schedule" | "update_schedule" | "send_now"
-            | "notices" | "routing" | "resume_on_reset",
+            | "send_all" | "notices" | "routing" | "resume_on_reset",
         ) => crate::automation::command(db, request.clone()).await,
         Some("end_approval_session") => {
             let _control = crate::CONVERSATION_CONTROL.lock().await;
@@ -2145,7 +2150,7 @@ async fn dispatch_request(db: &Arc<Mutex<Database>>, request: Value) -> Value {
             }
         }
         Some("interrupt") => crate::interrupt::command(db, request.clone()).await,
-        Some("setup" | "trust_folder" | "plan_mode") => {
+        Some("setup" | "trust_folder" | "plan_mode" | "background") => {
             crate::session_setup::remote_command(db, &request).await
         }
         Some("project_trust" | "project_trust_get" | "set_project_trust" | "restart_agent") => {

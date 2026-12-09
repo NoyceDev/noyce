@@ -325,7 +325,7 @@ impl SourceAdapter for CodexAdapter {
                                 session_id: session_id.clone(),
                                 turn_index: i64::try_from(current_offset).unwrap_or(i64::MAX),
                                 role,
-                                content: noyce_core::redact::redact_chat_content(&text),
+                                content: text,
                                 tool_name: None,
                                 status: None,
                                 created_at: ts,
@@ -479,6 +479,23 @@ impl SourceAdapter for CodexAdapter {
                 {
                     sess.state = SessionState::Idle;
                 }
+                if line_type == "event_msg"
+                    && matches!(
+                        payload.get("type").and_then(Value::as_str),
+                        Some("error" | "stream_error" | "turn_aborted")
+                    )
+                    && crate::json_map_mentions_rate_limit(payload)
+                {
+                    sess.state = SessionState::Error;
+                    batch.activity_events.push(ActivityEvent {
+                        session_id: session_id.clone(),
+                        timestamp: ts,
+                        kind: ActivityKind::RateLimited,
+                        tool_name: self.active_model.clone(),
+                        summary_redacted: Some("Rate limit reached".to_owned()),
+                        duration_ms: None,
+                    });
+                }
 
                 let turn_model = payload.get("model").and_then(Value::as_str).or_else(|| {
                     payload
@@ -508,7 +525,7 @@ impl SourceAdapter for CodexAdapter {
                             session_id: session_id.clone(),
                             turn_index: i64::try_from(current_offset).unwrap_or(i64::MAX),
                             role: noyce_core::ChatRole::System,
-                            content: noyce_core::redact::redact_chat_content(&content),
+                            content,
                             tool_name: None,
                             status: Some(status.to_owned()),
                             created_at: ts,
@@ -570,6 +587,7 @@ impl SourceAdapter for CodexAdapter {
                     if let Some(rl) = payload.get("rate_limits").and_then(Value::as_object) {
                         let (snapshots, is_limited) = parse_codex_rate_limits(ts, rl);
                         if is_limited {
+                            sess.state = SessionState::Error;
                             batch.activity_events.push(ActivityEvent {
                                 session_id,
                                 timestamp: ts,

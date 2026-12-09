@@ -2909,7 +2909,7 @@ for (const size of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) 
 test('a subagent chat names its parent and opens it; the parent lists its subagents; a missing parent is explained', async ({ page, openApp }) => {
   const base = { agent: 'claude-code', project_name: 'Atlas', repo_path: 'C:/work/atlas', state: 'idle', last_event_at: '2026-12-02T10:00:00Z', started_at: '2026-12-02T09:00:00Z' };
   await page.route('**/api/v1/sessions?page=1*', (route) => route.fulfill({ json: { sessions: [
-    { ...base, id: 'p1', title: 'Plan the release', subagents: [{ id: 'c1', title: 'Review the tests', state: 'idle', last_event_at: base.last_event_at }] },
+    { ...base, id: 'p1', title: 'Plan the release', subagents: [{ id: 'c1', title: 'Review the tests', state: 'working', live: { state: 'working' }, last_event_at: base.last_event_at }] },
     { ...base, id: 'orphan', title: 'Lost helper', parent_session_id: 'gone' },
   ], total: 2 } }));
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -2920,12 +2920,13 @@ test('a subagent chat names its parent and opens it; the parent lists its subage
   await expect(page.locator('.session-toolbar')).not.toContainText('No project');
   await lineage.getByRole('button', { name: 'Open parent chat' }).click();
   await expect(page).toHaveURL(/#\/chat\/p1/);
-  const subagents = page.locator('details.chat-subagents');
-  await subagents.locator(':scope > summary').click();
-  // An idle subagent is finished: active ones list first, finished ones sit behind "Show all".
-  await expect(subagents.getByText('None are working right now.')).toBeVisible();
-  await subagents.getByText('Show all · 1 finished').click();
-  await expect(subagents.getByRole('button', { name: /Review the tests/ })).toBeVisible();
+  await expect(page.locator('details.chat-subagents')).toHaveCount(0);
+  const pill = page.locator('.live-activity-pill');
+  await expect(pill).toBeVisible();
+  await pill.click();
+  const dialog = page.getByRole('dialog', { name: 'Running activity' });
+  await expect(dialog.getByRole('button', { name: /Review the tests/ })).toBeVisible();
+  await page.keyboard.press('Escape');
   await openApp('#/chat/orphan');
   // A missing parent is announced as a status (a live note), so it is not a region like the found parent.
   await expect(page.getByRole('status', { name: 'Parent chat' })).toContainText('Parent chat unavailable');
@@ -2945,10 +2946,8 @@ test('a subagent chat names its parent and opens it; the parent lists its subage
   await open.focus();
   await page.keyboard.press('Enter');
   await expect(page).toHaveURL(/#\/chat\/p1/);
-  const summary = page.locator('details.chat-subagents > summary');
-  await summary.focus();
-  await page.keyboard.press('Enter');
-  await expect(page.locator('details.chat-subagents')).toHaveAttribute('open', '');
+  await expect(page.locator('.live-activity-pill')).toBeVisible();
+  await expect(page.locator('details.chat-subagents')).toHaveCount(0);
 });
 
 test('opening a chat whose folder is missing makes no failing requests', async ({ page, openApp }) => {

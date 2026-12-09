@@ -439,17 +439,26 @@ impl Database {
     /// Returns an error if conversation metadata cannot be read.
     pub fn conversation_title(&self, id: &str) -> Result<Option<String>, Error> {
         let root = self.conversation_id(id)?;
-        let title: Option<String> = self.conn.query_row(r#"
+        let mut statement = self.conn.prepare(r#"
             WITH members AS (
                 SELECT native_id,host_id,position FROM conversation_member WHERE conversation_id=?1
                 UNION ALL SELECT ?1,?1,0 WHERE NOT EXISTS (SELECT 1 FROM conversation_member WHERE conversation_id=?1)
             )
             SELECT s.title FROM session s JOIN members m ON s.id=m.native_id OR s.id=m.host_id
             WHERE s.title IS NOT NULL AND trim(s.title)<>''
-            ORDER BY m.position,s.started_at,s.id LIMIT 1
-        "#, [root], |row| row.get(0)).optional()?;
-        Ok(noyce_core::chat_title::clean_title(title.as_deref())
-            .map(|title| noyce_core::redact::redact_chat_content(&title)))
+            ORDER BY m.position,s.started_at,s.id
+        "#)?;
+        for title in statement.query_map([root], |row| row.get::<_, String>(0))? {
+            if let Some(title) = noyce_core::chat_title::clean_title(Some(&title?))
+                && !matches!(
+                    title.to_ascii_lowercase().as_str(),
+                    "unknown" | "untitled session"
+                )
+            {
+                return Ok(Some(noyce_core::redact::redact_chat_content(&title)));
+            }
+        }
+        Ok(None)
     }
 
     /// Reads the first retained user request across a continuous conversation, without a page cap.
@@ -609,6 +618,18 @@ mod tests {
                 .as_deref(),
             Some("Original calendar task")
         );
+        db.conn.execute("UPDATE session SET title=CASE id WHEN 'codex:first' THEN 'Read .noyce/worker/TASK.md and execute all items.' ELSE 'Calendar rollover fixes' END WHERE id IN ('codex:first','claude-code:second')", []).expect("native titles");
+        assert_eq!(
+            db.conversation_title("second-host")
+                .expect("native title")
+                .as_deref(),
+            Some("Calendar rollover fixes")
+        );
+        assert_eq!(
+            db.conversation_title_candidates("first-host")
+                .expect("candidates")[0],
+            "Calendar rollover fixes"
+        );
         let recent = db
             .conversation_chat("second-host", Some(50), None)
             .expect("recent");
@@ -619,7 +640,7 @@ mod tests {
             .expect("first");
         assert_eq!(first.event_id, "original-goal");
         assert!(first.content.contains("Preserve leap days"));
-        assert!(!first.content.contains("sk-live-evalfixture0123456789"));
+        assert!(first.content.contains("sk-live-evalfixture0123456789"));
         let packet = db
             .prepare_handoff("codex:first", "target", vec![])
             .expect("packet")
