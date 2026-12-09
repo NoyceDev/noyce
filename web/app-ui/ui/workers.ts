@@ -1,4 +1,5 @@
 // Lead chat workers: types and the pure wording/decision helpers the Workers view uses.
+import { chatMatches } from '../data/snapshot-chats';
 export type WorkerState = 'starting' | 'running' | 'stalled' | 'finished' | 'failed' | 'stopped';
 export type StepState = 'pending' | 'running' | 'passed' | 'failed' | 'skipped';
 export type StepName = 'checks' | 'pr' | 'merge';
@@ -233,9 +234,9 @@ const folderKey = (path: string) => path.replace(/\\/g, '/').replace(/\/+$/, '')
  * to the chat's project folder, so another chat in the same folder never shows a plan that
  * another chat started. With no folder known, those older plans all show.
  */
-export function plansForChat(plans: Plan[], chatId: string, folder: string | undefined): Plan[] {
+export function plansForChat(plans: Plan[], chat: { id: string; hostedId?: string; aliasIds?: string[] }, folder: string | undefined): Plan[] {
   const key = folder ? folderKey(folder) : null;
-  return plans.filter((plan) => (plan.lead_id ? plan.lead_id === chatId : key === null || folderKey(plan.repo_path) === key));
+  return plans.filter((plan) => (plan.lead_id ? chatMatches(chat, plan.lead_id) : key === null || folderKey(plan.repo_path) === key));
 }
 
 /**

@@ -74,7 +74,7 @@ export function useWorkers(source: Source, chat: Chat): WorkersData {
     if (!problems.length) loaded.current = true;
   }, [source, leadId]);
   useEffect(() => { loaded.current = false; setWorkers(null); setAllPlans(null); setFailed(''); void reload(); }, [reload]);
-  const folderPlans = plans === null ? null : plansForChat(plans, chat.id, chat.workspace);
+  const folderPlans = plans === null ? null : plansForChat(plans, chat, chat.workspace);
   const active = (workers ?? []).some((w) => isActive(w.state)) || (folderPlans ?? []).some((p) => p.state === 'running');
   useEffect(() => {
     const timer = window.setInterval(() => void reload(), active ? 3000 : 15000);
