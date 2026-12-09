@@ -35,8 +35,7 @@ pub(super) async fn remote_device_action_handler(
             "Phone access was not turned on because it was not confirmed. Confirm it in the Noyce app, or run `noyce host enroll --confirm`.",
         ));
     }
-    let client = reqwest::Client::builder()
-        .https_only(crate::loopback_http::https_only())
+    let client = crate::loopback_http::client_builder()
         .timeout(std::time::Duration::from_secs(10))
         .build()
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
