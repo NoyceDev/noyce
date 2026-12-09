@@ -43,24 +43,14 @@ import { useDismissMenus } from '../ui/dismiss';
 import { OPEN_SETUP_EVENT, SetupChecklist, SetupWizard, focusWhenShown, useSetup } from '../ui/Onboarding';
 import { demoBackend, desktopBackend } from '../data/onboarding';
 import { installLinkClicks } from '../ui/links';
+import { legacyLink } from '../ui/deep-link';
+import { linkTone, linkWord } from '../ui/link-status';
 import { LinkMenu } from '../ui/LinkMenu';
 import { freshState as freshSetupState, type StepId } from '../ui/setup-flow';
 
 type Route = { view: 'home' | 'chat' | 'insights' | 'automations' | 'compare'; chatId: string | null };
 
-/** Links from the tray, notifications and the old console still land in the right place. */
-function legacy(): { route?: string; settings?: boolean; folder?: string } {
-  const raw = window.location.hash.replace(/^#/, '');
-  if (raw.startsWith('/')) return {};
-  const [name, query] = raw.split('?');
-  if (name === 'usage' || name === 'limits' || name === 'projects') return { route: '#/insights' };
-  if (name === 'settings' || name.startsWith('settings-') || name === 'auth') return { route: '#/home', settings: true };
-  if (name === 'sessions' || name === 'chat' || name === 'overview') {
-    const folder = new URLSearchParams(query || '').get('folder') || undefined;
-    return { route: '#/home', folder };
-  }
-  return {};
-}
+const legacy = () => legacyLink(window.location.hash);
 
 function readRoute(): Route {
   const hash = window.location.hash.replace(/^#\/?/, '');
@@ -565,19 +555,19 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
             <div className="label">Computer</div>
             {switchRows.map((h) => <button key={h.id} type="button" className="menu-item" aria-current={h.current || undefined} disabled={h.disabled}
               onClick={() => { close(); if (!h.current) { source.connection?.selectHost?.(h.id); refresh(); } }}>
-              <span className={`host-dot ${h.current ? (link === 'ready' ? 'online' : 'offline') : h.status === 'Online' ? 'online' : 'offline'}`} aria-hidden="true" />
+              <span className={`host-dot ${h.current ? linkTone(link) : h.status === 'Online' ? 'online' : 'offline'}`} aria-hidden="true" />
               <span className="grow ellipsis">{h.name}</span><span className="sub">{h.status}</span>
               {h.current && <Icon name="check" size={16} />}
             </button>)}
           </div> : <button type="button" className="menu-item" onClick={() => { close(); setSettingsOpen(true); }}>
-            <span className={`host-dot ${link === 'ready' ? 'online' : 'offline'}`} aria-hidden="true" />
-            <span className="grow ellipsis">{hostSnap.name || 'No computer'}</span><span className="sub">{link === 'ready' ? 'Connected' : 'Offline'}</span>
+            <span className={`host-dot ${linkTone(link)}`} aria-hidden="true" />
+            <span className="grow ellipsis">{hostSnap.name || 'No computer'}</span><span className="sub">{linkWord(link)}</span>
           </button>)}
         </>} />}
         <span className="spacer" />
         {source.connection && (
           <div className="host-pill bar-secondary" data-testid="active-host-pill" data-state={link}>
-            <span className={`host-dot ${link === 'ready' ? 'online' : 'offline'}`} aria-hidden="true" />
+            <span className={`host-dot ${linkTone(link)}`} role="img" aria-label={linkWord(link)} title={linkWord(link)} />
             {hostSnap.hosts.length > 1 && source.connection.selectHost ? (
               <Select
                 className="host-select"
@@ -612,9 +602,10 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
           <Icon name="activity" size={18} />
           {activityBadge(activityCount) && <span className="activity-toggle-count" aria-hidden="true" data-testid="activity-toggle-count">{activityBadge(activityCount)!.text}</span>}
         </button>
-        {route.view === 'chat' && current && (
+        {/* The Overview button keeps its place when there is no chat open, so Activity never moves. */}
+        {route.view === 'chat' && current ? (
           <button type="button" className="icon-btn" aria-label={panelOpen ? 'Hide overview' : 'Show overview'} aria-pressed={panelOpen} onClick={() => setPanelOpen((v) => !v)}><Icon name={`overview-${workspaceLayout.edge}`} size={18} /></button>
-        )}
+        ) : <span className="icon-btn titlebar-slot" aria-hidden="true" />}
       </header>
 
       {searchMode && (
