@@ -1,4 +1,4 @@
-import { Running } from '../ui/Running';
+import { LiveActivityPill } from '../ui/LiveActivityPill';
 // A conversation: readable centred column, quiet tool activity, approvals and the
 // run-out switch inline, and the overview panel on the right.
 import { dotState } from '../data/activity';
@@ -835,7 +835,6 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
         onQuote={(text) => { if (!quoteIntoBox(chat, text)) setToast('The message box is not open, so the quote has nowhere to go. Reopen the chat and try again.'); }}
         onSide={(text) => (onAskSideChat ? onAskSideChat(text) : setToast('Side chats open beside a chat. Open this chat in the workspace, then try again.'))}
         onNotice={setToast} />
-      <Running source={source} sessionId={chat.id} />
       <SideChatBanner source={source} chat={chat} messages={messages} onOpenChat={onOpenChat} />
       <AskRail scroller={scroller} asks={(messages || []).filter((m) => m.role === 'user' && ownWords(m.text).trim()).map((m) => (splitSideContext(m.text) ? { ...m, text: ownWords(m.text) } : m))} />
       <div className="chat-scroll" ref={scroller} onScroll={(e) => {
@@ -926,6 +925,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           });
         }} />}
       <div className="chat-composer">
+        <LiveActivityPill source={source} chat={chat} onOpenChat={onOpenChat} onError={setError} />
         {!watchOnly && setup?.planMode != null && <PlanModeToggle source={source} chat={chat} on={setup.planMode} onChanged={reloadSetup} onError={setError} />}
         {setup && <div className="composer-notice"><SetupNotice source={source} chat={chat} setup={setup} onDone={() => { reloadSetup(); load(); }} onTerminal={() => openTerminal()} /></div>}
         {chat.hibernated && (
@@ -1776,7 +1776,6 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
           </>}
         </section>}
         <WorkerOfBanner source={source} chat={chat} onOpenChat={onOpenChat} />
-        {chat.subagents.length > 0 && <SubagentList subagents={chat.subagents} onOpenChat={onOpenChat} />}
         <WorktreeSetupPanel
           source={source}
           sessionId={chat.id}
@@ -2122,50 +2121,4 @@ function BrowserRow({ chatId, previewUrl, hidden, onBrowser }: { chatId: string;
   return <button type="button" className="ov-row" title={hidden ? 'Show the browser again with the tabs you left open' : target ? `Open ${host(target)} in the Browser pane` : 'Open the Browser pane'} onClick={() => onBrowser(target)}>
     <Icon name="globe" /><span className="grow">Browser</span><span className="meta">{meta}</span><Icon name="forward" size={14} />
   </button>;
-}
-
-/**
- * How long after its last event a silent subagent is still treated as starting rather than
- * quiet. A subagent is created, then reports nothing until its first turn produces output,
- * which is comfortably inside this.
- */
-const STARTING_MS = 90_000;
-
-/** A chat's subagents: a live count on the summary, active ones first, finished ones behind "Show all". */
-function SubagentList({ subagents, onOpenChat }: { subagents: ChatT[]; onOpenChat: (id: string) => void }) {
-  const [showAll, setShowAll] = useState(false);
-  // A subagent that has just been handed its task has not reported anything yet, so its stored
-  // state is idle. Idle is "nothing is being observed", not "the work is done": calling it
-  // finished told people three agents had completed in the second they were started. Until a
-  // subagent has been quiet for longer than a turn takes to begin, it counts as starting.
-  const starting = (c: ChatT) => c.state === 'idle' && Date.now() - Date.parse(c.lastAt) < STARTING_MS;
-  const isActive = (c: ChatT) => c.state === 'running' || c.state === 'waiting' || starting(c);
-  const working = subagents.filter((c) => c.state === 'running').length;
-  const waiting = subagents.filter((c) => c.state === 'waiting').length;
-  const active = subagents.filter(isActive).sort((a, b) => (a.state === b.state ? 0 : a.state === 'running' ? -1 : 1));
-  const finished = subagents.filter((c) => !isActive(c)).sort((a, b) => String(b.lastAt).localeCompare(String(a.lastAt)));
-  const row = (c: ChatT) => (
-    <button key={c.id} type="button" className="ov-row" onClick={() => onOpenChat(c.id)}>
-      <span className={`dot ${dotState(c)}`} aria-hidden="true" />
-      <span className="grow ellipsis">{c.title}</span>
-      <span className="meta">{c.state === 'running' ? 'working' : c.state === 'waiting' ? 'waiting' : starting(c) ? 'starting' : ago(c.lastAt)}</span>
-    </button>
-  );
-  return (
-    <details className="chat-lineage chat-subagents">
-      <summary className="btn sm">
-        <Icon name="chevronDown" size={14} /> Subagents · {subagents.length}
-        {working > 0 && <span className="sub-live" title={`${working} of ${subagents.length} subagents are working now`}><span className="dot running" aria-hidden="true" />{working} working</span>}
-        {waiting > 0 && <span className="sub-live waiting" title={`${waiting} subagents are waiting for an answer`}><span className="dot waiting" aria-hidden="true" />{waiting} waiting</span>}
-      </summary>
-      {active.map(row)}
-      {active.length === 0 && <p className="small sub-none">None are working right now.</p>}
-      {finished.length > 0 && (
-        <details className="sub-all" open={showAll} onToggle={(e) => setShowAll((e.currentTarget as HTMLDetailsElement).open)}>
-          <summary className="btn sm ghost"><Icon name="chevronDown" size={14} /> {showAll ? 'Hide finished' : `Show all · ${finished.length} finished`}</summary>
-          {showAll && finished.map(row)}
-        </details>
-      )}
-    </details>
-  );
 }
