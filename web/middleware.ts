@@ -1,15 +1,11 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { testConnectSources } from "./csp-test-origins";
 
 // Security and crawling policy for every request. Pages stay static; nothing here reads a body.
 
 const isDev = process.env.NODE_ENV !== "production";
 
-/**
- * Test-only: loopback services the Remote harness (scripts/remote-harness) runs next to a
- * production build. Unset in every deployment; anything that is not a loopback http or ws origin is ignored.
- */
-const LOOPBACK_ORIGIN = /^(?:http|ws):\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d{2,5}$/;
-const testConnectSrc = (process.env.REMOTE_TEST_CONNECT_SRC ?? "").split(/\s+/).filter((origin) => LOOPBACK_ORIGIN.test(origin)).join(" ");
+const testConnectSrc = testConnectSources(process.env);
 
 /** What the app and website may load. Inline scripts are needed by Next.js and the theme bootstrap. */
 function contentSecurityPolicy(secure: boolean): string {
