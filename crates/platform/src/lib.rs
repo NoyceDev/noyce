@@ -232,12 +232,12 @@ pub fn handoff_files(repo: &Path) -> Result<Vec<String>, Error> {
     Ok(files)
 }
 
-/// Returns whether the operating system reports a process as alive. An exited process that has not
-/// been reaped yet (a zombie) is not alive.
+/// Returns the Unix start time (seconds) of a live process, or `None` when the PID is `0`,
+/// missing, or a zombie awaiting reap.
 #[must_use]
-pub fn process_is_alive(pid: u32) -> bool {
+pub fn process_start_time(pid: u32) -> Option<u64> {
     if pid == 0 {
-        return false;
+        return None;
     }
     let mut system = sysinfo::System::new();
     system.refresh_processes(
@@ -247,7 +247,15 @@ pub fn process_is_alive(pid: u32) -> bool {
     // A zombie has exited and only awaits its parent's wait(); it can no longer run or be stopped.
     system
         .process(sysinfo::Pid::from_u32(pid))
-        .is_some_and(|process| process.status() != sysinfo::ProcessStatus::Zombie)
+        .filter(|process| process.status() != sysinfo::ProcessStatus::Zombie)
+        .map(sysinfo::Process::start_time)
+}
+
+/// Returns whether the operating system reports a process as alive. An exited process that has not
+/// been reaped yet (a zombie) is not alive.
+#[must_use]
+pub fn process_is_alive(pid: u32) -> bool {
+    process_start_time(pid).is_some()
 }
 
 /// Stops a process that was explicitly launched and owned by Noyce.

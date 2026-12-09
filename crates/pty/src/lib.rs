@@ -711,7 +711,10 @@ fn take_lost_in(dir: &Path) -> Vec<SessionRecord> {
         else {
             continue;
         };
-        if !valid_session_id(&record.session_id) || is_pid_alive(record.host_pid) {
+        if !valid_session_id(&record.session_id)
+            || is_pid_alive(record.host_pid)
+            || child_is_alive(&record)
+        {
             continue;
         }
         if let Ok(bytes) = serde_json::to_vec(&exit_now(ExitReason::HostLost)) {
@@ -856,6 +859,20 @@ fn host_running_in(dir: &Path, session_id: &str) -> Result<bool, Error> {
 #[must_use]
 pub fn is_pid_alive(pid: u32) -> bool {
     noyce_platform::process_is_alive(pid)
+}
+
+/// Whether `record.child_pid` still refers to the live agent this session launched. When
+/// `started_at` is present, a process whose start time differs by more than two minutes is
+/// treated as a reused PID rather than this session's child.
+fn child_is_alive(record: &SessionRecord) -> bool {
+    let Some(proc_start) = noyce_platform::process_start_time(record.child_pid) else {
+        return false;
+    };
+    let Ok(recorded) = chrono::DateTime::parse_from_rfc3339(&record.started_at) else {
+        return true;
+    };
+    let recorded_secs = u64::try_from(recorded.timestamp()).unwrap_or(0);
+    proc_start.abs_diff(recorded_secs) <= 120
 }
 
 /// Bounded in-memory terminal output buffer plus rendered VT100 screen.
@@ -2867,13 +2884,11 @@ async fn stop_session_in(dir: &Path, session_id: &str) -> Result<(), Error> {
         }
         // The host is gone but its agent is not, so the request reached nothing. Stop the agent
         // itself: leaving it running while its record is removed is how a chat left Noyce and
-        // kept working, and reporting a failed Stop while it carries on is no better. The pid
-        // comes from the record Noyce wrote when it launched the agent; a stale record whose
-        // pid the system has since reused is the one case this could reach the wrong process,
-        // and the lost-host sweep clears such records within its next pass.
-        if is_pid_alive(record.child_pid) {
+        // kept working, and reporting a failed Stop while it carries on is no better. `child_is_alive`
+        // verifies the PID start time against `started_at` so a reused PID is never touched.
+        if child_is_alive(&record) {
             let stopped = noyce_platform::stop_owned_process(record.child_pid).is_ok()
-                || !is_pid_alive(record.child_pid);
+                || !child_is_alive(&record);
             if !stopped {
                 return Err(error);
             }
@@ -3492,6 +3507,153 @@ mod tests {
         assert!(stop_session_in(dir.path(), "busy").await.is_err());
         assert!(dir.path().join("busy.json").exists());
         assert!(!dir.path().join("busy.exit").exists());
+    }
+
+    fn spawn_idle_child() -> std::process::Child {
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = std::process::Command::new("cmd");
+            c.args(["/C", "ping -n 30 127.0.0.1 >NUL"]);
+            c
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let mut c = std::process::Command::new("sleep");
+            c.arg("30");
+            c
+        };
+        cmd.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn idle child")
+    }
+
+    #[tokio::test]
+    async fn stop_session_stops_live_child_when_host_is_dead() {
+        let dir = tempfile::tempdir().expect("temp");
+        let mut child = spawn_idle_child();
+        let child_pid = child.id();
+        let record = SessionRecord {
+            session_id: "orphan-stop".into(),
+            agent: "claude-code".into(),
+            repo_path: String::new(),
+            model: None,
+            host_pid: 4_000_000_000,
+            child_pid,
+            port: 1,
+            token: "t".into(),
+            started_at: chrono::Utc::now().to_rfc3339(),
+            native_id: None,
+            first_input_at: None,
+        };
+        fs::write(
+            dir.path().join("orphan-stop.json"),
+            serde_json::to_vec(&record).expect("json"),
+        )
+        .expect("write");
+
+        stop_session_in(dir.path(), "orphan-stop")
+            .await
+            .expect("dead host with live child stops the child");
+        let _ = child.wait();
+        assert!(!is_pid_alive(child_pid), "child process must be stopped");
+        assert!(!dir.path().join("orphan-stop.json").exists());
+        let info: ExitInfo =
+            serde_json::from_slice(&fs::read(dir.path().join("orphan-stop.exit")).expect("exit"))
+                .expect("parse");
+        assert_eq!(info.reason, ExitReason::Stopped);
+    }
+
+    #[tokio::test]
+    async fn stop_session_ignores_reused_child_pid_from_old_record() {
+        let dir = tempfile::tempdir().expect("temp");
+        let mut unrelated = spawn_idle_child();
+        let pid = unrelated.id();
+        let record = SessionRecord {
+            session_id: "reused-pid".into(),
+            agent: "claude-code".into(),
+            repo_path: String::new(),
+            model: None,
+            host_pid: 4_000_000_000,
+            child_pid: pid,
+            port: 1,
+            token: "t".into(),
+            started_at: "2020-01-01T00:00:00Z".into(),
+            native_id: None,
+            first_input_at: None,
+        };
+        fs::write(
+            dir.path().join("reused-pid.json"),
+            serde_json::to_vec(&record).expect("json"),
+        )
+        .expect("write");
+
+        stop_session_in(dir.path(), "reused-pid")
+            .await
+            .expect("stale record cleans up without touching reused pid");
+        let still_alive = unrelated.try_wait().expect("try_wait").is_none();
+        let _ = unrelated.kill();
+        let _ = unrelated.wait();
+        assert!(
+            still_alive,
+            "unrelated process with reused pid must survive"
+        );
+        assert!(!dir.path().join("reused-pid.json").exists());
+    }
+
+    #[test]
+    fn lost_host_sweep_keeps_live_child_and_clears_reused_pid() {
+        let dir = tempfile::tempdir().expect("temp");
+        let live_child = SessionRecord {
+            session_id: "live-child".into(),
+            agent: "claude-code".into(),
+            repo_path: String::new(),
+            model: None,
+            host_pid: 4_000_000_000,
+            child_pid: std::process::id(),
+            port: 1,
+            token: "t".into(),
+            started_at: String::new(),
+            native_id: None,
+            first_input_at: None,
+        };
+        let reused_pid = SessionRecord {
+            session_id: "reused-child".into(),
+            agent: "claude-code".into(),
+            repo_path: String::new(),
+            model: None,
+            host_pid: 4_000_000_000,
+            child_pid: std::process::id(),
+            port: 1,
+            token: "t".into(),
+            started_at: "2020-01-01T00:00:00Z".into(),
+            native_id: None,
+            first_input_at: None,
+        };
+        for r in [&live_child, &reused_pid] {
+            fs::write(
+                dir.path().join(format!("{}.json", r.session_id)),
+                serde_json::to_vec(r).expect("json"),
+            )
+            .expect("write");
+        }
+        fs::write(dir.path().join("live-child.pty.log"), b"x").expect("log");
+
+        let lost = take_lost_in(dir.path());
+        assert_eq!(
+            lost.iter()
+                .map(|r| r.session_id.as_str())
+                .collect::<Vec<_>>(),
+            ["reused-child"]
+        );
+        assert!(
+            dir.path().join("live-child.json").exists(),
+            "record must stay while its child is alive"
+        );
+        assert!(dir.path().join("live-child.pty.log").exists());
+        assert!(!dir.path().join("live-child.exit").exists());
+        assert!(!dir.path().join("reused-child.json").exists());
     }
 
     #[test]
