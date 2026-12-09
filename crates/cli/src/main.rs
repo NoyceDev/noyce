@@ -520,6 +520,8 @@ fn hook_permission_request(payload: &serde_json::Value) {
         Vec::new()
     };
     let summary = approval::summarize_tool(tool, tool_input);
+    // Noyce's id for the chat, so the console and phone can put the card in it.
+    let session = format!("claude-code:{session}");
     let request = serde_json::json!({
         "agent": "claude-code", "session_id": session, "tool": tool, "summary": summary,
         "questions": questions,

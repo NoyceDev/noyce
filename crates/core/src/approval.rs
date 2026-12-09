@@ -542,7 +542,7 @@ fn bounded(value: &str, max: usize) -> String {
 pub fn summarize_tool(tool_name: &str, tool_input: &Value) -> String {
     let text = |key: &str| tool_input.get(key).and_then(Value::as_str).unwrap_or("");
     let detail = match tool_name {
-        "Bash" | "BashOutput" | "Monitor" => text("command").to_owned(),
+        "Bash" | "BashOutput" | "Monitor" | "PowerShell" => text("command").to_owned(),
         "Edit" | "MultiEdit" | "Write" | "Read" => short_path(text("file_path")),
         "NotebookEdit" => short_path(text("notebook_path")),
         "WebFetch" => text("url")
@@ -797,6 +797,11 @@ mod tests {
         let bash =
             json!({"command": "echo hi && export TOKEN=abcdefghijklmnop1234567890abcdefghijkl"});
         assert!(!summarize_tool("Bash", &bash).contains("abcdefghijklmnop"));
+        // Claude Code on Windows runs commands through its PowerShell tool.
+        assert_eq!(
+            summarize_tool("PowerShell", &json!({"command": "git status"})),
+            "git status"
+        );
         let fetch = json!({"url": "https://example.com/a?key=sk-verysecretvalue123"});
         assert_eq!(summarize_tool("WebFetch", &fetch), "https://example.com/a");
         assert_eq!(

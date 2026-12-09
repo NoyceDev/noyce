@@ -22,6 +22,8 @@ fn run_hook(home: &std::path::Path, input: &str) -> (String, bool, Duration) {
     let started = Instant::now();
     let mut child = Command::new(env!("CARGO_BIN_EXE_noyce"))
         .arg("hook")
+        // Running inside a Noyce-started chat must not make the hook stand down.
+        .env_remove("NOYCE_LAUNCH_HOOK")
         .env("NOYCE_HOME", home)
         .env("HOME", home)
         .env("USERPROFILE", home)
@@ -129,6 +131,8 @@ fn hook_prints_claude_decision_only_for_an_explicit_answer() {
         assert!(seen[0].starts_with("POST /api/v1/approvals "));
         assert!(seen[0].contains("Authorization: Bearer t0ken"));
         assert!(seen[0].contains("\"tool\":\"Bash\""));
+        // The console matches cards to chats by Noyce's id, never Claude's bare one.
+        assert!(seen[0].contains("\"session_id\":\"claude-code:sess-hook-1\""));
         // Only the redacted summary leaves the hook, never the raw secret or tool input.
         assert!(!seen[0].contains("abcdefghijklmnop"));
         assert!(!seen[0].contains("tool_input"));
