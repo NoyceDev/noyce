@@ -23,6 +23,8 @@
 
 Noyce, the open-source Agentic Development Environment(开源的智能体开发环境),是一款桌面应用,用来运行你已经在用的 AI 编码智能体:Claude Code、Codex、Antigravity、OpenCode 以及任何其他命令行智能体。每个智能体都有自己的 Git 工作树、分支和终端。你可以审查差异、创建拉取请求,还能在手机上继续操作。它运行在你自己的电脑上,无需账号即可开始,也没有遥测。编码由智能体及其服务商完成,Noyce 不会保存或替换你的服务商登录信息。
 
+**状态：** Noyce 还很新，变化很快。如果遇到问题，请[提交 issue](https://github.com/NoyceDev/noyce/issues/new/choose) 或在 [Discord](https://discord.gg/PbGx9hz766) 告诉我们。
+
 ## 为什么选择 Noyce
 
 - **每个智能体一个工作树。** 多个智能体并行工作,不会修改同一份检出。

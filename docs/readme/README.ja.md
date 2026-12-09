@@ -23,6 +23,8 @@
 
 Noyce, the open-source Agentic Development Environment(オープンソースのエージェント開発環境)は、すでに使っている AI コーディングエージェントを動かすデスクトップアプリです。対応するのは Claude Code、Codex、Antigravity、OpenCode と、その他の CLI エージェントです。各エージェントには専用の Git worktree、ブランチ、ターミナルが割り当てられます。差分をレビューし、プルリクエストを作成し、続きはスマートフォンから進められます。自分のコンピューター上で動作し、開始にアカウントは不要で、テレメトリもありません。コーディングはエージェントとそのプロバイダーが行い、Noyce がベンダーのサインイン情報を保存したり置き換えたりすることはありません。
 
+**ステータス:** Noyce はまだ新しく、急速に変化しています。問題があれば [issue を作成](https://github.com/NoyceDev/noyce/issues/new/choose)するか、[Discord](https://discord.gg/PbGx9hz766) でお知らせください。
+
 ## Noyce を選ぶ理由
 
 - **エージェントごとに 1 つの worktree。** 同じチェックアウトを編集せずに、エージェントを並行して動かせます。

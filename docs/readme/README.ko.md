@@ -23,6 +23,8 @@
 
 Noyce, the open-source Agentic Development Environment(오픈 소스 에이전트 개발 환경)는 이미 쓰고 있는 AI 코딩 에이전트를 실행하는 데스크톱 앱입니다. Claude Code, Codex, Antigravity, OpenCode와 그 밖의 모든 CLI 에이전트를 지원합니다. 각 에이전트는 자신만의 Git worktree, 브랜치, 터미널을 갖습니다. diff를 검토하고, 풀 리퀘스트를 열고, 나머지는 휴대폰에서 이어서 할 수 있습니다. 내 컴퓨터에서 실행되며, 시작할 때 계정이 필요 없고, 텔레메트리도 없습니다. 코딩은 에이전트와 그 제공업체가 하며, Noyce는 제공업체 로그인 정보를 저장하거나 대체하지 않습니다.
 
+**상태:** Noyce는 새 프로젝트이며 빠르게 바뀌고 있습니다. 문제가 생기면 [이슈를 열거나](https://github.com/NoyceDev/noyce/issues/new/choose) [Discord](https://discord.gg/PbGx9hz766)에서 알려 주세요.
+
 ## Noyce를 쓰는 이유
 
 - **에이전트마다 worktree 하나.** 같은 체크아웃을 건드리지 않고 에이전트를 병렬로 실행합니다.

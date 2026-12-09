@@ -23,6 +23,8 @@
 
 Noyce, the open-source Agentic Development Environment (entorno de desarrollo con agentes de código abierto), es una aplicación de escritorio que ejecuta los agentes de programación con IA que ya usas: Claude Code, Codex, Antigravity, OpenCode y cualquier otro agente de línea de comandos. Cada agente tiene su propio worktree de Git, su rama y su terminal. Revisas los diffs, abres la pull request y sigues desde el teléfono. Funciona en tu propio equipo, no necesita cuenta para empezar y no tiene telemetría. El agente y su proveedor hacen la programación; Noyce nunca guarda ni sustituye tu inicio de sesión del proveedor.
 
+**Estado:** Noyce es nuevo y cambia rápido. Si algo falla, [abre un issue](https://github.com/NoyceDev/noyce/issues/new/choose) o cuéntanos en [Discord](https://discord.gg/PbGx9hz766).
+
 ## Por qué Noyce
 
 - **Un worktree por agente.** Los agentes trabajan en paralelo sin editar la misma copia de trabajo.
