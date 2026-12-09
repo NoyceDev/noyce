@@ -33,7 +33,7 @@ type BrowserBridge = AnnotateBridge & {
   open(options: { paneId: string; workspaceKey: string; url: string; bounds: Bounds }): Promise<unknown>;
   navigate(url: string, paneId: string): Promise<string>;
   setBounds(bounds: Bounds, paneId: string): Promise<void>;
-  setVisible(visible: boolean, paneId: string): Promise<void>;
+  setVisible(visible: boolean, paneId: string): Promise<string | null | void>;
   state(paneId: string): Promise<Navigation>;
   history(action: 'back' | 'forward' | 'reload' | 'stop', paneId: string): Promise<void>;
   close(paneId: string): Promise<void>;
@@ -350,6 +350,7 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
   const [hits, setHits] = useState<Visit[]>([]);
   const [activeHit, setActiveHit] = useState(-1);
   const [navigation, setNavigation] = useState<Navigation>({ url: '', loading: false, canGoBack: false, canGoForward: false });
+  const [snapshot, setSnapshot] = useState('');
   const visibleRef = useRef(visible && native);
   visibleRef.current = visible && native;
   const reportUrl = useRef(onUrl);
@@ -425,7 +426,17 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
         && getComputedStyle(host.current!).visibility !== 'hidden' && !paneCovered(host.current!);
       const encoded = JSON.stringify(rect);
       if (encoded !== lastBounds) { lastBounds = encoded; void bridge.setBounds(rect, nativeId).catch(() => undefined); }
-      if (show !== lastVisible) { lastVisible = show; void bridge.setVisible(show, nativeId).catch(() => undefined); }
+      if (show !== lastVisible) {
+        lastVisible = show;
+        if (show) {
+          setSnapshot('');
+          void bridge.setVisible(true, nativeId).catch(() => undefined);
+        } else {
+          void bridge.setVisible(false, nativeId).then((url) => {
+            if (alive && lastVisible === false && typeof url === 'string' && url) setSnapshot(url);
+          }).catch(() => undefined);
+        }
+      }
     };
     const schedule = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(sync); };
     const resize = new ResizeObserver(schedule);
@@ -648,6 +659,7 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
     {note && <p className={`${noteInfo ? 'browser-info' : 'error'} browser-message`} role={noteInfo ? 'status' : 'alert'}>{note} <button type="button" className="btn sm" onClick={() => setNote('')}>Dismiss</button></p>}
     {error && <LoadError what="the page" reason={error} onRetry={(failedUrl || tab.url) ? () => void load(failedUrl || tab.url) : undefined} compact />}
     <div ref={host} className="browser-view-host" style={error ? { visibility: 'hidden' } : undefined}>
+      {snapshot && <img className="browser-view-snapshot" src={snapshot} alt="" draggable={false} />}
       {!tab.url && !started.current ? <p className="empty">Enter an address or search to start browsing.</p>
         : !bridge && <p className="empty">This device cannot embed the page because it lacks the isolated desktop browser. Open it in the system browser or use Noyce Desktop.</p>}
     </div>
