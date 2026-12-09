@@ -36,7 +36,7 @@ pub(super) async fn remote_device_action_handler(
         ));
     }
     let client = reqwest::Client::builder()
-        .https_only(true)
+        .https_only(crate::loopback_http::https_only())
         .timeout(std::time::Duration::from_secs(10))
         .build()
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;

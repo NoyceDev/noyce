@@ -81,7 +81,7 @@ pub(super) async fn auth_session_post_handler(
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
     let client = reqwest::Client::builder()
-        .https_only(true)
+        .https_only(crate::loopback_http::https_only())
         .timeout(std::time::Duration::from_secs(10))
         .build()
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
@@ -150,7 +150,7 @@ const OAUTH_TTL: std::time::Duration = std::time::Duration::from_secs(600);
 
 fn https_client() -> Result<reqwest::Client, StatusCode> {
     reqwest::Client::builder()
-        .https_only(true)
+        .https_only(crate::loopback_http::https_only())
         .timeout(std::time::Duration::from_secs(10))
         .build()
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)

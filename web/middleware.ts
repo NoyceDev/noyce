@@ -4,6 +4,13 @@ import { NextResponse, type NextRequest } from "next/server";
 
 const isDev = process.env.NODE_ENV !== "production";
 
+/**
+ * Test-only: loopback services the Remote harness (scripts/remote-harness) runs next to a
+ * production build. Unset in every deployment; anything that is not a loopback http or ws origin is ignored.
+ */
+const LOOPBACK_ORIGIN = /^(?:http|ws):\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d{2,5}$/;
+const testConnectSrc = (process.env.REMOTE_TEST_CONNECT_SRC ?? "").split(/\s+/).filter((origin) => LOOPBACK_ORIGIN.test(origin)).join(" ");
+
 /** What the app and website may load. Inline scripts are needed by Next.js and the theme bootstrap. */
 function contentSecurityPolicy(secure: boolean): string {
   const supabase = "https://*.supabase.co wss://*.supabase.co";
@@ -14,7 +21,7 @@ function contentSecurityPolicy(secure: boolean): string {
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob: https:",
     "font-src 'self' data:",
-    `connect-src 'self' ${supabase} ${relay}${isDev ? " ws://localhost:* http://localhost:*" : ""}`,
+    `connect-src 'self' ${supabase} ${relay}${isDev ? " ws://localhost:* http://localhost:*" : ""}${testConnectSrc ? ` ${testConnectSrc}` : ""}`,
     "media-src 'self' blob:",
     "worker-src 'self' blob:",
     "manifest-src 'self'",
