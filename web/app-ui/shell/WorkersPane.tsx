@@ -77,9 +77,10 @@ export function useWorkers(source: Source, chat: Chat): WorkersData {
   const folderPlans = plans === null ? null : plansForChat(plans, chat.id, chat.workspace);
   const active = (workers ?? []).some((w) => isActive(w.state)) || (folderPlans ?? []).some((p) => p.state === 'running');
   useEffect(() => {
-    const timer = window.setInterval(() => void reload(), active ? 3000 : 15000);
+    // A read that failed (a busy link) is tried again soon, so a row never stays at "Not loaded".
+    const timer = window.setInterval(() => void reload(), failed ? 4000 : active ? 3000 : 15000);
     return () => window.clearInterval(timer);
-  }, [reload, active]);
+  }, [reload, active, failed]);
   useRefreshOnReturn(() => void reload());
   useEffect(() => {
     const again = () => void reload();
