@@ -21,7 +21,7 @@ test('worker chat pane collapses Open as main chat label at <= 480px', () => {
 
 test('composer bar keeps right-alignment without dictate-btn, shrinks model-btn, and avoids 44px effort-btn inflation', () => {
   assert.doesNotMatch(css, /\.composer \.bar > \.grow\s*\{\s*display:\s*none;\s*\}/);
-  assert.match(css, /\.composer \.bar > \.model-btn\[aria-haspopup='menu'\]\s*\{\s*flex:\s*0 1 auto;/);
+  assert.match(css, /\.composer \.bar > \.model-btn\[aria-haspopup='menu'\]\s*\{\s*flex:\s*0 0 auto;/);
   assert.doesNotMatch(css, /\.composer \.bar > \.effort-btn\s*\{[^}]*44px/);
 });
 
