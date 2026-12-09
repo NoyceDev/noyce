@@ -820,24 +820,29 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           <div className="foot">Run-out times are estimates at your current pace.</div>
         </div>
       )}
-      {menu === 'folder' && (
-        <div className="menu" role="menu" aria-label="Folder" style={{ ...menuStyle, width: 320, maxHeight: 360, overflowY: 'auto' }}>
-          <div className="label">Run in</div>
-          {target?.ssh && <div className="foot">On {target.label} the agent runs in {target.ssh.folder}, the folder saved for that machine. To use another folder, add the machine again with it in a chat's Overview, under Devices.</div>}
-          {!target?.ssh && projects.length === 0 && <div className="foot">No recent project folders.</div>}
-          {projects.map((p) => (
-            <button key={p.folder} type="button" role="menuitemradio" aria-checked={p.folder === project} className="menu-item" data-active={p.folder === project} title={p.folder} onClick={() => { onProject?.(p); setMenu(null); }}>
-              <Icon name="folder" /><span className="grow ellipsis">{p.name}</span>
-            </button>
-          ))}
-          {onBrowse && (
-            <>
-              <hr />
-              <button type="button" className="menu-item" onClick={() => { setMenu(null); onBrowse(); }}><span className="grow">Browse folders...</span></button>
-            </>
-          )}
-        </div>
-      )}
+      {menu === 'folder' && (() => {
+        const recentProjects = projects.filter((p) => !p.archived).slice(0, 8);
+        return (
+          <div className="menu" role="menu" aria-label="Folder" style={{ ...menuStyle, width: 320, maxWidth: 'calc(100vw - 32px)', display: 'flex', flexDirection: 'column', maxHeight: 'min(360px, calc(100dvh - 16px))', overflowY: 'hidden' }}>
+            <div className="label" style={{ flex: '0 0 auto' }}>Run in</div>
+            <div style={{ flex: '1 1 auto', minHeight: 0, overflowY: 'auto' }}>
+              {target?.ssh && <div className="foot">On {target.label} the agent runs in {target.ssh.folder}, the folder saved for that machine. To use another folder, add the machine again with it in a chat's Overview, under Devices.</div>}
+              {!target?.ssh && recentProjects.length === 0 && <div className="foot">No recent project folders.</div>}
+              {recentProjects.map((p) => (
+                <button key={p.folder} type="button" role="menuitemradio" aria-checked={p.folder === project} className="menu-item" data-active={p.folder === project} title={p.folder} onClick={() => { onProject?.(p); setMenu(null); }}>
+                  <Icon name="folder" /><span className="grow ellipsis">{p.name}</span>
+                </button>
+              ))}
+            </div>
+            {onBrowse && (
+              <div style={{ flex: '0 0 auto' }}>
+                <hr />
+                <button type="button" className="menu-item" onClick={() => { setMenu(null); onBrowse(); }}><span className="grow">Browse folders...</span></button>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {menu === 'target' && (
         <div className="menu" role="menu" aria-label="Runs on" style={{ ...menuStyle, width: 280 }}>

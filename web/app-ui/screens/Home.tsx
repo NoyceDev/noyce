@@ -57,8 +57,9 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
   useDataChanged(source, ['projects'], () => setProjectsHeard((n) => n + 1));
   useEffect(() => {
     source.projects().then((list) => {
-      setProjects(list.filter((p) => !p.archived));
-      setFolder((f) => f ?? list[0] ?? null);
+      const active = list.filter((p) => !p.archived);
+      setProjects(active);
+      setFolder((f) => f ?? active[0] ?? null);
     }).catch(() => undefined);
   }, [source, projectsHeard]);
 
