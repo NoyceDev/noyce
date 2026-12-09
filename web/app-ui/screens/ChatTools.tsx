@@ -1,4 +1,4 @@
-import { attachmentPreviewKind, collectSessionSources } from '../shell/sources';
+import { attachmentPreviewKind, collectSessionSources, splitAttachmentsText } from '../shell/sources';
 import { OpenExternalFile } from '../ui/OpenExternalFile';
 import { openLink } from '../ui/links';
 import { isRemoteChat } from '../shell/RemoteSession';
@@ -1190,11 +1190,7 @@ export function FolderBrowser({ source, start, onPick, onClose }: { source: Sour
 export function splitAttachments(raw: string): { body: string; files: string[] } {
   // A message Noyce typed into Claude Code comes back as one paste. Show the words without the
   // wrapper (from any agent), and keep its closing tag from reading as the last file path.
-  const text = unwrapWholePaste(raw);
-  const at = text.lastIndexOf('\n\nAttached files:\n');
-  if (at < 0) return { body: text, files: [] };
-  const files = text.slice(at + 18).split('\n').map((l) => l.replace(/^- /, '').trim()).filter(Boolean);
-  return { body: text.slice(0, at), files };
+  return splitAttachmentsText(unwrapWholePaste(raw));
 }
 
 const IMAGE = /\.(png|jpe?g|gif|webp|bmp)$/i;
