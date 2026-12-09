@@ -753,6 +753,8 @@ async fn a_restart_finishes_or_fails_first_messages_it_cut_off() {
     let launch = |n: u32| {
         let request = LaunchRequest {
             agent: "generic-cli:stub".into(),
+            model: None,
+            effort: None,
             repo_path: rig.repo.to_string_lossy().into_owned(),
             branch: format!("worker/restart-{n}"),
         };

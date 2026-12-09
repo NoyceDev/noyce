@@ -364,6 +364,8 @@ pub(crate) type HostFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, String
 /// What the supervisor asks the host to start.
 pub(crate) struct LaunchRequest {
     pub(crate) agent: String,
+    pub(crate) model: Option<String>,
+    pub(crate) effort: Option<String>,
     pub(crate) repo_path: String,
     pub(crate) branch: String,
 }
@@ -480,7 +482,14 @@ impl Host for LiveHost {
     fn launch<'a>(&'a self, request: &'a LaunchRequest) -> HostFuture<'a, Launched> {
         Box::pin(async move {
             // The lead chat runs on an SSH target: the worker starts there, in its own worktree.
-            if let Some(started) = crate::ssh_host::scoped_launch(&self.db, &request.agent).await {
+            if let Some(started) = crate::ssh_host::scoped_launch(
+                &self.db,
+                &request.agent,
+                request.model.as_deref(),
+                request.effort.as_deref(),
+            )
+            .await
+            {
                 let (session_id, worktree) = started?;
                 return Ok(Launched {
                     session_id,
@@ -491,8 +500,8 @@ impl Host for LiveHost {
                 let launch = crate::api::LaunchSessionRequest {
                     agent: "generic-cli".to_owned(),
                     repo_path: request.repo_path.clone(),
-                    model: None,
-                    effort: None,
+                    model: request.model.clone(),
+                    effort: request.effort.clone(),
                     worktree: true,
                     worktree_branch: Some(request.branch.clone()),
                     profile_id: Some(profile.to_owned()),
@@ -518,6 +527,8 @@ impl Host for LiveHost {
                     json!({
                         "type": "launch",
                         "agent": request.agent,
+                        "model": request.model,
+                        "effort": request.effort,
                         "repo_path": request.repo_path,
                         "worktree": true,
                         "worktree_branch": request.branch,
@@ -1074,6 +1085,8 @@ impl Supervisor {
             .host
             .launch(&LaunchRequest {
                 agent: request.agent.clone(),
+                model: None,
+                effort: None,
                 repo_path: request.repo_path.clone(),
                 branch,
             })
