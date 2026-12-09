@@ -12,7 +12,7 @@ import { LoadError, SkRows } from '../ui/Skeleton';
 import { useRefreshOnReturn } from '../ui/live';
 import {
   PLAN_STATE, STEP_TITLES, actionsFor, agentOptionLabel, elapsedLabel, finishNote, isActive, limitLabel, planProgress, planWorkerStart,
-  planWorkerState, plansForFolder, stateBadge, stepBadge, workersRowStatus,
+  planWorkerState, plansForChat, stateBadge, stepBadge, workersRowStatus,
   type AgentChoice, type Plan, type PlanWorker, type Refusal, type Worker, type WorkerAction,
 } from '../ui/workers';
 
@@ -74,7 +74,7 @@ export function useWorkers(source: Source, chat: Chat): WorkersData {
     if (!problems.length) loaded.current = true;
   }, [source, leadId]);
   useEffect(() => { loaded.current = false; setWorkers(null); setAllPlans(null); setFailed(''); void reload(); }, [reload]);
-  const folderPlans = plans === null ? null : plansForFolder(plans, chat.workspace);
+  const folderPlans = plans === null ? null : plansForChat(plans, chat.id, chat.workspace);
   const active = (workers ?? []).some((w) => isActive(w.state)) || (folderPlans ?? []).some((p) => p.state === 'running');
   useEffect(() => {
     const timer = window.setInterval(() => void reload(), active ? 3000 : 15000);

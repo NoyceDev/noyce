@@ -170,6 +170,8 @@ export interface Plan {
   id: string;
   title: string;
   repo_path: string;
+  /** The chat the plan was started from; older plans have none. */
+  lead_id?: string | null;
   max_concurrency: number;
   budget_usd?: number | null;
   spent_usd: number;
@@ -226,11 +228,14 @@ export function planWorkerStart(plan: Plan, worker: PlanWorker): string {
 
 const folderKey = (path: string) => path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
 
-/** Plans for this chat's project folder. With no folder known, every plan shows rather than none. */
-export function plansForFolder(plans: Plan[], folder: string | undefined): Plan[] {
-  if (!folder) return plans;
-  const key = folderKey(folder);
-  return plans.filter((plan) => folderKey(plan.repo_path) === key);
+/**
+ * Plans that belong to this chat: the ones it started. Older plans with no recorded chat fall back
+ * to the chat's project folder, so another chat in the same folder never shows a plan that
+ * another chat started. With no folder known, those older plans all show.
+ */
+export function plansForChat(plans: Plan[], chatId: string, folder: string | undefined): Plan[] {
+  const key = folder ? folderKey(folder) : null;
+  return plans.filter((plan) => (plan.lead_id ? plan.lead_id === chatId : key === null || folderKey(plan.repo_path) === key));
 }
 
 /**
