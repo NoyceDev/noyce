@@ -521,7 +521,7 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
   // The protocol host says the turn is over. Only trust that against a message just sent when
   // the reading was taken after it: an older `busy: false` describes the turn before this one,
   // and acting on it hid the Working line and the Stop button for a whole poll interval.
-  const settled = setup?.busy === false && setup.at > (sentAt ?? 0);
+  const settled = Boolean(setup?.limitMessage) || (setup?.busy === false && setup.at > (sentAt ?? 0));
   const [toast, setToast, toastFading] = useTransientNotice();
   const mention = useMemo(() => mentionFiles(source, chat.id), [source, chat.id]);
 
@@ -1003,7 +1003,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
             onEndSession: () => setEndingApprovalSession(true),
           } : undefined}
           placeholder={isOffline ? 'Offline, read-only while your desktop is off' : 'Reply, @ to mention files, / for commands'}
-          running={chat.state === 'running' && !settled && !setup?.blocker}
+          running={chat.state === 'running' && !settled && !setup?.blocker && !setup?.limitMessage}
           sendBlocked={Boolean(setup?.blocker) || isOffline}
           onStop={() => void act(() => source.interrupt(chat.id), 'interrupt')}
           stopping={busy.busy('interrupt')}

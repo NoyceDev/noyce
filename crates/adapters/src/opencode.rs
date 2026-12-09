@@ -3,7 +3,8 @@
 use crate::{FileCtx, FileKind, ParsedBatch, SourceAdapter};
 use chrono::{DateTime, Utc};
 use noyce_core::{
-    AgentId, ChatEvent, ChatRole, Project, Session, SessionState, Surface, UsageRecord,
+    ActivityEvent, ActivityKind, AgentId, ChatEvent, ChatRole, Project, Session, SessionState,
+    Surface, UsageRecord,
     pricing::{TokenBreakdown, calculate_cost},
 };
 use serde_json::Value;
@@ -49,6 +50,7 @@ impl SourceAdapter for OpenCodeAdapter {
         let mut session_model = ctx.fallback_model.clone();
         let mut started_at: Option<DateTime<Utc>> = None;
         let mut last_event_at: Option<DateTime<Utc>> = None;
+        let mut session_state: Option<SessionState> = None;
         let mut seen_projects = HashSet::new();
 
         for (idx, raw_line) in text.lines().enumerate() {
@@ -172,6 +174,47 @@ impl SourceAdapter for OpenCodeAdapter {
                         }
                     }
                 }
+                "error" | "rate_limit" => {
+                    let is_limit =
+                        kind == "rate_limit" || crate::json_value_mentions_rate_limit(&val);
+                    session_state = Some(SessionState::Error);
+                    batch.activity_events.push(ActivityEvent {
+                        session_id: session_id.clone(),
+                        timestamp: ts,
+                        kind: if is_limit {
+                            ActivityKind::RateLimited
+                        } else {
+                            ActivityKind::Error
+                        },
+                        tool_name: session_model.clone(),
+                        summary_redacted: Some(if is_limit {
+                            "OpenCode rate limit reached".to_owned()
+                        } else {
+                            "OpenCode error".to_owned()
+                        }),
+                        duration_ms: None,
+                    });
+                }
+                _ if val.get("error").is_some() => {
+                    let is_limit = crate::json_value_mentions_rate_limit(&val);
+                    session_state = Some(SessionState::Error);
+                    batch.activity_events.push(ActivityEvent {
+                        session_id: session_id.clone(),
+                        timestamp: ts,
+                        kind: if is_limit {
+                            ActivityKind::RateLimited
+                        } else {
+                            ActivityKind::Error
+                        },
+                        tool_name: session_model.clone(),
+                        summary_redacted: Some(if is_limit {
+                            "OpenCode rate limit reached".to_owned()
+                        } else {
+                            "OpenCode error".to_owned()
+                        }),
+                        duration_ms: None,
+                    });
+                }
                 _ => {}
             }
         }
@@ -190,7 +233,9 @@ impl SourceAdapter for OpenCodeAdapter {
                 parent_session_id: None,
                 model: session_model,
                 title: None,
-                state: ctx.fallback_state.unwrap_or(SessionState::Idle),
+                state: session_state
+                    .or(ctx.fallback_state)
+                    .unwrap_or(SessionState::Idle),
                 pid: None,
                 started_at: start,
                 last_event_at: last,

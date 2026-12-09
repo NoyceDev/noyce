@@ -668,20 +668,7 @@ pub fn generation_usage(
 }
 
 fn step_mentions_resource_exhausted(obj: &serde_json::Map<String, Value>) -> bool {
-    for key in [
-        "content",
-        "error",
-        "error_message",
-        "message",
-        "status_message",
-    ] {
-        if let Some(text) = obj.get(key).and_then(Value::as_str)
-            && text.contains("RESOURCE_EXHAUSTED")
-        {
-            return true;
-        }
-    }
-    false
+    crate::json_map_mentions_rate_limit(obj)
 }
 
 /// Extracts the model name from `<USER_SETTINGS_CHANGE>` text:

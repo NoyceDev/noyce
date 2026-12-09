@@ -1124,6 +1124,11 @@ fn automatic_switch_allowed(
 }
 
 async fn route_limited(db: &Arc<Mutex<Database>>) {
+    let hosted = noyce_pty::list_active_sessions();
+    route_limited_with(db, &hosted).await;
+}
+
+async fn route_limited_with(db: &Arc<Mutex<Database>>, hosted: &[noyce_pty::SessionRecord]) {
     let normalize_quotas = |quotas: &mut Vec<noyce_core::QuotaSnapshot>| {
         for q in quotas.iter_mut() {
             let old = q.provider.clone();
@@ -1182,16 +1187,16 @@ async fn route_limited(db: &Arc<Mutex<Database>>) {
             continue;
         }
         let source_id = id.clone();
+        let hosted_snapshot = hosted.to_vec();
         let Ok(Some(source)) = store(db, move |db| {
             let sessions = db.list_active_sessions(1000)?;
-            let hosted = noyce_pty::list_active_sessions();
-            crate::remote::sync_conversation_bindings(db, &sessions, &hosted)?;
+            crate::remote::sync_conversation_bindings(db, &sessions, &hosted_snapshot)?;
             let Some(record) =
-                crate::remote::conversation_host(db, &source_id, &sessions, &hosted)?
+                crate::remote::conversation_host(db, &source_id, &sessions, &hosted_snapshot)?
             else {
                 return Ok(None);
             };
-            if crate::remote::active_conversation_id(db, &source_id, &sessions, &hosted)?
+            if crate::remote::active_conversation_id(db, &source_id, &sessions, &hosted_snapshot)?
                 != source_id
             {
                 return Ok(None);
@@ -2343,5 +2348,92 @@ mod tests {
         let db = busy_hosted_database().await;
         sweep_exited_hosts(&db, vec!["sweep-host".into()], |_| Some(false)).await;
         assert_eq!(swept_state(&db).await, "tool");
+    }
+
+    #[tokio::test]
+    async fn route_limited_processes_rate_limited_error_session_under_automatic_policy() {
+        let repo = tempfile::tempdir().expect("repo");
+        let now = chrono::Utc::now();
+        let project = noyce_core::Project::from_origin(None, &repo.path().to_string_lossy(), None);
+        let session = noyce_core::Session {
+            id: "antigravity:auto-route".into(),
+            agent: noyce_core::AgentId::Antigravity,
+            surface: noyce_core::Surface::Cli,
+            project_id: project.id.clone(),
+            parent_session_id: None,
+            model: Some("claude-sonnet-4-5".into()),
+            title: None,
+            state: noyce_core::SessionState::Error,
+            pid: None,
+            started_at: now - chrono::Duration::minutes(2),
+            last_event_at: now,
+        };
+        let checkpoint = noyce_store::SourceCheckpoint {
+            file_path: "auto-route.jsonl".into(),
+            last_read_offset: 0,
+            file_size: 0,
+            fingerprint: "auto-route".into(),
+            last_ingested_at: now,
+        };
+        let mut database = Database::open_in_memory().expect("db");
+        database
+            .commit_batch(
+                &[project],
+                &[session],
+                &[],
+                &[noyce_core::ActivityEvent {
+                    session_id: "antigravity:auto-route".into(),
+                    timestamp: now,
+                    kind: noyce_core::ActivityKind::RateLimited,
+                    tool_name: None,
+                    summary_redacted: Some("Individual quota reached".into()),
+                    duration_ms: None,
+                }],
+                &[],
+                &checkpoint,
+            )
+            .expect("commit");
+        database
+            .save_routing_policy(noyce_core::RoutingPolicy::Automatic)
+            .expect("automatic policy");
+        database
+            .bind_conversation_host("auto-route-host", "antigravity:auto-route")
+            .expect("bind");
+        database
+            .save_conversation_launch(
+                "auto-route-host",
+                "antigravity",
+                &repo.path().to_string_lossy(),
+                None,
+            )
+            .expect("launch");
+        let events = database.automation_events().expect("events");
+        let rate_event_id = events
+            .iter()
+            .find(|(_, sid, kind, _)| sid == "antigravity:auto-route" && kind == "rate_limited")
+            .map(|(id, _, _, _)| *id)
+            .expect("rate_limited event");
+        let db = Arc::new(Mutex::new(database));
+        let hosted = vec![noyce_pty::SessionRecord {
+            session_id: "auto-route-host".into(),
+            agent: "antigravity".into(),
+            repo_path: repo.path().to_string_lossy().into_owned(),
+            model: Some("claude-sonnet-4-5".into()),
+            host_pid: std::process::id(),
+            child_pid: std::process::id(),
+            port: 0,
+            token: "test-token".into(),
+            started_at: (now - chrono::Duration::minutes(2)).to_rfc3339(),
+            first_input_at: None,
+            native_id: Some("antigravity:auto-route".into()),
+        }];
+        route_limited_with(&db, &hosted).await;
+        let guard = db.lock().await;
+        assert!(
+            guard
+                .has_automation_notice(&format!("route:{rate_event_id}"))
+                .expect("notice"),
+            "route_limited must process rate_limited event under Automatic policy"
+        );
     }
 }

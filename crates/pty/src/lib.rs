@@ -1883,19 +1883,31 @@ async fn host_health_handler(
         .ok()
         .map(|output| native_turn_state(&state.agent, state.protocol, &output.screen_rows()))
         .unwrap_or_default();
+    let (limit_message, auth_failed) = state
+        .scrollback
+        .lock()
+        .ok()
+        .map_or((None, false), |output| {
+            (output.limit_message.clone(), output.auth_failed)
+        });
     Json(serde_json::json!({
         "ok": true,
         "session_id": state.session_id,
         "child_pid": state.child_pid,
         "setup": setup,
-        "limit_message": state.scrollback.lock().ok().and_then(|output| output.limit_message.clone()),
-        "auth_failed": state.scrollback.lock().ok().is_some_and(|output| output.auth_failed),
+        "limit_message": limit_message,
+        "auth_failed": auth_failed,
         // Only a protocol host knows this for certain; a PTY host reports null and the
         // daemon keeps reading the transcript for it.
-        "busy": state
-            .turn
-            .as_ref()
-            .map(|turn| turn.busy.load(Ordering::Relaxed)).or(native.busy),
+        "busy": if limit_message.is_some() || auth_failed {
+            Some(false)
+        } else {
+            state
+                .turn
+                .as_ref()
+                .map(|turn| turn.busy.load(Ordering::Relaxed))
+                .or(native.busy)
+        },
         "can_background": native.can_background,
         "native_queue": native.native_queue,
         "background_tasks": native.background_tasks,
@@ -2145,12 +2157,15 @@ fn limit_blocks_prompt(agent: &str, rows: &[String], has_limit_message: bool) ->
     let recent = screen_text_from_rows(rows);
     let limit_pos = [
         "individual quota reached",
+        "quota reached",
         "usage limit reached",
         "you've hit your limit",
+        "rate limit reached",
         "rate limit exceeded",
         "quota exceeded",
         "rate_limit_exceeded",
         "resource_exhausted",
+        "too many requests",
     ]
     .iter()
     .filter_map(|marker| recent.rfind(marker))

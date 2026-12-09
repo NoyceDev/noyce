@@ -982,6 +982,7 @@ fn render_notification(
             if let Some(error) = params.get("error") {
                 term.emit(&format!("\r\n[ERROR] {}\r\n", error_text(error)));
             }
+            *busy = false;
         }
         (Kind::Acp, "session/update") => {
             let update = params.get("update").unwrap_or(&Value::Null);
@@ -1680,5 +1681,23 @@ mod tests {
         assert_eq!(modes[0]["settings"]["model"], "m1");
         assert_eq!(modes[1]["mode"], "default");
         assert!(modes[2].is_null());
+    }
+
+    #[test]
+    fn codex_error_notification_clears_busy() {
+        let (tx, _) = broadcast::channel(8);
+        let term = Term {
+            scrollback: Arc::new(Mutex::new(Scrollback::new(4096))),
+            tx,
+        };
+        let mut busy = true;
+        render_notification(
+            Kind::Codex,
+            &term,
+            "error",
+            Some(&json!({"error": {"message": "Individual quota reached. Resets in 23m27s."}})),
+            &mut busy,
+        );
+        assert!(!busy, "error notification must clear busy state");
     }
 }
