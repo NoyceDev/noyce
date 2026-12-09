@@ -17,7 +17,7 @@
 
 <p align="center"><sub><a href="https://github.com/NoyceDev/noyce/blob/main/README.md">English</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.zh-CN.md">简体中文</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.ja.md">日本語</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.es.md">Español</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.pt-BR.md">Português (Brasil)</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.ko.md">한국어</a></sub></p>
 
-<p align="center"><a href="https://github.com/NoyceDev/noyce/releases/latest"><img src="media/hero.jpg" alt="Noyce 工作区:在同一个窗口里显示带额度提示的 Claude Code 对话、已修改文件、拉取请求和智能体图" width="960"></a></p>
+<p align="center"><a href="https://github.com/NoyceDev/noyce/releases/latest"><picture><source srcset="media/parallel.webp" type="image/webp"><img src="media/parallel.poster.jpg" alt="Claude Code、Codex 和 Antigravity 的聊天在同一窗口中并排运行，随后 Claude Code 接近上限，一键把任务交给 Codex" width="960"></picture></a></p>
 
 ## Noyce 是什么
 
@@ -73,38 +73,6 @@ Windows 安装程序没有 Authenticode 签名,SmartScreen 可能会提示警告
 <tr>
 <td width="40%" valign="top">
 
-<h3>工作区、编辑器与终端</h3>
-
-把面板排成网格,用 Quick Open 跳到任意文件,在 Monaco 里编辑,并在对话旁边的工作区终端里运行命令。
-
-<a href="https://noyce.dev/docs">了解更多</a>
-
-</td>
-<td width="60%">
-
-<picture><source srcset="media/workspace.webp" type="image/webp"><img src="media/workspace.poster.jpg" alt="用 Quick Open 把文件打开到编辑器里,下方是工作区终端" width="100%"></picture>
-
-</td>
-</tr>
-<tr>
-<td width="40%" valign="top">
-
-<h3>Git 面板</h3>
-
-无需离开 Noyce,就能暂存更改、写提交说明并提交。分支、暂存栈和最近提交都在同一个面板里。
-
-<a href="https://noyce.dev/docs">了解更多</a>
-
-</td>
-<td width="60%">
-
-<picture><source srcset="media/git.webp" type="image/webp"><img src="media/git.poster.jpg" alt="在 Git 面板里暂存一个已修改的文件,并带说明提交" width="100%"></picture>
-
-</td>
-</tr>
-<tr>
-<td width="40%" valign="top">
-
 <h3>额度与自动切换</h3>
 
 Claude Code 的额度快用完了。按一下,对话就会带着目标和已修改文件的简短说明转到 Codex。
@@ -115,6 +83,22 @@ Claude Code 的额度快用完了。按一下,对话就会带着目标和已修�
 <td width="60%">
 
 <picture><source srcset="media/limits.webp" type="image/webp"><img src="media/limits.poster.jpg" alt="在额度提示上按下 Switch to Codex,对话随后由 Codex 继续" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>工作者</h3>
+
+把任务的一部分交给其他智能体。每个工作者在自己的工作树中运行,前一批完成后 Noyce 会启动下一批。
+
+<a href="https://noyce.dev/docs">了解更多</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/workers.webp" type="image/webp"><img src="media/workers.poster.jpg" alt="工作者面板和用于把任务分给其他智能体的 New plan 按钮" width="100%"></picture>
 
 </td>
 </tr>
@@ -153,6 +137,60 @@ Claude Code 的额度快用完了。按一下,对话就会带着目标和已修�
 <tr>
 <td width="40%" valign="top">
 
+<h3>手机遥控</h3>
+
+你的电脑在线时,可以通过端到端加密中继,在手机或任何浏览器上打开同一个工作区。
+
+<a href="https://noyce.dev/docs">了解更多</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/phone.webp" type="image/webp"><img src="media/phone.poster.jpg" alt="手机上的 Noyce 工作区:打开一个对话,并在额度提示上按下 Switch to Codex" width="100%"></picture>
+
+</td>
+</tr>
+</table>
+
+<details>
+<summary><b>更多功能</b></summary>
+
+<table>
+<tr>
+<td width="40%" valign="top">
+
+<h3>工作区、编辑器与终端</h3>
+
+把面板排成网格,用 Quick Open 跳到任意文件,在 Monaco 里编辑,并在对话旁边的工作区终端里运行命令。
+
+<a href="https://noyce.dev/docs">了解更多</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/workspace.webp" type="image/webp"><img src="media/workspace.poster.jpg" alt="用 Quick Open 把文件打开到编辑器里,下方是工作区终端" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>Git 面板</h3>
+
+无需离开 Noyce,就能暂存更改、写提交说明并提交。分支、暂存栈和最近提交都在同一个面板里。
+
+<a href="https://noyce.dev/docs">了解更多</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/git.webp" type="image/webp"><img src="media/git.poster.jpg" alt="在 Git 面板里暂存一个已修改的文件,并带说明提交" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
 <h3>智能体图</h3>
 
 用图的形式查看回合、工具调用和子智能体,并找到正在等你回应的请求。
@@ -163,22 +201,6 @@ Claude Code 的额度快用完了。按一下,对话就会带着目标和已修�
 <td width="60%">
 
 <picture><source srcset="media/graph.webp" type="image/webp"><img src="media/graph.poster.jpg" alt="智能体图占满窗口,其中有一个等待回应的权限请求" width="100%"></picture>
-
-</td>
-</tr>
-<tr>
-<td width="40%" valign="top">
-
-<h3>工作者</h3>
-
-把任务的一部分交给其他智能体。每个工作者在自己的工作树中运行,前一批完成后 Noyce 会启动下一批。
-
-<a href="https://noyce.dev/docs">了解更多</a>
-
-</td>
-<td width="60%">
-
-<picture><source srcset="media/workers.webp" type="image/webp"><img src="media/workers.poster.jpg" alt="工作者面板和用于把任务分给其他智能体的 New plan 按钮" width="100%"></picture>
 
 </td>
 </tr>
@@ -310,22 +332,6 @@ Claude Code 的额度快用完了。按一下,对话就会带着目标和已修�
 
 </td>
 </tr>
-<tr>
-<td width="40%" valign="top">
-
-<h3>手机遥控</h3>
-
-你的电脑在线时,可以通过端到端加密中继,在手机或任何浏览器上打开同一个工作区。
-
-<a href="https://noyce.dev/docs">了解更多</a>
-
-</td>
-<td width="60%">
-
-<picture><source srcset="media/phone.webp" type="image/webp"><img src="media/phone.poster.jpg" alt="手机上的 Noyce 工作区:打开一个对话,并在额度提示上按下 Switch to Codex" width="100%"></picture>
-
-</td>
-</tr>
 </table>
 
 ### 其他功能
@@ -337,6 +343,8 @@ Claude Code 的额度快用完了。按一下,对话就会带着目标和已修�
 - **浏览器面板与 Annotate。** 在桌面应用中,可在页面上标注笔记,并连同截图和元素代码一起发给智能体。
 - **远程主机。** 用 `noyce host` 注册无界面主机,或通过 SSH 运行智能体。
 - **`noyce` 命令行。** 用脚本控制工作树、会话、工作者、计划任务和浏览器。
+
+</details>
 
 ## 支持的智能体
 

@@ -20,6 +20,10 @@ Noyce is licensed under the Apache License 2.0. Read [`AGENTS.md`](../AGENTS.md)
 
 Sign off every commit with `git commit -s`. This certifies the [DCO](https://developercertificate.org/): you wrote the change or have the right to submit it under Apache-2.0. Pull requests with unsigned commits are not merged.
 
+## Contributor License Agreement
+
+First-time contributors also sign the [Contributor License Agreement](CLA.md). The CLA Assistant bot comments on your first pull request with a link; signing with your GitHub account covers that and every later contribution. You keep ownership of your work. Pull requests are merged only after the CLA check passes.
+
 ## Style
 
 No emojis anywhere (code, docs, UI, commits). Fixtures must be anonymized with the script named in [`AGENTS.md`](../AGENTS.md); never commit raw personal logs.

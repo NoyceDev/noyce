@@ -17,7 +17,7 @@
 
 <p align="center"><sub><a href="https://github.com/NoyceDev/noyce/blob/main/README.md">English</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.zh-CN.md">简体中文</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.ja.md">日本語</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.es.md">Español</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.pt-BR.md">Português (Brasil)</a> | <a href="https://github.com/NoyceDev/noyce/blob/main/docs/readme/README.ko.md">한국어</a></sub></p>
 
-<p align="center"><a href="https://github.com/NoyceDev/noyce/releases/latest"><img src="media/hero.jpg" alt="Noyce 작업 공간: 한도 알림이 뜬 Claude Code 채팅, 변경된 파일, 풀 리퀘스트, 에이전트 그래프가 한 창에 보인다" width="960"></a></p>
+<p align="center"><a href="https://github.com/NoyceDev/noyce/releases/latest"><picture><source srcset="media/parallel.webp" type="image/webp"><img src="media/parallel.poster.jpg" alt="Claude Code, Codex, Antigravity 채팅이 한 창에 나란히 열리고, 한도에 가까워진 Claude Code가 클릭 한 번으로 Codex에 작업을 넘긴다" width="960"></picture></a></p>
 
 ## Noyce란
 
@@ -73,38 +73,6 @@ Windows 설치 프로그램에는 Authenticode 서명이 없어서 SmartScreen�
 <tr>
 <td width="40%" valign="top">
 
-<h3>작업 공간, 편집기, 터미널</h3>
-
-패널을 격자로 배치하고, Quick Open으로 어떤 파일이든 열고, Monaco에서 편집하고, 채팅 옆의 작업 공간 터미널에서 명령을 실행합니다.
-
-<a href="https://noyce.dev/docs">자세히 보기</a>
-
-</td>
-<td width="60%">
-
-<picture><source srcset="media/workspace.webp" type="image/webp"><img src="media/workspace.poster.jpg" alt="Quick Open으로 파일을 편집기에서 열고, 아래에 작업 공간 터미널이 있는 모습" width="100%"></picture>
-
-</td>
-</tr>
-<tr>
-<td width="40%" valign="top">
-
-<h3>Git 패널</h3>
-
-Noyce를 떠나지 않고 변경 사항을 스테이징하고, 커밋 메시지를 쓰고, 커밋합니다. 브랜치, 스태시, 최근 커밋도 같은 패널에 있습니다.
-
-<a href="https://noyce.dev/docs">자세히 보기</a>
-
-</td>
-<td width="60%">
-
-<picture><source srcset="media/git.webp" type="image/webp"><img src="media/git.poster.jpg" alt="Git 패널에서 변경된 파일을 스테이징하고 메시지와 함께 커밋하는 모습" width="100%"></picture>
-
-</td>
-</tr>
-<tr>
-<td width="40%" valign="top">
-
 <h3>한도와 대체 실행</h3>
 
 Claude Code가 한도에 가까워졌습니다. 한 번 누르면 목표와 변경된 파일을 담은 짧은 요약과 함께 채팅이 Codex로 넘어갑니다.
@@ -115,6 +83,22 @@ Claude Code가 한도에 가까워졌습니다. 한 번 누르면 목표와 변�
 <td width="60%">
 
 <picture><source srcset="media/limits.webp" type="image/webp"><img src="media/limits.poster.jpg" alt="한도 알림에서 Switch to Codex를 누르면 채팅이 Codex로 이어지는 모습" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>워커</h3>
+
+작업의 일부를 다른 에이전트에게 맡깁니다. 각 워커는 자신의 worktree에서 실행되고, 앞선 워커가 끝나면 Noyce가 다음 워커를 시작합니다.
+
+<a href="https://noyce.dev/docs">자세히 보기</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/workers.webp" type="image/webp"><img src="media/workers.poster.jpg" alt="작업의 일부를 다른 에이전트에게 맡기는 워커 패널과 New plan 버튼" width="100%"></picture>
 
 </td>
 </tr>
@@ -153,6 +137,60 @@ Noyce를 떠나지 않고 풀 리퀘스트의 상태, 검사, 검토 스레드�
 <tr>
 <td width="40%" valign="top">
 
+<h3>휴대폰 원격 제어</h3>
+
+컴퓨터가 온라인인 동안 종단간 암호화 릴레이를 통해 휴대폰이나 모든 브라우저에서 같은 작업 공간을 엽니다.
+
+<a href="https://noyce.dev/docs">자세히 보기</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/phone.webp" type="image/webp"><img src="media/phone.poster.jpg" alt="휴대폰에서 본 Noyce 작업 공간: 채팅을 열고 한도 알림에서 Switch to Codex를 누른다" width="100%"></picture>
+
+</td>
+</tr>
+</table>
+
+<details>
+<summary><b>더 많은 기능</b></summary>
+
+<table>
+<tr>
+<td width="40%" valign="top">
+
+<h3>작업 공간, 편집기, 터미널</h3>
+
+패널을 격자로 배치하고, Quick Open으로 어떤 파일이든 열고, Monaco에서 편집하고, 채팅 옆의 작업 공간 터미널에서 명령을 실행합니다.
+
+<a href="https://noyce.dev/docs">자세히 보기</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/workspace.webp" type="image/webp"><img src="media/workspace.poster.jpg" alt="Quick Open으로 파일을 편집기에서 열고, 아래에 작업 공간 터미널이 있는 모습" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
+<h3>Git 패널</h3>
+
+Noyce를 떠나지 않고 변경 사항을 스테이징하고, 커밋 메시지를 쓰고, 커밋합니다. 브랜치, 스태시, 최근 커밋도 같은 패널에 있습니다.
+
+<a href="https://noyce.dev/docs">자세히 보기</a>
+
+</td>
+<td width="60%">
+
+<picture><source srcset="media/git.webp" type="image/webp"><img src="media/git.poster.jpg" alt="Git 패널에서 변경된 파일을 스테이징하고 메시지와 함께 커밋하는 모습" width="100%"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="top">
+
 <h3>에이전트 그래프</h3>
 
 턴, 도구 호출, 하위 에이전트를 그래프로 보고, 내 응답을 기다리는 요청을 찾아냅니다.
@@ -163,22 +201,6 @@ Noyce를 떠나지 않고 풀 리퀘스트의 상태, 검사, 검토 스레드�
 <td width="60%">
 
 <picture><source srcset="media/graph.webp" type="image/webp"><img src="media/graph.poster.jpg" alt="창 전체를 채운 에이전트 그래프와 응답이 필요한 권한 요청" width="100%"></picture>
-
-</td>
-</tr>
-<tr>
-<td width="40%" valign="top">
-
-<h3>워커</h3>
-
-작업의 일부를 다른 에이전트에게 맡깁니다. 각 워커는 자신의 worktree에서 실행되고, 앞선 워커가 끝나면 Noyce가 다음 워커를 시작합니다.
-
-<a href="https://noyce.dev/docs">자세히 보기</a>
-
-</td>
-<td width="60%">
-
-<picture><source srcset="media/workers.webp" type="image/webp"><img src="media/workers.poster.jpg" alt="작업의 일부를 다른 에이전트에게 맡기는 워커 패널과 New plan 버튼" width="100%"></picture>
 
 </td>
 </tr>
@@ -310,22 +332,6 @@ MCP 서버 목록을 하나만 관리하면, 어떤 에이전트가 실행하는
 
 </td>
 </tr>
-<tr>
-<td width="40%" valign="top">
-
-<h3>휴대폰 원격 제어</h3>
-
-컴퓨터가 온라인인 동안 종단간 암호화 릴레이를 통해 휴대폰이나 모든 브라우저에서 같은 작업 공간을 엽니다.
-
-<a href="https://noyce.dev/docs">자세히 보기</a>
-
-</td>
-<td width="60%">
-
-<picture><source srcset="media/phone.webp" type="image/webp"><img src="media/phone.poster.jpg" alt="휴대폰에서 본 Noyce 작업 공간: 채팅을 열고 한도 알림에서 Switch to Codex를 누른다" width="100%"></picture>
-
-</td>
-</tr>
 </table>
 
 ### 그 밖의 기능
@@ -337,6 +343,8 @@ MCP 서버 목록을 하나만 관리하면, 어떤 에이전트가 실행하는
 - **브라우저 패널과 Annotate.** 데스크톱 앱에서 페이지에 메모를 고정하고, 스크린샷과 요소 코드와 함께 에이전트에게 보냅니다.
 - **원격 호스트.** `noyce host`로 헤드리스 호스트를 등록하거나 SSH로 에이전트를 실행합니다.
 - **`noyce` CLI.** worktree, 세션, 워커, 일정, 브라우저를 스크립트로 제어합니다.
+
+</details>
 
 ## 지원하는 에이전트
 
