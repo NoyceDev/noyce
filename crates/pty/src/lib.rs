@@ -1075,6 +1075,11 @@ impl Scrollback {
 #[derive(Debug, Deserialize)]
 struct WsQuery {
     token: Option<String>,
+    initial: Option<bool>,
+}
+
+fn should_send_initial(query: &WsQuery) -> bool {
+    query.initial.unwrap_or(true)
 }
 
 /// What a protocol-mode driver lets the host do while a turn is in flight: see that one is
@@ -2689,6 +2694,7 @@ async fn host_stream_handler(
     if !valid_loopback_headers(&headers) {
         return StatusCode::FORBIDDEN.into_response();
     }
+    let send_initial = should_send_initial(&query);
     let token = query.token.or_else(|| {
         headers
             .get("authorization")
@@ -2704,11 +2710,15 @@ async fn host_stream_handler(
     let input_tx = state.input_tx.clone();
     let resize = state.resize.clone();
     let mut rx = state.output_tx.subscribe();
-    let initial_bytes = state
-        .scrollback
-        .lock()
-        .map(|sb| sb.bytes())
-        .unwrap_or_default();
+    let initial_bytes = if send_initial {
+        state
+            .scrollback
+            .lock()
+            .map(|sb| sb.bytes())
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
 
     ws.on_upgrade(move |mut socket: WebSocket| async move {
         if !initial_bytes.is_empty() {
@@ -5704,6 +5714,14 @@ mod launch_effort_tests {
             .expect("dedup ok");
         assert!(rx.try_recv().is_err());
         server.abort();
+    }
+
+    #[test]
+    fn ws_query_initial_flag_defaults_true_and_parses_false() {
+        let default_q: WsQuery = serde_json::from_str("{}").expect("empty");
+        assert!(should_send_initial(&default_q));
+        let false_q: WsQuery = serde_json::from_str(r#"{"initial":false}"#).expect("false");
+        assert!(!should_send_initial(&false_q));
     }
 }
 
