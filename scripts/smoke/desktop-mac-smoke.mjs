@@ -116,9 +116,19 @@ try {
 } finally {
   try { sh('screencapture', ['-x', path.join(out, '9-final.png')]); } catch { /* best effort */ }
   await browser?.close().catch(() => {});
-  try { process.kill(-child.pid); } catch { /* already gone */ }
+  // Stop the app and everything it started (helpers, the daemon). On arm64 runners 2.1.1 outlived
+  // SIGTERM and the live child kept this script from exiting, so escalate and say so in the log.
+  const alive = () => { try { process.kill(-child.pid, 0); return true; } catch { return false; } };
+  try { process.kill(-child.pid, 'SIGTERM'); } catch { /* already gone */ }
+  for (let i = 0; i < 20 && alive(); i++) await sleep(500);
+  if (alive()) {
+    console.log('NOTE: the desktop app ignored SIGTERM for 10 s; sending SIGKILL');
+    try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ }
+  }
+  child.unref();
 }
 
 writeFileSync(path.join(out, 'result.txt'), failures.length ? failures.join('\n') : 'all checks passed');
 if (failures.length) { console.error(`${failures.length} check(s) failed`); process.exit(1); }
 console.log('all macOS desktop checks passed');
+process.exit(0);

@@ -253,7 +253,7 @@ pub fn redact_summary(tool_name: &str, raw_detail: &str) -> String {
         }
 
         if let Some((k, v)) = trimmed.split_once('=')
-            && (is_sensitive_env_key(k) || looks_like_secret_token(v))
+            && sensitive_assignment(k, v)
         {
             tokens_out.push(format!("{k}=<REDACTED>"));
             continue;
@@ -316,8 +316,7 @@ pub fn redact_chat_content(raw: &str) -> String {
             mask_next = true;
             None
         } else if let Some((key, value)) = trimmed.split_once('=') {
-            (is_sensitive_env_key(key) || looks_like_secret_token(value))
-                .then(|| format!("{key}=<REDACTED>"))
+            sensitive_assignment(key, value).then(|| format!("{key}=<REDACTED>"))
         } else {
             looks_like_secret_token(trimmed).then(|| "<REDACTED>".to_owned())
         };
@@ -372,16 +371,71 @@ fn looks_like_secret_token(val: &str) -> bool {
         return true;
     }
 
-    // Long contiguous non-path token (>36 chars without slashes or spaces) with mixed char classes
-    if s.len() >= 36 && !s.contains('/') && !s.contains('\\') {
-        let has_alpha = s.chars().any(|c| c.is_ascii_alphabetic());
-        let has_digit = s.chars().any(|c| c.is_ascii_digit());
-        if has_alpha && has_digit {
+    // A long random-looking key: only base64/url-safe characters (code has braces, colons,
+    // commas), and either mixed case with digits or long hex. Snake-case names, UUIDs and commit
+    // hashes do not qualify.
+    if s.len() >= 36 && !looks_like_identifier(s) {
+        let key_chars = s
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '+' | '=' | '.'));
+        let upper = s.chars().any(|c| c.is_ascii_uppercase());
+        let lower = s.chars().any(|c| c.is_ascii_lowercase());
+        let digit = s.chars().any(|c| c.is_ascii_digit());
+        let long_hex = s.len() > 40 && s.chars().all(|c| c.is_ascii_hexdigit());
+        if key_chars && ((upper && lower && digit) || long_hex) {
             return true;
         }
     }
 
     false
+}
+
+/// The value of a `KEY=value` pair is worth hiding only if it is a literal that could be a
+/// secret: not a number, flag, variable reference (`$x`, `%X%`, `{x}`) or code expression.
+fn literal_secret_value(value: &str) -> bool {
+    let v = value.trim_matches(|c: char| matches!(c, '\'' | '"' | '`'));
+    !v.is_empty()
+        && !v.starts_with(['$', '%', '{', '<', '(', '[', '@'])
+        && !v.chars().all(|c| c.is_ascii_digit() || c == '.')
+        && !v.contains(['(', ')', '{', '}'])
+}
+
+/// `NAME` in `NAME=value` that names a secret. JSX/HTML attributes and parameters such as
+/// `key=`, `onKeyDown=` or `max_tokens=` only count when their value is a literal secret.
+fn sensitive_assignment(key: &str, value: &str) -> bool {
+    let key = key.trim_start_matches(['$', '-']);
+    let key = key.rsplit(':').next().unwrap_or(key);
+    (is_sensitive_env_key(key) && literal_secret_value(value)) || looks_like_secret_token(value)
+}
+
+/// Session ids, commit hashes and names built from them (`claude-code:<uuid>`,
+/// `<uuid>.jsonl`): every part is a UUID, lowercase hex, or a short lowercase word.
+/// These are not secrets, and hiding them breaks commands like `claude --resume <id>`.
+fn looks_like_identifier(s: &str) -> bool {
+    let hex = |part: &str| {
+        part.chars()
+            .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+    };
+    let uuid = |part: &str| {
+        let groups: Vec<&str> = part.split('-').collect();
+        groups.iter().map(|g| g.len()).eq([8, 4, 4, 4, 12]) && groups.iter().all(|g| hex(g))
+    };
+    let word = |part: &str| {
+        part.len() <= 20
+            && part
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+    };
+    let mut saw_id = false;
+    for part in s.split([':', '.', '@']) {
+        // Hex up to a SHA-1 commit; longer hex (64-char keys) stays redacted.
+        if uuid(part) || ((7..=40).contains(&part.len()) && hex(part)) {
+            saw_id = true;
+        } else if !word(part) {
+            return false;
+        }
+    }
+    saw_id
 }
 
 /// A Discord bot token: base64 user id, a timestamp part and an HMAC, joined by dots.
@@ -508,6 +562,34 @@ only data"
     }
 
     #[test]
+    fn keeps_session_ids_and_commit_hashes() {
+        for text in [
+            "claude --resume 9c6b9c0a-6757-4695-bba7-857998396e00",
+            "claude-code:9c6b9c0a-6757-4695-bba7-857998396e00",
+            "9c6b9c0a-6757-4695-bba7-857998396e00.jsonl",
+            "git show 5db7705b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f",
+        ] {
+            assert_eq!(redact_chat_content(text), text);
+        }
+        for text in [
+            "max_tokens=4096",
+            "<li key={item.id} onKeyDown={handle}>",
+            "$env:GH_TOKEN=$token",
+            "style={{ gridTemplateColumns: 'minmax(0,1fr)' }}",
+            "a_very_long_snake_case_function_name_v2_for_tests",
+        ] {
+            assert_eq!(redact_chat_content(text), text);
+        }
+        assert!(redact_chat_content("API_KEY=hunter2hunter2").contains("API_KEY=<REDACTED>"));
+        let key = "a".repeat(32) + &"0123456789abcdef".repeat(2);
+        assert!(redact_chat_content(&key).contains("<REDACTED>"));
+        assert!(
+            redact_chat_content("sk-ant-9c6b9c0a-6757-4695-bba7-857998396e00")
+                .contains("<REDACTED>")
+        );
+    }
+
+    #[test]
     fn redacts_discord_bot_tokens() {
         let token = concat!(
             "MTk4NjIyNDgzNDcxOTI1MjQ4",
@@ -543,7 +625,7 @@ only data"
 
     #[test]
     fn collapses_whitespace_and_truncates_to_120_chars() {
-        let long_arg = "a".repeat(200);
+        let long_arg = "z".repeat(200);
         let s = redact_summary("read_file", &format!("path/to/\n\t{long_arg}"));
         assert!(s.chars().count() <= 120);
         assert!(!s.contains('\n'));

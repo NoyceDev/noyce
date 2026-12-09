@@ -337,6 +337,18 @@ impl Database {
         Ok(())
     }
 
+    /// Records `cwd` only for a session with no folder yet.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the update fails.
+    pub fn record_missing_session_cwd(&self, session_id: &str, cwd: &str) -> Result<(), Error> {
+        self.conn.execute(
+            "UPDATE session SET cwd = ?2 WHERE id = ?1 AND cwd IS NULL",
+            params![session_id, cwd],
+        )?;
+        Ok(())
+    }
+
     /// Records the folder seen in a session's log, unless it is a subfolder of the folder already
     /// recorded: an agent that runs `cd docs` is still working in the folder its chat started in,
     /// so the Files tab, links and resume stay rooted there.
@@ -357,6 +369,71 @@ impl Database {
             return Ok(());
         }
         self.record_session_cwd(session_id, cwd)
+    }
+
+    /// Moves each Claude Code chat's folder back to the one it started in, from its transcript's
+    /// `projects/<encoded>/` directory. Older builds recorded the folder the agent last `cd`-ed
+    /// into, so `claude --resume` ran elsewhere and found no conversation. A folder with no match
+    /// is taken from a subagent of the chat that does match, else left alone. The saved launch
+    /// folder of a conversation Noyce already continued moves with it. Returns rows changed.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if a read or update fails.
+    pub fn repair_claude_start_folders(&self) -> Result<usize, Error> {
+        // Transcript directory by native id, for main (not subagent) Claude logs.
+        let mut folders = std::collections::HashMap::new();
+        let files: Vec<String> = self
+            .conn
+            .prepare(
+                "SELECT file_path FROM source_file
+                 WHERE file_path LIKE '%projects%.jsonl' AND file_path NOT LIKE '%subagents%'",
+            )?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        for file in &files {
+            let parts: Vec<&str> = file.split(['/', '\\']).collect();
+            if let (Some(at), Some(name)) = (
+                parts.iter().rposition(|part| *part == "projects"),
+                parts.last().and_then(|name| name.strip_suffix(".jsonl")),
+            ) && let Some(dir) = parts.get(at + 1)
+            {
+                folders.insert(format!("claude-code:{name}"), (*dir).to_owned());
+            }
+        }
+        let rows: Vec<(String, String)> = self
+            .conn
+            .prepare("SELECT id, cwd FROM session WHERE agent = 'claude-code' AND cwd IS NOT NULL")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        let mut changed = 0;
+        for (id, cwd) in rows {
+            let Some(encoded) = folders.get(&id) else {
+                continue;
+            };
+            let start = match noyce_core::claude_start_folder(&cwd, encoded) {
+                Some(start) if start == cwd => continue,
+                Some(start) => Some(start.to_owned()),
+                None => self
+                    .conn
+                    .prepare(
+                        "SELECT cwd FROM session WHERE parent_session_id = ?1 AND cwd IS NOT NULL",
+                    )?
+                    .query_map([&id], |r| r.get::<_, String>(0))?
+                    .filter_map(Result::ok)
+                    .find_map(|child| {
+                        noyce_core::claude_start_folder(&child, encoded).map(str::to_owned)
+                    }),
+            };
+            let Some(start) = start else { continue };
+            self.record_session_cwd(&id, &start)?;
+            self.conn.execute(
+                "UPDATE conversation_member SET repo = ?3
+                 WHERE conversation_id = ?1 AND agent = 'claude-code' AND repo = ?2",
+                params![self.conversation_id(&id)?, cwd, start],
+            )?;
+            changed += 1;
+        }
+        Ok(changed)
     }
 
     /// Sessions that ran in exactly `folder` (separators and case ignored) and started at or
@@ -1657,5 +1734,66 @@ mod observed_cwd_tests {
             .expect("moved");
         assert_eq!(cwd(&db).as_deref(), Some(r"D:\other"));
         assert!(!super::folder_within("C:/repository", "C:/repo"));
+    }
+
+    #[test]
+    fn claude_chats_move_back_to_the_folder_they_started_in() {
+        let db = Database::open_in_memory().expect("db");
+        let fytt = r"\\wsl.localhost\U\home\a\FYTT";
+        let elsewhere = r"\\wsl.localhost\U\mnt\c\gnomcode";
+        let project = noyce_core::Project::from_origin(None, fytt, None);
+        db.conn
+            .execute(
+                "INSERT INTO project(id,canonical_key,repo_root,name) VALUES (?1,?2,?3,'p')",
+                rusqlite::params![project.id, project.canonical_key, project.repo_root],
+            )
+            .ok();
+        for (id, parent, cwd) in [
+            ("claude-code:main", None, elsewhere),
+            (
+                "claude-code:agent-x",
+                Some("claude-code:main"),
+                r"\\wsl.localhost\U\home\a\FYTT\backend",
+            ),
+            (
+                "claude-code:sub",
+                None,
+                r"\\wsl.localhost\U\home\a\FYTT\web\src",
+            ),
+        ] {
+            db.conn
+                .execute(
+                    "INSERT INTO session(id,agent,surface,project_id,parent_session_id,state,started_at,last_event_at,cwd) VALUES (?1,'claude-code','cli',?2,?3,'idle','2026-11-11T00:00:00Z','2026-11-11T00:00:00Z',?4)",
+                    rusqlite::params![id, project.id, parent, cwd],
+                )
+                .expect("session");
+        }
+        for name in ["main", "sub"] {
+            db.conn
+                .execute(
+                    "INSERT INTO source_file(file_path,last_read_offset,file_size,fingerprint,last_ingested_at) VALUES (?1,0,0,'0:0','2026-11-11T00:00:00Z')",
+                    [format!(r"\\wsl.localhost\U\home\a\.claude\projects\-home-a-FYTT\{name}.jsonl")],
+                )
+                .expect("source");
+        }
+        db.save_conversation_launch("claude-code:main", "claude-code", elsewhere, None)
+            .expect("launch");
+
+        assert_eq!(db.repair_claude_start_folders().expect("repair"), 2);
+        let cwd = |id: &str| -> String {
+            db.conn
+                .query_row("SELECT cwd FROM session WHERE id=?1", [id], |r| r.get(0))
+                .expect("cwd")
+        };
+        assert_eq!(cwd("claude-code:main"), fytt);
+        assert_eq!(cwd("claude-code:sub"), fytt);
+        assert_eq!(
+            db.conversation_launch("claude-code:main")
+                .expect("read")
+                .expect("launch")
+                .repo,
+            fytt
+        );
+        assert_eq!(db.repair_claude_start_folders().expect("again"), 0);
     }
 }
