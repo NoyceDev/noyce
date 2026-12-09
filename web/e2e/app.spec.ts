@@ -2947,7 +2947,7 @@ test('a subagent chat names its parent and opens it; the parent lists its subage
   await page.keyboard.press('Enter');
   await expect(page).toHaveURL(/#\/chat\/p1/);
   await expect(page.locator('.live-activity-pill')).toBeVisible();
-  await expect(page.locator('details.chat-subagents')).toHaveAttribute('open', '');
+  await expect(page.locator('details.chat-subagents')).toHaveCount(0);
 });
 
 test('opening a chat whose folder is missing makes no failing requests', async ({ page, openApp }) => {
