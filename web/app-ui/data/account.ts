@@ -124,10 +124,24 @@ export class AccountSource implements Source {
     return this.link.onTerminalOutput(fn);
   }
 
-  /** The newest snapshot for the selected desktop (or newest desktop), cached for 20 seconds. */
-  private async snap(): Promise<Snapshot> {
+  private snapRead: { host: string; promise: Promise<Snapshot> } | null = null;
+
+  /**
+   * The newest snapshot for the selected desktop (or newest desktop), cached for 20 seconds. The
+   * lists, limits, totals and projects all ask for it together on a refresh: one lookup serves them.
+   */
+  private snap(): Promise<Snapshot> {
     const activeHostId = this.link.desktopId || '';
-    if (this.snapshot && this.snapshotHostId === activeHostId && Date.now() - this.snapshotAt < 20000) return this.snapshot;
+    if (this.snapshot && this.snapshotHostId === activeHostId && Date.now() - this.snapshotAt < 20000) return Promise.resolve(this.snapshot);
+    if (this.snapRead && this.snapRead.host === activeHostId) return this.snapRead.promise;
+    const read = { host: activeHostId, promise: this.readSnap(activeHostId) };
+    this.snapRead = read;
+    const done = () => { if (this.snapRead === read) this.snapRead = null; };
+    read.promise.then(done, done);
+    return read.promise;
+  }
+
+  private async readSnap(activeHostId: string): Promise<Snapshot> {
     const { data: { session } } = await supabase.auth.getSession();
     if (!session) throw new Error('Sign in to see your desktop.');
     this.ownerId = session.user.id;
@@ -268,8 +282,12 @@ export class AccountSource implements Source {
   }
 
   async messages(chatId: string, before?: string, limit = CHAT_PAGE): Promise<Message[]> {
+    // Over a live link the request goes out at once; looking up which saved copy it belongs to
+    // (which may wait on the account session) runs beside it instead of in front of it.
+    const asking = this.live ? this.link.request({ type: 'chat', session_id: chatId, before: before ?? null, limit }, 'chat', (r) => r.session_id === chatId) : null;
+    asking?.catch(() => undefined);
     const scope = await this.resolveScope();
-    if (!this.live) {
+    if (!asking) {
       if (before) return [];
       if (scope) {
         const saved = await offlineChatStore.getChat(scope, chatId).catch(() => null);
@@ -281,7 +299,7 @@ export class AccountSource implements Source {
       }
       throw new Error('This chat is not saved on this device. Connect to your desktop to read it.');
     }
-    const reply = await this.link.request({ type: 'chat', session_id: chatId, before: before ?? null, limit }, 'chat', (r) => r.session_id === chatId);
+    const reply = await asking;
     const msgs = this.mapMessages(reply);
     // A short read of a chat's end is not a full page: the next full read saves it instead.
     if (scope && isOfflineHistoryEnabled() && limit >= CHAT_PAGE) {

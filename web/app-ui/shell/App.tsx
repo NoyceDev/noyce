@@ -443,6 +443,19 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
     refreshDesktopAccount();
   }, [source, link, refreshDesktopAccount]);
   latestRefresh.current = refresh;
+  // A message notice moves chats up the list and changes their status; limits, totals and projects
+  // do not change with it, so only the chat list is read (the phone link carries every read).
+  const chatsGate = useRef(newRefreshGate());
+  const latestRefreshChats = useRef<() => void>(() => undefined);
+  const refreshChats = useCallback(() => {
+    if (link === 'signed-out') return;
+    gatedRefresh(chatsGate.current, () => {
+      const read = ++listRead.current;
+      return source.chats().then((list) => { if (read === listRead.current) setChats(list.filter((c) => !wasDeleted(source, c.id, c.hostedId))); })
+        .catch(() => { if (read === listRead.current) setChats((c) => c ?? []); });
+    }, () => latestRefreshChats.current());
+  }, [source, link]);
+  latestRefreshChats.current = refreshChats;
   useEffect(() => {
     const sw = typeof navigator !== 'undefined' ? navigator.serviceWorker : undefined;
     if (!sw) return;
@@ -480,7 +493,7 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
   useDataChanged(source, ['limits'], refresh);
   // New agent messages (stored by the daemon's live ingest) move chats up the list and change
   // their status; a long reply refreshes the lists about once a second, not on every line.
-  useDataChanged(source, ['messages'], () => { refresh(); refreshActivityCount(); }, 800);
+  useDataChanged(source, ['messages'], () => { refreshChats(); refreshActivityCount(); }, 800);
   useEffect(() => {
     refresh();
     source.userName().then(setName).catch(() => undefined);

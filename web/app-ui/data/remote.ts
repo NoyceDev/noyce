@@ -9,6 +9,7 @@ import { parseHostCapabilities, pickActiveHost, type HostCapabilities, type Pair
 import { offlineChatStore } from './offline-history';
 import { ago } from '../ui/format';
 import { CommandError } from './source';
+import { dedupeKey, requestPriority, RequestLane } from './request-lane';
 
 export type LinkState = 'signed-out' | 'finding' | 'no-desktop' | 'approving' | 'connecting' | 'ready' | 'offline';
 
@@ -21,6 +22,39 @@ export const RECONNECT_AFTER_AWAY_MS = 8000;
 
 /** How long a connection may take from a fresh start to ready before it is abandoned and retried. */
 const HANDSHAKE_MS = 20000;
+/** The first attempt after a cold open is cut short: a quiet relay then is retried at once, not after 20 s. */
+export const FIRST_HANDSHAKE_MS = 8000;
+/** The first retry after any failure waits this long; later ones back off from it. */
+export const FIRST_RETRY_MS = 2000;
+/** One directory answer is shared by every connect attempt that asks within this time. */
+const DIRECTORY_SHARE_MS = 2000;
+/** The last link that reached ready: lets a cold open try the relay before the account answers. */
+const LAST_LINK_KEY = 'noyce-last-link';
+
+/** What the link needs from the outside; tests replace these. */
+export interface RemoteDeps {
+  supabase: typeof supabase;
+  savedDevice: typeof savedDevice;
+  enrollmentDevice: typeof enrollmentDevice;
+  forgetDevice: typeof forgetDevice;
+  rememberDevice: typeof rememberDevice;
+  deviceProof: typeof deviceProof;
+  createChannel: typeof createChannel;
+  generateKeyPair: typeof generateKeyPair;
+  openSocket: (url: string) => WebSocket;
+}
+const defaultDeps: RemoteDeps = { supabase, savedDevice, enrollmentDevice, forgetDevice, rememberDevice, deviceProof, createChannel, generateKeyPair, openSocket: (url) => new WebSocket(url) };
+
+type LastLink = { owner: string; desktop: string };
+function readLastLink(): LastLink | null {
+  try {
+    const v = JSON.parse(localStorage.getItem(LAST_LINK_KEY) || 'null');
+    return v && typeof v.owner === 'string' && typeof v.desktop === 'string' ? v : null;
+  } catch { return null; }
+}
+function writeLastLink(v: LastLink | null) {
+  try { if (v) localStorage.setItem(LAST_LINK_KEY, JSON.stringify(v)); else localStorage.removeItem(LAST_LINK_KEY); } catch { /* storage unavailable */ }
+}
 
 /**
  * Settles with `promise`, or fails once `ms` pass. A phone back from the background can leave the
@@ -51,8 +85,8 @@ export function setupFailureReason(error: unknown, online: boolean): string {
   const message = error instanceof Error ? error.message : '';
   if (message === DESKTOP_TOO_OLD) return 'Noyce on your computer is older than this app. Update Noyce on your computer; this phone connects once it is updated.';
   if (message === PAIRING_GONE) return 'This phone\'s saved pairing with your desktop was removed, so it will ask your desktop to approve it again. Accept the prompt in Noyce on your computer.';
-  if (message === SETUP_TIMEOUT) return 'Setting up the link took too long on this device. Retrying in 15 seconds.';
-  return 'Could not reach the account directory or the relay. Retrying in 15 seconds.';
+  if (message === SETUP_TIMEOUT) return 'Setting up the link took too long on this device. Retrying shortly.';
+  return 'Could not reach the account directory or the relay. Retrying shortly.';
 }
 
 export class RemoteLink {
@@ -80,6 +114,22 @@ export class RemoteLink {
   private failures = 0;
   private started = false;
   private hiddenAt = 0;
+  private readonly deps: RemoteDeps;
+  private readonly lane = new RequestLane();
+  private readonly inflightReads = new Map<string, Promise<Reply>>();
+  private readonly shared = new Map<string, { at: number; promise: Promise<unknown> }>();
+
+  constructor(deps: Partial<RemoteDeps> = {}) { this.deps = { ...defaultDeps, ...deps }; }
+
+  /** One lookup per key at a time, and its answer reused for a moment: connect attempts that overlap share it. */
+  private share<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const hit = this.shared.get(key);
+    if (hit && Date.now() - hit.at < DIRECTORY_SHARE_MS) return hit.promise as Promise<T>;
+    const entry = { at: Date.now(), promise: fn() as Promise<unknown> };
+    this.shared.set(key, entry);
+    entry.promise.catch(() => { if (this.shared.get(key) === entry) this.shared.delete(key); });
+    return entry.promise as Promise<T>;
+  }
 
   onChange(fn: () => void): () => void {
     this.listeners.add(fn);
@@ -150,8 +200,28 @@ export class RemoteLink {
     window.addEventListener('online', () => { if (this.state !== 'ready') void this.connect(); });
   }
 
-  /** Sends a request and resolves with the first reply of `type` (optionally matching). */
+  /**
+   * Sends a request and resolves with the first reply of `type` (optionally matching). An identical
+   * read already in flight is shared rather than asked twice; interactive requests go first and
+   * bulk reads wait their turn, so one screen's burst never holds up the chat being opened.
+   */
   request(value: Record<string, unknown>, type: string, match?: (r: Reply) => boolean, timeoutMs = 15000): Promise<Reply> {
+    if (this.state !== 'ready') return Promise.reject(new Error('Your desktop is not connected.'));
+    const key = dedupeKey(value, type);
+    if (key) {
+      const open = this.inflightReads.get(key);
+      if (open) return open;
+    }
+    const sent = this.lane.run(requestPriority(value.type), () => this.dispatch(value, type, match, timeoutMs));
+    if (key) {
+      this.inflightReads.set(key, sent);
+      const forget = () => { if (this.inflightReads.get(key) === sent) this.inflightReads.delete(key); };
+      sent.then(forget, forget);
+    }
+    return sent;
+  }
+
+  private dispatch(value: Record<string, unknown>, type: string, match?: (r: Reply) => boolean, timeoutMs = 15000): Promise<Reply> {
     return new Promise((resolve, reject) => {
       if (this.state !== 'ready') return reject(new Error('Your desktop is not connected.'));
       // The desktop echoes this back, so a reply is matched to the request that asked for it. Two
@@ -246,7 +316,7 @@ export class RemoteLink {
 
   /** Picks the newest desktop with account access on and returns its approved offer. */
   private async findOffer(owner: string, epoch: number): Promise<{ offer: DeviceOffer; name: string } | 'pending' | 'away' | 'remote-off' | null> {
-    const hosts = await supabase.from('spawnt_desktops').select('id,name,last_seen_at,remote_enabled').eq('user_id', owner).abortSignal(AbortSignal.timeout(10000));
+    const hosts = await this.share(`hosts:${owner}`, async () => this.deps.supabase.from('spawnt_desktops').select('id,name,last_seen_at,remote_enabled').eq('user_id', owner).abortSignal(AbortSignal.timeout(10000)));
     if (hosts.error) throw new Error('Directory unavailable');
     const nowMs = Date.now();
     this.hosts = [...(hosts.data || [])]
@@ -274,21 +344,22 @@ export class RemoteLink {
     this.desktopName = desktop.name || 'Your desktop';
     for (let attempt = 0; attempt < 10; attempt++) {
       if (epoch !== this.epoch) return null;
-      let saved = await within(enrollmentDevice(owner, desktop.id), 10000);
-      const requests = await supabase.from('spawnt_device_requests').select('id,state,revoked,offer').eq('user_id', owner).eq('desktop_id', desktop.id).eq('id', saved.offer.request_id!).abortSignal(AbortSignal.timeout(10000));
+      let saved = await within(this.deps.enrollmentDevice(owner, desktop.id), 10000);
+      const requestId = saved.offer.request_id!;
+      const requests = await this.share(`request:${owner}:${desktop.id}:${requestId}`, async () => this.deps.supabase.from('spawnt_device_requests').select('id,state,revoked,offer').eq('user_id', owner).eq('desktop_id', desktop.id).eq('id', requestId).abortSignal(AbortSignal.timeout(10000)));
       if (requests.error) throw new Error('Directory unavailable');
       const request = requests.data?.[0];
       if (request?.revoked) {
-        await forgetDevice(owner, desktop.id);
+        await this.deps.forgetDevice(owner, desktop.id);
         continue;
       }
       if (!request) {
         if (!saved.enrollment) {
-          await forgetDevice(owner, desktop.id);
-          saved = await enrollmentDevice(owner, desktop.id);
+          await this.deps.forgetDevice(owner, desktop.id);
+          saved = await this.deps.enrollmentDevice(owner, desktop.id);
         }
         const kind = matchMedia('(pointer:coarse)').matches ? 'Phone' : 'Browser';
-        const { error } = await supabase.from('spawnt_device_requests').insert({ user_id: owner, desktop_id: desktop.id, id: saved.offer.request_id, public_key: saved.enrollment!.publicHex, name: `${kind} ${saved.offer.request_id!.slice(-4)}` });
+        const { error } = await this.deps.supabase.from('spawnt_device_requests').insert({ user_id: owner, desktop_id: desktop.id, id: saved.offer.request_id, public_key: saved.enrollment!.publicHex, name: `${kind} ${saved.offer.request_id!.slice(-4)}` });
         if (error) throw error;
       }
       if (request?.offer && request.state === 'approved') return { offer: { ...request.offer, owner_id: owner, desktop_id: desktop.id, request_id: request.id }, name: this.desktopName };
@@ -301,6 +372,16 @@ export class RemoteLink {
     return epoch === this.epoch ? 'pending' : null;
   }
 
+  /** Retry delay: 2 s first, then 4, 8, up to `cap`; a link that came up resets the count. */
+  private retryDelay(cap: number): number {
+    return Math.min(cap, FIRST_RETRY_MS * 2 ** Math.min(this.failures++, 4));
+  }
+
+  /**
+   * Starts the link. A phone that has connected before opens the relay socket at once from the
+   * last good offer and device key while the account session and the directory answer; the
+   * directory then confirms it, and a socket it does not confirm is dropped for the fresh offer.
+   */
   private async connect() {
     const epoch = ++this.epoch;
     if (this.retry) clearTimeout(this.retry);
@@ -311,14 +392,33 @@ export class RemoteLink {
     this.outgoing = Promise.resolve();
     this.incoming = Promise.resolve();
     this.chunks = '';
+    let early: { owner: string; room: string; key: string; cancel: () => void } | null = null;
     try {
-      const { data: { session } } = await within(supabase.auth.getSession(), 10000);
+      const sessionRead = within(this.deps.supabase.auth.getSession(), 10000);
+      // Only read a result that is later used; a rejection is handled where it is awaited.
+      sessionRead.catch(() => undefined);
+      early = await this.openFromCache(epoch);
+      const { data: { session } } = await sessionRead;
       if (epoch !== this.epoch) return;
-      if (!session) return this.set('signed-out');
-      this.set(this.state === 'ready' ? 'connecting' : 'finding');
+      if (!session) { early?.cancel(); writeLastLink(null); return this.set('signed-out'); }
+      if (!early) this.set(this.state === 'ready' ? 'connecting' : 'finding');
       // Approval can take a while (the desktop shows a prompt); the directory calls inside time out on their own.
-      const found = await this.findOffer(session.user.id, epoch);
+      let found: Awaited<ReturnType<RemoteLink['findOffer']>>;
+      try {
+        found = await this.findOffer(session.user.id, epoch);
+      } catch (error) {
+        // The directory not answering says nothing against a socket that is already working on its own.
+        if (early && epoch === this.epoch) return;
+        throw error;
+      }
       if (epoch !== this.epoch) return;
+      if (early) {
+        const same = typeof found === 'object' && found !== null && found.offer.room === early.room && found.offer.key === early.key && session.user.id === early.owner;
+        if (same) return;
+        // The directory does not stand behind what the cache said: drop that socket and start over from the directory.
+        early.cancel();
+        early = null;
+      }
       if (found === 'pending') {
         this.reason = 'Your desktop has not approved this phone yet. Open Noyce on it and accept, then it connects on its own.';
         this.set('offline');
@@ -338,80 +438,110 @@ export class RemoteLink {
       if (!found) return this.set('no-desktop');
       const link = found.offer;
       if (!/^[a-zA-Z0-9_-]{16,128}$/.test(link.room) || !/^[0-9a-f]{64}$/.test(link.key) || link.protocol_version !== 3) throw new Error(DESKTOP_TOO_OLD);
-      const saved = await within(savedDevice(session.user.id, link.desktop_id!), 10000);
-      let proofKey = saved?.proofKey || null;
-      const keys = proofKey ? await generateKeyPair() : saved?.enrollment;
+      const saved = await within(this.deps.savedDevice(session.user.id, link.desktop_id!), 10000);
+      if (epoch !== this.epoch) return;
       // Removed since it was looked up (another tab, sign-out, app lock); the next try pairs again.
-      if (!keys) throw new Error(PAIRING_GONE);
+      if (!saved?.proofKey && !saved?.enrollment) throw new Error(PAIRING_GONE);
       this.set('connecting');
-      const ws = new WebSocket(`${link.relay.replace(/\/$/, '')}/${link.room}?role=phone`);
-      ws.binaryType = 'arraybuffer';
-      this.socket = ws;
-      // A socket that opens but never finishes the handshake would sit at "connecting" for good.
-      let unanswered = false;
-      let removed = false;
-      const handshake = setTimeout(() => { if (ws === this.socket && this.state !== 'ready') { unanswered = true; ws.close(); } }, HANDSHAKE_MS);
-      let helloTimer: ReturnType<typeof setInterval> | undefined;
-      const hello = () => { if (ws.readyState === WebSocket.OPEN) ws.send(new TextEncoder().encode(JSON.stringify({ type: 'hello', public_key: keys.publicHex }))); };
-      let opened = false;
-      ws.onopen = () => { opened = true; hello(); helloTimer = setInterval(hello, 2000); };
-      ws.onmessage = (event) => {
-        this.incoming = this.incoming.then(async () => {
-          if (ws !== this.socket || epoch !== this.epoch) return;
-          const frame = JSON.parse(new TextDecoder().decode(event.data as ArrayBuffer));
-          if (frame.type === 'challenge') {
-            clearInterval(helloTimer);
-            if (!/^[a-f0-9]{32}$/.test(frame.nonce)) throw new Error('Invalid challenge');
-            this.channel = (await createChannel(keys, link.key, `${link.room}:${frame.nonce}`, 'phone')) as Sealed;
-            if (proofKey) {
-              const proof = await deviceProof(proofKey, `${link.room}:${frame.nonce}:${keys.publicHex}`);
-              await this.send({ type: 'resume', proof });
-            } else await this.send({ type: 'enroll' });
-            return;
-          }
-          const message = (await this.channel!.open(frame)) as Reply & { data?: string; final?: boolean };
-          if (message.type !== 'chunk' || typeof message.data !== 'string') throw new Error('Invalid response');
-          this.chunks += message.data;
-          if (!message.final) return;
-          const reply = JSON.parse(this.chunks) as Reply;
-          this.chunks = '';
-          if (reply.type === 'trusted' && typeof reply.secret === 'string') {
-            proofKey = await rememberDevice(link, reply.secret);
-            this.set('ready');
-            void this.refreshCapabilities();
-          } else if (reply.type === 'resumed') {
-            this.set('ready');
-            void this.refreshCapabilities();
-          }
-          else if (reply.type === 'resume_rejected') {
-            removed = true;
-            await forgetDevice(session.user.id, link.desktop_id);
-            await offlineChatStore.clearScope(session.user.id, link.desktop_id).catch(() => undefined);
-            ws.close();
-          } else this.deliver(reply);
-        }).catch(() => ws.close());
-      };
-      ws.onclose = (event) => {
-        clearInterval(helloTimer);
-        clearTimeout(handshake);
-        if (ws !== this.socket || epoch !== this.epoch) return;
-        this.waiters.splice(0).forEach((w) => { clearTimeout(w.timer); w.reject(new Error('Connection lost')); });
-        this.reason = removed ? 'This phone was removed from your desktop. It will ask your desktop to approve it again; accept the prompt there.'
-          : event.reason === 'Peer disconnected' ? 'Your desktop went away. It may be asleep or closed.'
-          : navigator.onLine === false ? 'This device is offline.'
-          : unanswered ? 'Your desktop did not answer. Wake it and make sure Noyce is open; this retries on its own.'
-          : !opened ? 'Another device may already be connected to your desktop, or the relay is unreachable.'
-          : 'The connection dropped. Reconnecting on its own.';
-        this.set('offline');
-        // 2s, 4s, 8s ... up to 30s; a link that came up resets this.
-        this.retry = setTimeout(() => void this.connect(), Math.min(30000, 2000 * 2 ** Math.min(this.failures++, 4)));
-      };
+      await this.openSocket(epoch, session.user.id, link, saved.proofKey || null, saved.proofKey ? undefined : saved.enrollment);
     } catch (error) {
+      early?.cancel();
       if (epoch !== this.epoch) return;
       this.reason = setupFailureReason(error, navigator.onLine !== false);
-      this.set('offline');
-      this.retry = setTimeout(() => void this.connect(), 15000);
+      // The first failure of a cold open is retried quickly and quietly: it is often one slow step.
+      this.set(this.failures === 0 && this.state !== 'ready' ? 'connecting' : 'offline');
+      this.retry = setTimeout(() => void this.connect(), this.retryDelay(15000));
     }
+  }
+
+  /** Opens the relay from the saved offer and device key, without waiting for the account. Null when nothing usable is saved. */
+  private async openFromCache(epoch: number): Promise<{ owner: string; room: string; key: string; cancel: () => void } | null> {
+    const last = readLastLink();
+    if (!last) return null;
+    let saved: Awaited<ReturnType<RemoteDeps['savedDevice']>>;
+    try { saved = await within(this.deps.savedDevice(last.owner, last.desktop), 3000); } catch { return null; }
+    if (epoch !== this.epoch) return null;
+    const offer = saved?.offer;
+    if (!saved?.proofKey || !offer || !/^[a-zA-Z0-9_-]{16,128}$/.test(offer.room) || !/^[0-9a-f]{64}$/.test(offer.key) || offer.protocol_version !== 3 || !offer.relay) return null;
+    const link = { ...offer, owner_id: last.owner, desktop_id: last.desktop };
+    if (!this.desktopId) this.desktopId = last.desktop;
+    this.set('connecting');
+    const handle = await this.openSocket(epoch, last.owner, link, saved.proofKey, undefined);
+    return { owner: last.owner, room: offer.room, key: offer.key, cancel: () => { if (this.socket === handle) { this.socket = null; this.channel = null; } handle.close(); } };
+  }
+
+  private async openSocket(epoch: number, owner: string, link: DeviceOffer, savedProof: CryptoKey | null, enrollment: Awaited<ReturnType<typeof generateKeyPair>> | undefined): Promise<WebSocket> {
+    let proofKey = savedProof;
+    const keys = proofKey ? await this.deps.generateKeyPair() : enrollment!;
+    const ws = this.deps.openSocket(`${link.relay.replace(/\/$/, '')}/${link.room}?role=phone`);
+    ws.binaryType = 'arraybuffer';
+    this.socket = ws;
+    // A socket that opens but never finishes the handshake would sit at "connecting" for good.
+    let unanswered = false;
+    let removed = false;
+    const handshake = setTimeout(() => { if (ws === this.socket && this.state !== 'ready') { unanswered = true; ws.close(); } }, this.failures === 0 ? FIRST_HANDSHAKE_MS : HANDSHAKE_MS);
+    let helloTimer: ReturnType<typeof setInterval> | undefined;
+    const hello = () => { if (ws.readyState === WebSocket.OPEN) ws.send(new TextEncoder().encode(JSON.stringify({ type: 'hello', public_key: keys.publicHex }))); };
+    let opened = false;
+    ws.onopen = () => { opened = true; hello(); helloTimer = setInterval(hello, 2000); };
+    ws.onmessage = (event) => {
+      this.incoming = this.incoming.then(async () => {
+        if (ws !== this.socket || epoch !== this.epoch) return;
+        const frame = JSON.parse(new TextDecoder().decode(event.data as ArrayBuffer));
+        if (frame.type === 'challenge') {
+          clearInterval(helloTimer);
+          if (!/^[a-f0-9]{32}$/.test(frame.nonce)) throw new Error('Invalid challenge');
+          this.channel = (await this.deps.createChannel(keys, link.key, `${link.room}:${frame.nonce}`, 'phone')) as Sealed;
+          if (proofKey) {
+            const proof = await this.deps.deviceProof(proofKey, `${link.room}:${frame.nonce}:${keys.publicHex}`);
+            await this.send({ type: 'resume', proof });
+          } else await this.send({ type: 'enroll' });
+          return;
+        }
+        const message = (await this.channel!.open(frame)) as Reply & { data?: string; final?: boolean };
+        if (message.type !== 'chunk' || typeof message.data !== 'string') throw new Error('Invalid response');
+        this.chunks += message.data;
+        if (!message.final) return;
+        const reply = JSON.parse(this.chunks) as Reply;
+        this.chunks = '';
+        if (reply.type === 'trusted' && typeof reply.secret === 'string') {
+          proofKey = await this.deps.rememberDevice(link, reply.secret);
+          writeLastLink({ owner, desktop: link.desktop_id! });
+          this.set('ready');
+          void this.refreshCapabilities();
+        } else if (reply.type === 'resumed') {
+          writeLastLink({ owner, desktop: link.desktop_id! });
+          this.set('ready');
+          void this.refreshCapabilities();
+        }
+        else if (reply.type === 'resume_rejected') {
+          removed = true;
+          await this.deps.forgetDevice(owner, link.desktop_id);
+          await offlineChatStore.clearScope(owner, link.desktop_id!).catch(() => undefined);
+          writeLastLink(null);
+          ws.close();
+        } else this.deliver(reply);
+      }).catch(() => ws.close());
+    };
+    ws.onclose = (event) => {
+      clearInterval(helloTimer);
+      clearTimeout(handshake);
+      if (ws !== this.socket || epoch !== this.epoch) return;
+      this.waiters.splice(0).forEach((w) => { clearTimeout(w.timer); w.reject(new Error('Connection lost')); });
+      // The very first handshake timing out is not "offline": try again quietly in 2 s.
+      const quiet = this.failures === 0 && this.state !== 'ready' && !removed && (unanswered || !opened);
+      this.reason = quiet ? ''
+        : removed ? 'This phone was removed from your desktop. It will ask your desktop to approve it again; accept the prompt there.'
+        : event.reason === 'Peer disconnected' ? 'Your desktop went away. It may be asleep or closed.'
+        : navigator.onLine === false ? 'This device is offline.'
+        : unanswered ? 'Your desktop did not answer. Wake it and make sure Noyce is open; this retries on its own.'
+        : !opened ? 'Another device may already be connected to your desktop, or the relay is unreachable.'
+        : 'The connection dropped. Reconnecting on its own.';
+      this.set(quiet ? 'connecting' : 'offline');
+      // 2s, 4s, 8s ... up to 30s; a link that came up resets this.
+      this.retry = setTimeout(() => void this.connect(), this.retryDelay(30000));
+    };
+    return ws;
   }
 
   private async refreshCapabilities() {
