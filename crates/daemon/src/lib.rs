@@ -1015,6 +1015,7 @@ pub(crate) fn continuation_prompt_with_title_and_summary(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn prepare_switch(
     db: &Database,
     session_id: &str,
