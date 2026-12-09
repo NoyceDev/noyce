@@ -174,6 +174,7 @@ export type RawSession = {
   hibernated?: boolean;
   freed_memory_bytes?: number | null;
   live?: { state?: string; send_now_mode?: string | null; can_background?: boolean; native_queue?: unknown };
+  status?: string;
   send_now_mode?: string | null;
   can_background?: boolean;
   native_queue?: unknown;
@@ -209,20 +210,22 @@ export type RawProvider = {
 };
 
 function state(raw: RawSession): ChatState {
-  if (raw.live?.state === 'waiting_for_you' || raw.home_group === 'needs_you') return 'waiting';
-  if (raw.live?.state === 'working') return 'running';
+  if (raw.live?.state === 'waiting_for_you' || raw.home_group === 'needs_you' || raw.status === 'waiting_for_you' || raw.status === 'waiting') return 'waiting';
+  if (raw.live?.state === 'working' || raw.status === 'working') return 'running';
   return 'idle';
 }
 
 export function chatFromRow(raw: RawSession): Chat {
-  const title = raw.title?.trim() || raw.name?.trim() || 'Untitled chat';
+  const rawTitle = raw.title?.trim();
+  const rawName = raw.name?.trim();
+  const title = (rawTitle && rawTitle !== 'Subagent' ? rawTitle : rawName) || rawTitle || 'Untitled chat';
   const project = raw.project_name || raw.repo_path?.split(/[\\/]/).filter(Boolean).pop() || 'No project';
   return {
     id: raw.id,
     ...(raw.hosted_id && { hostedId: raw.hosted_id }),
     title,
     parentSessionId: raw.parent_session_id || undefined,
-    subagentDescription: raw.title?.trim() === 'Subagent' ? undefined : raw.title?.trim(),
+    subagentDescription: rawTitle === 'Subagent' ? undefined : rawTitle,
     archived: raw.archived,
     hibernated: Boolean(raw.hibernated),
     freedMemoryBytes: raw.freed_memory_bytes ?? null,

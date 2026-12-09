@@ -70,3 +70,24 @@ test('nested chat rows inherit their parent project and retain their task descri
   assert.deepEqual(child.parent, { id: 'parent', title: 'Parent plan' });
   assert.equal(chatFromRow({ id: 'orphan', parent_session_id: 'missing' }).parentSessionId, 'missing');
 });
+
+test('subagents preserve live working state, status fallback, and real name over Subagent placeholder', () => {
+  const parent = chatFromRow({
+    id: 'parent',
+    title: 'Parent',
+    agent: 'claude-code',
+    project_name: 'noyce',
+    subagents: [
+      { id: 's1', title: 'Subagent', name: 'Codebase Researcher', live: { state: 'working' } },
+      { id: 's2', title: 'Subagent', name: 'Test Runner', status: 'working' },
+      { id: 's3', title: 'Investigate auth', status: 'idle' },
+    ],
+  });
+  const [s1, s2, s3] = parent.subagents;
+  assert.equal(s1.state, 'running');
+  assert.equal(s1.title, 'Codebase Researcher');
+  assert.equal(s2.state, 'running');
+  assert.equal(s2.title, 'Test Runner');
+  assert.equal(s3.state, 'idle');
+  assert.equal(s3.title, 'Investigate auth');
+});
