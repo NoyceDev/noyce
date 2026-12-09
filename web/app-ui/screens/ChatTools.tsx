@@ -10,6 +10,7 @@ import { highlightLines, isCode } from '../ui/highlight';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Chat, Reply, Source } from '../data/source';
 import { commandReply } from '../data/source';
+import { canUseTerminalPush, startTerminalTransport } from '../data/terminal-push';
 import { Confirm } from '../ui/Confirm';
 import { Select, SelectOption } from '../ui/Select';
 import { GitConflicts } from '../ui/GitConflicts';
@@ -195,6 +196,11 @@ function loadXterm(): Promise<XTermGlobal> {
 function XTermView({ source, terminalId }: { source: Source; terminalId: string }) {
   const host = useRef<HTMLDivElement>(null);
   const [error, setError] = useState('');
+  const [pushReady, setPushReady] = useState(() => canUseTerminalPush(source));
+  useEffect(() => {
+    setPushReady(canUseTerminalPush(source));
+    return source.connection?.onChange(() => setPushReady(canUseTerminalPush(source)));
+  }, [source]);
   // Set once the terminal is up; sends one of TERM_KEYS through the same ordered input as typing.
   const sendKey = useRef<(key: string) => void>(() => undefined);
   const retryInput = useRef<() => void>(() => undefined);
@@ -202,9 +208,8 @@ function XTermView({ source, terminalId }: { source: Source; terminalId: string 
   useEffect(() => {
     let alive = true;
     let term: XTerm | null = null;
-    let cursor = 0;
-    let timer = 0;
     let fit: TerminalFit | null = null;
+    let transport: ReturnType<typeof startTerminalTransport> | null = null;
     // The agent draws for one size. The viewer that opened the terminal, typed in it last or whose own
     // pane changed size sets it; the others take that size. Sending the size on every poll made two
     // viewers (a laptop and a phone) resize the agent back and forth, which garbled both screens.
@@ -221,6 +226,7 @@ function XTermView({ source, terminalId }: { source: Source; terminalId: string 
       followLatest();
       if (first) return;
       claim = true;
+      transport?.resize();
     });
     const id = terminalId;
     // Keys go out strictly in the order they were typed: one request at a time, and whatever was typed
@@ -270,34 +276,32 @@ function XTermView({ source, terminalId }: { source: Source; terminalId: string 
       if (pane) paneObserver.observe(pane, { attributes: true, attributeFilter: ['style'] });
       observer.observe(host.current, { box: 'border-box' });
       term.onData((text) => { followLatest(); pending += text; claim = true; flush(); });
-      const poll = () => {
-        if (!alive || !term) return;
-        const sizing = claim ? fit?.proposeDimensions() ?? { cols: term.cols, rows: term.rows } : {};
-        claim = false;
-        source.command({ type: 'terminal_screen', session_id: id, after: cursor, ...sizing }, 'terminal_screen')
-          .then((r: Reply) => {
-            if (!alive || !term) return;
-            // Draw at the size the agent drew for, before writing what it drew.
-            if (typeof r.cols === 'number' && typeof r.rows === 'number' && (r.cols !== term.cols || r.rows !== term.rows)) term.resize(r.cols, r.rows);
-            if (r.reset) term.reset();
-            if (Array.isArray(r.terminal_data) && r.terminal_data.length) term.write(new Uint8Array(r.terminal_data as number[]), followLatest);
-            else if ('cols' in sizing) followLatest();
-            if (typeof r.cursor === 'number') cursor = r.cursor;
-            setError('');
-          })
-          .catch((e: Error) => { if ('cols' in sizing) claim = true; setError(e.message); })
-          .finally(() => { if (alive) timer = window.setTimeout(poll, document.hidden ? 2000 : 350); });
-      };
-      poll();
+      transport = startTerminalTransport({
+        source,
+        sessionId: id,
+        getSizing: () => {
+          if (!claim || !term) return {};
+          claim = false;
+          return fit?.proposeDimensions() ?? { cols: term.cols, rows: term.rows };
+        },
+        onFrame: (bytes, meta) => {
+          if (!alive || !term) return;
+          // Draw at the size the agent drew for, before writing what it drew.
+          if (typeof meta.cols === 'number' && typeof meta.rows === 'number' && (meta.cols !== term.cols || meta.rows !== term.rows)) term.resize(meta.cols, meta.rows);
+          if (meta.reset) term.reset();
+          if (bytes && bytes.length) term.write(bytes, followLatest);
+          else if (meta.resized) followLatest();
+        },
+        onError: (msg) => { if (alive) setError(msg); },
+        onSizingRejected: () => { claim = true; },
+      });
       reattach.current = () => {
-        window.clearTimeout(timer);
         claim = true;
-        setError('');
-        poll();
+        transport?.reattach();
       };
     }).catch((e: Error) => setError(e.message));
-    return () => { alive = false; sendKey.current = () => undefined; reattach.current = () => undefined; retryInput.current = () => undefined; window.clearTimeout(timer); observer.disconnect(); paneObserver.disconnect(); term?.dispose(); };
-  }, [source, terminalId]);
+    return () => { alive = false; sendKey.current = () => undefined; reattach.current = () => undefined; retryInput.current = () => undefined; transport?.stop(); observer.disconnect(); paneObserver.disconnect(); term?.dispose(); };
+  }, [source, terminalId, pushReady]);
 
   return (
     <>

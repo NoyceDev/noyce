@@ -119,6 +119,10 @@ export class AccountSource implements Source {
     return () => { stopLink(); stopNotices(); };
   }
 
+  onTerminalOutput(fn: (frame: { session_id: string; data_b64: string; cols?: number; rows?: number }) => void): () => void {
+    return this.link.onTerminalOutput(fn);
+  }
+
   /** The newest snapshot for the selected desktop (or newest desktop), cached for 20 seconds. */
   private async snap(): Promise<Snapshot> {
     const activeHostId = this.link.desktopId || '';
