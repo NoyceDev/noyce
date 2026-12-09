@@ -115,12 +115,12 @@ for (const width of [1440, 390]) {
     await expect.poll(() => browserShown(page)).toBe(true);
 
     const stopped = requestOpen('http://localhost:4175/declined');
-    await expect(pane.getByText(/Agent requests.*declined/)).toBeVisible();
+    await expect(pane.getByText('Agent is using this tab')).toBeVisible();
     await pane.getByRole('button', { name: 'Stop agent' }).click();
     expect(await stopped).toMatchObject({ type: 'error', message: expect.stringContaining('stopped') });
 
     const opened = requestOpen('http://localhost:4175/demo');
-    await expect(pane.getByText(/Agent requests.*demo/)).toBeVisible();
+    await expect(pane.getByText('Agent is using this tab')).toBeVisible();
     expect(await opened).toMatchObject({ type: 'browser_agent', result: { url: 'http://localhost:4175/demo' } });
     await expect(address).toHaveCount(1);
     await expect(address).toHaveValue('http://localhost:4175/demo');
@@ -177,10 +177,9 @@ test('agents click, type and read the pane of their own chat, with page content 
   const list = await ask({ action: 'list' });
   const tabId = list.result.tabs[0].id as string;
 
-  // The agent's action shows in its own pane with a disclaimer and a one-click stop; typed text is never shown.
+  // The agent's action shows the steady indicator with a one-click stop; typed text is never shown.
   const typed = ask({ action: 'type', tab_id: tabId, ref: 'e1', text: 'person@example.test', submit: true, eval: 'x' });
-  await expect(pane.getByText('type 19 characters into element e1 and press Enter')).toBeVisible();
-  await expect(pane.getByText(/act in any account signed in/)).toBeVisible();
+  await expect(pane.getByText('Agent is using this tab')).toBeVisible();
   await expect(pane.getByText('person@example.test')).toHaveCount(0);
   expect(await typed).toMatchObject({ type: 'browser_agent', result: { done: 'type', tab_id: tabId } });
   const sent = await page.evaluate(() => (window as unknown as { __acts: unknown[] }).__acts.at(-1));
@@ -188,7 +187,7 @@ test('agents click, type and read the pane of their own chat, with page content 
 
   // A password field takes the text, but the pane and the reply never show it.
   const password = ask({ action: 'type', tab_id: tabId, ref: 'e2', text: 'hunter2' });
-  await expect(pane.getByText('type 7 characters into element e2')).toBeVisible();
+  await expect(pane.getByText('Agent is using this tab')).toBeVisible();
   await expect(page.getByText('hunter2')).toHaveCount(0);
   const typedPassword = await password;
   expect(typedPassword).toMatchObject({ type: 'browser_agent', result: { secret: true, typed_characters: 7 } });
@@ -207,7 +206,7 @@ test('agents click, type and read the pane of their own chat, with page content 
   // Another chat's request never reaches this pane.
   void ask({ action: 'click', tab_id: tabId, ref: 'e1' }, `${sessionId}-other`).catch(() => undefined);
   await page.waitForTimeout(2500);
-  await expect(pane.getByText(/click element e1/)).toHaveCount(0);
+  await expect(pane.getByText('Agent is using this tab')).toHaveCount(0);
 });
 
 for (const width of [1440, 390]) {

@@ -113,3 +113,21 @@ test('Browser preview reuses the chosen pane, and a fresh request adds another',
   assert.deepEqual(showBrowserView(two, 'https://c.test/', 'pane-2'), [two[0], { id: 'pane-2', url: 'https://c.test/', request: 1 }]);
   assert.deepEqual(showBrowserView(two, undefined, 'pane-3', true), [...two, { id: 'pane-3', url: '' }]);
 });
+
+import { AGENT_GRACE_MS, AGENT_STRIP_PX, browserViewBounds, shouldKeepAgentToast } from '../app-ui/ui/browser-tabs.mjs';
+
+test('browser view bounds reserve a constant strip while the agent indicator is active and never shift between actions', () => {
+  const host = { x: 100, y: 80, width: 600, height: 500 };
+  assert.deepEqual(browserViewBounds(host, false), { x: 100, y: 80, width: 600, height: 500 });
+  const active = browserViewBounds(host, true);
+  assert.deepEqual(active, { x: 100, y: 80, width: 600, height: 500 - AGENT_STRIP_PX });
+  assert.deepEqual(browserViewBounds({ x: 0, y: 0, width: 100, height: 10 }, true), { x: 0, y: 0, width: 100, height: 0 });
+});
+
+test('agent indicator enters a 5s grace window only after a successful action while the chat is still running', () => {
+  assert.equal(AGENT_GRACE_MS, 5000);
+  assert.equal(shouldKeepAgentToast({ result: { ok: true } }, 'running'), true);
+  assert.equal(shouldKeepAgentToast({ result: { ok: true } }, 'idle'), false);
+  assert.equal(shouldKeepAgentToast({ stopped: true }, 'running'), false);
+  assert.equal(shouldKeepAgentToast({ error: 'failed' }, 'running'), false);
+});
