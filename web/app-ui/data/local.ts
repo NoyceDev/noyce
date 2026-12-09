@@ -358,9 +358,9 @@ export class LocalSource implements Source {
       const known = h.native_id ? chats.find((c) => c.id === h.native_id || c.id.endsWith(`:${h.native_id}`)) : undefined;
       if (known) { known.hostedId = h.session_id; known.managed = true; continue; }
       const project = h.repo_path.split(/[\\/]/).filter(Boolean).pop() || 'No project';
-      // Started, but the agent has written nothing yet: it is not working on anything, so the box
-      // sends (the computer waits for the agent's prompt) instead of showing Working and queueing.
-      chats.unshift({ id: h.session_id, title: h.title || project, archived: h.archived, agent: (h.agent === 'claude' ? 'claude-code' : h.agent === 'agy' ? 'antigravity' : h.agent) as Agent, project, state: h.waiting ? 'waiting' : 'idle', lastAt: h.started_at, subagents: [], managed: true, workspace: h.repo_path });
+      // Started, but the agent has not written its transcript yet: start as working so the chat
+      // does not flash an idle empty state before the first turn flushes to disk.
+      chats.unshift({ id: h.session_id, title: h.title || project, archived: h.archived, agent: (h.agent === 'claude' ? 'claude-code' : h.agent === 'agy' ? 'antigravity' : h.agent) as Agent, project, state: h.waiting ? 'waiting' : 'running', lastAt: h.started_at, subagents: [], managed: true, workspace: h.repo_path });
     }
     return chats;
   }

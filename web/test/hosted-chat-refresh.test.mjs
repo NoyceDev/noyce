@@ -34,3 +34,16 @@ test('a chat listed under its native id still gets the folder its host runs in',
   // Without this the composer reads limits for the Windows host instead of the distro.
   assert.equal(chats[0].workspace, '\\\\wsl.localhost\\Ubuntu-22.04\\home\\a\\proj');
 });
+
+test('a newly started hosted chat placeholder starts as running before the agent flushes its transcript', async t => {
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  globalThis.fetch = async url => new Response(JSON.stringify(String(url).includes('/hosted')
+    ? { sessions: [{ session_id: 'new-1', agent: 'claude-code', repo_path: '/work/proj', started_at: '2026-12-09T10:00:00Z' }] }
+    : { sessions: [] }), { status: 200 });
+  const source = new LocalSource();
+  const chats = await source.chats();
+  assert.equal(chats.length, 1);
+  assert.equal(chats[0].id, 'new-1');
+  assert.equal(chats[0].state, 'running');
+});
