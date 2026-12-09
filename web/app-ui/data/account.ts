@@ -14,7 +14,7 @@ import {
   type OfflineScope,
 } from './offline-history';
 import { attachmentPreviewKind } from '../shell/sources';
-import { CHAT_PAGE, catalogModels, isHiddenProject, projectTotals, type ProviderModels, type ActivityDismissRequest, type ActivityFeedPage, type ActivityFeedQuery, activityDismissBody, type Agent, type Approval, type Change, type Chat, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust, nothingToStop, type ApprovalWire, approvalFromWire, type QuestionAnswer, type HandoffPrepare, type HandoffSummaryResult, type SwitchResult } from './source';
+import { CHAT_PAGE, catalogModels, isHiddenProject, projectTotals, type ProviderModels, type ActivityDismissRequest, type ActivityFeedPage, type ActivityFeedQuery, activityDismissBody, type Agent, type Approval, type Change, type Chat, type DeleteChatOptions, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust, nothingToStop, type ApprovalWire, approvalFromWire, type QuestionAnswer, type HandoffPrepare, type HandoffSummaryResult, type SwitchResult } from './source';
 import { diffStats } from './local';
 
 type Snapshot = {
@@ -484,9 +484,14 @@ export class AccountSource implements Source {
     throw new Error('Archive projects from the desktop app.');
   }
 
-  async deleteChat(id: string): Promise<void> {
+  async deleteChat(id: string, options?: DeleteChatOptions): Promise<void> {
     // The same delete the desktop runs: a running agent is stopped first.
-    await this.command({ type: 'chat_presentation', session_id: id, action: 'delete' }, 'chat_presentation_ack');
+    await this.command({
+      type: 'chat_presentation',
+      session_id: id,
+      action: 'delete',
+      ...(options?.deleteEverywhere ? { delete_everywhere: true } : {}),
+    }, 'chat_presentation_ack');
   }
 
   async suggestion(current: Agent): Promise<Agent | null> {
