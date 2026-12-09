@@ -16,6 +16,13 @@ test('a chat in the snapshot and the saved copy shows once with its saved title 
   assert.equal(merged[0].managed, true);
 });
 
+test('a saved copy keyed by an old native id merges through the alias list', () => {
+  const merged = mergeSnapshotChats([chat({ id: 'conv', aliasIds: ['native-old'] })], [chat({ id: 'native-old', title: 'Saved title' })], new Map(), name);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].id, 'conv');
+  assert.equal(merged[0].title, 'Saved title');
+});
+
 test('ownership survives from the saved copy when the snapshot is silent', () => {
   const merged = mergeSnapshotChats([chat()], [chat({ title: 'T', managed: true })], new Map(), name);
   assert.equal(merged[0].managed, true);

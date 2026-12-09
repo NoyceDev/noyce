@@ -21,9 +21,12 @@ export type TooltipGuard = {
 };
 
 export function createTooltipGuard(): TooltipGuard {
-  let held: { node: TitledNode; title: string }[] = [];
+  let held: { node: TitledNode; title: string; named: boolean }[] = [];
   const restore = () => {
-    for (const { node, title } of held) if (node.getAttribute('title') === null) node.setAttribute('title', title);
+    for (const { node, title, named } of held) {
+      if (node.getAttribute('title') === null) node.setAttribute('title', title);
+      if (named) node.removeAttribute('aria-label');
+    }
     held = [];
   };
   return {
@@ -32,7 +35,10 @@ export function createTooltipGuard(): TooltipGuard {
       for (let node = target; node; node = node.parentElement) {
         const title = node.getAttribute('title');
         if (title === null) continue;
-        held.push({ node, title });
+        // The title can be an icon control's only accessible name: keep it as the name while hidden.
+        const named = node.getAttribute('aria-label') === null && node.getAttribute('aria-labelledby') === null;
+        if (named) node.setAttribute('aria-label', title);
+        held.push({ node, title, named });
         node.removeAttribute('title');
       }
     },
@@ -51,19 +57,33 @@ export function installTooltipGuard(doc: Document = document): () => void {
   const guard = createTooltipGuard();
   let over: TitledNode | null = null;
   const node = (event: Event) => (event.target instanceof Element ? event.target as unknown as TitledNode : null);
+  let at = { x: -1, y: -1 };
+  let frame = 0;
   const hide = () => guard.suppress(over);
+  // Scroll and wheel fire many times a frame: hide once per frame.
+  const hideSoon = () => {
+    if (frame) return;
+    frame = window.requestAnimationFrame(() => { frame = 0; hide(); });
+  };
+  // Same element, pointer moved: the tooltip may come back (a synthetic move keeps the position).
+  const move = (event: Event) => {
+    const { clientX, clientY } = event as PointerEvent;
+    if (guard.held && (clientX !== at.x || clientY !== at.y)) guard.restore();
+    at = { x: clientX, y: clientY };
+  };
   const enter = (event: Event) => { over = node(event); guard.hover(over); };
   const leave = () => { over = null; guard.restore(); };
   const opts = { capture: true, passive: true } as const;
   const handlers: [string, EventListener][] = [
     ['pointerover', enter], ['pointerdown', (e) => { over = node(e); hide(); }], ['keydown', hide],
-    ['wheel', hide], ['scroll', hide], ['pointerleave', leave], ['blur', leave],
+    ['wheel', hideSoon], ['scroll', hideSoon], ['pointermove', move], ['pointerleave', leave], ['blur', leave],
   ];
   for (const [type, fn] of handlers) doc.addEventListener(type, fn, opts);
   window.addEventListener('blur', leave);
   return () => {
     for (const [type, fn] of handlers) doc.removeEventListener(type, fn, opts);
     window.removeEventListener('blur', leave);
+    if (frame) window.cancelAnimationFrame(frame);
     guard.restore();
   };
 }
