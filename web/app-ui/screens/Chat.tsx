@@ -155,7 +155,7 @@ function ToolGroup({ source, steps, images, onOpen }: { source: Source; steps: S
           {steps.map((s, i) => <li key={i}><b>{s.tool}</b>{s.text && <span className="ellipsis" title={s.text}>{s.text}</span>}</li>)}
         </ul>
       )}
-      {images.map((img) => <HistoryImages key={img.id} source={source} eventId={img.id} count={img.count} onOpen={onOpen} label={`Screenshot from ${steps[0]?.tool ? steps[0].tool : 'the agent'}`} left />)}
+      {images.length > 0 && <HistoryImages source={source} entries={images.map((img) => ({ eventId: img.id, count: img.count }))} onOpen={onOpen} label={`Screenshot from ${steps[0]?.tool ? steps[0].tool : 'the agent'}`} left compact />}
     </div>
   );
 }
@@ -301,21 +301,40 @@ function imageName(eventId: string, index: number, base: string): string {
   return name;
 }
 
-function HistoryImages({ source, eventId, count, onOpen, names, label = 'Image', left = false }: { source: Source; eventId: string; count: number; onOpen: (p: Preview) => void; names?: (string | null)[]; label?: string; left?: boolean }) {
-  const nameOf = (i: number) => imageName(eventId, i, names?.[i] || (count > 1 ? `${label}, ${i + 1} of ${count}` : label));
-  const [urls, setUrls] = useState<(string | null | undefined)[]>(() => Array(count).fill(undefined));
+function HistoryImages({ source, eventId, count = 0, entries, onOpen, names, label = 'Image', left = false, compact = false }: { source: Source; eventId?: string; count?: number; entries?: { eventId: string; count: number }[]; onOpen: (p: Preview) => void; names?: (string | null)[]; label?: string; left?: boolean; compact?: boolean }) {
+  const slotsKey = (entries ?? (eventId ? [{ eventId, count }] : [])).map((e) => `${e.eventId}:${e.count}`).join(',');
+  const slots = slotsKey ? slotsKey.split(',').flatMap((part) => {
+    const sep = part.lastIndexOf(':');
+    const id = part.slice(0, sep);
+    const n = Number(part.slice(sep + 1));
+    return Array.from({ length: n }, (_, index) => ({ eventId: id, index }));
+  }) : [];
+  const total = slots.length;
+  const nameOf = (slot: { eventId: string; index: number }, flatIndex: number) =>
+    imageName(slot.eventId, slot.index, names?.[flatIndex] || (total > 1 ? `${label}, ${flatIndex + 1} of ${total}` : label));
+  const [urls, setUrls] = useState<(string | null | undefined)[]>(() => Array(total).fill(undefined));
   useEffect(() => {
     let alive = true;
-    Array.from({ length: count }, (_, i) => source.command({ type: 'chat_image', event_id: eventId, index: i }, 'chat_image', 30000)
-      .then((r) => alive && setUrls((u) => u.map((v, j) => (j === i ? String(r.data_url) : v))))
-      .catch(() => alive && setUrls((u) => u.map((v, j) => (j === i ? null : v)))));
+    setUrls(Array(total).fill(undefined));
+    slots.forEach((slot, flatIndex) => {
+      source.command({ type: 'chat_image', event_id: slot.eventId, index: slot.index }, 'chat_image', 30000)
+        .then((r) => alive && setUrls((u) => u.map((v, j) => (j === flatIndex ? String(r.data_url) : v))))
+        .catch(() => alive && setUrls((u) => u.map((v, j) => (j === flatIndex ? null : v))));
+    });
     return () => { alive = false; };
-  }, [source, eventId, count]);
-  if (urls.every((u) => u === null)) return null;
-  const ready = urls.flatMap((url, i) => (url ? [{ name: nameOf(i), dataUrl: url, focusKey: `${eventId}:${i}`, i }] : []));
-  const open = (i: number, url: string) => {
-    const at = ready.findIndex((r) => r.i === i);
-    onOpen({ path: nameOf(i), name: nameOf(i), kind: 'image', language: '', dataUrl: url, truncated: false, gallery: { items: ready.map(({ name, dataUrl, focusKey }) => ({ name, dataUrl, focusKey })), index: Math.max(0, at) } });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [source, slotsKey]);
+  if (total === 0 || urls.every((u) => u === null)) return null;
+  const ready = urls.flatMap((url, flatIndex) => {
+    if (!url || !slots[flatIndex]) return [];
+    const slot = slots[flatIndex];
+    return [{ name: nameOf(slot, flatIndex), dataUrl: url, focusKey: `${slot.eventId}:${slot.index}`, i: flatIndex }];
+  });
+  const open = (flatIndex: number, url: string) => {
+    const slot = slots[flatIndex];
+    if (!slot) return;
+    const at = ready.findIndex((r) => r.i === flatIndex);
+    onOpen({ path: nameOf(slot, flatIndex), name: nameOf(slot, flatIndex), kind: 'image', language: '', dataUrl: url, truncated: false, gallery: { items: ready.map(({ name, dataUrl, focusKey }) => ({ name, dataUrl, focusKey })), index: Math.max(0, at) } });
   };
   // Arrow keys move between the pictures of the group (Home and End jump to the ends); Enter or Space opens one.
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -330,11 +349,15 @@ function HistoryImages({ source, eventId, count, onOpen, names, label = 'Image',
     thumbs[next].focus();
   };
   return (
-    <div className={`attachments${left ? ' left' : ''}`} role={count > 1 ? 'group' : undefined} aria-label={count > 1 ? `${count} images. Use the arrow keys to move between them.` : undefined} onKeyDown={onKeyDown}>
-      {urls.map((url, i) => url
-        ? <button key={i} type="button" className="attach-thumb" data-thumb-key={`${eventId}:${i}`} aria-label={nameOf(i)} title={nameOf(i)} onClick={() => open(i, url)}><img src={url} alt={nameOf(i)} /></button>
-        : url === null ? null
-        : <span key={i} className="attach-thumb sk" aria-label="Loading image" />)}
+    <div className={`attachments${left ? ' left' : ''}${compact ? ' compact' : ''}`} role={total > 1 ? 'group' : undefined} aria-label={total > 1 ? `${total} images. Use the arrow keys to move between them.` : undefined} onKeyDown={onKeyDown}>
+      {urls.map((url, flatIndex) => {
+        const slot = slots[flatIndex];
+        if (!slot) return null;
+        return url
+          ? <button key={`${slot.eventId}:${slot.index}`} type="button" className="attach-thumb" data-thumb-key={`${slot.eventId}:${slot.index}`} aria-label={nameOf(slot, flatIndex)} title={nameOf(slot, flatIndex)} onClick={() => open(flatIndex, url)}><img src={url} alt={nameOf(slot, flatIndex)} /></button>
+          : url === null ? null
+          : <span key={`${slot.eventId}:${slot.index}`} className="attach-thumb sk" aria-label="Loading image" />;
+      })}
     </div>
   );
 }

@@ -151,7 +151,7 @@ export function SessionToolbar({
               <path d="M13.5 6.5A5.5 5.5 0 0 0 3.2 4.6M2.5 9.5a5.5 5.5 0 0 0 10.3 1.9" />
               <path d="M3 2v3h3M13 14v-3h-3" />
             </svg>
-            <span className="tabular">{gitBranch.behind}&darr; {gitBranch.ahead}&uarr;</span>
+            <span className="tabular st-label">{gitBranch.behind}&darr; {gitBranch.ahead}&uarr;</span>
           </button>
         )}
 

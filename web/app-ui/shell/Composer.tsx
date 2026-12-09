@@ -820,27 +820,32 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           <div className="foot">Run-out times are estimates at your current pace.</div>
         </div>
       )}
-      {menu === 'folder' && (
-        <div className="menu" role="menu" aria-label="Folder" style={{ ...menuStyle, width: 320, maxHeight: 360, overflowY: 'auto' }}>
-          <div className="label">Run in</div>
-          {target?.ssh && <div className="foot">On {target.label} the agent runs in {target.ssh.folder}, the folder saved for that machine. To use another folder, add the machine again with it in a chat's Overview, under Devices.</div>}
-          {!target?.ssh && projects.length === 0 && <div className="foot">No recent project folders.</div>}
-          {projects.map((p) => (
-            <button key={p.folder} type="button" role="menuitemradio" aria-checked={p.folder === project} className="menu-item" data-active={p.folder === project} title={p.folder} onClick={() => { onProject?.(p); setMenu(null); }}>
-              <Icon name="folder" /><span className="grow ellipsis">{p.name}</span>
-            </button>
-          ))}
-          {onBrowse && (
-            <>
-              <hr />
-              <button type="button" className="menu-item" onClick={() => { setMenu(null); onBrowse(); }}><span className="grow">Browse folders...</span></button>
-            </>
-          )}
-        </div>
-      )}
+      {menu === 'folder' && (() => {
+        const recentProjects = projects.filter((p) => !p.archived).slice(0, 8);
+        return (
+          <div className="menu" role="menu" aria-label="Folder" style={{ ...menuStyle, width: 320, maxWidth: 'calc(100vw - 32px)', display: 'flex', flexDirection: 'column', maxHeight: 'min(360px, calc(100dvh - 16px))', overflowY: 'hidden' }}>
+            <div className="label" style={{ flex: '0 0 auto' }}>Run in</div>
+            <div style={{ flex: '1 1 auto', minHeight: 0, overflowY: 'auto' }}>
+              {target?.ssh && <div className="foot">On {target.label} the agent runs in {target.ssh.folder}, the folder saved for that machine. To use another folder, add the machine again with it in a chat's Overview, under Devices.</div>}
+              {!target?.ssh && recentProjects.length === 0 && <div className="foot">No recent project folders.</div>}
+              {recentProjects.map((p) => (
+                <button key={p.folder} type="button" role="menuitemradio" aria-checked={p.folder === project} className="menu-item" data-active={p.folder === project} title={p.folder} onClick={() => { onProject?.(p); setMenu(null); }}>
+                  <Icon name="folder" /><span className="grow ellipsis">{p.name}</span>
+                </button>
+              ))}
+            </div>
+            {onBrowse && (
+              <div style={{ flex: '0 0 auto' }}>
+                <hr />
+                <button type="button" className="menu-item" onClick={() => { setMenu(null); onBrowse(); }}><span className="grow">Browse folders...</span></button>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {menu === 'target' && (
-        <div className="menu" role="menu" aria-label="Runs on" style={{ ...menuStyle, width: 280 }}>
+        <div className="menu" role="menu" aria-label="Runs on" style={{ ...menuStyle, width: 280, maxWidth: 'calc(100vw - 32px)' }}>
           <div className="label">Runs on</div>
           <button type="button" role="menuitemradio" aria-checked={!target?.distro && !target?.ssh} className="menu-item" data-active={!target?.distro && !target?.ssh} onClick={() => { onTarget?.({ distro: null, label: 'This computer' }); setMenu(null); }}>
             <Icon name="computer" /><span className="grow">This computer</span>
@@ -864,7 +869,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
       )}
 
       {menu === 'later' && (
-        <form className="menu" aria-label="Send later" style={{ right: 0, left: 'auto', bottom: 'calc(100% + 8px)', width: 280, padding: 12 }} onSubmit={(e) => { e.preventDefault(); const t = Date.parse(later); if (t > Date.now()) send(Math.floor(t / 1000)); }}>
+        <form className="menu" aria-label="Send later" style={{ right: 0, left: 'auto', bottom: 'calc(100% + 8px)', width: 280, maxWidth: 'calc(100vw - 32px)', padding: 12 }} onSubmit={(e) => { e.preventDefault(); const t = Date.parse(later); if (t > Date.now()) send(Math.floor(t / 1000)); }}>
           <div className="label menu-head" style={{ padding: 0 }}><span className="grow">Send later</span><button type="button" className="menu-close" aria-label="Close menu" onClick={() => setMenu(null)}><Icon name="close" size={16} /></button></div>
           <label htmlFor="send-later" className="label" style={{ padding: 0 }}>Send at</label>
           <input id="send-later" type="datetime-local" value={later} onChange={(e) => setLater(e.target.value)} style={{ width: '100%', margin: '8px 0' }} />
@@ -873,7 +878,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
       )}
 
       {menu === 'approvals' && approvals && (
-        <div className="menu chat-approval-menu" role="menu" aria-label="Approval settings" style={{ right: 0, left: 'auto', bottom: 'calc(100% + 8px)', width: 320 }}>
+        <div className="menu chat-approval-menu" role="menu" aria-label="Approval settings" style={{ right: 0, left: 'auto', bottom: 'calc(100% + 8px)', width: 320, maxWidth: 'calc(100vw - 32px)' }}>
           <div className="label menu-head" style={{ padding: 0 }}>
             <span className="grow">Approval settings</span>
             <button type="button" className="menu-close" aria-label="Close menu" onClick={() => setMenu(null)}><Icon name="close" size={16} /></button>
@@ -1082,7 +1087,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             <Icon name="effort" size={17} /><span className="ellipsis effort-label">{effort ? effortLabel(effort) : 'Select effort'}</span>
           </button>}
           {menu === 'effort' && levels.length > 0 && <div role="dialog" aria-label="Thinking effort"
-            className="menu effort-menu" style={menuStyle}>
+            className="menu effort-menu" style={{ ...menuStyle, maxWidth: 'calc(100vw - 32px)' }}>
             <label className="label">{currentModel?.name}
               <Select aria-label="Thinking effort" autoFocus value={effort ?? ''} disabled={effortSaving}
                 onValueChange={(nextValue) => { void chooseEffort(nextValue); }}>
@@ -1143,7 +1148,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             <Icon name="mic" size={16} /><span className="dictate-label">{dictRecording ? 'Recording...' : 'Dictate'}</span>
           </button>}
           {menu === 'dictate' && dictAvailable && (
-            <div role="dialog" aria-label="Local dictation" className="menu effort-menu" style={menuStyle}>
+            <div role="dialog" aria-label="Local dictation" className="menu effort-menu" style={{ ...menuStyle, maxWidth: 'calc(100vw - 32px)' }}>
               <label className="label">Local speech model
                 <Select aria-label="Local speech model" value={dictModel} disabled={dictRecording || dictBusy} onValueChange={(nextValue) => {
                   const next = nextValue;
