@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { type Chat, type Project, isHiddenProject } from '../data/source';
 import { Confirm } from '../ui/Confirm';
 import { ChatActions } from '../ui/ChatActions';
-import type { Source } from '../data/source';
+import type { DeleteChatOptions, Source } from '../data/source';
 import { dotState } from '../data/activity';
 import { ago } from '../ui/format';
 import { Icon } from '../ui/Icon';
@@ -40,7 +40,7 @@ export function Sidebar({ collapsed = false, chats, projects, searchContent, wid
   projects: Project[];
   onNewChatIn: (p: Project) => void;
   onArchive: (p: Project, archived: boolean) => void;
-  onDeleteChats: (chats: Chat[]) => void;
+  onDeleteChats: (chats: Chat[], options?: DeleteChatOptions) => void;
 }) {
   const [archivedChats, setArchivedChats] = useState(false);
   const [showTemp, setShowTemp] = usePref('show-temp-folders', false);
@@ -57,6 +57,7 @@ export function Sidebar({ collapsed = false, chats, projects, searchContent, wid
   const [found, setFound] = useState<Map<string, string>>(new Map());
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<Group | null>(null);
+  const [deleteEverywhere, setDeleteEverywhere] = useState(false);
   useEffect(() => {
     if (!menuFor) return;
     const close = (e: Event) => {
@@ -173,7 +174,7 @@ export function Sidebar({ collapsed = false, chats, projects, searchContent, wid
                     <button type="button" role="menuitem" className="menu-item" onClick={() => { const p = byName.get(g.project)!; setMenuFor(null); onArchive(p, !p.archived); }}>
                       <span className="grow">{byName.get(g.project)!.archived ? 'Restore project' : 'Archive project'}</span>
                     </button>
-                    <button type="button" role="menuitem" className="menu-item danger" onClick={() => { setMenuFor(null); setConfirm(g); }}>
+                    <button type="button" role="menuitem" className="menu-item danger" onClick={() => { setMenuFor(null); setDeleteEverywhere(false); setConfirm(g); }}>
                       <span className="grow">Delete chats...</span>
                     </button>
                   </div>
@@ -214,11 +215,18 @@ export function Sidebar({ collapsed = false, chats, projects, searchContent, wid
       {confirm && (
         <Confirm
           title={`Delete ${confirm.chats.length} ${confirm.chats.length === 1 ? 'chat' : 'chats'} in ${confirm.project}?`}
-          body={`Their messages are removed from Noyce${confirm.chats.some((c) => c.state === 'running' || c.state === 'waiting') ? ', and any agent still running is stopped first' : ''}. Your usage totals stay the same. The agents keep their own history, and your repository files and worktrees stay in place.`}
-          action="Delete chats"
-          onCancel={() => setConfirm(null)}
-          onConfirm={() => { onDeleteChats(confirm.chats); setConfirm(null); }}
-        />
+          body={deleteEverywhere
+            ? `Their messages are removed from Noyce${confirm.chats.some((c) => c.state === 'running' || c.state === 'waiting') ? ', any running agent is stopped first,' : ''} and the agents' local history files on this computer are deleted. Your usage totals, repository files and worktrees stay in place.`
+            : `Their messages are removed from Noyce${confirm.chats.some((c) => c.state === 'running' || c.state === 'waiting') ? ', and any agent still running is stopped first' : ''}. Your usage totals stay the same. The agents keep their own history, and your repository files and worktrees stay in place.`}
+          action={deleteEverywhere ? 'Delete everywhere' : 'Delete chats'}
+          onCancel={() => { setConfirm(null); setDeleteEverywhere(false); }}
+          onConfirm={() => { onDeleteChats(confirm.chats, deleteEverywhere ? { deleteEverywhere: true } : undefined); setConfirm(null); setDeleteEverywhere(false); }}
+        >
+          <label className="menu-item check-item confirm-check">
+            <input className="control-check" type="checkbox" checked={deleteEverywhere} onChange={(e) => setDeleteEverywhere(e.target.checked)} />
+            <span className="grow">Also delete agent&apos;s local history</span>
+          </label>
+        </Confirm>
       )}
     </nav>
   );

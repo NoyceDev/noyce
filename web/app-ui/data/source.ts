@@ -449,6 +449,12 @@ export interface MessageSearchPage {
   indexing: boolean;
 }
 
+/** Options when deleting a chat. */
+export interface DeleteChatOptions {
+  /** When true, also remove the agent's own local session history files on this computer. */
+  deleteEverywhere?: boolean;
+}
+
 export interface Source {
   /** "local" on the desktop, "account" on the website and phone. */
   readonly kind: 'local' | 'account';
@@ -499,7 +505,7 @@ export interface Source {
   /** Hides a project from lists; its usage still counts. */
   archiveProject(id: string, archived: boolean): Promise<void>;
   /** Deletes chats from Noyce. Usage records stay, so totals never change. */
-  deleteChat(id: string): Promise<void>;
+  deleteChat(id: string, options?: DeleteChatOptions): Promise<void>;
   /** Which agent to suggest if `current` runs out, from the user's fallback order (Rust). */
   suggestion(current: Agent): Promise<Agent | null>;
   insights(range: Range): Promise<Insights>;

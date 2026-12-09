@@ -6,7 +6,7 @@ import { gatedRefresh, newRefreshGate } from './refresh-gate';
 import { Select, SelectOption } from '../ui/Select';
 import { getNotificationPermission, requestNotificationPermission, triggerServerPushTest } from '../../lib/notifications';
 import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Approval, Chat as ChatItem, Project, ProviderLimits, Source, Today } from '../data/source';
+import type { Approval, Chat as ChatItem, DeleteChatOptions, Project, ProviderLimits, Source, Today } from '../data/source';
 import { StatusBar } from './StatusBar';
 import { money, compact, ago, reason } from '../ui/format';
 import { Icon, Mark } from '../ui/Icon';
@@ -522,8 +522,8 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
     // Every view in this window updates now; other windows and devices hear it from the desktop.
     announceChange(source, CHAT_ACTION_TOPICS, action === 'delete' ? [id] : []);
   };
-  const deleteChats = async (list: ChatItem[]) => {
-    const results = await Promise.allSettled(list.map((c) => source.deleteChat(c.id)));
+  const deleteChats = async (list: ChatItem[], options?: DeleteChatOptions) => {
+    const results = await Promise.allSettled(list.map((c) => source.deleteChat(c.id, options)));
     const done = list.filter((_, i) => results[i].status === 'fulfilled');
     const failed = results.flatMap((r) => (r.status === 'rejected' ? [r.reason] : []));
     if (done.some((c) => c.id === current?.id)) go('home');
@@ -666,7 +666,7 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
           <Sidebar collapsed={!sidebarOpen} conflicts={conflicts} source={source} onChanged={chatChanged} chats={chats} projects={projects} searchContent={searchContent} width={sidebarWidth}
             onNewChatIn={(p) => { setStartIn(p); go('home'); }}
             onArchive={(p, archived) => void projectBusy.run(`archive:${p.id}`, () => source.archiveProject(p.id, archived).then(() => announceChange(source, ['projects', 'chats'])).then(() => setToast(archived ? `${p.name} archived. Its usage still counts in Insights.` : `${p.name} restored.`)).catch((e: Error) => setToast(`Could not ${archived ? 'archive' : 'restore'} ${p.name}: ${reason(e, 'the computer did not answer')}. Nothing changed; try again.`)))}
-            onDeleteChats={(list) => void deleteChats(list)} view={route.view} chatId={route.chatId} onNavigate={(v) => go(v)} onOpenChat={(id) => { setFocusEventId(null); go('chat', id); }} onSettings={() => openSettings()} onOpenJira={() => setJiraPickerOpen(true)} />
+            onDeleteChats={(list, options) => void deleteChats(list, options)} view={route.view} chatId={route.chatId} onNavigate={(v) => go(v)} onOpenChat={(id) => { setFocusEventId(null); go('chat', id); }} onSettings={() => openSettings()} onOpenJira={() => setJiraPickerOpen(true)} />
         </div>
         {sidebarOpen && <Resizer width={sidebarWidth} onChange={(w) => { if (shouldCollapseSidebar(w)) setSidebarOpen(false); else setSidebarWidth(w); }} side="left" label="Resize sidebar" />}
         {route.view === 'home' && (

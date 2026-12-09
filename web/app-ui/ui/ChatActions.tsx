@@ -1,5 +1,5 @@
 import { type ReactNode, useRef, useState } from 'react';
-import type { Chat, Source } from '../data/source';
+import type { Chat, DeleteChatOptions, Source } from '../data/source';
 import { Confirm } from './Confirm';
 import { Icon } from './Icon';
 import { useBusy } from './busy';
@@ -25,6 +25,7 @@ export function ChatActions({ chat, source, onChanged, phoneItems }: {
   const trigger = useRef<HTMLElement>(null);
   const [renaming, setRenaming] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const [deleteEverywhere, setDeleteEverywhere] = useState(false);
   const [title, setTitle] = useState('');
   // One action at a time per chat: a second press (or Enter) while one runs does nothing.
   const actions = useBusy();
@@ -34,10 +35,11 @@ export function ChatActions({ chat, source, onChanged, phoneItems }: {
   const close = () => {
     if (menu.current) menu.current.open = false;
     setConfirming(false);
+    setDeleteEverywhere(false);
     setRenaming(false);
     trigger.current?.focus();
   };
-  const apply = (action: Action) => actions.run('chat', async () => {
+  const apply = (action: Action, options?: DeleteChatOptions) => actions.run('chat', async () => {
     setRunning(action);
     setError('');
     try {
@@ -46,7 +48,7 @@ export function ChatActions({ chat, source, onChanged, phoneItems }: {
         await source.desktop.post(`sessions/${encodeURIComponent(chat.id)}/${action}`, {});
       } else if (action === 'delete') {
         // The same delete as the sidebar's "Delete chats": a running agent is stopped first.
-        await source.deleteChat(chat.id);
+        await source.deleteChat(chat.id, options);
       } else {
         await source.command({
           type: 'chat_presentation', session_id: chat.id, action,
@@ -92,20 +94,29 @@ export function ChatActions({ chat, source, onChanged, phoneItems }: {
         )}
         <button type="button" className="menu-item" disabled={busy}
           onClick={() => void apply(chat.archived ? 'restore' : 'archive')}>{running === 'archive' || running === 'restore' ? BUSY_LABEL[running] : chat.archived ? 'Restore' : 'Archive'}</button>
-        <button type="button" className="menu-item danger" disabled={busy} onClick={() => setConfirming(true)}>{running === 'delete' ? BUSY_LABEL.delete : 'Delete'}</button>
+        <button type="button" className="menu-item danger" disabled={busy} onClick={() => { setDeleteEverywhere(false); setConfirming(true); }}>{running === 'delete' ? BUSY_LABEL.delete : 'Delete'}</button>
       </>}
       {error && <p role="alert">{error}</p>}
     </div>
     {confirming && <Confirm title={`Delete ${chat.title}?`}
-      body={deleteBody(chat)}
-      action="Delete chat" onCancel={() => { setConfirming(false); trigger.current?.focus(); }}
-      onConfirm={() => { setConfirming(false); void apply('delete'); }} />}
+      body={deleteBody(chat, deleteEverywhere)}
+      action={deleteEverywhere ? 'Delete everywhere' : 'Delete chat'}
+      onCancel={() => { setConfirming(false); setDeleteEverywhere(false); trigger.current?.focus(); }}
+      onConfirm={() => { const opts = deleteEverywhere ? { deleteEverywhere: true } : undefined; setConfirming(false); setDeleteEverywhere(false); void apply('delete', opts); }}>
+      <label className="menu-item check-item confirm-check">
+        <input className="control-check" type="checkbox" checked={deleteEverywhere} onChange={(e) => setDeleteEverywhere(e.target.checked)} />
+        <span className="grow">Also delete agent&apos;s local history</span>
+      </label>
+    </Confirm>}
   </details>;
 }
 
 /** What deleting removes, said plainly for the kind of chat it is. */
-export function deleteBody(chat: Pick<Chat, 'managed' | 'state' | 'agent'>): string {
+export function deleteBody(chat: Pick<Chat, 'managed' | 'state' | 'agent'>, deleteEverywhere = false): string {
   const running = chat.state === 'running' || chat.state === 'waiting';
+  if (deleteEverywhere) {
+    return `${running ? 'Noyce stops its agent first, then removes the chat from Noyce' : 'This removes the chat from Noyce'} and deletes the agent's local history files on this computer. Your repository files and any worktree stay in place.`;
+  }
   if (chat.managed === false) {
     return 'This chat was started outside Noyce, so deleting hides it in Noyce for good. Its history stays in the agent\'s own files and your repository files stay in place.';
   }
