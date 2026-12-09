@@ -141,3 +141,23 @@ test('opens upward when there is no room below', async ({ page }) => {
   expect(l.y).toBeGreaterThanOrEqual(0);
   expect(t.y).toBeGreaterThanOrEqual(0);
 });
+
+test('opening near the edge of a scrollable container with a long list stays open', async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 420 });
+  await page.goto('http://select.test');
+  const scroller = page.getByTestId('scroller');
+  await scroller.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  const edge = page.getByRole('combobox', { name: 'Edge', exact: true });
+  await edge.scrollIntoViewIfNeeded();
+  await edge.click();
+  const list = page.getByRole('listbox', { name: 'Edge', exact: true });
+  await expect(list).toBeVisible();
+  // The active option (Option 55, far down the list) is scrolled into view on open; give any
+  // scroll event it causes time to arrive and prove it did not close the popup.
+  await page.waitForTimeout(400);
+  await expect(list).toBeVisible();
+  for (let i = 0; i < 4; i += 1) await edge.press('ArrowUp');
+  await page.waitForTimeout(200);
+  await expect(list).toBeVisible();
+  await expect(edge).toHaveAttribute('aria-expanded', 'true');
+});
