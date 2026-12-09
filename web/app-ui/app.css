@@ -3828,3 +3828,6 @@ details.running-monitor { flex: 0 0 auto; max-height: 40%; overflow-y: auto; }
 .handoff-remember { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-2); cursor: pointer; min-height: 36px; }
 .handoff-preview-label { font-size: 12.5px; font-weight: 600; color: var(--text-2); }
 .handoff-summary-editor { width: 100%; min-height: 140px; resize: vertical; font-family: inherit; line-height: 1.45; }
+/* Quiet confirmation after an auto-saved setting */
+.saved-note { min-height: 1.2em; margin: var(--s2) 0 0; font-size: var(--t-micro); color: var(--muted); }
+.saved-note:empty { margin: 0; }

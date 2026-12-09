@@ -16,3 +16,12 @@ test('shouldCollapseSidebar triggers only when dragged below the collapse thresh
   assert.equal(shouldCollapseSidebar(0), true);
   assert.equal(shouldCollapseSidebar(-40), true);
 });
+
+test('sidebarOpenFor keeps the phone sheet closed and restores the wide choice', async () => {
+  const { sidebarOpenFor } = await import(new URL('../app-ui/ui/sidebar-resize.ts', import.meta.url));
+  assert.equal(sidebarOpenFor(true, null), false);
+  assert.equal(sidebarOpenFor(true, 'open'), false);
+  assert.equal(sidebarOpenFor(false, null), true);
+  assert.equal(sidebarOpenFor(false, 'open'), true);
+  assert.equal(sidebarOpenFor(false, 'closed'), false);
+});

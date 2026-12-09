@@ -20,7 +20,7 @@ import { desktopBrowser } from '../ui/BrowserPane';
 import { applyAccent, readAccent, syncNativeBars } from '../../lib/theme';
 import { usePluginThemeSync } from '../data/plugins';
 import { Resizer, useStoredWidth } from '../ui/Resizer';
-import { shouldCollapseSidebar } from '../ui/sidebar-resize';
+import { shouldCollapseSidebar, sidebarOpenFor } from '../ui/sidebar-resize';
 import { Home } from '../screens/Home';
 import { shouldHoldNotFound, type InitialLaunch } from '../screens/new-chat-seed';
 import { Chat } from '../screens/Chat';
@@ -301,6 +301,18 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
     if (phone()) return;
     try { localStorage.setItem('noyce-app-sidebar-open', sidebarOpen ? 'open' : 'closed'); } catch { /* storage unavailable */ }
   }, [sidebarOpen]);
+  // Crossing between the phone layout and a wide one resets the sidebar for that layout.
+  useEffect(() => {
+    if (typeof matchMedia !== 'function') return;
+    const query = matchMedia('(max-width: 760px)');
+    const onChange = () => {
+      let stored: string | null = null;
+      try { stored = localStorage.getItem('noyce-app-sidebar-open'); } catch { /* storage unavailable */ }
+      setSidebarOpen(sidebarOpenFor(query.matches, stored));
+    };
+    query.addEventListener('change', onChange);
+    return () => query.removeEventListener('change', onChange);
+  }, []);
   const sidebarToggleRef = useRef<HTMLButtonElement>(null);
   const sidebarShellRef = useRef<HTMLDivElement>(null);
   const toggleSidebar = () => {
