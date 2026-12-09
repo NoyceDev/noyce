@@ -13,7 +13,7 @@ use tokio::sync::Mutex;
 
 /// Providers that can be opted in to API-based limits.
 ///
-/// Each one is polled every five minutes whether or not its agent is running, so an idle
+/// Each one is polled every minute whether or not its agent is running, so an idle
 /// account still shows a fresh reading and an early provider reset.
 pub const PROVIDERS: [&str; 3] = ["claude", "codex", "antigravity"];
 
@@ -177,7 +177,7 @@ pub fn view() -> serde_json::Value {
 pub async fn refresh_now(db: &Arc<Mutex<Database>>, provider: &str) {
     record_outcome(db, provider, check(provider).await).await;
 }
-const POLL: Duration = Duration::from_secs(300);
+const POLL: Duration = Duration::from_secs(60);
 
 fn consent_path() -> PathBuf {
     noyce_platform::noyce_home().join("vendor-limits.json")
@@ -379,7 +379,8 @@ pub fn issue(provider: &str) -> Option<String> {
 }
 
 /// Stores a poll's rows, or remembers why there are none so the API can say the reading is stale.
-async fn record_outcome(
+/// Stores a checked limits outcome through the daemon's normal persistence path.
+pub async fn record_outcome(
     db: &Arc<Mutex<Database>>,
     provider: &str,
     outcome: Result<Vec<QuotaSnapshot>, String>,
@@ -426,6 +427,7 @@ async fn record_outcome(
         }
         let partial = PARTIAL_ISSUE.lock().ok().and_then(|mut p| p.take());
         record_issue(provider, partial);
+        crate::changes::notify(&["limits"], Vec::new());
     }
 }
 
@@ -645,8 +647,13 @@ async fn fetch_antigravity() -> Result<Vec<QuotaSnapshot>, String> {
             || noyce_platform::user_home_dir().join(".gemini"),
             PathBuf::from,
         );
-    let mut hubs: Vec<_> = std::fs::read_dir(gemini.join("antigravity").join("daemon"))
-        .map_err(|_| "Antigravity is not installed or has never run".to_owned())?
+    let mut hubs: Vec<_> = ["antigravity", "antigravity-cli"]
+        .into_iter()
+        .flat_map(|name| {
+            std::fs::read_dir(gemini.join(name).join("daemon"))
+                .into_iter()
+                .flatten()
+        })
         .flatten()
         .filter(|entry| entry.file_name().to_string_lossy().starts_with("hub_"))
         .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path())))
@@ -1228,5 +1235,14 @@ mod source_tests {
         assert_eq!(source("agy").map(|s| s.id), Some("antigravity"));
         let rows = view();
         assert_eq!(rows.as_array().map(Vec::len), Some(PROVIDERS.len()));
+    }
+}
+
+#[cfg(test)]
+mod polling_tests {
+    #[test]
+    fn poll_finishes_before_readings_become_stale() {
+        assert!(super::POLL < noyce_core::quota::STALE_AFTER.to_std().expect("positive"));
+        assert!(super::POLL <= std::time::Duration::from_secs(60));
     }
 }

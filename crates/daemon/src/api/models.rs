@@ -330,6 +330,15 @@ pub(super) async fn limits_view_handler(
 /// Turns the opt-in exact limits reading on or off for any provider in `vendor_limits::SOURCES`
 /// (what `noyce limits enable <provider>` does). Off by default (invariant 4). Turning one on
 /// reads it once straight away, so the row shows a reading or the signed-out reason.
+pub(super) async fn limits_changed_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> Result<impl IntoResponse, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    crate::changes::notify(&["limits"], Vec::new());
+    Ok(Json(json!({"ok": true})))
+}
+
 pub(super) async fn limits_toggle_handler(
     headers: HeaderMap,
     State(state): State<AppState>,

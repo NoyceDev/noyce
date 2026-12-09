@@ -147,6 +147,7 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/v1/limits", get(limits_view_handler))
         .route("/api/v1/limits/{provider}", post(limits_toggle_handler))
+        .route("/api/v1/limits/changed", post(limits_changed_handler))
         .route("/app", get(app_ui::page_handler))
         .route("/app/app.js", get(app_ui::script_handler))
         .route("/app/app.css", get(app_ui::style_handler))

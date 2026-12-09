@@ -334,7 +334,7 @@ async fn main() -> Result<()> {
             action,
             provider,
             no_refresh,
-        } => cmd_limits(&action, &provider, no_refresh).await,
+        } => cmd_limits(&action, &provider, no_refresh, &db_path).await,
         Commands::ProtocolApprovals { action, agent } => cmd_protocol_approvals(&action, &agent),
         Commands::Statusline { origin } => {
             cmd_statusline(origin.as_deref());
@@ -670,7 +670,12 @@ fn cmd_protocol_approvals(action: &str, agent: &str) -> Result<()> {
     Ok(())
 }
 
-async fn cmd_limits(action: &str, provider: &str, no_refresh: bool) -> Result<()> {
+async fn cmd_limits(
+    action: &str,
+    provider: &str,
+    no_refresh: bool,
+    db_path: &std::path::Path,
+) -> Result<()> {
     use noyce_daemon::vendor_limits;
     anyhow::ensure!(
         vendor_limits::PROVIDERS.contains(&provider),
@@ -717,33 +722,52 @@ async fn cmd_limits(action: &str, provider: &str, no_refresh: bool) -> Result<()
                 );
             }
         }
-        "check" => match vendor_limits::check(provider).await {
-            Ok(quota) if quota.is_empty() => {
-                println!("{provider}: signed in, but no limit windows reported")
+        "check" => {
+            let outcome = vendor_limits::check(provider).await;
+            let db = std::sync::Arc::new(tokio::sync::Mutex::new(Database::open(db_path)?));
+            vendor_limits::record_outcome(&db, provider, outcome.clone()).await;
+            if let Some(info) = noyce_daemon::read_daemon_info()
+                && let Ok(client) = reqwest::Client::builder()
+                    .timeout(std::time::Duration::from_millis(500))
+                    .build()
+            {
+                let _ = client
+                    .post(format!(
+                        "http://127.0.0.1:{}/api/v1/limits/changed",
+                        info.port
+                    ))
+                    .bearer_auth(info.token)
+                    .send()
+                    .await;
             }
-            Ok(quota) => {
-                for pool in quota {
-                    let origin = pool
-                        .origin
-                        .strip_prefix("wsl:")
-                        .map(|distro| format!(" (WSL {distro})"))
-                        .unwrap_or_default();
-                    println!(
-                        "{provider}{origin} {} {:?}: {:.0}% left{}",
-                        pool.limit_id,
-                        pool.window,
-                        100.0 - pool.used_pct,
-                        pool.resets_at
-                            .map(|at| format!(
-                                ", resets {}",
-                                at.with_timezone(&chrono::Local).format("%a %H:%M")
-                            ))
-                            .unwrap_or_default()
-                    );
+            match outcome {
+                Ok(quota) if quota.is_empty() => {
+                    println!("{provider}: signed in, but no limit windows reported")
                 }
+                Ok(quota) => {
+                    for pool in quota {
+                        let origin = pool
+                            .origin
+                            .strip_prefix("wsl:")
+                            .map(|distro| format!(" (WSL {distro})"))
+                            .unwrap_or_default();
+                        println!(
+                            "{provider}{origin} {} {:?}: {:.0}% left{}",
+                            pool.limit_id,
+                            pool.window,
+                            100.0 - pool.used_pct,
+                            pool.resets_at
+                                .map(|at| format!(
+                                    ", resets {}",
+                                    at.with_timezone(&chrono::Local).format("%a %H:%M")
+                                ))
+                                .unwrap_or_default()
+                        );
+                    }
+                }
+                Err(reason) => println!("{provider}: {reason}"),
             }
-            Err(reason) => println!("{provider}: {reason}"),
-        },
+        }
         _ => anyhow::bail!("action must be enable, disable, status or check"),
     }
     Ok(())

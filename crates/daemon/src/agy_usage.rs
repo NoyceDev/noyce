@@ -3,6 +3,11 @@
 use noyce_core::QuotaSnapshot;
 use std::{process::Command, time::Duration};
 
+fn supported_version(version: &str) -> bool {
+    let parts: Vec<_> = version.trim().split('.').map(str::parse::<u64>).collect();
+    matches!(parts.as_slice(), [Ok(major), Ok(minor), Ok(patch)] if (*major, *minor, *patch) >= (1, 5, 7))
+}
+
 /// Keeps the running-server source authoritative, with the verified CLI as fallback.
 pub(crate) async fn fallback(
     current: Result<Vec<QuotaSnapshot>, String>,
@@ -68,9 +73,8 @@ async fn fallback_with(
         let cwd = tempfile::tempdir()
             .map_err(|_| "Cannot create isolated Antigravity probe workspace")?;
         let version = output(command(), &["--version"], cwd.path()).await?;
-        // Other versions must be verified before a slash command can be treated as no-inference metadata.
-        if std::str::from_utf8(&version).ok().map(str::trim) != Some("1.5.7") {
-            return Err("Antigravity usage fallback is verified only for agy 1.5.7");
+        if !std::str::from_utf8(&version).is_ok_and(supported_version) {
+            return Err("Antigravity usage fallback requires agy >= 1.5.7");
         }
         let bytes = output(
             command(),
@@ -183,7 +187,7 @@ mod tests {
         assert!(
             fallback_with(
                 Err("no server".into()),
-                || command("", "9.9.9"),
+                || command("", "1.5.6"),
                 Duration::from_secs(8)
             )
             .await
@@ -193,7 +197,7 @@ mod tests {
         assert_eq!(
             calls.lines().count(),
             1,
-            "unknown versions must never receive /usage"
+            "older versions must never receive /usage"
         );
         for mode in ["fail", "malformed", "large"] {
             assert!(
@@ -238,5 +242,18 @@ mod tests {
             !noyce_platform::process_is_alive(pid),
             "timed-out owned probe must exit"
         );
+    }
+}
+
+#[cfg(test)]
+mod version_tests {
+    #[test]
+    fn usage_versions_accept_supported_releases() {
+        assert!(super::supported_version("1.5.7"));
+        assert!(super::supported_version("1.5.27"));
+        assert!(super::supported_version("2.0.0"));
+        assert!(!super::supported_version("1.5.6"));
+        assert!(!super::supported_version("invalid"));
+        assert!(!super::supported_version("1.5.7-beta"));
     }
 }

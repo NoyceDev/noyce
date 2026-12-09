@@ -470,6 +470,7 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
     refresh();
   });
   useDataChanged(source, ACTIVITY_TOPICS, refreshActivityCount);
+  useDataChanged(source, ['limits'], refresh);
   // New agent messages (stored by the daemon's live ingest) move chats up the list and change
   // their status; a long reply refreshes the lists about once a second, not on every line.
   useDataChanged(source, ['messages'], () => { refresh(); refreshActivityCount(); }, 800);
