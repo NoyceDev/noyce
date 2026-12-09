@@ -50,7 +50,7 @@ for (const width of [1200, 390]) {
     const pill = page.locator('.live-activity-pill');
     await expect(pill).toBeVisible();
     await pill.click();
-    const dialog = page.getByRole('dialog', { name: 'Active work' });
+    const dialog = page.getByRole('dialog', { name: 'Running activity' });
     await expect(dialog.getByText('Run checks')).toBeVisible();
     await expect(dialog.getByText(/101/)).toHaveCount(0);
     await page.keyboard.press('Escape');

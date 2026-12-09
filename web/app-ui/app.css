@@ -402,7 +402,7 @@ a.btn { text-decoration: none; cursor: pointer; }
 .dictate-btn, .profile-btn { display: inline-flex; align-items: center; gap: 6px; }
 .composer .bar > .model-btn[aria-haspopup='dialog'] { min-width: 0; }
 @container (max-width: 380px) {
-  .composer .bar > .model-btn[aria-haspopup='menu'] { flex: 0 1 auto; }
+  .composer .bar > .model-btn[aria-haspopup='menu'] { flex: 0 0 auto; }
   .composer .bar > .model-btn[aria-haspopup='dialog'] { padding: 0 8px; }
   .dictate-btn, .profile-btn { width: 34px; padding: 0; justify-content: center; }
   .dictate-label, .profile-label { display: none; }

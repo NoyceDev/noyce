@@ -2924,7 +2924,7 @@ test('a subagent chat names its parent and opens it; the parent lists its subage
   const pill = page.locator('.live-activity-pill');
   await expect(pill).toBeVisible();
   await pill.click();
-  const dialog = page.getByRole('dialog', { name: 'Active work' });
+  const dialog = page.getByRole('dialog', { name: 'Running activity' });
   await expect(dialog.getByRole('button', { name: /Review the tests/ })).toBeVisible();
   await page.keyboard.press('Escape');
   await openApp('#/chat/orphan');
