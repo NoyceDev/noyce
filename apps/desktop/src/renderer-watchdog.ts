@@ -16,12 +16,17 @@ export interface WatchdogOptions {
   /** At most this many reloads inside `windowMs`; after that the watchdog only logs. */
   maxReloads?: number;
   windowMs?: number;
+  /**
+   * The window's visibility. While it is hidden or minimized the renderer is throttled and
+   * looks frozen, so the reload waits until the window is shown and the page is still stuck.
+   */
+  visibility?: { isHidden: () => boolean; onShown: (listener: () => void) => void };
   now?: () => number;
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (handle: unknown) => void;
 }
 
-export const UNRESPONSIVE_RELOAD_MS = 10_000;
+export const UNRESPONSIVE_RELOAD_MS = 30_000;
 
 /** Logs and recovers a renderer that froze or crashed; returns a function that stops any pending reload. */
 export function watchRenderer(contents: WatchedContents, options: WatchdogOptions): () => void {
@@ -33,6 +38,7 @@ export function watchRenderer(contents: WatchedContents, options: WatchdogOption
   const clearTimer = options.clearTimer ?? ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>));
   let reloads: number[] = [];
   let pending: unknown = null;
+  let stuck = false;
 
   const stop = () => { if (pending !== null) { clearTimer(pending); pending = null; } };
   const reload = (why: string) => {
@@ -51,14 +57,29 @@ export function watchRenderer(contents: WatchedContents, options: WatchdogOption
   contents.on('unresponsive', () => {
     options.log(`renderer: unresponsive, reloading in ${Math.round(unresponsiveMs / 1000)}s unless it recovers`);
     stop();
-    pending = setTimer(() => { pending = null; reload('unresponsive'); }, unresponsiveMs);
+    stuck = true;
+    pending = setTimer(() => {
+      pending = null;
+      if (options.visibility?.isHidden()) {
+        options.log('renderer: still unresponsive but the window is hidden, will reload when it is shown');
+        return;
+      }
+      stuck = false;
+      reload('unresponsive');
+    }, unresponsiveMs);
+  });
+  options.visibility?.onShown(() => {
+    // Hidden at the deadline and never recovered: reload now that someone can see the window.
+    if (stuck && pending === null && !contents.isDestroyed()) { stuck = false; reload('unresponsive, window shown'); }
   });
   contents.on('responsive', () => {
+    stuck = false;
     if (pending !== null) options.log('renderer: responsive again');
     stop();
   });
   contents.on('render-process-gone', (_event, details) => {
     stop();
+    stuck = false;
     options.log(`renderer: process gone (${details?.reason ?? 'unknown'}, exit code ${details?.exitCode ?? 'n/a'})`);
     // A clean exit is the window closing, not a failure.
     if (details?.reason === 'clean-exit') return;

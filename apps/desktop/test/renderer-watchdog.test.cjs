@@ -85,3 +85,33 @@ test('the file logger writes timestamped lines, creates its folder and never thr
     assert.doesNotThrow(() => createFileLogger(path.join(root, 'logs', 'desktop.log', 'x'))('blocked'));
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('the default unresponsive delay is 30 seconds', () => {
+  const h = harness();
+  h.handlers.unresponsive();
+  assert.equal(h.timers[0].ms, 30000);
+});
+
+test('a hidden window is not reloaded at the deadline, only once it is shown and still stuck', () => {
+  let hidden = true;
+  let shown = () => {};
+  const h = harness({ visibility: { isHidden: () => hidden, onShown: (fn) => { shown = fn; } } });
+  h.handlers.unresponsive();
+  h.timers[0].fn();
+  assert.equal(h.reloads(), 0);
+  hidden = false;
+  shown();
+  assert.equal(h.reloads(), 1);
+  shown();
+  assert.equal(h.reloads(), 1);
+});
+
+test('a hidden window that recovers is never reloaded when shown', () => {
+  let shown = () => {};
+  const h = harness({ visibility: { isHidden: () => true, onShown: (fn) => { shown = fn; } } });
+  h.handlers.unresponsive();
+  h.timers[0].fn();
+  h.handlers.responsive();
+  shown();
+  assert.equal(h.reloads(), 0);
+});

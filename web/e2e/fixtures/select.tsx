@@ -8,6 +8,7 @@ const long = 'A very long option label that keeps going well past any sensible c
 function Fixture() {
   const [fruit, setFruit] = useState('apple');
   const [big, setBig] = useState('Option 01');
+  const [edge, setEdge] = useState('Option 55');
   const [wide, setWide] = useState('long');
   const [log, setLog] = useState<string[]>([]);
   const note = (name: string, v: string) => setLog((l) => [...l, `${name}:${v}`]);
@@ -27,6 +28,13 @@ function Fixture() {
       <SelectOption value="long">{long}</SelectOption>
       <SelectOption value="short">Short</SelectOption>
     </Select>
+    <div data-testid="scroller" style={{ height: 160, overflow: 'auto', border: '1px solid gray' }}>
+      <div style={{ height: 300 }}>filler</div>
+      <Select aria-label="Edge" value={edge} onValueChange={(v) => { setEdge(v); note('edge', v); }}>
+        {many.map((m) => <SelectOption key={m} value={m}>{m}</SelectOption>)}
+      </Select>
+      <div style={{ height: 20 }} />
+    </div>
     <div style={{ height: 1200 }}>scroll filler</div>
     <output id="log">{log.join(',')}</output>
   </div>;

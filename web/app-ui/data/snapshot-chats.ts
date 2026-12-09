@@ -17,19 +17,26 @@ export function mergeSnapshotChats(
   titles: Map<string, string>,
   agentName: (agent: string) => string,
 ): Chat[] {
-  const savedById = new Map(saved.map((chat) => [chat.id, chat]));
+  const remaining = new Map(saved.map((chat) => [chat.id, chat]));
+  // A saved copy keyed by an older native id still merges: match through host and alias ids both ways.
+  const findSaved = (chat: Chat): Chat | undefined => {
+    const direct = remaining.get(chat.id);
+    if (direct) return direct;
+    for (const copy of remaining.values()) if (chatMatches(chat, copy.id) || chatMatches(copy, chat.id)) return copy;
+    return undefined;
+  };
   const seen = new Set<string>();
   const fromSnapshot: Chat[] = [];
   for (const chat of snapshot) {
     if (seen.has(chat.id)) continue;
     seen.add(chat.id);
-    const copy = savedById.get(chat.id);
+    const copy = findSaved(chat);
     if (copy) {
-      savedById.delete(chat.id);
+      remaining.delete(copy.id);
       fromSnapshot.push({ ...copy, ...chat, title: copy.title, hostedId: chat.hostedId ?? copy.hostedId, aliasIds: chat.aliasIds ?? copy.aliasIds, managed: chat.managed ?? copy.managed, state: 'idle' });
     } else {
       fromSnapshot.push({ ...chat, title: chat.title || titles.get(chat.id) || `${agentName(chat.agent)} chat` });
     }
   }
-  return [...savedById.values(), ...fromSnapshot];
+  return [...remaining.values(), ...fromSnapshot];
 }
