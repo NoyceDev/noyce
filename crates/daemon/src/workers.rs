@@ -1137,6 +1137,7 @@ impl Supervisor {
         let Some(worker) = self.get(id).await else {
             return;
         };
+        let prev_state = worker.state;
         let sent = self
             .host
             .send_task(&worker.session_id, &prompt_text())
@@ -1157,6 +1158,9 @@ impl Supervisor {
             }
         })
         .await;
+        if let Some(updated) = self.get(id).await {
+            self.ping_spawner(&updated, prev_state).await;
+        }
     }
 
     /// Settles a worker whose first message a restart cut off (still Starting): Running once the
@@ -1168,6 +1172,7 @@ impl Supervisor {
         if worker.state != WorkerState::Starting {
             return;
         }
+        let prev_state = worker.state;
         let resumed = resume_first_message(&*self.host, &worker.session_id, &worker.worktree.cwd);
         let sent = self.on_host(id, resumed).await;
         self.update(id, |w| {
@@ -1184,6 +1189,9 @@ impl Supervisor {
             }
         })
         .await;
+        if let Some(updated) = self.get(id).await {
+            self.ping_spawner(&updated, prev_state).await;
+        }
     }
 
     /// Runs `work` for a worker whose chat runs on an SSH target on that host (see `ssh_host`).
@@ -1292,6 +1300,7 @@ impl Supervisor {
             Outcome::Running
         };
         let finished = matches!(outcome, Outcome::Finished);
+        let prev_state = worker.state;
         self.update(id, |w| {
             if !w.state.active() {
                 return;
@@ -1349,6 +1358,89 @@ impl Supervisor {
         }
         if finished {
             self.advance(id).await;
+        }
+        if let Some(updated) = self.get(id).await {
+            self.ping_spawner(&updated, prev_state).await;
+        }
+    }
+
+    /// Delivers a concise, deduped status ping to the spawner session when a worker transitions
+    /// to `Finished`, `Failed`, or `Stalled` (fail-open).
+    pub(crate) async fn ping_spawner(&self, worker: &Worker, prev_state: WorkerState) {
+        if worker.state == prev_state || worker.lead_id.trim().is_empty() {
+            return;
+        }
+        let state_slug = match worker.state {
+            WorkerState::Finished => "finished",
+            WorkerState::Failed => "failed",
+            WorkerState::Stalled => "stalled",
+            _ => return,
+        };
+        let detail = match worker.state {
+            WorkerState::Finished => worker
+                .report
+                .as_deref()
+                .and_then(|r| r.lines().find(|l| !l.trim().is_empty()))
+                .map(str::trim)
+                .unwrap_or("Worktree ready for review."),
+            WorkerState::Failed => worker.error.as_deref().unwrap_or("Worker failed."),
+            WorkerState::Stalled => "Worker stalled with no recent output.",
+            _ => return,
+        };
+        let summary: String = noyce_core::redact::redact_chat_content(detail)
+            .chars()
+            .take(240)
+            .collect();
+        let ping_text = format!(
+            "[Worker {} ({}) {}] {}",
+            worker.id, worker.agent, state_slug, summary
+        );
+        let dedup_key = format!("worker-ping:{}:{state_slug}", worker.id);
+        let (should_ping, has_session) = {
+            let guard = self.db.lock().await;
+            let ok = matches!(
+                guard.automation_notice(&dedup_key, &worker.lead_id, &ping_text),
+                Ok(true)
+            );
+            let known = guard.session_exists(&worker.lead_id).unwrap_or(false)
+                || guard
+                    .conversation_launch(&worker.lead_id)
+                    .ok()
+                    .flatten()
+                    .is_some();
+            (ok, known)
+        };
+        if !should_ping {
+            return;
+        }
+        let msg_id = format!("worker-ping-{}-{state_slug}", worker.id);
+        let has_live_host = {
+            let guard = self.db.lock().await;
+            let sessions = guard.list_active_sessions(usize::MAX).unwrap_or_default();
+            let hosted = noyce_pty::list_active_sessions();
+            crate::remote::conversation_host(&guard, &worker.lead_id, &sessions, &hosted)
+                .ok()
+                .flatten()
+                .is_some()
+        };
+        if has_live_host {
+            match crate::deliver_conversation_prompt(&self.db, &worker.lead_id, &ping_text).await {
+                Ok(()) => return,
+                Err(crate::HandoffError::Busy | crate::HandoffError::NotReady) => {}
+                Err(error) => {
+                    tracing::debug!(
+                        worker = %worker.id,
+                        spawner = %worker.lead_id,
+                        %error,
+                        "worker-to-spawner ping skipped (fail-open)"
+                    );
+                    return;
+                }
+            }
+        }
+        if has_session {
+            let guard = self.db.lock().await;
+            let _ = guard.schedule_message(&msg_id, &worker.lead_id, &ping_text, 0);
         }
     }
 

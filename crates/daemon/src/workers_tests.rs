@@ -1014,3 +1014,80 @@ fn clean_end_of_turn_with_output_is_completion() {
     };
     assert!(worker_completion_evidence(&probe, false));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn worker_transition_pings_spawner_once_per_state() {
+    if !crate::isolated_home("workers::tests::worker_transition_pings_spawner_once_per_state") {
+        return;
+    }
+    let rig = rig(FINISH_AND_EXIT, 50);
+    // Register lead-1 as a known session in the DB so queued pings are persisted for it.
+    let now = chrono::Utc::now();
+    {
+        let mut guard = rig.supervisor.db.lock().await;
+        let project = noyce_core::Project::from_origin(None, &rig.repo.to_string_lossy(), None);
+        let lead = noyce_core::Session {
+            id: "lead-1".into(),
+            agent: noyce_core::AgentId::ClaudeCode,
+            surface: noyce_core::Surface::Cli,
+            project_id: project.id.clone(),
+            parent_session_id: None,
+            model: None,
+            title: Some("Coordinator".into()),
+            state: noyce_core::SessionState::Thinking,
+            pid: None,
+            started_at: now,
+            last_event_at: now,
+        };
+        let cp = noyce_store::SourceCheckpoint {
+            file_path: "lead-1.jsonl".into(),
+            last_read_offset: 0,
+            file_size: 0,
+            fingerprint: "lead".into(),
+            last_ingested_at: now,
+        };
+        guard
+            .commit_batch(&[project], &[lead], &[], &[], &[], &cp)
+            .expect("commit lead");
+    }
+
+    let worker = rig
+        .supervisor
+        .start(StartRequest {
+            lead_id: "lead-1".into(),
+            agent: "codex".into(),
+            task: "Finish and ping".into(),
+            repo_path: rig.repo.to_string_lossy().into_owned(),
+        })
+        .await
+        .expect("start");
+    let finished = rig
+        .until(&worker.id, "finished", |w| w.state == WorkerState::Finished)
+        .await;
+
+    let msg_id = format!("worker-ping-{}-finished", worker.id);
+    let queued = rig
+        .supervisor
+        .db
+        .lock()
+        .await
+        .get_scheduled_message("lead-1", &msg_id)
+        .expect("query scheduled")
+        .expect("spawner ping must be queued");
+    assert!(queued.text.contains(&worker.id));
+    assert!(queued.text.contains("finished"));
+
+    // Calling ping_spawner again for the same state is deduped.
+    rig.supervisor
+        .ping_spawner(&finished, WorkerState::Running)
+        .await;
+    assert!(
+        rig.supervisor
+            .db
+            .lock()
+            .await
+            .has_automation_notice(&format!("worker-ping:{}:finished", worker.id))
+            .expect("notice")
+    );
+    rig.cleanup(&worker).await;
+}
