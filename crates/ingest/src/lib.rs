@@ -316,6 +316,40 @@ fn map_wsl_projects(batch: &mut noyce_adapters::ParsedBatch, distro: &str) {
     }
 }
 
+/// Drops folders a Claude Code log reports after the agent ran `cd` elsewhere. Claude stores a
+/// chat under `projects/<start folder, encoded>/`, and `claude --resume` finds it only from that
+/// folder, so a folder whose encoding differs from the transcript's directory would break resume.
+fn keep_claude_start_folders(transcript: &Path, cwds: &mut Vec<(String, String)>) {
+    // A subagent's log sits under its parent's folder but may run in its own worktree.
+    if transcript
+        .components()
+        .any(|c| c.as_os_str() == "subagents")
+    {
+        return;
+    }
+    let Some(encoded) = transcript
+        .ancestors()
+        .find(|dir| {
+            dir.parent()
+                .and_then(Path::file_name)
+                .is_some_and(|name| name == "projects")
+        })
+        .and_then(Path::file_name)
+        .map(|name| name.to_string_lossy().into_owned())
+    else {
+        return;
+    };
+    cwds.retain_mut(
+        |(_, cwd)| match noyce_core::claude_start_folder(cwd, &encoded) {
+            Some(start) => {
+                *cwd = start.to_owned();
+                true
+            }
+            None => false,
+        },
+    );
+}
+
 fn record_cwds(db: &Database, cwds: &[(String, String)]) {
     for (session, cwd) in cwds {
         if let Err(error) = db.record_observed_session_cwd(session, cwd) {
@@ -331,6 +365,9 @@ fn record_cwds(db: &Database, cwds: &[(String, String)]) {
 /// Returns [`Error`] if the store fails.
 pub fn reproject_all(db: &mut Database) -> Result<usize, Error> {
     let mut changed = 0;
+    if let Err(error) = db.repair_claude_start_folders() {
+        tracing::warn!("Claude chat folders could not be repaired: {error}");
+    }
     for project in db.list_projects()? {
         // A remote-keyed project keeps its key (the stored key is already normalized).
         let remote = project
@@ -748,7 +785,10 @@ fn ingest_file_list(
         if let Some(distro) = noyce_core::wsl::distro_of(&path_str) {
             map_wsl_projects(&mut batch, distro);
         }
-        let cwds = resolve_batch_projects(&mut batch);
+        let mut cwds = resolve_batch_projects(&mut batch);
+        if file.agent == AgentId::ClaudeCode {
+            keep_claude_start_folders(&file.path, &mut cwds);
+        }
         if repair_chat_format {
             db.repair_chat_contents(&batch.chat_events)?;
             db.repair_session_metadata(&batch.projects, &batch.sessions)?;
@@ -1217,5 +1257,58 @@ mod tests {
         assert_eq!(complete_jsonl_prefix_len(b"{\"a\":1}\n{\"b\":"), 8);
         assert_eq!(complete_jsonl_prefix_len(b"{\"b\":2}\r\n"), 9);
         assert_eq!(complete_jsonl_prefix_len(b"{\"a\":"), 0);
+    }
+}
+
+#[cfg(test)]
+mod claude_start_folder_tests {
+    use super::keep_claude_start_folders;
+    use std::path::PathBuf;
+
+    #[test]
+    fn keeps_only_the_folder_the_claude_chat_started_in() {
+        let transcript: PathBuf = [
+            r"\\wsl.localhost\Ubuntu-22.04\home\wahaj\.claude",
+            "projects",
+            "-home-wahaj-FYTT",
+            "9c6b9c0a.jsonl",
+        ]
+        .iter()
+        .collect();
+        let mut cwds = vec![
+            (
+                "a".to_owned(),
+                r"\\wsl.localhost\Ubuntu-22.04\home\wahaj\FYTT\backend".to_owned(),
+            ),
+            (
+                "b".to_owned(),
+                r"\\wsl.localhost\Ubuntu-22.04\mnt\c\Users\Wahaj\Documents\GitHub\gnomcode"
+                    .to_owned(),
+            ),
+        ];
+        keep_claude_start_folders(&transcript, &mut cwds);
+        assert_eq!(
+            cwds,
+            [(
+                "a".to_owned(),
+                r"\\wsl.localhost\Ubuntu-22.04\home\wahaj\FYTT".to_owned()
+            )]
+        );
+
+        // A subagent's own worktree is kept.
+        let subagent = transcript
+            .with_file_name("9c6b9c0a")
+            .join("subagents")
+            .join("agent-a.jsonl");
+        let mut cwds = vec![("s".to_owned(), r"D:\elsewhere".to_owned())];
+        keep_claude_start_folders(&subagent, &mut cwds);
+        assert_eq!(cwds.len(), 1);
+
+        let windows: PathBuf = [r"C:\Users\W\.claude", "projects", "C--repo-app", "s.jsonl"]
+            .iter()
+            .collect();
+        let mut cwds = vec![("s".to_owned(), r"C:\repo\app".to_owned())];
+        keep_claude_start_folders(&windows, &mut cwds);
+        assert_eq!(cwds.len(), 1);
     }
 }
