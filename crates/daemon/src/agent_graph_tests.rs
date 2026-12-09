@@ -798,6 +798,37 @@ fn workers_runs_and_all_active_view() {
     );
 }
 
+#[test]
+fn phantom_empty_switch_nodes_are_filtered_from_handoff_chain() {
+    let (db, first, second) = handoff_db();
+    // Insert an intermediate empty placeholder host in the handoff chain (0 turns/tools/events).
+    db.continue_conversation("host-codex", "host-phantom")
+        .expect("phantom switch");
+    db.continue_conversation("host-phantom", "host-final")
+        .expect("final switch");
+
+    let ctx = context(&db);
+    let graph = graph_of(&db, &ctx, "host-final", &Options::chat());
+    assert_consistent(&graph);
+    let sessions = kinds(&graph, NodeKind::Session);
+    let session_ids: Vec<&str> = sessions.iter().map(|n| n.id.as_str()).collect();
+    assert_eq!(
+        session_ids,
+        vec![
+            format!("session:{first}"),
+            format!("session:{second}"),
+            "session:host-final".to_owned(),
+        ],
+        "empty superseded placeholder must not appear in handoff chain: {session_ids:?}"
+    );
+    let handoffs: Vec<_> = graph
+        .edges
+        .iter()
+        .filter(|e| e.kind == EdgeKind::Handoff)
+        .collect();
+    assert_eq!(handoffs.len(), 2);
+}
+
 /// Builds graphs from a copy of a real Noyce database and prints only counts and timings, never
 /// content. Run with `NOYCE_GRAPH_DB=<copy of state.db> cargo test -p noyce-daemon
 /// real_history_counts -- --ignored --nocapture`. Never point it at the live file.
