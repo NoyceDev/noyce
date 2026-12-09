@@ -167,6 +167,9 @@ function useSetting<T>(api: DesktopApi | null, path: string) {
   const [value, setValue] = useState<T | null>(null);
   const [error, setError] = useState('');
   const [loadReason, setLoadReason] = useState('');
+  const [saved, setSaved] = useState(false);
+  const savedTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(savedTimer.current), []);
   // Only the newest read may land: an older answer arriving late would show a value from before the save.
   const latest = useRef(0);
   const fetchValue = useCallback(async () => {
@@ -190,13 +193,17 @@ function useSetting<T>(api: DesktopApi | null, path: string) {
     try {
       await fn();
       load();
+      setSaved(true);
+      window.clearTimeout(savedTimer.current);
+      savedTimer.current = window.setTimeout(() => setSaved(false), 2000);
     } catch (e) {
+      setSaved(false);
       setError(e instanceof Error ? e.message : 'Could not save.');
       // A failed action can still have changed part of the setting: show what the desktop holds now.
       fetchValue().catch(() => undefined);
     }
   };
-  return { value, setValue, error, loadReason, save, reload: load };
+  return { value, setValue, error, loadReason, saved, save, reload: load };
 }
 
 export function Settings({ source, onClose, initial, onLaunched, onOpenJira }: { source: Source; onClose: () => void; initial?: Section; onLaunched?: (id: string) => void; onOpenJira?: () => void }) {
@@ -543,6 +550,7 @@ function General({ api }: { api: DesktopApi }) {
         </Group>
       )}
       {(routing.error || notify.error) && <p className="error" role="alert">{routing.error || notify.error}</p>}
+      <p className="saved-note" role="status" aria-live="polite">{routing.saved && !routing.error ? 'Saved' : ''}</p>
     </>
   );
 }
