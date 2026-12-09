@@ -1230,6 +1230,7 @@ mod tests {
                 "is_active",
                 "is_ongoing",
                 "last_event_at",
+                "managed",
                 "model",
                 "output_tokens",
                 "presence",
