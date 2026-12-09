@@ -4,7 +4,7 @@
 import { DemoAutomations } from './demoAutomations';
 import { DemoPlugins } from './demo-plugins';
 import { demoAgentGraph, demoAgentGraphSession } from './demo-graph';
-import type { ActivityDismissRequest, ActivityFeedPage, ActivityFeedQuery, ActivityItem, Agent, Approval, Change, Chat, Insights, Message, Model, Project, ProviderLimits, Range, Reply, Source, Today } from './source';
+import type { ActivityDismissRequest, ActivityFeedPage, ActivityFeedQuery, ActivityItem, Agent, Approval, Change, Chat, Insights, Message, Model, Project, ProviderLimits, Range, Reply, Source, SwitchResult, Today } from './source';
 
 const NOW = Date.now();
 const ago = (min: number) => new Date(NOW - min * 60000).toISOString();
@@ -368,7 +368,7 @@ export class DemoSource implements Source {
     if (c) c.state = 'idle';
   }
 
-  async switchModel(chatId: string, agent: Agent, _model?: string, _handoffSummary?: string): Promise<void> {
+  async switchModel(chatId: string, agent: Agent, _model?: string, _handoffSummary?: string): Promise<SwitchResult> {
     const c = this.list.find((x) => x.id === chatId);
     if (!c) return;
     const from = c.agent;

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import type { Agent, HandoffPrepare, HandoffSummaryMode, Source } from '../data/source';
+import type { Agent, HandoffPrepare, HandoffSummaryMode, Source, SwitchResult } from '../data/source';
 
 export type HandoffDialogProps = {
   source: Source;
@@ -10,7 +10,7 @@ export type HandoffDialogProps = {
   targetModel: string;
   prep: HandoffPrepare;
   onCancel: () => void;
-  onSwitched: () => void;
+  onSwitched: (result: SwitchResult) => void;
 };
 
 type Step = 'choose' | 'generating' | 'preview';
@@ -132,8 +132,8 @@ export function HandoffSummaryDialog({
     setSwitching(true);
     setError('');
     try {
-      await source.switchModel(chatId, targetAgent, targetModel, summary);
-      onSwitched();
+      const result = await source.switchModel(chatId, targetAgent, targetModel, summary);
+      onSwitched(result);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not switch agents.');
       setSwitching(false);

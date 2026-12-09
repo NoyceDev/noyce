@@ -1,5 +1,5 @@
 // LocalSource: reads the desktop daemon's API on this computer (Electron and the local console).
-import { CHAT_PAGE, catalogModels, isHiddenProject, projectTotals, type AddProofInput, type ProofAttachment, type ProofListResponse, type ProofReviewState, type ProofSummary, type ActivityFeedPage, type ActivityFeedQuery, type ActivityDismissRequest, activityDismissBody, type ProviderModels, type Agent, type Approval, type ApprovalWire, approvalFromWire, type QuestionAnswer, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust, nothingToStop, CommandError, type HandoffPrepare, type HandoffSummaryResult } from './source';
+import { CHAT_PAGE, catalogModels, isHiddenProject, projectTotals, type AddProofInput, type ProofAttachment, type ProofListResponse, type ProofReviewState, type ProofSummary, type ActivityFeedPage, type ActivityFeedQuery, type ActivityDismissRequest, activityDismissBody, type ProviderModels, type Agent, type Approval, type ApprovalWire, approvalFromWire, type QuestionAnswer, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust, nothingToStop, CommandError, type HandoffPrepare, type HandoffSummaryResult, type SwitchResult } from './source';
 
 function token(): string {
   try {
@@ -411,12 +411,14 @@ export class LocalSource implements Source {
     if (reply?.sent === false) throw nothingToStop(reply);
   }
 
-  async switchModel(chatId: string, agent: Agent, model: string, handoffSummary?: string): Promise<void> {
-    await send(`/api/v1/sessions/${enc(chatId)}/switch`, 'POST', {
+  async switchModel(chatId: string, agent: Agent, model: string, handoffSummary?: string): Promise<SwitchResult> {
+    const res = await send<{ session_id?: string; new_session_id?: string }>(`/api/v1/sessions/${enc(chatId)}/switch`, 'POST', {
       target_model: model,
       agent,
       ...(handoffSummary?.trim() ? { handoff_summary: handoffSummary } : {}),
     });
+    const sessionId = res?.new_session_id || res?.session_id;
+    return sessionId ? { sessionId } : undefined;
   }
 
   async prepareHandoffSummary(chatId: string, agent: Agent, model: string): Promise<HandoffPrepare> {

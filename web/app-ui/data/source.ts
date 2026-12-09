@@ -12,6 +12,8 @@ export type ProofSource = 'agent' | 'terminal' | 'user';
 
 export type HandoffSummaryMode = 'ask' | 'ai' | 'noyce';
 
+export type SwitchResult = { sessionId?: string } | void;
+
 export type HandoffPrepare = {
   needs_question: boolean;
   trimmed: boolean;
@@ -462,7 +464,7 @@ export interface Source {
   sendWithReceipt?(chatId: string, text: string, id?: string): Promise<Reply>;
   interrupt(chatId: string): Promise<void>;
   /** Moves the conversation to another model, carrying it over. */
-  switchModel(chatId: string, agent: Agent, model: string, handoffSummary?: string): Promise<void>;
+  switchModel(chatId: string, agent: Agent, model: string, handoffSummary?: string): Promise<SwitchResult>;
   prepareHandoffSummary?(chatId: string, agent: Agent, model: string): Promise<HandoffPrepare>;
   generateAiHandoffSummary?(chatId: string): Promise<HandoffSummaryResult>;
   models(): Promise<Model[]>;

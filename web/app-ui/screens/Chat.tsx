@@ -4,6 +4,7 @@ import { Running } from '../ui/Running';
 import { dotState } from '../data/activity';
 import { addPaneChoices, chatPaneChoices } from './addPaneChoices';
 import { beginPaneSwap, registerChatScroll, takePaneSwap, takeSwapScroll } from './paneSwap';
+import { applySwitchedChatPane, switchedSessionId } from './switchSession';
 import { highlightLines, isCode } from '../ui/highlight';
 import MarkdownIt from 'markdown-it';
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -444,6 +445,7 @@ type ConversationOptions = {
   chat: ChatT;
   limits: ProviderLimits[] | null;
   onChanged?: () => void;
+  onSwitchedSession?: (nextId: string) => void;
   focusEventId?: string | null;
   onFocused?: () => void;
   initialLaunch?: InitialLaunch | null;
@@ -453,7 +455,7 @@ type ConversationOptions = {
  * One chat's conversation: its messages (paged and polled), what you just sent, approvals, setup
  * blockers and limit notices. The main chat and every chat pane each hold their own.
  */
-function useConversation({ source, chat, limits, onChanged, focusEventId = null, onFocused, initialLaunch = null }: ConversationOptions) {
+function useConversation({ source, chat, limits, onChanged, onSwitchedSession, focusEventId = null, onFocused, initialLaunch = null }: ConversationOptions) {
   const [latest, setLatest] = useState<Message[] | null>(null);
   const heldLatest = useRef<Message[] | null>(null);
   const [loadError, setLoadError] = useState('');
@@ -778,7 +780,8 @@ function useConversation({ source, chat, limits, onChanged, focusEventId = null,
             return;
           }
         }
-        await source.switchModel(chat.id, provider, resolved.id);
+        const nextId = switchedSessionId(await source.switchModel(chat.id, provider, resolved.id));
+        if (nextId) onSwitchedSession?.(nextId);
       });
     } finally {
       setSwitching(false);
@@ -789,7 +792,7 @@ function useConversation({ source, chat, limits, onChanged, focusEventId = null,
     messages, view, loaded, load, loadOlder, more, loadError, scroller, atBottom, approvals, deciding, decide, answer,
     setApproveScope, visibleScope, endingApprovalSession, setEndingApprovalSession, error, setError, toast, setToast,
     toastFading, setup, settled, reloadSetup, mention, watchOnly, chatOrigin, agentLimits, next, switching, setSwitching,
-    pendingHandoff, setPendingHandoff, beginSwitch, act,
+    pendingHandoff, setPendingHandoff, beginSwitch, onSwitchedSession, act,
     sentAt, setSentAt, setPending, pendingNow, pendingMarks, repliesAtSend, sendId, busy, isOffline,
   };
 }
@@ -819,7 +822,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
     messages, view, loaded, load, loadOlder, more, loadError, scroller, atBottom, approvals, deciding, decide, answer,
     setApproveScope, visibleScope, endingApprovalSession, setEndingApprovalSession, error, setError, toast, setToast,
     toastFading, setup, reloadSetup, mention, watchOnly, chatOrigin, agentLimits, next, switching,
-    pendingHandoff, setPendingHandoff, beginSwitch, act,
+    pendingHandoff, setPendingHandoff, beginSwitch, onSwitchedSession, act,
     sentAt, setSentAt, setPending, pendingNow, pendingMarks, repliesAtSend, sendId, busy, isOffline, settled,
   } = conv;
   const offlineAt = isOffline ? source.dataAsOf?.(chat.id) : undefined;
@@ -1049,8 +1052,10 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           targetModel={pendingHandoff.targetModel}
           prep={pendingHandoff.prep}
           onCancel={() => setPendingHandoff(null)}
-          onSwitched={() => {
+          onSwitched={(result) => {
             setPendingHandoff(null);
+            const nextId = switchedSessionId(result);
+            if (nextId) onSwitchedSession?.(nextId);
             load();
             onChanged?.();
           }}
@@ -1075,13 +1080,14 @@ function chatStateLabel(item: ChatT, short = false): string {
  * two agents can be watched and answered side by side. Closing the pane only hides it; the
  * agent keeps running.
  */
-function ChatPane({ paneId, source, chat, limits, position, onChanged, onOpenMain, onClose, onOpenPreview, onOpenBrowser, onOpenTerminal, onAskSideChat, onOpenChat }: {
+function ChatPane({ paneId, source, chat, limits, position, onChanged, onSwitchedSession, onOpenMain, onClose, onOpenPreview, onOpenBrowser, onOpenTerminal, onAskSideChat, onOpenChat }: {
   paneId: WorkspacePane;
   source: Source;
   chat: ChatT;
   limits: ProviderLimits[] | null;
   position?: CSSProperties;
   onChanged?: () => void;
+  onSwitchedSession?: (nextId: string) => void;
   onOpenMain: () => void;
   onClose: () => void;
   onOpenPreview: (p: Preview) => void;
@@ -1090,7 +1096,7 @@ function ChatPane({ paneId, source, chat, limits, position, onChanged, onOpenMai
   onAskSideChat?: (text: string) => void;
   onOpenChat?: (id: string) => void;
 }) {
-  const conv = useConversation({ source, chat, limits, onChanged });
+  const conv = useConversation({ source, chat, limits, onChanged, onSwitchedSession });
   const title = chat.title || chat.project;
   const agent = agentName(chat.agent);
   return (
@@ -1143,7 +1149,7 @@ function AddPaneMenu({ onOpen, children }: { onOpen: () => void; children: React
   );
 }
 
-export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJiraSettings, panelOpen, onOpenPanel, onClosePanel, layout, onChanged, workspaceBridgeRef, focusEventId, onFocused, openDiffRequest = null, onDiffOpened, initialLaunch = null }: {
+export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJiraSettings, panelOpen, onOpenPanel, onClosePanel, layout, onChanged, onSwitchedSession, workspaceBridgeRef, focusEventId, onFocused, openDiffRequest = null, onDiffOpened, initialLaunch = null }: {
   source: Source;
   chat: ChatT;
   /** Every chat the shell has listed, so chat panes follow their chat's state. */
@@ -1157,6 +1163,8 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
   layout: ReturnType<typeof useWorkspaceLayout>;
   /** Tells the shell to reload the chat list after an action (e.g. a switch changes the agent). */
   onChanged?: () => void;
+  /** Transitions the active route/session when a switch creates or moves to a new session id. */
+  onSwitchedSession?: (nextId: string) => void;
   workspaceBridgeRef?: React.MutableRefObject<WorkspaceBridge | null>;
   /** Optional message event id to scroll into view and briefly highlight (e.g. from search). */
   focusEventId?: string | null;
@@ -1166,7 +1174,21 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
   onDiffOpened?: () => void;
   initialLaunch?: InitialLaunch | null;
 }) {
-  const conv = useConversation({ source, chat, limits, onChanged, focusEventId, onFocused, initialLaunch });
+  const chatViewsRef = useRef<string[]>([]);
+  const conv = useConversation({
+    source,
+    chat,
+    limits,
+    onChanged,
+    onSwitchedSession: (nextId) => {
+      if (nextId !== chat.id && chatViewsRef.current.length) beginPaneSwap(nextId, chatViewsRef.current);
+      if (onSwitchedSession) onSwitchedSession(nextId);
+      else if (nextId !== chat.id) onOpenChat(nextId);
+    },
+    focusEventId,
+    onFocused,
+    initialLaunch,
+  });
   const { messages, load, act, setError, setToast, watchOnly } = conv;
   const [openDiff, setOpenDiffState] = useState<Change | null>(null);
   const [sessionChanges, setSessionChanges] = useState<Change[]>([]);
@@ -1197,6 +1219,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
   const chatChoices = chatPaneChoices(agentChoices, chat);
   // Other chats open as panes beside this one, by id. Their state comes from the shell's list.
   const [chatViews, setChatViews] = useState<string[]>(() => takePaneSwap(chat.id, chat.hostedId));
+  chatViewsRef.current = chatViews;
   // Pull requests open as tabs, by number; `new` is the create form for this branch.
   const [prViews, setPrViews] = useState<(number | 'new')[]>([]);
   // Agent graphs open as tabs: a chat id, or `all` for every active chat (AgentGraphPane.tsx).
@@ -1903,6 +1926,13 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
           </section>
         );
         return <ChatPane key={id} paneId={paneId} source={source} chat={other} limits={limits} position={splitPanes.positions[paneId]} onChanged={onChanged}
+          onSwitchedSession={(nextId) => {
+            const next = applySwitchedChatPane({ fromId: id, toId: nextId, views: chatViews, layout: layout.saved });
+            if (next.changed) {
+              setChatViews(next.views);
+              layout.apply(next.layout, false);
+            }
+          }}
           onOpenMain={() => openAsMain(id, other)} onClose={() => closeChatPane(id)}
           // Files from another chat open read-only here: saving would write into this chat's folder.
           onOpenPreview={(p) => openPreview({ ...p, inRepo: false })} onOpenBrowser={openBrowser}

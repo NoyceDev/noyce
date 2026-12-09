@@ -14,7 +14,7 @@ import {
   type OfflineScope,
 } from './offline-history';
 import { attachmentPreviewKind } from '../shell/sources';
-import { CHAT_PAGE, catalogModels, isHiddenProject, projectTotals, type ProviderModels, type ActivityDismissRequest, type ActivityFeedPage, type ActivityFeedQuery, activityDismissBody, type Agent, type Approval, type Change, type Chat, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust, nothingToStop, type ApprovalWire, approvalFromWire, type QuestionAnswer, type HandoffPrepare, type HandoffSummaryResult } from './source';
+import { CHAT_PAGE, catalogModels, isHiddenProject, projectTotals, type ProviderModels, type ActivityDismissRequest, type ActivityFeedPage, type ActivityFeedQuery, activityDismissBody, type Agent, type Approval, type Change, type Chat, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust, nothingToStop, type ApprovalWire, approvalFromWire, type QuestionAnswer, type HandoffPrepare, type HandoffSummaryResult, type SwitchResult } from './source';
 import { diffStats } from './local';
 
 type Snapshot = {
@@ -321,8 +321,8 @@ export class AccountSource implements Source {
     if (reply.sent === false) throw nothingToStop(reply);
   }
 
-  async switchModel(chatId: string, agent: Agent, model: string, handoffSummary?: string): Promise<void> {
-    await this.link.request(
+  async switchModel(chatId: string, agent: Agent, model: string, handoffSummary?: string): Promise<SwitchResult> {
+    const res = await this.link.request(
       {
         type: 'switch',
         session_id: chatId,
@@ -333,7 +333,9 @@ export class AccountSource implements Source {
       'switch_ack',
       undefined,
       60000,
-    );
+    ) as { session_id?: string; new_session_id?: string } | undefined;
+    const sessionId = res?.new_session_id || res?.session_id;
+    return sessionId ? { sessionId } : undefined;
   }
 
   async prepareHandoffSummary(chatId: string, agent: Agent, model: string): Promise<HandoffPrepare> {
