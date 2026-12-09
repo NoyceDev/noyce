@@ -339,7 +339,13 @@ async function start(): Promise<void> {
     if (details.isMainFrame && !details.isSameDocument) clearBrowserPanes();
   });
   current.webContents.on('render-process-gone', clearBrowserPanes);
-  watchRenderer(current.webContents, { log: createFileLogger(path.join(app.getPath('userData'), 'logs')) });
+  watchRenderer(current.webContents, {
+    log: createFileLogger(path.join(app.getPath('userData'), 'logs')),
+    visibility: {
+      isHidden: () => current.isDestroyed() || !current.isVisible() || current.isMinimized(),
+      onShown: (listener) => { current.on('show', listener); current.on('restore', listener); },
+    },
+  });
   const assertMainSender = (event: Electron.IpcMainInvokeEvent): void => {
     if (event.sender !== current.webContents || event.senderFrame !== current.webContents.mainFrame || !isDaemonNavigation(event.senderFrame.url, daemonPort)) {
       throw new Error('Invalid IPC sender');
