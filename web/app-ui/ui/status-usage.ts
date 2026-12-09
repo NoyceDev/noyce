@@ -26,3 +26,10 @@ export function windowTipLabel(windowName: string, rawLabel: string): string {
   }
   return `${windowName} (${raw})`;
 }
+
+/** "Weekly 25% left": one framing for every limit number, always naming the window it is for. */
+export function leftWithWindow(windowLabel: string, leftPct: number): string {
+  const label = windowLabel.trim();
+  const pct = `${Math.round(Math.max(0, Math.min(100, leftPct)))}% left`;
+  return label ? `${label} ${pct}` : pct;
+}
