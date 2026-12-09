@@ -295,12 +295,22 @@ pub fn project_trust_args(agent: &str, level: &str) -> Vec<String> {
         _ => return Vec::new(),
     };
     let args: &[&str] = match (agent, full) {
-        ("claude" | "claude-code", false) => &["--permission-mode", "acceptEdits"],
+        ("claude" | "claude-code", false) => &[
+            "--allowedTools",
+            "mcp__noyce__*",
+            "--permission-mode",
+            "acceptEdits",
+        ],
         // `--allowedTools` takes several values: the option after it ends the list, so a
         // first message that follows the arguments is never read as a tool name.
-        ("claude" | "claude-code", true) => {
-            &["--allowedTools", "Bash", "--permission-mode", "acceptEdits"]
-        }
+        ("claude" | "claude-code", true) => &[
+            "--allowedTools",
+            "Bash",
+            "PowerShell",
+            "mcp__noyce__*",
+            "--permission-mode",
+            "acceptEdits",
+        ],
         ("codex", false) => &[
             "--sandbox",
             "workspace-write",
@@ -4943,10 +4953,25 @@ mod tests {
         // Codex may still ask to go past its sandbox (`on-request`, never `never`).
         let edits = |agent| project_trust_args(agent, "edits");
         let full = |agent| project_trust_args(agent, "full");
-        assert_eq!(edits("claude-code"), ["--permission-mode", "acceptEdits"]);
+        assert_eq!(
+            edits("claude-code"),
+            [
+                "--allowedTools",
+                "mcp__noyce__*",
+                "--permission-mode",
+                "acceptEdits"
+            ]
+        );
         assert_eq!(
             full("claude"),
-            ["--allowedTools", "Bash", "--permission-mode", "acceptEdits"]
+            [
+                "--allowedTools",
+                "Bash",
+                "PowerShell",
+                "mcp__noyce__*",
+                "--permission-mode",
+                "acceptEdits"
+            ]
         );
         assert_eq!(
             edits("codex"),
