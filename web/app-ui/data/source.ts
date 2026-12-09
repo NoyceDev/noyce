@@ -532,6 +532,8 @@ export interface Source {
    * announces them. Views listen through `useDataChanged` in data/changes.ts.
    */
   onDataChanged?(fn: (change: { topics: string[]; deleted?: string[]; chats?: string[] }) => void): () => void;
+  /** Pushed terminal output frames (`terminal_output`) when subscribed over Remote. */
+  onTerminalOutput?(fn: (frame: { session_id: string; data_b64: string; cols?: number; rows?: number }) => void): () => void;
 }
 
 // Scratch and agent work folders, temp folders and home-level folders are not projects.

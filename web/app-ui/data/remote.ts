@@ -66,6 +66,7 @@ export class RemoteLink {
   reason = '';
   private listeners = new Set<() => void>();
   private changeListeners = new Set<(change: { topics: string[]; deleted: string[]; chats?: string[] }) => void>();
+  private terminalListeners = new Set<(frame: { session_id: string; data_b64: string; cols?: number; rows?: number }) => void>();
   private socket: WebSocket | null = null;
   private channel: Sealed | null = null;
   private waiters: Waiter[] = [];
@@ -89,6 +90,12 @@ export class RemoteLink {
   onDataChanged(fn: (change: { topics: string[]; deleted: string[]; chats?: string[] }) => void): () => void {
     this.changeListeners.add(fn);
     return () => this.changeListeners.delete(fn);
+  }
+
+  /** Pushed terminal output frames (`terminal_output`) when `terminal_subscribe` is active. */
+  onTerminalOutput(fn: (frame: { session_id: string; data_b64: string; cols?: number; rows?: number }) => void): () => void {
+    this.terminalListeners.add(fn);
+    return () => this.terminalListeners.delete(fn);
   }
 
   /** Rebuilds the link now (the Reconnect button). */
@@ -190,6 +197,16 @@ export class RemoteLink {
       const deleted = Array.isArray(reply.deleted) ? reply.deleted.map(String) : [];
       const chats = Array.isArray(reply.chats) ? reply.chats.map(String) : undefined;
       if (topics.length) this.changeListeners.forEach((fn) => fn({ topics, deleted, chats }));
+      return;
+    }
+    if (reply.type === 'terminal_output' && typeof reply.session_id === 'string' && typeof reply.data_b64 === 'string') {
+      const frame = {
+        session_id: reply.session_id,
+        data_b64: reply.data_b64,
+        cols: typeof reply.cols === 'number' ? reply.cols : undefined,
+        rows: typeof reply.rows === 'number' ? reply.rows : undefined,
+      };
+      this.terminalListeners.forEach((fn) => fn(frame));
       return;
     }
     // A desktop that echoes the request id answers exactly one waiter, whatever order replies
