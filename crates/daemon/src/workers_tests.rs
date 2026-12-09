@@ -1065,15 +1065,26 @@ async fn worker_transition_pings_spawner_once_per_state() {
         .until(&worker.id, "finished", |w| w.state == WorkerState::Finished)
         .await;
 
+    // The state turns Finished before `advance` and `ping_spawner` run, so wait for the ping.
     let msg_id = format!("worker-ping-{}-finished", worker.id);
-    let queued = rig
-        .supervisor
-        .db
-        .lock()
-        .await
-        .get_scheduled_message("lead-1", &msg_id)
-        .expect("query scheduled")
-        .expect("spawner ping must be queued");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let queued = loop {
+        let found = rig
+            .supervisor
+            .db
+            .lock()
+            .await
+            .get_scheduled_message("lead-1", &msg_id)
+            .expect("query scheduled");
+        if let Some(found) = found {
+            break found;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "spawner ping must be queued"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    };
     assert!(queued.text.contains(&worker.id));
     assert!(queued.text.contains("finished"));
 
