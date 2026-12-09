@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { condenseUsage, FOOTER_MAX_CHIPS } from '../app-ui/ui/status-usage.ts';
+import { readFileSync } from 'node:fs';
+import { condenseUsage, FOOTER_MAX_CHIPS, windowTipLabel } from '../app-ui/ui/status-usage.ts';
 
 const row = (provider, left) => ({ provider, headline: { leftPct: left }, windows: [] });
 
@@ -18,4 +19,19 @@ test('past four accounts the footer shows the one closest to its limit per agent
   const { shown, more } = condenseUsage(usage);
   assert.deepEqual(new Set(shown.map((p) => `${p.provider}:${p.headline.leftPct}`)), new Set(['claude-code:5', 'codex:20', 'antigravity:30']));
   assert.equal(more, 5);
+});
+
+test('windowTipLabel deduplicates repeated window suffixes', () => {
+  assert.equal(windowTipLabel('Weekly', 'Weekly'), 'Weekly');
+  assert.equal(windowTipLabel('Weekly', 'weekly'), 'Weekly');
+  assert.equal(windowTipLabel('Weekly', 'All models Weekly'), 'All models Weekly');
+  assert.equal(windowTipLabel('Weekly', '7d'), 'Weekly (7d)');
+  assert.equal(windowTipLabel('Session', '5h'), 'Session (5h)');
+});
+
+test('status-tip CSS prevents horizontal overflow inside nowrap .status-usage', () => {
+  const css = readFileSync(new URL('../app-ui/app.css', import.meta.url), 'utf8');
+  assert.match(css, /\.status-tip\s*\{[^}]*white-space:\s*normal/);
+  assert.match(css, /\.status-tip-row\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+auto/);
+  assert.match(css, /\.status-tip-val\s*\{[^}]*white-space:\s*nowrap/);
 });

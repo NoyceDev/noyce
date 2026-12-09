@@ -16,3 +16,13 @@ export function condenseUsage<T extends { provider: string; headline: { leftPct:
   const shown = usage.filter((p) => worst.get(p.provider) === p).slice(0, max);
   return { shown, more: usage.length - shown.length };
 }
+
+/** Format a limit window label for the status tooltip without repeating the window name. */
+export function windowTipLabel(windowName: string, rawLabel: string): string {
+  const raw = rawLabel.trim();
+  if (!raw) return windowName;
+  if (raw.toLowerCase().includes(windowName.toLowerCase())) {
+    return raw.toLowerCase() === windowName.toLowerCase() ? windowName : raw;
+  }
+  return `${windowName} (${raw})`;
+}

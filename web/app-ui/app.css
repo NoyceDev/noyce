@@ -3258,13 +3258,13 @@ span.git-hunk-pick { display: inline-block; width: 14px; }
 /* Status bar: percentage, window letter (S session, W weekly) and a hover card with every window. */
 .status-agent-wrap { position: relative; display: inline-flex; }
 .status-win { display: inline-grid; place-items: center; min-width: 16px; height: 16px; padding: 0 3px; border-radius: 4px; background: var(--hover); color: var(--faint); font-size: 10px; font-weight: 600; line-height: 1; }
-.status-tip { position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 60; display: none; flex-direction: column; gap: 6px; min-width: 220px; max-width: 300px; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: var(--r-md); background: var(--raised); box-shadow: var(--shadow); color: var(--text); font-size: 12px; line-height: 1.35; pointer-events: none; }
+.status-tip { position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 60; display: none; flex-direction: column; gap: 6px; min-width: 220px; max-width: 300px; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: var(--r-md); background: var(--raised); box-shadow: var(--shadow); color: var(--text); font-size: 12px; line-height: 1.35; white-space: normal; pointer-events: none; }
 .status-agent-wrap:hover .status-tip, .status-agent-wrap:focus-within .status-tip { display: flex; }
 .status-tip strong { font-weight: 600; }
-.status-tip-row { display: grid; grid-template-columns: 1fr auto; column-gap: 12px; }
+.status-tip-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; }
 .status-tip-row.shown .status-tip-name { color: var(--text); font-weight: 600; }
 .status-tip-name { color: var(--muted); }
-.status-tip-val { font-variant-numeric: tabular-nums; }
+.status-tip-val { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .status-tip-sub { grid-column: 1 / -1; color: var(--faint); }
 .status-tip-foot { color: var(--faint); border-top: 1px solid var(--line); padding-top: 6px; }
 @media (prefers-reduced-motion: no-preference) { .status-tip { animation: status-tip-in .12s ease-out; } @keyframes status-tip-in { from { opacity: 0; transform: translateY(2px); } } }

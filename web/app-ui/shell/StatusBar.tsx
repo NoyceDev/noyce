@@ -5,7 +5,7 @@ import type { ProviderLimits, Source } from '../data/source';
 import { AgentMark } from '../ui/AgentMark';
 import { Icon } from '../ui/Icon';
 import { ago } from '../ui/format';
-import { condenseUsage } from '../ui/status-usage';
+import { condenseUsage, windowTipLabel } from '../ui/status-usage';
 import { MediaPlayer } from './MediaPlayer';
 import { usePref } from '../ui/prefs';
 import { loadTargets, targetLabel, type SshCheck } from './RemoteSession';
@@ -119,7 +119,7 @@ export function StatusBar({ source, limits, onOpenInsights, onReport }: { source
                   const wn = windowLetter(w.label);
                   return (
                     <span key={w.label} className={`status-tip-row ${w === head ? 'shown' : ''}`}>
-                      <span className="status-tip-name">{wn.name === w.label ? w.label : `${wn.name} (${w.label})`}</span>
+                      <span className="status-tip-name">{windowTipLabel(wn.name, w.label)}</span>
                       <span className="status-tip-val">{u == null ? 'No reading' : `${u}% used`}</span>
                       {(w.resetsAt || w.stale) && <span className="status-tip-sub">{resetText(w.resetsAt).trim()}{w.stale ? ' May be out of date.' : ''}</span>}
                     </span>
