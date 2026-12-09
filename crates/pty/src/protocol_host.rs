@@ -331,6 +331,15 @@ pub async fn run_protocol_host(
             if let Some(acknowledge) = input.written {
                 let _ = acknowledge.send(true);
             }
+            if input.bytes.starts_with(b"\0noyce-steer\0") {
+                if prompt_tx
+                    .send(String::from_utf8_lossy(&input.bytes).into_owned())
+                    .is_err()
+                {
+                    return;
+                }
+                continue;
+            }
             let mut echo = Vec::new();
             let prompts = composer.feed(&input.bytes, &mut echo);
             if !echo.is_empty() {
@@ -667,6 +676,7 @@ where
 
     let mut busy = false;
     let mut turn_request: Option<u64> = None;
+    let mut active_turn: Option<String> = None;
     let mut queued: VecDeque<String> = VecDeque::new();
     loop {
         tokio::select! {
@@ -675,13 +685,25 @@ where
                     return Ok(());
                 };
                 let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
+                if ctx.kind == Kind::Codex {
+                    if let Some(id) = message.pointer("/params/turn/id").or_else(|| message.pointer("/result/turn/id")).and_then(Value::as_str) {
+                        active_turn = Some(id.to_owned());
+                    }
+                    if message["method"] == "turn/completed" { active_turn = None; }
+                }
                 handle_message(
                     &ctx, &term, &mut wire, &message, &mut busy, turn_request,
                 ).await?;
             }
-            prompt = prompts.recv(), if !busy => {
+            prompt = prompts.recv(), if !busy || ctx.kind == Kind::Codex => {
                 let Some(prompt) = prompt else { return Ok(()) };
-                queued.push_back(prompt);
+                if let Some(text) = prompt.strip_prefix("\0noyce-steer\0") {
+                    if let Some(turn_id) = &active_turn {
+                        wire.request("turn/steer", steer_params(&remote_id, turn_id, text)).await?;
+                    } else {
+                        term.emit("\r\n[ERROR] Active turn identity unavailable; message was not steered.\r\n");
+                    }
+                } else { queued.push_back(prompt); }
             }
             cancel = cancels.recv(), if busy => {
                 if cancel.is_none() { return Ok(()); }
@@ -868,6 +890,10 @@ fn plan_command(prompt: &str) -> Option<bool> {
         "/plan off" => Some(false),
         _ => None,
     }
+}
+
+fn steer_params(thread: &str, turn: &str, text: &str) -> Value {
+    json!({"threadId": thread, "expectedTurnId": turn, "input": [{"type":"text", "text":text, "text_elements":[]}]})
 }
 
 /// Codex `collaborationMode` for a turn; it needs a model name, so `None` without one.
@@ -1079,6 +1105,13 @@ async fn answer_server_request<W: AsyncWrite + Unpin>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn steering_pins_the_active_turn_and_preserves_input() {
+        let params = super::steer_params("thread-1", "turn-2", "Keep <instructions> intact");
+        assert_eq!(params["threadId"], "thread-1");
+        assert_eq!(params["expectedTurnId"], "turn-2");
+        assert_eq!(params["input"][0]["text"], "Keep <instructions> intact");
+    }
     #[test]
     fn wsl_protocol_hosts_use_the_wsl_wrapper() {
         let repo = Path::new(r"\\wsl.localhost\Ubuntu-22.04\home\a\p");
@@ -1623,6 +1656,21 @@ mod tests {
             let turn = read(&mut from_host).await;
             assert_eq!(turn["method"], "turn/start");
             modes.push(turn["params"]["collaborationMode"].clone());
+            if modes.len() == 1 {
+                to_host.write_all(format!("{}\n", json!({"jsonrpc":"2.0","method":"turn/started","params":{"turn":{"id":"active-turn"}}})).as_bytes()).await.expect("started");
+                // The wire notification must be observed before a native steering action.
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                prompt_tx
+                    .send("\0noyce-steer\0Keep working".into())
+                    .expect("steer");
+                let steer =
+                    tokio::time::timeout(std::time::Duration::from_secs(2), read(&mut from_host))
+                        .await
+                        .expect("steering reaches the wire");
+                assert_eq!(steer["method"], "turn/steer");
+                assert_eq!(steer["params"]["expectedTurnId"], "active-turn");
+                assert_eq!(steer["params"]["input"][0]["text"], "Keep working");
+            }
             to_host.write_all(format!("{}\n{}\n", json!({"jsonrpc":"2.0","id":turn["id"],"result":{}}),
                 json!({"jsonrpc":"2.0","method":"turn/completed","params":{"turn":{"status":"completed"}}})).as_bytes()).await.expect("w");
         }

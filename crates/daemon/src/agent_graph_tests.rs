@@ -522,14 +522,20 @@ fn many_subagents_collapse_past_five_while_keeping_failed_and_waiting_visible() 
             parent_session_id: Some("claude-code:long".to_owned()),
             model: Some("claude-sonnet-4-5".to_owned()),
             title: Some(format!("Subagent {i}")),
-            state: if i == 1 {
+            state: if i == 0 {
+                SessionState::Thinking
+            } else if i == 1 {
                 SessionState::Error
             } else {
                 SessionState::Idle
             },
             pid: None,
             started_at: now - Duration::minutes(10 - i as i64),
-            last_event_at: now - Duration::minutes(9 - i as i64),
+            last_event_at: if i == 0 {
+                now
+            } else {
+                now - Duration::minutes(9 - i as i64)
+            },
         });
     }
     db.commit_batch(&[], &sub_sessions, &[], &[], &[], &checkpoint("/subs"))
@@ -541,12 +547,22 @@ fn many_subagents_collapse_past_five_while_keeping_failed_and_waiting_visible() 
     assert_eq!(subs.len(), 5, "five subagents stay visible");
     assert!(
         subs.iter()
+            .any(|s| s.id == "subagent:claude-code:sub-0" && s.status == Status::Working),
+        "oldest active child stays visible"
+    );
+    assert!(
+        subs.iter().any(|s| s.id == "subagent:claude-code:sub-6"),
+        "newest child stays visible"
+    );
+    assert!(
+        subs.iter()
             .any(|s| s.id == "subagent:claude-code:sub-1" && s.status == Status::Error),
         "failed subagent stays visible"
     );
     let more = kinds(&graph, NodeKind::More);
     assert_eq!(more.len(), 1);
     assert_eq!(more[0].expand.as_ref().map(|e| e.hidden), Some(2));
+    assert_eq!(more[0].status, Status::Working);
 
     let mut expanded = Options::chat();
     expanded

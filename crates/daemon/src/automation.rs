@@ -54,6 +54,58 @@ async fn send_now(
     if !moved {
         return Err("That message was already sent.".into());
     }
+    let host = store(db, {
+        let conversation = conversation.clone();
+        move |db| {
+            let sessions = db.list_active_sessions(usize::MAX)?;
+            let hosted = noyce_pty::list_active_sessions();
+            Ok(crate::remote::conversation_host(db, &conversation, &sessions, &hosted)?.cloned())
+        }
+    })
+    .await?;
+    if let Some(host) = host
+        && let Some(controls) = noyce_pty::native_turn_controls(&host).await
+    {
+        if controls.can_background {
+            noyce_pty::native_turn_action(&host, "background", "")
+                .await
+                .map_err(|e| e.to_string())?;
+            return Ok(
+                json!({"type":"send_now_ack","session_id":conversation,"id":id,"interrupted":false,"send_now_mode":"background"}),
+            );
+        }
+        if controls.send_now_mode == "steer" && controls.busy == Some(true) {
+            let message = store(db, {
+                let conversation = conversation.clone();
+                let id = id.clone();
+                move |db| {
+                    let message = db.get_scheduled_message(&conversation, &id)?;
+                    Ok(if db.claim_message(&id)? {
+                        message
+                    } else {
+                        None
+                    })
+                }
+            })
+            .await?
+            .ok_or("That message was already sent.")?;
+            let result = noyce_pty::native_turn_action(&host, "steer", &message.text).await;
+            let status = if result.is_ok() {
+                "delivered"
+            } else {
+                "uncertain"
+            };
+            store(db, {
+                let id = id.clone();
+                move |db| db.finish_message(&id, status)
+            })
+            .await?;
+            result.map_err(|e| e.to_string())?;
+            return Ok(
+                json!({"type":"send_now_ack","session_id":conversation,"id":id,"interrupted":false,"send_now_mode":"steer"}),
+            );
+        }
+    }
     let nanos = chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default();
     let stop = crate::interrupt::command(
         db,
@@ -62,7 +114,9 @@ async fn send_now(
     .await;
     // The message is first either way; it goes as soon as the agent is free.
     let interrupted = stop["sent"].as_bool().unwrap_or(false);
-    Ok(json!({"type":"send_now_ack","session_id":conversation,"id":id,"interrupted":interrupted}))
+    Ok(
+        json!({"type":"send_now_ack","session_id":conversation,"id":id,"interrupted":interrupted,"send_now_mode":"interrupt"}),
+    )
 }
 
 async fn request_inner(db: &Arc<Mutex<Database>>, request: Value) -> Result<Value, String> {
@@ -123,6 +177,48 @@ async fn request_inner(db: &Arc<Mutex<Database>>, request: Value) -> Result<Valu
     }
     if kind == "send_now" {
         return send_now(db, conversation, &request).await;
+    }
+    if kind == "send_all" {
+        let messages = store(db, {
+            let conversation = conversation.clone();
+            move |db| db.scheduled_messages(&conversation)
+        })
+        .await?;
+        let mut sent = 0;
+        // Store returns newest first; preserve queue order, including equal deadlines.
+        for message in messages.into_iter().rev().filter(|m| m.status == "pending") {
+            send_now(db, conversation.clone(), &json!({"id": message.id})).await?;
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                deliver_due_inner(db, Some(&message.id)).await;
+                let status = store(db, {
+                    let conversation = conversation.clone();
+                    let id = message.id.clone();
+                    move |db| {
+                        Ok(db
+                            .get_scheduled_message(&conversation, &id)?
+                            .map(|m| m.status))
+                    }
+                })
+                .await?;
+                match status.as_deref() {
+                    Some("delivered") => break,
+                    Some("pending" | "delivering") => {}
+                    _ => {
+                        return Err(
+                            "Delivery stopped. Check the terminal; remaining messages stay queued."
+                                .into(),
+                        );
+                    }
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    return Err("The agent is not ready. Remaining messages stay queued.".into());
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            sent += 1;
+        }
+        return Ok(json!({"type":"send_all_ack","session_id":conversation,"count":sent}));
     }
     let _control = crate::CONVERSATION_CONTROL.lock().await;
     if kind == "resume_on_reset" {
@@ -764,6 +860,10 @@ pub(crate) async fn sync_keep_awake(
 const REACTION_GRACE_MS: i64 = 60_000;
 
 async fn deliver_due(db: &Arc<Mutex<Database>>) {
+    deliver_due_inner(db, None).await;
+}
+
+async fn deliver_due_inner(db: &Arc<Mutex<Database>>, forced: Option<&str>) {
     if !matches!(
         store(db, |db| Ok(db
             .get_feature_toggles()?
@@ -780,10 +880,12 @@ async fn deliver_due(db: &Arc<Mutex<Database>>) {
     else {
         return;
     };
-    // Everything waiting for one chat goes in together, in queue order, when the agent is free:
-    // sent one by one, the first would start a turn and hold the rest back until it ended.
+    // Each chat receives one user turn per pass; later messages remain pending.
     let mut batches: Vec<(String, Vec<noyce_store::ScheduledMessage>)> = Vec::new();
     for message in messages {
+        if forced.is_some_and(|id| id != message.id) {
+            continue;
+        }
         match batches
             .iter_mut()
             .find(|(chat, _)| *chat == message.conversation_id)
@@ -810,6 +912,7 @@ async fn deliver_due(db: &Arc<Mutex<Database>>) {
             }
         }
         let id = conversation.clone();
+        let force = forced.is_some();
         let ready = store(db, move |db| {
             let sessions = db.list_active_sessions(1000)?;
             let hosted = noyce_pty::list_active_sessions();
@@ -831,7 +934,7 @@ async fn deliver_due(db: &Arc<Mutex<Database>>) {
                 // transcript Noyce cannot observe would otherwise keep every later
                 // message pending for good. Once the wait is over, the agent's own
                 // readiness decides, and a refusal returns the message to the queue.
-                if !restarted && !reacted && waited < REACTION_GRACE_MS {
+                if !force && !restarted && !reacted && waited < REACTION_GRACE_MS {
                     return Ok(false);
                 }
             }
@@ -847,7 +950,7 @@ async fn deliver_due(db: &Arc<Mutex<Database>>) {
             continue;
         }
         let mut claimed = Vec::new();
-        for message in batch {
+        for message in batch.into_iter().take(1) {
             let id = message.id.clone();
             if matches!(store(db, move |db| db.claim_message(&id)).await, Ok(true)) {
                 claimed.push(message);
@@ -857,11 +960,7 @@ async fn deliver_due(db: &Arc<Mutex<Database>>) {
             continue;
         };
         let notice_key = format!("outcome:{}", first.id);
-        let text = claimed
-            .iter()
-            .map(|m| m.text.as_str())
-            .collect::<Vec<_>>()
-            .join("\n\n");
+        let text = first.text.clone();
         let result = crate::deliver_conversation_prompt_locked(db, &conversation, &text).await;
         if matches!(
             result,
@@ -893,15 +992,7 @@ async fn deliver_due(db: &Arc<Mutex<Database>>) {
                 tracing::warn!("scheduled delivery outcome could not be saved");
             }
         }
-        let together = claimed.len() > 1;
-        let accepted = if together {
-            format!(
-                "{} scheduled messages were sent together as one message and accepted by the agent terminal.",
-                claimed.len()
-            )
-        } else {
-            "Scheduled message accepted by the agent terminal.".to_owned()
-        };
+        let accepted = "Scheduled message accepted by the agent terminal.".to_owned();
         notice(db,&notice_key,&conversation,if result.is_ok(){accepted.as_str()}else{"Scheduled delivery could not be confirmed. Check the agent terminal before retrying; it will not be replayed."}).await;
     }
 }
@@ -1899,8 +1990,8 @@ mod tests {
         deliver_due(&db).await;
         let first = inputs.lock().await.concat();
         assert_eq!(
-            first, b"\x1b[200~first\n\nsecond\x1b[201~\x1b[F\r",
-            "everything queued for the chat goes in one prompt, in order"
+            first, b"\x1b[200~first\x1b[201~\x1b[F\r",
+            "only the first queued message starts a turn"
         );
         db.lock()
             .await
@@ -1920,7 +2011,7 @@ mod tests {
                 .iter()
                 .filter(|message| message.status == "pending")
                 .count(),
-            1,
+            2,
             "the undelivered message stays queued instead of being burned"
         );
         session.last_event_at = chrono::Utc::now() + chrono::Duration::seconds(1);
@@ -1944,9 +2035,13 @@ mod tests {
                 .iter()
                 .filter(|m| m.status == "delivered" && m.text.is_empty())
                 .count(),
-            3
+            2
         );
+        let reply = command(&db, json!({"type":"send_all","session_id":session.id})).await;
+        assert_eq!(reply["type"], "send_all_ack");
+        assert_eq!(reply["count"], 1);
         let delivered = inputs.lock().await.concat();
+        assert_eq!(delivered, b"\x1b[200~first\x1b[201~\x1b[F\r\x1b[200~second\x1b[201~\x1b[F\r\x1b[200~third\x1b[201~\x1b[F\r");
         let mut quota = QuotaSnapshot {
             provider: "codex".into(),
             limit_id: "codex".into(),

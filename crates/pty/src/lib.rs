@@ -1649,6 +1649,8 @@ pub(crate) async fn serve_host(parts: HostParts<'_>) -> Result<(), Error> {
         )
         .route("/confirm-trust", post(host_confirm_trust_handler))
         .route("/interrupt", post(host_interrupt_handler))
+        .route("/background", post(host_background_handler))
+        .route("/steer", post(host_steer_handler))
         .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
         .route("/stop", post(host_stop_handler))
         .with_state(state);
@@ -1811,6 +1813,49 @@ async fn host_screen_handler(
     Json(screen).into_response()
 }
 
+/// Native turn controls advertised by a hosted agent.
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct NativeTurnState {
+    /// Screen evidence that the terminal agent is working; absent when unknown.
+    pub busy: Option<bool>,
+    /// Whether the current tool offers native backgrounding.
+    pub can_background: bool,
+    /// Whether the terminal shows its own read-only message queue.
+    pub native_queue: bool,
+    /// Background work indicators reported by the terminal.
+    pub background_tasks: Vec<String>,
+    /// Native action used by Send now.
+    pub send_now_mode: String,
+}
+
+fn native_turn_state(agent: &str, protocol: bool, rows: &[String]) -> NativeTurnState {
+    let text = rows.join("\n").to_lowercase();
+    let claude = matches!(agent, "claude" | "claude-code");
+    let can_background = !protocol
+        && matches!(agent, "claude" | "claude-code" | "agy" | "antigravity")
+        && text.contains("ctrl+b to run in background");
+    NativeTurnState {
+        busy: (claude && text.contains("esc to interrupt")).then_some(true),
+        can_background,
+        native_queue: claude
+            && (text.contains("ctrl+x ctrl+s to send now")
+                || text.contains("press up to edit queued messages")),
+        background_tasks: rows
+            .iter()
+            .filter(|row| row.to_lowercase().contains("background task"))
+            .map(|_| "Background task".to_owned())
+            .collect(),
+        send_now_mode: if can_background {
+            "background"
+        } else if protocol && agent == "codex" {
+            "steer"
+        } else {
+            "interrupt"
+        }
+        .to_owned(),
+    }
+}
+
 async fn host_health_handler(
     headers: HeaderMap,
     State(state): State<Arc<HostState>>,
@@ -1832,6 +1877,12 @@ async fn host_health_handler(
             setup_blocker_from_rows(&state.agent, &output.screen_rows(), output.len())
         })
     };
+    let native = state
+        .scrollback
+        .lock()
+        .ok()
+        .map(|output| native_turn_state(&state.agent, state.protocol, &output.screen_rows()))
+        .unwrap_or_default();
     Json(serde_json::json!({
         "ok": true,
         "session_id": state.session_id,
@@ -1844,7 +1895,11 @@ async fn host_health_handler(
         "busy": state
             .turn
             .as_ref()
-            .map(|turn| turn.busy.load(Ordering::Relaxed)),
+            .map(|turn| turn.busy.load(Ordering::Relaxed)).or(native.busy),
+        "can_background": native.can_background,
+        "native_queue": native.native_queue,
+        "background_tasks": native.background_tasks,
+        "send_now_mode": native.send_now_mode,
         // Reported only when the agent offers it: the composer shows its toggle then.
         "plan_mode": state
             .turn
@@ -2480,6 +2535,56 @@ async fn host_confirm_trust_handler(
 
 /// Cancels the turn a protocol-mode agent is working on. `409` when no turn is running,
 /// and `404` on a PTY host, whose agent is interrupted with an Esc keystroke instead.
+async fn host_background_handler(
+    headers: HeaderMap,
+    State(state): State<Arc<HostState>>,
+) -> StatusCode {
+    if let Err(status) = authorize_loopback(&headers, &state.token) {
+        return status;
+    }
+    let allowed = state.scrollback.lock().ok().is_some_and(|output| {
+        native_turn_state(&state.agent, state.protocol, &output.screen_rows()).can_background
+    });
+    if !allowed {
+        return StatusCode::CONFLICT;
+    }
+    host_input_handler(
+        headers,
+        State(state),
+        axum::body::Bytes::from_static(b"\x02"),
+    )
+    .await
+}
+
+async fn host_steer_handler(
+    headers: HeaderMap,
+    State(state): State<Arc<HostState>>,
+    body: axum::body::Bytes,
+) -> StatusCode {
+    if let Err(status) = authorize_loopback(&headers, &state.token) {
+        return status;
+    }
+    if !state.protocol || state.agent != "codex" {
+        return StatusCode::NOT_FOUND;
+    }
+    if !state
+        .turn
+        .as_ref()
+        .is_some_and(|turn| turn.busy.load(Ordering::Relaxed))
+    {
+        return StatusCode::CONFLICT;
+    }
+    let Ok(text) = std::str::from_utf8(&body) else {
+        return StatusCode::BAD_REQUEST;
+    };
+    host_input_handler(
+        headers,
+        State(state),
+        axum::body::Bytes::from(format!("\0noyce-steer\0{text}")),
+    )
+    .await
+}
+
 async fn host_interrupt_handler(
     headers: HeaderMap,
     State(state): State<Arc<HostState>>,
@@ -2488,6 +2593,16 @@ async fn host_interrupt_handler(
         return status;
     }
     let Some(turn) = state.turn.as_ref() else {
+        if state.scrollback.lock().ok().is_some_and(|output| {
+            native_turn_state(&state.agent, false, &output.screen_rows()).busy == Some(true)
+        }) {
+            return host_input_handler(
+                headers,
+                State(state),
+                axum::body::Bytes::from_static(b"\x1b"),
+            )
+            .await;
+        }
         return StatusCode::NOT_FOUND;
     };
     if !turn.busy.load(Ordering::Relaxed) {
@@ -3156,6 +3271,46 @@ pub async fn turn_busy(record: &SessionRecord) -> Option<bool> {
     health.get("busy")?.as_bool()
 }
 
+/// Reads the native queue and turn controls without persisting terminal content.
+pub async fn native_turn_controls(record: &SessionRecord) -> Option<NativeTurnState> {
+    host_client()
+        .ok()?
+        .get(format!("http://127.0.0.1:{}/health", record.port))
+        .bearer_auth(&record.token)
+        .send()
+        .await
+        .ok()?
+        .json()
+        .await
+        .ok()
+}
+
+/// Invokes an advertised native turn action through the authenticated host.
+pub async fn native_turn_action(
+    record: &SessionRecord,
+    action: &str,
+    text: &str,
+) -> Result<(), Error> {
+    if !matches!(action, "background" | "steer") {
+        return Err(Error::Process("Unsupported turn action".into()));
+    }
+    let response = host_client()?
+        .post(format!("http://127.0.0.1:{}/{action}", record.port))
+        .bearer_auth(&record.token)
+        .body(text.to_owned())
+        .send()
+        .await
+        .map_err(|error| Error::Process(error.to_string()))?;
+    if response.status().is_success() {
+        Ok(())
+    } else {
+        Err(Error::Process(format!(
+            "Native turn action status {}",
+            response.status()
+        )))
+    }
+}
+
 /// `Some(on)` when the hosted protocol agent offers a plan mode; `None` otherwise.
 pub async fn plan_mode(record: &SessionRecord) -> Option<bool> {
     let health: serde_json::Value = host_client()
@@ -3286,6 +3441,29 @@ pub async fn send_input_with_id(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn terminal_turn_controls_require_native_screen_evidence() {
+        let rows = vec![
+            "esc to interrupt (ctrl+b to run in background)".into(),
+            "Queued · ctrl+x ctrl+s to send now".into(),
+        ];
+        let state = super::native_turn_state("claude-code", false, &rows);
+        assert_eq!(state.busy, Some(true));
+        assert!(state.can_background);
+        assert!(state.native_queue);
+        assert_eq!(state.send_now_mode, "background");
+        let idle = super::native_turn_state("claude-code", false, &["> ready".into()]);
+        assert_eq!(idle.busy, None);
+        assert!(!idle.can_background);
+        assert_eq!(
+            super::native_turn_state("antigravity", true, &rows).send_now_mode,
+            "interrupt"
+        );
+        assert_eq!(
+            super::native_turn_state("codex", true, &[]).send_now_mode,
+            "steer"
+        );
+    }
     use super::*;
 
     #[test]

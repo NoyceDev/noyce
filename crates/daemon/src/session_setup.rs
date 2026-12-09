@@ -63,6 +63,7 @@ pub(crate) async fn status(db: &Arc<Mutex<Database>>, id: &str) -> Value {
     if blocker == Some(SetupBlocker::Setup) && answer_attachment_folder(&record).await {
         blocker = None;
     }
+    let controls = noyce_pty::native_turn_controls(&record).await;
     json!({
         "type": "setup",
         "session_id": id,
@@ -72,11 +73,35 @@ pub(crate) async fn status(db: &Arc<Mutex<Database>>, id: &str) -> Value {
         "limit_message": noyce_pty::limit_message(&record).await,
         // Only a protocol host reports this; null means "ask the transcript", as before.
         "busy": noyce_pty::turn_busy(&record).await,
+        "can_background": controls.as_ref().is_some_and(|c| c.can_background),
+        "background_tasks": controls.as_ref().map(|c| &c.background_tasks),
+        "native_queue": controls.as_ref().is_some_and(|c| c.native_queue),
+        "send_now_mode": controls.as_ref().map_or("interrupt", |c| c.send_now_mode.as_str()),
         // How this agent's prompts reach a card, and why the rest stay in its terminal.
         "route": noyce_core::question::route(&record.agent),
         // Present only when the agent offers a plan mode: the composer shows its toggle then.
         "plan_mode": noyce_pty::plan_mode(&record).await.map(|on| json!({"on": on})),
     })
+}
+
+/// Runs a tool in the background only when the native terminal advertises the action.
+pub(crate) async fn background(db: &Arc<Mutex<Database>>, id: &str) -> Value {
+    let Some(record) = host_of(db, id).await else {
+        return json!({"type":"error","message":"No hosted session"});
+    };
+    match noyce_pty::native_turn_action(&record, "background", "").await {
+        Ok(()) => json!({"type":"background_ack","session_id":id}),
+        Err(_) => json!({"type":"error","message":"Native backgrounding is unavailable"}),
+    }
+}
+
+pub(crate) async fn background_handler(
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    State(state): State<AppState>,
+) -> Result<Json<Value>, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    Ok(Json(background(&state.db, &id).await))
 }
 
 /// Whether `screen` shows Claude Code's "Adding a new directory" question for a folder inside
@@ -204,6 +229,9 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
     }
     if request.get("type").and_then(Value::as_str) == Some("setup") {
         return status(db, id).await;
+    }
+    if request.get("type").and_then(Value::as_str) == Some("background") {
+        return background(db, id).await;
     }
     if request.get("type").and_then(Value::as_str) == Some("plan_mode") {
         let on = request.get("on").and_then(Value::as_bool) == Some(true);

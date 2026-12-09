@@ -1149,6 +1149,13 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|m| !m.is_empty());
+    let effort = request.get("effort").and_then(Value::as_str);
+    if effort.is_some_and(|effort| !noyce_core::effort::supports(agent.id, None, effort)) {
+        return refuse(
+            "bad_effort",
+            "That agent and model do not support the selected effort.",
+        );
+    }
     if model.is_some_and(|m| m.starts_with('-') || m.len() > 120 || m.chars().any(char::is_control))
     {
         return refuse("bad_model", "That model name is not valid.");
@@ -1227,6 +1234,13 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
     // The project's trust (Project trust) goes first, before the first message.
     let mut words = crate::project_trust::args_for(agent.id, &workspace_label(&target, &folder));
     words.extend(web_words(db, agent).await);
+    if let Some(effort) = effort {
+        match agent.id {
+            "claude-code" => words.extend(["--effort".into(), effort.to_owned()]),
+            "codex" => words.extend(["-c".into(), format!("model_reasoning_effort=\"{effort}\"")]),
+            _ => {}
+        }
+    }
     words.extend(launch_words(agent, model, prompt));
     let line = agent_command_line(&agent_path, &words);
     let remote = remote_sh(

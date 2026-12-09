@@ -636,19 +636,15 @@ impl Database {
     /// # Errors
     /// Returns [`Error`] if the query fails.
     pub fn conversation_title_candidates(&self, session_id: &str) -> Result<Vec<String>, Error> {
-        let mut titles: Vec<String> = self
-            .conn
-            .query_row(
-                "SELECT title FROM session WHERE id=?1 AND title IS NOT NULL AND trim(title)<>''",
-                [session_id],
-                |row| row.get(0),
-            )
-            .optional()?
-            .into_iter()
-            .collect();
+        let mut titles: Vec<String> = self.conversation_title(session_id)?.into_iter().collect();
         let mut statement = self.conn.prepare("SELECT substr(content, 1, 8192) FROM chat_event WHERE session_id = ?1 AND role = 'user' ORDER BY turn_index, created_at, event_id LIMIT 16")?;
         let rows = statement.query_map(params![session_id], |row| row.get(0))?;
-        titles.extend(rows.collect::<Result<Vec<_>, _>>()?);
+        for row in rows {
+            let prompt: String = row?;
+            if let Some(title) = noyce_core::chat_title::title_from_prompt(&prompt) {
+                titles.push(title);
+            }
+        }
         Ok(titles
             .into_iter()
             .map(|title| noyce_core::redact::redact_chat_content(&title))

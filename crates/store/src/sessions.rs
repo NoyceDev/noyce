@@ -101,6 +101,9 @@ pub const SUBAGENT_LIST_LIMIT: usize = 50;
 /// Lean row for a subagent nested under its parent session.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SubagentItem {
+    /// Live work inferred from the child's own source observations.
+    #[serde(default)]
+    pub live: Option<noyce_core::presence::LiveStatus>,
     /// Session ID.
     pub id: String,
     /// Subagent title if known.
@@ -869,6 +872,9 @@ impl Database {
                         model: model
                             .filter(|m| !m.trim().is_empty() && !m.contains("MODEL_PLACEHOLDER"))
                             .unwrap_or_else(|| "Unspecified".to_owned()),
+                        live: Some(noyce_core::presence::live_status(
+                            presence, &state, false, false, None,
+                        )),
                         state: if stale_open {
                             "unknown".to_owned()
                         } else {
@@ -920,8 +926,8 @@ impl Database {
                 item.state_label = Some(noyce_core::subagent::working_label(running));
             }
         }
-        for item in items.iter_mut().filter(|item| !item.is_ongoing) {
-            let live = item.subagents.iter().any(|child| child.is_active);
+        for item in items.iter_mut().filter(|item| !item.is_active) {
+            let live = running_children.get(&item.id).copied().unwrap_or(0) > 0;
             if live || item.subagents_ongoing > 0 {
                 item.presence = if live {
                     SessionPresence::Running
@@ -1113,7 +1119,7 @@ mod tests {
             &mut db,
             &project,
             &[
-                session("quiet", None, SessionState::Idle, 45),
+                session("quiet", None, SessionState::Idle, 1),
                 session("quiet-sub", Some("quiet"), SessionState::Tool, 1),
                 session("done", None, SessionState::Idle, 45),
                 session("done-sub", Some("done"), SessionState::Idle, 40),
@@ -1155,6 +1161,10 @@ mod tests {
         let quiet = &rows[0];
         assert_eq!(quiet.id, "claude-code:quiet");
         assert!(quiet.is_active && quiet.is_ongoing);
+        assert_eq!(
+            serde_json::to_value(&quiet.subagents[0]).expect("serialize")["live"]["state"],
+            "working"
+        );
         assert_eq!(
             quiet.home_group,
             Some(noyce_core::presence::HomeGroup::Running)

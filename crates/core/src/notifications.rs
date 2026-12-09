@@ -909,7 +909,7 @@ mod tests {
             redact_notification_title(Some(
                 "<pasted_content id=\"p1\">\nTypeError: x is undefined\n</pasted_content>"
             )),
-            "Pasted text: TypeError: x is undefined"
+            "TypeError: x is undefined"
         );
         assert_eq!(
             redact_notification_title(Some("<system-reminder>only context</system-reminder>")),

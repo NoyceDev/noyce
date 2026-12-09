@@ -951,11 +951,16 @@ pub(crate) fn build_chat(
         }
 
         // Subagents under this session: collapse past SUBAGENT_LIMIT while keeping failed or waiting ones visible.
-        let session_children: Vec<&Session> = children
+        let mut session_children: Vec<&Session> = children
             .iter()
             .copied()
             .filter(|child| child.parent_session_id.as_deref() == Some(member.id.as_str()))
             .collect();
+        session_children.sort_by(|a, b| {
+            a.started_at
+                .cmp(&b.started_at)
+                .then_with(|| a.id.cmp(&b.id))
+        });
         let sub_statuses: Vec<(&Session, usize, Status)> = session_children
             .iter()
             .map(|child| {
@@ -980,6 +985,10 @@ pub(crate) fn build_chat(
             })
             .collect();
         let sub_key = format!("subagents:{session_id}");
+        let session_child_working = sub_statuses
+            .iter()
+            .any(|(_, _, status)| *status == Status::Working);
+        child_working |= session_child_working;
         let limit = options.shown(&sub_key, SUBAGENT_LIMIT);
         let collapse_subs = sub_statuses.len() > SUBAGENT_LIMIT && limit < sub_statuses.len();
         let mut shown_subs: Vec<(&Session, usize, Status)> = Vec::new();
@@ -988,7 +997,7 @@ pub(crate) fn build_chat(
             let mut priority: Vec<(&Session, usize, Status)> = Vec::new();
             let mut rest: Vec<(&Session, usize, Status)> = Vec::new();
             for item in sub_statuses {
-                if matches!(item.2, Status::Error | Status::NeedsYou) {
+                if matches!(item.2, Status::Working | Status::Error | Status::NeedsYou) {
                     priority.push(item);
                 } else {
                     rest.push(item);
@@ -1017,7 +1026,11 @@ pub(crate) fn build_chat(
                         "subagents"
                     }
                 ),
-                Status::Done,
+                if session_child_working {
+                    Status::Working
+                } else {
+                    Status::Done
+                },
             );
             more.parent = Some(session_id.clone());
             more.chat_id = Some(root.clone());
@@ -1032,7 +1045,6 @@ pub(crate) fn build_chat(
         }
         for (child, ord, child_status) in shown_subs {
             add_subagent(db, graph, child, ord, &session_id, child_status, &marks)?;
-            child_working |= last_member && child_status == Status::Working;
         }
         if member.state == Some(SessionState::Error)
             && let Some(mark) = marks
